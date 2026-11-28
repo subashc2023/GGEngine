@@ -583,6 +583,24 @@ fn a_gltf_reads_buffers_and_images_from_data_uris_and_files_beside_it() {
     named.sort();
     let beside = ["my data.bin", "textures/a b.png"].map(|name| folder.join(name));
     assert_eq!((&listed[0], named.as_slice()), (&model, beside.as_slice()));
+
+    // A link to a file in its folder reads; one leading out of it doesn't.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let image = folder.join("textures/a b.png");
+        std::fs::rename(&image, folder.join("image.png")).expect("moved");
+        symlink("../image.png", &image).expect("a link in the folder");
+        read_listing("m", &model, &Files::default()).expect("through a link within");
+        let bin = folder.join("my data.bin");
+        let outside = scratch.0.join("data.bin");
+        std::fs::rename(&bin, &outside).expect("moved out");
+        symlink(&outside, &bin).expect("a link out");
+        let error = read_listing("m", &model, &Files::default()).expect_err("a link out");
+        assert_eq!(error.code(), "engine.bad_model", "{error:#}");
+        let message = format!("{error:#}");
+        assert!(message.contains("through a link"), "{message}");
+    }
 }
 
 #[test]
@@ -1286,6 +1304,38 @@ fn what_the_engine_doesnt_draw_or_that_isnt_gltf_is_refused_with_its_code() {
     }
 }
 
+/// A file of many empty nodes, 3 bytes each where a parsed one takes far more, is refused before
+/// its JSON is parsed; the count bounds what parsing takes, and a real model's counts little.
+#[test]
+fn a_model_s_json_is_counted_before_it_is_parsed() {
+    let nodes = "{},".repeat(100_000);
+    let text = format!(
+        r#"{{"asset":{{"version":"2.0"}},"nodes":[{}],"extras":"a \" ,{{"}}"#,
+        nodes.trim_end_matches(',')
+    );
+    let parsed: json::Gltf = serde_json::from_str(&text).expect("glTF's JSON");
+    let held = parsed.nodes.capacity() * size_of::<json::Node>();
+    let counted = parsed_size(text.as_bytes());
+    assert!(counted >= held, "{counted} counted, {held} held");
+    let read_with = |memory| {
+        read(
+            "m",
+            Path::new("m.gltf"),
+            |_, _| Ok(text.clone().into()),
+            memory,
+        )
+    };
+    let error = read_with(counted as u64 - 1).expect_err("past the memory");
+    assert_eq!(error.code(), "engine.unsupported_model", "{error}");
+    let why = "MiB to read, of its JSON parsed";
+    assert!(error.to_string().contains(why), "{error}");
+    let error = read_with(counted as u64).expect_err("no scene");
+    assert!(!error.to_string().contains(why), "{error}");
+    // A string's comma and brace don't count as a value and an object.
+    let quoted = parsed_size(br#"{"a \" ,{":1}"#);
+    assert_eq!(quoted, 2 * (json::LARGEST + 64) + 6);
+}
+
 #[test]
 fn a_buffers_file_is_read_no_further_than_its_byte_length_or_the_memory_left() {
     // The triangle's buffer in its own file, with bytes past its byteLength.
@@ -1315,12 +1365,13 @@ fn a_buffers_file_is_read_no_further_than_its_byte_length_or_the_memory_left() {
     assert_eq!(error.code(), "engine.bad_model");
     let message = error.to_string();
     assert!(message.contains("short of its byteLength"), "{message}");
-    // A byteLength past the memory allowed reads a byte past it.
-    let memory = length / 2;
+    // A byteLength past the memory left once the JSON is counted reads a byte past it.
+    let left = length / 2;
+    let memory = parsed_size(gltf.to_string().as_bytes()) as u64 + left;
     let (read, asked) = read_with(&longer, memory);
     let error = read.expect_err("a buffer past the memory");
     assert_eq!(error.code(), "engine.unsupported_model");
-    assert_eq!(asked, memory + 1);
+    assert_eq!(asked, left + 1);
 }
 
 /// The Fox's vertices, as the skin pass moves them in each pose its reach is found from, lie

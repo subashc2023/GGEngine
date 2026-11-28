@@ -33,6 +33,14 @@ struct Patrol {
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Leash(Entity);
 
+/// A list of entities, which a save leaves despawned ones out of.
+#[derive(Clone, Debug, PartialEq, crate::Component)]
+struct Herd(Vec<Entity>);
+
+/// Two entities, which a save can't leave one out of.
+#[derive(Clone, Debug, PartialEq, crate::Component)]
+struct Yoke([Entity; 2]);
+
 #[derive(Clone, Debug, PartialEq, crate::Reflect)]
 enum Mode {
     Idle,
@@ -758,6 +766,11 @@ fn a_save_refuses_what_a_load_would_and_says_where() {
     };
     let mut cases: Vec<(Entity, &str, &str)> = vec![
         (world.spawn(Leash(dead)), "ecs.no_entity", "Leash.0"),
+        (
+            world.spawn(Yoke([dead, dead])),
+            "ecs.no_entity",
+            "Yoke.0[0]",
+        ),
         (world.spawn(patrol(other)), "scene.outside", "Patrol.target"),
         (
             world.spawn(Kept {
@@ -829,10 +842,27 @@ fn a_save_refuses_what_a_load_would_and_says_where() {
         assert_eq!(noted, text);
         let id = world.id(patrolling).expect("alive");
         let told: Vec<_> = (gone.iter())
-            .map(|gone| (gone.entity, gone.component.as_str(), gone.to))
+            .map(|gone| (gone.entity, gone.component.as_str(), gone.to, gone.listed))
             .collect();
-        assert_eq!(told, [(id, "Patrol", dead)]);
+        assert_eq!(told, [(id, "Patrol", dead, false)]);
     }
+    // A list leaves its despawned entities out, noted; one of none left saves empty.
+    let member = world.spawn(Transform::IDENTITY);
+    let herd = world.spawn(Herd(vec![dead, member, dead]));
+    let (text, gone) = world.save_scene_noting(&[herd, member]).expect("saved");
+    let id = world.id(herd).expect("alive");
+    let told: Vec<_> = (gone.iter())
+        .map(|gone| (gone.entity, gone.component.as_str(), gone.to, gone.listed))
+        .collect();
+    assert_eq!(told, [(id, "Herd", dead, true), (id, "Herd", dead, true)]);
+    let mut loaded = world.scratch();
+    let roots = loaded.load_scene(&text).expect("it loads");
+    let herds = roots.iter().filter_map(|&root| loaded.get::<Herd>(root));
+    let lens: Vec<usize> = herds.map(|herd| herd.0.len()).collect();
+    assert_eq!(lens, [1], "{text}");
+    let none = world.spawn(Herd(vec![dead]));
+    let text = world.save_scene(&[none]).expect("saved");
+    assert!(text.contains("Herd: ([]),"), "{text}");
 }
 
 #[test]

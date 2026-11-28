@@ -94,9 +94,10 @@ pub(crate) struct Part {
     pub(crate) skin: Option<usize>,
 }
 
-/// The most memory, in bytes, reading a model may take: buffers, image files and decoded pixels
-/// (held until the loader decodes them), primitives' vertices, indices and names, parts, and
-/// while reading, accessors and the vertices of primitives made flat or split for MikkTSpace.
+/// The most memory, in bytes, reading a model may take: its JSON parsed, buffers, image files and
+/// decoded pixels (held until the loader decodes them), primitives' vertices, indices and names,
+/// parts, and while reading, accessors and the vertices of primitives made flat or split for
+/// MikkTSpace.
 ///
 /// The Amazon Lumberyard Bistro (2 GB of BC7 images, 4 million triangles) takes about 4.2 GiB at
 /// most. The limit stops a small file filling memory by naming data many times (one PNG as many
@@ -104,19 +105,25 @@ pub(crate) struct Part {
 pub(crate) const MAX_MEMORY: u64 = 8 << 30;
 
 /// Like [`read`] through [`Files::read`], from `from` (the disk or the game's package). Lists the
-/// files read, its own first, each once: those hot reload watches and a package holds.
+/// files read, its own first, each once: those hot reload watches and a package holds. A file it
+/// names that a link leads out of its folder can't be read ([`Files::read_within`]).
 pub(crate) fn read_listing(
     name: &str,
     path: &Path,
     from: &Files,
 ) -> Result<(Imported, Vec<PathBuf>)> {
     let files: RefCell<Vec<PathBuf>> = RefCell::default();
+    let folder = (path.parent()).filter(|folder| !folder.as_os_str().is_empty());
+    let folder = folder.unwrap_or(Path::new("."));
     let read_file = |file: &Path, most: u64| {
         let mut files = files.borrow_mut();
         if !files.iter().any(|read| read == file) {
             files.push(file.to_owned());
         }
-        from.read(file, most)
+        match file == path {
+            true => from.read(file, most),
+            false => from.read_within(file, folder, most),
+        }
     };
     let imported = read(name, path, read_file, MAX_MEMORY)?;
     Ok((imported, files.into_inner()))
@@ -146,6 +153,12 @@ pub(crate) fn read(
     // Version first: another version's fields may have other types.
     let versioned: json::Versioned = serde_json::from_slice(json).map_err(not_gltf)?;
     check_version(model, &versioned.asset)?;
+    let mut memory = Memory {
+        model,
+        held: 0,
+        most: memory,
+    };
+    memory.hold_for(parsed_size(json), "its JSON parsed")?;
     let gltf: json::Gltf = serde_json::from_slice(json).map_err(not_gltf)?;
 
     let read = |extension: &&String| READ_EXTENSIONS.contains(&extension.as_str());
@@ -181,16 +194,45 @@ pub(crate) fn read(
             ignored,
             ..Imported::default()
         },
-        memory: Memory {
-            model,
-            held: 0,
-            most: memory,
-        },
+        memory,
     };
     reader.scene()?;
     reader.animations()?;
     reader.reach()?;
     Ok(reader.imported)
+}
+
+/// The most memory parsing `json` into glTF's types can take, in bytes, counted before parsing it:
+/// serde_json would take some 64 times the text of a list of empty nodes. Each object counts as
+/// the largest type a list holds, each string as a list's or map's slot plus its bytes, and each
+/// value after a comma as a number, with room for a list's growth doubling them.
+///
+/// Bistro's 4.8 MB of JSON counts 20 MB, in 3 ms in a release build.
+fn parsed_size(json: &[u8]) -> usize {
+    /// A string in a list, or a key in a `BTreeMap` half full, with its share of the node.
+    const STRING: u64 = 64;
+    let (mut objects, mut strings, mut values, mut text) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let mut bytes = json.iter();
+    while let Some(&byte) = bytes.next() {
+        match byte {
+            b'{' => objects += 1,
+            b',' => values += 1,
+            b'"' => {
+                strings += 1;
+                while let Some(&byte) = bytes.next() {
+                    match byte {
+                        b'"' => break,
+                        b'\\' => _ = bytes.next(),
+                        _ => {}
+                    }
+                    text += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let slots = objects * json::LARGEST as u64 + strings * STRING + values * 8;
+    usize::try_from(slots.saturating_mul(2).saturating_add(text)).unwrap_or(usize::MAX)
 }
 
 /// What [`MAX_MEMORY`] counts as held by a read, and the most, in bytes.

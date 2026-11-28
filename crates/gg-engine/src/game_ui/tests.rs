@@ -344,6 +344,43 @@ fn a_hidden_node_takes_no_room() {
     assert!(state.laid.shown[0]);
 }
 
+/// A hidden node with `keep_room` takes the room it would take shown, so nothing beside it moves;
+/// it and what's under it show nothing and take no focus.
+#[test]
+fn a_hidden_node_may_keep_its_room() {
+    let kept = MENU
+        .replace(
+            r#"Button(name: "options","#,
+            r#"Button(name: "options", keep_room: true,"#,
+        )
+        .replace(r#"name: "corner","#, r#"name: "corner", keep_room: true,"#);
+    let mut state = laid(&kept, 1920.0);
+    let shown = ["menu", "options", "credits", "corner"].map(|name| rect(&state, name));
+    let mut fonts = Fonts::new(&mut Textures::default());
+    for name in ["options", "corner"] {
+        let node = state.named(name).expect("a node");
+        state.nodes[node].visible = false;
+    }
+    state.laid_for = None;
+    state.lay_out(&mut fonts, Vec2::new(1920.0, 1080.0));
+    assert_eq!(
+        ["menu", "options", "credits", "corner"].map(|name| rect(&state, name)),
+        shown,
+        "where they were shown"
+    );
+    let [x, y, ..] = shown[3];
+    assert_eq!(rect(&state, "inside"), [x, y, 0.0, 0.0]);
+    let [options, inside] = ["options", "inside"].map(|name| state.named(name).expect("a node"));
+    assert!(!state.laid.shown[options] && !state.laid.shown[inside]);
+    let down = Event::Key {
+        key: Key::ArrowDown,
+        pressed: true,
+        repeat: false,
+    };
+    let focused = state.send(&down, None, &Input::default());
+    assert_eq!(focused, Some(UiEvent::Focused("quit".into())), "past it");
+}
+
 /// Arrows move the focus to the nearest focusable button their way, past a disabled one, level
 /// ones first, and stop at the last. Tab goes in file order, wrapping; Shift+Tab back. A hidden
 /// button takes it no more.

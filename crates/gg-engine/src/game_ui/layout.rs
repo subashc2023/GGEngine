@@ -137,8 +137,8 @@ impl Laid {
 ///
 /// Fit, from the children up:
 /// - A text's is its text's box; an image's is its texture's size, a unit a pixel.
-/// - A container's is its visible children's: side by side in a row or column with `gap`
-///   between, or the largest for a stack or panel; plus its padding.
+/// - A container's is that of its children taking room: side by side in a row or column with
+///   `gap` between, or the largest for a stack or panel; plus its padding.
 /// - A fixed size replaces the fit.
 ///
 /// Rectangles, from the parent down:
@@ -151,6 +151,8 @@ impl Laid {
 /// - A fill is never less than its fit; a node larger than its parent's room overflows it.
 /// - A margin is room round a node, outside it.
 /// - A hidden node and what's under it take no room and have no size, at its parent's top left.
+/// - A hidden node with `keep_room` takes the room it would take shown; what's under it has no
+///   size, at its top left. Neither draws nor takes input.
 ///
 /// A list lays its children out as a column does, from its top whatever its alignment down,
 /// scrolled up by its scroll within what they reach past its room. One that fills its parent down
@@ -185,7 +187,7 @@ pub(crate) fn lay_out(nodes: &[Node], fonts: &mut Fonts, view: Vec2, laid: &mut 
     };
     for i in 0..count {
         if nodes[i].parent.is_none() {
-            laid.rects[i] = match laid.shown[i] {
+            laid.rects[i] = match nodes[i].takes_room() {
                 true => placed(&nodes[i], laid.fit[i], view, [Align::Center; 2]),
                 false => Rect::default(),
             };
@@ -226,7 +228,7 @@ pub(crate) fn lay_out(nodes: &[Node], fonts: &mut Fonts, view: Vec2, laid: &mut 
 /// The size node `i` fits to, its children's already in `fits` ([`lay_out`]).
 fn fit(nodes: &[Node], i: usize, fonts: &mut Fonts, fits: &[Vec2]) -> Vec2 {
     let node = &nodes[i];
-    if !node.visible {
+    if !node.takes_room() {
         return Vec2::ZERO;
     }
     // A fixed size skips measuring content, such as a text's shaping.
@@ -234,7 +236,7 @@ fn fit(nodes: &[Node], i: usize, fonts: &mut Fonts, fits: &[Vec2]) -> Vec2 {
         return Vec2::new(width, height);
     }
     let outside = |child: usize| fits[child] + nodes[child].margin * 2.0;
-    let visible = children(nodes, i).filter(|&child| nodes[child].visible);
+    let counted = children(nodes, i).filter(|&child| nodes[child].takes_room());
     let content = match node.kind {
         Kind::Text => fonts.measure(&node.text, &node.style(node.looks[0].text)),
         Kind::Button => {
@@ -244,13 +246,13 @@ fn fit(nodes: &[Node], i: usize, fonts: &mut Fonts, fits: &[Vec2]) -> Vec2 {
         Kind::Slider | Kind::Toggle | Kind::Dropdown | Kind::Field => widgets::fit(node, fonts),
         // A list that fills its parent down takes the room it's given and scrolls the rest.
         Kind::List if matches!(node.size[1], Size::Fill(_)) => {
-            let across = visible.map(|child| outside(child).x).fold(0.0, f32::max);
+            let across = counted.map(|child| outside(child).x).fold(0.0, f32::max);
             Vec2::new(across, 0.0) + node.padding * 2.0
         }
         Kind::Row | Kind::Column | Kind::List => {
             let axis = usize::from(node.kind != Kind::Row);
             let (mut along, mut across, mut count) = (0.0, 0.0_f32, 0_usize);
-            for child in visible {
+            for child in counted {
                 let size = outside(child);
                 along += size[axis];
                 across = across.max(size[1 - axis]);
@@ -263,7 +265,7 @@ fn fit(nodes: &[Node], i: usize, fonts: &mut Fonts, fits: &[Vec2]) -> Vec2 {
             content + node.padding * 2.0
         }
         Kind::Panel | Kind::Stack => {
-            visible.map(outside).fold(Vec2::ZERO, Vec2::max) + node.padding * 2.0
+            counted.map(outside).fold(Vec2::ZERO, Vec2::max) + node.padding * 2.0
         }
     };
     let mut fit = content;
@@ -308,7 +310,7 @@ fn placed(node: &Node, fit: Vec2, room: Rect, align: [Align; 2]) -> Rect {
 fn stack(nodes: &[Node], i: usize, laid: &mut Laid) {
     let room = laid.rects[i].inside(nodes[i].padding);
     for child in children(nodes, i) {
-        laid.rects[child] = match nodes[child].visible {
+        laid.rects[child] = match nodes[child].takes_room() {
             true => placed(&nodes[child], laid.fit[child], room, nodes[i].align),
             false => Rect {
                 at: room.at,
@@ -324,7 +326,7 @@ fn line(nodes: &[Node], i: usize, axis: usize, laid: &mut Laid) {
     let room = laid.rects[i].inside(node.padding);
     let across = 1 - axis;
     let (mut used, mut shares, mut count) = (0.0, 0.0, 0_usize);
-    for child in children(nodes, i).filter(|&child| nodes[child].visible) {
+    for child in children(nodes, i).filter(|&child| nodes[child].takes_room()) {
         count += 1;
         used += nodes[child].margin[axis] * 2.0;
         match nodes[child].size[axis] {
@@ -347,7 +349,7 @@ fn line(nodes: &[Node], i: usize, axis: usize, laid: &mut Laid) {
         for child in children(nodes, i) {
             let fit = laid.fit[child][axis];
             if let Size::Fill(share) = nodes[child].size[axis]
-                && nodes[child].visible
+                && nodes[child].takes_room()
                 && !laid.held[child]
                 && each * share < fit
             {
@@ -366,7 +368,7 @@ fn line(nodes: &[Node], i: usize, axis: usize, laid: &mut Laid) {
         Size::Fill(_) | Size::Fixed(_) | Size::Fit => laid.fit[child][axis],
     };
     let mut total = node.gap * count.saturating_sub(1) as f32;
-    for child in children(nodes, i).filter(|&child| nodes[child].visible) {
+    for child in children(nodes, i).filter(|&child| nodes[child].takes_room()) {
         total += along(child, laid) + nodes[child].margin[axis] * 2.0;
     }
     laid.reach[i] = total;
@@ -378,7 +380,7 @@ fn line(nodes: &[Node], i: usize, axis: usize, laid: &mut Laid) {
     let mut at = room.at[axis] + (room.size[axis] - total) * lead;
     for child in children(nodes, i) {
         let kid = &nodes[child];
-        if !kid.visible {
+        if !kid.takes_room() {
             laid.rects[child] = Rect {
                 at: room.at,
                 size: Vec2::ZERO,

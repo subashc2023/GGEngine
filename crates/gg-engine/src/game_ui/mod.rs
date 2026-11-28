@@ -134,6 +134,8 @@ pub(crate) struct Node {
     pub(crate) end: u32,
     pub(crate) parent: Option<u32>,
     pub(crate) visible: bool,
+    /// Whether it takes its room while hidden, drawing nothing, as a slot in a HUD's row does.
+    pub(crate) keeps_room: bool,
     pub(crate) disabled: bool,
     /// Across, then down.
     pub(crate) size: [Size; 2],
@@ -174,6 +176,11 @@ pub(crate) struct Node {
 }
 
 impl Node {
+    /// Whether it takes room in its parent's layout: visible, or hidden keeping its room.
+    fn takes_room(&self) -> bool {
+        self.visible || self.keeps_room
+    }
+
     /// How its text is drawn, in `color`.
     fn style(&self, color: Vec4) -> TextStyle {
         TextStyle {
@@ -820,7 +827,8 @@ impl GameUi {
     }
 
     /// Shows or hides the node named `name` and what's under it from now on, kept when the file is
-    /// read again. A hidden node takes no room, and a button or widget under it no focus or press.
+    /// read again. A hidden node takes no room, unless its file gives it `keep_room: true`, as a
+    /// HUD's slot does. A button or widget under it takes no focus or press.
     ///
     /// Fails with `ui.no_node` for a name no node has.
     pub fn set_visible(self, cx: &mut Context, name: &str, visible: bool) -> Result<()> {

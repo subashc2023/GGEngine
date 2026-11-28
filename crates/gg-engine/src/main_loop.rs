@@ -67,6 +67,7 @@ pub(crate) fn run_headless(
     let cached = pipelines.as_deref().map(pipeline_cache::load);
     let settings = Settings {
         pipeline_cache: cached.as_deref(),
+        pipeline_cache_file: pipelines.as_deref(),
         ..settings(app, args)
     };
     let renderer = Renderer::headless(&settings, width, height)?;
@@ -970,6 +971,7 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         half_size_occlusion: None,
         upload_budget: gg_renderer::DEFAULT_UPLOAD_BUDGET,
         pipeline_cache: None,
+        pipeline_cache_file: None,
         capture: args.capture,
     }
 }

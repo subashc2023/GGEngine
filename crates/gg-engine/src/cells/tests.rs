@@ -299,6 +299,32 @@ fn cells_come_in_near_a_viewer_and_go_out_keeping_what_they_held() {
     assert_eq!(cells.len(), 11, "nothing else: {cells:?}");
 }
 
+/// Aims at an entity, which may die.
+#[derive(Clone, Debug, PartialEq, crate::Component)]
+struct Sight(Option<Entity>);
+
+/// A cell going out whose entity aims at one despawned keeps it as aiming at none, and says so,
+/// as a save of the open scene's file does.
+#[test]
+fn a_cell_going_out_with_a_despawned_target_keeps_none_and_warns() {
+    let mut world = World::seeded(3);
+    let dead = world.spawn(());
+    world.despawn(dead).expect("alive");
+    let root = world.spawn(Sight(Some(dead)));
+    let logged = crate::testing::logged();
+    let cell = Cell(IVec3::ZERO);
+    assert_eq!(world.keep_cell(cell, &[root], true).expect("kept"), 1);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let warned = codes.iter().filter(|&code| code == "scene.gone_reference");
+    assert_eq!(warned.count(), 1, "{codes:?}");
+    let kept = &world.resource::<CellState>().expect("cells").kept[&cell];
+    assert!(
+        kept.texts[0].text.contains("Sight: (None),"),
+        "{}",
+        kept.texts[0].text
+    );
+}
+
 /// A cell that goes out as it came from its file keeps nothing and its file is no longer noted as
 /// come in, so the world holds only cells in and changed, not those a viewer crossed; it returns
 /// from its file. One changed keeps what it holds, and keeps it again as it goes out as it came

@@ -517,13 +517,15 @@ fn waiting(thread: libc::mach_port_t) -> bool {
     result == libc::KERN_SUCCESS && info.run_state == libc::TH_STATE_WAITING
 }
 
-/// Elsewhere a first sleep allocates nothing, and the OS's view isn't read.
+/// Elsewhere a first sleep allocates nothing, and the OS's view isn't read: its ID stands in.
 #[cfg(not(target_os = "macos"))]
-fn this_thread() {}
+fn this_thread() -> thread::ThreadId {
+    thread::current().id()
+}
 
 /// Holds for [`NAP`]: elsewhere a sleep the counted ticks catch allocates nothing.
 #[cfg(not(target_os = "macos"))]
-fn asleep((): (), _: Instant) -> bool {
+fn asleep(_: thread::ThreadId, _: Instant) -> bool {
     thread::sleep(NAP);
     true
 }

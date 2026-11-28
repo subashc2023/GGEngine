@@ -935,15 +935,16 @@ mod open_scene {
         }
         crate::ecs::write_scene(&path, &text)?;
         for gone in gone {
-            let (entity, component, to) = (gone.entity, gone.component, gone.to);
+            let (entity, component, to) = (gone.entity, &gone.component, gone.to);
             warn!(
                 code = "scene.gone_reference",
                 path = %path.display(),
                 %entity,
                 component,
                 "{}: entity {entity}'s `{component}` refers to entity {to}, which was despawned, \
-                 so the file holds `None` there",
-                path.display()
+                 so the file {}",
+                path.display(),
+                gone.saved_as()
             );
         }
         if sent {

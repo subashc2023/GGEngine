@@ -359,7 +359,7 @@ impl Renderer {
         }
         // Before the passes make their pipelines.
         if let Some(data) = settings.pipeline_cache {
-            device.load_pipeline_cache(data)?;
+            device.load_pipeline_cache(data, settings.pipeline_cache_file)?;
         }
         let format = match &output {
             Output::Window(swapchain) => swapchain.format(),

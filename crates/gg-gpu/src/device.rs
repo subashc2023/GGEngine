@@ -5,6 +5,7 @@ mod candidate;
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::mem::ManuallyDrop;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ash::prelude::VkResult;
@@ -601,12 +602,12 @@ impl Device {
     /// the same GPU and driver, whole. Other data starts it empty, logged at debug if it's another
     /// GPU's, driver's or engine's, and with a `gpu.pipeline_cache` warning if it's damaged (no
     /// driver is given damaged data, since drivers needn't survive it) or the driver fails to load
-    /// it, as when out of memory.
+    /// it, as when out of memory. The warning names `file`, where `data` was read from.
     ///
     /// # Panics
     ///
     /// If the device has a pipeline cache already.
-    pub fn load_pipeline_cache(&self, data: &[u8]) -> Result<bool> {
+    pub fn load_pipeline_cache(&self, data: &[u8], file: Option<&Path>) -> Result<bool> {
         let _zone = gg_core::zone!();
         assert!(
             self.pipeline_cache.get().is_none(),
@@ -623,7 +624,9 @@ impl Device {
                 warn!(
                     code = "gpu.pipeline_cache",
                     gpu = self.name,
-                    "The saved pipeline cache is damaged: {why}; pipelines are made anew"
+                    path = shown(file).as_deref(),
+                    "{} is damaged: {why}; pipelines are made anew",
+                    saved(file)
                 );
                 None
             }
@@ -643,8 +646,9 @@ impl Device {
                     warn!(
                         code = "gpu.pipeline_cache",
                         gpu = self.name,
-                        "The saved pipeline cache can't be loaded: {error:#}; pipelines are made \
-                         anew"
+                        path = shown(file).as_deref(),
+                        "{} can't be loaded: {error:#}; pipelines are made anew",
+                        saved(file)
                     );
                     payload = None;
                 }
@@ -1284,6 +1288,19 @@ fn renderdoc_on(instance: &Instance, physical: vk::PhysicalDevice) -> Option<&'s
         active |= tool.name_as_c_str() == Ok(c"RenderDoc");
     }
     active.then(capture::renderdoc).flatten()
+}
+
+/// `file` as a pipeline cache's warnings name it.
+fn shown(file: Option<&Path>) -> Option<String> {
+    file.map(|file| file.display().to_string())
+}
+
+/// What a pipeline cache's warning says it was: the file it was read from, if known.
+fn saved(file: Option<&Path>) -> String {
+    match file {
+        Some(file) => format!("The pipeline cache saved at {}", file.display()),
+        None => "The saved pipeline cache".to_owned(),
+    }
 }
 
 #[cfg(test)]

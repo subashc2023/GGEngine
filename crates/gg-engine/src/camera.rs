@@ -34,9 +34,10 @@ pub struct Camera {
     /// How it projects what's in front of it onto the view, fitted to the view's aspect ratio.
     pub projection: Projection,
     /// Whether the view uses it. Making one primary (Inspector checkbox, other operations)
-    /// unmakes the rest; undo restores them. If code or a scene makes several primary, the lowest
-    /// ID wins with a warning (`engine.camera_tie`), as scenes keep no order. None primary: the
-    /// default viewpoint.
+    /// unmakes the rest; undo restores them. An undo bringing back a primary camera unmakes those
+    /// made primary since. If code or a scene makes several primary, the lowest ID wins with a
+    /// warning (`engine.camera_tie`), as scenes keep no order. None primary: the default
+    /// viewpoint.
     pub primary: bool,
 }
 

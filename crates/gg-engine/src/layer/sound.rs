@@ -87,7 +87,8 @@ impl Context {
     /// Fails with `engine.bad_music` if the file can't be read, isn't a regular file, is over
     /// 64 MiB, or isn't WAV, Ogg Vorbis, FLAC or MP3 of one or two channels that states its rate
     /// and length and holds a frame whose first packet decodes. Later packets decode as it plays:
-    /// a failure there warns `audio.music_failed` and stops it.
+    /// a failure there warns `audio.music_failed` and stops it. A file decoding fewer frames than
+    /// it states plays silence to its stated end, warning `audio.music_short` once a play.
     pub fn add_music(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Music> {
         // `ping` says so, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
+use std::mem;
 
 use gg_core::{Error, Result};
 
@@ -23,15 +24,23 @@ const WORDS: [&str; 10] = [
 ];
 
 /// A reference a save left out: entity `entity`'s component `component` referred, in an
-/// `Option`, to `to`, which isn't alive.
-#[cfg_attr(
-    not(feature = "dev"),
-    allow(dead_code, reason = "only a development build's scene file saves warn")
-)]
+/// `Option` or a list, to `to`, which isn't alive.
 pub(crate) struct Gone {
     pub(crate) entity: EntityId,
     pub(crate) component: String,
     pub(crate) to: Entity,
+    /// Whether a list held it, which the save left it out of; else an `Option`, saved as `None`.
+    pub(crate) listed: bool,
+}
+
+impl Gone {
+    /// What the save did with it, for a warning: "holds `None` there".
+    pub(crate) fn saved_as(&self) -> &'static str {
+        match self.listed {
+            true => "leaves it out of the list",
+            false => "holds `None` there",
+        }
+    }
 }
 
 /// `roots`, and their descendants if `descendants`, as [`World::save_scene`] says, with the
@@ -374,13 +383,7 @@ impl Writer<'_> {
                     unreachable!("the guard matched an entity");
                 };
                 out.push_str("None");
-                let (entity, component) = self.at.expect("values are written in a component");
-                let component = component.to_owned();
-                self.gone.push(Gone {
-                    entity,
-                    component,
-                    to,
-                });
+                self.note_gone(to, false);
             }
             (Type::Option(inner), Value::Option(Some(value))) => {
                 if **value == Value::Opaque {
@@ -394,18 +397,34 @@ impl Writer<'_> {
                 out.push_str("[]");
             }
             (Type::List(inner) | Type::Array(inner, _), Value::List(items)) => {
-                out.push_str("[\n");
+                // A list leaves out entities despawned, as targets that died; an array can't.
+                let listed = matches!(ty, Type::List(_));
+                let mut opened = false;
                 for (i, item) in items.iter().enumerate() {
+                    if listed
+                        && let &Value::Entity(to) = item
+                        && self.world.id(to).is_none()
+                    {
+                        self.note_gone(to, true);
+                        continue;
+                    }
                     let at = |error| reflect::within(error, &format!("[{i}]"));
                     if *item == Value::Opaque {
                         return Err(at(opaque_part()));
+                    }
+                    if !mem::replace(&mut opened, true) {
+                        self.out.push_str("[\n");
                     }
                     pad(&mut self.out, indent + 1);
                     self.value(inner, item, indent + 1, depth + 1).map_err(at)?;
                     self.out.push_str(",\n");
                 }
-                pad(&mut self.out, indent);
-                self.out.push(']');
+                if opened {
+                    pad(&mut self.out, indent);
+                    self.out.push(']');
+                } else {
+                    self.out.push_str("[]");
+                }
             }
             (&Type::Named(index), Value::Struct(given)) => {
                 let Shape::Struct { fields, tuple } = &types.info(index).shape else {
@@ -492,6 +511,18 @@ impl Writer<'_> {
         pad(&mut self.out, indent);
         self.out.push(')');
         Ok(())
+    }
+
+    /// Notes that the value being written refers to `to`, which isn't alive: in a list if
+    /// `listed`, else in an `Option`.
+    fn note_gone(&mut self, to: Entity, listed: bool) {
+        let (entity, component) = self.at.expect("values are written in a component");
+        self.gone.push(Gone {
+            entity,
+            component: component.to_owned(),
+            to,
+            listed,
+        });
     }
 
     fn reference(&mut self, entity: Entity) -> Result<()> {

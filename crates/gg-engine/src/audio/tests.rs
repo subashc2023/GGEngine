@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use kira::Frame;
 use kira::backend::mock::{MockBackend, MockBackendSettings};
 use kira::sound::streaming::Decoder;
 use kira::track::TrackPlaybackState;
@@ -263,7 +264,7 @@ fn a_sound_longer_than_a_sound_holds_is_refused() {
 #[test]
 fn music_decodes_alike_after_seeking_back_as_a_loop_does() {
     let bytes = include_bytes!("../../tests/audio/tone.ogg");
-    let mut stream = Stream::new(bytes.as_slice().into()).expect("Ogg Vorbis");
+    let mut stream = Stream::new(bytes.as_slice().into(), "tone").expect("Ogg Vorbis");
     assert_eq!((stream.decoding.rate, stream.frames), (48_000, 24_000));
     let mut passes = Vec::new();
     for _ in 0..2 {
@@ -282,6 +283,36 @@ fn music_decodes_alike_after_seeking_back_as_a_loop_does() {
         passes.push((start, frames));
     }
     assert!(passes[0] == passes[1], "the second pass decodes otherwise");
+}
+
+/// Music whose file states more frames than its packets decode plays silence to its stated end,
+/// as kira asks for, where it gave kira's thread nothing and spun it; seeked back, it plays from
+/// the start again.
+#[test]
+fn music_shorter_than_it_says_plays_silence_to_its_end() {
+    let bytes = include_bytes!("../../tests/audio/tone.ogg");
+    let stream = Stream::new(bytes.as_slice().into(), "tone").expect("Ogg Vorbis");
+    // 24,000 frames decode.
+    let mut stream = Stream {
+        frames: 30_000,
+        ..stream
+    };
+    for _ in 0..2 {
+        assert_eq!(stream.seek(0).expect("a seek to the start"), 0);
+        let mut frames = Vec::new();
+        for _ in 0..1_000 {
+            frames.extend(stream.decode().expect("frames"));
+            if frames.len() >= stream.frames {
+                break;
+            }
+        }
+        assert_eq!(frames.len(), 30_000);
+        assert!(frames[..24_000].iter().any(|&frame| frame != Frame::ZERO));
+        assert!(frames[24_000..].iter().all(|&frame| frame == Frame::ZERO));
+        // At its end, still a frame, as kira would spin on none.
+        assert_eq!(stream.decode().expect("silence").len(), 1);
+    }
+    assert!(stream.short, "warned");
 }
 
 /// A codec that wraps another and counts packets, but panics past the first, as symphonia's can
@@ -325,7 +356,7 @@ impl AudioDecoder for Panicking {
 #[test]
 fn music_whose_decoder_panics_as_it_plays_fails() {
     let bytes = include_bytes!("../../tests/audio/tone.ogg");
-    let stream = Stream::new(bytes.as_slice().into()).expect("Ogg Vorbis");
+    let stream = Stream::new(bytes.as_slice().into(), "tone").expect("Ogg Vorbis");
     let decoded = Arc::new(AtomicU32::new(0));
     let codec = Box::new(Panicking(stream.decoding.codec, decoded.clone()));
     let decoding = Decoding {

@@ -638,7 +638,7 @@ impl<B: Backend> Audio<B> {
             return None;
         };
         let (name, encoded) = &self.music[music.0 as usize];
-        let stream = Stream::new(encoded.bytes.clone());
+        let stream = Stream::new(encoded.bytes.clone(), name);
         let stream = stream.expect("a music's bytes probe as they did as they were read");
         let at = at % (encoded.frames as f64 / f64::from(stream.decoding.rate));
         let data = StreamingSoundData::from_decoder(stream)

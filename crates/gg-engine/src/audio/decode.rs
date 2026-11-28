@@ -19,6 +19,7 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::units::Timestamp;
+use tracing::warn;
 
 use crate::package::Files;
 
@@ -142,7 +143,7 @@ pub(crate) fn read_music(name: &str, path: &Path, files: &Files) -> Result<Encod
         ))
     };
     let check = || {
-        let mut stream = Stream::new(bytes.clone()).map_err(undecoded)?;
+        let mut stream = Stream::new(bytes.clone(), name).map_err(undecoded)?;
         if stream.frames == 0 {
             return Err(bad("holds no audio".to_owned()));
         }
@@ -218,21 +219,53 @@ pub(super) struct Stream {
     pub(super) decoding: Decoding,
     /// As its file says.
     pub(super) frames: usize,
+    /// The frame the next decode starts at, as kira counts: where the last seek landed, plus the
+    /// frames decoded since.
+    pub(super) at: usize,
+    /// The music's, for `audio.music_short`.
+    pub(super) name: Box<str>,
+    /// Whether it warned that its file decodes fewer frames than it says, as once a play.
+    pub(super) short: bool,
     /// After a decoder panic the stream decodes no more.
     pub(super) panicked: bool,
 }
 
+/// The most frames of silence a decode gives past a file's last packet.
+const SILENCE: usize = 4_096;
+
 impl Stream {
     /// A stream of `bytes` ([`Decoding::new`]) whose file says its frames, as kira's stream needs.
-    pub(super) fn new(bytes: Arc<[u8]>) -> Result<Self, FromFileError> {
+    pub(super) fn new(bytes: Arc<[u8]>, name: &str) -> Result<Self, FromFileError> {
         let decoding = Decoding::new(bytes)?;
         let frames = decoding.frames.ok_or(FromFileError::UnknownDuration)?;
         let frames = usize::try_from(frames).map_err(|_| FromFileError::UnknownDuration)?;
         Ok(Self {
             decoding,
             frames,
+            at: 0,
+            name: name.into(),
+            short: false,
             panicked: false,
         })
+    }
+
+    /// Silence from where the file's packets ran out to the frames it says, at most [`SILENCE`] at
+    /// a time. kira asks for frames until its frame index is reached and would spin forever on
+    /// none, so this gives a frame even at the end.
+    fn silence(&mut self) -> Vec<Frame> {
+        if !self.short {
+            self.short = true;
+            let (name, frames, at) = (&self.name, self.frames, self.at);
+            warn!(
+                code = "audio.music_short",
+                music = &**name,
+                frames,
+                decoded = at,
+                "Music {name:?} says it holds {frames} frames but decodes {at}: the rest plays \
+                 as silence"
+            );
+        }
+        vec![Frame::ZERO; self.frames.saturating_sub(self.at).clamp(1, SILENCE)]
     }
 
     /// Runs `decode` on kira's thread, which catches no panic. A symphonia panic past the first
@@ -270,10 +303,12 @@ impl Decoder for Stream {
     }
 
     fn decode(&mut self) -> Result<Vec<Frame>, FromFileError> {
-        self.caught(|stream| match stream.decoding.decode()? {
+        let decoded = self.caught(|stream| match stream.decoding.decode()? {
             Some(buffer) => frames(&buffer),
-            None => Ok(Vec::new()),
-        })
+            None => Ok(stream.silence()),
+        })?;
+        self.at += decoded.len();
+        Ok(decoded)
     }
 
     fn seek(&mut self, index: usize) -> Result<usize, FromFileError> {
@@ -286,7 +321,8 @@ impl Decoder for Stream {
             // Else the codec runs on from what it decoded before the seek.
             stream.decoding.codec.reset();
             let at = usize::try_from(seeked.actual_ts.get()).unwrap_or(0);
-            Ok(at.min(stream.frames))
+            stream.at = at.min(stream.frames);
+            Ok(stream.at)
         })
     }
 }

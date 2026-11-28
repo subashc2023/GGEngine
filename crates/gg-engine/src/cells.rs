@@ -720,7 +720,22 @@ impl World {
         // A cell that came with roots and goes with none saves as a scene of none.
         let text = match (roots, came_as) {
             ([], None) => None,
-            (roots, _) => Some(self.save_scene(roots)?),
+            (roots, _) => {
+                let (text, gone) = self.save_scene_noting(roots)?;
+                for gone in gone {
+                    let (entity, component, to) = (gone.entity, &gone.component, gone.to);
+                    warn!(
+                        code = "scene.gone_reference",
+                        %cell,
+                        %entity,
+                        component,
+                        "Cell {cell}: entity {entity}'s `{component}` refers to entity {to}, which \
+                         was despawned, so the text the cell keeps {}",
+                        gone.saved_as()
+                    );
+                }
+                Some(text)
+            }
         };
         let unchanged = came_as.is_some() && came_as == text.as_deref().map(text_digest);
         for &root in roots {

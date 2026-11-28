@@ -200,6 +200,10 @@ pub(super) struct Inverse {
     /// Its world's serial.
     world: u64,
     undo: Undo,
+    /// The entities whose exclusive fields were true as it was made or last applied, by
+    /// component, in order: one made true since is made false where applying it makes another
+    /// true ([`World::exclude_again`]).
+    trues: Vec<(ComponentId, EntityId)>,
 }
 
 enum Undo {
@@ -297,6 +301,8 @@ impl World {
     /// drew. Refused, it changes nothing ([`Operation`]).
     pub(super) fn apply(&mut self, operation: &mut Operation) -> Result<Inverse> {
         let _zone = gg_core::zone!();
+        // A link may bring a prefab's entities whose exclusive fields are true.
+        let before = matches!(operation, Operation::Link { .. }).then(|| self.exclusive_trues());
         let undo = self.applied(operation)?;
         // Written in so `exclude`, the Inspector's pick, and the log's and menus' names find
         // what a create or duplicate made.
@@ -307,11 +313,86 @@ impl World {
             (Operation::Duplicate { copies, .. }, Undo::Uncreate(made)) => copies.clone_from(made),
             _ => {}
         }
-        let undo = self.exclude(operation, undo);
+        let mut undo = self.exclude(operation, undo);
+        if let Some(before) = before {
+            self.exclude_again(&before, &[], &mut undo);
+        }
         Ok(Inverse {
             world: self.serial,
             undo,
+            trues: self.true_ids(),
         })
+    }
+
+    /// Each entity whose exclusive field is true, with its component type.
+    fn exclusive_trues(&self) -> HashSet<(ComponentId, Entity)> {
+        let mut trues = HashSet::new();
+        for (id, field) in self.components.exclusives() {
+            let name = self.components.name(id);
+            let holding = self.entities(Some(name)).expect("registered");
+            for entity in holding {
+                if let Ok(Value::Bool(true)) = self.get_field(entity, name, field) {
+                    trues.insert((id, entity));
+                }
+            }
+        }
+        trues
+    }
+
+    /// [`exclusive_trues`](Self::exclusive_trues) by ID, in order.
+    fn true_ids(&self) -> Vec<(ComponentId, EntityId)> {
+        let trues = self.exclusive_trues().into_iter();
+        let mut ids: Vec<_> = trues
+            .map(|(id, entity)| (id, self.id(entity).expect("alive")))
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Where what `undo` just did made an exclusive field true on an entity, as a delete undone
+    /// or a link does, makes it false on each other entity it was true on `before`, unless
+    /// `kept` holds it, and wraps `undo` so that its reverse makes them true again. An undo keeps
+    /// those true as its operation was applied, so it gives back what code made several; an
+    /// entity made true since, by another author or code, is made false.
+    fn exclude_again(
+        &mut self,
+        before: &HashSet<(ComponentId, Entity)>,
+        kept: &[(ComponentId, EntityId)],
+        undo: &mut Undo,
+    ) {
+        let after = self.exclusive_trues();
+        let made: HashSet<ComponentId> = (after.difference(before)).map(|&(id, _)| id).collect();
+        if made.is_empty() {
+            return;
+        }
+        // In ID order, as peers apply alike.
+        let mut others: Vec<(ComponentId, EntityId, Entity)> = (before.intersection(&after))
+            .filter(|(id, _)| made.contains(id))
+            .map(|&(id, entity)| (id, self.id(entity).expect("alive"), entity))
+            .filter(|&(id, entity, _)| kept.binary_search(&(id, entity)).is_err())
+            .collect();
+        others.sort_unstable_by_key(|&(id, entity, _)| (id, entity));
+        let mut excluded = Vec::new();
+        for (id, _, entity) in others {
+            let name = self.components.name(id).to_owned();
+            let field = self.components.exclusive(id).expect("an exclusive field");
+            let set = self.set_field(entity, &name, field, &Value::Bool(false));
+            set.expect("a `bool` of a component it has");
+            excluded.push(Excluded {
+                entity: self.id(entity).expect("alive"),
+                component: name.into(),
+                field,
+            });
+        }
+        if excluded.is_empty() {
+            return;
+        }
+        let undone = mem::replace(undo, Undo::Uncreate(Vec::new()));
+        *undo = Undo::Exclusive {
+            undo: Box::new(undone),
+            excluded,
+            to: true,
+        };
     }
 
     /// The sets, run ahead of a delete `operation`, that clear to `None` each field
@@ -379,7 +460,11 @@ impl World {
     pub(super) fn undo(&mut self, inverse: &mut Inverse) -> Result<()> {
         let _zone = gg_core::zone!();
         self.check_world(inverse)?;
-        self.revert(&mut inverse.undo, false)
+        let before = self.exclusive_trues();
+        self.revert(&mut inverse.undo, false)?;
+        self.exclude_again(&before, &inverse.trues, &mut inverse.undo);
+        inverse.trues = self.true_ids();
+        Ok(())
     }
 
     /// Like [`undo`](Self::undo), but puts a set's kept component back whole and unchecked. For
@@ -390,7 +475,9 @@ impl World {
     pub(super) fn roll_back(&mut self, inverse: &mut Inverse) -> Result<()> {
         let _zone = gg_core::zone!();
         self.check_world(inverse)?;
-        self.revert(&mut inverse.undo, true)
+        self.revert(&mut inverse.undo, true)?;
+        inverse.trues = self.true_ids();
+        Ok(())
     }
 
     /// Fails with `ops.other_world` if `inverse` isn't this world's.
@@ -657,10 +744,14 @@ impl World {
     /// Drops `inverse`, never to be applied: if this world's, the slots it keeps are freed and
     /// their IDs let go, so its entities are gone for good.
     pub(super) fn release(&mut self, inverse: Inverse) {
-        if inverse.world != self.serial {
-            return;
+        self.let_go_of(inverse.world, inverse.undo);
+    }
+
+    /// [`release`](Self::release)s an inverse of world `world` holding `undo`.
+    fn let_go_of(&mut self, world: u64, undo: Undo) {
+        if world == self.serial {
+            self.let_go(undo);
         }
-        self.let_go(inverse.undo);
     }
 
     /// Merges `later` (a later set of the same field joining its gesture) into `inverse` (a
@@ -668,12 +759,13 @@ impl World {
     /// the gesture makes them true. The rest of `later` is let go; the first set's inverse
     /// covers it.
     pub(super) fn join(&mut self, inverse: &mut Inverse, later: Inverse) {
-        let Inverse { world, undo } = later;
+        let Inverse { world, undo, trues } = later;
+        inverse.trues = trues;
         let Undo::Exclusive { undo, excluded, .. } = undo else {
-            self.release(Inverse { world, undo });
+            self.let_go_of(world, undo);
             return;
         };
-        self.release(Inverse { world, undo: *undo });
+        self.let_go_of(world, *undo);
         match &mut inverse.undo {
             Undo::Exclusive {
                 excluded: before, ..
@@ -1951,6 +2043,7 @@ impl Inverse {
         Inverse {
             world: self.world,
             undo: copied(&self.undo),
+            trues: self.trues.clone(),
         }
     }
 

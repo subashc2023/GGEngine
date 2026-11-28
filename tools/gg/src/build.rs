@@ -2,12 +2,13 @@
 //! what `gg run` and `gg ship` need of a package, and whether a project's game is the package
 //! beside its manifest. Each runs cargo in a given directory, else `gg`'s own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use gg_api::Failure;
 use serde_json::Value;
@@ -158,13 +159,25 @@ fn read_messages(lines: impl Iterator<Item = String>, mut show: impl FnMut(&str)
     said
 }
 
-/// The directory cargo builds the workspace into.
+/// The directory cargo builds the workspace into, asked of `cargo metadata` once a process for
+/// each directory: `gg mcp` would ask at each call, ~20 ms on an M3 Pro.
 ///
 /// # Errors
 ///
 /// - `gg.cargo`: cargo can't say, as outside a workspace.
 pub(crate) fn target_dir(dir: Option<&Path>) -> Result<PathBuf, Failure> {
-    target_of(&metadata(false, dir)?)
+    static FOUND: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+    let found = || FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    let asked = match dir {
+        Some(dir) => dir.to_owned(),
+        None => std::env::current_dir().unwrap_or_default(),
+    };
+    if let Some(target) = found().get(&asked) {
+        return Ok(target.clone());
+    }
+    let target = target_of(&metadata(false, dir)?)?;
+    found().insert(asked, target.clone());
+    Ok(target)
 }
 
 /// `cargo metadata` in `dir`: the workspace and, with `deps`, its dependencies and their

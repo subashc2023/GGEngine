@@ -209,6 +209,7 @@ enum RawNode {
 struct Fields {
     name: Option<NodeName>,
     visible: Option<bool>,
+    keep_room: Option<bool>,
     width: Option<RawSize>,
     height: Option<RawSize>,
     margin: Option<(Units, Units)>,
@@ -420,6 +421,7 @@ fn build(kind: Kind, fields: Fields) -> std::result::Result<Built, (&'static str
     let Fields {
         name,
         visible,
+        keep_room,
         width,
         height,
         margin,
@@ -574,6 +576,7 @@ fn build(kind: Kind, fields: Fields) -> std::result::Result<Built, (&'static str
         end: 0,
         parent: None,
         visible: visible.unwrap_or(true),
+        keeps_room: keep_room.unwrap_or(false),
         disabled: disabled.unwrap_or(false),
         size,
         margin,

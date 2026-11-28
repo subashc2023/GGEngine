@@ -373,6 +373,25 @@ impl Files {
         self.read_as(path, Kind::File, most)
     }
 
+    /// Like [`read`](Self::read), but refuses a file on the disk that a link leads out of
+    /// `folder`, as a model's buffers and images may not leave its folder. A package holds no
+    /// links.
+    pub(crate) fn read_within(&self, path: &Path, folder: &Path, most: u64) -> io::Result<Vec<u8>> {
+        if self.package.is_none() {
+            let (file, within) = (path.canonicalize()?, folder.canonicalize()?);
+            if !file.starts_with(&within) {
+                let message = format!(
+                    "{} leads out of {} through a link, to {}",
+                    path.display(),
+                    folder.display(),
+                    file.display()
+                );
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
+            }
+        }
+        self.read(path, most)
+    }
+
     /// Reads the first `most` bytes of what the package holds of `kind` for the file at `path`,
     /// like [`Package::read`]. Without a package, reads the file from the disk as it is, whatever
     /// `kind` says.

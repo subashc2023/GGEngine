@@ -69,7 +69,7 @@ fn main() -> ExitCode {
         frames_that_began_none_leave_the_device_to_another,
         refused_texture_slots_leak_nothing,
         passes_refuse_what_the_device_cant_draw,
-        pipeline_caches_load_what_this_gpu_saved_whole,
+        pipeline_caches_load_what_this_gpu_saved_whole(&log),
         captures_are_refused_without_renderdoc,
         validation_errors_reach_the_json_log(&log),
     );
@@ -2666,22 +2666,31 @@ fn passes_refuse_what_the_device_cant_draw() {
 /// loads; changed or cut short, it doesn't, and no driver is given it, so validation is silent. A
 /// device loads one cache. The header's unit tests cover another GPU's data, and the renderer's GPU
 /// tests drivers filling caches as pipelines are made.
-fn pipeline_caches_load_what_this_gpu_saved_whole() {
+fn pipeline_caches_load_what_this_gpu_saved_whole(log: &Path) {
     let instance = instance();
     let validation = instance.validation();
     let device = || device(&instance);
     let first = device();
     assert_eq!(first.pipeline_cache().expect("no cache"), None);
-    assert!(!first.load_pipeline_cache(&[]).expect("an empty cache"));
+    assert!(
+        !first
+            .load_pipeline_cache(&[], None)
+            .expect("an empty cache")
+    );
     let saved = first.pipeline_cache().expect("the cache's data");
     let saved = saved.expect("a cache");
     let message = panics(|| {
-        let _ = first.load_pipeline_cache(&saved);
+        let _ = first.load_pipeline_cache(&saved, None);
     });
     assert!(message.contains("cache once"), "{message}");
     drop(first);
 
-    let loads = |data: &[u8]| device().load_pipeline_cache(data).expect("a cache");
+    let file = Path::new("cut short/pipelines.bin");
+    let loads = |data: &[u8]| {
+        device()
+            .load_pipeline_cache(data, Some(file))
+            .expect("a cache")
+    };
     assert!(loads(&saved), "whole");
     let mut changed = saved.clone();
     *changed.last_mut().expect("data") ^= 1;
@@ -2690,6 +2699,19 @@ fn pipeline_caches_load_what_this_gpu_saved_whole() {
 
     drop(instance);
     check(&validation);
+    let log = std::fs::read_to_string(log).expect("the JSON log");
+    let named = (log.lines())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .any(|event| {
+            event["code"] == "gpu.pipeline_cache"
+                && event["path"] == file.display().to_string()
+                && (event["message"].as_str()).is_some_and(|text| text.contains("cut short/"))
+        });
+    assert!(
+        named,
+        "no `gpu.pipeline_cache` warning names {}",
+        file.display()
+    );
 }
 
 /// Asks a device to capture its work, which only RenderDoc's layer does: the tests turn it off

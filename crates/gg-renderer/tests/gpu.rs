@@ -283,6 +283,7 @@ fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
         half_size_occlusion: None,
         upload_budget: DEFAULT_UPLOAD_BUDGET,
         pipeline_cache: None,
+        pipeline_cache_file: None,
         capture: None,
     }
 }

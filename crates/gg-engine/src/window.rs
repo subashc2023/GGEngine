@@ -269,6 +269,7 @@ impl Handler<'_> {
             .unwrap_or_default();
         let settings = Settings {
             pipeline_cache: Some(&pipelines),
+            pipeline_cache_file: self.pipelines.as_deref(),
             ..settings(self.app, self.args)
         };
         let renderer = Renderer::windowed(&settings, window.clone(), size.width, size.height)?;

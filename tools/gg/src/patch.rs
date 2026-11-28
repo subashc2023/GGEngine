@@ -2567,7 +2567,7 @@ mod tests {
                       starts";
         assert!(matches!(now(), Diff::Rebuild(file, why) if file == path && why == starts));
         // One a type uses, which a restart in place carries.
-        write("game/src/consts.rs", &consts.replace("3;", "4;"));
+        write("game/src/consts.rs", &consts.replace("3;", "12;"));
         let typed = classify::IN_A_TYPE;
         assert!(matches!(now(), Diff::Restart(file, why, ..) if file == path && why == typed));
         let _ = fs::remove_dir_all(&root);

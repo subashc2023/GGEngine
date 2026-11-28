@@ -3,6 +3,36 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
+/// The size of the largest type a list holds, in bytes: the most an object of the file takes.
+pub(super) const LARGEST: usize = {
+    let sizes = [
+        size_of::<Scene>(),
+        size_of::<Node>(),
+        size_of::<Skin>(),
+        size_of::<Animation>(),
+        size_of::<AnimationChannel>(),
+        size_of::<AnimationSampler>(),
+        size_of::<Mesh>(),
+        size_of::<Primitive>(),
+        size_of::<Accessor>(),
+        size_of::<BufferView>(),
+        size_of::<Buffer>(),
+        size_of::<Material>(),
+        size_of::<Texture>(),
+        size_of::<Sampler>(),
+        size_of::<Image>(),
+        size_of::<Light>(),
+    ];
+    let (mut largest, mut i) = (0, 0);
+    while i < sizes.len() {
+        if sizes[i] > largest {
+            largest = sizes[i];
+        }
+        i += 1;
+    }
+    largest
+};
+
 /// The only field that a file of any glTF version is sure to have of the same type.
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]

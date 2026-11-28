@@ -788,6 +788,57 @@ fn an_operation_that_makes_an_exclusive_field_true_makes_it_false_on_every_other
     }
 }
 
+/// An undo or redo that lights a lamp again puts out each lit since, by another author or code,
+/// and its own undo lights them again. Those lit as its operation applied stay lit, as the test
+/// above shows.
+#[test]
+fn an_undo_that_makes_an_exclusive_field_true_again_makes_it_false_on_those_made_true_since() {
+    let (mut world, [a, b, c], _) = lamps();
+    let light = |world: &mut World, lamp, lit| {
+        let set = world.set_field(lamp, "Lamp", "lit", &Value::Bool(lit));
+        set.expect("a lamp");
+    };
+    let lit_of = |world: &World, lamps: &[Entity]| -> Vec<bool> {
+        let lit = lamps
+            .iter()
+            .map(|&lamp| world.get::<Lamp>(lamp).map(|lamp| lamp.lit));
+        lit.map(|lit| lit.expect("a lamp")).collect()
+    };
+    light(&mut world, b, false);
+    // A delete takes lit a; code lights c; undoing the delete puts c out, and back.
+    let mut delete = Operation::Delete {
+        entity: world.id(a).expect("alive"),
+    };
+    let mut inverse = world.apply(&mut delete).expect("deleted");
+    light(&mut world, c, true);
+    world.undo(&mut inverse).expect("undone");
+    assert_eq!(lit_of(&world, &[a, b, c]), [true, false, false]);
+    world.undo(&mut inverse).expect("redone");
+    assert_eq!(lit_of(&world, &[b, c]), [false, true]);
+    world.undo(&mut inverse).expect("undone again");
+    assert_eq!(lit_of(&world, &[a, b, c]), [true, false, false]);
+    world.release(inverse);
+
+    // Lighting c puts a out; undone, code lights b; redoing it puts b out too, and back.
+    let mut set = Operation::Set {
+        entity: world.id(c).expect("alive"),
+        component: "Lamp".into(),
+        path: "lit".to_owned(),
+        value: Value::Bool(true),
+    };
+    let mut inverse = world.apply(&mut set).expect("set");
+    assert_eq!(lit_of(&world, &[a, b, c]), [false, false, true]);
+    world.undo(&mut inverse).expect("undone");
+    assert_eq!(lit_of(&world, &[a, b, c]), [true, false, false]);
+    light(&mut world, b, true);
+    world.undo(&mut inverse).expect("redone");
+    assert_eq!(lit_of(&world, &[a, b, c]), [false, false, true]);
+    world.undo(&mut inverse).expect("undone again");
+    assert_eq!(lit_of(&world, &[a, b, c]), [true, true, false]);
+    world.release(inverse);
+    check_ids(&world);
+}
+
 /// An undo that would relight a lamp since gone or no longer a lamp is refused, changing nothing.
 #[test]
 fn an_undo_that_would_set_an_exclusive_field_again_where_it_cant_is_refused_whole() {

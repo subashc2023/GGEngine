@@ -1,6 +1,7 @@
 //! The plain data a renderer is given each frame and at its start, and what it reports back.
 
 use std::num::NonZeroU64;
+use std::path::Path;
 
 use gg_core::math::DVec3;
 
@@ -341,6 +342,8 @@ pub struct Settings<'a> {
     /// data starts it empty, as `Device::load_pipeline_cache` says. `None` makes pipelines without
     /// one.
     pub pipeline_cache: Option<&'a [u8]>,
+    /// The file `pipeline_cache` was read from, which its warnings name.
+    pub pipeline_cache_file: Option<&'a Path>,
     /// Capture this frame through RenderDoc, counting rendered frames from 1, and log the capture's
     /// path. RenderDoc's layer must be active, as under `renderdoccmd capture`, or the renderer
     /// doesn't start (`renderer.no_renderdoc`).

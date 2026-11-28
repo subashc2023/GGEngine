@@ -17,7 +17,7 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 | Culling shaders underuse the GPU: `offsets_main` scans each run on one thread (~12,500 reads for 100,000 instances), and `meshlets_main` gives a small mesh's meshlets a whole 64-thread round (not measured) | A workgroup scan; fill a round with several instances' meshlets | A profile shows culling, with long runs or small meshes |
 | Without mesh shaders (AMD's iGPU, KosmicKrisp), each kept meshlet draws unindexed: 372 vertex shader runs for 124 triangles, ~6 times an indexed draw | Have culling write kept triangles as indices, drawn indexed | A target lacks mesh shaders and its vertex work costs |
 | On an M3 Pro under KosmicKrisp, one Bistro's frame takes 8.7 ms at 1280×720 and 26 at 3024×1890, a Retina screen's; the 16 Bistros' 9.8 at 720p, where the RTX 4090's take 1.6. Nearly all is the GPU's: about 5 ms, plus 4.3 a million pixels up to 1080p and less past it, where ambient occlusion halves its size. Frames slow by a fifth over a long run. Metal System Trace splits a Retina frame, once the image sky has loaded: view shading 8.8 ms, ambient occlusion 2, TAA 5, bloom 2, the four shadow cascades 2.2, the opaque visibility pass 2.5. Of view shading's, by taking each part out: Bistro's 96 point lights 3, finding each pixel's triangle through its chain of loads 2.2, the sun's shadow 1.2, the sky's light 0.8, the material's textures 0.8. Its spill, 128 bytes a pixel, costs no measured time: halved, the time held. Of TAA's: what each offset drew 0.5, the flicker test 0.4, the history's filter 0.25, the 3 by 3 pixels 0.9 past the center's own; without them all, 1.8. Its loads cost, not its images: writing one of the view's size took 0.04. A render scale of 0.5 takes the Retina frame to 12 ms | TAA resolving at the render scale into the view's size. View shading's parts are 1 to 3 ms each: clusters four times finer took 0.16 ms off the point lights | A 3D game targets Macs |
-| Each `gg` command and `gg mcp` call runs `cargo metadata` to find the sessions folder: ~20 ms on an M3 Pro, of the 40 to 60 a call with no game takes | Find it once per `gg mcp`, or from `CARGO_TARGET_DIR` and Cargo's config | A platform's `cargo metadata` takes much longer, or agents' calls come many a second |
+| Each `gg` command runs `cargo metadata` to find the sessions folder: ~20 ms on an M3 Pro, of the 40 to 60 a call with no game takes. `gg mcp` asks once | Find it from `CARGO_TARGET_DIR` and Cargo's config | A platform's `cargo metadata` takes much longer, or agents run `gg` many times a second |
 | A first `gg fetch`, or one after the target directory's record is lost, hashes every listed file with gg's unoptimized SHA-256: 98 s for the showcase's 2.1 GB on an M3 Pro. Later ones skip files whose size and time match the record | Build gg's hash optimized | Fresh checkouts fetch often |
 | Without `VK_KHR_calibrated_timestamps`, Tracy's GPU zones sit off the CPU's by a per-run offset and drift: the GPU clock is read once. Pass times and `gpu_ms` are right | Use `VK_EXT_calibrated_timestamps`, or re-read the clock each second | Someone profiles on such a GPU against CPU zones |
 | A scene's load builds each component as reflection `Value`s first, 48 bytes a number: a list of 100 MB of text takes 250 MB to 4.8 GB. A snapshot parses the whole world before building | Read text into columns through a seed per type; build rows as read | A component holds a large list, or players' scenes load |
@@ -47,7 +47,6 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 | A swapchain without an sRGB format falls back to the first offered, and colors come out too dark | Encode sRGB in the shaders that draw to it | A device offers no sRGB format |
 | A swapchain's semaphores are destroyed at device idle, which doesn't cover pending presents; closing torn-off windows makes it likelier | Wait for present fences (`VK_KHR_swapchain_maintenance1`) | Validation reports it, or windows open and close often |
 | gg-gpu's GPU waits have no deadline: device loss ends them (`gpu.device_lost`), but a hang without a watchdog (lavapipe, a display holding images, a missed signal) hangs the run with no code | Wait in slices, warning with a code; fail past a deadline, drops leaking | A run hangs in a GPU wait |
-| `gpu.pipeline_cache` warnings name the GPU, not the file | Pass the path through `Settings::pipeline_cache` | Someone needs the file |
 | Bindless slots past the placed ones (UI textures, the view's pixels and images) hold their view before any write and after it's destroyed: sampling one can fault the device, unseen by GPU-AV | Point them at a stand-in when reserved and freed | Indices come from data, or a fault traces there |
 | Removed assets' room isn't reused: bindless slots (61,440 textures a run, removed ones included), material table rows (108 bytes each), meshlet bounds | Free lists | A game streams levels in and out |
 | The graph keeps images no frame declares any more: a world's 64 MiB of shadow maps stay after shadows stop | Retire images undeclared for a few frames | Shadows are turned off to save memory |
@@ -203,24 +202,16 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 | A sensor's density weighs its body: a large pickup sensor makes a dynamic body heavy unless its density is 0 | Make sensors massless (existing bodies would move differently) | Sensors on dynamic bodies feel heavy |
 | rapier silently caps every body at 400 units a second (`normalized_max_linear_velocity`), kinematic ones and set velocities too | A cap field on `Physics2D` and `Physics3D`, documented on `velocity`, with sweeps past it | Vehicles or projectiles go faster |
 
-## Audio
-
-| Defect | Fix | Worth it when |
-|---|---|---|
-| Music whose file claims more frames than it decodes spins kira's decoder thread at full speed for the rest of the run once a play reaches its end | Have `Stream` answer past its end with silence up to the claimed frames | Music reloads as it's written, or comes from mods |
-
 ## Files
 
 | Defect | Fix | Worth it when |
 |---|---|---|
 | A save over a hard-linked file (scene, dock layout, pipeline cache) renames a new file over it, so the other links keep the old content | Write such files in place, or say so | Someone keeps scenes behind hard links |
-| A model reads outside its folder through a symlink inside it | Resolve links and refuse one that leads out | Models come from untrusted sources, as mods |
 | On FAT or exFAT, which lack hard links, a run writes no ID files (`asset.unwritten`) | Fall back to create-new where linking fails | Someone develops on such a drive |
 | On macOS, an asset and its ID file named in different Unicode normalizations get no ID (`asset.no_id`), the ID file called an orphan (`asset.orphaned`), whose advice loses the ID | Ask the file system for the ID file; take it as misnamed (`asset.meta_case`) | Someone names assets outside ASCII on a Mac |
 | A rename in case alone, which Windows and macOS allow, keeps the ID only for the run (`asset.meta_case`); then the asset goes without until the ID file is renamed | Rename the ID file with its asset | Someone renames assets in case alone |
 | The tool API's `assets` lists a model renamed since a layer added it as not loaded: a model's ID names its images alone | Track loaded models by ID too | A tool acts on whether a model is loaded |
 | Two runs writing ID files (the editor's game and an agent's) can each write one for a renamed asset in overlapping scans: two ID files hold the ID (`asset.duplicate_id`) | After linking, list the folder again and remove ours if another holds the ID | Several such runs are common |
-| A model's JSON is parsed whole before `MAX_MEMORY` counts anything, at ~64 times its text: 100 MB of empty nodes takes ~6 GB, and a 4 GiB one aborts | Count objects, arrays and strings in a pass before parsing | Models come from untrusted sources, as mods |
 | While a shader fails, the watcher looks at its files' folders but not subfolders: a broken include in a subfolder, fixed, waits for another change | Watch the includes the compiler named | Shaders include from subfolders |
 
 ## Cooking
@@ -261,7 +252,6 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 |---|---|---|
 | A field a UI node's kind doesn't take is refused at the node's end, not at the field (`ui.bad_field`): serde reads the whole node first | Check each field as read, through a seed that knows the kind | People search large UI files for refused fields |
 | On the frame a resize comes in, a UI's fills still span the old size, while what's anchored keeps to its edges | Lay out at hand-off | That frame is noticed, as in a capture |
-| A hidden node takes no space, so a row of lives' icons shifts as one hides: nothing hides a node in place | A state that draws nothing and keeps its space | A HUD needs fixed slots |
 
 ## Editor
 
@@ -298,8 +288,8 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 | The open scene keeps the IDs of its gone entities, for undos, until New or Open, and snapshots keep them though a restored run can't bring them back | Drop them on restore, and as the log releases | A session deletes thousands of a scene's entities |
 | In a SyncTest run, the Inspector copies its whole log at each tick with commands, and again for the rerun | Share entries between the log and its copies | A SyncTest or rollback run is edited at length |
 | Changing a model's root, and its undo, redo and rollback, respawn its nodes under their IDs but new handles: code holding one holds a dead handle, and what code gave the nodes is gone | Vacate the nodes in the inverse and put them back, as a delete does | Code holds nodes' handles or puts entities under them |
-| Several cameras end up primary (`engine.camera_tie`, the lowest ID wins): an undo or redo putting one back clears no others, nor does a scene or prefab that loads one | Clear the others as a primary comes back or loads, keeping them in the inverse | Authors or code switch cameras, or a prefab brings one |
-| A save refuses a component naming a gone entity outside an `Option`, as in a list (`ecs.no_entity`); one in an `Option` saves as `None`, but only the open scene's file warns of it (`scene.gone_reference`), not a cell's | Leave a list's gone entities out as saved, warning; warn of cells' too | Components hold lists of despawnable entities |
+| A scene or prefab that code loads holding a primary camera, beside another primary one, leaves several primary (`engine.camera_tie`, the lowest ID wins) | Clear the others as a primary loads | Code switches cameras by loading prefabs |
+| A save refuses a component naming a gone entity in a bare field or an array (`ecs.no_entity`), so a snapshot or a cell going out fails with it | Leave such a component out, warning, as an `Option` saves `None` and a list leaves the entity out | Games hold despawnable entities in bare fields |
 | A scene file's edit that links an instance again, or to another prefab, deletes its own entities holding IDs the link takes, and what's under them | Move what's under them to their parent first, as a refit does | Someone reverts an unlink in git |
 | `set_field` and operations store a dead entity handle without complaint | Refuse dead handles; map handles to IDs to replay a log into another world | Edits are sent to another world, as a server's or a peer's |
 | The operation log keeps a session's entries, a delete's components and slots among them, until cleared | Bound it | A session's memory shows it |

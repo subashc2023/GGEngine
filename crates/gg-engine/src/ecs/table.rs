@@ -291,6 +291,13 @@ impl Components {
         self.infos[id.0 as usize].exclusive
     }
 
+    /// Each type with an exclusive field, with the field's name, in registration order.
+    pub(super) fn exclusives(&self) -> impl Iterator<Item = (ComponentId, &'static str)> {
+        let ids = (0..).map(ComponentId);
+        let fields = ids.zip(&self.infos).map(|(id, info)| (id, info.exclusive));
+        fields.filter_map(|(id, field)| Some((id, field?)))
+    }
+
     /// Each type whose fields a delete clears, with the field names, in registration order.
     pub(super) fn cleared(&self) -> impl Iterator<Item = (ComponentId, &'static [&'static str])> {
         let ids = (0..).map(ComponentId);

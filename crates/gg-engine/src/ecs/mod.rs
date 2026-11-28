@@ -91,9 +91,11 @@ pub trait Component: Reflect + Clone {
 
     /// Its exclusive field, if any: a `bool` field of a struct with named fields that
     /// [`Operation`]s keep true on at most one entity. An operation that makes it true on an
-    /// entity (a create, an add or a set) makes it false on every other; undoing restores them,
-    /// as one edit. Code and loaded scenes may make several true. [`Camera`](crate::Camera)'s
-    /// `primary` is one. `None`, the derive's.
+    /// entity (a create, an add, a set or a prefab's link) makes it false on every other;
+    /// undoing restores them, as one edit. An undo or redo that makes it true again, as a delete
+    /// undone does, makes it false on each entity made true since, and back. Code and loaded
+    /// scenes may make several true. [`Camera`](crate::Camera)'s `primary` is one. `None`, the
+    /// derive's.
     fn exclusive() -> Option<&'static str> {
         None
     }
