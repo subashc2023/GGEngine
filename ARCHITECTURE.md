@@ -205,11 +205,19 @@ them, as CI's layering check confirms. A game made for players, as the flagship,
   layer takes later edits only by restarting in place again. `gg run` compares later edits with
   the sources that restart built. A new process runs the build's layouts again, so after a crash
   or a hang the game is rebuilt before its snapshot restores.
+- **Lockstep peers restart in place together.** A restart reaches them as a patch does: numbered,
+  it falls due before the tick the host picks, and that tick waits for it on both. Each then
+  snapshots the world the tick before left, restarts into its own snapshot and runs that tick, so
+  both restore from the same text and hash alike. The session stays, with its link, but for its
+  world copies, which the old code laid out. A desync on a tick whose copy went can't name its
+  field (`net.desync_unnamed`). Rollback peers rebuild: either may have run past that tick on
+  predictions. Servers, clients, recorded, sync-tested and embedded runs rebuild too.
 - **The rest rebuilds** and restarts the game from a snapshot taken just before: an edit to code
   only `main` reaches, which runs once a process; to a file outside the game's crate, as an engine
-  edit or a manifest; and any change to a game that names no app function or runs as peers. A
-  restore matches changed components by field name, a new field taking its default. subsecond
-  patches only the binary's crate, so a game's crate is a binary with no library, and its statics
+  edit or a manifest; and any change to a game that names no app function or whose flags refuse
+  a restart in place, as rollback peers'. A restore matches changed components by field name, a
+  new field taking its default. subsecond patches only the binary's crate, so a game's crate is a
+  binary with no library, and its statics
   start over at each patch, so a game keeps its state in the world. An edit to code only `attach`
   reaches is patched, but restarts start from snapshots, so it shows once `gg rebuild --fresh`
   starts the game afresh. `gg run` compares that code with the build that built the world, so the
@@ -537,7 +545,9 @@ starts none, as a recording holds a run alone or a session from its start.
   `gg run`'s patches, and commands of a queue that edits (`Commands::edits`, the Inspector's). Each
   applies once, at a tick run on both peers' inputs, so the authors' and the Inspector's logs undo
   through a world taken back. The host alone watches scene files and scripts, and picks each
-  patch's tick.
+  patch's tick. So the host alone saves a scene: it writes the file and keeps nothing, and its
+  watch sends the save to both peers as any other. Kept, the save would part the host's last
+  applied text from the joiner's, and the next save would apply otherwise on each.
 - **A joiner starts from the host's world**, as a snapshot file's text. So a restarted peer
   rejoins: a joiner that loses its host waits for it, and a host that loses its joiner plays on
   alone, the joiner's player still in the world.

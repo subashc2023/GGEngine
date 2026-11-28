@@ -373,6 +373,7 @@ impl Handler<'_> {
                     false,
                     serves,
                 )?;
+                app.stack.restarted(&self.cx);
                 // So the next frame's time leaves the restart out.
                 self.cx.paused = true;
                 Ok(restored

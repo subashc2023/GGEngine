@@ -874,7 +874,14 @@ mod open_scene {
     /// another text than the one last applied, as after an edit the watch hasn't applied yet, or
     /// refused, so the edit isn't lost; as `cell_saves` fails; and as [`World::save_entities`]
     /// fails. After writing some files, fails as [`write_scene`](crate::ecs::write_scene) does.
-    pub(crate) fn save(cx: &mut Context, to: Option<(PathBuf, String)>) -> Result<()> {
+    ///
+    /// A lockstep host's save is `sent`: it writes the files alone, keeping nothing, so its next
+    /// look sends each to both peers, as any save of the file, and both apply it at the same tick
+    /// ([`apply_save`](super::apply_save)). Kept, the save would part its texts last applied from
+    /// its joiner's, and the next save of the file would apply otherwise on each. Such a save goes
+    /// to the open scene's own file alone, as another isn't watched, refused with `scene.watched`
+    /// otherwise.
+    pub(crate) fn save(cx: &mut Context, to: Option<(PathBuf, String)>, sent: bool) -> Result<()> {
         let _zone = gg_core::zone!();
         let cached = cached_as_edited(cx);
         let (world, files, open) = as_edited(cx);
@@ -891,6 +898,14 @@ mod open_scene {
             (Some((path, author)), _) => {
                 if let Some(other) = files.iter().find(|other| same_file(&path, &other.path)) {
                     return Err(watched(other));
+                }
+                if sent {
+                    let message = format!(
+                        "a lockstep host saves the open scene to its own file alone, which it \
+                         watches and sends both peers, not to {}",
+                        path.display()
+                    );
+                    return Err(Error::new("scene.watched", message));
                 }
                 (path, author, false)
             }
@@ -919,6 +934,16 @@ mod open_scene {
             crate::ecs::write_scene(&file.path, &file.text)?;
         }
         crate::ecs::write_scene(&path, &text)?;
+        if sent {
+            info!(
+                code = "scene.saved",
+                path = %path.display(),
+                entities = owned.len(),
+                cells = cells.len(),
+                "Saved the open scene to its file, which goes to both peers as a save of it does"
+            );
+            return Ok(());
+        }
         let gone = claimed(files, open).into_iter();
         let made: Vec<EntityId> = gone.filter(|&id| world.entity(id).is_none()).collect();
         let (entities, old) = (owned.len(), open.author.clone());

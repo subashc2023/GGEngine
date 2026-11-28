@@ -264,9 +264,10 @@ impl Api {
     /// Starts serving `app`'s run: listens on the loopback, starts its threads and writes the
     /// session file.
     ///
-    /// `hot` if the run can restart in place ([`gg_api::Session::hot`]); `log` is the JSON log, if
-    /// any; `player` is the run's player in a lockstep session, if a peer; `project` is the
-    /// project's manifest, if a project's game.
+    /// `hot` if the run can restart in place ([`gg_api::Session::hot`]), else `cold` says why, if
+    /// its app names its function ([`gg_api::Session::cold`]); `log` is the JSON log, if any;
+    /// `player` is the run's player in a lockstep session, if a peer; `project` is the project's
+    /// manifest, if a project's game.
     ///
     /// The file is readable only by the game's user, from before it holds the token (see
     /// `dirs::write_private`). The token alone keeps another process from `patch`, which loads a
@@ -275,7 +276,7 @@ impl Api {
     /// Fails with `api.start` if it can't.
     pub(crate) fn start(
         app: &str,
-        hot: bool,
+        (hot, cold): (bool, Option<&str>),
         log: Option<&Path>,
         events: &'static Events,
         player: Option<u8>,
@@ -307,6 +308,7 @@ impl Api {
             project: project.map(Path::to_owned),
             protocol: Some(gg_api::PROTOCOL),
             hot,
+            cold: cold.map(str::to_owned),
         };
         let welcome = Welcome {
             app: session.app.clone(),
@@ -552,6 +554,11 @@ impl Api {
         stepper: &mut Stepper,
         paused: bool,
     ) -> bool {
+        self.restart_due(cx, stack, stepper);
+        // A restart in place due answers the holds instead, as `api.restarted`
+        // ([`take_restart`](Self::take_restart)): what they'd hand would go to a world it tears
+        // down.
+        let restarting = self.restarting.is_some();
         let ran = self
             .steps
             .extract_if(.., |&mut (_, until)| until <= stepper.ticks);
@@ -560,7 +567,7 @@ impl Api {
         }
         let due = self
             .holds
-            .extract_if(.., |holding| holding.until <= stepper.ticks);
+            .extract_if(.., |holding| !restarting && holding.until <= stepper.ticks);
         for mut holding in due.collect::<Vec<_>>() {
             let (_, run) = holding.runs.pop_front().expect("a holding waits for a run");
             let before = holding.handed.len();
@@ -608,8 +615,10 @@ impl Api {
         }
         let mut quit = false;
         let came = self.shared.passed.load(Ordering::Acquire);
-        // Those after a restart in place wait for the restarted run.
+        // Those after a restart in place wait for the restarted run, whether or not a request
+        // waits for its answer.
         while self.restart_reply.is_none()
+            && self.restarting.is_none()
             && let Some(Incoming {
                 call,
                 client,
@@ -1110,10 +1119,14 @@ impl Api {
     /// `path` with the code the run runs, answering its failure if it fails, then holds the restart
     /// for the main loop, which answers once done ([`take_restart`](Self::take_restart)). Requests
     /// after it wait for the restarted run.
+    ///
+    /// A lockstep peer offers it instead, as a patch ([`Stack::offer_restart`]): it falls due
+    /// before the tick the host picks, on both peers, and the snapshot is written then
+    /// ([`restart_due`](Self::restart_due)).
     fn restart(
         &mut self,
         cx: &Context,
-        stack: &Stack,
+        stack: &mut Stack,
         stepper: &Stepper,
         table: subsecond::JumpTable,
         path: PathBuf,
@@ -1133,6 +1146,13 @@ impl Api {
             reply.send(Err(failure(&refused)));
             return;
         }
+        let table = match stack.offer_restart(table, path.clone()) {
+            Ok(ticket) => {
+                self.offered.push((reply, ticket, Offer::Patch));
+                return;
+            }
+            Err(table) => table,
+        };
         let started = Instant::now();
         if let Some(failure) = self.write_now(taken(cx, stack, stepper, path.clone(), false, None))
         {
@@ -1149,18 +1169,59 @@ impl Api {
     }
 
     /// Why the run can't restart in place, if it can't: it doesn't name its app's function, or its
-    /// flags have it recorded, sync-tested, networked or embedded, as the session file says
-    /// ([`gg_api::Session::hot`]), or it's recorded or networked otherwise, as a session a layer
-    /// started is ([`Stack::refuses_stop`]).
-    fn restart_refusal(&self, stack: &Stack) -> Option<&'static str> {
+    /// flags have it recorded, sync-tested, embedded, a rollback peer, a server or a client, as the
+    /// session file says ([`gg_api::Session::hot`]), or it's recorded or networked so otherwise, as
+    /// a session a layer started is ([`Stack::restart_refusal`]).
+    fn restart_refusal(&self, stack: &Stack) -> Option<String> {
         if !self.written.hot {
-            Some(
-                "it doesn't name the function that builds its app (`App::hot`), or it's recorded, \
-                 sync-tested, networked or embedded",
-            )
+            Some(self.written.cold.clone().unwrap_or_else(|| {
+                "it doesn't name the function that builds its app (`App::hot`)".to_owned()
+            }))
         } else {
-            stack.refuses_stop()
+            stack.restart_refusal().map(str::to_owned)
         }
+    }
+
+    /// Takes the restart in place a lockstep peer found due before its next tick, if one is
+    /// ([`Stack::take_due_restart`]): writes its snapshot, of the world as the tick before left
+    /// it, and holds it for the main loop, which answers the `patch` that offered it once done.
+    /// The other peer restarts before the same tick. A snapshot that can't be written ends the
+    /// run, failing it with `api.restart_failed`, the write's failure in its message, as its code
+    /// would part from the other's: `gg run` rebuilds both. Requests after a due restart wait for
+    /// the restarted run, and holds are answered `api.restarted`, as a lone game's are.
+    fn restart_due(&mut self, cx: &mut Context, stack: &mut Stack, stepper: &Stepper) {
+        let Some(due) = stack.take_due_restart() else {
+            return;
+        };
+        let offered = self
+            .offered
+            .iter()
+            .position(|(_, ticket, _)| *ticket == due.ticket);
+        let reply = offered.map(|at| self.offered.swap_remove(at).0);
+        let started = Instant::now();
+        let path = due.snapshot.clone();
+        if let Some(failure) = self.write_now(taken(cx, stack, stepper, path, false, None)) {
+            let error = Error::new(
+                "api.restart_failed",
+                format!(
+                    "the restart in place due before tick {} can't write its snapshot, so the \
+                     game ends, as the other peer restarts: {}",
+                    stepper.ticks, failure.message
+                ),
+            );
+            if let Some(reply) = reply {
+                reply.send(Err(self::failure(&error)));
+            }
+            cx.fail(error);
+            return;
+        }
+        self.restarting = Some(Restart {
+            table: due.table,
+            snapshot: due.snapshot,
+            started,
+            snapshot_ms: started.elapsed().as_millis() as u64,
+        });
+        self.restart_reply = reply;
     }
 
     /// The restart in place a `patch` asked for, its snapshot written, for the main loop to do.
@@ -1334,7 +1395,8 @@ impl Api {
     ///
     /// - `engine.no_project`: the game isn't a project's.
     /// - `api.no_scene`: the game runs from its package, which has no scene files; a save in a
-    ///   lockstep peer, whose scene files must match the others'; an open or new in a run that
+    ///   lockstep joiner, a server or a client, whose scene files must match the others'
+    ///   ([`Stack::save_refusal`]); an open or new in a run that
     ///   can't stop ([`Stack::refuses_stop`]), since neither the history they restart nor a copy's
     ///   stopping is recorded or sent to a peer.
     /// - Those of the calls above.
@@ -1357,12 +1419,11 @@ impl Api {
         let resolve = |path: &Path| scene_files::resolve(cx, path, existing);
         let file = scene.path.as_deref().map(resolve).transpose()?;
         if scene.action == SceneAction::Save {
-            if stack.is_peer() {
-                let message = "the game can't save the open scene: the run is networked, and \
-                               its scene files would part from the session's others'";
+            if let Some(why) = stack.save_refusal() {
+                let message = format!("the game can't save the open scene: {why}");
                 return Err(Error::new("api.no_scene", message));
             }
-            return scene_files::save(cx, file);
+            return scene_files::save(cx, file, stack.is_peer());
         }
         if let Some(why) = stack.refuses_stop() {
             let what = match scene.action {

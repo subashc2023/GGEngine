@@ -247,9 +247,11 @@
 //!   isn't a patch of the build, as one exporting no `main` isn't. With `restart`, the game
 //!   restarts in place with the patch ([`Patch::restart`]), keeping its process, window and
 //!   connections. `api.restart`, changing nothing, if it can't: it doesn't name the function that
-//!   builds it, or it's recorded, sync-tested, networked or embedded. Once its layers have ended,
-//!   a failure ends the game, answering `api.restart_failed`; the snapshot holds its world. Requests
-//!   waiting on frames or input as it restarts are answered `api.restarted`.
+//!   builds it, or it's recorded, sync-tested, embedded, a rollback peer, a server or a client
+//!   ([`Session::cold`]). A lockstep peer offers it as a patch: it restarts before the tick its
+//!   host picks, as its peer does, writing the snapshot then, and answers once restarted. Once its
+//!   layers have ended, a failure ends the game, answering `api.restart_failed`; the snapshot holds
+//!   its world. Requests waiting on frames or input as it restarts are answered `api.restarted`.
 //! - `apply`: applies an edit, [`Operation`]s that undo and redo together, as the frame starts,
 //!   between ticks. All or none: it fails with the code of the first refused, such as
 //!   `ecs.no_entity`, which names it.
@@ -439,9 +441,14 @@ pub struct Session {
     #[serde(default)]
     pub protocol: Option<u32>,
     /// Whether the game names the function that builds it (`App::hot`), so a `patch` can restart
-    /// it in place ([`Patch::restart`]). False from an engine older than it.
+    /// it in place ([`Patch::restart`]), and its flags let it: a lockstep peer's do, with its
+    /// peer. False from an engine older than it.
     #[serde(default)]
     pub hot: bool,
+    /// Why a game that names that function can't restart in place, if it can't, as for a rollback
+    /// peer: what `gg run` tells as it rebuilds instead. `None` from an engine older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold: Option<String>,
 }
 
 impl Session {
@@ -2294,7 +2301,8 @@ pub struct Patch {
     /// whose types are laid out unlike the code the game runs. The game snapshots its world here
     /// with the code it runs, ends its layers, applies the patch, builds itself again with the
     /// patch's code (`App::hot`), and restores the snapshot. Only for a game whose session says it
-    /// can ([`Session::hot`]).
+    /// can ([`Session::hot`]). Lockstep peers each get their own path, and both restart before the
+    /// same tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<PathBuf>,
 }
@@ -2944,6 +2952,7 @@ mod tests {
             project: Some(PathBuf::from("games/shards/project.ron")),
             protocol: Some(PROTOCOL),
             hot: false,
+            cold: None,
         };
         for pid in [2, 1] {
             let text = serde_json::to_string(&session(pid)).unwrap();
@@ -3724,6 +3733,7 @@ mod tests {
             project: None,
             protocol: Some(PROTOCOL),
             hot: false,
+            cold: None,
         }
     }
 

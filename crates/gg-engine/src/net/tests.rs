@@ -2587,7 +2587,216 @@ fn patches_apply_before_the_ticks_the_host_chooses(rollback: bool) {
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 }
 
+/// A restart in place offered to both lockstep peers falls due before the same tick, the host's
+/// choice, which waits for it on both. Each then writes its snapshot, of the world the tick
+/// before left, and tears down, dropping its world copies with its layers but keeping its
+/// session. Built again and restored, each runs that tick next, its layers told of the session,
+/// and the worlds hash alike after. A rollback peer refuses it. Here the patch itself doesn't
+/// apply: no process takes a test's tables.
+#[cfg(feature = "dev")]
+#[test]
+fn restarts_in_place_fall_due_on_both_lockstep_peers_before_the_tick_the_host_chooses() {
+    let _real_time = crate::testing::real_time();
+    let table = || subsecond::JumpTable {
+        lib: std::env::temp_dir().join("gg-net-restart.dll"),
+        map: Default::default(),
+        aslr_reference: u64::MAX,
+        new_base_address: 0,
+        ifunc_count: 0,
+    };
+    let dir = std::env::temp_dir();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 10);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    let together = host.next.max(joiner.next) + 5;
+    meet(&mut host, &mut joiner, together);
+    let mut tickets = Vec::new();
+    for (peer, name) in [(&mut host, "host"), (&mut joiner, "joiner")] {
+        let snapshot = dir.join(format!("gg-net-restart-{name}.snapshot"));
+        let Ok(ticket) = peer.stack.offer_restart(table(), snapshot.clone()) else {
+            panic!("a lockstep peer offers its restarts");
+        };
+        tickets.push((ticket, snapshot));
+    }
+    let due = |peer: &Peer| peer.stack.due_restart().is_some();
+    until(&mut host, &mut joiner, |host, joiner| {
+        due(host) && due(joiner)
+    });
+    let chosen = host.next;
+    assert_eq!(joiner.next, chosen, "due before the same tick");
+    for _ in 0..20 {
+        host.turn();
+        joiner.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        [host.next, joiner.next],
+        [chosen; 2],
+        "the tick waits for it"
+    );
+    for (player, (peer, (ticket, path))) in [&mut host, &mut joiner]
+        .into_iter()
+        .zip(tickets)
+        .enumerate()
+    {
+        let due = peer.stack.take_due_restart().expect("due");
+        assert_eq!((due.ticket, &due.snapshot), (ticket, &path));
+        let hash = peer.cx.world().hash();
+        let game = Game::default();
+        let networked = game.networked.clone();
+        let ticks = peer.restart_in_place(game, Context::seeded(7));
+        let net = peer.net();
+        assert!(
+            net.worlds.is_empty() && net.spares.is_empty(),
+            "the copies went"
+        );
+        assert_eq!(ticks, chosen, "the ticks carry on");
+        assert_eq!(peer.cx.world().hash(), hash);
+        assert_eq!(peer.cx.player(), Some(player as u8));
+        assert_eq!(*networked.borrow(), [("restored", true)]);
+    }
+    let at = chosen + 10;
+    meet(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    assert!(!host.net().parted && !joiner.net().parted, "no desync");
+    let rolling = Peer::host(
+        Context::seeded(3),
+        Game {
+            rollback: true,
+            ..Game::default()
+        },
+        0,
+    );
+    let refused = rolling.stack.restart_refusal();
+    assert_eq!(refused, Some(crate::layer::ROLLBACK_RESTART));
+    assert_eq!(host.stack.restart_refusal(), None);
+}
+
+/// A lockstep host restarted in place takes its scripts from its snapshot, as its joiner does,
+/// not from its files: here a save its watch hasn't looked at yet. Its watch then offers that save,
+/// which applies as any other.
+#[cfg(feature = "dev")]
+#[test]
+fn a_host_restarted_in_place_takes_its_scripts_from_its_snapshot_and_offers_its_files_after() {
+    use std::fs;
+
+    use crate::dirs::tests::Scratch;
+
+    let _real_time = crate::testing::real_time();
+    let spin = |fields: &str, step: u32| {
+        format!(
+            "local Spin = gg.declare(\"Spin\", {{ count = 0{fields} }})\n\
+                 function Spin.tick(entity, dt)\n\
+                     entity[Spin.count] = entity[Spin.count] + {step}\n\
+                 end\n\
+                 return Spin\n"
+        )
+    };
+    let dir = Scratch::new("net-restart-scripts");
+    fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
+    let path = dir.0.join("scripts").join("spin.luau");
+    let game = || Game {
+        script: Some((crate::Scripts::new().expect("Luau starts"), path.clone())),
+        ..Game::default()
+    };
+    let first = spin("", 1);
+    fs::write(&path, &first).expect("written");
+    let mut host = Peer::host(Context::seeded(1).root(&dir.0), game(), 10);
+    crate::luau::look(&mut host.cx, &mut host.stack);
+    // Saved just before the restart, before the watch looked.
+    let saved = spin(", turned = true", 2);
+    fs::write(&path, &saved).expect("written");
+    host.restart_in_place(game(), Context::seeded(7).root(&dir.0));
+    let applied = |peer: &Peer| peer.cx.hosts.applied();
+    let name = "scripts/spin.luau".to_owned();
+    assert_eq!(applied(&host), [(name.clone(), first)], "the snapshot's");
+    crate::luau::look(&mut host.cx, &mut host.stack);
+    assert_eq!(host.net().offered.len(), 1, "the file's save, offered");
+    let start = Instant::now();
+    while applied(&host) != [(name.clone(), saved.clone())] {
+        assert!(start.elapsed() < Duration::from_secs(10), "never applied");
+        host.turn();
+    }
+}
+
+/// A restart in place keeps the names a host gives the textures it adds: the host sends those
+/// added since its inputs last went out as it tears down, and a joiner keeps those it was given
+/// for its restored context.
+#[cfg(feature = "dev")]
+#[test]
+fn a_restart_in_place_keeps_the_names_a_host_gives_its_textures() {
+    use std::fs;
+
+    use crate::dirs::tests::Scratch;
+
+    let _real_time = crate::testing::real_time();
+    let dir = Scratch::new("net-restart-names");
+    fs::create_dir_all(&dir.0).expect("a directory");
+    let png =
+        crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
+    fs::write(dir.0.join("moss.png"), png).expect("a PNG");
+    let mut host = Peer::host(Context::seeded(1).root(&dir.0), Game::default(), 10);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    let together = host.next.max(joiner.next) + 3;
+    meet(&mut host, &mut joiner, together);
+    // As an edit offered that names it would load it, before its inputs go out.
+    let (id, path): (Arc<str>, Arc<str>) = ("00000000000000aa".into(), "moss.png".into());
+    host.cx
+        .add_texture("moss", dir.0.join("moss.png"))
+        .expect("a texture");
+    host.cx.name_as([(id.clone(), path.clone())]);
+    host.stack.tearing_down(&mut host.cx);
+    let named = (id.clone(), path.clone());
+    let start = Instant::now();
+    while !joiner.net().names.contains(&named) {
+        assert!(start.elapsed() < Duration::from_secs(10), "never named");
+        let next = joiner.next;
+        let _ = joiner.net().turn(next);
+        thread::sleep(Duration::from_millis(1));
+    }
+    // Taken into its context, then kept as it tears down.
+    joiner.wait();
+    assert!(joiner.net().names.is_empty());
+    joiner.stack.tearing_down(&mut joiner.cx);
+    assert_eq!(joiner.net().names, [named]);
+}
+
 impl Peer {
+    /// Restarts the peer in place, as a due restart does but for the patch: writes its snapshot,
+    /// tears down, takes `game` as the app built again, and restores into `cx`. Returns the ticks
+    /// it goes on from.
+    #[cfg(feature = "dev")]
+    fn restart_in_place(&mut self, game: Game, mut cx: Context) -> u64 {
+        let ours = &self.cx;
+        let (scripts, mods) = (ours.hosts.applied(), ours.mods.applied());
+        let of = crate::snapshot::Of {
+            world: ours.world(),
+            scenes: &ours.scenes.files,
+            cached: &ours.scenes.cached,
+            open: &ours.scenes.open,
+            scripts: &scripts,
+            mods: &mods,
+            seen: None,
+        };
+        let names = self.stack.names().to_vec();
+        let run = crate::snapshot::Run::Playing;
+        let text = crate::snapshot::write(&of, &run, "Tested", &names, self.next).expect("written");
+        crate::restart::Restart::tear_down(&mut self.stack, &mut self.cx);
+        let mut built = Stack::default();
+        built.push_layer(game);
+        self.stack.take_layers(built);
+        // As a game's load registers what its world holds.
+        cx.world_mut().register::<Score>().expect("described");
+        self.cx = cx;
+        let snapshot = crate::snapshot::Snapshot::parse(text, "a test".into(), "Tested");
+        let snapshot = snapshot.expect("a snapshot");
+        let (ticks, _) = (self.stack.restore(&mut self.cx, &snapshot, true)).expect("restored");
+        self.stack.restarted(&self.cx);
+        self.next = ticks;
+        ticks
+    }
+
     fn stack_commands(&mut self, command: Command) {
         let queue = self.stack.commands_of(0).expect("the game queues commands");
         queue

@@ -105,7 +105,7 @@ fn started(app: &str) -> (Api, Session) {
 /// As [`started`], the run's events kept in `events`.
 fn started_keeping(app: &str, events: &'static Events) -> (Api, Session) {
     let project = Some(Path::new(PROJECT));
-    let api = Api::start(app, false, None, events, None, project).expect("the API starts");
+    let api = Api::start(app, (false, None), None, events, None, project).expect("the API starts");
     let pid = std::process::id();
     let file = crate::beside_exe("sessions").join(Session::file_name(app, pid));
     let text = fs::read(file).expect("the session file");
@@ -2123,7 +2123,8 @@ fn a_client_reads_the_worlds_cells() {
 }
 
 /// `scene` is refused with `api.no_scene` where it can't work: `open` and `new` in a recorded run
-/// (they save), everything in a lockstep peer; with `engine.no_project` outside a project's game.
+/// (they save) and a lockstep host (it saves through its watch), everything in a lockstep joiner;
+/// with `engine.no_project` outside a project's game.
 #[test]
 fn scenes_are_refused_where_the_run_cant_have_them() {
     let (mut api, session) = started("Api No Scenes");
@@ -2147,6 +2148,10 @@ fn scenes_are_refused_where_the_run_cant_have_them() {
     let net = Net::Host(crate::args::Listen::at("127.0.0.1:0"));
     let code = crate::net::TESTED;
     peer.lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("hosting"));
+    let mut joiner = Stack::default();
+    let net = Net::Join(crate::args::Toward::Address("127.0.0.1:9".to_owned()));
+    joiner
+        .lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("joining"));
     let no_scene = Some("api.no_scene".to_owned());
     let no_project = Some("engine.no_project".to_owned());
     for (stack, project, codes) in [
@@ -2155,8 +2160,9 @@ fn scenes_are_refused_where_the_run_cant_have_them() {
             true,
             [no_scene.clone(), no_scene.clone(), None],
         ),
+        (&mut peer, true, [no_scene.clone(), no_scene.clone(), None]),
         (
-            &mut peer,
+            &mut joiner,
             true,
             [no_scene.clone(), no_scene.clone(), no_scene],
         ),

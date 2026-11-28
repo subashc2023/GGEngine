@@ -100,8 +100,8 @@ ends when gg does, however gg ends. A second `run` of PACKAGE is refused (`gg.ru
   --snapshot <SECONDS>  Snapshot the world this often (5) from the first frame. 0: no restarts
   --peers 2             A lockstep host (`--host`) and joiner (`--join`) from one build, at a free
                         loopback port, with a `--code` gg makes; each `started` names its `player`.
-                        They patch together, and stop and restart together as either ends or the
-                        game is rebuilt
+                        They patch and restart in place together, and stop and restart together as
+                        either ends or the game is rebuilt
   --embedded            For the tool that started gg, such as the editor: the game gets
                         `--embedded`, offscreen, the tool showing its view. When gg's stdin closes
                         (`closed`), after any build under way, gg stops the game and ends cleanly
@@ -162,7 +162,8 @@ line declares it. Then:
 - so is an edit to a `const`'s value that only function bodies use, rustc copying it into them.
   Values the code already put in components keep the old one;
 - any other change to PACKAGE's modules is a patch with which the game restarts in place, if its
-  app names its function (`App::hot`) and it runs alone (`restarted`, or `restart_failed`): any
+  app names its function (`App::hot`) and it runs alone or as lockstep peers (`restarted`, or
+  `restart_failed`): any
   change outside function bodies, as a new type, `const`, field, module or trait impl's method; a
   change to a type, even one declared in a body; one to a macro in a body that may declare items,
   any but those known not to, as `println!` and tracing's; one to code run as the game started (a
@@ -170,18 +171,21 @@ line declares it. Then:
   a `const` a type, a `const fn` or that code uses, or to a `use` of a name used outside function
   bodies or by that code. The game snapshots its world, ends its layers, applies the patch, builds
   itself again with it and restores the snapshot, keeping its process, window and connections:
-  `restarted` gives `build_ms`, `restart_ms`, `saved_ms` and the game's stages. From then on,
+  `restarted` gives `build_ms`, `restart_ms`, `saved_ms` and the game's stages. Peers restart
+  before the same tick, which the host picks, each into its own snapshot, keeping the session;
+  `restarted` comes once a peer, and the run's outcome once, its `restart_ms` the slower's. Rollback
+  peers rebuild, as either may have run past that tick on predictions. From then on,
   edits are compared with what that restart built, until a new process runs the build again. A
   layer type a restart added, which the build lacks, takes patches on macOS, which map the
   restart's functions by name. Elsewhere, or with `GG_DX_PATCHES=1`, dx builds the patches, which
   can't: each edit restarts in place. A restart that fails after the layers ended ends the game,
   which then rebuilds from that snapshot, as does a crash or hang after a restart in place, since
-  its build lays out its types as before;
+  its build lays out its types as before: peers both, the joiner rejoining its host;
 - the rest rebuilds with dx (`rebuilding`, with the file and why, then `rebuilt` or
   `rebuild_failed`): an edit to `main` or the functions only it reaches; to a file outside
   PACKAGE's modules; any change a restart in place carries, for a game that can't take one (it
-  names no app function, or runs as peers) or that refused one; and any change after a failed
-  rebuild;
+  names no app function, or its flags refuse one, as rollback peers', its `why` saying so) or
+  that refused one; and any change after a failed rebuild;
 - an edit to a layer's `attach`, or to a function only it reaches, or to a `const` or `use` they
   use, patches. The game warns `gg.attach_changed` once for each, against the build that built the
   world, after a rebuild too; `patched` names their modules in `attach`. Restarts keep the world, so
@@ -322,15 +326,19 @@ Each has `at` (ms since the epoch, as `updated`):
   the game's state untouched;
 - {\"event\":\"restarted\",\"files\":[...],\"why\":..,\"build_ms\":..,\"restart_ms\":..,\"saved_ms\":..,
   \"at\":..}, the game restarted in place from a snapshot with the patch;
-- {\"event\":\"rebuilt\",\"why\":..,\"build_ms\":..,\"at\":..}, the game started again from a snapshot;
+- {\"event\":\"rebuilt\",\"why\":..,\"build_ms\":..,\"saved_ms\":..,\"at\":..}, the game started again
+  from a snapshot, `saved_ms` counted to when it serves again (every peer), for a rebuild a save
+  started;
 - {\"event\":\"patch_failed\", \"restart_failed\" or \"rebuild_failed\",\"error\":{..},\"at\":..}, a build
   that failed, or a restart in place, which rebuilds.
 A rebuild's `build_ms` leaves out the time it waited for another game's build, `queued_ms` if it
 waited. The game applies those files itself, as they're saved; `files_looked` is when it last
 looked at them all. `files` has the last event it logged of each file since the last `wait`
 answered, at most 20 files', with its `timestamp`: a scene's `scene.applied`, a script's `Script
-reloaded`, a UI's `ui.reloaded`, a prefab's `prefab.reloaded`, a warning why one didn't apply, a
-script's error. The first `wait` of a run lists the latest 20.
+reloaded`, a UI's `ui.reloaded`, a prefab's `prefab.reloaded`, a shader's `shader.reloaded` (by
+its `path`), a texture's, model's or font's `texture.reloaded`, `model.reloaded` or
+`font.reloaded`, a warning why one didn't apply, a script's error. The first `wait` of a run lists
+the latest 20.
 `warnings` lists the warnings and errors the restarted games logged after each rebuild or restart in
 place listed, as a restore's `snapshot.changed` or `gg.attach_changed`: each with its `code` and
 `message`, and a `count` if it repeats, at most 20, `warnings_more` more; none for patches alone.
@@ -413,7 +421,9 @@ did goes. `play` then plays it again from there. Recorded runs and lockstep peer
                 details: "  open <PATH>  Open the scene file at PATH, in one of the project's scenes folders: its
                entities in place of the open scene's, the game's own kept
   save [PATH]  Save the open scene's entities, never those the game's code made, to its file, or to
-               PATH, its file from then on: as edited, not as a playing copy's ticks left them
+               PATH, its file from then on: as edited, not as a playing copy's ticks left them.
+               A lockstep host saves to its file alone, which both peers then apply at a tick as
+               any save of it; a joiner refuses, saying to save through the host
   new          Delete the open scene's entities, leaving it untitled
 `open` and `new` are refused while the scene has unsaved edits (`scene.unsaved`), unless
 `--discard`. They start every author's edits afresh. A game playing a copy plays one of the new

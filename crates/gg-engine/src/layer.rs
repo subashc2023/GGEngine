@@ -21,6 +21,8 @@ mod world;
 pub(crate) use adds::model_types;
 #[cfg(feature = "dev")]
 pub(crate) use stack::Offered;
+#[cfg(feature = "dev")]
+pub(crate) use stack::ROLLBACK_RESTART;
 pub(crate) use stack::Stack;
 pub use window::Window;
 

@@ -251,11 +251,12 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     }
     let peers: Vec<Peer> = peers.collect();
     let mut patches = patches.map(|patches| *patches);
-    // A lone game restarts in place into its own snapshot, which the run restarts it from.
-    if let (Some(patches), [peer]) = (&mut patches, &peers[..])
+    // A lone game or a lockstep peer restarts in place into its own snapshot, which the run
+    // restarts it from.
+    if let Some(patches) = &mut patches
         && restarts
     {
-        patches.restart_into(peer.snapshot.clone());
+        patches.restart_into(peers.iter().map(|peer| peer.snapshot.clone()).collect());
     }
     let mut supervisor = Supervisor {
         run,
@@ -544,10 +545,10 @@ impl Supervisor<'_> {
                 if let (Some(told), Some((asked, failure))) = (told, patches.answered()) {
                     told.answer(asked, failure.as_ref());
                 }
-                // A restart in place's snapshot, the newest of the game's world.
-                if let Some(taken) = patches.taken() {
-                    self.peers[0].latest = Some(taken);
-                    if let Some(game) = games.first_mut() {
+                // A restart in place's snapshots, the newest of each peer's world.
+                for (peer, taken) in patches.taken() {
+                    self.peers[peer].latest = Some(taken);
+                    if let Some(game) = games.get_mut(peer) {
                         game.snapshotted = true;
                     }
                 }
@@ -587,8 +588,8 @@ impl Supervisor<'_> {
             // A restart in place that failed ends the game, its world in the snapshot.
             if let Some(patches) = &mut self.patches {
                 patches.settle();
-                if let Some(taken) = patches.taken() {
-                    self.peers[0].latest = Some(taken);
+                for (peer, taken) in patches.taken() {
+                    self.peers[peer].latest = Some(taken);
                 }
             }
             // The rest stop, snapshotted first so they restart with the one that ended; on
@@ -2020,6 +2021,7 @@ mod tests {
             project: None,
             protocol: Some(gg_api::PROTOCOL),
             hot: false,
+            cold: None,
         };
         (session, asked)
     }

@@ -79,15 +79,21 @@ pub(crate) struct Patches {
     /// being compared with them; `None` while the processes run the build's layouts. Patches stay
     /// against the build, carrying every edit since.
     layout: Option<Baseline>,
-    /// The last restart in place's patch, whose functions gg's own patches map by name while the
-    /// process runs the layers it built ([`Restart`]). `None` while `layout` is, under dx, or from
-    /// an engine that doesn't say where it loaded the patch.
-    restart: Option<Restart>,
-    /// Where a restart in place writes its snapshot: the one the run restarts the game from, set by
-    /// [`restart_into`](Self::restart_into); `None` keeps the game from restarting in place.
-    snapshot: Option<PathBuf>,
-    /// The snapshot the last restart in place wrote, until the run takes it ([`taken`](Self::taken)).
-    taken: Option<Snapshotted>,
+    /// The last restart in place's patch in each process, by ID, whose functions gg's own patches
+    /// map by name while the process runs the layers it built ([`Restart`]). Each process loaded
+    /// its own, at its own address. Empty while `layout` is `None`, under dx, or from an engine
+    /// that doesn't say where it loaded the patch.
+    restarts: BTreeMap<u32, Restart>,
+    /// Where a restart in place writes each peer's snapshot, in the peers' order: the one the run
+    /// restarts it from, set by [`restart_into`](Self::restart_into); none keeps the game from
+    /// restarting in place.
+    snapshots: Vec<PathBuf>,
+    /// The snapshots the last restart in place wrote, each with its peer's place, until the run
+    /// takes them ([`taken`](Self::taken)).
+    taken: Vec<(usize, Snapshotted)>,
+    /// When the newest file a rebuild under way or landed was for was saved, until the game it
+    /// started serves: its outcome's `saved_ms` counts to then.
+    saved: Option<SystemTime>,
     /// The rebuild that succeeded, until the game starts on it: its build, its sources, and whether
     /// `gg rebuild --fresh` asked for it, so the game starts afresh.
     rebuilt: Option<(Fat, Baseline, bool)>,
@@ -278,9 +284,10 @@ impl Patches {
             told: BTreeMap::new(),
             baseline,
             layout: None,
-            restart: None,
-            snapshot: None,
-            taken: None,
+            restarts: BTreeMap::new(),
+            snapshots: Vec::new(),
+            taken: Vec::new(),
+            saved: None,
         }))
     }
 
@@ -324,9 +331,34 @@ impl Patches {
             .iter()
             .filter_map(|file| self.looked.get(file)?.as_ref());
         let newest = stamps.map(|(at, _)| *at).max()?;
-        Some(millis(
-            SystemTime::now().duration_since(newest).unwrap_or_default(),
-        ))
+        Some(since_ms(newest))
+    }
+
+    /// When the newest of the files the last look stamped was saved: the save a rebuild it starts
+    /// is for.
+    fn newest_save(&self) -> Option<SystemTime> {
+        let stamps = self.looked.values().flatten();
+        stamps.map(|(at, _)| *at).max()
+    }
+
+    /// As the game's processes all serve again after a rebuild: its outcome gets `saved_ms`, the
+    /// wait from the save it was for to now, as `patched` and `restarted` have.
+    fn served(&mut self) {
+        let Some(saved) = self.saved.take() else {
+            return;
+        };
+        let rebuilt = self.reloads.iter_mut().rev();
+        let mut rebuilt = rebuilt.filter(|outcome| outcome["event"] == "rebuilt");
+        if let Some(outcome) = rebuilt.next() {
+            outcome["saved_ms"] = json!(since_ms(saved));
+            if self
+                .reload
+                .as_ref()
+                .is_some_and(|reload| reload["at"] == outcome["at"])
+            {
+                self.reload = Some(outcome.clone());
+            }
+        }
     }
 
     /// Notes an outcome, `at` now, for `wait` to list.
@@ -398,6 +430,10 @@ impl Patches {
         {
             self.processes = games.iter().map(|game| game.pid).collect();
             self.fresh = true;
+            // A rebuild's game serves once its processes all do, not before.
+            if self.rebuilt.is_none() && !matches!(self.job, Some(Job::Rebuild { .. })) {
+                self.served();
+            }
         }
         let due = self.fresh || self.seen != self.looked;
         let quiet = now.duration_since(self.since) >= QUIET;
@@ -428,7 +464,7 @@ impl Patches {
         self.processes.clear();
         // A new process runs the build's layouts.
         self.layout = None;
-        self.restart = None;
+        self.restarts.clear();
         self.applied = self.baseline.modules.clone();
         self.ran.clear();
         if afresh {
@@ -475,7 +511,8 @@ impl Patches {
             let built = self.baseline.prints.as_ref()?;
             Some(layout.prints.as_ref()?.new_layers(built))
         });
-        let mapped = self.restart.is_some();
+        let mapped = !self.processes.is_empty()
+            && (self.processes.iter()).all(|pid| self.restarts.contains_key(pid));
         let diff = past_new_layers(diff, &new.unwrap_or_default(), &self.applied, mapped);
         let patches = matches!(self.builder, Builder::Dx(_));
         // The prints and edited modules' texts of the sources as they are.
@@ -515,7 +552,7 @@ impl Patches {
                     None,
                 );
             }
-            Act::Restart(file, _, _, _, _) if self.snapshot.is_none() => {
+            Act::Restart(file, _, _, _, _) if self.snapshots.len() != games.len() => {
                 self.rebuild(&file, "restarts are off, which a restart in place needs");
             }
             Act::Restart(file, why, files, hashes, unreadable) => {
@@ -545,16 +582,16 @@ impl Patches {
         }
     }
 
-    /// Has restarts in place write their snapshots at `path`: the game's own, which the run
-    /// restarts it from.
-    pub(crate) fn restart_into(&mut self, path: PathBuf) {
-        self.snapshot = Some(path);
+    /// Has restarts in place write each peer's snapshot at its own of `paths`, in the peers'
+    /// order: the one the run restarts it from.
+    pub(crate) fn restart_into(&mut self, paths: Vec<PathBuf>) {
+        self.snapshots = paths;
     }
 
-    /// The snapshot the last restart in place wrote, if one did since the last call: the newest of
-    /// the game's world, which the run restarts it from.
-    pub(crate) fn taken(&mut self) -> Option<Snapshotted> {
-        self.taken.take()
+    /// The snapshots the last restart in place wrote, if one did since the last call, each with
+    /// its peer's place: the newest of that peer's world, which the run restarts it from.
+    pub(crate) fn taken(&mut self) -> Vec<(usize, Snapshotted)> {
+        mem::take(&mut self.taken)
     }
 
     /// As a game's process ends: waits for a restart in place under way, as its failure may have
@@ -599,8 +636,13 @@ impl Patches {
     }
 
     fn rebuild(&mut self, file: &Path, why: &str) {
+        // Once, though each peer's failed restart asks.
+        if matches!(self.job, Some(Job::Rebuild { .. })) {
+            return;
+        }
         event(&json!({"event": "rebuilding", "file": file, "why": why}));
         self.start_rebuild(format!("a change to {}: {why}", file.display()), None);
+        self.saved = self.newest_save();
     }
 
     /// Rebuilds the game, as `gg rebuild` asked, with every edit since the last look: the build
@@ -614,6 +656,8 @@ impl Patches {
 
     /// Starts a rebuild for `why`, as `gg rebuild` asked, if it did.
     fn start_rebuild(&mut self, why: String, asked: Option<Asked>) {
+        // A save's rebuild sets it after; an asked or outdated one is for none.
+        self.saved = None;
         let (builder, sources) = (self.builder.clone(), self.sources.clone());
         let thread = thread::spawn(move || {
             // The sources as the build starts, but for the lock file, which the build itself writes
@@ -637,8 +681,9 @@ impl Patches {
     /// own at the tick its host's applies before. Afterwards the modules' hashes are `hashes`, and
     /// their functions' prints `prints`, and the modules it changed run as `ran` says. A patch
     /// whose sources changed as it built is dropped; with `unreadable`, one that builds isn't
-    /// applied. With `restart`, the lone process restarts in place with it, writing its snapshot
-    /// first ([`Patch::restart`]), and the game's warnings since are kept.
+    /// applied. With `restart`, each process restarts in place with it, writing its own snapshot
+    /// first ([`Patch::restart`]), peers before the same tick, and the game's warnings since are
+    /// kept.
     #[expect(clippy::too_many_arguments)]
     fn patch(
         &mut self,
@@ -662,19 +707,22 @@ impl Patches {
             unreadable.is_none(),
         );
         let pids = processes.iter().map(|(pid, _)| *pid).collect();
-        let snapshot = restart.as_ref().and(self.snapshot.clone());
-        let restarted = self.restart.clone();
+        // Each process's own snapshot, in the peers' order, as `games` has them.
+        let snapshots = self.snapshots.clone();
+        let restarting = restart.is_some();
+        let snapshot = move |at: usize| snapshots.get(at).cloned().filter(|_| restarting);
+        let restarts = self.restarts.clone();
         let thread = thread::spawn(move || {
             let start = Instant::now();
             let mut tables = Vec::new();
             let mut libs = Vec::new();
             let mut failed = None;
-            for (pid, session) in processes {
-                let table = dx.hotpatch(&fat, session.aslr_reference, restarted.as_ref());
+            for (at, (pid, session)) in processes.into_iter().enumerate() {
+                let table = dx.hotpatch(&fat, session.aslr_reference, restarts.get(&pid));
                 let lib = table.as_ref().ok().and_then(|table| table["lib"].as_str());
-                libs.extend(lib.map(PathBuf::from));
+                libs.extend(lib.map(|lib| (pid, PathBuf::from(lib))));
                 match table {
-                    Ok(table) => tables.push((pid, session, table)),
+                    Ok(table) => tables.push((pid, session, table, snapshot(at))),
                     Err(failure) => {
                         failed = Some(failure);
                         break;
@@ -690,8 +738,7 @@ impl Patches {
                 }
                 None if !checked => vec![(None, Outcome::Unreadable)],
                 None => {
-                    let applying = tables.into_iter().map(|(pid, session, table)| {
-                        let restart = snapshot.clone();
+                    let applying = tables.into_iter().map(|(pid, session, table, restart)| {
                         let thread = thread::spawn(move || {
                             let start = Instant::now();
                             let applied =
@@ -773,6 +820,7 @@ impl Patches {
                 }
                 Err(failure) => {
                     self.answered = asked.map(|asked| (asked, Some(failure.clone())));
+                    self.saved = None;
                     event(&json!({"event": "rebuild_failed", "error": error(&failure)}));
                     self.outcome(json!({
                         "event": "rebuild_failed",
@@ -804,21 +852,23 @@ impl Patches {
                     built: Duration::ZERO,
                     outcomes: vec![(None, Outcome::Failed(panicked()))],
                 });
-                // A restart in place is a lone process's: one library.
-                let lib = patching.libs.first().cloned();
-                self.libs.extend(patching.libs);
+                let libs = patching.libs;
                 let current = self.processes == pids;
+                // One outcome per restart, however many processes restarted.
+                let mut told = None;
                 for (pid, outcome) in patching.outcomes {
                     let (prints, to) = (prints.as_ref(), serving(pid));
                     let built = patching.built;
+                    let lib = (libs.iter()).find(|(of, _)| Some(*of) == pid);
                     let restarted = Restarted {
                         restart: &restart,
                         files: &files,
-                        lib: lib.clone(),
+                        lib: lib.map(|(_, lib)| lib.clone()),
                         built,
                     };
-                    self.restarted(pid, outcome, current, prints, restarted, to);
+                    self.restarted(pid, outcome, current, prints, restarted, to, &mut told);
                 }
+                self.libs.extend(libs.into_iter().map(|(_, lib)| lib));
                 false
             }
             Some(Job::Patch {
@@ -836,7 +886,8 @@ impl Patches {
                     built: Duration::ZERO,
                     outcomes: vec![(None, Outcome::Failed(panicked()))],
                 });
-                self.libs.extend(patching.libs);
+                self.libs
+                    .extend(patching.libs.into_iter().map(|(_, lib)| lib));
                 let current = self.processes == pids;
                 let all = patching.outcomes.len() == pids.len()
                     && (patching.outcomes.iter())
@@ -960,10 +1011,13 @@ impl Patches {
     /// for, which log what it told.
     ///
     /// Restarted, the process runs the sources the patch built, which edits are compared with from
-    /// then on, and its snapshot is the run's newest ([`taken`](Self::taken)). gg's own patches map
-    /// its patch's functions from then on, if the game said where it loaded it. A failure to build
-    /// leaves the game as it was, as a patch's does. The game's refusal or failure rebuilds it
-    /// instead, restoring the snapshot if the restart ended it.
+    /// then on, and its snapshot is its peer's newest ([`taken`](Self::taken)). gg's own patches
+    /// map its patch's functions from then on, as that process loaded them, if it said where. A
+    /// failure to build leaves the game as it was, as a patch's does. The game's refusal or
+    /// failure rebuilds it instead, every peer, restoring the snapshots if the restart ended it.
+    /// The run's outcomes list a restart once: `told` once it has, with the edits to code only
+    /// `attach` reaches that the first answer found, which each process is told of.
+    #[expect(clippy::too_many_arguments)]
     fn restarted(
         &mut self,
         pid: Option<u32>,
@@ -972,6 +1026,7 @@ impl Patches {
         prints: Option<&Prints>,
         restarted: Restarted,
         to: Vec<Session>,
+        told: &mut Option<Vec<Code>>,
     ) {
         let Restarted {
             restart,
@@ -988,13 +1043,26 @@ impl Patches {
                 let attach = if current {
                     self.layout = Some(restart.layout.clone());
                     let loaded = patched.restarted.as_ref().and_then(|stages| stages.loaded);
-                    self.restart = (lib.zip(loaded))
+                    let mapped = (lib.zip(loaded))
                         .filter(|_| dx::own_patches())
                         .map(|(lib, loaded)| Restart::new(lib, loaded));
+                    match (pid, mapped) {
+                        (Some(pid), Some(mapped)) => {
+                            self.restarts.insert(pid, mapped);
+                        }
+                        (Some(pid), None) => {
+                            self.restarts.remove(&pid);
+                        }
+                        (None, _) => {}
+                    }
                     self.applied = restart.layout.modules.clone();
                     self.ran.clear();
                     self.failed = None;
-                    self.attached(prints)
+                    // Found with the first process's answer, and told each.
+                    match told {
+                        Some(attach) => attach.clone(),
+                        None => self.attached(prints),
+                    }
                 } else {
                     Vec::new()
                 };
@@ -1028,10 +1096,37 @@ impl Patches {
                 if more > 0 {
                     outcome["more_warnings"] = json!(more);
                 }
-                self.outcome(outcome);
+                if told.is_some() {
+                    // The later peer's answer: the restart took as long as its own did, and its
+                    // warnings the first's lacks join them.
+                    if let Some(listed) = self.reloads.last_mut() {
+                        listed["restart_ms"] = json!(
+                            restart_ms.max(listed["restart_ms"].as_u64().unwrap_or_default())
+                        );
+                        listed["saved_ms"] = json!(saved_ms);
+                        if let Some(Value::Array(more)) = outcome.get("warnings").cloned() {
+                            let had = listed.get_mut("warnings").and_then(Value::as_array_mut);
+                            match had {
+                                Some(had) => {
+                                    let same = |a: &Value, b: &Value| {
+                                        a["code"] == b["code"] && a["message"] == b["message"]
+                                    };
+                                    for warning in more {
+                                        if !had.iter().any(|had| same(had, &warning)) {
+                                            had.push(warning);
+                                        }
+                                    }
+                                }
+                                None => listed["warnings"] = Value::Array(more),
+                            }
+                        }
+                    }
+                } else {
+                    self.outcome(outcome);
+                    *told = Some(attach.clone());
+                }
                 self.reload = self.reloads.last().cloned();
-                self.taken = (self.snapshot.as_deref())
-                    .and_then(|path| run::written_since(path, restart.since));
+                self.take_snapshot(pid, restart.since);
                 tell_attach(to, &attach);
             }
             Outcome::Failed(failure) => {
@@ -1068,8 +1163,7 @@ impl Patches {
                 note(to, "gg.restart_failed", &message, &fields);
                 // The game ended with its world in the snapshot, written before its layers ended.
                 if failure.code == "api.restart_failed" {
-                    self.taken = (self.snapshot.as_deref())
-                        .and_then(|path| run::written_since(path, restart.since));
+                    self.take_snapshot(pid, restart.since);
                 }
                 let why = format!("{}, after the restart in place failed", restart.why);
                 self.rebuild(&restart.file, &why);
@@ -1080,6 +1174,31 @@ impl Patches {
             }
         }
     }
+}
+
+impl Patches {
+    /// Takes the snapshot process `pid` wrote since `since`, if it did, as its peer's newest
+    /// ([`taken`](Self::taken)); its peer is its place among the processes.
+    fn take_snapshot(&mut self, pid: Option<u32>, since: SystemTime) {
+        let at = match (pid, &self.processes[..]) {
+            (Some(pid), processes) => processes.iter().position(|&of| of == pid),
+            (None, [_]) => Some(0),
+            (None, _) => None,
+        };
+        let Some(at) = at else {
+            return;
+        };
+        let written = (self.snapshots.get(at)).and_then(|path| run::written_since(path, since));
+        if let Some(written) = written {
+            self.taken.retain(|(peer, _)| *peer != at);
+            self.taken.push((at, written));
+        }
+    }
+}
+
+/// Milliseconds from `then` to now; 0 if `then` is later.
+fn since_ms(then: SystemTime) -> u64 {
+    millis(SystemTime::now().duration_since(then).unwrap_or_default())
 }
 
 /// What a run watches while it has no build, its first having failed.
@@ -1169,10 +1288,10 @@ impl Job {
     }
 }
 
-/// How a patch went: a library per process, the build time, and the outcome for each process, or
-/// for all, `None`.
+/// How a patch went: a library per process, by its ID, the build time, and the outcome for each
+/// process, or for all, `None`.
 struct Patching {
-    libs: Vec<PathBuf>,
+    libs: Vec<(u32, PathBuf)>,
     built: Duration,
     outcomes: Vec<(Option<u32>, Outcome)>,
 }
@@ -1247,8 +1366,9 @@ fn past_new_layers(diff: Diff, new: &[(PathBuf, String)], applied: &Hashes, mapp
 /// - A change a patch can't carry rebuilds.
 /// - Processes that all serve take a patch of what changed since what they run, unless one can't
 ///   (its executable exports no `main`) or the build is stale; until all serve, nothing.
-/// - A change a patch carries only with a restart in place restarts a game that can
-///   ([`Session::hot`]), a lone process; another rebuilds.
+/// - A change a patch carries only with a restart in place restarts a game whose processes all
+///   can ([`Session::hot`]): a lone process, or lockstep peers, both before the same tick.
+///   Another rebuilds, saying why it can't ([`Session::cold`]).
 /// - A game waiting for a rebuild (crashed or hung) gets one at any change since what its
 ///   processes ran, as a patch made after they restart could come too late.
 /// - Without `patches`, as for a game built with cargo, what a patch would carry rebuilds.
@@ -1285,10 +1405,19 @@ fn act(diff: Diff, games: &[Process], applied: &Hashes, stale: bool, patches: bo
             }
             match restart {
                 None => Act::Patch(files, hashes, unreadable),
-                Some((file, why)) if matches!(sessions[..], [session] if session.hot) => {
+                Some((file, why)) if sessions.iter().all(|session| session.hot) => {
                     Act::Restart(file, why, files, hashes, unreadable)
                 }
-                Some((file, why)) => Act::Rebuild(file, why),
+                Some((file, why)) => {
+                    let cold = sessions.iter().find_map(|session| session.cold.as_deref());
+                    match cold {
+                        Some(cold) => {
+                            let why = format!("{why}, and the game can't restart in place: {cold}");
+                            Act::Rebuild(file, why)
+                        }
+                        None => Act::Rebuild(file, why),
+                    }
+                }
             }
         }
     }
@@ -2576,9 +2705,10 @@ mod tests {
             told: BTreeMap::new(),
             baseline,
             layout: None,
-            restart: None,
-            snapshot: None,
-            taken: None,
+            restarts: BTreeMap::new(),
+            snapshots: Vec::new(),
+            taken: Vec::new(),
+            saved: None,
         }
     }
 
@@ -2640,6 +2770,144 @@ mod tests {
         assert_eq!(patches.saved_ms(&[root.join("game/src/gone.rs")]), None);
     }
 
+    /// Lockstep peers restarted in place each take their own snapshot as their peer's newest, and
+    /// gg's own patches map each one's restart as that process loaded it. The run lists the
+    /// restart once, as long as the slower peer's took.
+    #[test]
+    fn peers_restarted_in_place_take_their_own_snapshots_and_maps() {
+        let root = std::env::temp_dir().join(format!("gg-peers-restarted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("game/src")).expect("a directory");
+        let main = root.join("game/src/main.rs");
+        fs::write(&main, "fn main() {}\n").expect("written");
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+        };
+        let mut patches = cargo_patches(&root, sources);
+        patches.processes = vec![7, 8];
+        let snapshots = [root.join("host.snapshot"), root.join("joiner.snapshot")];
+        patches.restart_into(snapshots.to_vec());
+        let since = SystemTime::now() - Duration::from_secs(5);
+        for path in &snapshots {
+            fs::write(path, "gg-snapshot 1\nticks 40\nrow 1\nend\n").expect("written");
+        }
+        let restart = Restarting {
+            file: main.clone(),
+            why: "a field added".to_owned(),
+            layout: patches.baseline.clone(),
+            since,
+        };
+        let files = [main.clone()];
+        let mut told = None;
+        for (pid, lib, loaded, ms) in [(7, "host.dylib", 16, 100), (8, "joiner.dylib", 32, 300)] {
+            let stages = gg_api::Restarted {
+                snapshot_ms: 1,
+                teardown_ms: 1,
+                apply_ms: 1,
+                build_ms: 1,
+                restore_ms: 1,
+                loaded: Some(loaded),
+            };
+            let patched = Patched {
+                ticks: 40,
+                restarted: Some(stages),
+            };
+            let outcome = Outcome::Applied(patched, Duration::from_millis(ms), Vec::new());
+            let restarted = Restarted {
+                restart: &restart,
+                files: &files,
+                lib: Some(root.join(lib)),
+                built: Duration::from_millis(500),
+            };
+            patches.restarted(
+                Some(pid),
+                outcome,
+                true,
+                None,
+                restarted,
+                Vec::new(),
+                &mut told,
+            );
+        }
+        let taken = patches.taken();
+        let _ = fs::remove_dir_all(&root);
+        let peers: Vec<(usize, &Path, u64)> = (taken.iter())
+            .map(|(peer, taken)| (*peer, taken.path.as_path(), taken.ticks))
+            .collect();
+        assert_eq!(
+            peers,
+            [
+                (0, snapshots[0].as_path(), 40),
+                (1, snapshots[1].as_path(), 40)
+            ]
+        );
+        assert!(patches.taken().is_empty(), "taken once");
+        let restarts = patches.reloads.iter();
+        let restarts: Vec<&Value> =
+            (restarts.filter(|outcome| outcome["event"] == "restarted")).collect();
+        assert_eq!(restarts.len(), 1, "{restarts:?}");
+        assert_eq!(restarts[0]["restart_ms"], 300);
+        let mapped: Vec<(u32, u64)> = (patches.restarts.iter())
+            .map(|(pid, restart)| (*pid, restart.loaded()))
+            .collect();
+        if dx::own_patches() {
+            assert_eq!(mapped, [(7, 16), (8, 32)]);
+        } else {
+            assert!(mapped.is_empty());
+        }
+    }
+
+    /// A rebuild for a save notes when the newest file was saved, and its outcome counts
+    /// `saved_ms` to when its game serves again; an asked rebuild, for no save, gets none.
+    #[test]
+    fn a_rebuilds_saved_ms_counts_to_when_its_game_serves() {
+        let root = std::env::temp_dir().join(format!("gg-rebuilt-saved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("game/src")).expect("a directory");
+        let main = root.join("game/src/main.rs");
+        fs::write(&main, "fn main() {}\n").expect("written");
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+        };
+        let mut patches = cargo_patches(&root, sources);
+        let ago = Duration::from_millis(2500);
+        let saved = SystemTime::now() - ago;
+        patches.looked.insert(main.clone(), Some((saved, 1)));
+        patches.rebuild(&main, "a manifest changed");
+        assert_eq!(patches.saved, Some(saved));
+        // Once, though each peer's failed restart asks.
+        patches.rebuild(&main, "again");
+        assert_eq!(patches.saved, Some(saved));
+        patches.finish();
+        let _ = fs::remove_dir_all(&root);
+        patches.outcome(json!({"event": "rebuilt", "why": "a manifest changed", "build_ms": 9}));
+        patches.reload = patches.reloads.last().cloned();
+        patches.saved = Some(saved);
+        patches.served();
+        let ms = patches.reloads[0]["saved_ms"].as_u64();
+        assert!(ms.is_some_and(|ms| (2500..12_500).contains(&ms)), "{ms:?}");
+        assert_eq!(
+            patches.reload.as_ref().map(|reload| &reload["saved_ms"]),
+            Some(&json!(ms))
+        );
+        assert_eq!(patches.saved, None);
+        // An asked rebuild is for no save.
+        patches.saved = Some(saved);
+        patches.start_rebuild(ASKED.to_owned(), None);
+        assert_eq!(patches.saved, None);
+        patches.finish();
+    }
+
     /// The run's state: waiting without processes, starting until each serves, then running
     /// current; changed once the sources change; not current after a failure, until a look finds
     /// the processes run what the sources hold; and, built with cargo, rebuilding at an edit a
@@ -2672,6 +2940,7 @@ mod tests {
             project: None,
             protocol: Some(gg_api::PROTOCOL),
             hot: false,
+            cold: None,
         };
         let serving = [Process {
             pid: 7,
@@ -2844,6 +3113,7 @@ mod tests {
             project: None,
             protocol: Some(gg_api::PROTOCOL),
             hot: false,
+            cold: None,
         };
         let (patchable, unpatchable) = (session(26064), session(0));
         let serving = |session| {
@@ -2915,7 +3185,8 @@ mod tests {
         let acted = act(bodies(), &serving(&patchable), &edited, false, false);
         assert_eq!(acted, Act::Nothing);
         // A change a patch carries only with a restart in place restarts a lone game that can,
-        // and rebuilds one that can't, peers, and a game waiting for a rebuild.
+        // and lockstep peers that both can, and rebuilds one that can't, peers one of which
+        // can't, saying why, and a game waiting for a rebuild.
         let (field, why) = (
             main[0].clone(),
             "an edit outside function bodies".to_owned(),
@@ -2944,7 +3215,25 @@ mod tests {
         );
         let mut both = serving(&hot);
         both.push(both[0]);
+        assert_eq!(act(restart(), &both, &built, false, true), restarts);
+        both[1].session = Some(&patchable);
         assert_eq!(act(restart(), &both, &built, false, true), rebuild);
+        let rollback = Session {
+            cold: Some("its peers roll back".to_owned()),
+            ..session(26064)
+        };
+        let rolling = [
+            both[0],
+            Process {
+                pid: 8,
+                session: Some(&rollback),
+            },
+        ];
+        let said = format!("{why}, and the game can't restart in place: its peers roll back");
+        assert_eq!(
+            act(restart(), &rolling, &built, false, true),
+            Act::Rebuild(field.clone(), said)
+        );
         let waiting = act(restart(), &[], &built, false, true);
         assert!(matches!(waiting, Act::Rebuild(..)), "{waiting:?}");
         let stale = act(restart(), &serving(&hot), &built, true, true);

@@ -95,6 +95,8 @@ mod states;
 
 pub(crate) use client::Client;
 pub(crate) use handshake::Build;
+#[cfg(feature = "dev")]
+pub(crate) use lockstep::DueRestart;
 pub(crate) use lockstep::Lockstep;
 pub(crate) use secure::Code;
 #[cfg(test)]

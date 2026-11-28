@@ -150,15 +150,16 @@ impl Shown {
 
 /// Starts serving the tool API for `app`, or returns `None` if `serve` is false or `dev` is off.
 ///
-/// `hot` if the run can restart in place ([`gg_api::Session::hot`]). `log` is the JSON log's path,
-/// if any; its last events are in gg-core's `log::EVENTS`. `player` is the peer's number in a
-/// lockstep session. `project` is the project manifest's path.
+/// `hot` if the run can restart in place ([`gg_api::Session::hot`]), with why not if its app names
+/// its function ([`gg_api::Session::cold`]). `log` is the JSON log's path, if any; its last events
+/// are in gg-core's `log::EVENTS`. `player` is the peer's number in a lockstep session. `project`
+/// is the project manifest's path.
 ///
 /// Fails with `api.start` if it can't start, as when its port can't be bound or its session file
 /// written. The run goes on without it, warning so, but an embedded run ends.
 pub(crate) fn start(
     app: &str,
-    hot: bool,
+    hot: (bool, Option<&str>),
     log: Option<&Path>,
     player: Option<u8>,
     project: Option<&Path>,

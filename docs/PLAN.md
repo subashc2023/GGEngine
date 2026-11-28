@@ -63,6 +63,10 @@ Each phase's milestones, and what each deferred, are in git history.
 - **A 3D game grown by asking**: a game of its own grown by five requests in one process, each code
   save restarting it in place; then a layer type a restart added taking patches on macOS, `gg wait`
   listing the file events since the last, and a one-field variant's value given bare (2026-11-28)
+- **A networked game grown by asking**: Shards grown by five requests as two lockstep peers, no
+  desync; then peers restarting in place together, keeping their session, in 1.6 to 1.9 s from save
+  where a rebuild of both took 3.6 to 8.6; `rebuilt` giving `saved_ms`, asset reloads listed in
+  `gg wait`'s `files`, and a host saving its scene file (2026-11-28)
 
 ## Open
 
@@ -103,7 +107,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `gg run --peers 2` passing a game's flags such as `--paused`, which `engine.args` refuses now; the peers' windows placed apart; a restart keeping the overlays' bar open and the Inspector's pick | Someone runs peers paused, or a restart loses their place |
 | `gg run --peers 2` windows apart, through a relay or embedded; an app's name and run defaults in a manifest, the sandbox's too | Someone needs them |
 | `gg input` clicks that leave the OS cursor ungrabbed | An agent plays a game through it while someone works at the desk |
-| Restarts in place for peers and for `gg rebuild --fresh`; one keeping the device, pipelines and textures | Peers or fresh starts are edited often, or a restart's 130 ms grows |
+| Restarts in place for rollback peers and for `gg rebuild --fresh`; one keeping the device, pipelines and textures | Rollback peers or fresh starts are edited often, or a restart's 130 ms grows |
 | gg building patches itself on Linux and Windows too, saving the 0.35 s `dx tools hotpatch` adds to each and patching a layer type a restart added (DEFECTS' Tools) | Someone works there to check it, as CI builds no patches |
 | Through the API: `cast` of a shape | An agent needs one |
 

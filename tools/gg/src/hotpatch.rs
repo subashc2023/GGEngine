@@ -117,6 +117,12 @@ impl Restart {
         }
     }
 
+    /// Where the process loaded the patch, as it said.
+    #[cfg(test)]
+    pub(crate) fn loaded(&self) -> u64 {
+        self.loaded
+    }
+
     fn functions(&self) -> Result<&HashMap<String, u64>, String> {
         let read = self.functions.get_or_init(|| {
             let lib = &self.lib;

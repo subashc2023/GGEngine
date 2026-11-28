@@ -44,7 +44,7 @@ const MOST_RELOADS: usize = 10;
 const FILE_EVENTS_READ: usize = 1_000;
 
 /// The fields of an event about a file that `wait` lists, of those it has.
-const FILE_FIELDS: [&str; 9] = [
+const FILE_FIELDS: [&str; 13] = [
     "timestamp",
     "level",
     "code",
@@ -53,7 +53,21 @@ const FILE_FIELDS: [&str; 9] = [
     "script",
     "ui",
     "prefab",
+    "shader",
+    "texture",
+    "model",
+    "font",
     "operations",
+];
+
+/// The codes of asset reloads `wait` lists, each by its asset's field; a shader's by its `path`.
+const RELOADED: [(&str, &str); 6] = [
+    ("ui.reloaded", "ui"),
+    ("prefab.reloaded", "prefab"),
+    ("shader.reloaded", "path"),
+    ("texture.reloaded", "texture"),
+    ("model.reloaded", "model"),
+    ("font.reloaded", "font"),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,8 +89,8 @@ pub(crate) struct State {
     /// (ms since the epoch): `patched` with its `files`, `build_ms`, `apply_ms` and `saved_ms`
     /// (from the newest file's save); `restarted`, restarted in place, with its `files`, `why`,
     /// `build_ms`, `restart_ms`, `saved_ms` and the game's `warnings` as it restored its world; or
-    /// `rebuilt` with its `why` and `build_ms`. A
-    /// rebuild's game then starts again from a snapshot.
+    /// `rebuilt` with its `why` and `build_ms`, and `saved_ms` once its game serves again, for a
+    /// rebuild a save started. A rebuild's game then starts again from a snapshot.
     pub(crate) reload: Option<Value>,
     /// The latest [`MOST_KEPT`] outcomes, oldest first: [`reload`](Self::reload)'s kind, and
     /// `patch_failed`, `restart_failed` and `rebuild_failed` with their `error`, each with `at`. A
@@ -831,10 +845,10 @@ fn told_warnings(mut listed: Tally, most: usize) -> (Vec<Value>, usize) {
     (told.collect(), more)
 }
 
-/// The last of `events` about each scene, script, UI and prefab file, by its `script`, a scene
-/// event's `path`, or the `ui` or `prefab` of `ui.reloaded` and `prefab.reloaded` and of a
-/// warning, in the order of those last events: at most [`MOST_FILE_EVENTS`] files', the latest,
-/// each with [`FILE_FIELDS`].
+/// The last of `events` about each scene, script and asset file, by its `script`, a scene event's
+/// `path`, an asset reload's field ([`RELOADED`]), or a warning's `ui`, `prefab`, `texture`,
+/// `model` or `font`, or a shader's `path`, in the order of those last events: at most
+/// [`MOST_FILE_EVENTS`] files', the latest, each with [`FILE_FIELDS`].
 fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
     let events = events.iter();
     let events = events.filter_map(|event| serde_json::from_str::<Value>(event.get()).ok());
@@ -842,15 +856,24 @@ fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
     for event in events {
         let code = event["code"].as_str().unwrap_or_default();
         let scene = code.starts_with("scene.");
-        let reloaded = matches!(code, "ui.reloaded" | "prefab.reloaded");
+        let reloaded = RELOADED.iter().find(|(reload, _)| *reload == code);
         let severe = event["level"].as_str().is_some_and(|level| {
             level.eq_ignore_ascii_case("warn") || level.eq_ignore_ascii_case("error")
         });
-        let asset = event["ui"].as_str().or_else(|| event["prefab"].as_str());
+        let warned = || {
+            let fields = ["ui", "prefab", "texture", "model", "font"].into_iter();
+            let asset = fields.filter_map(|field| event[field].as_str()).next();
+            asset.or_else(|| event["shader"].as_str().and(event["path"].as_str()))
+        };
+        let asset = match reloaded {
+            Some((_, field)) => event[*field].as_str(),
+            None if severe => warned(),
+            None => None,
+        };
         let file = match (event["script"].as_str(), event["path"].as_str(), asset) {
             (Some(script), ..) => script,
             (None, Some(path), _) if scene => path,
-            (None, _, Some(asset)) if reloaded || severe => asset,
+            (None, _, Some(asset)) => asset,
             _ => continue,
         };
         let file = file.to_owned();
@@ -1176,6 +1199,30 @@ mod tests {
                        "ui": "ui/hud.ui"}),
             ]
         );
+    }
+
+    /// A wait lists shaders by their paths, and textures, models and fonts by their names, as
+    /// they reload or a warning says why one didn't.
+    #[test]
+    fn a_wait_lists_shaders_textures_models_and_fonts() {
+        let line = |event: Value| serde_json::value::to_raw_value(&event).expect("JSON");
+        let shader = json!({"level": "INFO", "code": "shader.reloaded", "shader": "floor",
+                            "path": "shaders/floor.slang", "message": "Shader reloaded"});
+        let texture = json!({"level": "INFO", "code": "texture.reloaded", "texture": "disc.png",
+                             "path": "/game/assets/disc.png", "message": "Texture reloaded"});
+        let font = json!({"level": "WARN", "code": "asset.outside_root", "font": "ui.ttf",
+                          "message": "outside"});
+        let events = vec![
+            line(
+                json!({"level": "WARN", "code": "shader.compile", "shader": "floor",
+                        "path": "shaders/floor.slang", "message": "expected ;"}),
+            ),
+            line(shader.clone()),
+            line(texture.clone()),
+            line(json!({"level": "INFO", "texture": "other.png", "message": "Loaded"})),
+            line(font.clone()),
+        ];
+        assert_eq!(about_files(&events), [shader, texture, font]);
     }
 
     /// `quit` ends a run that waits without a game, through a request it takes as its own alone;

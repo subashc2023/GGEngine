@@ -77,13 +77,24 @@ impl Lockstep {
                 self.spares.push(world);
             }
         }
-        if let (Some(tick), Some(world)) = (parted, kept) {
-            if hosts {
-                // Dropped after: sending may lose the joiner, and its spares.
-                self.send_parted(tick, &world);
-            } else {
-                self.worlds.insert(tick, world);
+        match (parted, kept) {
+            (Some(tick), Some(world)) => {
+                if hosts {
+                    // Dropped after: sending may lose the joiner, and its spares.
+                    self.send_parted(tick, &world);
+                } else {
+                    self.worlds.insert(tick, world);
+                }
             }
+            // Both peers drop their copies at the same tick, so neither has one.
+            (Some(tick), None) => warn!(
+                code = "net.desync_unnamed",
+                tick,
+                "No copy of the world after tick {tick} is kept, as a restart in place before the \
+                 next drops the copies with the code that laid them out, so the field where the \
+                 peers parted can't be named; the host sends its world again all the same"
+            ),
+            (None, _) => {}
         }
     }
 

@@ -215,16 +215,18 @@ const TOOLS: &[Tool] = &[
                       save twice, wait once, and it shows both. Each is a patch (`patched`, with its `files`, \
                       `build_ms`, `apply_ms` and `saved_ms`, from the newest file's save), a restart \
                       in place (`restarted`, with its `files`, `why`, `build_ms`, `restart_ms` and \
-                      `saved_ms`), a rebuild (`rebuilt`, with its `why` and \
+                      `saved_ms`), a rebuild (`rebuilt`, with its `why`, \
                       `build_ms`, which leaves out `queued_ms`, the time it waited for another \
-                      game's build), or a failed one (`patch_failed`, `restart_failed`, \
+                      game's build, and, for a save's, `saved_ms` to when the game serves \
+                      again), or a failed one (`patch_failed`, `restart_failed`, \
                       `rebuild_failed`, with its `error`), with `at`, ms since the epoch; `reload` is the latest patch or \
                       rebuild. `files_looked` is when the game last looked at its scene, script \
-                      and asset files, and `files` the last event it logged of each scene, script, \
-                      UI and prefab file since the last `wait` answered, at most 20 files', with \
+                      and asset files, and `files` the last event it logged of each scene, script \
+                      and asset file since the last `wait` answered, at most 20 files', with \
                       its `timestamp`: \
-                      `scene.applied`, `Script reloaded`, `ui.reloaded`, `prefab.reloaded`, a \
-                      warning why one didn't apply, a script's error. `warnings` lists the \
+                      `scene.applied`, `Script reloaded`, `ui.reloaded`, `prefab.reloaded`, \
+                      `shader.reloaded`, `texture.reloaded`, `model.reloaded`, `font.reloaded`, \
+                      a warning why one didn't apply, a script's error. `warnings` lists the \
                       warnings the restarted games logged after each rebuild listed (`code`, \
                       `message`, `count` if repeated, at most 20, `warnings_more` more), \
                       as a restore's `snapshot.changed`: read them. Fails with \
@@ -328,7 +330,9 @@ const TOOLS: &[Tool] = &[
                     "type": "string",
                     "enum": ["save", "open", "new"],
                     "description": "`save` writes the scene's entities to its file, or to `path`, \
-                                    its file from then on; `open` puts the entities of the file \
+                                    its file from then on (a lockstep host's to its file alone, \
+                                    which both peers apply as any save of it; a joiner \
+                                    refuses); `open` puts the entities of the file \
                                     at `path` in their place, keeping the game's own; `new` \
                                     deletes them, leaving the scene untitled. `open` and `new` \
                                     can't be undone, start every author's edits afresh, stop a \

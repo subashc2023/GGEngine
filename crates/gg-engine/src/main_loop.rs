@@ -158,6 +158,7 @@ pub(crate) fn run_headless(
                         false,
                         serves,
                     )?;
+                    app.stack.restarted(&cx);
                     // So the next frame's time leaves the restart out.
                     cx.paused = true;
                     Ok(restored.stages.restored(millis(started)))

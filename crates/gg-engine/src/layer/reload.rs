@@ -51,7 +51,7 @@ impl Context {
                 Reloaded::Shader(compiled) => {
                     let source = compiled.source();
                     let (shader, path) = (source.name(), source.path().display());
-                    info!(shader, path = %path, "Shader reloaded");
+                    info!(code = "shader.reloaded", shader, path = %path, "Shader reloaded");
                     self.shaders.replace(compiled);
                 }
                 Reloaded::Texture {
@@ -93,9 +93,10 @@ impl Context {
     }
 
     /// Puts `bake`, `font` baked again from `path`, in place of what it drew, at whatever size,
-    /// logging `Font reloaded`. A later add of its file, by whatever path, gives the font, as for
-    /// a stand-in whose file came. A stand-in keeps its place rather than take a file outside the
-    /// asset root, warning `asset.outside_root`. Text uses the new bake from the next frame.
+    /// logging `Font reloaded` (`font.reloaded`). A later add of its file, by whatever path, gives
+    /// the font, as for a stand-in whose file came. A stand-in keeps its place rather than take a
+    /// file outside the asset root, warning `asset.outside_root`. Text uses the new bake from the
+    /// next frame.
     #[cfg(feature = "dev")]
     pub(super) fn reload_font(&mut self, font: Font, path: &Path, bake: font::Bake) {
         let named = assets::name_of(self.root.as_deref(), path);
@@ -130,12 +131,18 @@ impl Context {
         if let Some(file) = assets::file_of(path) {
             self.loaded.fonts.entry(file).or_insert(font);
         }
-        info!(font = &*named, ?size, "Font reloaded");
+        info!(
+            code = "font.reloaded",
+            font = &*named,
+            path = %path.display(),
+            ?size,
+            "Font reloaded"
+        );
     }
 
     /// Puts `image`, read again from `path`, in place of `texture`'s pixels, at whatever size,
-    /// logging `Texture reloaded`. A later add of its file, by whatever path, gives the texture, as
-    /// for a stand-in whose file came.
+    /// logging `Texture reloaded` (`texture.reloaded`). A later add of its file, by whatever path,
+    /// gives the texture, as for a stand-in whose file came.
     ///
     /// - A sprite sheet's texture keeps drawing as it did rather than take another size, which
     ///   would move its sprites' cells: `asset.sheet_resized`.
@@ -200,15 +207,22 @@ impl Context {
         if let Some(file) = assets::file_of(path) {
             self.loaded.textures.entry(file).or_insert((texture, size));
         }
-        info!(texture = &*named, ?size, "Texture reloaded");
+        info!(
+            code = "texture.reloaded",
+            texture = &*named,
+            path = %path.display(),
+            ?size,
+            "Texture reloaded"
+        );
     }
 
     /// Puts `imported`, the model loaded from `file` read again from `path`, in place of what it
-    /// drew ([`model::reload`]), logging `Model reloaded`. All of it is taken, its roots' nodes
-    /// fitted to its nodes ([`World::fit_nodes`]) in the world and the world as edited, unless the
-    /// run is `recorded`, in a lockstep session or follows another: those worlds change only as
-    /// their run did. There it takes meshes and images alone, warning `asset.model_changed` of
-    /// what stays as it was until the run starts again (nodes, materials, other counts).
+    /// drew ([`model::reload`]), logging `Model reloaded` (`model.reloaded`). All of it is taken,
+    /// its roots' nodes fitted to its nodes ([`World::fit_nodes`]) in the world and the world as
+    /// edited, unless the run is `recorded`, in a lockstep session or follows another: those
+    /// worlds change only as their run did. There it takes meshes and images alone, warning
+    /// `asset.model_changed` of what stays as it was until the run starts again (nodes, materials,
+    /// other counts).
     #[cfg(feature = "dev")]
     fn reload_model(&mut self, file: &Path, path: &Path, imported: gltf::Imported, recorded: bool) {
         let Some(&model) = self.loaded.models.get(file) else {
@@ -274,7 +288,12 @@ impl Context {
                 edited.world.fit_model(model, &was);
             }
         }
-        info!(model = &*named, "Model reloaded");
+        info!(
+            code = "model.reloaded",
+            model = &*named,
+            path = %path.display(),
+            "Model reloaded"
+        );
     }
 
     /// Puts `text`, `prefab`'s file read again from `path`, in place of what it held, and has

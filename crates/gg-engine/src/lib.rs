@@ -768,20 +768,39 @@ impl App {
 }
 
 impl App {
-    /// Whether the run can restart in place ([`hot`](Self::hot)): a development build's app that
-    /// names its function, run alone, neither recorded, sync-tested nor embedded, whose state those
-    /// would hold across the restart.
-    fn restarts_in_place(&self, args: &args::Args) -> bool {
+    /// Whether the run can restart in place ([`hot`](Self::hot)), and why not, if its app names
+    /// its function: a development build's app that names it, run alone or as a lockstep peer,
+    /// neither recorded, sync-tested nor embedded, whose state those would hold across the
+    /// restart. A rollback peer may have predicted past the tick it would restart before, and a
+    /// server and its clients part from each other.
+    fn restarts_in_place(&self, args: &args::Args) -> (bool, Option<&'static str>) {
         #[cfg(feature = "dev")]
-        return self.hot.is_some()
-            && !args.embedded
-            && !args.sync_test
-            && args.record.is_none()
-            && args.net.is_none();
+        {
+            if self.hot.is_none() {
+                return (false, None);
+            }
+            let cold = if args.embedded {
+                Some("it's embedded in a tool, which restarts it")
+            } else if args.sync_test {
+                Some("it's sync-tested, and its SyncTest couldn't follow a restart in place")
+            } else if args.record.is_some() {
+                Some("it's recorded, and its replay couldn't follow a restart in place")
+            } else if args.rollback {
+                Some(layer::ROLLBACK_RESTART)
+            } else if matches!(args.net, Some(args::Net::Serve(_) | args::Net::Connect(_))) {
+                Some(
+                    "it serves clients or connects to a server, which a restart in place would \
+                     part from",
+                )
+            } else {
+                None
+            };
+            (cold.is_none(), cold)
+        }
         #[cfg(not(feature = "dev"))]
         {
             let _ = args;
-            false
+            (false, None)
         }
     }
 

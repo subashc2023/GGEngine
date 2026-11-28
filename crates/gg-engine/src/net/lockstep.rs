@@ -6,6 +6,8 @@ use std::hash::{BuildHasher, RandomState};
 use std::mem;
 #[cfg(test)]
 use std::net::SocketAddr;
+#[cfg(feature = "dev")]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -179,7 +181,7 @@ pub(crate) struct Lockstep {
     /// The joiner's: the names its host gave the textures it added, each with its path, not yet
     /// taken.
     #[cfg(feature = "dev")]
-    names: Vec<(Arc<str>, Arc<str>)>,
+    pub(super) names: Vec<(Arc<str>, Arc<str>)>,
 }
 
 /// The patches `gg run` gave a peer since its process started. Both peers get them alike and in
@@ -187,8 +189,8 @@ pub(crate) struct Lockstep {
 #[cfg(feature = "dev")]
 #[derive(Default)]
 pub(super) struct Patches {
-    /// Each patch, numbered from 1 by its place, with its ticket, until it applies.
-    got: Vec<Option<(subsecond::JumpTable, Ticket)>>,
+    /// Each patch, numbered from 1 by its place, until it applies.
+    got: Vec<Option<Got>>,
     /// How many have applied, from the first: the code the peer runs.
     applied: usize,
     /// Each patch that's to apply, by number, with the tick it applies before: the host's choice,
@@ -196,6 +198,23 @@ pub(super) struct Patches {
     pub(super) due: Vec<(usize, u64)>,
     /// The joiner's: how many its host had applied, as its world comes.
     hosts: usize,
+}
+
+/// A patch `gg run` gave, with its ticket and, for a restart in place, where its snapshot goes.
+#[cfg(feature = "dev")]
+struct Got {
+    table: subsecond::JumpTable,
+    ticket: Ticket,
+    restart: Option<PathBuf>,
+}
+
+/// A restart in place that falls due before a tick ([`Lockstep::take_restart`]): the patch it
+/// applies, holding every patch before it, its ticket, and where its snapshot goes.
+#[cfg(feature = "dev")]
+pub(crate) struct DueRestart {
+    pub(crate) table: subsecond::JumpTable,
+    pub(crate) ticket: Ticket,
+    pub(crate) snapshot: PathBuf,
 }
 
 /// The tick a host's patch applies before until the inputs that carry it go out: none reaches it.
@@ -301,6 +320,12 @@ impl Lockstep {
     pub(crate) fn predict(&mut self) {
         self.delay = ROLLBACK_DELAY;
         self.window = PREDICTED;
+    }
+
+    /// Whether the peer predicts the other's inputs: a rollback session's.
+    #[cfg(feature = "dev")]
+    pub(crate) fn predicts(&self) -> bool {
+        self.window > 0
     }
 
     /// Has the link do to what comes as `conditions` say (`--link`).
@@ -1059,14 +1084,7 @@ impl Lockstep {
             let mut text = String::new();
             // Names of assets the host added, before the inputs that may name them.
             #[cfg(feature = "dev")]
-            if self.hosts() {
-                for (name, path) in world.assets().named_from(self.named) {
-                    text.push_str("n ");
-                    text::write_named(&mut text, name, path);
-                    text.push('\n');
-                }
-                self.named = world.assets().counts();
-            }
+            self.write_names(&mut text, world);
             // Per line: its tick and layer; plus the packet's first and last lines, at most.
             let lines = inputs
                 .commands
@@ -1456,12 +1474,133 @@ impl Lockstep {
     /// neither peer has run, and tells its joiner among those inputs. A joiner applies it as its
     /// host says, or before the first tick of its host's world if the host had applied it.
     pub(crate) fn offer_patch(&mut self, table: subsecond::JumpTable) -> Ticket {
+        self.offer_got(table, None)
+    }
+
+    /// Offers `gg run`'s next patch, `table`, to restart in place with, its snapshot written at
+    /// `snapshot`, like [`offer_patch`](Self::offer_patch): numbered alike, it falls due before
+    /// the tick the host picks, on both peers ([`take_restart`](Self::take_restart)). Only a
+    /// lockstep peer's: a rollback peer may have run past that tick on predictions.
+    pub(crate) fn offer_restart(
+        &mut self,
+        table: subsecond::JumpTable,
+        snapshot: PathBuf,
+    ) -> Ticket {
+        debug_assert_eq!(self.window, 0, "a rollback peer doesn't restart in place");
+        self.offer_got(table, Some(snapshot))
+    }
+
+    fn offer_got(&mut self, table: subsecond::JumpTable, restart: Option<PathBuf>) -> Ticket {
         self.tickets += 1;
-        self.patches.got.push(Some((table, self.tickets)));
+        let ticket = self.tickets;
+        self.patches.got.push(Some(Got {
+            table,
+            ticket,
+            restart,
+        }));
         if self.hosts() {
             self.patches.due.push((self.patches.got.len(), UNSENT));
         }
-        self.tickets
+        ticket
+    }
+
+    /// The restart in place due before tick `tick`, once [`ready`](Self::ready) for it, if one
+    /// is: the patches due before it, of which one at least restarts. It applies the last of
+    /// them, which holds every one before it, so a later patch after a restart restarts too, as
+    /// its layouts are the restart's. The others are answered as applied, as
+    /// [`due_patches`](Self::due_patches) answers held ones. The restart's own ticket is answered
+    /// by the restart, once done.
+    pub(crate) fn take_restart(&mut self, tick: u64) -> Option<DueRestart> {
+        let patches = &mut self.patches;
+        let due = patches.due.iter();
+        let due = due.take_while(|&&(number, at)| at <= tick && number <= patches.got.len());
+        let (count, last) = due.fold((0, 0), |(count, last), &(number, _)| {
+            (count + 1, last.max(number))
+        });
+        if last <= patches.applied {
+            return None;
+        }
+        let range = patches.applied..last;
+        let snapshot = (patches.got[range.clone()].iter().rev().flatten())
+            .find_map(|got| got.restart.clone())?;
+        patches.due.drain(..count);
+        for held in &mut patches.got[patches.applied..last - 1] {
+            if let Some(got) = held.take() {
+                self.done
+                    .push((got.ticket, tick, Ok(Done::Applied(Vec::new()))));
+            }
+        }
+        patches.applied = last;
+        let got = patches.got[last - 1].take()?;
+        Some(DueRestart {
+            table: got.table,
+            ticket: got.ticket,
+            snapshot,
+        })
+    }
+
+    /// As a restart in place tears the layers down, before its patch applies: drops the world
+    /// copies, kept and predicted, and the spares they reuse, which the old code laid out. No
+    /// value it laid out may reach the patch's code (subsecond's rule). A desync on a tick whose
+    /// copy went can't name its field (`net.desync_unnamed`).
+    ///
+    /// The rest stays, as no game type lays it out: inputs, held and offered, are text, or edits
+    /// and scene saves, the engine's types; hashes are numbers; results are the engine's; the
+    /// link, the patches' tables and the asset names are the engine's too. Layers' queued
+    /// commands went with the layers, unsent: a few frames of this peer's own input, lost alike
+    /// for no tick.
+    pub(crate) fn tear_down(&mut self) {
+        self.worlds.clear();
+        self.spares = Vec::new();
+        self.predicted.clear();
+    }
+
+    /// The host's: writes into `text` an `n` line for each asset `world` added since it last told
+    /// its joiner, with its name, and notes them told.
+    fn write_names(&mut self, text: &mut String, world: &World) {
+        if !self.hosts() {
+            return;
+        }
+        for (name, path) in world.assets().named_from(self.named) {
+            text.push_str("n ");
+            text::write_named(text, name, path);
+            text.push('\n');
+        }
+        self.named = world.assets().counts();
+    }
+
+    /// As a restart in place is about to tear `world` down, its world as the tick before left it.
+    /// The host sends its joiner the names of the assets it added since its last inputs went out,
+    /// as an edit offered meanwhile that names one goes out after the restart, and the restored
+    /// counts can't tell which those were. A joiner keeps the names its host gave it
+    /// (`given`, by path) for the restored context to take again, as a name given for an asset
+    /// not yet loaded isn't in its snapshot.
+    pub(crate) fn tearing_down(&mut self, world: &World, given: Vec<(Arc<str>, Arc<str>)>) {
+        if self.hosts() {
+            if self.from.is_none() {
+                return;
+            }
+            let mut text = String::new();
+            self.write_names(&mut text, world);
+            if !text.is_empty() {
+                self.send(text);
+            }
+        } else {
+            let names = mem::take(&mut self.names);
+            self.names = given.into_iter().chain(names).collect();
+        }
+    }
+
+    /// As a restart in place restored, `layers` its layers' names now, from the bottom up, and
+    /// `assets` the counts the world's assets restored to: a joiner that loses its host rejoins as
+    /// the layers are now, and the host tells its joiner the names of assets added from then on.
+    /// It told those before as the restart began ([`tearing_down`](Self::tearing_down)), and the
+    /// joiner took them again from its snapshot and what it kept.
+    pub(crate) fn restarted(&mut self, layers: &[&str], assets: Counts) {
+        self.layers = layers.join(" ");
+        if self.hosts() {
+            self.named = assets;
+        }
     }
 
     /// Moves the patches due before tick `tick` into `merged`, in turn; earlier patches not yet
@@ -1477,13 +1616,13 @@ impl Lockstep {
                 continue;
             }
             for held in &mut patches.got[patches.applied..number - 1] {
-                if let Some((_, ticket)) = held.take() {
+                if let Some(got) = held.take() {
                     self.done
-                        .push((ticket, tick, Ok(Done::Applied(Vec::new()))));
+                        .push((got.ticket, tick, Ok(Done::Applied(Vec::new()))));
                 }
             }
-            if let Some((table, ticket)) = patches.got[number - 1].take() {
-                merged.patches.push((ticket, table));
+            if let Some(got) = patches.got[number - 1].take() {
+                merged.patches.push((got.ticket, got.table));
             }
             patches.applied = number;
         }

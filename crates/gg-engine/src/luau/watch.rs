@@ -42,6 +42,18 @@ impl Files {
         });
     }
 
+    /// Has each watched script of `applied`, a path and text, count that text as last read, and
+    /// its file as not yet: the next look offers the file if it holds another, as a save. For a
+    /// lockstep host restarted in place, which took its scripts from its snapshot.
+    pub(crate) fn applied(&mut self, applied: &[(String, String)]) {
+        for (name, text) in applied {
+            for file in self.files.iter_mut().filter(|file| file.name == *name) {
+                file.text.clone_from(text);
+                file.stamp = None;
+            }
+        }
+    }
+
     /// When the last look that read every script saved before it started, by the wall clock:
     /// each of those has reloaded, or warned why not, since. `None` before one.
     pub(crate) fn looked_at(&self) -> Option<SystemTime> {

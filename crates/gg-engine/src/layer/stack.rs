@@ -31,6 +31,12 @@ use crate::sync_test::SyncTest;
 use crate::{Controls, Ui};
 use crate::{Event, World};
 
+/// Why a rollback peer doesn't restart in place, as `gg run` says too.
+#[cfg(feature = "dev")]
+pub(crate) const ROLLBACK_RESTART: &str = "its peers roll back, and either may have run past the \
+                                           tick a restart in place would apply before, on \
+                                           predictions";
+
 /// Layers from the bottom up, with the overlays above the layers.
 #[derive(Default)]
 pub(crate) struct Stack {
@@ -50,6 +56,14 @@ pub(crate) struct Stack {
     sync_test: Option<SyncTest>,
     /// Whether a layer called [`Context::fail`]; the context tells it as the layers detach.
     failed: bool,
+    /// A lockstep peer's restart in place due before the next tick, which waits for it
+    /// ([`take_due_restart`](Self::take_due_restart)).
+    #[cfg(feature = "dev")]
+    due_restart: Option<crate::net::DueRestart>,
+    /// Set as a lockstep peer restarts in place, until it restores: its scripts and mods come
+    /// from its snapshot, the session's, rather than its files.
+    #[cfg(feature = "dev")]
+    in_place: bool,
 }
 
 /// What became of an edit from outside the layers: see [`Stack::offer`].
@@ -84,13 +98,45 @@ impl Stack {
     }
 
     /// Drops the layers, with the code that made them, for a restart in place: they've detached.
-    /// The recorder, session and SyncTest stay, though a run with any doesn't restart in place.
+    /// The recorder, session and SyncTest stay, though only a lockstep peer's session restarts in
+    /// place. Its world copies go now, with the old code ([`Lockstep::tear_down`]).
+    ///
+    /// [`Lockstep::tear_down`]: crate::net::Lockstep::tear_down
     #[cfg(feature = "dev")]
     pub(crate) fn drop_layers(&mut self) {
         self.layers.clear();
         self.names.clear();
         self.types.clear();
         self.overlays = 0;
+        if let Some(Session::Peer(peer)) = &mut self.net {
+            peer.tear_down();
+        }
+    }
+
+    /// As a restart in place begins, before the layers end: a lockstep peer's session passes on or
+    /// keeps the asset names it would otherwise lose ([`Lockstep::tearing_down`]), and the stack
+    /// notes the restart, for [`restore`](Self::restore).
+    ///
+    /// [`Lockstep::tearing_down`]: crate::net::Lockstep::tearing_down
+    #[cfg(feature = "dev")]
+    pub(crate) fn tearing_down(&mut self, cx: &mut Context) {
+        if let Some(Session::Peer(peer)) = &mut self.net {
+            let given = cx.dev.given.take().unwrap_or_default();
+            let given = given.into_iter().map(|(path, name)| (name, path)).collect();
+            peer.tearing_down(&cx.world, given);
+            self.in_place = true;
+        }
+    }
+
+    /// As a restart in place has restored `cx`'s world: a lockstep peer's session takes the
+    /// layers' names and the assets' counts now ([`Lockstep::restarted`]).
+    ///
+    /// [`Lockstep::restarted`]: crate::net::Lockstep::restarted
+    #[cfg(feature = "dev")]
+    pub(crate) fn restarted(&mut self, cx: &Context) {
+        if let Some(Session::Peer(peer)) = &mut self.net {
+            peer.restarted(&self.names, cx.world.assets().counts());
+        }
     }
 
     /// Takes `built`'s layers, the app's built again with a patch's code, in place of the dropped
@@ -384,6 +430,26 @@ impl Stack {
         matches!(self.net, Some(Session::Server(_) | Session::Client(_)))
     }
 
+    /// Why the tool API's `scene save` can't save the open scene, if it can't: a lockstep joiner's
+    /// scene files are its host's, which alone watches them, and a server's and its clients' would
+    /// part. A lockstep host's save goes to both peers as a save of the file does
+    /// ([`scene_files::save`](crate::scene_files)).
+    #[cfg(feature = "dev")]
+    pub(crate) fn save_refusal(&self) -> Option<&'static str> {
+        match &self.net {
+            None => None,
+            Some(Session::Peer(peer)) if peer.hosts() => None,
+            Some(Session::Peer(_)) => Some(
+                "it joins a lockstep session, whose host alone watches the scene files and sends \
+                 each save to both peers: save through the host (`--pid` of the host's process)",
+            ),
+            Some(Session::Server(_) | Session::Client(_)) => Some(
+                "it serves clients or connects to a server, and its scene files would part from \
+                 the session's others'",
+            ),
+        }
+    }
+
     /// Whether the run hosts, joins, serves or connects. Its scene files must match its peers'.
     #[cfg(feature = "dev")]
     pub(crate) fn is_peer(&self) -> bool {
@@ -475,6 +541,34 @@ impl Stack {
         }
     }
 
+    /// Offers the restart in place with the patch `table`, its snapshot written at `snapshot`,
+    /// like [`Lockstep::offer_restart`](crate::net::Lockstep::offer_restart), in a lockstep
+    /// session; outside one it gives `table` back: the run restarts at the next frame.
+    #[cfg(feature = "dev")]
+    pub(crate) fn offer_restart(
+        &mut self,
+        table: subsecond::JumpTable,
+        snapshot: std::path::PathBuf,
+    ) -> std::result::Result<Ticket, subsecond::JumpTable> {
+        match &mut self.net {
+            Some(Session::Peer(net)) => Ok(net.offer_restart(table, snapshot)),
+            _ => Err(table),
+        }
+    }
+
+    /// The restart in place due before the next tick, if a tick found one due.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn due_restart(&self) -> Option<&crate::net::DueRestart> {
+        self.due_restart.as_ref()
+    }
+
+    /// The restart in place due before the next tick, once a tick found it due: the run takes its
+    /// snapshot and restarts before that tick runs, the world as the tick before left it.
+    #[cfg(feature = "dev")]
+    pub(crate) fn take_due_restart(&mut self) -> Option<crate::net::DueRestart> {
+        self.due_restart.take()
+    }
+
     /// Applies the patch `table` names after `ticks` ticks ([`patch::apply`](crate::patch::apply)),
     /// outside a lockstep session ([`offer_patch`](Self::offer_patch)). A recording gets it once
     /// applied ([`Recorder::patched`]).
@@ -558,7 +652,32 @@ impl Stack {
         }
         self.load(cx)?;
         cx.attached = true;
+        // A joiner's textures go by its host's names, and its scripts and mods are its host's, as
+        // its snapshot keeps them, whatever its own files hold: so a restart in place, which
+        // doesn't rejoin, goes on as its host does. Its host's world, as it rejoins, replaces them
+        // otherwise.
+        #[cfg(feature = "dev")]
+        if self.joins() {
+            let names = snapshot.names.iter();
+            cx.name_as(names.map(|(path, name)| (name.clone(), path.clone())));
+        }
         cx.load_restored(snapshot.added());
+        // A lockstep host restarted in place takes them from its snapshot too, as applied on both
+        // peers: its files may hold a text both refused, or one saved since its watch last looked.
+        // Its watch then offers each file that differs, as a save. A host restarted as a process
+        // reads its files, as its joiner rejoins from its world.
+        #[cfg(feature = "dev")]
+        let in_place = mem::take(&mut self.in_place);
+        #[cfg(not(feature = "dev"))]
+        let in_place = false;
+        if self.joins() || in_place {
+            cx.hosts.take(&mut cx.world, &snapshot.scripts);
+            cx.mods.take(&mut cx.world, &snapshot.mods);
+        }
+        #[cfg(feature = "dev")]
+        if in_place && !self.joins() {
+            cx.dev.scripts.applied(&snapshot.scripts);
+        }
         #[cfg(feature = "dev")]
         if serves && self.refuses_stop().is_none() {
             // As the layers loaded it, with their types, assets and resources, for the world as
@@ -602,6 +721,26 @@ impl Stack {
             );
         }
         Ok((ticks, false))
+    }
+
+    /// Why the run can't restart in place, if it can't, as its session or recorder says: a
+    /// recorded run's replay couldn't follow it; a rollback peer may have run ticks past the one
+    /// it would apply before, on predictions; a server's clients predict past its ticks, and a
+    /// client's server owns its world. A lockstep peer restarts at a tick its host picks, with
+    /// its joiner ([`Lockstep::take_restart`](crate::net::Lockstep::take_restart)).
+    #[cfg(feature = "dev")]
+    pub(crate) fn restart_refusal(&self) -> Option<&'static str> {
+        match &self.net {
+            _ if self.recorder.is_some() => {
+                Some("the run is recorded, and its replay couldn't follow a restart in place")
+            }
+            Some(Session::Peer(peer)) if peer.predicts() => Some(ROLLBACK_RESTART),
+            Some(Session::Peer(_)) | None => None,
+            Some(Session::Server(_) | Session::Client(_)) => Some(
+                "the run serves clients or connects to a server, which a restart in place \
+                 would part from",
+            ),
+        }
     }
 
     /// Why the tool API's `stop` can't stop the run, if it can't: a recorded run's replay couldn't
@@ -762,6 +901,17 @@ impl Stack {
     /// it rolled back (`net.rollback`).
     /// Takes from `cx` whether a layer failed the run as it detached ([`failed`](Self::failed)).
     pub(crate) fn detach(&mut self, cx: &mut Context) {
+        self.detach_as(cx, true);
+    }
+
+    /// Like [`detach`](Self::detach), for a restart in place, whose session goes on: it logs
+    /// nothing of it, as it doesn't end.
+    #[cfg(feature = "dev")]
+    pub(crate) fn detach_to_restart(&mut self, cx: &mut Context) {
+        self.detach_as(cx, false);
+    }
+
+    fn detach_as(&mut self, cx: &mut Context, ending: bool) {
         let _zone = gg_core::zone!();
         if let Some(recorder) = &mut self.recorder {
             recorder.end();
@@ -774,7 +924,9 @@ impl Stack {
                  left the world"
             );
         }
-        if let Some(net) = &self.net {
+        if let Some(net) = &self.net
+            && ending
+        {
             net.ended();
         }
         cx.attached = false;
@@ -814,17 +966,36 @@ impl Stack {
         if !cx.cells_ready() {
             return false;
         }
+        // The restart in place due before it comes first, as the frames after it do.
+        #[cfg(feature = "dev")]
+        if self.due_restart.is_some() {
+            return false;
+        }
         let Self {
             layers,
             names,
             recorder,
             net,
             sync_test,
+            #[cfg(feature = "dev")]
+            due_restart,
             ..
         } = self;
         if let Some(net) = net.as_mut() {
             if !net.ready(tick.number) {
                 net.waited(tick.number);
+                return false;
+            }
+            // Before its inputs go out: the layers that queued them go with the restart.
+            #[cfg(feature = "dev")]
+            if let Session::Peer(peer) = net
+                && let Some(due) = peer.take_restart(tick.number)
+            {
+                info!(
+                    tick = tick.number,
+                    "A restart in place is due before this tick, on both peers"
+                );
+                *due_restart = Some(due);
                 return false;
             }
             let queues = layers.iter_mut().enumerate();

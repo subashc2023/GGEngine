@@ -65,10 +65,12 @@ impl Restart {
     /// Ends the layers, top down, then drops them and all `cx` holds, with the code the run ran:
     /// the world, cells, meshes, sound, UIs, loads under way, authors' logs and tools. `cx` is left
     /// empty, for the restored run's context to replace. The main loop drops egui's state and the
-    /// renderer too.
+    /// renderer too. A lockstep peer's session stays, with its link, but for its world copies
+    /// ([`Stack::drop_layers`]); the restored layers learn of it again as they load.
     pub(crate) fn tear_down(stack: &mut Stack, cx: &mut Context) {
         let _zone = gg_core::zone!();
-        stack.detach(cx);
+        stack.tearing_down(cx);
+        stack.detach_to_restart(cx);
         stack.drop_layers();
         *cx = Context::new(None);
     }

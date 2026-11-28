@@ -667,6 +667,7 @@ mod tests {
             project,
             protocol: Some(gg_api::PROTOCOL),
             hot: false,
+            cold: None,
         };
         let text = serde_json::to_string(&session).expect("JSON");
         fs::write(dir.join(Session::file_name("Sandbox", pid)), text).expect("written");
@@ -736,6 +737,7 @@ mod tests {
             project: None,
             protocol: Some(gg_api::PROTOCOL),
             hot: false,
+            cold: None,
         };
         let host = session(1, "Shards", Some(0));
         let joiner = session(2, "Shards", Some(1));
@@ -771,6 +773,7 @@ mod tests {
             project: None,
             protocol,
             hot: false,
+            cold: None,
         };
         let ours = gg_api::PROTOCOL;
         assert_eq!(protocol_drift(&session(Some(ours))), None);
@@ -838,6 +841,7 @@ mod tests {
                 project: None,
                 protocol: Some(gg_api::PROTOCOL),
                 hot: false,
+                cold: None,
             };
             let path = dir.join(Session::file_name("Sandbox", pid));
             fs::write(&path, serde_json::to_string(&session).expect("JSON")).expect("written");

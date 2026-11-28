@@ -207,7 +207,7 @@ Options:
 
 Development builds (`dev`) serve the tool API and apply a scene file or script a layer loaded
 (`Context::load_scene_file`, `Scripts::load`) as it's saved. Serving the API, they reload assets
-as their files change, logging `Shader reloaded`, `Model reloaded` and the like, or a warning.
+as their files change, logging `shader.reloaded`, `model.reloaded` and the like, or a warning.
   --no-api            Serve no tool API
   --stopped           Start stopped until the API's `play`: the world the layers attach is the world
                       as edited, which only the API's edits, `scene open` and `scene new`, and scene
