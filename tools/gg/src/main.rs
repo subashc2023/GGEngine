@@ -99,9 +99,9 @@ ends when gg does, however gg ends. A second `run` of PACKAGE is refused (`gg.ru
                         assets (`ping` says `loading`), get 120 s, or SECONDS if longer. 0: never
   --snapshot <SECONDS>  Snapshot the world this often (5) from the first frame. 0: no restarts
   --peers 2             A lockstep host (`--host`) and joiner (`--join`) from one build, at a free
-                        loopback port, with a `--code` gg makes; each `started` names its `player`.
-                        They patch and restart in place together, and stop and restart together as
-                        either ends or the game is rebuilt
+                        loopback port, with a code gg makes in `GG_CODE`; each `started` names its
+                        `player`. They patch and restart in place together, and stop and restart
+                        together as either ends or the game is rebuilt
   --embedded            For the tool that started gg, such as the editor: the game gets
                         `--embedded`, offscreen, the tool showing its view. When gg's stdin closes
                         (`closed`), after any build under way, gg stops the game and ends cleanly
@@ -259,7 +259,9 @@ macOS. Prints a line naming the folders and each file in them, with sizes.
 Fetches each file the fetch list (`fetch.ron`, beside `project.ron`) names, as models whose licenses
 keep them out of the repository: with curl, from a folder at a URL pinned to what it holds, into a
 folder of the project the repository ignores. Each must match its SHA-256 before it takes its place
-(`gg.fetch`); one there as the list has it is kept. Each that's an asset under the asset root (a
+(`gg.fetch`); one there as the list has it is kept. A file whose size and modification time are
+as when gg last hashed it, as the target directory's `gg/fetched.json` records, isn't hashed
+again. Each that's an asset under the asset root (a
 texture, model, font, prefab or UI) gets an ID file holding the ID the list gives it, or else, if
 it has no ID file, a fresh one, as a development run would. Prints a line per file, `fetched` or
 `kept`, with the `id` it wrote, then one for the list.

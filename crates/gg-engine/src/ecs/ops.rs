@@ -10,7 +10,7 @@
 //!
 //! Only the [`Log`](super::Log) holds inverses, and it releases what they keep.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::{fmt, mem};
 
@@ -1536,12 +1536,16 @@ impl World {
         let mixes: Vec<bool> = (is_node.iter().zip(&claimed))
             .map(|(&node, claimed)| node || claimed.is_some())
             .collect();
-        let root_at: Vec<usize> = (claims.instances.iter())
-            .map(|(of, _)| {
-                let at = originals.iter().position(|(original, _)| original == of);
-                at.expect("an instance in the subtree")
-            })
+        let at_of: HashMap<Entity, usize> = (originals.iter().enumerate())
+            .map(|(at, &(original, _))| (original, at))
             .collect();
+        let root_at: Vec<usize> = (claims.instances.iter()).map(|(of, _)| at_of[of]).collect();
+        // The instance each original is the root of, if any.
+        let mut instance_at: Vec<Option<usize>> = vec![None; originals.len()];
+        for (instance, &at) in root_at.iter().enumerate() {
+            instance_at[at] = Some(instance);
+        }
+        let given_ids: HashSet<EntityId> = ids.iter().copied().collect();
         let mut copied_ids: Vec<Option<Vec<EntityId>>> = vec![None; claims.instances.len()];
         let named = mixes.iter().filter(|&&mixed| !mixed).count();
         if !ids.is_empty() {
@@ -1556,14 +1560,15 @@ impl World {
                     ),
                 ));
             }
-            for (given, id) in ids.iter().enumerate() {
+            let mut seen = HashSet::with_capacity(ids.len());
+            for id in ids {
                 if self.reserved(*id) {
                     return Err(Error::new(
                         "ecs.id_taken",
                         format!("entity {id} is in the world already, or a delete keeps its ID"),
                     ));
                 }
-                if ids[..given].contains(id) {
+                if !seen.insert(*id) {
                     return Err(Error::new(
                         "ops.bad_copies",
                         format!("it's given ID {id} twice, but each copy has its own"),
@@ -1582,7 +1587,7 @@ impl World {
                 };
                 let template = &claims.instances[instance].1.template;
                 for &id in &template.ids(copy_root)?[1..] {
-                    if ids.contains(&id) {
+                    if given_ids.contains(&id) {
                         return Err(Error::new(
                             "ops.bad_copies",
                             format!(
@@ -1644,7 +1649,7 @@ impl World {
                 while let Some(above) = up {
                     if self.get::<ModelRoot>(originals[above].0).is_some() {
                         let id = nodes::node_id(made[above].1, part as usize);
-                        return id.filter(|&id| !self.reserved(id) && !ids.contains(&id));
+                        return id.filter(|&id| !self.reserved(id) && !given_ids.contains(&id));
                     }
                     up = originals[above].1;
                 }
@@ -1658,7 +1663,7 @@ impl World {
                 let copied = copied_ids[instance]
                     .get_or_insert_with(|| template.ids(copy_root).unwrap_or_default());
                 let id = copied.get(part).copied();
-                id.filter(|&id| !self.reserved(id) && !ids.contains(&id))
+                id.filter(|&id| !self.reserved(id) && !given_ids.contains(&id))
             });
             let id = match (is_node[at], claimed[at]) {
                 (true, _) => mixed,
@@ -1666,8 +1671,7 @@ impl World {
                 (false, None) => given.next(),
             };
             let copy = self.take_slot();
-            let instance = root_at.iter().position(|&root| root == at);
-            let id = match (id, instance) {
+            let id = match (id, instance_at[at]) {
                 (Some(id), _) => {
                     self.find_by_id(id, copy);
                     id
@@ -1696,13 +1700,9 @@ impl World {
         }
         // References among the originals point to their copies, typed, so the rest stays as
         // copied even where a set would refuse it; exclusive fields are false.
-        let originals: Vec<Entity> = originals
-            .into_iter()
-            .map(|(original, _)| original)
-            .collect();
         let copies: Vec<Entity> = made.iter().map(|&(copy, _)| copy).collect();
         let mut retarget = |entity: &mut Entity| {
-            if let Some(at) = originals.iter().position(|original| original == entity) {
+            if let Some(&at) = at_of.get(entity) {
                 *entity = copies[at];
             }
         };

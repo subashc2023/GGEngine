@@ -367,10 +367,10 @@ fn a_delete_undone_gives_back_each_entity_under_its_handle() {
         assert_eq!(x.world.entity(x.id(gone)), None, "{gone}");
     }
     assert_eq!(children(&x.world, x.r), [x.s]);
-    // A reference into it dangles, as after a despawn: the world doesn't save.
+    // A reference into it dangles, as after a despawn: the world saves it as none.
     let roots = [x.r, x.f, x.g];
-    let error = x.world.save_scene(&roots).expect_err("a reference dangles");
-    assert_eq!(error.code(), "ecs.no_entity", "{error}");
+    let saved = x.world.save_scene(&roots).expect("saved");
+    assert!(saved.contains("target: None,"), "{saved}");
     // Kept: its slots aren't reused by entities spawned meanwhile.
     let spawned: Vec<Entity> = (0..taken.len()).map(|_| x.world.spawn(())).collect();
     let elsewhere = |new: &Entity| taken.iter().all(|gone| gone.index != new.index);

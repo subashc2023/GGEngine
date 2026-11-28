@@ -22,8 +22,25 @@ const WORDS: [&str; 10] = [
     "true", "false", "Some", "None", "inf", "inff32", "inff64", "NaN", "NaNf32", "NaNf64",
 ];
 
-/// `roots`, and their descendants if `descendants`, as [`World::save_scene`] says.
-pub(super) fn save(world: &World, roots: &[Entity], descendants: bool) -> Result<String> {
+/// A reference a save left out: entity `entity`'s component `component` referred, in an
+/// `Option`, to `to`, which isn't alive.
+#[cfg_attr(
+    not(feature = "dev"),
+    allow(dead_code, reason = "only a development build's scene file saves warn")
+)]
+pub(crate) struct Gone {
+    pub(crate) entity: EntityId,
+    pub(crate) component: String,
+    pub(crate) to: Entity,
+}
+
+/// `roots`, and their descendants if `descendants`, as [`World::save_scene`] says, with the
+/// references it saved as `None`.
+pub(super) fn save(
+    world: &World,
+    roots: &[Entity],
+    descendants: bool,
+) -> Result<(String, Vec<Gone>)> {
     for &root in roots {
         world.locate(root)?;
         world.not_a_node(root)?;
@@ -55,9 +72,11 @@ pub(super) fn save(world: &World, roots: &[Entity], descendants: bool) -> Result
         claims: &claims,
         out: String::new(),
         built: HashMap::new(),
+        at: None,
+        gone: Vec::new(),
     };
     writer.scene()?;
-    Ok(writer.out)
+    Ok((writer.out, writer.gone))
 }
 
 /// The instances among `saved` whose roots are, each claimed by the outermost. The entities they
@@ -149,6 +168,10 @@ struct Writer<'w> {
     /// A column per component type saved, in which each component is made again as a load makes
     /// it, then taken out.
     built: HashMap<ComponentId, Box<dyn AnyColumn>>,
+    /// The entity and component being written.
+    at: Option<(EntityId, &'w str)>,
+    /// The references to entities not alive that it saved as `None`.
+    gone: Vec<Gone>,
 }
 
 impl Writer<'_> {
@@ -262,6 +285,7 @@ impl Writer<'_> {
         }
         self.out.push_str("(\n");
         for (name, column, value, written) in components {
+            self.at = Some((id, name));
             let about = |error: Error| about(error, "save", Named::Id(id), name, "");
             let component = table.components()[column];
             let ty = world.components.ty(component);
@@ -343,6 +367,21 @@ impl Writer<'_> {
             (_, &Value::Font(font)) => quote(out, self.world.assets().font_name(font)),
             (_, &Value::Prefab(prefab)) => quote(out, self.world.assets().prefab_name(prefab)),
             (Type::Option(_), Value::Option(None)) => out.push_str("None"),
+            // A despawned entity, as a target that died, is no entity to a load.
+            (Type::Option(_), Value::Option(Some(value))) if matches!(**value, Value::Entity(to) if self.world.id(to).is_none()) =>
+            {
+                let Value::Entity(to) = **value else {
+                    unreachable!("the guard matched an entity");
+                };
+                out.push_str("None");
+                let (entity, component) = self.at.expect("values are written in a component");
+                let component = component.to_owned();
+                self.gone.push(Gone {
+                    entity,
+                    component,
+                    to,
+                });
+            }
             (Type::Option(inner), Value::Option(Some(value))) => {
                 if **value == Value::Opaque {
                     return Err(opaque_part());

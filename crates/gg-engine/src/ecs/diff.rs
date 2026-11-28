@@ -1079,6 +1079,46 @@ mod tests {
         log.clear(&mut world);
     }
 
+    /// A save turning a chain upside down, each child made its parent's parent, applies whatever
+    /// the entities' IDs: entities go parents first, as the new text has them.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_scene_edit_turns_a_hierarchy_upside_down() {
+        for seed in 0..8 {
+            let mut file = World::seeded(seed);
+            let [a, b, c] = [(); 3].map(|()| file.spawn(Transform::IDENTITY));
+            file.set_parent(b, Some(a)).expect("no cycle");
+            file.set_parent(c, Some(b)).expect("no cycle");
+            let old = file.save_scene(&[a]).expect("saved");
+            let mut world = World::seeded(seed + 100);
+            world.register::<Transform>().expect("registered");
+            world.load_scene(&old).expect("loaded");
+            file.set_parent(c, None).expect("no cycle");
+            file.set_parent(b, Some(c)).expect("no cycle");
+            file.set_parent(a, Some(b)).expect("no cycle");
+            let new = file.save_scene(&[c]).expect("saved");
+            let SceneEdit::Changes(moves) = world.scene_edit(Some(&old), &new).expect("an edit")
+            else {
+                panic!("nothing to make");
+            };
+            let mut log = crate::ecs::Log::default();
+            log.append(&mut world, moves).expect("applied");
+            let ids = [a, b, c].map(|entity| file.id(entity).expect("alive"));
+            let parent = |id| {
+                let entity = world.entity(id).expect("alive");
+                world
+                    .parent(entity)
+                    .expect("alive")
+                    .and_then(|up| world.id(up))
+            };
+            assert_eq!(
+                ids.map(parent),
+                [Some(ids[1]), Some(ids[2]), None],
+                "seed {seed}"
+            );
+        }
+    }
+
     /// A scene edit leaves alone a component the game took away that the file doesn't change, and
     /// what goes under an entity the game deleted, which it names. It deletes what the file no
     /// longer holds under an entity it moves out from under another it deletes.

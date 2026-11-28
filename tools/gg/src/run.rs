@@ -229,13 +229,14 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     remove_leftovers(&exe, pid);
     remove_snapshots_left(&snapshots, &run.package, pid);
     let peers = peers_args(run.peers)?.into_iter().enumerate();
-    let peers = peers.map(|(peer, mut args)| {
+    let peers = peers.map(|(peer, (mut args, code))| {
         args.insert(0, "--supervised".to_owned());
         if run.embedded {
             args.insert(0, "--embedded".to_owned());
         }
         Peer {
             args,
+            code,
             copy: running_copy(&exe, pid, peer),
             snapshot: snapshots.join(snapshot_name(&run.package, pid, peer)),
             latest: None,
@@ -413,15 +414,19 @@ fn closes() -> Arc<AtomicBool> {
     closed
 }
 
-/// Each peer's arguments beside the run's: none for a game alone; for two, `--host` and `--join`
-/// at a free loopback port, and both the session's `--code` ([`session_code`]).
+/// A peer's arguments beside the run's, and its session's code, for `GG_CODE`.
+type PeerArgs = (Vec<String>, Option<String>);
+
+/// Each peer's arguments beside the run's, and its session's code: none for a game alone; for two,
+/// `--host` and `--join` at a free loopback port, and a code ([`session_code`]) each takes from
+/// `GG_CODE`, as other users see arguments in the process list.
 ///
 /// # Errors
 ///
 /// - `gg.run` if no port is free, or the OS gives no random numbers
-fn peers_args(peers: usize) -> Result<Vec<Vec<String>>, Failure> {
+fn peers_args(peers: usize) -> Result<Vec<PeerArgs>, Failure> {
     if peers == 1 {
-        return Ok(vec![Vec::new()]);
+        return Ok(vec![(Vec::new(), None)]);
     }
     let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|free| free.local_addr());
     let address = free.map_err(|error| {
@@ -431,11 +436,7 @@ fn peers_args(peers: usize) -> Result<Vec<Vec<String>>, Failure> {
         )
     })?;
     let (address, code) = (address.to_string(), session_code()?);
-    let session = |flag: &str| {
-        [flag, &address, "--code", &code]
-            .map(str::to_owned)
-            .to_vec()
-    };
+    let session = |flag: &str| (vec![flag.to_owned(), address.clone()], Some(code.clone()));
     Ok(vec![session("--host"), session("--join")])
 }
 
@@ -495,6 +496,8 @@ struct Supervisor<'a> {
 /// A peer, or the game alone.
 struct Peer {
     args: Vec<String>,
+    /// Its session's code, which it takes from `GG_CODE`.
+    code: Option<String>,
     copy: PathBuf,
     snapshot: PathBuf,
     latest: Option<Snapshotted>,
@@ -757,6 +760,7 @@ impl Supervisor<'_> {
         command
             .args(&self.run.args)
             .args(&them.args)
+            .envs(them.code.as_ref().map(|code| ("GG_CODE", code)))
             .stdin(Stdio::piped())
             // gg's stdout is JSON lines alone: the game's own output goes to stderr.
             .stdout(io::stderr());
@@ -1684,11 +1688,17 @@ mod tests {
 
     #[test]
     fn two_peers_are_given_their_session_s_code() {
-        assert_eq!(peers_args(1).expect("a game's"), [Vec::<String>::new()]);
-        let [host, join] = <[_; 2]>::try_from(peers_args(2).expect("the peers'")).expect("two");
+        assert_eq!(peers_args(1).expect("a game's"), [(Vec::new(), None)]);
+        let [(host, hosts), (join, joins)] =
+            <[_; 2]>::try_from(peers_args(2).expect("the peers'")).expect("two");
         assert_eq!((host[0].as_str(), join[0].as_str()), ("--host", "--join"));
-        assert_eq!((&host[1..], host[2].as_str()), (&join[1..], "--code"));
-        let code = &host[3];
+        assert_eq!(
+            (&host[1..], host.len()),
+            (&join[1..], 2),
+            "no code in the arguments"
+        );
+        assert_eq!(hosts, joins);
+        let code = hosts.expect("a code");
         let groups: Vec<&str> = code.split('-').collect();
         assert!(groups.iter().all(|group| group.len() == 4), "{code}");
         let symbols = |symbol: char| symbol.is_ascii_digit() || symbol.is_ascii_uppercase();
@@ -2152,6 +2162,7 @@ mod tests {
             exe: dir.join("gg-sandbox"),
             peers: vec![Peer {
                 args: Vec::new(),
+                code: None,
                 copy: dir.join("gg-sandbox-running"),
                 snapshot: latest.path.clone(),
                 latest: None,

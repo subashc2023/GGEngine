@@ -29,6 +29,10 @@ struct Patrol {
     mode: Mode,
 }
 
+/// Held to an entity, which can't be none.
+#[derive(Clone, Debug, PartialEq, crate::Component)]
+struct Leash(Entity);
+
 #[derive(Clone, Debug, PartialEq, crate::Reflect)]
 enum Mode {
     Idle,
@@ -753,7 +757,7 @@ fn a_save_refuses_what_a_load_would_and_says_where() {
         mode: Mode::Idle,
     };
     let mut cases: Vec<(Entity, &str, &str)> = vec![
-        (world.spawn(patrol(dead)), "ecs.no_entity", "Patrol.target"),
+        (world.spawn(Leash(dead)), "ecs.no_entity", "Leash.0"),
         (world.spawn(patrol(other)), "scene.outside", "Patrol.target"),
         (
             world.spawn(Kept {
@@ -815,6 +819,20 @@ fn a_save_refuses_what_a_load_would_and_says_where() {
         maybe: None,
     });
     world.save_scene(&[kept]).expect("saved");
+    // A despawned target in an `Option` saves as no target, and a save of a file is told.
+    let patrolling = world.spawn(patrol(dead));
+    let text = world.save_scene(&[patrolling]).expect("saved");
+    assert!(text.contains("target: None,"), "{text}");
+    #[cfg(feature = "dev")]
+    {
+        let (noted, gone) = world.save_entities_noting(&[patrolling]).expect("saved");
+        assert_eq!(noted, text);
+        let id = world.id(patrolling).expect("alive");
+        let told: Vec<_> = (gone.iter())
+            .map(|gone| (gone.entity, gone.component.as_str(), gone.to))
+            .collect();
+        assert_eq!(told, [(id, "Patrol", dead)]);
+    }
 }
 
 #[test]

@@ -583,13 +583,13 @@ starts none, as a recording holds a run alone or a session from its start.
   package join whatever OS or machine built them, CI's reference hashes holding the simulation
   alike on each. An app that names no source, as the sandbox, is named by its executable's bytes,
   which differ between machines, as rustc writes paths into them.
-- **A session is kept to the runs given its code** (`--code`, 80 random bits). It keys each
-  connection's Noise `NNpsk0` handshake, through `snow`, which refuses a run without the code at
-  its first message, before it takes a joiner's place. The handshake's keys seal the stream and
-  each packet (ChaCha20-Poly1305), so what the runs send can't be read, forged or played again.
-  Each end's own keys go into them, so a code found later opens no link made before. QUIC would
-  rewrite every link for congestion control and migration the engine doesn't need yet; a MAC alone
-  would leave a server's states readable on the path.
+- **A session is kept to the runs given its code** (`--code` or `GG_CODE`, 80 random bits). It keys
+  each connection's Noise `NNpsk0` handshake, through `snow`, which refuses a run without the code
+  at its first message, before it takes a joiner's place. The handshake's keys seal the stream and
+  each packet (ChaCha20-Poly1305), so what the runs send can't be read, forged or played again. Each
+  end's own keys go into them, so a code found later opens no link made before. QUIC would rewrite
+  every link for congestion control and migration the engine doesn't need yet; a MAC alone would
+  leave a server's states readable on the path.
 - **Runs behind routers meet through a relay** that each connects out to (`gg-relay`). The host's
   room there is an HMAC of the code: the relay sees the room, but can't find the code, nor read or
   forge what it carries. A run given another code comes for a room no host holds, and one with the

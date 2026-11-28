@@ -55,6 +55,8 @@ use crate::package::Files;
 use crate::reflect::{Meta, Show};
 use read::Loaded;
 pub(super) use template::{Expanding, Template};
+#[cfg(feature = "dev")]
+pub(crate) use write::Gone;
 pub(crate) use write::{float, quote};
 
 /// The most levels a scene's values nest: a component's value is the first; each value inside a
@@ -114,6 +116,8 @@ impl World {
     ///   [`App::root`](crate::App::root) names it
     ///   ([`Context::add_texture`](crate::Context::add_texture)).
     /// - A root's [`Parent`] isn't saved, since its parent isn't.
+    /// - A reference in an `Option` to an entity that isn't alive, as a target despawned, is saved
+    ///   as `None`.
     /// - A model's nodes aren't saved; its root's load respawns them ([`ModelRoot`]).
     /// - An instance whose prefab root is saved is saved as what differs from its prefab
     ///   ([`PrefabRoot`](crate::PrefabRoot)): its root's `PrefabRoot`, `Transform` and other
@@ -125,7 +129,8 @@ impl World {
     ///
     /// Fails with:
     ///
-    /// - `ecs.no_entity` for a root that isn't alive, or a field referring to an entity that isn't.
+    /// - `ecs.no_entity` for a root that isn't alive, or a field outside an `Option` referring to an
+    ///   entity that isn't.
     /// - `ecs.model_node` for a root that's a model's node; `scene.model_node` for an entity under
     ///   a node that isn't one.
     /// - `scene.prefab_missing` for an instance missing an entity or component its prefab gives,
@@ -144,7 +149,7 @@ impl World {
     /// Every error names the entity, the component and the path.
     pub fn save_scene(&self, roots: &[Entity]) -> Result<String> {
         let _zone = gg_core::zone!();
-        write::save(self, roots, true)
+        write::save(self, roots, true).map(|(text, _)| text)
     }
 
     /// Like [`save_scene`](Self::save_scene), but exactly `entities`, without descendants: one
@@ -154,6 +159,14 @@ impl World {
     /// Fails like `save_scene`.
     #[cfg(feature = "dev")]
     pub(crate) fn save_entities(&self, entities: &[Entity]) -> Result<String> {
+        self.save_entities_noting(entities).map(|(text, _)| text)
+    }
+
+    /// Like [`save_entities`](Self::save_entities), with the references it saved as `None`.
+    ///
+    /// Fails like `save_scene`.
+    #[cfg(feature = "dev")]
+    pub(crate) fn save_entities_noting(&self, entities: &[Entity]) -> Result<(String, Vec<Gone>)> {
         let _zone = gg_core::zone!();
         write::save(self, entities, false)
     }
@@ -193,7 +206,7 @@ impl World {
                 ),
             ));
         }
-        let text = write::save(self, &[root], true)?;
+        let (text, _) = write::save(self, &[root], true)?;
         let mut scratch = self.scratch();
         let entities = read::parse(&scratch, &text, true, &mut Expanding::default())?;
         let held = self.id(root).expect("alive");
@@ -220,7 +233,7 @@ impl World {
             let identity = crate::reflect::Reflect::to_value(&crate::Transform::IDENTITY);
             scratch.set_field(roots[0], "Transform", "", &identity)?;
         }
-        let text = write::save(&scratch, &roots, true)?;
+        let (text, _) = write::save(&scratch, &roots, true)?;
         let template = Expanding::default().text_template(self, &text)?;
         self.linkable(root, template, "the prefab saved")?;
         Ok(text)

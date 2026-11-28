@@ -246,7 +246,8 @@ diverge log `net.desync`, the joiner `net.desync_field`, naming the field and va
                       session's room; packets go direct where the routers let them, else through it
   --code <CODE>       The session's code, 16 digits and letters as `7KQ2-9XMB-4TZD-P0WH`: only runs
                       given it take part, and only what they send reaches them. A host or server not
-                      given one prints one on stdout (`code <CODE>`); --join and --connect need it
+                      given one prints one on stdout (`code <CODE>`); --join and --connect need it, or
+                      GG_CODE
   --link <MS,MS,%>    Hold each packet this run receives the first MS, plus up to the second, and
                       lose the percent, such as `100,20,5`; hold its stream the first MS
 
@@ -260,6 +261,8 @@ Environment:
                       builds have no trace events), add to that; a level for every target, as
                       `info` or `info,gg_gpu=trace`, replaces it
   NO_COLOR            Turns the console's colors off
+  GG_CODE             The session's code, for a networked run given no --code: other users see a
+                      process's arguments, but not its environment
 
 Exits 0 on success; 1 on an error, a validation message, a replay that diverges or a tick that
 diverges run again; 2 on bad arguments.
@@ -267,8 +270,21 @@ diverges run again; 2 on bad arguments.
     )
 }
 
-/// Parses the arguments after the program name, or returns `None` for `--help`.
+/// Parses the arguments after the program name, or returns `None` for `--help`. A networked run
+/// given no `--code` takes the session's code from `GG_CODE`, which, unlike arguments, other users
+/// can't read in the process list.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Args>> {
+    parse_with(args, std::env::var_os(CODE_VAR))
+}
+
+/// The environment variable a session's code may come in.
+pub(crate) const CODE_VAR: &str = "GG_CODE";
+
+/// [`parse`], with `GG_CODE`'s value given.
+fn parse_with(
+    args: impl IntoIterator<Item = OsString>,
+    code_var: Option<OsString>,
+) -> Result<Option<Args>> {
     let mut parsed = Args {
         headless: false,
         embedded: false,
@@ -405,6 +421,23 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<A
             (End::Connect, None, Some(relay)) => Net::Connect(Toward::Relay(relay)),
         }),
     };
+    // Not echoed in its error either. Read only by a networked run: a single player's ignores it.
+    if parsed.code.is_none()
+        && parsed.net.is_some()
+        && let Some(code) = code_var
+    {
+        let code = code.to_str().map(str::parse).ok_or_else(|| {
+            bad(format!(
+                "`{CODE_VAR}` takes the session's code, which isn't valid Unicode"
+            ))
+        })?;
+        parsed.code = Some(code.map_err(|why| {
+            bad(format!(
+                "`{CODE_VAR}` takes the session's code, 16 digits and letters such as \
+                 `7KQ2-9XMB-4TZD-P0WH`: {why}"
+            ))
+        })?);
+    }
     check(&parsed)?;
     Ok(Some(parsed))
 }
@@ -740,7 +773,7 @@ fn check(parsed: &Args) -> Result<()> {
     {
         return Err(bad(format!(
             "`{flag}` takes part in a session kept to the runs given its code, which its host or \
-             server was given or printed, so it needs `--code`"
+             server was given or printed, so it needs `--code`, or the code in `{CODE_VAR}`"
         )));
     }
     Ok(())
@@ -784,7 +817,7 @@ mod tests {
     use super::*;
 
     fn parse_strs(args: &[&str]) -> Result<Option<Args>> {
-        parse(args.iter().map(OsString::from))
+        parse_with(args.iter().map(OsString::from), None)
     }
 
     #[test]
@@ -909,6 +942,30 @@ mod tests {
         }
         let host = parse_strs(&["--host", "0.0.0.0:7700", "--code=7KQ2-9XMB-4TZD-P0WH"]);
         assert_eq!(host.unwrap().unwrap().code, Some(code));
+        // A networked run given no `--code` takes `GG_CODE`'s; `--code` wins, and a single
+        // player's run ignores it. A bad one isn't echoed.
+        let var = |args: &[&str], var: &str| {
+            parse_with(args.iter().map(OsString::from), Some(OsString::from(var)))
+        };
+        let join = ["--join", "127.0.0.1:7700"];
+        let joined = var(&join, "7kq2 9xmb 4tzd p0wh").unwrap().unwrap();
+        assert_eq!(joined.code, Some(code));
+        let other = "0000-0000-0000-7700";
+        let given = var(
+            &[&join[..], &["--code", other]].concat(),
+            "7KQ2-9XMB-4TZD-P0WH",
+        );
+        assert_eq!(given.unwrap().unwrap().code, other.parse().ok());
+        assert_eq!(
+            var(&["--headless"], "not a code").unwrap().unwrap().code,
+            None
+        );
+        let short = "ABCD-EFGH-JKMN-PQR";
+        let error = var(&join, short).expect_err("a code too short").to_string();
+        assert!(
+            error.contains("`GG_CODE`") && !error.contains(short),
+            "{error}"
+        );
         // Either peer predicts, over a link.
         let args = [
             "--join",

@@ -563,7 +563,7 @@ mod open_scene {
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
-    use tracing::info;
+    use tracing::{info, warn};
 
     use gg_core::{Error, Result};
 
@@ -927,13 +927,25 @@ mod open_scene {
         let cells = cell_saves(world, (cached, made), cx.root.as_deref())?.into_iter();
         let cells = cells.map(|(cell, save)| save.map(|file| (cell, file)));
         let cells: Vec<(Cell, SceneFile)> = cells.collect::<Result<_>>()?;
-        let text = world.save_entities(&owned)?;
+        let (text, gone) = world.save_entities_noting(&owned)?;
         // The cells' files first, so a write that fails leaves an entity moved between the
         // world's file and a cell's in both, which a load refuses, rather than in neither.
         for (_, file) in &cells {
             crate::ecs::write_scene(&file.path, &file.text)?;
         }
         crate::ecs::write_scene(&path, &text)?;
+        for gone in gone {
+            let (entity, component, to) = (gone.entity, gone.component, gone.to);
+            warn!(
+                code = "scene.gone_reference",
+                path = %path.display(),
+                %entity,
+                component,
+                "{}: entity {entity}'s `{component}` refers to entity {to}, which was despawned, \
+                 so the file holds `None` there",
+                path.display()
+            );
+        }
         if sent {
             info!(
                 code = "scene.saved",
