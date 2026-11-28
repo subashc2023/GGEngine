@@ -113,8 +113,6 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 |---|---|---|
 | A frame reads input about a frame before it renders (a refresh under `--vsync`), and draws the world up to a tick behind the simulation | Start a frame once the render thread has its image; extrapolate from the latest ticks | A game's input latency needs it |
 | In games, a press within egui's 5-point interact radius of an edge widget (a splitter, a title bar button) reaches the layers too | Count as egui's a press its widgets sense | A press at the view's edge surprises someone |
-| A modifier pressed while egui or another window had the keys counts only from its next press or repeat | Give the layers a press of each held modifier as they gain the keys | Someone holds one first |
-| Layers below one that handles a stick's move off rest keep its last value, so rolling a stick right to up in a menu leaves the game going right | Pass the stick's return below, as a release passes | A game's menus take a stick |
 
 ## Recordings
 
@@ -288,10 +286,8 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 | The open scene keeps the IDs of its gone entities, for undos, until New or Open, and snapshots keep them though a restored run can't bring them back | Drop them on restore, and as the log releases | A session deletes thousands of a scene's entities |
 | In a SyncTest run, the Inspector copies its whole log at each tick with commands, and again for the rerun | Share entries between the log and its copies | A SyncTest or rollback run is edited at length |
 | Changing a model's root, and its undo, redo and rollback, respawn its nodes under their IDs but new handles: code holding one holds a dead handle, and what code gave the nodes is gone | Vacate the nodes in the inverse and put them back, as a delete does | Code holds nodes' handles or puts entities under them |
-| A scene or prefab that code loads holding a primary camera, beside another primary one, leaves several primary (`engine.camera_tie`, the lowest ID wins) | Clear the others as a primary loads | Code switches cameras by loading prefabs |
-| A save refuses a component naming a gone entity in a bare field or an array (`ecs.no_entity`), so a snapshot or a cell going out fails with it | Leave such a component out, warning, as an `Option` saves `None` and a list leaves the entity out | Games hold despawnable entities in bare fields |
 | A scene file's edit that links an instance again, or to another prefab, deletes its own entities holding IDs the link takes, and what's under them | Move what's under them to their parent first, as a refit does | Someone reverts an unlink in git |
-| `set_field` and operations store a dead entity handle without complaint | Refuse dead handles; map handles to IDs to replay a log into another world | Edits are sent to another world, as a server's or a peer's |
+| Operations hold entities as handles, which mean nothing in another world: recordings and peers write them as IDs, as any other way of sending a log would have to. A dead handle is the entity-valued none (`gg.entity`), which a scene file's edit or an undo may set, so it isn't refused | Map handles to IDs in operations themselves | A log goes to another world other than as a recording's text |
 | The operation log keeps a session's entries, a delete's components and slots among them, until cleared | Bound it | A session's memory shows it |
 | A playing copy's logs start afresh: after `stop` and `play`, or a scene's open, `undo` reaches no edit made before. Under `gg run` a game plays a copy from its start | Let the copy's undo step on into the world as edited's log, applying each step to both | Agents stop and play often and miss their undo |
 

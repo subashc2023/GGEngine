@@ -3,6 +3,7 @@ use std::fs;
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{Mipmaps, Textures};
 
+use super::write::Held;
 use super::{read_scene, write_scene};
 use crate::dirs::tests::Scratch;
 use crate::ecs::hierarchy::tests::check_links;
@@ -29,7 +30,7 @@ struct Patrol {
     mode: Mode,
 }
 
-/// Held to an entity, which can't be none.
+/// Held to an entity, which can't be none: a save leaves it out once that's despawned.
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Leash(Entity);
 
@@ -37,7 +38,7 @@ struct Leash(Entity);
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Herd(Vec<Entity>);
 
-/// Two entities, which a save can't leave one out of.
+/// Two entities, which a save can't leave one out of, so it leaves the whole out.
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Yoke([Entity; 2]);
 
@@ -765,12 +766,6 @@ fn a_save_refuses_what_a_load_would_and_says_where() {
         mode: Mode::Idle,
     };
     let mut cases: Vec<(Entity, &str, &str)> = vec![
-        (world.spawn(Leash(dead)), "ecs.no_entity", "Leash.0"),
-        (
-            world.spawn(Yoke([dead, dead])),
-            "ecs.no_entity",
-            "Yoke.0[0]",
-        ),
         (world.spawn(patrol(other)), "scene.outside", "Patrol.target"),
         (
             world.spawn(Kept {
@@ -842,9 +837,9 @@ fn a_save_refuses_what_a_load_would_and_says_where() {
         assert_eq!(noted, text);
         let id = world.id(patrolling).expect("alive");
         let told: Vec<_> = (gone.iter())
-            .map(|gone| (gone.entity, gone.component.as_str(), gone.to, gone.listed))
+            .map(|gone| (gone.entity, gone.component.as_str(), gone.to, gone.held))
             .collect();
-        assert_eq!(told, [(id, "Patrol", dead, false)]);
+        assert_eq!(told, [(id, "Patrol", dead, Held::Option)]);
     }
     // A list leaves its despawned entities out, noted; one of none left saves empty.
     let member = world.spawn(Transform::IDENTITY);
@@ -852,9 +847,15 @@ fn a_save_refuses_what_a_load_would_and_says_where() {
     let (text, gone) = world.save_scene_noting(&[herd, member]).expect("saved");
     let id = world.id(herd).expect("alive");
     let told: Vec<_> = (gone.iter())
-        .map(|gone| (gone.entity, gone.component.as_str(), gone.to, gone.listed))
+        .map(|gone| (gone.entity, gone.component.as_str(), gone.to, gone.held))
         .collect();
-    assert_eq!(told, [(id, "Herd", dead, true), (id, "Herd", dead, true)]);
+    assert_eq!(
+        told,
+        [
+            (id, "Herd", dead, Held::List),
+            (id, "Herd", dead, Held::List)
+        ]
+    );
     let mut loaded = world.scratch();
     let roots = loaded.load_scene(&text).expect("it loads");
     let herds = roots.iter().filter_map(|&root| loaded.get::<Herd>(root));
@@ -863,6 +864,28 @@ fn a_save_refuses_what_a_load_would_and_says_where() {
     let none = world.spawn(Herd(vec![dead]));
     let text = world.save_scene(&[none]).expect("saved");
     assert!(text.contains("Herd: ([]),"), "{text}");
+    // Elsewhere, as in a bare field or an array, the component is left out, noted once.
+    let leashed = world.spawn((Leash(dead), Transform::IDENTITY));
+    let yoked = world.spawn(Yoke([dead, dead]));
+    let (text, gone) = world.save_scene_noting(&[leashed, yoked]).expect("saved");
+    let mut told: Vec<_> = (gone.iter())
+        .map(|gone| (gone.entity, gone.component.as_str(), gone.to, gone.held))
+        .collect();
+    told.sort_unstable_by_key(|&(id, ..)| id);
+    let [leashed, yoked] = [leashed, yoked].map(|entity| world.id(entity).expect("alive"));
+    let mut expected = [
+        (leashed, "Leash", dead, Held::Bare),
+        (yoked, "Yoke", dead, Held::Bare),
+    ];
+    expected.sort_unstable_by_key(|&(id, ..)| id);
+    assert_eq!(told, expected);
+    assert!(!text.contains("Leash") && !text.contains("Yoke"), "{text}");
+    assert!(text.contains(&format!("\"{yoked}\": (),")), "{text}");
+    let mut loaded = world.scratch();
+    loaded.load_scene(&text).expect("it loads");
+    let leashed = loaded.entity(leashed).expect("loaded");
+    assert!(loaded.get::<Transform>(leashed).is_some(), "{text}");
+    assert!(loaded.get::<Leash>(leashed).is_none(), "{text}");
 }
 
 #[test]

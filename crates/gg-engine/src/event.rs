@@ -1,8 +1,8 @@
 //! The engine's events, converted from winit's and gilrs's so apps and games never see their types.
 
 use gg_core::math::Vec2;
-use winit::event::{DeviceEvent, ElementState, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::event::{DeviceEvent, ElementState, Modifiers, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{KeyCode, ModifiersKeyState, PhysicalKey};
 
 /// Something that happened to the window, or came from the keyboard, mouse or a gamepad.
 /// Positions and sizes are in physical pixels; [`Window::scale`](crate::Window::scale) converts.
@@ -174,6 +174,46 @@ impl Scroll {
             Self::Pixels { y, .. } => (y / scale / Self::POINTS_PER_LINE) as f32,
         }
     }
+}
+
+/// The modifier keys `modifiers` holds, a bit each as
+/// [`modifier_bit`](crate::input::modifier_bit) gives: a family's left
+/// where winit doesn't say which.
+pub(crate) fn modifier_bits(modifiers: &Modifiers) -> u8 {
+    let state = modifiers.state();
+    let families = [
+        (
+            state.shift_key(),
+            modifiers.lshift_state(),
+            modifiers.rshift_state(),
+        ),
+        (
+            state.control_key(),
+            modifiers.lcontrol_state(),
+            modifiers.rcontrol_state(),
+        ),
+        (
+            state.alt_key(),
+            modifiers.lalt_state(),
+            modifiers.ralt_state(),
+        ),
+        (
+            state.super_key(),
+            modifiers.lsuper_state(),
+            modifiers.rsuper_state(),
+        ),
+    ];
+    let mut bits = 0;
+    for (family, (held, left, right)) in families.into_iter().enumerate() {
+        let [left, right] = [left, right].map(|side| side == ModifiersKeyState::Pressed);
+        let sides = match (held, left, right) {
+            (false, ..) => 0,
+            (true, false, false) => 0b01,
+            (true, left, right) => u8::from(left) | u8::from(right) << 1,
+        };
+        bits |= sides << (2 * family);
+    }
+    bits
 }
 
 /// Turns a winit event into the engine's, calling `emit` for each; a key press that types text

@@ -40,8 +40,9 @@ impl Prefab {
     ///
     /// The root is a `PrefabRoot` entity at `at` with the prefab root's other components, the
     /// prefab's other entities under it. Its ID is drawn from the world's stream, the others' mixed
-    /// from it, so a world seeded alike spawns alike. It reads the prefab's text and allocates:
-    /// spawn as a level loads, not each tick.
+    /// from it, so a world seeded alike spawns alike. Exclusive fields the instance holds true, as
+    /// a primary [`Camera`](crate::Camera)'s, are made false on the world's others. It reads the
+    /// prefab's text and allocates: spawn as a level loads, not each tick.
     ///
     /// Fails, spawning nothing, as a scene naming the prefab fails to load, such as with
     /// `reflect.unknown_type` for a component type the world hasn't registered,

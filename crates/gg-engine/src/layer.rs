@@ -199,8 +199,8 @@ pub trait Layer {
     /// Called for each event the layers above didn't handle. `Break` handles it, so the layers
     /// below don't see it. But a key or button release, a gamepad stick or trigger back at rest,
     /// and the loss of focus reach every layer, so none is left holding what it saw pressed. A
-    /// stick or trigger a layer handles away from rest stays, for the layers below, as they last
-    /// saw it until it rests.
+    /// stick or trigger a layer handles away from rest reaches the layers below it at rest, so a
+    /// menu's stick leaves the game below it still.
     fn event(&mut self, _cx: &mut Context, _event: &Event<'_>) -> ControlFlow<()> {
         ControlFlow::Continue(())
     }

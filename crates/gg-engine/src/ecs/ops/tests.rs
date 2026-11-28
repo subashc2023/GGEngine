@@ -839,6 +839,76 @@ fn an_undo_that_makes_an_exclusive_field_true_again_makes_it_false_on_those_made
     check_ids(&world);
 }
 
+/// A scene or prefab that code loads holding a lit lamp puts out the world's others, and lamps lit
+/// together in one stay lit; one holding none lit puts none out. A create of an instance whose
+/// prefab gives a lit lamp puts the others out as one edit.
+#[test]
+fn a_load_holding_an_exclusive_field_true_makes_it_false_on_the_worlds_others() {
+    let scene = |lits: &[bool]| {
+        let entities = lits.iter().enumerate().map(|(at, lit)| {
+            format!("        \"00000000000000e{at}\": (Lamp: (lit: {lit}, watts: 60)),\n")
+        });
+        format!(
+            "(\n    entities: {{\n{}    }},\n)\n",
+            String::from_iter(entities)
+        )
+    };
+    let lit_of = |world: &World, lamp| world.get::<Lamp>(lamp).expect("a lamp").lit;
+    for (lits, after) in [
+        (&[true][..], [false, false, false]),
+        (&[true, true], [false, false, false]),
+        (&[false], [true, true, false]),
+    ] {
+        let (mut world, by_code, _) = lamps();
+        let loaded = world.load_scene(&scene(lits)).expect("loaded");
+        assert_eq!(lit(&world, by_code), after, "{lits:?} loaded");
+        let loaded: Vec<bool> = loaded.iter().map(|&lamp| lit_of(&world, lamp)).collect();
+        assert_eq!(loaded, lits, "{lits:?} loaded");
+        if let [one] = lits {
+            let (mut world, by_code, _) = lamps();
+            let placed = world.place_prefab(&scene(lits), None).expect("placed");
+            assert_eq!(lit(&world, by_code), after, "{lits:?} placed");
+            assert_eq!(lit_of(&world, placed), *one, "{lits:?} placed");
+        }
+    }
+
+    // A stand whose child is a lit lamp.
+    const STAND: &str = r#"(
+    entities: {
+        "00000000000000f1": (Name: ("stand")),
+        "00000000000000f2": (Lamp: (lit: true, watts: 60), Parent: ("00000000000000f1")),
+    },
+)
+"#;
+    let mut cx = crate::Context::seeded(1);
+    let world = cx.world_mut();
+    let lamps = [true, true].map(|lit| world.spawn(Lamp { lit, watts: 40 }));
+    let path = || "stand.prefab".into();
+    let stand = (world.assets_mut()).add_prefab(path(), path(), Some(STAND.into()));
+    let root = stand.spawn(world, Transform::IDENTITY).expect("spawned");
+    let bulb = children(world, root)[0];
+    assert_eq!(lamps.map(|lamp| lit_of(world, lamp)), [false, false]);
+    assert!(lit_of(world, bulb));
+    for lamp in lamps {
+        let set = world.set_field(lamp, "Lamp", "lit", &Value::Bool(true));
+        set.expect("a lamp");
+    }
+    let create = Operation::Create {
+        entity: None,
+        parent: None,
+        components: vec![named("PrefabRoot", PrefabRoot(stand).to_value())],
+    };
+    let mut redo = round_trip(world, create);
+    let all = [lamps[0], lamps[1], bulb];
+    assert_eq!(all.map(|lamp| lit_of(world, lamp)), [true, true, true]);
+    world.undo(&mut redo).expect("redone");
+    assert_eq!(all.map(|lamp| lit_of(world, lamp)), [false, false, false]);
+    let lit_now = world.query::<&Lamp>().filter(|lamp| lamp.lit).count();
+    assert_eq!(lit_now, 1, "the new instance's lamp alone");
+    world.undo(&mut redo).expect("undone");
+    world.release(redo);
+}
+
 /// An undo that would relight a lamp since gone or no longer a lamp is refused, changing nothing.
 #[test]
 fn an_undo_that_would_set_an_exclusive_field_again_where_it_cant_is_refused_whole() {

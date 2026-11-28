@@ -842,6 +842,16 @@ impl Layer for Probe {
     }
 }
 
+/// Records each event it's given, as `Debug` writes it, and handles none.
+struct Seen(Rc<RefCell<Vec<String>>>);
+
+impl Layer for Seen {
+    fn event(&mut self, _: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        self.0.borrow_mut().push(format!("{event:?}"));
+        ControlFlow::Continue(())
+    }
+}
+
 /// Spawns an entity as it attaches, at each tick and as it detaches; as it updates too, if `rogue`.
 struct Spawner {
     rogue: bool,
@@ -1073,7 +1083,7 @@ fn events_go_down_the_stack_until_a_layer_handles_them_but_releases_go_on() {
     );
     assert_eq!(*calls.borrow(), ["event o", "event b", "event a"]);
 
-    // A press, and a stick or trigger away from rest, stop at the layer that handles them.
+    // A press stops at the layer that handles it.
     let pad = crate::Pad(0);
     let stick = |value| Event::PadStick {
         pad,
@@ -1090,18 +1100,29 @@ fn events_go_down_the_stack_until_a_layer_handles_them_but_releases_go_on() {
         button: crate::PadButton::South,
         pressed,
     };
-    for handled in [
-        Event::CursorEntered,
-        south(true),
-        stick(Vec2::X),
-        trigger(0.5),
-    ] {
+    for handled in [Event::CursorEntered, south(true)] {
         let (mut stack, calls) = probes(true);
         assert_eq!(stack.event(&mut cx, &handled), ControlFlow::Break(()));
         assert_eq!(*calls.borrow(), ["event o", "event b"], "{handled:?}");
     }
 
-    // So that the layers below let go too.
+    // So that the layers below let go too; a stick or trigger away from rest reaches them at rest.
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let mut stack = Stack::default();
+    stack.push_layer(Seen(seen.clone()));
+    stack.push_layer(Probe {
+        name: "menu",
+        handles: true,
+        calls: Rc::default(),
+    });
+    for (handled, rest) in [
+        (stick(Vec2::Y), stick(Vec2::ZERO)),
+        (trigger(0.5), trigger(0.0)),
+    ] {
+        assert_eq!(stack.event(&mut cx, &handled), ControlFlow::Break(()));
+        let seen: Vec<String> = seen.borrow_mut().drain(..).collect();
+        assert_eq!(seen, [format!("{rest:?}")], "{handled:?}");
+    }
     for lets_go in [
         Event::Key {
             key: Key::Space,

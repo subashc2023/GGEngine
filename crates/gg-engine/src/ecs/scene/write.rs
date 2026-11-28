@@ -23,22 +23,33 @@ const WORDS: [&str; 10] = [
     "true", "false", "Some", "None", "inf", "inff32", "inff64", "NaN", "NaNf32", "NaNf64",
 ];
 
-/// A reference a save left out: entity `entity`'s component `component` referred, in an
-/// `Option` or a list, to `to`, which isn't alive.
+/// A reference a save left out: entity `entity`'s component `component` referred to `to`, which
+/// isn't alive.
 pub(crate) struct Gone {
     pub(crate) entity: EntityId,
     pub(crate) component: String,
     pub(crate) to: Entity,
-    /// Whether a list held it, which the save left it out of; else an `Option`, saved as `None`.
-    pub(crate) listed: bool,
+    pub(crate) held: Held,
+}
+
+/// What held a reference to an entity not alive, which says what a save did with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// An `Option`, saved as `None`.
+    Option,
+    /// A list, saved without it.
+    List,
+    /// A bare field or an array: the component isn't saved.
+    Bare,
 }
 
 impl Gone {
     /// What the save did with it, for a warning: "holds `None` there".
     pub(crate) fn saved_as(&self) -> &'static str {
-        match self.listed {
-            true => "leaves it out of the list",
-            false => "holds `None` there",
+        match self.held {
+            Held::Option => "holds `None` there",
+            Held::List => "leaves it out of the list",
+            Held::Bare => "leaves the component out",
         }
     }
 }
@@ -83,6 +94,7 @@ pub(super) fn save(
         built: HashMap::new(),
         at: None,
         gone: Vec::new(),
+        bare: None,
     };
     writer.scene()?;
     Ok((writer.out, writer.gone))
@@ -179,11 +191,13 @@ struct Writer<'w> {
     built: HashMap<ComponentId, Box<dyn AnyColumn>>,
     /// The entity and component being written.
     at: Option<(EntityId, &'w str)>,
-    /// The references to entities not alive that it saved as `None`.
+    /// The references to entities not alive that it saved as `None` or left out.
     gone: Vec<Gone>,
+    /// The entity not alive that a bare reference named, refusing its component's write.
+    bare: Option<Entity>,
 }
 
-impl Writer<'_> {
+impl<'w> Writer<'w> {
     fn scene(&mut self) -> Result<()> {
         if self.saved.is_empty() {
             self.out.push_str("(\n    entities: {},\n)\n");
@@ -281,53 +295,97 @@ impl Writer<'_> {
                     _ => Written::Whole,
                 },
             };
-            components.push((world.components.name(component), column, value, written));
+            let from_prefab = base.is_some();
+            let name = world.components.name(component);
+            components.push((name, component, value, written, from_prefab));
         }
         components.sort_unstable_by_key(|&(name, ..)| name);
-        if components.is_empty() && base.is_some_and(|(_, part)| part > 0) {
+        // An entity an instance gives saves nothing where nothing differs.
+        let instanced = base.is_some_and(|(_, part)| part > 0);
+        if components.is_empty() && instanced {
             return Ok(());
         }
+        let header = self.out.len();
         write!(self.out, "        \"{id}\": ").expect("a string takes any text");
-        if components.is_empty() {
-            self.out.push_str("(),\n");
-            return Ok(());
-        }
+        let opened = self.out.len();
         self.out.push_str("(\n");
-        for (name, column, value, written) in components {
-            self.at = Some((id, name));
-            let about = |error: Error| about(error, "save", Named::Id(id), name, "");
-            let component = table.components()[column];
-            let ty = world.components.ty(component);
-            reflect::check(self.types, &ty, &NO_HINTS, &value).map_err(about)?;
-            let built = self
-                .built
-                .entry(component)
-                .or_insert_with(|| world.components.new_column(component));
-            built.push_value(&value).map_err(about)?;
-            built.swap_remove(0);
-            pad(&mut self.out, 3);
-            push_name(&mut self.out, name).map_err(about)?;
-            self.out.push_str(": ");
-            match written {
-                Written::Whole => self.value(&ty, &value, 3, 1).map_err(about)?,
-                Written::Fields(differ) => {
-                    let (Type::Named(index), Value::Struct(given)) = (&ty, &value) else {
-                        unreachable!("a struct's fields are written of a struct");
+        let mut kept = 0;
+        for (name, component, value, written, from_prefab) in components {
+            let (out, gone) = (self.out.len(), self.gone.len());
+            self.bare = None;
+            match self.component(id, name, component, &value, written) {
+                Ok(()) => kept += 1,
+                // Its prefab's would load in its place.
+                Err(error) if from_prefab => return Err(error),
+                Err(error) => {
+                    let Some(to) = self.bare.take() else {
+                        return Err(error);
                     };
-                    let Shape::Struct { fields, .. } = &self.types.info(*index).shape else {
-                        unreachable!("a struct's fields are written of a struct");
-                    };
-                    let parts = self.saved_parts(fields, given).map_err(about)?;
-                    let parts = parts
-                        .into_iter()
-                        .filter(|(field, _)| differ.contains(&field.name));
-                    let parts: Vec<(&Field, &Value)> = parts.collect();
-                    self.block(&parts, false, 3, 1).map_err(about)?;
+                    self.out.truncate(out);
+                    self.gone.truncate(gone);
+                    let component = name.to_owned();
+                    let held = Held::Bare;
+                    (self.gone).push(Gone {
+                        entity: id,
+                        component,
+                        to,
+                        held,
+                    });
                 }
             }
-            self.out.push_str(",\n");
         }
-        self.out.push_str("        ),\n");
+        match kept {
+            0 if instanced => self.out.truncate(header),
+            0 => {
+                self.out.truncate(opened);
+                self.out.push_str("(),\n");
+            }
+            _ => self.out.push_str("        ),\n"),
+        }
+        Ok(())
+    }
+
+    /// Writes entity `id`'s `component`, named `name`, of value `value`, as `written` says.
+    fn component(
+        &mut self,
+        id: EntityId,
+        name: &'w str,
+        component: ComponentId,
+        value: &Value,
+        written: Written,
+    ) -> Result<()> {
+        let world = self.world;
+        self.at = Some((id, name));
+        let about = |error: Error| about(error, "save", Named::Id(id), name, "");
+        let ty = world.components.ty(component);
+        reflect::check(self.types, &ty, &NO_HINTS, value).map_err(about)?;
+        let built = self
+            .built
+            .entry(component)
+            .or_insert_with(|| world.components.new_column(component));
+        built.push_value(value).map_err(about)?;
+        built.swap_remove(0);
+        pad(&mut self.out, 3);
+        push_name(&mut self.out, name).map_err(about)?;
+        self.out.push_str(": ");
+        match written {
+            Written::Whole => self.value(&ty, value, 3, 1).map_err(about)?,
+            Written::Fields(differ) => {
+                let (Type::Named(index), Value::Struct(given)) = (&ty, value) else {
+                    unreachable!("a struct's fields are written of a struct");
+                };
+                let Shape::Struct { fields, .. } = &self.types.info(*index).shape else {
+                    unreachable!("a struct's fields are written of a struct");
+                };
+                let parts = self.saved_parts(fields, given).map_err(about)?;
+                let parts = parts
+                    .into_iter()
+                    .filter(|(field, _)| differ.contains(&field.name));
+                let parts: Vec<(&Field, &Value)> = parts.collect();
+                self.block(&parts, false, 3, 1).map_err(about)?;
+            }
+        }
+        self.out.push_str(",\n");
         Ok(())
     }
 
@@ -383,7 +441,7 @@ impl Writer<'_> {
                     unreachable!("the guard matched an entity");
                 };
                 out.push_str("None");
-                self.note_gone(to, false);
+                self.note_gone(to, Held::Option);
             }
             (Type::Option(inner), Value::Option(Some(value))) => {
                 if **value == Value::Opaque {
@@ -405,7 +463,7 @@ impl Writer<'_> {
                         && let &Value::Entity(to) = item
                         && self.world.id(to).is_none()
                     {
-                        self.note_gone(to, true);
+                        self.note_gone(to, Held::List);
                         continue;
                     }
                     let at = |error| reflect::within(error, &format!("[{i}]"));
@@ -513,20 +571,20 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Notes that the value being written refers to `to`, which isn't alive: in a list if
-    /// `listed`, else in an `Option`.
-    fn note_gone(&mut self, to: Entity, listed: bool) {
+    /// Notes that the value being written refers to `to`, which isn't alive, `held` so.
+    fn note_gone(&mut self, to: Entity, held: Held) {
         let (entity, component) = self.at.expect("values are written in a component");
         self.gone.push(Gone {
             entity,
             component: component.to_owned(),
             to,
-            listed,
+            held,
         });
     }
 
     fn reference(&mut self, entity: Entity) -> Result<()> {
         let Some(id) = self.world.id(entity) else {
+            self.bare = Some(entity);
             return Err(Error::new(
                 "ecs.no_entity",
                 format!(

@@ -157,6 +157,10 @@ impl World {
         let root = self.spawn_as(Some(id), at);
         self.put(root, PrefabRoot(prefab)).expect("spawned");
         self.spawn_instance(root, &Instance { template, ids });
+        let spawned: Vec<Entity> = (self.subtree(root).into_iter())
+            .map(|(entity, _)| entity)
+            .collect();
+        self.exclude_others(&spawned);
         Ok(root)
     }
 
@@ -946,6 +950,44 @@ mod tests {
         let root = world.id(root).expect("alive");
         let mixed = linked(root, id(local)).expect("an ID");
         world.entity(mixed).expect("spawned")
+    }
+
+    /// Tied to an entity, which can't be none.
+    #[derive(Clone, Debug, PartialEq, crate::Component)]
+    struct Tether(Entity);
+
+    /// A save leaves out a component naming a despawned entity outside an `Option` or a list, but
+    /// can't leave out one an instance's prefab gives: the prefab's would load in its place. An
+    /// entity the instance gives, left differing in nothing else, saves nothing.
+    #[test]
+    fn a_save_refuses_a_component_naming_a_gone_entity_that_a_prefab_gives() {
+        // A pole tied to its top.
+        const POLE: &str = r#"(
+    entities: {
+        "00000000000000a1": (Tether: ("00000000000000b2")),
+        "00000000000000b2": (Parent: ("00000000000000a1")),
+    },
+)
+"#;
+        let mut cx = Context::seeded(1);
+        let world = cx.world_mut();
+        world.register::<Tether>().expect("describes itself");
+        let path = || "pole.prefab".into();
+        let pole = (world.assets_mut()).add_prefab(path(), path(), Some(POLE.into()));
+        let dead = world.spawn(());
+        world.despawn(dead).expect("alive");
+        let [given, own] =
+            [(); 2].map(|()| pole.spawn(world, Transform::IDENTITY).expect("spawned"));
+        world.put(given, Tether(dead)).expect("alive");
+        let error = world.save_scene(&[given]).expect_err("its prefab's");
+        assert_eq!(error.code(), "ecs.no_entity", "{error}");
+        let top = of(world, own, 0xb2);
+        world.put(top, Tether(dead)).expect("alive");
+        let (text, gone) = world.save_scene_noting(&[own]).expect("saved");
+        let top = world.id(top).expect("alive");
+        assert!(!text.contains(&top.to_string()), "{text}");
+        let told: Vec<_> = gone.iter().map(|gone| (gone.entity, gone.to)).collect();
+        assert_eq!(told, [(top, dead)]);
     }
 
     /// An instance's root takes its prefab root's components but its own transform; the prefab's

@@ -40,6 +40,7 @@ use crate::egui_context;
 #[cfg(feature = "dev")]
 use crate::frame_rate;
 use crate::frame_rate::Limiter;
+use crate::input::Modifiers;
 use crate::interrupt;
 use crate::layer::Stack;
 use crate::main_loop::{
@@ -133,6 +134,7 @@ pub(crate) fn run(
         monitor: None,
         gamepads: Gamepads::default(),
         clipboard: Clipboard::default(),
+        modifiers: Modifiers::default(),
         cx: Context::new(None),
         clock: Clock::default(),
         limiter: Limiter::default(),
@@ -202,6 +204,8 @@ struct Handler<'a> {
     /// Opened with the window: Windows gives a pad's input only to a focused window.
     gamepads: Gamepads,
     clipboard: Clipboard,
+    /// The modifiers the main window says are held, given to the layers where they missed them.
+    modifiers: Modifiers,
     #[cfg(feature = "dev")]
     dock: Dock,
     cx: Context,
@@ -734,6 +738,19 @@ impl Handler<'_> {
         dispatch(&mut self.app.stack, &mut self.cx, event)
     }
 
+    /// Gives the layers a press of each modifier the window says is held of a family they hold
+    /// neither key of, unless egui has the keys, and a release of each given since let go
+    /// ([`Modifiers::missing`]).
+    fn give_modifiers(&mut self) {
+        #[cfg(feature = "dev")]
+        let presses = !self.egui.egui_wants_keyboard_input();
+        #[cfg(not(feature = "dev"))]
+        let presses = true;
+        for event in self.modifiers.missing(self.cx.input(), presses) {
+            let _ = self.dispatch(&event);
+        }
+    }
+
     /// What of `event` reaches the layers, given whether egui `consumed` it. In a dockspace the
     /// view decides.
     #[cfg(feature = "dev")]
@@ -774,6 +791,7 @@ impl Handler<'_> {
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         // No frame runs without a window area, or it would count the pause.
         if !self.minimized {
+            self.give_modifiers();
             self.frame(event_loop);
             #[cfg(feature = "dev")]
             self.show_window_menu();
@@ -933,6 +951,9 @@ impl ApplicationHandler for Handler<'_> {
         // In a dockspace, the view decides what reaches the layers, among what egui keeps.
         #[cfg(feature = "dev")]
         let kept = consumed && self.view_input.is_none();
+        if let WindowEvent::ModifiersChanged(modifiers) = &event {
+            self.modifiers.set(event::modifier_bits(modifiers));
+        }
         match event {
             WindowEvent::Resized(size) => {
                 self.resized = Some(size);
@@ -976,6 +997,13 @@ impl ApplicationHandler for Handler<'_> {
             _ if kept => trace!(?event, "Event kept by the UI"),
             WindowEvent::CloseRequested => self.close(event_loop),
             other => event::convert(&other, |event| {
+                match event {
+                    Event::Key { key, pressed, .. } if !self.modifiers.takes(key, pressed) => {
+                        return;
+                    }
+                    Event::Focused(false) => self.modifiers = Modifiers::default(),
+                    _ => {}
+                }
                 #[cfg(feature = "dev")]
                 match self.view_reach(&event, consumed) {
                     Reach::Nothing => {

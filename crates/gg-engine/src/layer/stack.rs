@@ -1319,27 +1319,38 @@ impl Stack {
     /// Records `event` in the polled input state, then hands it down from the top until a layer
     /// handles it (`Break`). Releases, sticks or triggers back at rest, and focus loss go on past a
     /// handling layer, as releases pass the UI, so none is left holding a press; a release without
-    /// its press changes nothing. A game UI taking the mouse's buttons or wheel
-    /// ([`GameUi::event`]) handles them for the layer that sent them.
+    /// its press changes nothing. A stick or trigger away from rest goes on past it at rest, so the
+    /// layers below don't keep its last value as it rolls without resting. A game UI taking the
+    /// mouse's buttons or wheel ([`GameUi::event`]) handles them for the layer that sent them.
     pub(crate) fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         cx.input.record(event);
-        let lets_go = match *event {
+        let below = match *event {
             Event::Key { pressed, .. }
             | Event::MouseButton { pressed, .. }
-            | Event::PadButton { pressed, .. } => !pressed,
-            Event::PadStick { value, .. } => value == Vec2::ZERO,
-            Event::PadTrigger { value, .. } => value == 0.0,
-            Event::Focused(focused) => !focused,
-            _ => false,
+            | Event::PadButton { pressed, .. } => (!pressed).then_some(*event),
+            Event::PadStick { pad, stick, .. } => Some(Event::PadStick {
+                pad,
+                stick,
+                value: Vec2::ZERO,
+            }),
+            Event::PadTrigger { pad, trigger, .. } => Some(Event::PadTrigger {
+                pad,
+                trigger,
+                value: 0.0,
+            }),
+            Event::Focused(focused) => (!focused).then_some(*event),
+            _ => None,
         };
         let mut handled = ControlFlow::Continue(());
+        let mut sent = *event;
         for layer in self.layers.iter_mut().rev() {
             cx.uis.forget_consumed();
             // A UI a layer sent the event to took it, if the layer let it go on.
-            if layer.event(cx, event).is_break() || cx.uis.consumed() {
+            if layer.event(cx, &sent).is_break() || cx.uis.consumed() {
                 handled = ControlFlow::Break(());
-                if !lets_go {
-                    break;
+                match below {
+                    Some(below) => sent = below,
+                    None => break,
                 }
             }
         }

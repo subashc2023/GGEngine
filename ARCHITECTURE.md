@@ -658,6 +658,7 @@ spawns as it loads panics. [`Layer`](crates/gg-engine/src/layer.rs) has the rest
 The engine turns winit's and gilrs's events into its own, so apps and games never see their types.
 Events go down from the top overlay until a layer handles one, but releases, sticks and triggers
 back at rest, and the loss of focus reach every layer, so none is left holding what it saw pressed.
+A stick or trigger a layer handles away from rest reaches those below it at rest.
 Ticks, updates and UI go up from the bottom. Headless runs have no window or gamepad events, but
 their layers tick, update and draw UI all the same.
 

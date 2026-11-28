@@ -301,8 +301,10 @@ impl World {
     /// drew. Refused, it changes nothing ([`Operation`]).
     pub(super) fn apply(&mut self, operation: &mut Operation) -> Result<Inverse> {
         let _zone = gg_core::zone!();
-        // A link may bring a prefab's entities whose exclusive fields are true.
-        let before = matches!(operation, Operation::Link { .. }).then(|| self.exclusive_trues());
+        // A prefab's entities may come with exclusive fields true.
+        let before = self
+            .brings_prefab(operation)
+            .then(|| self.exclusive_trues());
         let undo = self.applied(operation)?;
         // Written in so `exclude`, the Inspector's pick, and the log's and menus' names find
         // what a create or duplicate made.
@@ -322,6 +324,19 @@ impl World {
             undo,
             trues: self.true_ids(),
         })
+    }
+
+    /// Whether `operation` may spawn a prefab's entities: a link, or a `PrefabRoot` it creates,
+    /// adds or sets.
+    fn brings_prefab(&self, operation: &Operation) -> bool {
+        let linked = self.component::<PrefabRoot>();
+        let named = |component: &str| linked.is_some() && self.named(component).ok() == linked;
+        match operation {
+            Operation::Link { .. } => true,
+            Operation::Create { components, .. } => components.iter().any(|(name, _)| named(name)),
+            Operation::Add { component, .. } | Operation::Set { component, .. } => named(component),
+            _ => false,
+        }
     }
 
     /// Each entity whose exclusive field is true, with its component type.
@@ -347,6 +362,31 @@ impl World {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// Where an entity of `loaded`, which a load just spawned, holds an exclusive field true,
+    /// makes it false on every other entity: a scene or prefab that code loads holding a primary
+    /// camera takes the view. Several true among `loaded` stay so.
+    pub(super) fn exclude_others(&mut self, loaded: &[Entity]) {
+        let exclusives: Vec<(ComponentId, &str)> = self.components.exclusives().collect();
+        for (id, field) in exclusives {
+            let name = self.components.name(id).to_owned();
+            let true_on = |world: &World, entity| {
+                matches!(world.get_field(entity, &name, field), Ok(Value::Bool(true)))
+            };
+            if !loaded.iter().any(|&entity| true_on(self, entity)) {
+                continue;
+            }
+            let loaded: HashSet<Entity> = loaded.iter().copied().collect();
+            let holding = self.entities(Some(&name)).expect("registered");
+            let others: Vec<Entity> = holding
+                .filter(|other| !loaded.contains(other) && true_on(self, *other))
+                .collect();
+            for other in others {
+                let set = self.set_field(other, &name, field, &Value::Bool(false));
+                set.expect("a `bool` of a component it has");
+            }
+        }
     }
 
     /// Where what `undo` just did made an exclusive field true on an entity, as a delete undone

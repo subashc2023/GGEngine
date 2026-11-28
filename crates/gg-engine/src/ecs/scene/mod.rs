@@ -116,7 +116,8 @@ impl World {
     ///   ([`Context::add_texture`](crate::Context::add_texture)).
     /// - A root's [`Parent`] isn't saved, since its parent isn't.
     /// - A reference to an entity that isn't alive, as a target despawned, is saved as `None` in
-    ///   an `Option` and left out of a list.
+    ///   an `Option` and left out of a list. Elsewhere, as in a bare field or an array, its
+    ///   component isn't saved, unless an instance's prefab gives that component.
     /// - A model's nodes aren't saved; its root's load respawns them ([`ModelRoot`]).
     /// - An instance whose prefab root is saved is saved as what differs from its prefab
     ///   ([`PrefabRoot`](crate::PrefabRoot)): its root's `PrefabRoot`, `Transform` and other
@@ -128,8 +129,9 @@ impl World {
     ///
     /// Fails with:
     ///
-    /// - `ecs.no_entity` for a root that isn't alive, or a field outside an `Option` or a list
-    ///   referring to an entity that isn't, as an array's.
+    /// - `ecs.no_entity` for a root that isn't alive, or for a component an instance's prefab
+    ///   gives that refers to an entity that isn't, outside an `Option` or a list: the prefab's
+    ///   would load in its place.
     /// - `ecs.model_node` for a root that's a model's node; `scene.model_node` for an entity under
     ///   a node that isn't one.
     /// - `scene.prefab_missing` for an instance missing an entity or component its prefab gives,
@@ -270,6 +272,8 @@ impl World {
     ///   spawn under it with IDs mixed from its own, and a field an instance's entity isn't given
     ///   takes its prefab's.
     /// - An entity with a [`ModelRoot`] gets its model's nodes spawned under it.
+    /// - An exclusive field ([`Component::exclusive`](crate::Component::exclusive)) its entities
+    ///   hold true, as a primary [`Camera`](crate::Camera)'s, is made false on the world's others.
     ///
     /// Fails, changing nothing, with an error that begins with the line and column where the text
     /// is refused:
@@ -388,7 +392,8 @@ impl World {
     /// of `parent`'s children, or a root itself, and returns the copy's root. Each of the copy's
     /// IDs is mixed from the prefab's and another drawn for the copy, so that each copy's are its
     /// own; an instance in it mixes its IDs from its root's copy's. References between the
-    /// prefab's entities are to the copy's.
+    /// prefab's entities are to the copy's. Exclusive fields the copy holds true are made false on
+    /// the world's others, as a load does.
     ///
     /// Fails as [`load_scene`](Self::load_scene) does, but for the IDs the world has, which the
     /// copy doesn't keep; with `scene.prefab_roots` for a prefab of more than one root, or of none;
@@ -421,8 +426,9 @@ impl World {
     }
 
     /// Spawns `entities`, which a parse checked, with `ids`, each under its parent and the roots
-    /// under `parent`, and returns the roots in the order of their IDs. It can't fail: the parse
-    /// checked everything and predicted the handles.
+    /// under `parent`, and returns the roots in the order of their IDs. Exclusive fields they hold
+    /// true are made false on the world's others. It can't fail: the parse checked everything and
+    /// predicted the handles.
     fn commit(
         &mut self,
         entities: Vec<Loaded>,
@@ -464,11 +470,12 @@ impl World {
             self.append(parent, child);
         }
         // Each model's nodes, which the text leaves out, after its children, which it gave.
-        for handle in handles {
+        for &handle in &handles {
             if self.get::<ModelRoot>(handle).is_some() {
                 self.fit_nodes(handle, None);
             }
         }
+        self.exclude_others(&handles);
         roots.sort_unstable_by_key(|&(id, _)| id);
         roots.into_iter().map(|(_, root)| root).collect()
     }

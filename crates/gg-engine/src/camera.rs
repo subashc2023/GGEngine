@@ -35,7 +35,8 @@ pub struct Camera {
     pub projection: Projection,
     /// Whether the view uses it. Making one primary (Inspector checkbox, other operations)
     /// unmakes the rest; undo restores them. An undo bringing back a primary camera unmakes those
-    /// made primary since. If code or a scene makes several primary, the lowest ID wins with a
+    /// made primary since, and a scene, prefab or cell that loads holding one unmakes the others.
+    /// If code sets several primary, or one scene holds several, the lowest ID wins with a
     /// warning (`engine.camera_tie`), as scenes keep no order. None primary: the default
     /// viewpoint.
     pub primary: bool,
