@@ -12,7 +12,8 @@
 //! counts every allocation the process makes while the ticks run, on any thread, keeping where the
 //! first was made.
 
-// For the allocator that counts, in `common`; see its SAFETY comments.
+// For the allocator that counts, in `common`, and reading whether a thread sleeps on macOS; see
+// their SAFETY comments.
 #![allow(unsafe_code)]
 
 mod common;
@@ -440,32 +441,96 @@ impl Churn {
     }
 }
 
-/// Has the ticks' thread wait 100 ms, with no job left to take, for rows another thread holds:
-/// long enough to find none and sleep. It sleeps only when a wait drags on, which ticks this quick
-/// can put off a long while. The pool's other threads sleep at the end of every tick. The ticks'
-/// thread holds its rows until another has taken one: rows this quick it could otherwise finish
-/// before a sleeping thread woke, as on one or two cores.
-fn sleep_the_ticks_thread(world: &mut World) {
-    let held = AtomicBool::new(false);
+/// How long a pool thread holds its job for the ticks' thread to sleep where the OS's view of the
+/// thread isn't read ([`asleep`]). A waiting thread sleeps after 33 rounds of looking.
+#[cfg(not(target_os = "macos"))]
+const NAP: Duration = Duration::from_millis(100);
+
+/// Has the ticks' thread sleep in the job system, as it does when a wait for another thread's job
+/// drags on. On macOS its first sleep allocates (std makes the condition variable then), which the
+/// counted ticks mustn't catch. The ticks' thread runs one job and waits for the other, which a
+/// pool thread holds until the ticks' thread sleeps ([`asleep`]).
+fn sleep_the_ticks_thread() {
+    let ticks_thread = this_thread();
+    let taken = AtomicBool::new(false);
     let deadline = Instant::now() + Duration::from_secs(10);
-    world.query_mut::<&Velocity>().par_for_each(|_| {
-        if !on_a_worker() {
-            while !held.load(Ordering::Relaxed) && Instant::now() < deadline {
+    let done = gg_engine::jobs::in_order(vec![false, true], &|offered| {
+        if !offered {
+            // The ticks' thread's: until a pool thread has the other.
+            while !taken.load(Ordering::Relaxed) && Instant::now() < deadline {
                 thread::yield_now();
             }
-        } else if !held.swap(true, Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(100));
+            return taken.load(Ordering::Relaxed);
+        }
+        on_a_worker() && {
+            taken.store(true, Ordering::Relaxed);
+            asleep(ticks_thread, deadline)
         }
     });
-    assert!(
-        held.into_inner(),
-        "no row ran on the job system's other threads in 10 s"
-    );
+    assert!(done[0], "no pool thread took a job in 10 s");
+    assert!(done[1], "the ticks' thread didn't sleep in 10 s");
+}
+
+/// The calling thread, as [`asleep`] reads it: its Mach port.
+#[cfg(target_os = "macos")]
+fn this_thread() -> libc::mach_port_t {
+    // SAFETY: `pthread_self` is the calling thread, alive as the call runs. The port isn't a new
+    // right, so there's none to free.
+    unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) }
+}
+
+/// Waits until the OS shows `thread` blocked for 10 ms running: asleep on a condition variable, not
+/// held a moment by a lock. False at `deadline`.
+#[cfg(target_os = "macos")]
+fn asleep(thread: libc::mach_port_t, deadline: Instant) -> bool {
+    let mut since = None;
+    while Instant::now() < deadline {
+        if waiting(thread) {
+            let since = *since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(10) {
+                return true;
+            }
+        } else {
+            since = None;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
+/// Whether the OS shows `thread` blocked.
+#[cfg(target_os = "macos")]
+fn waiting(thread: libc::mach_port_t) -> bool {
+    // SAFETY: all zeros is a `thread_basic_info`, a struct of integers.
+    let mut info: libc::thread_basic_info = unsafe { std::mem::zeroed() };
+    let mut count = libc::THREAD_BASIC_INFO_COUNT;
+    // SAFETY: `info` has room for the `count` words of `THREAD_BASIC_INFO` the kernel writes, and
+    // `thread` is the ticks' thread, which runs as long as the process.
+    let result = unsafe {
+        libc::thread_info(
+            thread,
+            libc::THREAD_BASIC_INFO as libc::thread_flavor_t,
+            (&raw mut info).cast(),
+            &mut count,
+        )
+    };
+    result == libc::KERN_SUCCESS && info.run_state == libc::TH_STATE_WAITING
+}
+
+/// Elsewhere a first sleep allocates nothing, and the OS's view isn't read.
+#[cfg(not(target_os = "macos"))]
+fn this_thread() {}
+
+/// Holds for [`NAP`]: elsewhere a sleep the counted ticks catch allocates nothing.
+#[cfg(not(target_os = "macos"))]
+fn asleep((): (), _: Instant) -> bool {
+    thread::sleep(NAP);
+    true
 }
 
 /// Checks that the job system's other threads' allocations are counted: a pass whose rows
-/// allocate once each there must count at least that many. Holds rows as [`sleep_the_ticks_thread`]
-/// does.
+/// allocate once each there must count at least that many. The ticks' thread holds its rows until
+/// another thread has taken one.
 fn workers_are_counted(world: &mut World) {
     let elsewhere = AtomicU64::new(0);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -519,7 +584,7 @@ fn main() {
         if threads > 1 {
             let threads = NonZeroUsize::new(threads).expect("nonzero");
             gg_engine::jobs::start(threads).expect("the job system's threads start");
-            sleep_the_ticks_thread(cx.world_mut());
+            sleep_the_ticks_thread();
         }
         ticks(&mut movers, &mut cx, &mut number, WARM_UP);
         let on = if threads == 1 {

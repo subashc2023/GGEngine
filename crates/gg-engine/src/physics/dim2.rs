@@ -634,8 +634,10 @@ impl Physics2D {
             let bits = |a: f32, b: f32| a.to_bits() != b.to_bits();
             if moved || turned != linked.angle {
                 if turned != linked.angle {
+                    // Normalized, or each step's `f32` rounding builds up: a body turning for
+                    // minutes would leave unit length, which loads and scene saves refuse.
                     let by = Quat::from_rotation_z((turned - linked.angle) as f32);
-                    was.rotation = by * was.rotation;
+                    was.rotation = (by * was.rotation).normalize();
                     linked.angle = turned;
                 }
                 was.translation.x = at.x;
@@ -1371,7 +1373,7 @@ mod tests {
         pile(&mut world);
         step(&mut world, 256);
         let content = world.hash().content;
-        assert_eq!(content, 0xee9d_ca22_6f92_2904, "{content:#018x}");
+        assert_eq!(content, 0x09b7_2e7a_6994_e978, "{content:#018x}");
     }
 
     /// Changes between steps to a body's position, turn, velocity, type and collider reach it.
@@ -1412,6 +1414,23 @@ mod tests {
         step(&mut world, 1);
         let rotation = transform(&world, moved).rotation;
         assert!(rotation.angle_between(turned) < 0.05, "{rotation:?}");
+    }
+
+    /// A body turning for minutes keeps a rotation of unit length, which loads and scene saves
+    /// take: the write-back normalizes what each step's `f32` turn builds up.
+    #[test]
+    fn a_body_turning_for_minutes_keeps_a_unit_rotation() {
+        let mut world = World::default();
+        let body = RigidBody2D {
+            body_type: BodyType::Kinematic,
+            angular_velocity: 7.0,
+            ..RigidBody2D::default()
+        };
+        let spinner = world.spawn((Transform::IDENTITY, body, BoxCollider2D::default()));
+        step(&mut world, 64 * 60 * 5);
+        let rotation = transform(&world, spinner).rotation;
+        let off = (rotation.length() - 1.0).abs();
+        assert!(off < 1e-6, "{rotation:?}, {off} off unit length");
     }
 
     /// A small ball fast enough to cross a thin kinematic wall in one step passes through it; one

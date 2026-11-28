@@ -29,8 +29,8 @@ use tracing::{debug, error, info, warn};
 use super::server::{KEPT, PART, PROTOCOL};
 use super::states::rebuild;
 use super::{
-    Code, Handshaken, Inputs, Link, Looking, MAX_PACKET_TEXT, MAX_WORLD, MOST_PACE, Merged, PACE,
-    Queued, REFUSED, Stalls, Turn, connect, hello, tick_of, write_inputs,
+    Clock, Code, Handshaken, Inputs, Link, Looking, MAX_PACKET_TEXT, MAX_WORLD, MOST_PACE, Merged,
+    PACE, Queued, REFUSED, Stalls, Turn, connect, hello, tick_of, write_inputs,
 };
 use crate::args::{Conditions, Toward};
 use crate::ecs::WorldHash;
@@ -306,7 +306,13 @@ impl Client {
             }
         };
         let hello = |link: &Link| hello(PROTOCOL, self.app, &self.build, &self.layers, link.port());
-        let link = Link::new(shaken.stream, shaken.keys, false, shaken.relayed);
+        let link = Link::new(
+            shaken.stream,
+            shaken.keys,
+            false,
+            shaken.relayed,
+            Clock::default(),
+        );
         match link.and_then(|mut link| link.send(hello(&link)).map(|()| link)) {
             Ok(link) => {
                 match &self.toward {

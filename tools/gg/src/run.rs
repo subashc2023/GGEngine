@@ -3,7 +3,6 @@
 //! lockstep session; or headless for a set number of frames, as a check.
 
 use std::fs::{self, TryLockError};
-use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -419,7 +418,7 @@ fn closes() -> Arc<AtomicBool> {
 ///
 /// # Errors
 ///
-/// - `gg.run` if no port is free
+/// - `gg.run` if no port is free, or the OS gives no random numbers
 fn peers_args(peers: usize) -> Result<Vec<Vec<String>>, Failure> {
     if peers == 1 {
         return Ok(vec![Vec::new()]);
@@ -431,7 +430,7 @@ fn peers_args(peers: usize) -> Result<Vec<Vec<String>>, Failure> {
             format!("no port of the loopback is free for the peers: {error}"),
         )
     })?;
-    let (address, code) = (address.to_string(), session_code());
+    let (address, code) = (address.to_string(), session_code()?);
     let session = |flag: &str| {
         [flag, &address, "--code", &code]
             .map(str::to_owned)
@@ -440,14 +439,19 @@ fn peers_args(peers: usize) -> Result<Vec<Vec<String>>, Failure> {
     Ok(vec![session("--host"), session("--join")])
 }
 
-/// A session's code, as gg-engine's `--code` reads it: 80 bits from `RandomState` (OS-seeded), as
+/// A session's code, as gg-engine's `--code` reads it: 80 bits from the OS's secure randomness, as
 /// 16 Crockford base-32 symbols in fours, like `7KQ2-9XMB-4TZD-P0WH`. It keeps the session from
 /// this machine's other runs.
-fn session_code() -> String {
+fn session_code() -> Result<String, Failure> {
     const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    // std steps its hashers' keys for each `RandomState`, so the two draws differ.
-    let draw = || RandomState::new().hash_one(());
-    let bits = u128::from(draw()) << 16 | u128::from(draw() as u16);
+    let mut drawn = [0; 16];
+    getrandom::fill(&mut drawn[6..]).map_err(|error| {
+        Failure::new(
+            "gg.run",
+            format!("the OS gave no random numbers for the peers' session code: {error}"),
+        )
+    })?;
+    let bits = u128::from_be_bytes(drawn);
     let mut code = String::new();
     for at in 0..16 {
         if at > 0 && at % 4 == 0 {
@@ -455,7 +459,7 @@ fn session_code() -> String {
         }
         code.push(char::from(SYMBOLS[(bits >> (75 - 5 * at)) as usize & 31]));
     }
-    code
+    Ok(code)
 }
 
 /// `sandbox-42.snapshot`; `shards-42-1.snapshot` for a joiner.
@@ -701,9 +705,12 @@ impl Supervisor<'_> {
             return;
         };
         let mut events = Vec::new();
-        for session in games.iter().filter_map(|game| game.session.as_ref()) {
-            if let Ok(mut client) = Client::connect(session, "gg", PULSE) {
-                events.extend(runs::read_events(&mut client, json!({"level": "warn"})));
+        for game in games {
+            if let Some(session) = &game.session
+                && let Ok(mut client) = Client::connect(session, "gg", PULSE)
+            {
+                let warned = runs::read_events(&mut client, json!({"level": "warn"}));
+                events.push((game.pid, warned));
             }
         }
         patches.warned(&events);
@@ -1690,7 +1697,8 @@ mod tests {
             "{code}"
         );
         assert!(!code.contains(['I', 'L', 'O', 'U']), "{code}");
-        assert_ne!(session_code(), session_code());
+        let drawn = || session_code().expect("the OS's random numbers");
+        assert_ne!(drawn(), drawn());
     }
 
     /// A game goes on while its frames count or it waits for the user, and while it loads, until

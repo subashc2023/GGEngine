@@ -341,7 +341,8 @@ its `path`), a texture's, model's or font's `texture.reloaded`, `model.reloaded`
 the latest 20.
 `warnings` lists the warnings and errors the restarted games logged after each rebuild or restart in
 place listed, as a restore's `snapshot.changed` or `gg.attach_changed`: each with its `code` and
-`message`, and a `count` if it repeats, at most 20, `warnings_more` more; none for patches alone.
+`message`, a `count` if it repeats, and under `--peers 2` the `pid` of the peer that logged it; at
+most 20, `warnings_more` more; none for patches alone.
 Fails with:
 - `gg.build_failed` and rustc's errors, if the edits don't build;
 - `gg.waiting`, if the game ended and waits for a change;

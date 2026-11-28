@@ -371,10 +371,10 @@ impl Patches {
     }
 
     /// Notes that the game's processes, which started from the rebuild before the newest, ended to
-    /// restart from the newest, having warned as `events` say: `wait` lists them with the rebuild
-    /// that started them, as the restart that follows hides them.
-    pub(crate) fn warned(&mut self, events: &[Box<serde_json::value::RawValue>]) {
-        let (warnings, _) = runs::about_warnings(events, runs::MOST_WARNINGS);
+    /// restart from the newest, having warned as each's events in `games` say, by its pid: `wait`
+    /// lists them with the rebuild that started them, as the restart that follows hides them.
+    pub(crate) fn warned(&mut self, games: &[(u32, Vec<Box<serde_json::value::RawValue>>)]) {
+        let (warnings, _) = runs::about_games_warnings(games, runs::MOST_WARNINGS);
         let rebuilds = self.reloads.iter_mut().rev();
         let mut rebuilds = rebuilds.filter(|outcome| outcome["event"] == "rebuilt");
         if let Some(older) = rebuilds.nth(1)
@@ -3032,7 +3032,7 @@ mod tests {
         patches.outcome(json!({"event": "rebuilt", "build_ms": 6}));
         let line = json!({"level": "WARN", "code": "snapshot.changed", "message": "lives added"});
         let line = serde_json::value::RawValue::from_string(line.to_string()).expect("a line");
-        patches.warned(&[line]);
+        patches.warned(&[(1, vec![line])]);
         let kept: Vec<_> = patches
             .reloads
             .iter()

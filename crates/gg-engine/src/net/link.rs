@@ -18,7 +18,7 @@ use super::path::{self, Change, Path};
 use super::secure::{self, Keys, Opened, Replays, Sealer};
 #[cfg(test)]
 use super::tests;
-use super::{HELLO, LOST, MAX_LINE, MAX_PACKET};
+use super::{Clock, HELLO, LOST, MAX_LINE, MAX_PACKET};
 #[cfg(doc)]
 use super::{Lockstep, MAX_PACKET_TEXT};
 use crate::Tick;
@@ -90,6 +90,8 @@ pub(super) struct Link {
     /// round trip; and the round trip, timed by the echoes of this end's clock.
     made: Instant,
     echo: Option<(u64, Instant)>,
+    /// What it reads the time from, its session's.
+    clock: Clock,
     pub(super) trip: Trip,
     /// The shortest time the packets taken this turn timed: packets that waited while this end's
     /// frames stopped timed the wait too.
@@ -109,11 +111,13 @@ impl Link {
     /// binds the socket, which the main thread reads each frame without waiting. An `accepted`
     /// link is lost unless the other end's hello comes within [`HELLO`]
     /// ([`hello_came`](Self::hello_came)). A `relayed` link sends its packets through the relay.
+    /// It reads the time from `clock`.
     pub(super) fn new(
         stream: TcpStream,
         keys: Keys,
         accepted: bool,
         relayed: Option<Relayed>,
+        clock: Clock,
     ) -> std::io::Result<Self> {
         let udp = UdpSocket::bind(SocketAddr::new(stream.local_addr()?.ip(), 0))?;
         udp.set_nonblocking(true)?;
@@ -156,7 +160,7 @@ impl Link {
                     }
                 }
             })?;
-        let now = Instant::now();
+        let now = clock.now();
         Ok(Self {
             to,
             unwritten,
@@ -186,6 +190,7 @@ impl Link {
             sent: None,
             unsent: false,
             made: now,
+            clock,
             echo: None,
             trip: Trip::default(),
             fastest: None,
@@ -486,6 +491,7 @@ impl Link {
                     let mut due = now;
                     if let Some(conditions) = conditions {
                         if unit(random) < conditions.loss {
+                            self.traffic.lost += 1;
                             continue;
                         }
                         due += conditions.latency + conditions.jitter.mul_f64(unit(random));
@@ -516,7 +522,7 @@ impl Link {
     /// ways [`Path::step`] gives, each copy under its own nonce, a change of way logged.
     pub(super) fn send_packet(&mut self, packet: &[u8]) {
         let Some(other) = self.other else { return };
-        let now = Instant::now();
+        let now = self.clock.now();
         self.plain.clear();
         self.plain.push(u8::from(self.path.hears_direct(now)));
         self.plain.extend_from_slice(packet);
@@ -557,7 +563,8 @@ impl Link {
     /// count and how many went through the relay; the smoothed round trip and its deviation, if
     /// timed. IP and UDP headers aren't counted: some 28 bytes a packet over IPv4.
     pub(super) fn ended(&self, whose: &str) {
-        let seconds = self.made.elapsed().as_secs_f64();
+        let seconds = (self.clock.now()).saturating_duration_since(self.made);
+        let seconds = seconds.as_secs_f64();
         let traffic = &self.traffic;
         // Each counter read once: the threads count on meanwhile.
         let [stream_sent, stream_taken] =
@@ -703,6 +710,8 @@ pub(super) struct Traffic {
     /// By [`RELAYED`] and [`DIRECT`].
     pub(super) sent: [Count; 2],
     pub(super) taken: [Count; 2],
+    /// Packets `--link` lost as they came, which `taken` leaves out.
+    pub(super) lost: u64,
     /// The second counted toward, the bytes each way when it started, and the most in one before
     /// it, each way.
     second: u64,

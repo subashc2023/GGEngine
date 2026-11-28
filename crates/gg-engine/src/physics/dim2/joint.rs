@@ -615,6 +615,6 @@ mod tests {
         world.spawn((placed(-9.0, 1.5, Vec2::ONE), fired, ball));
         step(&mut world, 256);
         let content = world.hash().content;
-        assert_eq!(content, 0x73e9_af50_2ebf_08c2, "{content:#018x}");
+        assert_eq!(content, 0x5b37_d468_e3d8_98d5, "{content:#018x}");
     }
 }

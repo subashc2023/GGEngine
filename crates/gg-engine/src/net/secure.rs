@@ -44,6 +44,18 @@ pub(super) const PACKETS: u64 = 1 << 63;
 /// The bytes sealing adds to a packet's text: nonce and tag.
 pub(super) const SEALED: usize = 8 + TAG;
 
+/// Fills `bytes` from the OS's secure randomness, through snow's resolver (getrandom).
+///
+/// Fails if the OS gives none.
+pub(crate) fn random(bytes: &mut [u8]) -> io::Result<()> {
+    let mut random = DefaultResolver
+        .resolve_rng()
+        .ok_or_else(|| io::Error::other("no source of random numbers"))?;
+    random
+        .try_fill_bytes(bytes)
+        .map_err(|error| io::Error::other(format!("the OS gave no random numbers: {error}")))
+}
+
 /// Crockford's base 32: the digits and the letters but I, L, O and U, which read as others or
 /// spell words.
 const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -65,12 +77,7 @@ impl Code {
     /// Fails if the OS gives none.
     pub(crate) fn make() -> io::Result<Self> {
         let mut bytes = [0; 10];
-        let mut random = DefaultResolver
-            .resolve_rng()
-            .ok_or_else(|| io::Error::other("no source of random numbers"))?;
-        random
-            .try_fill_bytes(&mut bytes)
-            .map_err(|error| io::Error::other(format!("the OS gave no random numbers: {error}")))?;
+        random(&mut bytes)?;
         Ok(Self(bytes))
     }
 

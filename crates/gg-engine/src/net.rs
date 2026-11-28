@@ -101,6 +101,8 @@ pub(crate) use lockstep::Lockstep;
 pub(crate) use secure::Code;
 #[cfg(test)]
 pub(crate) use secure::TESTED;
+#[cfg(feature = "dev")]
+pub(crate) use secure::random;
 /// The build of the tests' sessions ([`Build::name`]).
 #[cfg(test)]
 pub(crate) const BUILD: &str = "0123456789abcdef-fedcba9876543210";
@@ -127,6 +129,49 @@ use crate::reflect::Value;
 use crate::{Context, Sound, World};
 use handshake::{Accepted, Handshaken, Looking, connect, engine, hello, listen, port_of};
 use link::Link;
+
+/// The clock a lockstep peer and its link read: the OS's, or in a test one the test drives, so a
+/// busy machine's late frames don't change what the session measures and paces by.
+#[derive(Clone, Default)]
+pub(crate) struct Clock {
+    /// The time it started at, and the nanoseconds a test has moved it since.
+    #[cfg(test)]
+    driven: Option<Arc<(Instant, std::sync::atomic::AtomicU64)>>,
+}
+
+impl Clock {
+    #[inline]
+    pub(crate) fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some((start, nanos)) = self.driven.as_deref() {
+            let nanos = nanos.load(std::sync::atomic::Ordering::Relaxed);
+            return *start + Duration::from_nanos(nanos);
+        }
+        Instant::now()
+    }
+
+    /// A clock that stands still until [`advance`](Self::advance)d, its clones with it.
+    #[cfg(test)]
+    pub(crate) fn driven() -> Self {
+        let driven = Arc::new((Instant::now(), std::sync::atomic::AtomicU64::new(0)));
+        Self {
+            driven: Some(driven),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_driven(&self) -> bool {
+        self.driven.is_some()
+    }
+
+    /// Moves a driven clock on by `time`.
+    #[cfg(test)]
+    pub(crate) fn advance(&self, time: Duration) {
+        let (_, nanos) = self.driven.as_deref().expect("a driven clock");
+        let time = u64::try_from(time.as_nanos()).expect("under 584 years");
+        nanos.fetch_add(time, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// Ticks ahead a lockstep peer sends its inputs until its round trip is measured: 62.5 ms, enough
 /// across a LAN, and as long from press to effect. Then the delay follows the link

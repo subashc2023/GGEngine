@@ -692,9 +692,12 @@ fn looked(
     let mut tally = shown.warnings;
     if shown.rebuilt {
         // The game runs since the latest rebuild, which the listed always hold, being the latest
-        // outcomes: all its events since it started are that rebuild's.
+        // outcomes: all its events since it started are that rebuild's. Peers' are told apart by
+        // pid; the picked one is the host unless `--pid` says.
         let events = read_events(&mut client, json!({"level": "warn"}));
-        tally_events(&mut tally, &events);
+        let pids = told["pids"].as_array().filter(|pids| pids.len() > 1);
+        let pid = pids.and_then(|pids| pick.pid.map(u64::from).or(pids[0].as_u64()));
+        tally_events(&mut tally, &events, pid);
     }
     let (warnings, more) = told_warnings(tally, MOST_WARNINGS);
     if !warnings.is_empty() {
@@ -715,7 +718,7 @@ struct Listed {
     rebuilt: bool,
     /// The warnings the listed rebuilds and restarts in place kept, as a tally
     /// ([`tally_events`]).
-    warnings: Vec<(Value, Value, u64)>,
+    warnings: Tally,
 }
 
 /// Sets `told["reloads"]` to the outcomes after `answered` (ms since the epoch), oldest first, the
@@ -745,12 +748,9 @@ fn listed(told: &mut Value, answered: u64) -> Listed {
             .and_then(|outcome| outcome.remove("warnings"));
         for warning in kept.iter().filter_map(Value::as_array).flatten() {
             let count = warning["count"].as_u64().unwrap_or(1);
-            tally_add(
-                &mut found.warnings,
-                warning["code"].clone(),
-                warning["message"].clone(),
-                count,
-            );
+            let (code, message) = (warning["code"].clone(), warning["message"].clone());
+            let pid = warning["pid"].as_u64();
+            tally_add(&mut found.warnings, code, message, pid, count);
         }
     }
     told["reloads"] = Value::Array(new);
@@ -799,15 +799,29 @@ pub(crate) fn about_warnings(
     most: usize,
 ) -> (Vec<Value>, usize) {
     let mut listed = Vec::new();
-    tally_events(&mut listed, events);
+    tally_events(&mut listed, events, None);
     told_warnings(listed, most)
 }
 
-/// A tally of warnings: code, message and how many came.
-type Tally = Vec<(Value, Value, u64)>;
+/// [`about_warnings`] of the events of each game by its pid: peers' each with the `pid` of the
+/// game that logged it, so one both logged isn't counted twice.
+pub(crate) fn about_games_warnings(
+    games: &[(u32, Vec<Box<serde_json::value::RawValue>>)],
+    most: usize,
+) -> (Vec<Value>, usize) {
+    let mut listed = Vec::new();
+    for (pid, events) in games {
+        let pid = (games.len() > 1).then_some(u64::from(*pid));
+        tally_events(&mut listed, events, pid);
+    }
+    told_warnings(listed, most)
+}
 
-/// Adds the warnings and errors among `events` to `listed`.
-fn tally_events(listed: &mut Tally, events: &[Box<serde_json::value::RawValue>]) {
+/// A tally of warnings: code, message, the pid of the peer that logged it, and how many came.
+type Tally = Vec<(Value, Value, Option<u64>, u64)>;
+
+/// Adds the warnings and errors among `events`, those of the peer `pid` if given, to `listed`.
+fn tally_events(listed: &mut Tally, events: &[Box<serde_json::value::RawValue>], pid: Option<u64>) {
     let events = events.iter();
     let events = events.filter_map(|event| serde_json::from_str::<Value>(event.get()).ok());
     for event in events {
@@ -815,19 +829,21 @@ fn tally_events(listed: &mut Tally, events: &[Box<serde_json::value::RawValue>])
             level.eq_ignore_ascii_case("warn") || level.eq_ignore_ascii_case("error")
         });
         if severe {
-            tally_add(listed, event["code"].clone(), event["message"].clone(), 1);
+            let (code, message) = (event["code"].clone(), event["message"].clone());
+            tally_add(listed, code, message, pid, 1);
         }
     }
 }
 
-/// Adds `count` of the warning with `code` and `message` to `listed`, as a new one if it has none.
-fn tally_add(listed: &mut Tally, code: Value, message: Value, count: u64) {
+/// Adds `count` of the warning with `code` and `message`, of the peer `pid` if given, to `listed`,
+/// as a new one if it has none.
+fn tally_add(listed: &mut Tally, code: Value, message: Value, pid: Option<u64>, count: u64) {
     match listed
         .iter_mut()
-        .find(|(c, m, _)| *c == code && *m == message)
+        .find(|(c, m, p, _)| *c == code && *m == message && *p == pid)
     {
         Some((.., counted)) => *counted += count,
-        None => listed.push((code, message, count)),
+        None => listed.push((code, message, pid, count)),
     }
 }
 
@@ -835,10 +851,13 @@ fn tally_add(listed: &mut Tally, code: Value, message: Value, count: u64) {
 fn told_warnings(mut listed: Tally, most: usize) -> (Vec<Value>, usize) {
     let more = listed.len().saturating_sub(most);
     listed.truncate(most);
-    let told = listed.into_iter().map(|(code, message, count)| {
+    let told = listed.into_iter().map(|(code, message, pid, count)| {
         let mut told = json!({"code": code, "message": message});
         if count > 1 {
             told["count"] = json!(count);
+        }
+        if let Some(pid) = pid {
+            told["pid"] = json!(pid);
         }
         told
     });
@@ -942,6 +961,28 @@ mod tests {
             grant: None,
             project,
         }
+    }
+
+    /// Peers' warnings are told apart by pid, so one both logged counts once for each; a game
+    /// alone's carry none.
+    #[test]
+    fn peers_warnings_are_told_apart_by_pid() {
+        let line = || {
+            let line =
+                json!({"level": "WARN", "code": "snapshot.changed", "message": "lives added"});
+            serde_json::value::RawValue::from_string(line.to_string()).expect("a line")
+        };
+        let games = [(7, vec![line(), line()]), (8, vec![line()])];
+        let (told, _) = about_games_warnings(&games, MOST_WARNINGS);
+        let lives = json!({"code": "snapshot.changed", "message": "lives added"});
+        let mut twice = lives.clone();
+        twice["count"] = json!(2);
+        twice["pid"] = json!(7);
+        let mut once = lives.clone();
+        once["pid"] = json!(8);
+        assert_eq!(told, [twice, once]);
+        let (told, _) = about_games_warnings(&games[1..], MOST_WARNINGS);
+        assert_eq!(told, [lives]);
     }
 
     /// Warnings and errors alone are listed, a repeat as a count, at most so many.
@@ -1146,7 +1187,7 @@ mod tests {
             let line = json!({"level": "WARN", "code": "snapshot.changed", "message": message});
             serde_json::value::RawValue::from_string(line.to_string()).expect("a line")
         };
-        tally_events(&mut tally, &[line("lives added")]);
+        tally_events(&mut tally, &[line("lives added")], None);
         let (told, more) = told_warnings(tally, MOST_WARNINGS);
         assert_eq!(more, 0);
         assert_eq!(

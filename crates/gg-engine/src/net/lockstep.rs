@@ -24,7 +24,7 @@ use super::link::Link;
 #[cfg(doc)]
 use super::link::Trip;
 use super::{
-    AHEAD, Code, DELAY, FALLS, Inputs, LEAST_DELAY, MAX_PACKET_TEXT, MAX_WORLD, MOST_DELAY,
+    AHEAD, Clock, Code, DELAY, FALLS, Inputs, LEAST_DELAY, MAX_PACKET_TEXT, MAX_WORLD, MOST_DELAY,
     MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Queued, REFUSED, ROLLBACK_DELAY,
     SessionPhase, Stalls, Ticket, Turn, optional, read_batches, tick_of, write_inputs,
 };
@@ -126,7 +126,9 @@ pub(crate) struct Lockstep {
     pub(super) stalls: Stalls,
     /// What `--link` has the link do, and its random state.
     pub(super) conditions: Option<Conditions>,
-    random: u64,
+    pub(super) random: u64,
+    /// What the peer and its link read the time from.
+    pub(super) clock: Clock,
     /// The next tick this peer runs, as its packets tell the other.
     next: u64,
     /// The first tick this peer hasn't made its inputs for; those before have gone out. While its
@@ -285,6 +287,7 @@ impl Lockstep {
             stalls: Stalls::default(),
             conditions: None,
             random: 0,
+            clock: Clock::default(),
             next: 0,
             tagged: 0,
             held: None,
@@ -418,7 +421,7 @@ impl Lockstep {
     /// Sends its packets again a tick's time after the last, so a peer waiting on the other never
     /// goes without. Logs a connection lost, a peer refused and a desync.
     pub(crate) fn turn(&mut self, next: u64) -> Turn {
-        let now = Instant::now();
+        let now = self.clock.now();
         self.next = next;
         let (lines, packets, lost) = match &mut self.link {
             Some(link) => link.take(&mut self.buffer, self.conditions, &mut self.random, now),
@@ -473,7 +476,13 @@ impl Lockstep {
                             continue;
                         }
                     };
-                    match Link::new(shaken.stream, shaken.keys, true, shaken.relayed) {
+                    match Link::new(
+                        shaken.stream,
+                        shaken.keys,
+                        true,
+                        shaken.relayed,
+                        self.clock.clone(),
+                    ) {
                         Ok(link) if self.link.is_none() => self.link = Some(link),
                         // A second joiner, refused before its hello.
                         Ok(mut link) => {
@@ -519,8 +528,14 @@ impl Lockstep {
         let (shaken, toward) = made;
         let protocol = self.protocol();
         let hello = |link: &Link| hello(protocol, self.app, &self.build, &self.layers, link.port());
-        let link = Link::new(shaken.stream, shaken.keys, false, shaken.relayed)
-            .and_then(|mut link| link.send(hello(&link)).map(|()| link));
+        let link = Link::new(
+            shaken.stream,
+            shaken.keys,
+            false,
+            shaken.relayed,
+            self.clock.clone(),
+        )
+        .and_then(|mut link| link.send(hello(&link)).map(|()| link));
         match link {
             Ok(link) => {
                 match toward {
@@ -994,7 +1009,7 @@ impl Lockstep {
         if self.link.as_ref().is_some_and(|link| link.joined) && self.waited != Some(tick) {
             self.waits += 1;
             self.waited = Some(tick);
-            self.stalls.waited(Instant::now());
+            self.stalls.waited(self.clock.now());
         }
     }
 
@@ -1012,7 +1027,7 @@ impl Lockstep {
         world: &World,
     ) {
         self.next = tick;
-        let now = Instant::now();
+        let now = self.clock.now();
         self.stalls.end(now);
         self.follow_link(now);
         let ahead = tick + self.delay;
@@ -1192,7 +1207,7 @@ impl Lockstep {
     /// Between ticks, `next` the next to run, `world` as the last left it: takes, in turn, the
     /// ticks run on predicted inputs whose real ones have come. One they held nothing for ran as
     /// it would have on them and ends like [`end_tick`](Self::end_tick). The first they held
-    /// something for is returned, for the world to go back to its start
+    /// something for, or that a patch falls due by, is returned, for the world to go back to its start
     /// ([`start_of`](Self::start_of)) and it and the ticks after to run again; only once the
     /// patches due before `next` have come from `gg run`.
     pub(crate) fn settle(&mut self, next: u64, world: &World) -> Option<u64> {
@@ -1209,7 +1224,7 @@ impl Lockstep {
         while let Some((&tick, _)) = self.predicted.first_key_value()
             && tick < self.whole
         {
-            if self.theirs.get(&tick).is_some_and(Inputs::any) {
+            if self.theirs.get(&tick).is_some_and(Inputs::any) || self.patch_due(tick) {
                 return Some(tick);
             }
             let predicted = self.predicted.remove(&tick).expect("it's the first");
@@ -1228,6 +1243,19 @@ impl Lockstep {
             }
         }
         None
+    }
+
+    /// Whether a patch falls due by tick `tick`, which a run of it on predicted inputs left out:
+    /// only ticks run on both peers' inputs apply patches. The host's come with its inputs, but a
+    /// joiner's catch-up to its host's patches falls due at the host's world's tick alone.
+    fn patch_due(&self, tick: u64) -> bool {
+        #[cfg(feature = "dev")]
+        return self.patches.due.iter().any(|&(_, at)| at <= tick);
+        #[cfg(not(feature = "dev"))]
+        {
+            let _ = tick;
+            false
+        }
     }
 
     /// The world as the first tick run on predicted inputs started: the world after the last
@@ -1402,7 +1430,7 @@ impl Lockstep {
             return;
         }
         let Some(link) = &mut self.link else { return };
-        let now = Instant::now();
+        let now = self.clock.now();
         let [header, packet, lines] = &mut self.sending;
         let written = "a string takes any text";
         header.clear();
@@ -1450,7 +1478,7 @@ impl Lockstep {
         if let Some(link) = self.link.take() {
             link.ended("the other peer");
         }
-        self.stalls.end(Instant::now());
+        self.stalls.end(self.clock.now());
         self.coming = None;
         self.parting = None;
         self.owed = false;

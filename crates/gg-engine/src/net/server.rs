@@ -63,8 +63,8 @@ use tracing::{info, warn};
 
 use super::states::{Base, States, Wanted, Written};
 use super::{
-    AHEAD, Accepted, Code, Link, MAX_LINE, MAX_PACKET_TEXT, Merged, Queued, Turn, engine, listen,
-    port_of, read_batches, tick_of,
+    AHEAD, Accepted, Clock, Code, Link, MAX_LINE, MAX_PACKET_TEXT, Merged, Queued, Turn, engine,
+    listen, port_of, read_batches, tick_of,
 };
 use crate::World;
 use crate::args::{Conditions, Listen};
@@ -198,7 +198,13 @@ impl Server {
             };
             let number = self.numbered;
             self.numbered += 1;
-            match Link::new(shaken.stream, shaken.keys, true, shaken.relayed) {
+            match Link::new(
+                shaken.stream,
+                shaken.keys,
+                true,
+                shaken.relayed,
+                Clock::default(),
+            ) {
                 Ok(link) => self.clients.push(Remote {
                     number,
                     link,
@@ -767,7 +773,7 @@ mod tests {
     fn a_client_s_inputs_are_kept_to_a_second_and_a_line() {
         let _real_time = crate::testing::real_time();
         let [_other, (stream, keys)] = secure::linked();
-        let mut link = Link::new(stream, keys, true, None).expect("a link");
+        let mut link = Link::new(stream, keys, true, None, Clock::default()).expect("a link");
         link.joined = true;
         let mut client = Remote {
             number: 0,
@@ -817,7 +823,7 @@ mod tests {
         let listen = crate::args::Listen::at("127.0.0.1:0");
         let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
         let [_other, (stream, keys)] = secure::linked();
-        let mut link = Link::new(stream, keys, true, None).expect("a link");
+        let mut link = Link::new(stream, keys, true, None, Clock::default()).expect("a link");
         link.joined = true;
         let inputs = (10..14).map(|tick| (tick, Vec::new()));
         server.clients.push(Remote {

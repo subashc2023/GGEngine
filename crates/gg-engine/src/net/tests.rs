@@ -52,6 +52,8 @@ pub(super) struct Game {
     /// Whether its peers predict inputs (rollback), and what its link does to packets.
     rollback: bool,
     link: Option<Conditions>,
+    /// The clock its peers read, if the test drives it ([`driven`]).
+    clock: Option<Clock>,
     networked: Rc<RefCell<Vec<(&'static str, bool)>>>,
 }
 
@@ -112,10 +114,17 @@ struct Peer {
 
 impl Peer {
     fn new(net: &Net, cx: Context, game: Game) -> Self {
-        let (rollback, link) = (game.rollback, game.link);
+        let (rollback, link, clock) = (game.rollback, game.link, game.clock.clone());
         let mut stack = Stack::default();
         stack.push_layer(game);
-        Self::of(stack, net, cx, rollback, link)
+        let mut peer = Self::of(stack, net, cx, rollback, link);
+        if let Some(clock) = clock {
+            let lockstep = peer.net();
+            lockstep.clock = clock;
+            // The link's losses and jitter alike each run.
+            lockstep.random = if matches!(net, Net::Host(_)) { 1 } else { 2 };
+        }
+        peer
     }
 
     fn of(
@@ -153,6 +162,7 @@ impl Peer {
         let game = Game {
             rollback: net.window > 0,
             link: net.conditions,
+            clock: net.clock.is_driven().then(|| net.clock.clone()),
             ..Game::default()
         };
         let joiner = Self::new(
@@ -239,7 +249,7 @@ fn join(host: &mut Peer, joiner: &mut Peer) {
         );
         host.stack.net_turn(&mut host.cx, host.next);
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(host);
     }
     until(host, joiner, |_, joiner| !joiner.net().waiting());
     assert!(joiner.next >= at, "{} {at}", joiner.next);
@@ -267,7 +277,7 @@ fn until(host: &mut Peer, joiner: &mut Peer, mut done: impl FnMut(&mut Peer, &mu
         );
         host.turn();
         joiner.turn();
-        thread::sleep(Duration::from_millis(1));
+        pause(host);
     }
 }
 
@@ -295,7 +305,7 @@ fn meet(host: &mut Peer, joiner: &mut Peer, at: u64) {
                 peer.wait();
             }
         }
-        thread::sleep(Duration::from_millis(1));
+        pause(host);
     }
 }
 
@@ -315,8 +325,18 @@ fn settle(host: &mut Peer, joiner: &mut Peer, at: u64) {
         );
         host.wait();
         joiner.wait();
-        thread::sleep(Duration::from_millis(1));
+        pause(host);
     }
+}
+
+/// Between the turns of [`join`], [`until`], [`meet`] and [`settle`]: a millisecond, on the peers'
+/// clock too if the test drives it.
+fn pause(host: &mut Peer) {
+    let clock = &host.net().clock;
+    if clock.is_driven() {
+        clock.advance(Duration::from_millis(1));
+    }
+    thread::sleep(Duration::from_millis(1));
 }
 
 /// Turns both for `time` in real time, each frame running `each` (which may queue commands), then
@@ -354,6 +374,67 @@ fn real_time(
     }
 }
 
+/// As [`real_time`], on the peers' driven clock: each turn moves it on a tick's time, which each
+/// peer paces and runs its owed ticks by, then turns both until each has taken every packet the
+/// other sent that turn. Late frames on a busy machine change nothing the peers measure.
+fn driven(
+    host: &mut Peer,
+    joiner: &mut Peer,
+    time: Duration,
+    each: &mut dyn FnMut(&mut Peer, &mut Peer),
+) {
+    let clock = host.net().clock.clone();
+    assert!(clock.is_driven(), "the test drives the peers' clock");
+    let mut peers = [host, joiner].map(|peer| {
+        let mut stepper = crate::main_loop::Stepper::default();
+        stepper.jump_to(peer.next);
+        (peer, stepper)
+    });
+    for _ in 0..time.as_nanos() / Tick::DT.as_nanos() {
+        clock.advance(Tick::DT);
+        let before = peers.each_mut().map(|(peer, _)| packets(peer));
+        let [(host, _), (joiner, _)] = &mut peers;
+        each(host, joiner);
+        for (peer, stepper) in &mut peers {
+            if let Some(ticks) = peer.stack.net_turn(&mut peer.cx, stepper.ticks) {
+                stepper.jump_to(ticks);
+            }
+            let (stack, cx) = (&mut peer.stack, &mut peer.cx);
+            let owed = stack.paced(Tick::DT);
+            stepper.step(owed, |tick| stack.tick(cx, tick), || Duration::ZERO);
+            peer.next = stepper.ticks;
+        }
+        // Loopback delivers in a moment, which a busy machine stretches: wait for it in real time.
+        let start = Instant::now();
+        loop {
+            let [host, joiner] = peers.each_mut().map(|(peer, _)| packets(peer));
+            let [(host_sent, host_got), (joiner_sent, joiner_got)] = before;
+            let delivered = joiner.1 - joiner_got >= host.0 - host_sent
+                && host.1 - host_got >= joiner.0 - joiner_sent;
+            if delivered || start.elapsed() >= Duration::from_secs(1) {
+                break;
+            }
+            for (peer, stepper) in &mut peers {
+                if let Some(ticks) = peer.stack.net_turn(&mut peer.cx, stepper.ticks) {
+                    stepper.jump_to(ticks);
+                }
+                peer.next = stepper.ticks;
+            }
+            thread::yield_now();
+        }
+    }
+}
+
+/// The packets `peer` has sent, and taken or lost to `--link`; none without a link.
+fn packets(peer: &mut Peer) -> (u64, u64) {
+    let Some(link) = &peer.net().link else {
+        return (0, 0);
+    };
+    let traffic = &link.traffic;
+    let [sent, taken] = [traffic.sent, traffic.taken].map(|[a, b]| a.packets + b.packets);
+    (sent, taken + traffic.lost)
+}
+
 /// Per call queues a command for each peer's player, adding to `queued` what each score comes to
 /// once both have run every tick sent.
 fn queue(host: &mut Peer, joiner: &mut Peer, queued: &mut [u32; 2]) {
@@ -374,19 +455,22 @@ fn queue(host: &mut Peer, joiner: &mut Peer, queued: &mut [u32; 2]) {
 fn a_lockstep_session_s_delay_follows_its_link() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
-    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let game = Game {
+        clock: Some(Clock::driven()),
+        ..Game::default()
+    };
+    let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
     let mut queued = [0; 2];
     let mut queuing = |host: &mut Peer, joiner: &mut Peer| queue(host, joiner, &mut queued);
-    real_time(
+    driven(
         &mut host,
         &mut joiner,
         Duration::from_millis(500),
         &mut queuing,
     );
-    // 200 ms each way: more than the delay covers on a busy machine's loopback, whose frames wait
-    // to turn.
+    // 200 ms each way: more than the least delay covers.
     let way = Duration::from_millis(200);
     for peer in [&mut host, &mut joiner] {
         peer.net().condition(Conditions {
@@ -397,18 +481,17 @@ fn a_lockstep_session_s_delay_follows_its_link() {
     }
     let counts = |peer: &mut Peer| (peer.net().waits, peer.next);
     let slowed = [counts(&mut host), counts(&mut joiner)];
-    real_time(&mut host, &mut joiner, Duration::from_secs(1), &mut queuing);
+    driven(&mut host, &mut joiner, Duration::from_secs(1), &mut queuing);
     let before = [counts(&mut host), counts(&mut joiner)];
     for (waited, (waits, _)) in slowed.into_iter().zip(before) {
         assert!(waits > waited.0, "none waited as the link slowed");
     }
-    real_time(&mut host, &mut joiner, Duration::from_secs(2), &mut queuing);
+    driven(&mut host, &mut joiner, Duration::from_secs(2), &mut queuing);
     let mut risen = [0; 2];
     for (i, peer) in [&mut host, &mut joiner].into_iter().enumerate() {
         let ((waits, ticks), (waited, ran)) = (counts(peer), before[i]);
         let (waits, ticks) = (waits - waited, ticks - ran);
-        // None idle; an eighth or so with tests on every thread, where a frame that waits long to
-        // turn runs its owed ticks at once, mostly without the delay rising.
+        // Those as the delay rose, past the 200 ms the delay at first covered.
         assert!(waits * 4 < ticks, "{waits} of {ticks} ticks waited");
         risen[i] = peer.net().delay;
         assert!(
@@ -420,13 +503,13 @@ fn a_lockstep_session_s_delay_follows_its_link() {
     for peer in [&mut host, &mut joiner] {
         peer.net().conditions = None;
     }
-    real_time(
+    driven(
         &mut host,
         &mut joiner,
         FALLS + Duration::from_secs(2),
         &mut queuing,
     );
-    // On loopback it falls to 2; to 8 or so with tests on every thread.
+    // On loopback it falls to the least.
     for (i, peer) in [&mut host, &mut joiner].into_iter().enumerate() {
         let delay = peer.net().delay;
         assert!(
@@ -464,6 +547,7 @@ fn rollback_peers_predict_as_far_as_their_link_needs_and_keep_alike_in_time() {
     let game = Game {
         rollback: true,
         link: Some(link),
+        clock: Some(Clock::driven()),
         ..Game::default()
     };
     let mut host = Peer::host(Context::seeded(1), game, 1);
@@ -472,9 +556,9 @@ fn rollback_peers_predict_as_far_as_their_link_needs_and_keep_alike_in_time() {
     let joined = host.next as i64 - joiner.next as i64;
     let mut queued = [0; 2];
     let mut queuing = |host: &mut Peer, joiner: &mut Peer| queue(host, joiner, &mut queued);
-    real_time(&mut host, &mut joiner, Duration::from_secs(3), &mut queuing);
+    driven(&mut host, &mut joiner, Duration::from_secs(3), &mut queuing);
     let mut apart = Vec::new();
-    real_time(
+    driven(
         &mut host,
         &mut joiner,
         Duration::from_secs(1),
@@ -483,8 +567,7 @@ fn rollback_peers_predict_as_far_as_their_link_needs_and_keep_alike_in_time() {
             apart.push(host.next as i64 - joiner.next as i64);
         },
     );
-    // Unpaced they stay 6 to 9 ticks apart; paced, 0 or 1. Both turn on this thread so a busy
-    // machine slows both alike.
+    // Unpaced they stay 6 to 9 ticks apart; paced, 0 or 1.
     let most = apart.iter().map(|apart| apart.abs()).max();
     assert!(
         most.is_some_and(|most| most <= 3),
@@ -1923,8 +2006,8 @@ fn a_link_takes_the_other_end_s_packets_alone_each_once() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let [(made, made_keys), (taken, taken_keys)] = secure::linked();
-    let mut ours = Link::new(taken, taken_keys, true, None).expect("a link");
-    let mut theirs = Link::new(made, made_keys, false, None).expect("a link");
+    let mut ours = Link::new(taken, taken_keys, true, None, Clock::default()).expect("a link");
+    let mut theirs = Link::new(made, made_keys, false, None, Clock::default()).expect("a link");
     ours.packets_from(theirs.port());
     theirs.packets_from(ours.port());
     let (socket, to) = (theirs.udp.try_clone().expect("a socket"), theirs.other);
@@ -1963,8 +2046,8 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
     let _real_time = crate::testing::real_time();
     let [(made, made_keys), (taken, taken_keys)] = secure::linked();
     let mut ends = [
-        Link::new(taken, taken_keys, true, None).expect("a link"),
-        Link::new(made, made_keys, false, None).expect("a link"),
+        Link::new(taken, taken_keys, true, None, Clock::default()).expect("a link"),
+        Link::new(made, made_keys, false, None, Clock::default()).expect("a link"),
     ];
     let ports = [ends[0].port(), ends[1].port()];
     ends[0].packets_from(ports[1]);
@@ -2018,7 +2101,7 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
 fn a_link_s_stream_holds_none_of_its_lines() {
     let _real_time = crate::testing::real_time();
     let [(mut made, made_keys), (taken, taken_keys)] = secure::linked();
-    let mut link = Link::new(taken, taken_keys, true, None).expect("a link");
+    let mut link = Link::new(taken, taken_keys, true, None, Clock::default()).expect("a link");
     let text = "world 1234 1238 2 50124\ngg-snapshot 2\nend\n";
     link.send(text.to_owned()).expect("sent");
     let mut bytes = vec![0; 2 + text.len() + 16];

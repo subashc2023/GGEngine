@@ -32,7 +32,6 @@ pub(crate) use world::instanced;
 
 use std::collections::VecDeque;
 use std::fs;
-use std::hash::{BuildHasher, RandomState};
 use std::mem;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -289,13 +288,16 @@ impl Api {
             .local_addr()
             .map_err(failed("can't tell where it listens".to_owned()))?;
         let pid = std::process::id();
-        // std seeds its hashers' keys from the OS's randomness; SipHash's output reveals nothing of
-        // them.
-        let random = RandomState::new();
-        let token = format!("{:016x}{:016x}", random.hash_one(1), random.hash_one(2));
+        // The token lets a client act on the game, so it comes from the OS's secure source.
+        let mut random = [0; 24];
+        crate::net::random(&mut random).map_err(failed("can't draw a token".to_owned()))?;
+        let token = random[..16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         // Under 2^53, so JSON readers that take every number for a double (JavaScript's, which MCP
         // clients may use) read it whole.
-        let run = random.hash_one(3) & ((1 << 53) - 1);
+        let run = u64::from_le_bytes(random[16..].try_into().expect("8 bytes")) & ((1 << 53) - 1);
         let session = Session {
             app: app.to_owned(),
             pid,
