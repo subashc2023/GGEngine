@@ -159,8 +159,9 @@ fn read_messages(lines: impl Iterator<Item = String>, mut show: impl FnMut(&str)
     said
 }
 
-/// The directory cargo builds the workspace into, asked of `cargo metadata` once a process for
-/// each directory: `gg mcp` would ask at each call, ~20 ms on an M3 Pro.
+/// The directory cargo builds the workspace into, as cargo would find it from `dir`, once a process
+/// for each directory ([`target_in`]). Where gg can't be sure, `cargo metadata` says: ~24 ms on an
+/// M3 Pro, where `gg status` with no game takes 5.
 ///
 /// # Errors
 ///
@@ -168,16 +169,131 @@ fn read_messages(lines: impl Iterator<Item = String>, mut show: impl FnMut(&str)
 pub(crate) fn target_dir(dir: Option<&Path>) -> Result<PathBuf, Failure> {
     static FOUND: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
     let found = || FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    let here = std::env::current_dir().unwrap_or_default();
     let asked = match dir {
-        Some(dir) => dir.to_owned(),
-        None => std::env::current_dir().unwrap_or_default(),
+        Some(dir) => here.join(dir),
+        None => here,
     };
     if let Some(target) = found().get(&asked) {
         return Ok(target.clone());
     }
-    let target = target_of(&metadata(false, dir)?)?;
+    let target = match target_in(&asked, &|name| std::env::var_os(name)) {
+        Some(target) => target,
+        None => target_of(&metadata(false, dir)?)?,
+    };
     found().insert(asked, target.clone());
     Ok(target)
+}
+
+/// Where cargo run in `dir`, a full path, builds, as cargo decides: `CARGO_TARGET_DIR`, else
+/// `CARGO_BUILD_TARGET_DIR`, else the `build.target-dir` of the nearest config from `dir` up, then
+/// of cargo's home's, else `target` in the workspace's root ([`root`]). `var` reads the
+/// environment. `None` where gg can't be sure: a config or manifest that doesn't read, both
+/// `config` and `config.toml` in one place, a config that includes others, or no home.
+fn target_in(dir: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"] {
+        if let Some(target) = var(name).filter(|target| !target.is_empty()) {
+            return Some(dir.join(target));
+        }
+    }
+    let home = match var("CARGO_HOME") {
+        Some(home) => dir.join(home),
+        None => PathBuf::from(var("HOME").or_else(|| var("USERPROFILE"))?).join(".cargo"),
+    };
+    let configs = dir.ancestors().map(|dir| dir.join(".cargo"));
+    for config in configs.chain([home.clone()]) {
+        if let Some(target) = configured(&config)? {
+            return Some(target);
+        }
+    }
+    root(dir, &home).map(|root| root.join("target"))
+}
+
+/// The `build.target-dir` the config in `dir`, a `.cargo`, sets, from the directory holding
+/// `dir`: `Some(None)` where it sets none or there's none. `None` where gg can't be sure.
+fn configured(dir: &Path) -> Option<Option<PathBuf>> {
+    let text = match (read(&dir.join("config.toml"))?, read(&dir.join("config"))?) {
+        (Some(_), Some(_)) => return None,
+        (Some(text), None) | (None, Some(text)) => text,
+        (None, None) => return Some(None),
+    };
+    let config: toml_edit::DocumentMut = text.parse().ok()?;
+    if config.contains_key("include") {
+        return None;
+    }
+    let target = config
+        .get("build")
+        .and_then(|build| build.get("target-dir"));
+    match target {
+        Some(target) => Some(Some(dir.parent()?.join(target.as_str()?))),
+        None => Some(None),
+    }
+}
+
+/// The workspace's root, as cargo's `find_root` finds it from `dir`: the nearest manifest's
+/// directory if it's a workspace's root, or the root it names (`package.workspace`); else the
+/// nearest directory above whose workspace doesn't exclude it, short of cargo's `home`; else its
+/// own. `None` where a manifest doesn't read, or the package is under `home`, as a registry's is.
+fn root(dir: &Path, home: &Path) -> Option<PathBuf> {
+    let mut nearest = None;
+    for dir in dir.ancestors() {
+        if let Some(text) = read(&dir.join("Cargo.toml"))? {
+            nearest = Some((dir, text));
+            break;
+        }
+    }
+    let (package, text) = nearest?;
+    let manifest: toml_edit::DocumentMut = text.parse().ok()?;
+    if manifest.contains_key("workspace") {
+        return Some(package.to_owned());
+    }
+    if let Some(root) = manifest
+        .get("package")
+        .and_then(|package| package.get("workspace"))
+    {
+        return Some(package.join(root.as_str()?));
+    }
+    if package.starts_with(home) {
+        return None;
+    }
+    for dir in package.ancestors().skip(1).take_while(|dir| *dir != home) {
+        let Some(text) = read(&dir.join("Cargo.toml"))? else {
+            continue;
+        };
+        let manifest: toml_edit::DocumentMut = text.parse().ok()?;
+        if let Some(workspace) = manifest.get("workspace")
+            && !excluded(workspace, dir, package)?
+        {
+            return Some(dir.to_owned());
+        }
+    }
+    Some(package.to_owned())
+}
+
+/// Whether `workspace`, the table of the manifest in `root`, excludes the package in `package`, as
+/// cargo's `is_excluded` tells: under a path of its `exclude`, and under none of its `members` as
+/// written.
+fn excluded(workspace: &toml_edit::Item, root: &Path, package: &Path) -> Option<bool> {
+    let under = |key: &str| -> Option<bool> {
+        let Some(paths) = workspace.get(key) else {
+            return Some(false);
+        };
+        let mut under = false;
+        for path in paths.as_array()? {
+            under |= package.starts_with(root.join(path.as_str()?));
+        }
+        Some(under)
+    };
+    Some(under("exclude")? && !under("members")?)
+}
+
+/// The text of the file at `path`: `Some(None)` if there's none, `None` if it doesn't read.
+fn read(path: &Path) -> Option<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Some(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
 }
 
 /// `cargo metadata` in `dir`: the workspace and, with `deps`, its dependencies and their
@@ -443,6 +559,83 @@ mod tests {
         assert_eq!(listed_errors(&errors[..1]), "error 0");
         let long = listed_errors(&["x".repeat(10_000)]);
         assert!(long.len() <= MOST_ERROR && long.ends_with("holds the rest)"));
+    }
+
+    /// The target directory is found as cargo finds it: by the environment, then the nearest
+    /// config, then the workspace's root, whose members and exclusions count.
+    #[test]
+    fn the_target_directory_is_where_cargo_builds() {
+        let root = std::env::temp_dir().join(format!("gg-target-{}", std::process::id()));
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("made");
+            fs::write(path, text).expect("written");
+        };
+        let home = root.join("home");
+        let var = |name: &str| (name == "HOME").then(|| home.clone().into_os_string());
+        let found = |dir: &str| target_in(&root.join(dir), &var);
+        write(
+            "w/Cargo.toml",
+            "[workspace]\nmembers = [\"game\", \"tools/*\"]\nexclude = [\"apart\"]\n",
+        );
+        write("w/game/Cargo.toml", "[package]\nname = \"game\"\n");
+        write("w/apart/Cargo.toml", "[package]\nname = \"apart\"\n");
+        write(
+            "w/pointed/Cargo.toml",
+            "[package]\nname = \"pointed\"\nworkspace = \"../game\"\n",
+        );
+        assert_eq!(found("w"), Some(root.join("w/target")));
+        assert_eq!(found("w/game/src"), Some(root.join("w/target")), "a member");
+        assert_eq!(
+            found("w/apart"),
+            Some(root.join("w/apart/target")),
+            "excluded"
+        );
+        assert_eq!(
+            found("w/pointed"),
+            Some(root.join("w/pointed/../game/target"))
+        );
+        // The nearest config's, from the directory above its `.cargo`; then the home's.
+        let shared = root.join("shared");
+        let config = format!("build.target-dir = '{}'\n", shared.display());
+        write("home/.cargo/config.toml", &config);
+        assert_eq!(found("w/game"), Some(shared), "a full path");
+        write("w/.cargo/config.toml", "[build]\ntarget-dir = \"out\"\n");
+        assert_eq!(found("w/game"), Some(root.join("w/out")));
+        write("w/game/.cargo/config.toml", "[alias]\nx = \"run\"\n");
+        assert_eq!(
+            found("w/game"),
+            Some(root.join("w/out")),
+            "nearer, without one"
+        );
+        let env = |name: &str| match name {
+            "CARGO_BUILD_TARGET_DIR" => Some(OsString::from("built")),
+            name => var(name),
+        };
+        assert_eq!(target_in(&root.join("w"), &env), Some(root.join("w/built")));
+        // Where gg can't be sure: cargo says.
+        write("w/game/.cargo/config", "");
+        assert_eq!(found("w/game"), None, "both names");
+        write("w/apart/.cargo/config.toml", "include = \"more.toml\"\n");
+        assert_eq!(found("w/apart"), None, "an include");
+        assert_eq!(target_in(&root.join("w"), &|_| None), None, "no home");
+        fs::remove_dir_all(&root).expect("removed");
+    }
+
+    /// Where gg finds the workspace's target directory, cargo does too.
+    #[test]
+    fn the_target_directory_found_is_cargos() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for dir in [
+            here.join("../.."),
+            here.join("src"),
+            here.join("../../games/shards"),
+        ] {
+            let found = target_in(&dir, &|name| std::env::var_os(name)).expect("found");
+            let said = target_of(&metadata(false, Some(&dir)).expect("cargo said")).expect("said");
+            let canonical = |path: &Path| fs::canonicalize(path).expect("there");
+            assert_eq!(canonical(&found), canonical(&said), "{}", dir.display());
+        }
     }
 
     /// A game whose binary depends on an engine (with macros and subsecond) and whose tests

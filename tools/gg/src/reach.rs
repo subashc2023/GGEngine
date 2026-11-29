@@ -22,13 +22,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use syn::punctuated::Punctuated;
 use syn::visit_mut::{self, VisitMut};
 use syn::{
-    Attribute, Expr, ExprMethodCall, ExprPath, File, Ident, ImplItemConst, ImplItemFn, ItemConst,
-    ItemFn, ItemImpl, ItemTrait, ItemUse, Macro, MetaList, Signature, Token, TraitItemConst,
-    TraitItemFn, Type,
+    Attribute, Expr, ExprMethodCall, ExprPath, Ident, ImplItemConst, ImplItemFn, ItemConst, ItemFn,
+    ItemImpl, ItemTrait, ItemUse, Macro, MetaList, Signature, Token, TraitItemConst, TraitItemFn,
+    Type,
 };
 
 use crate::classify::{self, Binding};
@@ -129,16 +130,52 @@ impl Prints {
 /// The prints of the functions of a game's `modules`, each its path and text: the modules of its
 /// binary, but for its test code. `None` if a text doesn't parse, as it could hide a call.
 pub(crate) fn prints(modules: &[(&Path, &str)]) -> Option<Prints> {
-    let mut collect = Collect::default();
-    for (path, text) in modules {
-        let mut file = syn::parse_file(text).ok()?;
-        classify::untested(&mut file);
-        Undoc.visit_file_mut(&mut file);
-        let mut uses = Uses(Vec::new());
-        uses.visit_file_mut(&mut file);
-        collect.module(path, uses.0, &mut file);
+    let read: Option<Vec<Arc<Module>>> = (modules.iter())
+        .map(|&(path, text)| read(path, text))
+        .collect();
+    Some(prints_of(&read?))
+}
+
+/// The modules as last read, each by its path: `gg run` looks at the modules at each save, and
+/// reads again only those whose text changed. Reading the showcase's five took 29 of a look's
+/// 53 ms in a debug build on an M3 Pro.
+static READ: Mutex<BTreeMap<PathBuf, Kept>> = Mutex::new(BTreeMap::new());
+
+/// A module as read: its text, and what it holds, `None` if it doesn't parse.
+struct Kept {
+    text: String,
+    module: Option<Arc<Module>>,
+}
+
+/// Module `path`, of text `text`, as read last if its text is the same, else read now.
+fn read(path: &Path, text: &str) -> Option<Arc<Module>> {
+    let read = || READ.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(kept) = read().get(path)
+        && kept.text == text
+    {
+        return kept.module.clone();
     }
-    Some(collect.prints())
+    let module = Collect::read(path, text).map(Arc::new);
+    let kept = Kept {
+        text: text.to_owned(),
+        module: module.clone(),
+    };
+    read().insert(path.to_owned(), kept);
+    module
+}
+
+/// What a module holds, as [`Collect`] finds it.
+#[derive(Default)]
+struct Module {
+    defs: Vec<Def>,
+    /// The names mentioned outside function bodies, as in a static: they run as the game runs.
+    elsewhere: Vec<Name>,
+    /// Each constant's name, the hash of its value and the words its value holds.
+    consts: Vec<(String, u64, Vec<String>)>,
+    /// What its `use`s bring in, under each name.
+    uses: HashMap<String, Vec<String>>,
+    /// The functions named as the app's own, `.hot(app)`, which a restart in place calls.
+    hot: Vec<String>,
 }
 
 /// A function as [`Collect`] finds it.
@@ -154,8 +191,6 @@ struct Def {
     names: Vec<Name>,
     /// The words it holds, its macros' and literals' too: what may name a constant or a `use`.
     words: BTreeSet<String>,
-    /// Its module, by index in [`Collect::uses`].
-    module: usize,
 }
 
 /// How calls name a function.
@@ -177,16 +212,10 @@ enum Name {
     Word(String),
 }
 
-/// Collects the functions of the modules it visits.
+/// Collects what the module it visits holds.
 #[derive(Default)]
 struct Collect {
-    defs: Vec<Def>,
-    /// The names mentioned outside function bodies, as in a static: they run as the game runs.
-    elsewhere: Vec<Name>,
-    /// Each constant's name, the hash of its value and the words its value holds.
-    consts: Vec<(String, u64, Vec<String>)>,
-    /// What each module's `use`s bring in, under each name.
-    uses: Vec<HashMap<String, Vec<String>>>,
+    read: Module,
     /// The module being visited.
     module: PathBuf,
     /// The names its `use`s rename, with the names they rename.
@@ -197,28 +226,38 @@ struct Collect {
     imp: Option<(Option<String>, Option<String>)>,
     /// The trait being visited.
     trait_name: Option<String>,
-    /// The functions named as the app's own, `.hot(app)`, which a restart in place calls.
-    hot: Vec<String>,
 }
 
 impl Collect {
-    /// Collects the functions of `file`, at `path`, whose `use`s bring in `bindings`.
-    fn module(&mut self, path: &Path, bindings: Vec<Binding>, file: &mut File) {
-        self.module = path.to_owned();
-        self.renames.clear();
-        let mut uses: HashMap<String, Vec<String>> = HashMap::new();
-        for binding in bindings {
+    /// What module `path`, of text `text`, holds, but for its test code; `None` if it doesn't
+    /// parse.
+    fn read(path: &Path, text: &str) -> Option<Module> {
+        let mut file = syn::parse_file(text).ok()?;
+        classify::untested(&mut file);
+        Undoc.visit_file_mut(&mut file);
+        let mut bindings = Uses(Vec::new());
+        bindings.visit_file_mut(&mut file);
+        let mut collect = Self {
+            module: path.to_owned(),
+            ..Self::default()
+        };
+        for binding in bindings.0 {
             let Some(name) = binding.name else {
                 continue;
             };
             let last = binding.path.rsplit("::").next().unwrap_or_default();
             if last != name && last != "self" {
-                self.renames.insert(name.clone(), last.to_owned());
+                collect.renames.insert(name.clone(), last.to_owned());
             }
-            uses.entry(name).or_default().push(binding.path);
+            collect
+                .read
+                .uses
+                .entry(name)
+                .or_default()
+                .push(binding.path);
         }
-        self.uses.push(uses);
-        self.visit_file_mut(file);
+        collect.visit_file_mut(&mut file);
+        Some(collect.read)
     }
 
     /// Visits a function's body, as `visit` does, collecting what it names.
@@ -230,7 +269,7 @@ impl Collect {
         hash: u64,
         visit: impl FnOnce(&mut Self),
     ) {
-        self.defs.push(Def {
+        self.read.defs.push(Def {
             code: Code {
                 module: self.module.clone(),
                 name,
@@ -240,23 +279,22 @@ impl Collect {
             hash,
             names: Vec::new(),
             words: BTreeSet::new(),
-            module: self.uses.len() - 1,
         });
-        self.open.push(self.defs.len() - 1);
+        self.open.push(self.read.defs.len() - 1);
         visit(self);
         self.open.pop();
     }
 
     fn name(&mut self, name: Name) {
         match self.open.last() {
-            Some(&def) => self.defs[def].names.push(name),
-            None => self.elsewhere.push(name),
+            Some(&def) => self.read.defs[def].names.push(name),
+            None => self.read.elsewhere.push(name),
         }
     }
 
     fn words(&mut self, words: impl IntoIterator<Item = String>) {
         if let Some(&def) = self.open.last() {
-            self.defs[def].words.extend(words);
+            self.read.defs[def].words.extend(words);
         }
     }
 
@@ -272,114 +310,119 @@ impl Collect {
     fn constant(&mut self, name: &Ident, value: &mut Expr) {
         let hash = hash_of(&*value);
         let words = classify::words(value);
-        self.consts.push((name.to_string(), hash, words));
+        self.read.consts.push((name.to_string(), hash, words));
     }
+}
 
-    /// What reaches each function, by index in `defs`.
-    fn reach(&self) -> Vec<u8> {
-        let mut free: HashMap<&str, Vec<usize>> = HashMap::new();
-        let mut methods: HashMap<&str, Vec<(Option<&str>, usize)>> = HashMap::new();
-        for (at, def) in self.defs.iter().enumerate() {
-            match &def.callee {
-                Callee::Free(name) => free.entry(name).or_default().push(at),
-                Callee::Method(of, name) => {
-                    methods.entry(name).or_default().push((of.as_deref(), at));
+/// The prints of `modules`' functions, from what reaches each.
+fn prints_of(modules: &[Arc<Module>]) -> Prints {
+    let defs: Vec<(&Module, &Def)> = (modules.iter())
+        .flat_map(|module| module.defs.iter().map(move |def| (&**module, def)))
+        .collect();
+    let from = reach(modules, &defs);
+    let constants: Vec<&(String, u64, Vec<String>)> =
+        modules.iter().flat_map(|module| &module.consts).collect();
+    let mut consts: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, (name, ..)) in constants.iter().enumerate() {
+        consts.entry(name).or_default().push(at);
+    }
+    let mut prints: BTreeMap<Code, Print> = BTreeMap::new();
+    for (&(module, def), from) in defs.iter().zip(from) {
+        let mut hasher = DefaultHasher::new();
+        def.hash.hash(&mut hasher);
+        // The constants it names, and those their values name, however deep.
+        let mut named = BTreeSet::new();
+        let mut words: Vec<&str> = def.words.iter().map(String::as_str).collect();
+        while let Some(word) = words.pop() {
+            for &at in consts.get(word).into_iter().flatten() {
+                if named.insert(at) {
+                    words.extend(constants[at].2.iter().map(String::as_str));
                 }
             }
         }
-        let frees = |name: &str| free.get(name).into_iter().flatten().copied();
-        let methods = |name: &str| methods.get(name).into_iter().flatten().copied();
-        let named = |name: &Name, into: &mut Vec<usize>| match name {
-            Name::Free(name) => into.extend(frees(name)),
-            Name::Path(ty, name) => {
-                into.extend(frees(name));
-                let of = methods(name).filter(|(of, _)| of.is_none_or(|of| of == ty));
-                into.extend(of.map(|(_, at)| at));
+        for at in named {
+            (&constants[at].0, constants[at].1).hash(&mut hasher);
+        }
+        for word in &def.words {
+            if let Some(paths) = module.uses.get(word) {
+                (word, paths).hash(&mut hasher);
             }
-            Name::Method(name) => into.extend(methods(name).map(|(_, at)| at)),
-            Name::Word(name) => {
-                into.extend(frees(name));
-                into.extend(methods(name).map(|(_, at)| at));
-            }
+        }
+        let print = Print {
+            hash: hasher.finish(),
+            from,
         };
-        let calls: Vec<Vec<usize>> = (self.defs.iter())
-            .map(|def| {
-                let mut calls = Vec::new();
-                for name in &def.names {
-                    named(name, &mut calls);
-                }
-                calls.sort_unstable();
-                calls.dedup();
-                calls
+        prints
+            .entry(def.code.clone())
+            .and_modify(|was| {
+                was.hash = hash_of(&(was.hash, print.hash));
+                was.from |= print.from;
             })
-            .collect();
-        let mut from: Vec<u8> = self.defs.iter().map(|def| def.from).collect();
-        for name in &self.hot {
-            for at in frees(name) {
-                from[at] |= STARTUP;
-            }
-        }
-        let mut elsewhere = Vec::new();
-        for name in &self.elsewhere {
-            named(name, &mut elsewhere);
-        }
-        for at in elsewhere {
-            from[at] |= RUNTIME;
-        }
-        spread(&calls, &mut from);
-        // What nothing reaches, a trait object, a function pointer or the engine may call.
-        for from in &mut from {
-            if *from == 0 {
-                *from = RUNTIME;
-            }
-        }
-        spread(&calls, &mut from);
-        from
+            .or_insert(print);
     }
+    Prints(prints)
+}
 
-    fn prints(self) -> Prints {
-        let from = self.reach();
-        let mut consts: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (at, (name, ..)) in self.consts.iter().enumerate() {
-            consts.entry(name).or_default().push(at);
+/// What reaches each of `defs`, `modules`' functions.
+fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
+    let mut free: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut methods: HashMap<&str, Vec<(Option<&str>, usize)>> = HashMap::new();
+    for (at, (_, def)) in defs.iter().enumerate() {
+        match &def.callee {
+            Callee::Free(name) => free.entry(name).or_default().push(at),
+            Callee::Method(of, name) => {
+                methods.entry(name).or_default().push((of.as_deref(), at));
+            }
         }
-        let mut prints: BTreeMap<Code, Print> = BTreeMap::new();
-        for (def, from) in self.defs.iter().zip(from) {
-            let mut hasher = DefaultHasher::new();
-            def.hash.hash(&mut hasher);
-            // The constants it names, and those their values name, however deep.
-            let mut named = BTreeSet::new();
-            let mut words: Vec<&str> = def.words.iter().map(String::as_str).collect();
-            while let Some(word) = words.pop() {
-                for &at in consts.get(word).into_iter().flatten() {
-                    if named.insert(at) {
-                        words.extend(self.consts[at].2.iter().map(String::as_str));
-                    }
-                }
-            }
-            for at in named {
-                (&self.consts[at].0, self.consts[at].1).hash(&mut hasher);
-            }
-            let uses = &self.uses[def.module];
-            for word in &def.words {
-                if let Some(paths) = uses.get(word) {
-                    (word, paths).hash(&mut hasher);
-                }
-            }
-            let print = Print {
-                hash: hasher.finish(),
-                from,
-            };
-            prints
-                .entry(def.code.clone())
-                .and_modify(|was| {
-                    was.hash = hash_of(&(was.hash, print.hash));
-                    was.from |= print.from;
-                })
-                .or_insert(print);
-        }
-        Prints(prints)
     }
+    let frees = |name: &str| free.get(name).into_iter().flatten().copied();
+    let methods = |name: &str| methods.get(name).into_iter().flatten().copied();
+    let named = |name: &Name, into: &mut Vec<usize>| match name {
+        Name::Free(name) => into.extend(frees(name)),
+        Name::Path(ty, name) => {
+            into.extend(frees(name));
+            let of = methods(name).filter(|(of, _)| of.is_none_or(|of| of == ty));
+            into.extend(of.map(|(_, at)| at));
+        }
+        Name::Method(name) => into.extend(methods(name).map(|(_, at)| at)),
+        Name::Word(name) => {
+            into.extend(frees(name));
+            into.extend(methods(name).map(|(_, at)| at));
+        }
+    };
+    let calls: Vec<Vec<usize>> = (defs.iter())
+        .map(|(_, def)| {
+            let mut calls = Vec::new();
+            for name in &def.names {
+                named(name, &mut calls);
+            }
+            calls.sort_unstable();
+            calls.dedup();
+            calls
+        })
+        .collect();
+    let mut from: Vec<u8> = defs.iter().map(|(_, def)| def.from).collect();
+    for name in modules.iter().flat_map(|module| &module.hot) {
+        for at in frees(name) {
+            from[at] |= STARTUP;
+        }
+    }
+    let mut elsewhere = Vec::new();
+    for name in modules.iter().flat_map(|module| &module.elsewhere) {
+        named(name, &mut elsewhere);
+    }
+    for at in elsewhere {
+        from[at] |= RUNTIME;
+    }
+    spread(&calls, &mut from);
+    // What nothing reaches, a trait object, a function pointer or the engine may call.
+    for from in &mut from {
+        if *from == 0 {
+            *from = RUNTIME;
+        }
+    }
+    spread(&calls, &mut from);
+    from
 }
 
 /// Spreads what reaches each function to those it names, `calls` by index, until nothing changes.
@@ -524,7 +567,8 @@ impl VisitMut for Collect {
             && let [Expr::Path(app)] = &call.args.iter().collect::<Vec<_>>()[..]
             && let Some(name) = app.path.segments.last()
         {
-            self.hot.extend(self.renamed(&name.ident.to_string()));
+            let hot = self.renamed(&name.ident.to_string());
+            self.read.hot.extend(hot);
         }
         visit_mut::visit_expr_method_call_mut(self, call);
     }
@@ -711,6 +755,24 @@ fn describe(text: String, lanes: u32) {}
             (Path::new("src/ship.rs"), SHIP),
         ];
         prints(&modules).expect("prints")
+    }
+
+    /// A module is read again only as its text changes, giving what reading it afresh does.
+    #[test]
+    fn a_module_is_read_again_only_as_its_text_changes() {
+        // A path of this test's alone: the modules read are shared across tests.
+        let path = Path::new("src/read_again.rs");
+        let afresh = |text: &str| prints_of(&[Arc::new(Collect::read(path, text).expect("read"))]);
+        let kept = || (READ.lock().expect("read")[path].module.clone()).expect("parsed");
+        let (calling, not) = ("fn a() { b(); }\nfn b() {}\n", "fn a() {}\nfn b() {}\n");
+        assert_eq!(prints(&[(path, calling)]), Some(afresh(calling)));
+        let first = kept();
+        assert_eq!(prints(&[(path, calling)]), Some(afresh(calling)));
+        assert!(Arc::ptr_eq(&first, &kept()), "the same text, kept");
+        assert_eq!(prints(&[(path, not)]), Some(afresh(not)));
+        assert_ne!(afresh(calling), afresh(not), "b's reach differs");
+        assert_eq!(prints(&[(path, "fn {")]), None);
+        assert_eq!(prints(&[(path, calling)]), Some(afresh(calling)));
     }
 
     /// `GAME` with `from` replaced by `to`, which it has once.

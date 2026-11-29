@@ -361,9 +361,10 @@ fn first_build(run: &Run, told: &Told, closed: Option<&AtomicBool>) -> Result<Fi
     }
 }
 
-/// Takes the lock of `package`'s `gg run`, a file in the target directory (`cargo metadata` in
-/// `dir`), held until the process ends. A second `gg run` is refused: the two would build, patch
-/// and restart the game over each other. Returns it with the target directory.
+/// Takes the lock of `package`'s `gg run`, a file in the target directory cargo builds into from
+/// `dir` ([`build::target_dir`]), held until the process ends. A second `gg run` is refused: the
+/// two would build, patch and restart the game over each other. Returns it with the target
+/// directory.
 ///
 /// # Errors
 ///

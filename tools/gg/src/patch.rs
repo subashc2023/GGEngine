@@ -1567,8 +1567,10 @@ fn diff(sources: &Sources, baseline: &Baseline, stamps: &Stamps, ran: &Ran) -> D
         .collect();
     if !consts.is_empty() {
         let names: Vec<String> = consts.iter().map(|(name, _)| name.clone()).collect();
-        let texts: Vec<&str> = now.iter().filter_map(|(_, text)| *text).collect();
-        if let Uses::Rebuild(at, why) = classify::uses(&texts, &names) {
+        let modules: Vec<(&Path, &str)> = (now.iter())
+            .filter_map(|&(path, text)| Some((path, text?)))
+            .collect();
+        if let Uses::Rebuild(at, why) = classify::uses(&modules, &names) {
             restart.get_or_insert_with(|| (consts[at].1.clone(), why.to_owned()));
         }
     }

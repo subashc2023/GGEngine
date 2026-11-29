@@ -1,6 +1,8 @@
 //! Telling an edit inside function bodies, which a patch carries, from one that needs a rebuild.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use syn::visit_mut::{self, VisitMut};
 use syn::{
@@ -164,7 +166,8 @@ pub(crate) const USED_DECLARING: &str =
 const USE_DECLARING: &str =
     "an edit to a `use` of a name a macro in a function body uses, which may declare items with it";
 
-/// Where an edit to the constants `edited`, by name, reaches in the game's modules, `texts`.
+/// Where an edit to the constants `edited`, by name, reaches in the game's `modules`, each its path
+/// and text.
 ///
 /// rustc copies a constant's value into the code that uses it, so a patch of that code carries the
 /// edit. Constants whose values name an edited one are followed too, as are names a `use` gives
@@ -178,17 +181,48 @@ const USE_DECLARING: &str =
 /// Names match as words, in macros' tokens too, whatever they resolve to: a word that only shares a
 /// name rebuilds needlessly. Items under `#[cfg(test)]` aren't the game's. A text that doesn't
 /// parse could hide a use: it rebuilds.
-pub(crate) fn uses(texts: &[&str], edited: &[String]) -> Uses {
-    let mut files = Vec::new();
-    for text in texts {
-        let Ok(mut file) = syn::parse_file(text) else {
-            return Uses::Rebuild(0, UNREAD);
-        };
-        untested(&mut file);
-        files.push(file);
-    }
+pub(crate) fn uses(modules: &[(&Path, &str)], edited: &[String]) -> Uses {
+    PARSED.with_borrow_mut(|parsed| {
+        let mut files: Vec<(PathBuf, String, Option<File>)> = (modules.iter())
+            .map(|&(path, text)| match parsed.remove(path) {
+                Some((had, file)) if had == text => (path.to_owned(), had, file),
+                _ => (path.to_owned(), text.to_owned(), tree(text)),
+            })
+            .collect();
+        let read: Option<Vec<&mut File>> =
+            files.iter_mut().map(|(.., file)| file.as_mut()).collect();
+        let found = read.map_or(Uses::Rebuild(0, UNREAD), |mut read| {
+            uses_in(&mut read, edited)
+        });
+        parsed.extend(
+            files
+                .into_iter()
+                .map(|(path, text, file)| (path, (text, file))),
+        );
+        found
+    })
+}
+
+thread_local! {
+    /// The modules [`uses`] read last, each by its path with the text read, as their trees but
+    /// for test code (`None`: it doesn't parse). An edit to a constant reads again only modules
+    /// whose text changed: reading the showcase's took about 30 of 36 ms in a debug build on an M3
+    /// Pro.
+    static PARSED: RefCell<BTreeMap<PathBuf, (String, Option<File>)>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+/// The tree of `text` but for test code, if it parses.
+fn tree(text: &str) -> Option<File> {
+    let mut file = syn::parse_file(text).ok()?;
+    untested(&mut file);
+    Some(file)
+}
+
+/// [`uses`] in `files`, which neither [`Links`] nor [`Find`] changes.
+fn uses_in(files: &mut [&mut File], edited: &[String]) -> Uses {
     let mut links = Links(Vec::new());
-    for file in &mut files {
+    for file in &mut *files {
         links.visit_file_mut(file);
     }
     let edited = edited.iter().enumerate();
@@ -214,7 +248,7 @@ pub(crate) fn uses(texts: &[&str], edited: &[String]) -> Uses {
         layer: false,
         found: None,
     };
-    for file in &mut files {
+    for file in files {
         find.visit_file_mut(file);
     }
     match find.found {
@@ -1107,6 +1141,31 @@ fn steer() -> f32 {
     /// Modules using `SPEED`, edited, and `HALF`, which its value names.
     const USED: &str = "pub const SPEED: f32 = 2.0;\npub const HALF: f32 = SPEED / 2.0;\n";
 
+    /// A module [`uses`] read is read again as its text changes: one fixed reads.
+    #[test]
+    fn a_module_fixed_since_its_last_read_reads() {
+        let speed = ["SPEED".to_owned()];
+        assert_eq!(uses_of(&[USED, "fn {"], &speed), Uses::Rebuild(0, UNREAD));
+        let fixed = "fn speed() -> f32 {\n    SPEED\n}\n";
+        assert_eq!(uses_of(&[USED, fixed], &speed), Uses::Bodies);
+        let typed = "struct Lanes([f32; SPEED as usize]);\n";
+        assert_eq!(uses_of(&[USED, typed], &speed), Uses::Rebuild(0, IN_A_TYPE));
+        assert_eq!(uses_of(&[USED, fixed], &speed), Uses::Bodies);
+    }
+
+    /// [`uses`] in `texts`, each a module of its own: `src/0.rs`, `src/1.rs`...
+    fn uses_of(texts: &[&str], edited: &[String]) -> Uses {
+        let paths: Vec<PathBuf> = (0..texts.len())
+            .map(|at| PathBuf::from(format!("src/{at}.rs")))
+            .collect();
+        let modules: Vec<(&Path, &str)> = paths
+            .iter()
+            .map(PathBuf::as_path)
+            .zip(texts.iter().copied())
+            .collect();
+        uses(&modules, edited)
+    }
+
     #[test]
     fn an_edited_constant_patches_where_function_bodies_alone_use_it() {
         let speed = ["SPEED".to_string()];
@@ -1127,13 +1186,13 @@ fn steer() -> f32 {
              struct Lanes([f32; SPEED as usize]);\n}\n",
         ];
         for module in patchable {
-            assert_eq!(uses(&[USED, module], &speed), Uses::Bodies, "{module}");
+            assert_eq!(uses_of(&[USED, module], &speed), Uses::Bodies, "{module}");
         }
         // A layer's `attach`, which [`reach`](crate::reach) tells of.
         let attach = "impl Layer for Game {\n    fn attach(&mut self) {\n        spawn(HALF);\n    \
                       }\n}\n";
         let both = ["LANES".to_string(), "SPEED".to_string()];
-        assert_eq!(uses(&[USED, attach], &both), Uses::Bodies);
+        assert_eq!(uses_of(&[USED, attach], &both), Uses::Bodies);
         for (module, why) in [
             // In a type, outside function bodies or in one.
             (
@@ -1178,16 +1237,16 @@ fn steer() -> f32 {
         ] {
             let module = format!("use crate::consts::HALF as H;\n\n{module}");
             assert_eq!(
-                uses(&[USED, &module], &speed),
+                uses_of(&[USED, &module], &speed),
                 Uses::Rebuild(0, why),
                 "{module}"
             );
         }
         // The edited constant named in the rebuild is the one the use reaches.
         let typed = "struct Road {\n    lanes: [f32; HALF as usize],\n}\n";
-        assert_eq!(uses(&[USED, typed], &both), Uses::Rebuild(1, IN_A_TYPE));
+        assert_eq!(uses_of(&[USED, typed], &both), Uses::Rebuild(1, IN_A_TYPE));
         // A module that doesn't parse could hide a use.
-        assert_eq!(uses(&[USED, "fn {"], &speed), Uses::Rebuild(0, UNREAD));
+        assert_eq!(uses_of(&[USED, "fn {"], &speed), Uses::Rebuild(0, UNREAD));
     }
 
     #[test]
