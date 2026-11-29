@@ -43,7 +43,7 @@ mod imp {
     use super::super::commands::Command;
     use super::super::inspected::{Inspected, Pending};
     use super::super::link::{Linking, Picking};
-    use super::super::{Edit, Gesture, Inspector, Pass, Placed, Step};
+    use super::super::{Edit, Gesture, Inspector, Pass, Placed, Step, forcing};
     use crate::api::json::{self, Remote as Names};
     use crate::ecs::Pose;
     use crate::reflect::{Reflect, Type, Types, Value};
@@ -394,6 +394,7 @@ mod imp {
                 return;
             }
             if ask.edits() {
+                inspector.forcible = None;
                 // What the edit changed, read at once.
                 self.entity_at = None;
                 self.list_at = None;
@@ -555,7 +556,9 @@ mod imp {
                         inspector.not_done = Some(failure.message);
                     }
                 },
-                Ask::Step(_) => {
+                Ask::Step(step) => {
+                    let code = answer.as_ref().err().map(|failure| failure.code.as_str());
+                    inspector.forcible = code.and_then(|code| forcing(step, code));
                     inspector.not_done = answer.err().map(|failure| failure.message);
                 }
                 Ask::SavePrefab(id) => {
@@ -1165,6 +1168,8 @@ mod imp {
                 }
                 Ask::Step(Step::Undo) => Some(("undo".to_owned(), JsonValue::Null)),
                 Ask::Step(Step::Redo) => Some(("redo".to_owned(), JsonValue::Null)),
+                Ask::Step(Step::ForceUndo) => Some(("undo".to_owned(), json!({"force": true}))),
+                Ask::Step(Step::ForceRedo) => Some(("redo".to_owned(), json!({"force": true}))),
                 Ask::SavePrefab(of) => Some(("save_prefab".to_owned(), json!({"id": id(of)}))),
             }
         }
@@ -1903,6 +1908,29 @@ mod imp {
             remote.send(Pass::default(), &mut inspector);
             waits.push(inspector.link().waiting());
             assert_eq!(waits, [true, true, false]);
+        }
+
+        /// A forced step asks the game to force it. A step refused for another author's later set
+        /// offers the forced one; another refusal offers none.
+        #[test]
+        fn a_step_refused_for_another_authors_set_offers_it_forced() {
+            let mut remote = Remote::new("editor");
+            let mut inspector = Inspector::default();
+            let forced = remote.request(&Ask::Step(Step::ForceUndo));
+            assert_eq!(forced, Some(("undo".to_owned(), json!({"force": true}))));
+            let redo = remote.request(&Ask::Step(Step::Redo));
+            assert_eq!(redo, Some(("redo".to_owned(), JsonValue::Null)));
+            let cases = [
+                (Step::Undo, "ops.overwrites", Some(Step::ForceUndo)),
+                (Step::Redo, "ops.overwrites", Some(Step::ForceRedo)),
+                (Step::Undo, "ecs.no_entity", None),
+            ];
+            for (step, code, offered) in cases {
+                let refused = Err(Failure::new(code, "refused"));
+                remote.answer(Ask::Step(step), refused, &mut inspector);
+                assert_eq!(inspector.forcible, offered, "{code}");
+                assert_eq!(inspector.not_done.as_deref(), Some("refused"));
+            }
         }
 
         /// The link is idle once the game has answered every edit, operations as sets: not while a

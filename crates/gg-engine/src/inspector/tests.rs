@@ -963,6 +963,67 @@ fn a_drag_is_one_edit_which_the_keys_undo_and_redo() {
     }
 }
 
+/// An undo over another author's later set is refused, and the refusal offers Undo anyway,
+/// which undoes it over theirs.
+#[test]
+fn an_undo_refused_for_another_authors_set_offers_undo_anyway() {
+    let mut world = World::default();
+    let entity = world.spawn(everything());
+    let picked = id(&world, entity);
+    let ctx = crate::egui_context();
+    let mut inspector = Inspector::default();
+    inspector.pick(picked);
+    let count = |world: &World| world.get::<Everything>(entity).expect("everything").count;
+    let before = count(&world);
+    let edit = Edit {
+        component: "Everything".to_owned(),
+        path: "count".to_owned(),
+        value: Value::UInt(7),
+    };
+    inspector.apply(&mut world, Some(picked), edit);
+    let mut agent = Log::named("`gg`");
+    let set = Operation::Set {
+        entity: picked,
+        component: "Everything".into(),
+        path: "count".to_owned(),
+        value: Value::UInt(9),
+    };
+    agent.apply(&mut world, set).expect("applied");
+    let undo = Pass {
+        chosen: Some(Step::Undo),
+        ..Pass::default()
+    };
+    make(&mut inspector, &mut world, undo);
+    let says = inspector.not_done.clone().expect("refused");
+    assert!(says.contains("`gg` has set"), "{says}");
+    assert_eq!(
+        (count(&world), inspector.forcible),
+        (9, Some(Step::ForceUndo))
+    );
+    let mut texts = Vec::new();
+    for time in 1..4 {
+        texts = frame(
+            &mut inspector,
+            &mut world,
+            &ctx,
+            f64::from(time),
+            Vec::new(),
+        )
+        .0;
+    }
+    let anyway = texts.iter().find(|(text, _)| text == "Undo anyway");
+    let (_, button) = anyway.expect("Undo anyway beside the refusal");
+    frame(
+        &mut inspector,
+        &mut world,
+        &ctx,
+        4.0,
+        click(Primary, button.center()),
+    );
+    assert_eq!(count(&world), before);
+    assert_eq!((&inspector.not_done, inspector.forcible), (&None, None));
+}
+
 #[test]
 fn frames_that_change_nothing_queue_nothing() {
     let mut world = World::default();
@@ -1027,7 +1088,7 @@ fn its_commands_are_values_that_queue_them_again() {
         cues: pressed(),
         ..Pass::default()
     });
-    for step in [Step::Undo, Step::Redo] {
+    for step in [Step::Undo, Step::Redo, Step::ForceUndo, Step::ForceRedo] {
         inspector.queue(Pass {
             chosen: Some(step),
             ..Pass::default()
@@ -1072,6 +1133,8 @@ fn its_commands_are_values_that_queue_them_again() {
             "Seal",
             "Undo",
             "Redo",
+            "ForceUndo",
+            "ForceRedo",
             "Set",
             "Create",
             "Create",

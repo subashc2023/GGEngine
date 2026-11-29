@@ -85,6 +85,8 @@ impl Commands for Queue {
             Command::Seal => ("Seal", Vec::new()),
             Command::Step(Step::Undo) => ("Undo", Vec::new()),
             Command::Step(Step::Redo) => ("Redo", Vec::new()),
+            Command::Step(Step::ForceUndo) => ("ForceUndo", Vec::new()),
+            Command::Step(Step::ForceRedo) => ("ForceRedo", Vec::new()),
             Command::Create { parent, components } => {
                 let parent = parent.map(|id| Box::new(text(&id.to_string())));
                 (
@@ -171,12 +173,14 @@ impl Commands for Queue {
                 };
                 Command::Set(entity, edit)
             }
-            "Seal" | "Undo" | "Redo" => {
+            "Seal" | "Undo" | "Redo" | "ForceUndo" | "ForceRedo" => {
                 reflect::pick(fields, [])?;
                 match name {
                     "Seal" => Command::Seal,
                     "Undo" => Command::Step(Step::Undo),
-                    _ => Command::Step(Step::Redo),
+                    "Redo" => Command::Step(Step::Redo),
+                    "ForceUndo" => Command::Step(Step::ForceUndo),
+                    _ => Command::Step(Step::ForceRedo),
                 }
             }
             "Create" => {

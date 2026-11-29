@@ -924,15 +924,16 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "undo",
         description: "Undoes an author's last edit, yours by default, and answers it; null if \
-                      there's none.",
-        properties: || json!({"author": author()}),
+                      there's none. Refused and kept where it would change what another author \
+                      set since (`ops.overwrites`), which `force` overrides.",
+        properties: || json!({"author": author(), "force": force()}),
         required: &[],
     },
     Tool {
         name: "redo",
         description: "Redoes the last edit an author undid, yours by default, and answers it; null \
-                      if there's none.",
-        properties: || json!({"author": author()}),
+                      if there's none. Refused and forced like `undo`.",
+        properties: || json!({"author": author(), "force": force()}),
         required: &[],
     },
     Tool {
@@ -1046,6 +1047,16 @@ fn play() -> Value {
                         `undo` and `redo` step it in the copy alone. Without it, an edit passes \
                         through to the world as edited. Refused while the game is stopped \
                         (`api.stopped`); any edit where no copy plays",
+    })
+}
+
+fn force() -> Value {
+    json!({
+        "type": "boolean",
+        "default": false,
+        "description": "Whether to put the edit's values back over another author's later sets \
+                        of what it changes, which refuse it otherwise; what the game's ticks \
+                        changed refuses nothing",
     })
 }
 

@@ -16,6 +16,7 @@ use std::{fmt, mem};
 
 use gg_core::{Error, Result};
 
+use super::authored::{Field, Reach};
 use super::nodes;
 use super::prefab::Instance;
 use super::scene::{Expanding, NO_HINTS, Template};
@@ -1989,7 +1990,69 @@ impl World {
     }
 }
 
+impl World {
+    /// What applying `inverse` takes away beyond the fields its log marked, which another author
+    /// may have set since: a component an add's undo removes, or the entities a create's undo,
+    /// a delete's redo or a prefab change's undo takes out, with their subtrees. `None` for the
+    /// rest, and for another world's inverse.
+    pub(super) fn reach<'a>(&self, inverse: &'a Inverse) -> Option<Reach<'a>> {
+        if inverse.world != self.serial {
+            return None;
+        }
+        let subtrees = |ids: &[EntityId]| {
+            let tops: Vec<Entity> = ids.iter().filter_map(|&id| self.entity(id)).collect();
+            Reach::Entities(self.subtree_ids(&tops).into_iter().collect())
+        };
+        let mut undo = &inverse.undo;
+        while let Undo::Exclusive { undo: inner, .. } = undo {
+            undo = inner;
+        }
+        match undo {
+            Undo::Apply(Operation::Remove { entity, component }) => {
+                Some(Reach::Component(*entity, component))
+            }
+            Undo::Apply(Operation::Delete { entity }) => Some(subtrees(&[*entity])),
+            Undo::Uncreate(made) => Some(Reach::Entities(made.clone())),
+            Undo::Relink { spawned, .. } => Some(subtrees(spawned)),
+            _ => None,
+        }
+    }
+}
+
+/// The field `operation` sets, which its log marks: a set's or revert's, or a reparent's
+/// `Parent`.
+pub(super) fn field_of(operation: &Operation) -> Option<Field> {
+    match operation {
+        Operation::Set {
+            entity,
+            component,
+            path,
+            ..
+        }
+        | Operation::Revert {
+            entity,
+            component,
+            path,
+        } => Some(Field {
+            entity: *entity,
+            component: component.clone(),
+            path: path.clone(),
+        }),
+        Operation::Reparent { entity, .. } => Some(Field {
+            entity: *entity,
+            component: "Parent".into(),
+            path: String::new(),
+        }),
+        _ => None,
+    }
+}
+
 impl Inverse {
+    /// Whether it's of `world`, whose serial it holds.
+    pub(super) fn of(&self, world: &World) -> bool {
+        self.world == world.serial
+    }
+
     /// Lets go of what only a [roll back](World::roll_back) reads, a set's component kept whole,
     /// once nothing will roll its operation back.
     pub(super) fn settle(&mut self) {

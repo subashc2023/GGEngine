@@ -283,7 +283,9 @@
 //!     its subtree.
 //! - `undo`, `redo`: undo an author's last edit, the client's own by default or, as a scene file's,
 //!   one its path names; or redo the last it undid. `null` for none. An edit the world refuses to
-//!   undo or redo, as when an entity it changed is gone, fails and is dropped.
+//!   undo or redo, as when an entity it changed is gone, fails and is dropped. One that would
+//!   change what another author set since fails and stays (`ops.overwrites`): `force` puts its
+//!   values back over the other's. What the game's ticks changed refuses nothing.
 //! - `logs`: events of the game's JSON log, of the last it keeps, at most 10,000 and 8 MiB of
 //!   lines. A `from` given with another run's `run`, as a client following the logs across a
 //!   restart gives, reads from the oldest kept, so it misses nothing it can still have.
@@ -2448,12 +2450,15 @@ pub struct Applied {
     pub entities: Vec<String>,
 }
 
-/// What `undo` and `redo` take: whose last edit, by author name; the client's own without one.
+/// What `undo` and `redo` take: whose last edit, by author name, the client's own without one;
+/// and whether to force it over other authors' later sets of what it changes.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Undo {
     #[serde(default)]
     pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
 }
 
 /// An edit, as `undo`, `redo` and `edits` give it: its author and operations in words, such as

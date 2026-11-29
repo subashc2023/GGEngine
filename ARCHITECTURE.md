@@ -407,7 +407,10 @@ own lines.
   before anything changes, and keeps what it takes out, typed, so an undo brings back what's opaque.
   Each author, a client by its `hello` name or a scene file by its path, has its own log, so
   several edit at once. A log undoes edits whole and merges a gesture's sets
-  ([log.rs](crates/gg-engine/src/ecs/log.rs), [edits.rs](crates/gg-engine/src/edits.rs)). Edits
+  ([log.rs](crates/gg-engine/src/ecs/log.rs), [edits.rs](crates/gg-engine/src/edits.rs)). The
+  world marks each field an edit sets with the log whose set it holds. An undo or redo that would
+  change a field another author set since is refused and kept (`ops.overwrites`), until they undo
+  theirs or it's forced. The game's ticks mark nothing, so they never block an undo. Edits
   apply between ticks, and recordings keep them. A scene file saved while the game runs applies as
   the operations from what it held to what it holds, keeping what the game changed that the file
   doesn't ([scene_files.rs](crates/gg-engine/src/scene_files.rs)).

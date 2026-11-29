@@ -65,7 +65,11 @@ use crate::{App, BUILD, Context, Tick, World, perf};
 use text::Text;
 
 /// A recording's first line. A change to its lines or values' text takes the version up.
-const FORMAT: &str = "gg-recording 7";
+const FORMAT: &str = "gg-recording 8";
+
+/// The format before forced undos and redos: an edit's `force`, and the Inspector's `ForceUndo` and
+/// `ForceRedo`. Read too.
+const BEFORE_FORCE: &str = "gg-recording 7";
 
 /// The format before `cell` lines. Read too.
 const BEFORE_CELLS: &str = "gg-recording 6";
@@ -380,8 +384,8 @@ impl Recording {
         match lines.next() {
             Some((
                 _,
-                FORMAT | BEFORE_CELLS | BEFORE_GESTURES | BEFORE_PATCHES | BEFORE_MODS
-                | BEFORE_NAMES | BEFORE_EDITS,
+                FORMAT | BEFORE_FORCE | BEFORE_CELLS | BEFORE_GESTURES | BEFORE_PATCHES
+                | BEFORE_MODS | BEFORE_NAMES | BEFORE_EDITS,
             )) => {}
             Some((_, line)) if line.starts_with("gg-recording ") => {
                 return Err(format_error(format!(
@@ -1423,7 +1427,10 @@ mod tests {
                         entity: "0000000000000001".parse().expect("an ID"),
                     }],
                 },
-                (9, _) => Edit::Undo { author: author() },
+                (9, _) => Edit::Undo {
+                    author: author(),
+                    force: false,
+                },
                 _ => return,
             };
             let _ = stack.edit(cx, edit);
@@ -1681,7 +1688,7 @@ mod tests {
         let after_end = format!("{text}0 {hash}\n");
         let named = |line: &str| changed(&text, 4, &format!("{}\n{line}", lines[4]));
         let cases = [
-            (changed(&text, 0, "gg-recording 8"), "replay.format", None),
+            (changed(&text, 0, "gg-recording 9"), "replay.format", None),
             (changed(&text, 0, "(entities: {})"), "replay.format", None),
             (
                 lines[..3].iter().map(|line| format!("{line}\n")).collect(),

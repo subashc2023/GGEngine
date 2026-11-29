@@ -431,6 +431,7 @@ fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change(
     stack.edit(&mut cx, set(2.0)).expect("applied");
     let undo = || Edit::Undo {
         author: "agent".to_owned(),
+        force: false,
     };
     stack.edit(&mut cx, undo()).expect("undone");
     assert_eq!(x(&cx), 0.0, "the edit after the change undone");

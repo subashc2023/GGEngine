@@ -271,7 +271,9 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 | Defect | Fix | Worth it when |
 |---|---|---|
 | An undo of an edit to a cell's entity, once the cell has gone out, is refused as for a deleted one (by reading, not run) | Bring the cells in, then apply | Someone undoes past a save with the camera far away |
-| Each author undoes through its own log, so undoing one author's set puts its old value back over another author's later set | Refuse an undo where the field no longer holds what it set, unless forced | Two agents, or an agent and a scene file, edit the same fields |
+| An undo gives its fields back the marks they had, so another author's redo after it goes over what it put back, unrefused (`ops.overwrites`) | Mark an undo's fields as its own, as a forced one does | Authors undo and redo across each other's edits |
+| An undo or redo checks the fields its edit set, not the exclusive fields it sets back on other entities (a camera's `primary`): it puts those back over another author's later sets | Mark and check those too | Two authors switch cameras at once |
+| The world keeps a mark for each field an author set, for undos, until it's replaced: an entity gone keeps its own | Drop an entity's marks as it goes | A session sets millions of fields |
 | The scene watch loads a saved file's old and new text and diffs them on the main thread: 100,000 sprites would hold a frame over a second | Load and diff on a thread; apply at a later frame | Large scene files are watched |
 | A game's own Inspector edits at its ticks: while stopped, its edits wait for Play, whose first tick drops them | Apply them between ticks through the context's authors | Someone edits a stopped windowed game through its own panels |
 | What a game's own Inspector creates or duplicates isn't the open scene's: a save leaves it out, and the scene doesn't count as unsaved | Apply its edits through the authors, as the row above says | Someone builds a scene through those panels |

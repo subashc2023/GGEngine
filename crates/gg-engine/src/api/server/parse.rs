@@ -157,10 +157,12 @@ pub(super) enum Call {
         id: Subject,
         path: Option<PathBuf>,
     },
-    /// Undoes or redoes the named author's edits, else the client's.
+    /// Undoes or redoes the named author's edits, else the client's; if `force`d, over other
+    /// authors' later sets.
     Undo {
         author: Option<String>,
         redo: bool,
+        force: bool,
     },
     Edits(Option<String>),
     Quit,
@@ -407,10 +409,14 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 path,
             }
         }
-        "undo" | "redo" => Call::Undo {
-            author: take::<gg_api::Undo>(method, params)?.author,
-            redo: method == "redo",
-        },
+        "undo" | "redo" => {
+            let undo: gg_api::Undo = take(method, params)?;
+            Call::Undo {
+                author: undo.author,
+                redo: method == "redo",
+                force: undo.force,
+            }
+        }
         "edits" => Call::Edits(take::<gg_api::Edits>(method, params)?.author),
         "scene" => {
             let scene: Scene = take(method, params)?;

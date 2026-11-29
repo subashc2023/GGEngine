@@ -87,7 +87,8 @@ use crate::{Commands, Context, EntityId, Layer, Name, Reflect, Tick, Transform, 
 ///   component the prefab doesn't give, as the tool API's `entity` finds them. A marked field's
 ///   or component's menu reverts it. An outermost instance's root has Unlink.
 /// - The Edit menu, Ctrl+Z (Cmd+Z) and Ctrl+Shift+Z or Ctrl+Y undo and redo, a drag or typed
-///   number being one edit.
+///   number being one edit. One refused for another author's later set of what it changes
+///   (`ops.overwrites`) shows Undo anyway (or Redo anyway) beside the refusal, which forces it.
 ///
 /// # Ticks and worlds
 ///
@@ -163,6 +164,9 @@ pub struct Inspector {
     /// Why the last operation, undo or redo was refused, until the next edit, operation, undo or
     /// redo.
     not_done: Option<String>,
+    /// The forced step the panel offers beside `not_done`: an undo or redo refused for another
+    /// author's later set, until the next edit, operation, undo or redo.
+    forcible: Option<Step>,
     /// What the panels and the link did since the last tick, which makes it.
     queued: Queue,
     /// Which panels and menus it shows: the debug overlays' choice, else all.
@@ -218,11 +222,18 @@ const FRAME: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, egui::Key
 const RENAME: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, egui::Key::F2);
 const DELETE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, egui::Key::Delete);
 
-#[derive(Clone, Copy)]
+/// An undo or redo: the Edit menu's or its keys', or forced over another author's later set by
+/// the button beside its refusal (`ops.overwrites`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Undo,
     Redo,
+    ForceUndo,
+    ForceRedo,
 }
+
+/// How refusals name the in-process Inspector's edits to other authors.
+const INSPECTOR: &str = "the Inspector";
 
 /// What a frame's input, in the panels' windows, says of the edits: a press starts one, a release
 /// ends one, a widget having the pointer or keys keeps one going, and keys may ask for a step or
@@ -317,6 +328,7 @@ impl Layer for Inspector {
         self.sync_tested = cx.sync_tested();
         if self.remote.is_none() {
             self.world = Some(cx.world().serial());
+            self.log = Log::named(INSPECTOR);
         }
     }
 
@@ -349,7 +361,7 @@ impl Layer for Inspector {
         let log = match self.aside.take() {
             Some((world, log)) if world == serial => log,
             _ => {
-                let mut before = self.before.take().unwrap_or_default();
+                let mut before = (self.before.take()).unwrap_or_else(|| Log::named(INSPECTOR));
                 before.rebind(left, serial);
                 before
             }
@@ -686,6 +698,9 @@ impl Inspector {
     }
 
     fn run(&mut self, world: &mut World, command: Command) {
+        if !matches!(command, Command::Seal) {
+            self.forcible = None;
+        }
         match command {
             Command::Set(id, edit) => self.apply(world, Some(id), edit),
             Command::Seal => self.log.seal(),
@@ -693,7 +708,13 @@ impl Inspector {
                 let stepped = match step {
                     Step::Undo => self.log.undo(world),
                     Step::Redo => self.log.redo(world),
+                    Step::ForceUndo => self.log.undo_forced(world),
+                    Step::ForceRedo => self.log.redo_forced(world),
                 };
+                self.forcible = stepped
+                    .as_ref()
+                    .err()
+                    .and_then(|error| forcing(step, error.code()));
                 self.not_done = stepped.err().map(|error| error.to_string());
             }
             Command::Create { parent, components } => {
@@ -908,7 +929,7 @@ impl Inspector {
     fn swap_to(&mut self, serial: u64) {
         let left = self.world.map(|world| Left {
             world,
-            log: mem::take(&mut self.log),
+            log: mem::replace(&mut self.log, Log::named(INSPECTOR)),
             picked: self.picked,
             others: mem::take(&mut self.others),
             expanded: mem::take(&mut self.expanded),
@@ -957,6 +978,16 @@ impl Inspector {
         pass.cues.read(ui.ctx());
         if let Some(not_done) = &self.not_done {
             ui.label(not_done.as_str());
+            let anyway = match self.forcible {
+                Some(Step::ForceUndo) => Some("Undo anyway"),
+                Some(Step::ForceRedo) => Some("Redo anyway"),
+                _ => None,
+            };
+            if let Some(anyway) = anyway
+                && ui.button(anyway).clicked()
+            {
+                pass.chosen = self.forcible;
+            }
         }
         let Some(id) = self.picked else {
             ui.label("Nothing picked: pick an entity in the Entities panel");
@@ -1184,6 +1215,16 @@ impl Inspector {
         } else {
             self.not_done = Some(message);
         }
+    }
+}
+
+/// The forced step a refusal of `step` with code `code` offers: one for another author's later
+/// set alone.
+fn forcing(step: Step, code: &str) -> Option<Step> {
+    match (step, code) {
+        (Step::Undo | Step::ForceUndo, "ops.overwrites") => Some(Step::ForceUndo),
+        (Step::Redo | Step::ForceRedo, "ops.overwrites") => Some(Step::ForceRedo),
+        _ => None,
     }
 }
 

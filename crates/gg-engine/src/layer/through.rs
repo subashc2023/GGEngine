@@ -132,15 +132,19 @@ impl Through {
                 if kept || !steps(cx, &author, true, &base) {
                     return;
                 }
-                Edit::Undo { author }
+                // Forced, as the copy rolled it back over any later set.
+                Edit::Undo {
+                    author,
+                    force: true,
+                }
             }
             amend @ Edit::Amend { .. } if took => amend,
-            Edit::Undo { author } | Edit::Redo { author } => {
-                // Refused for a scene change, the copy's log keeps the edit; refused otherwise,
-                // it drops it.
-                let kept = done
-                    .as_ref()
-                    .is_err_and(|error| error.code() == "ops.scene_changed");
+            Edit::Undo { author, force } | Edit::Redo { author, force } => {
+                // Refused for a scene change or another author's later set, the copy's log keeps
+                // the edit; refused otherwise, it drops it.
+                let kept = done.as_ref().is_err_and(|error| {
+                    matches!(error.code(), "ops.scene_changed" | "ops.overwrites")
+                });
                 let Some(next) = self.next.filter(|_| !kept) else {
                     return;
                 };
@@ -158,9 +162,9 @@ impl Through {
                     return;
                 }
                 if undo {
-                    Edit::Undo { author }
+                    Edit::Undo { author, force }
                 } else {
-                    Edit::Redo { author }
+                    Edit::Redo { author, force }
                 }
             }
             _ => return,

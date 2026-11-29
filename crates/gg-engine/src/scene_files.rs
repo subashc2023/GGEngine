@@ -479,7 +479,13 @@ mod watch {
                         Ok(SceneEdit::Changes(rest)) => rest,
                         Ok(SceneEdit::Creates(_)) => unreachable!("every entity is made"),
                         Err(error) => {
-                            let _ = edit(cx, Edit::Undo { author: author() });
+                            let _ = edit(
+                                cx,
+                                Edit::Undo {
+                                    author: author(),
+                                    force: true,
+                                },
+                            );
                             return Err(error);
                         }
                     };

@@ -3272,6 +3272,7 @@ fn a_joiner_and_its_host_spawn_into_the_same_slots() {
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let undo = Edit::Undo {
         author: "editor".to_owned(),
+        force: false,
     };
     let undone = host.cx.apply_edit(undo).expect("stepped");
     assert_eq!(undone, Done::Stepped(None));

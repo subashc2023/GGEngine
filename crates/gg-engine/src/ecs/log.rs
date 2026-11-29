@@ -1,11 +1,14 @@
 //! The log of the edits applied to a world: what undo and redo step through.
 
+use std::sync::Arc;
+
 use gg_core::{Error, Result};
 use tracing::field::display;
 use tracing::{debug, warn};
 
 use super::World;
-use super::ops::{Inverse, Operation};
+use super::authored::{self, Field, Mark, Reach};
+use super::ops::{self, Inverse, Operation};
 use crate::reflect::Value;
 
 /// The edits applied to a world, in order, each with its operations and what undoes them. An
@@ -31,7 +34,14 @@ use crate::reflect::Value;
 ///
 /// The last entry done keeps each component its sets changed, whole, so a refused append rolls
 /// its edit back exactly. It lets them go once another entry is done or it's undone.
-#[derive(Default)]
+///
+/// Each log is an author's. The world marks each field an edit sets (a set, revert or reparent)
+/// with the log whose set it holds, and when. An undo or redo is refused (`ops.overwrites`)
+/// where it would change a field another log set since it was applied, undone or redone: it
+/// would put its values back over another author's. That includes a component it takes away or
+/// entities it takes out, with a field another log set. Undoing that author's edit first lets it
+/// through, as does forcing it ([`undo_forced`](Self::undo_forced)). What code and ticks change
+/// marks nothing, so refuses nothing.
 pub struct Log {
     /// Applied and not undone, the first applied first.
     done: Vec<Entry>,
@@ -40,6 +50,23 @@ pub struct Log {
     /// Whether the last entry done is a gesture still going, which [`amend`](Self::amend) merges
     /// sets into.
     open: bool,
+    /// Its identity in the world's marks ([`authored::next_log`]).
+    id: u64,
+    /// How refusals name it, if it has a name.
+    name: Option<Arc<str>>,
+}
+
+impl Default for Log {
+    /// An empty log, which refusals name as another author.
+    fn default() -> Self {
+        Log {
+            done: Vec::new(),
+            undone: Vec::new(),
+            open: false,
+            id: authored::next_log(),
+            name: None,
+        }
+    }
 }
 
 /// An edit: its operations as applied, and the inverses of each and of the sets a delete clears
@@ -51,9 +78,33 @@ struct Entry {
     of: Vec<usize>,
     /// The world's [`scene_changes`](World::scene_changes) when applied.
     scenes: u64,
+    /// The world's step ([`World::author_step`]) as it was applied, or last undone or redone.
+    since: u64,
+    /// Each field it set, in applied order, with the mark the field had before, which its undo
+    /// puts back.
+    fields: Vec<(Field, Option<Mark>)>,
 }
 
 impl Log {
+    /// An empty log that refusals name `name`, such as `` `gg` `` or `the Inspector`.
+    pub fn named(name: &str) -> Self {
+        Log {
+            name: Some(name.into()),
+            ..Log::default()
+        }
+    }
+
+    /// An empty log of the same author, which marks fields as this one does.
+    fn sibling(&self) -> Self {
+        Log {
+            done: Vec::new(),
+            undone: Vec::new(),
+            open: false,
+            id: self.id,
+            name: self.name.clone(),
+        }
+    }
+
     /// Applies `operation` and logs it as its own edit, dropping what was undone. A create
     /// without an ID is logged with the one it drew. Refused, it changes and logs nothing
     /// ([`Operation`]).
@@ -81,6 +132,7 @@ impl Log {
         let mut inverses = Vec::with_capacity(count);
         let mut of = Vec::with_capacity(count);
         let mut applied: Vec<Operation> = Vec::with_capacity(count);
+        let mut fields = Vec::new();
         // Each set a delete cleared with, the delete's index, and the ID of what it named.
         let mut cleared = Vec::new();
         for (i, mut operation) in operations.into_iter().enumerate() {
@@ -89,6 +141,7 @@ impl Log {
                     Ok(inverse) => {
                         inverses.push(inverse);
                         of.push(i);
+                        fields.extend(ops::field_of(&set));
                         cleared.push((i, set, named));
                     }
                     Err(error) => {
@@ -101,6 +154,7 @@ impl Log {
                 Ok(inverse) => {
                     inverses.push(inverse);
                     of.push(i);
+                    fields.extend(ops::field_of(&operation));
                     applied.push(operation);
                 }
                 Err(error) => {
@@ -136,6 +190,7 @@ impl Log {
                 Ok(inverse) => {
                     inverses.push(inverse);
                     of.push(i);
+                    fields.extend(ops::field_of(&set));
                 }
                 Err(error) => {
                     roll_back(world, inverses);
@@ -155,11 +210,15 @@ impl Log {
         for dropped in self.undone.drain(..) {
             release(world, dropped);
         }
+        let since = world.author_step();
+        let fields = self.mark(world, fields, since);
         self.push_done(Entry {
             operations,
             inverses,
             of,
             scenes: world.scene_changes(),
+            since,
+            fields,
         });
         self.open = false;
         Ok(())
@@ -177,20 +236,16 @@ impl Log {
         let Some(mut last) = self.done.pop() else {
             return self.apply_all(world, operations);
         };
-        let mut rest = Log::default();
+        let mut rest = self.sibling();
         match rest.apply_all(world, operations) {
             Ok(()) => {
-                let entry = rest.done.pop();
-                let entry = entry.unwrap_or(Entry {
-                    operations: Vec::new(),
-                    inverses: Vec::new(),
-                    of: Vec::new(),
-                    scenes: last.scenes,
-                });
-                let before = last.operations.len();
-                last.operations.extend(entry.operations);
-                last.inverses.extend(entry.inverses);
-                last.of.extend(entry.of.into_iter().map(|i| before + i));
+                if let Some(entry) = rest.done.pop() {
+                    let before = last.operations.len();
+                    last.operations.extend(entry.operations);
+                    last.inverses.extend(entry.inverses);
+                    last.of.extend(entry.of.into_iter().map(|i| before + i));
+                    last.fields.extend(entry.fields);
+                }
                 self.done.push(last);
                 self.open = false;
                 Ok(())
@@ -198,7 +253,10 @@ impl Log {
             Err(error) => {
                 let order: Vec<usize> = (0..last.inverses.len()).rev().collect();
                 match turn(world, &mut last.inverses, &order, World::roll_back) {
-                    Ok(()) => release(world, last),
+                    Ok(()) => {
+                        unmark(world, &last.fields);
+                        release(world, last);
+                    }
                     Err((i, refused)) => {
                         let operation = &last.operations[last.of[i]];
                         warn!(
@@ -274,9 +332,16 @@ impl Log {
             }
         }
         // What undoes an entity's first set in the gesture undoes its later ones too, except the
-        // exclusive fields these made false, which the entry takes on.
+        // exclusive fields these made false, which the entry takes on. So does the mark its field
+        // had before.
+        let mark = Mark {
+            log: self.id,
+            step: world.author_step(),
+        };
         let entry = self.done.last_mut().expect("an entry joined");
         for (operation, later) in operations.into_iter().zip(laters) {
+            let field = ops::field_of(&operation).expect("a gesture's sets");
+            let before = world.mark(&field, mark);
             let at = entry
                 .operations
                 .iter()
@@ -290,6 +355,7 @@ impl Log {
                     entry.of.push(entry.operations.len());
                     entry.operations.push(operation);
                     entry.inverses.push(later);
+                    entry.fields.push((field, before));
                 }
             }
         }
@@ -308,17 +374,31 @@ impl Log {
     /// Refused when an entity it changed is gone, a created entity has children the create
     /// didn't make, or a set field holds what a set refuses (code may have stored it). Refused,
     /// it changes nothing and its entry is dropped with what it kept: the world has moved on and
-    /// it would block earlier entries. The error says why and is logged as `ops.dropped`. An
-    /// entry from before a scene change is refused too but stays (`ops.scene_changed`, see
-    /// [`Log`]).
+    /// it would block earlier entries. The error says why and is logged as `ops.dropped`.
+    ///
+    /// Refused too, but kept, where it would change a field another author set since
+    /// (`ops.overwrites`, see [`Log`]), and for an entry from before a scene change
+    /// (`ops.scene_changed`).
     pub fn undo(&mut self, world: &mut World) -> Result<bool> {
-        self.step(world, Step::Undo)
+        self.step(world, Step::Undo, false)
     }
 
     /// Redoes the last edit undone; returns whether there was one. Refused like
     /// [`undo`](Self::undo).
     pub fn redo(&mut self, world: &mut World) -> Result<bool> {
-        self.step(world, Step::Redo)
+        self.step(world, Step::Redo, false)
+    }
+
+    /// Like [`undo`](Self::undo), but puts its values back over other authors' later sets of its
+    /// fields, which then hold its own.
+    pub fn undo_forced(&mut self, world: &mut World) -> Result<bool> {
+        self.step(world, Step::Undo, true)
+    }
+
+    /// Like [`redo`](Self::redo), but over other authors' later sets, as
+    /// [`undo_forced`](Self::undo_forced) is.
+    pub fn redo_forced(&mut self, world: &mut World) -> Result<bool> {
+        self.step(world, Step::Redo, true)
     }
 
     /// The operations of the edit [`undo`](Self::undo) undoes next.
@@ -353,6 +433,8 @@ impl Log {
                 inverses: entry.inverses.iter().map(Inverse::copied).collect(),
                 of: entry.of.clone(),
                 scenes: entry.scenes,
+                since: entry.since,
+                fields: entry.fields.clone(),
             };
             entries.iter().map(entry).collect()
         };
@@ -360,6 +442,8 @@ impl Log {
             done: copied(&self.done),
             undone: copied(&self.undone),
             open: self.open,
+            id: self.id,
+            name: self.name.clone(),
         }
     }
 
@@ -383,8 +467,9 @@ impl Log {
     }
 
     /// Undoes or redoes the last entry, its inverses last first. Each turns into its own
-    /// reverse, so a [`turn`] refused partway rolls back those done.
-    fn step(&mut self, world: &mut World, step: Step) -> Result<bool> {
+    /// reverse, so a [`turn`] refused partway rolls back those done. Unless `force`d, refused
+    /// where another log set what it changes since.
+    fn step(&mut self, world: &mut World, step: Step, force: bool) -> Result<bool> {
         self.open = false;
         let from = match step {
             Step::Undo => &mut self.done,
@@ -405,9 +490,20 @@ impl Log {
             );
             return Err(Error::new("ops.scene_changed", message));
         }
-        let Some(mut entry) = from.pop() else {
+        let Some(entry) = from.last() else {
             return Ok(false);
         };
+        if !force && let Some((field, mark)) = overwritten(world, self.id, entry) {
+            let operation = &entry.operations[0];
+            let who = world.log_name(mark.log);
+            let field = field.named();
+            let message = format!(
+                "can't {doing} {operation}: {who} has set {field} since, which this would put \
+                 back. Undo that first, or force this {doing}: the edit stays in the log"
+            );
+            return Err(Error::new("ops.overwrites", message));
+        }
+        let mut entry = from.pop().expect("an entry, as above");
         // Undone last first, redone first first, so each finds the world as the one after it (or
         // before it) left it.
         let order: Vec<usize> = match step {
@@ -431,6 +527,31 @@ impl Log {
             let entity = operation.entity().map(display);
             debug!(code, entity, operation = %operation, "{done}");
         }
+        let at = world.author_step();
+        let mark = Mark {
+            log: self.id,
+            step: at,
+        };
+        match step {
+            // Each field takes back the mark it had, but one forced over another log's later set
+            // holds this undo's.
+            Step::Undo => {
+                for (field, before) in entry.fields.iter().rev() {
+                    let reach = Reach::Field(field);
+                    if force && world.set_since(self.id, entry.since, &reach).is_some() {
+                        world.mark(field, mark);
+                    } else {
+                        world.unmark(field, *before);
+                    }
+                }
+            }
+            Step::Redo => {
+                for (field, before) in &mut entry.fields {
+                    *before = world.mark(field, mark);
+                }
+            }
+        }
+        entry.since = at;
         match step {
             // Nothing rolls back an entry undone: a redo applies it afresh.
             Step::Undo => {
@@ -440,6 +561,30 @@ impl Log {
             Step::Redo => self.push_done(entry),
         }
         Ok(true)
+    }
+
+    /// Marks `fields` as set by this log at step `since`, in order, and pairs each with the mark
+    /// it had. Names the log in the world, if it has a name.
+    fn mark(
+        &self,
+        world: &mut World,
+        fields: Vec<Field>,
+        since: u64,
+    ) -> Vec<(Field, Option<Mark>)> {
+        if let Some(name) = &self.name
+            && !fields.is_empty()
+        {
+            world.name_log(self.id, name);
+        }
+        let mark = Mark {
+            log: self.id,
+            step: since,
+        };
+        let marked = fields.into_iter().map(|field| {
+            let before = world.mark(&field, mark);
+            (field, before)
+        });
+        marked.collect()
     }
 
     /// Pushes `entry` as the last done, which keeps its roll-back data; the one before lets its
@@ -518,6 +663,29 @@ fn refused(error: Error, count: usize, i: usize, operation: &Operation, clearing
     }
     let message = format!("operation {}, {operation}: {error}", i + 1);
     error.with_message(message)
+}
+
+/// A field another log than `log` set since `entry` was applied, undone or redone, which undoing
+/// or redoing it would change, and that log's mark. `None` for another world's entry, which
+/// that world refuses.
+fn overwritten(world: &World, log: u64, entry: &Entry) -> Option<(Field, Mark)> {
+    if !entry.inverses.iter().all(|inverse| inverse.of(world)) {
+        return None;
+    }
+    let fields = entry.fields.iter().map(|(field, _)| Reach::Field(field));
+    let reaches = entry
+        .inverses
+        .iter()
+        .filter_map(|inverse| world.reach(inverse));
+    let mut reaches = fields.chain(reaches);
+    reaches.find_map(|reach| world.set_since(log, entry.since, &reach))
+}
+
+/// Gives `fields`, an entry's dropped as rolled back, the marks they had, last first.
+fn unmark(world: &mut World, fields: &[(Field, Option<Mark>)]) {
+    for (field, before) in fields.iter().rev() {
+        world.unmark(field, *before);
+    }
 }
 
 /// Releases what `entry`'s inverses keep from `world`.
@@ -1480,5 +1648,185 @@ pub(super) mod tests {
         assert_eq!((vacated(world), vacated(&copy)), (0, 0));
         check_ids(&copy);
         check_links(&copy);
+    }
+
+    /// `entity`'s `Everything.count`.
+    fn count_of(world: &World, entity: Entity) -> Value {
+        world
+            .get_field(entity, "Everything", "count")
+            .expect("a count")
+    }
+
+    /// What `stepped` did, or its refusal's code.
+    fn code(stepped: Result<bool>) -> std::result::Result<bool, String> {
+        stepped.map_err(|error| error.code().to_owned())
+    }
+
+    /// An author's undo that would put its value back over another's later set is refused and
+    /// kept, naming them. Their undo first lets it through.
+    #[test]
+    fn an_undo_over_another_authors_later_set_is_refused_and_kept() {
+        let mut x = fixture();
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
+        let f = x.id(x.f);
+        let start = count_of(&x.world, x.f);
+        ours.apply(&mut x.world, count(f, 1)).expect("applied");
+        theirs.apply(&mut x.world, count(f, 2)).expect("applied");
+        let refused = ours.undo(&mut x.world).expect_err("over theirs");
+        let message = refused.to_string();
+        assert_eq!(refused.code(), "ops.overwrites", "{message}");
+        let named = format!("`editor` has set `Everything.count` of {f} since");
+        assert!(message.contains(&named), "{message}");
+        assert_eq!(count_of(&x.world, x.f), Value::UInt(2));
+        assert_eq!(ours.undoable(), Some(&[count(f, 1)][..]), "kept");
+        assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), Value::UInt(1));
+        assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), start);
+        // A log of no name is another author.
+        let mut unnamed = Log::default();
+        ours.apply(&mut x.world, count(f, 3)).expect("applied");
+        unnamed.apply(&mut x.world, count(f, 4)).expect("applied");
+        let refused = ours
+            .undo(&mut x.world)
+            .expect_err("over theirs")
+            .to_string();
+        assert!(refused.contains("another author has set"), "{refused}");
+    }
+
+    /// What code changes, as a game's ticks do, refuses no undo; nor does another author's set of
+    /// another field. A field within the one set, or around it, refuses.
+    #[test]
+    fn only_another_authors_set_of_the_field_or_within_it_refuses() {
+        let mut x = fixture();
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
+        let f = x.id(x.f);
+        ours.apply(&mut x.world, count(f, 1)).expect("applied");
+        let changed = x
+            .world
+            .set_field(x.f, "Everything", "count", &Value::UInt(7));
+        changed.expect("code's set");
+        theirs
+            .apply(&mut x.world, set(f, "weight", Value::F64(2.0)))
+            .expect("applied");
+        assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        let (whole, part) = (Vec3::ONE.to_value(), Value::F32(5.0));
+        for (ours_at, ours_value, theirs_at, theirs_value) in [
+            ("offset", whole.clone(), "offset.x", part.clone()),
+            ("offset.x", part, "offset", whole),
+        ] {
+            ours.apply(&mut x.world, set(f, ours_at, ours_value))
+                .expect("applied");
+            theirs
+                .apply(&mut x.world, set(f, theirs_at, theirs_value))
+                .expect("applied");
+            let refused = code(ours.undo(&mut x.world));
+            assert_eq!(
+                refused,
+                Err("ops.overwrites".to_owned()),
+                "{ours_at} under {theirs_at}"
+            );
+            assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
+            assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        }
+    }
+
+    /// A forced undo puts its value back over another author's later set, and the field then holds
+    /// its own: their undo is refused, and its redo goes through, putting back what it replaced.
+    #[test]
+    fn a_forced_undo_goes_over_another_authors_set_and_holds_the_field() {
+        let mut x = fixture();
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
+        let f = x.id(x.f);
+        let start = count_of(&x.world, x.f);
+        ours.apply(&mut x.world, count(f, 1)).expect("applied");
+        theirs.apply(&mut x.world, count(f, 2)).expect("applied");
+        assert_eq!(code(ours.undo_forced(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), start);
+        let refused = theirs
+            .undo(&mut x.world)
+            .expect_err("over ours")
+            .to_string();
+        assert!(refused.contains("`gg` has set"), "{refused}");
+        assert_eq!(code(ours.redo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), Value::UInt(2));
+    }
+
+    /// A redo over another author's set made since its undo is refused and kept, until they undo
+    /// theirs.
+    #[test]
+    fn a_redo_over_another_authors_later_set_is_refused_and_kept() {
+        let mut x = fixture();
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
+        let f = x.id(x.f);
+        ours.apply(&mut x.world, count(f, 1)).expect("applied");
+        assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        theirs.apply(&mut x.world, count(f, 2)).expect("applied");
+        assert_eq!(
+            code(ours.redo(&mut x.world)),
+            Err("ops.overwrites".to_owned())
+        );
+        assert_eq!(ours.redoable(), Some(&[count(f, 1)][..]), "kept");
+        assert_eq!(count_of(&x.world, x.f), Value::UInt(2));
+        assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
+        assert_eq!(code(ours.redo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), Value::UInt(1));
+    }
+
+    /// An undo that takes away a component, or entities, with a field another author set since
+    /// is refused. So is another author's undo under a gesture that went on after it.
+    #[test]
+    fn taking_out_what_another_author_set_is_refused() {
+        let mut x = fixture();
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
+        let r = x.id(x.r);
+        let add = Operation::Add {
+            entity: r,
+            component: "Everything".into(),
+            value: everything().to_value(),
+        };
+        ours.apply(&mut x.world, add).expect("applied");
+        theirs.apply(&mut x.world, count(r, 3)).expect("applied");
+        assert_eq!(
+            code(ours.undo(&mut x.world)),
+            Err("ops.overwrites".to_owned())
+        );
+        assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
+        assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        let create = Operation::Create {
+            entity: None,
+            parent: Some(r),
+            components: vec![("Transform".into(), Transform::IDENTITY.to_value())],
+        };
+        ours.apply(&mut x.world, create).expect("applied");
+        let made = ours
+            .undoable()
+            .and_then(|edit| edit[0].entity())
+            .expect("an ID");
+        let scale = Operation::Set {
+            entity: made,
+            component: "Transform".into(),
+            path: "scale.x".to_owned(),
+            value: Value::F32(2.0),
+        };
+        theirs.apply(&mut x.world, scale).expect("applied");
+        assert_eq!(
+            code(ours.undo(&mut x.world)),
+            Err("ops.overwrites".to_owned())
+        );
+        // Ours, as a gesture, goes on over theirs: their undo would put back what it replaced.
+        let f = x.id(x.f);
+        ours.amend(&mut x.world, count(f, 1)).expect("applied");
+        theirs.apply(&mut x.world, count(f, 2)).expect("applied");
+        ours.amend(&mut x.world, count(f, 3)).expect("joined");
+        assert_eq!(ours.undoable(), Some(&[count(f, 3)][..]));
+        let refused = theirs
+            .undo(&mut x.world)
+            .expect_err("under ours")
+            .to_string();
+        assert!(
+            refused.contains("`gg` has set `Everything.count`"),
+            "{refused}"
+        );
     }
 }

@@ -1347,15 +1347,21 @@ impl Api {
                 }
                 Err(error) => reply.send(Err(failure(&error))),
             },
-            Call::Undo { author, redo } => {
+            Call::Undo {
+                author,
+                redo,
+                force,
+            } => {
                 let author = author.unwrap_or_else(|| client.to_string());
                 let edit = if redo {
                     Edit::Redo {
                         author: author.clone(),
+                        force,
                     }
                 } else {
                     Edit::Undo {
                         author: author.clone(),
+                        force,
                     }
                 };
                 let offered = stack.offer(cx, edit, false);

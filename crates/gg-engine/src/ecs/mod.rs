@@ -11,6 +11,7 @@
 //! - what tells two worlds apart, field by field;
 //! - resources, what a world holds beside its entities.
 
+mod authored;
 mod by_name;
 mod declared;
 mod diff;

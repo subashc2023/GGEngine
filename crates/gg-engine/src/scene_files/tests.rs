@@ -208,6 +208,7 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     assert_eq!(cx.scenes.files[0].text, new);
     let undo = Edit::Undo {
         author: "scenes/level.ron".to_owned(),
+        force: false,
     };
     stack.edit(&mut cx, undo).expect("undone");
     assert_eq!(at(&cx), Transform::IDENTITY);
@@ -369,9 +370,11 @@ fn a_clients_edits_while_a_copy_plays_pass_through_to_the_world_as_edited() {
     assert!(saved.entity(made).is_some(), "the scene owns what it made");
     let undo = || Edit::Undo {
         author: "gg".to_owned(),
+        force: false,
     };
     let redo = || Edit::Redo {
         author: "gg".to_owned(),
+        force: false,
     };
     client(&mut cx, &mut stack, undo());
     assert!(cx.world().entity(made).is_none() && edited(&cx).entity(made).is_none());
@@ -436,9 +439,15 @@ fn an_edit_of_the_copy_alone_stays_out_of_the_world_as_edited() {
     let step = |cx: &mut Context, stack: &mut Stack, undo: bool| {
         let author = "gg".to_owned();
         let edit = if undo {
-            Edit::Undo { author }
+            Edit::Undo {
+                author,
+                force: false,
+            }
         } else {
-            Edit::Redo { author }
+            Edit::Redo {
+                author,
+                force: false,
+            }
         };
         client(cx, stack, edit);
         (x(cx.world(), id), x(held(cx), id))
@@ -486,6 +495,48 @@ fn refused(cx: &mut Context, stack: &mut Stack, edit: Edit) -> String {
     }
 }
 
+/// While a copy plays, an undo over another author's later set is refused and kept in both logs;
+/// forced, it goes over theirs in both worlds. Their set of the copy alone refuses it in the copy.
+#[test]
+fn an_undo_over_another_authors_set_is_kept_in_both_worlds_until_forced() {
+    let logged = crate::testing::logged();
+    let dir = Scratch::new("scene-files-through-overwrites");
+    let (mut cx, mut stack, id) = playing(&dir);
+    let both = |cx: &Context| (x(cx.world(), id), x(held(cx), id));
+    let undo = |force| Edit::Undo {
+        author: "gg".to_owned(),
+        force,
+    };
+    apply(&mut cx, &mut stack, "gg", vec![set_x(id, 2.0)]);
+    apply(&mut cx, &mut stack, "editor", vec![set_x(id, 3.0)]);
+    let overwrites = "ops.overwrites".to_owned();
+    assert_eq!(refused(&mut cx, &mut stack, undo(false)), overwrites);
+    assert_eq!(both(&cx), (3.0, 3.0));
+    client(&mut cx, &mut stack, undo(true));
+    assert_eq!(both(&cx), (0.0, 0.0));
+    let redo = Edit::Redo {
+        author: "gg".to_owned(),
+        force: false,
+    };
+    client(&mut cx, &mut stack, redo);
+    assert_eq!(both(&cx), (3.0, 3.0));
+    let alone = Edit::Apply {
+        author: "editor".to_owned(),
+        operations: vec![set_x(id, 4.0)],
+    };
+    match stack.offer(&mut cx, alone, true) {
+        Offered::Now(done) => done.unwrap_or_else(|error| panic!("{error:#}")),
+        Offered::Later(_) => panic!("applied now, outside a lockstep session"),
+    };
+    assert_eq!(refused(&mut cx, &mut stack, undo(false)), overwrites);
+    assert_eq!(both(&cx), (4.0, 3.0));
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(
+        !codes.iter().any(|code| code == "play.not_kept"),
+        "{codes:?}"
+    );
+}
+
 /// An edit the copy refuses, but an amend, ends its author's gesture in the world as edited too:
 /// the next amend starts an edit of its own in both, so an undo takes back the same in both.
 #[test]
@@ -507,6 +558,7 @@ fn a_refused_edit_ends_a_gesture_in_both_worlds() {
     client(&mut cx, &mut stack, amend(3.0));
     let undo = Edit::Undo {
         author: "gg".to_owned(),
+        force: false,
     };
     client(&mut cx, &mut stack, undo);
     assert_eq!((x(cx.world(), id), x(held(&cx), id)), (1.0, 1.0));
@@ -552,6 +604,7 @@ fn a_copy_that_changed_scene_passes_no_edit_through() {
     assert_eq!((x(cx.world(), id), x(held(&cx), id)), (5.0, 2.0));
     let undo = || Edit::Undo {
         author: "gg".to_owned(),
+        force: false,
     };
     client(&mut cx, &mut stack, undo());
     assert_eq!((x(cx.world(), id), x(held(&cx), id)), (0.0, 2.0));
@@ -678,6 +731,7 @@ fn the_open_scene_owns_its_files_entities_and_what_clients_make_into_it() {
     assert_eq!(owned_ids(&cx), owns, "b deleted by its file's save");
     let undo = Edit::Undo {
         author: "scenes/main.ron".to_owned(),
+        force: false,
     };
     assert!(matches!(
         client(&mut cx, &mut stack, undo),
@@ -715,6 +769,7 @@ fn an_undo_of_its_files_save_brings_back_what_it_deleted_owned() {
     assert_eq!(owned_ids(&cx), [ids[0]]);
     let undo = Edit::Undo {
         author: "scenes/main.ron".to_owned(),
+        force: false,
     };
     client(&mut cx, &mut stack, undo);
     for id in [a_id, a1_id, game] {
@@ -748,6 +803,7 @@ fn what_its_files_save_takes_out_while_gone_comes_back_owned() {
     look_now(&mut cx, &mut stack);
     let undo = Edit::Undo {
         author: "agent".to_owned(),
+        force: false,
     };
     client(&mut cx, &mut stack, undo);
     assert!(cx.world().entity(ids[0]).is_some(), "back");
@@ -816,6 +872,7 @@ fn a_save_writes_what_the_open_scene_owns_which_the_watch_applies_nothing_of() {
     assert!(!open_scene::unsaved(&mut cx, 0));
     let undo = Edit::Undo {
         author: "agent".to_owned(),
+        force: false,
     };
     client(&mut cx, &mut stack, undo);
     assert_eq!(owned_ids(&cx), sorted([ids[0], made[0]].to_vec()));
@@ -980,6 +1037,7 @@ fn new_empties_the_open_scene_and_starts_history_afresh() {
     assert_eq!(restored.get(), 1);
     let undo = Edit::Undo {
         author: "agent".to_owned(),
+        force: false,
     };
     assert_eq!(client(&mut cx, &mut stack, undo), Done::Stepped(None));
     assert_eq!((open_scene::title(&cx), cx.scenes.files.len()), (None, 0));
@@ -1635,6 +1693,7 @@ fn a_cell_s_file_saved_applies_to_its_cell_in() {
     assert!(!open_scene::unsaved(&mut cx, 0), "as its file has it");
     let undo = Edit::Undo {
         author: "scenes/cells/1_0_0.ron".to_owned(),
+        force: false,
     };
     client(&mut cx, &mut stack, undo);
     assert_eq!(x(cx.world(), id_of(1)), 15.0, "taken back");

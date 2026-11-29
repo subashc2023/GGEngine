@@ -32,10 +32,11 @@ pub(crate) enum Edit {
         gesture: u64,
         operations: Vec<Operation>,
     },
-    /// Undoes `author`'s last edit.
-    Undo { author: String },
-    /// Redoes the last edit `author` undid.
-    Redo { author: String },
+    /// Undoes `author`'s last edit; if `force`d, over other authors' later sets of what it
+    /// changes ([`Log::undo_forced`]).
+    Undo { author: String, force: bool },
+    /// Redoes the last edit `author` undid, `force`d like an undo.
+    Redo { author: String, force: bool },
     /// Reloads the script at `path` from the project's root, now `text`, through the
     /// [`Scripts`](crate::Scripts) that loaded it. The context applies it.
     Script { path: String, text: String },
@@ -127,22 +128,28 @@ impl Authors {
                 log.append(world, operations)?;
                 Ok(Done::Applied(made(log)))
             }
-            Edit::Undo { author } | Edit::Redo { author } if !self.has(&author) => {
+            Edit::Undo { author, .. } | Edit::Redo { author, .. } if !self.has(&author) => {
                 Ok(Done::Stepped(None))
             }
-            Edit::Undo { author } => {
+            Edit::Undo { author, force } => {
                 let log = &mut self.author(author).log;
                 let undoable = log.undoable().map(<[Operation]>::to_vec);
-                Ok(Done::Stepped(
-                    log.undo(world)?.then_some(undoable).flatten(),
-                ))
+                let undone = if force {
+                    log.undo_forced(world)?
+                } else {
+                    log.undo(world)?
+                };
+                Ok(Done::Stepped(undone.then_some(undoable).flatten()))
             }
-            Edit::Redo { author } => {
+            Edit::Redo { author, force } => {
                 let log = &mut self.author(author).log;
                 let redoable = log.redoable().map(<[Operation]>::to_vec);
-                Ok(Done::Stepped(
-                    log.redo(world)?.then_some(redoable).flatten(),
-                ))
+                let redone = if force {
+                    log.redo_forced(world)?
+                } else {
+                    log.redo(world)?
+                };
+                Ok(Done::Stepped(redone.then_some(redoable).flatten()))
             }
         }
     }
@@ -173,8 +180,8 @@ impl Authors {
             Some(at) => at,
             None => {
                 self.logs.push(Author {
+                    log: Log::named(&format!("`{author}`")),
                     name: author,
-                    log: Log::default(),
                     gesture: None,
                 });
                 self.logs.len() - 1
@@ -220,17 +227,17 @@ impl Edit {
             Self::Apply { author, .. }
             | Self::Append { author, .. }
             | Self::Amend { author, .. }
-            | Self::Undo { author }
-            | Self::Redo { author } => author,
+            | Self::Undo { author, .. }
+            | Self::Redo { author, .. } => author,
             Self::Script { path, .. } | Self::Scene { path, .. } => path,
             Self::Renew => "",
         }
     }
 
     /// The edit as a value, which a recording keeps. Variants: `Apply` and `Append` (author,
-    /// operations), `Amend` (author, gesture, operations), `Undo` and `Redo` (author), `Script`
-    /// and `Scene` (path, text), and `Renew`. Each operation is a variant named as its
-    /// [`Operation`]'s, with entity IDs as text.
+    /// operations), `Amend` (author, gesture, operations), `Undo` and `Redo` (author, and
+    /// `force: true` if forced), `Script` and `Scene` (path, text), and `Renew`. Each operation is
+    /// a variant named as its [`Operation`]'s, with entity IDs as text.
     pub(crate) fn to_value(&self) -> Value {
         let text = |text: &str| Value::String(text.to_owned());
         let author = |author: &str| ("author".into(), text(author));
@@ -269,8 +276,18 @@ impl Edit {
                     vec![author(by), ("operations".into(), Value::List(operations))],
                 )
             }
-            Self::Undo { author: by } => Value::Variant("Undo".into(), vec![author(by)]),
-            Self::Redo { author: by } => Value::Variant("Redo".into(), vec![author(by)]),
+            Self::Undo { author: by, force } | Self::Redo { author: by, force } => {
+                let name = if matches!(self, Self::Undo { .. }) {
+                    "Undo"
+                } else {
+                    "Redo"
+                };
+                let mut fields = vec![author(by)];
+                if *force {
+                    fields.push(("force".into(), Value::Bool(true)));
+                }
+                Value::Variant(name.into(), fields)
+            }
             Self::Script { path, text: script } | Self::Scene { path, text: script } => {
                 let name = if matches!(self, Self::Script { .. }) {
                     "Script"
@@ -326,12 +343,23 @@ impl Edit {
                 })
             }
             "Undo" | "Redo" => {
-                let [author] = reflect::pick(fields, ["author"])?;
+                let forced = fields.iter().any(|(field, _)| field == "force");
+                let (author, force) = if forced {
+                    let [author, force] = reflect::pick(fields, ["author", "force"])?;
+                    let &Value::Bool(force) = force else {
+                        let error = reflect::wrong_kind("Bool", force);
+                        return Err(reflect::within(error, "force"));
+                    };
+                    (author, force)
+                } else {
+                    let [author] = reflect::pick(fields, ["author"])?;
+                    (author, false)
+                };
                 let author = text(author, "author")?;
                 Ok(if name == "Undo" {
-                    Self::Undo { author }
+                    Self::Undo { author, force }
                 } else {
-                    Self::Redo { author }
+                    Self::Redo { author, force }
                 })
             }
             "Script" | "Scene" => {
@@ -640,6 +668,7 @@ mod tests {
         };
         let undo = || Edit::Undo {
             author: "editor".to_owned(),
+            force: false,
         };
         for y in [1.0, 2.0, 3.0] {
             edit(&mut authors, &mut world, amend(1, set(id, y)));
@@ -730,5 +759,46 @@ mod tests {
         fields[1].1 = Value::Opaque;
         let error = operation(&Value::Variant(name, fields)).expect_err("refused");
         assert_eq!(error.code(), "reflect.wrong_kind", "{error}");
+    }
+
+    /// An author's undo over another's later set is refused, naming them, until forced; a forced
+    /// undo or redo reads back as itself, and an unforced one is written as before.
+    #[test]
+    fn an_undo_over_another_authors_set_is_refused_until_forced() {
+        let (mut world, id) = world();
+        let mut authors = Authors::default();
+        let apply = |author: &str, y| Edit::Apply {
+            author: author.to_owned(),
+            operations: vec![set(id, y)],
+        };
+        let undo = |force| Edit::Undo {
+            author: "gg".to_owned(),
+            force,
+        };
+        authors.edit(&mut world, apply("gg", 1.0)).expect("applied");
+        authors
+            .edit(&mut world, apply("editor", 2.0))
+            .expect("applied");
+        let refused = authors
+            .edit(&mut world, undo(false))
+            .expect_err("over the editor's");
+        let message = refused.to_string();
+        assert_eq!(refused.code(), "ops.overwrites", "{message}");
+        assert!(message.contains("`editor` has set"), "{message}");
+        let done = authors.edit(&mut world, undo(true)).expect("forced");
+        assert_eq!(done, Done::Stepped(Some(vec![set(id, 1.0)])));
+        for edit in [
+            undo(true),
+            Edit::Redo {
+                author: "gg".to_owned(),
+                force: true,
+            },
+        ] {
+            assert_eq!(Edit::from_value(&edit.to_value()).expect("an edit"), edit);
+        }
+        let Value::Variant(_, fields) = undo(false).to_value() else {
+            panic!("a variant");
+        };
+        assert_eq!(fields, [("author".into(), Value::String("gg".to_owned()))]);
     }
 }

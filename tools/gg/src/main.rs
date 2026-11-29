@@ -872,15 +872,19 @@ edited and its scene file. Without it, the answer's `note` says the world as edi
             },
             Help {
                 name: "undo",
-                usage: "undo [--author <NAME>]",
+                usage: "undo [--author <NAME>] [--force]",
                 summary: "Undo gg's last edit, or author NAME's, printing it, or `null` if there's none",
-                details: "An author is an MCP client's name, `gg`, or a scene file's path, as `scenes/grid.ron`.\n",
+                details: "\
+An author is an MCP client's name, `gg`, or a scene file's path, as `scenes/grid.ron`. An undo
+that would change what another author set since is refused and kept (`ops.overwrites`), naming
+them: undo theirs first, or `--force` it over theirs. What the game's ticks changed refuses nothing.
+",
             },
             Help {
                 name: "redo",
-                usage: "redo [--author <NAME>]",
+                usage: "redo [--author <NAME>] [--force]",
                 summary: "Redo the last edit gg, or NAME, undid",
-                details: "",
+                details: "Refused and forced like `undo`.\n",
             },
             Help {
                 name: "edits",
@@ -2016,10 +2020,20 @@ fn edit_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             let params = alone(parsed, json!({"operations": [{"set": set}]}));
             edit(parsed, params)?
         }
-        method @ ("undo" | "redo" | "edits") => {
-            parsed.positional(0, 0, &format!("{method} [--author <NAME>]"))?;
+        method @ ("undo" | "redo") => {
+            parsed.positional(0, 0, &format!("{method} [--author <NAME>] [--force]"))?;
             let author = parsed.value("--author");
-            call(parsed, method, json!({"author": author}))?
+            let mut params = json!({"author": author});
+            // Left out unforced, as an older game's API refuses it.
+            if parsed.switch("--force") {
+                params["force"] = json!(true);
+            }
+            call(parsed, method, params)?
+        }
+        "edits" => {
+            parsed.positional(0, 0, "edits [--author <NAME>]")?;
+            let author = parsed.value("--author");
+            call(parsed, "edits", json!({"author": author}))?
         }
         _ => unreachable!("`parse` passes the edit commands alone"),
     };
@@ -2281,6 +2295,24 @@ mod tests {
             assert_eq!((method.as_str(), &params["play"]), ("apply", &json!(true)));
             assert_eq!(note, None, "not kept");
         }
+        // A forced undo or redo; unforced, `force` is left out, which older games refuse.
+        for (given, force) in [
+            (&["undo", "--force"][..], Some(&json!(true))),
+            (
+                &["redo", "--author", "editor", "--force"][..],
+                Some(&json!(true)),
+            ),
+            (&["undo"][..], None),
+        ] {
+            let Ok(Command::Call { method, params, .. }) = parsed(given) else {
+                panic!("a call");
+            };
+            assert_eq!((method.as_str(), params.get("force")), (given[0], force));
+        }
+        assert!(
+            parsed(&["edits", "--force"]).is_err(),
+            "edits take no force"
+        );
         // The note joins an answer's fields; an answer not an object stays as it is.
         let answer: Value =
             serde_json::from_str(&noted(r#"{"ticks":3}"#, Some(KEPT))).expect("JSON");
