@@ -26,9 +26,7 @@ use gg_core::math::Vec4;
 pub(crate) use state::{Overlay, State, keep, start};
 
 use crate::inspector::Showing;
-use crate::{
-    Commands, Context, Event, Inspector, Key, Layer, MouseButton, PerfPanel, Pick, Tick, Ui, World,
-};
+use crate::{Context, Event, Inspector, Key, Layer, MouseButton, PerfPanel, Pick, Ui};
 
 /// The outline round what the Inspector has picked: linear RGBA and view pixels.
 const PICKED: Vec4 = Vec4::new(1.0, 0.55, 0.1, 1.0);
@@ -107,24 +105,8 @@ impl Layer for DebugOverlays {
         self.inspector.restored(cx);
     }
 
-    fn swapped(&mut self, cx: &mut Context) {
-        self.inspector.swapped(cx);
-    }
-
-    fn detach(&mut self, cx: &mut Context) {
-        self.inspector.detach(cx);
-    }
-
-    fn tick(&mut self, world: &mut World, tick: Tick) {
-        self.inspector.tick(world, tick);
-    }
-
-    /// The Inspector's: a recording keeps them under this layer.
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        self.inspector.commands()
-    }
-
     fn update(&mut self, cx: &mut Context, dt: Duration) {
+        self.inspector.update(cx, dt);
         self.take_pick(cx);
         let state = &cx.dev.overlays;
         if (state.on(Overlay::Entities) || state.on(Overlay::Inspector))

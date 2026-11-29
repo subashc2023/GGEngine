@@ -182,7 +182,8 @@ pub(crate) fn debug(api: &Option<Api>, cx: &mut Context) {
     let _ = (api, cx);
 }
 
-/// As a frame starts, before its ticks, in a development build: takes the asset database
+/// As a frame starts, before its ticks, in a development build: applies the edits the game's own
+/// Inspector made in the frame before ([`Stack::author`]), takes the asset database
 /// (`Context::take_assets`) and the assets read again (`Context::take_reloaded`), applies the
 /// scene files ([`scene_files::look`]) and scripts (`luau::look`) saved since, places the scripts'
 /// breakpoints again if they changed, and answers the waiting requests ([`Api::serve`]). The run's
@@ -198,6 +199,7 @@ pub(crate) fn serve(
 ) -> bool {
     #[cfg(feature = "dev")]
     {
+        stack.author(cx);
         cx.take_assets();
         cx.take_reloaded(stack.records());
     }

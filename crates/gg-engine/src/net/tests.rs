@@ -826,8 +826,8 @@ impl Commands for Edits {
     }
 }
 
-/// Adds its commands' points to the score it attaches, and counts them as applied, as the
-/// Inspector's edit log does: a rerun tick would count them again.
+/// Adds its commands' points to the score it attaches, and counts them as applied, as an edit log
+/// does: a rerun tick would count them again.
 struct Editor {
     queued: Edits,
     applied: Rc<Cell<u32>>,
@@ -852,7 +852,7 @@ impl Layer for Editor {
     }
 }
 
-/// In a rollback session a tick applying an editing queue's command (as the Inspector's) runs only
+/// In a rollback session a tick applying an editing queue's command runs only
 /// once it has both peers' inputs: the peer whose it is waits, the other rolls back to it. So each
 /// applies once per peer, as a layer that counts what it did needs.
 #[test]
@@ -3284,7 +3284,7 @@ fn a_joiner_and_its_host_spawn_into_the_same_slots() {
 }
 
 /// A renewal, as a lockstep host's when it sends its joiner its world, refuses the entries of every
-/// earlier log, a layer's (as the Inspector's) among them: its undo is refused, and its clear frees
+/// earlier log, a layer's among them: its undo is refused, and its clear frees
 /// nothing the renewal freed, so no two entities take one slot. It's an edit, so a recording keeps
 /// it and a replay renews its world where the run did.
 #[test]

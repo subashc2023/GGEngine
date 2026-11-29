@@ -531,8 +531,8 @@ impl Context {
                 self.scenes.cache(file);
                 Ok(Done::Applied(Vec::new()))
             }
-            // Every log goes, the authors' and layers' (the Inspector's), which the renewed world
-            // refuses, freeing nothing twice.
+            // Every log goes, the authors' and any layer's, which the renewed world refuses,
+            // freeing nothing twice.
             Edit::Renew => {
                 let dropped = self.authors.entries(&self.world);
                 self.authors.clear(&mut self.world);

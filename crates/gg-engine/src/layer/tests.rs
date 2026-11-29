@@ -3340,7 +3340,7 @@ impl Layer for Restorable {
     }
 }
 
-/// A queue of edits, as the Inspector's is.
+/// A queue of edits, which its layer logs.
 #[cfg(feature = "dev")]
 #[derive(Default)]
 struct Edits(Vec<u32>);
@@ -3365,7 +3365,7 @@ impl Commands for Edits {
     }
 }
 
-/// Queues edits, as the Inspector does.
+/// Queues edits.
 #[cfg(feature = "dev")]
 #[derive(Default)]
 struct Editor(Edits);

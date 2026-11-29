@@ -281,8 +281,8 @@
 //!   - `engine.bad_prefab`: a prefab's text over 16 MiB, which no load reads;
 //!   - and as saving a scene of the entity fails, as `scene.outside` for one that refers outside
 //!     its subtree.
-//! - `undo`, `redo`: undo an author's last edit, the client's own by default or, as a scene file's,
-//!   one its path names; or redo the last it undid. `null` for none. An edit the world refuses to
+//! - `undo`, `redo`: undo an author's last edit, the client's own by default or one its name gives:
+//!   a scene file's path, or `inspector` for the game's own Inspector; or redo the last it undid. `null` for none. An edit the world refuses to
 //!   undo or redo, as when an entity it changed is gone, fails and is dropped. One that would
 //!   change what another author set since fails and stays (`ops.overwrites`): `force` puts its
 //!   values back over the other's. What the game's ticks changed refuses nothing.

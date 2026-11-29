@@ -1,8 +1,9 @@
-//! Edits the engine applies to the world for authors outside the layers: the tool API's clients,
-//! and scene files a game loaded, saved while it runs. Each author undoes and redoes its own
-//! through its own [`Log`], as the Inspector does. Edits apply between ticks, as a frame starts,
-//! before the next tick's commands. A recording keeps them as values as their authors gave them;
-//! a replay applies them there. So do reloads of saved scripts, which no author undoes.
+//! Edits the engine applies to the world for authors outside the simulation: the tool API's
+//! clients, scene files a game loaded, saved while it runs, and the game's own Inspector
+//! ([`Authored`]). Each author undoes and redoes its own through its own [`Log`]. Edits apply
+//! between ticks, as a frame starts, before the next tick's commands. A recording keeps them as
+//! values as their authors gave them; a replay applies them there. So do reloads of saved scripts,
+//! which no author undoes.
 
 use gg_core::{Error, Result};
 
@@ -229,6 +230,32 @@ impl Authors {
             }
         }
         self.logs.clear();
+    }
+}
+
+/// The edits the game's own Inspectors made since the run last applied them, and what those did.
+/// As a frame starts the run applies them in order, between ticks, as the tool API's
+/// ([`Stack::author`](crate::layer::Stack::author)). The Inspectors read what each did as they
+/// next update.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+pub(crate) struct Authored {
+    /// Each edit, tagged as its Inspector [drew](Self::draw) it.
+    pub(crate) edits: Vec<(u64, Edit)>,
+    /// What each did, by tag, as the frame's start applied it or a lockstep tick did. The next
+    /// frame's start clears it: an Inspector updates in between.
+    pub(crate) done: Vec<(u64, Result<Done>)>,
+    /// The tags of the edits a lockstep session applies at a tick to come, by ticket.
+    pub(crate) offered: Vec<(crate::net::Ticket, u64)>,
+    drawn: u64,
+}
+
+#[cfg(feature = "dev")]
+impl Authored {
+    /// A number no earlier call gave: an edit's tag, or a gesture's.
+    pub(crate) fn draw(&mut self) -> u64 {
+        self.drawn += 1;
+        self.drawn
     }
 }
 

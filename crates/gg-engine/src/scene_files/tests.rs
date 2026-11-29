@@ -597,6 +597,91 @@ fn a_copys_undo_steps_on_into_edits_made_before_play() {
     assert!(cx.world().entity(made).is_some());
 }
 
+/// A frame of `stack`'s as far as the game's own Inspector goes: the edits it sent apply as the
+/// frame starts, the layers update, then draw their UI in a pass of egui's.
+fn inspector_frame(cx: &mut Context, stack: &mut Stack) {
+    stack.author(cx);
+    stack.update(cx, Duration::ZERO);
+    let egui = crate::egui_context();
+    let mut dock = crate::dock::Dock::new(None, crate::chrome::Chrome::Os, None, false, &[]);
+    let mut output = egui.run_ui(egui::RawInput::default(), |root| {
+        dock.begin(root);
+        stack.ui(cx, &mut crate::Ui::new(root, &mut dock));
+        dock.end(root);
+    });
+    output.textures_delta.clear();
+}
+
+/// The game's own Inspector edits as author `inspector`, a client's peer: the run applies what it
+/// sent as the next frame starts, ticking or not.
+///
+/// - Stopped, with no tick, its create applies, joins the open scene and leaves it unsaved; its
+///   next update picks what it made.
+/// - While a copy plays, its sets pass through to the world as edited, and a client undoes and
+///   redoes them in both as that author's.
+/// - `stop` brings back the world as edited with them.
+#[test]
+fn the_games_own_inspector_edits_as_an_author_between_ticks() {
+    let logged = crate::testing::logged();
+    let dir = Scratch::new("scene-files-inspector");
+    let (_, ids) = project(&dir.0, 1);
+    let id = ids[0];
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    let inspector = crate::Inspector::default();
+    let link = inspector.link();
+    stack.push_overlay(inspector);
+    look_now(&mut cx, &mut stack);
+    cx.scenes.open.edited = false;
+    let components = vec![("Transform".into(), Transform::IDENTITY.to_value())];
+    link.create(components);
+    inspector_frame(&mut cx, &mut stack);
+    assert_eq!(
+        cx.world().query::<&Transform>().count(),
+        1,
+        "sent, not applied"
+    );
+    inspector_frame(&mut cx, &mut stack);
+    let made = cx.scenes.open.made.clone();
+    let [made] = made[..] else {
+        panic!("one made into the open scene: {made:?}");
+    };
+    assert!(cx.world().entity(made).is_some());
+    assert!(cx.scenes.open.edited, "unsaved");
+    assert_eq!(link.picked(), Some(made));
+    assert_eq!(authors(&cx), ["inspector"]);
+    stack.play(&mut cx, 0);
+    // The copy is another world, which its next update finds.
+    inspector_frame(&mut cx, &mut stack);
+    link.set(id, "Transform", "translation.x", Value::F64(3.0));
+    link.seal();
+    inspector_frame(&mut cx, &mut stack);
+    inspector_frame(&mut cx, &mut stack);
+    let both = |cx: &Context| (x(cx.world(), id), x(held(cx), id));
+    assert_eq!(both(&cx), (3.0, 3.0));
+    let step = |cx: &mut Context, stack: &mut Stack, undo: bool| {
+        let (author, force) = ("inspector".to_owned(), false);
+        let edit = if undo {
+            Edit::Undo { author, force }
+        } else {
+            Edit::Redo { author, force }
+        };
+        client(cx, stack, edit);
+    };
+    step(&mut cx, &mut stack, true);
+    assert_eq!(both(&cx), (0.0, 0.0));
+    step(&mut cx, &mut stack, false);
+    assert_eq!(both(&cx), (3.0, 3.0));
+    assert_eq!(stack.stop(&mut cx), Some(0));
+    assert_eq!(x(cx.world(), id), 3.0);
+    assert!(cx.world().entity(made).is_some());
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(
+        !codes.iter().any(|code| code == "play.not_kept"),
+        "{codes:?}"
+    );
+}
+
 /// An edit the copy refuses, but an amend, ends its author's gesture in the world as edited too:
 /// the next amend starts an edit of its own in both, so an undo takes back the same in both.
 #[test]

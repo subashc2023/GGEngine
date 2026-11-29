@@ -10,9 +10,10 @@ use gg_core::math::{self, DVec3, EulerRot, Quat, Vec2, Vec3, Vec4};
 
 use super::entities::{Tree, row_label};
 use super::*;
+use crate::edits::Authors;
+use crate::reflect::Ident;
 use crate::reflect::tests::{Everything, Form, Inner, everything, same_snapshots, snapshot};
-use crate::reflect::{self, Ident};
-use crate::{Camera, Component, Entity, Projection, Sprite};
+use crate::{Camera, Component, Entity, Projection, Sprite, Tick};
 
 fn id(world: &World, entity: Entity) -> EntityId {
     world.id(entity).expect("alive")
@@ -20,10 +21,104 @@ fn id(world: &World, entity: Entity) -> EntityId {
 
 type Text = (String, egui::Rect);
 
-/// Queues `pass` as the panels do, then makes what it found at a tick.
+thread_local! {
+    /// The run's side of a test's Inspector: the authors' logs of the world it edits, and the queue
+    /// its edits go in.
+    static RUN: RefCell<(Authors, Authored)> = RefCell::default();
+}
+
+/// Sends `pass` as the panels do, then applies what it sent as the run does.
 fn make(inspector: &mut Inspector, world: &mut World, pass: Pass) {
-    inspector.queue(pass);
-    Layer::tick(inspector, world, Tick { number: 0 });
+    send(inspector, world, pass);
+    apply(inspector, world);
+}
+
+/// Sends `pass` as the panels do, for the run to apply.
+fn send(inspector: &mut Inspector, world: &World, pass: Pass) {
+    RUN.with_borrow_mut(|(_, authored)| inspector.queue(world, pass, authored));
+}
+
+/// Applies the edits sent, as the run does as a frame starts, then updates the Inspector.
+fn apply(inspector: &mut Inspector, world: &mut World) {
+    RUN.with_borrow_mut(|(authors, authored)| {
+        authored.done.clear();
+        for (tag, edit) in mem::take(&mut authored.edits) {
+            let done = authors.edit(world, edit);
+            authored.done.push((tag, done));
+        }
+    });
+    update(inspector, world);
+}
+
+/// Has the Inspector go to `world` if another, and take what the run did with the edits sent, as
+/// it does as it updates.
+fn update(inspector: &mut Inspector, world: &World) {
+    inspector.follow_world(world.serial());
+    RUN.with_borrow_mut(|(_, authored)| inspector.answered(world, authored));
+    inspector.share_picks();
+}
+
+impl Inspector {
+    /// Sets the field `edit` names of the entity with ID `id`, if any, as part of the edit going
+    /// on, as the panels do, and applies it.
+    fn set_now(&mut self, world: &mut World, id: Option<EntityId>, edit: Edit) {
+        if let Some(id) = id {
+            RUN.with_borrow_mut(|(_, authored)| self.set(world, authored, id, edit, false));
+        }
+        apply(self, world);
+    }
+}
+
+/// Whether no edit waits in the run's queue.
+fn none_sent() -> bool {
+    RUN.with_borrow(|(_, authored)| authored.edits.is_empty())
+}
+
+/// The edits sent and not yet applied, in order: a set as `Set` and its gesture's place among
+/// theirs, an undo as `Undo`, a create as `Create`.
+fn sent_names() -> Vec<String> {
+    RUN.with_borrow(|(_, authored)| {
+        let mut gestures = Vec::new();
+        let names = authored.edits.iter().map(|(_, edit)| match edit {
+            edits::Edit::Amend { gesture, .. } => {
+                let at = gestures.iter().position(|known| known == gesture);
+                let at = at.unwrap_or_else(|| {
+                    gestures.push(*gesture);
+                    gestures.len() - 1
+                });
+                format!("Set {at}")
+            }
+            edits::Edit::Undo { .. } => "Undo".to_owned(),
+            edits::Edit::Apply { operations, .. }
+                if matches!(operations[..], [Operation::Create { .. }]) =>
+            {
+                "Create".to_owned()
+            }
+            other => panic!("not a set, an undo or a create: {other:?}"),
+        });
+        names.collect()
+    })
+}
+
+/// The Inspector's log of `world`, as the run keeps it, if it has edited it.
+fn log_of<'a>(authors: &'a Authors, world: &World) -> Option<&'a Log> {
+    let mut logs = authors.logs(world);
+    logs.find(|&(name, _)| name == AUTHOR).map(|(_, log)| log)
+}
+
+/// How many edits the Inspector's log of `world` can undo.
+fn logged(world: &World) -> usize {
+    RUN.with_borrow(|(authors, _)| log_of(authors, world).map_or(0, |log| log.edits().len()))
+}
+
+/// The edit the Inspector's log of `world` would undo next.
+fn undoable(world: &World) -> Option<Vec<Operation>> {
+    RUN.with_borrow(|(authors, _)| log_of(authors, world)?.undoable().map(<[_]>::to_vec))
+}
+
+/// What waits for the run, as the Inspector draws it for `world`.
+fn pending(inspector: &Inspector, world: &World) -> Pending {
+    RUN.with_borrow(|(authors, _)| inspector.pending(log_of(authors, world)))
 }
 
 /// Draws both panels side by side, each in its own half of `ui` as the dock does; the Entities
@@ -34,11 +129,11 @@ fn panels(inspector: &mut Inspector, world: &World, ui: &mut egui::Ui, pass: &mu
     let entities = egui::UiBuilder::new().id_salt("Entities").max_rect(left);
     ui.scope_builder(entities, |ui| inspector.entities(world, ui, pass));
     let inspect = egui::UiBuilder::new().id_salt("Inspector").max_rect(right);
-    let pending = inspector.pending();
+    let pending = pending(inspector, world);
     ui.scope_builder(inspect, |ui| inspector.inspect(world, ui, pass, &pending));
 }
 
-/// Returns the texts and the edit count; the edits are then set at a tick.
+/// Returns the texts and the edit count; the run then applies the edits.
 fn frame(
     inspector: &mut Inspector,
     world: &mut World,
@@ -49,8 +144,8 @@ fn frame(
     frame_ticking(inspector, world, ctx, time, events, true)
 }
 
-/// Like [`frame`], but its edits are set at a tick only if `tick`: else they wait, as above the
-/// simulation's frame rate.
+/// Like [`frame`], but the run applies its edits only if `tick`: else they wait, as for a lockstep
+/// tick.
 fn frame_ticking(
     inspector: &mut Inspector,
     world: &mut World,
@@ -129,7 +224,7 @@ fn frame_shapes(
         if tick {
             make(inspector, world, pass);
         } else {
-            inspector.queue(pass);
+            send(inspector, world, pass);
         }
     });
     output.textures_delta.clear();
@@ -563,7 +658,7 @@ fn a_value_refused_for_a_tuple_of_one_field_shows_under_it() {
         path: "name.0".to_owned(),
         value: Value::UInt(1),
     };
-    inspector.apply(&mut world, inspector.picked, refused);
+    inspector.set_now(&mut world, inspector.picked, refused);
     let says = format!(
         "can't set `Shaped.name.0` of entity {}: expected String, got UInt",
         id(&world, entity)
@@ -791,12 +886,16 @@ fn angles_typed_stay_while_a_system_renormalizes_the_rotation() {
         path: "rotation".to_owned(),
         value: Value::Quat(typed),
     };
-    inspector.queue(Pass {
-        sets: vec![set],
-        ..Pass::default()
-    });
+    send(
+        &mut inspector,
+        &world,
+        Pass {
+            sets: vec![set],
+            ..Pass::default()
+        },
+    );
     frame_ticking(&mut inspector, &mut world, &ctx, 3.0, Vec::new(), false);
-    Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+    apply(&mut inspector, &mut world);
     let texts = frames(&mut inspector, &mut world, &ctx);
     assert!(
         texts.iter().any(|text| text == "\u{2007}200.0"),
@@ -816,19 +915,23 @@ fn an_edit_applies_at_the_next_tick_to_the_entity_picked_as_it_was_made() {
         value,
     };
     for value in [7, 200] {
-        inspector.queue(Pass {
-            sets: vec![count(Value::UInt(value))],
-            ..Pass::default()
-        });
+        send(
+            &mut inspector,
+            &world,
+            Pass {
+                sets: vec![count(Value::UInt(value))],
+                ..Pass::default()
+            },
+        );
     }
     inspector.pick(id(&world, b));
     let counts = |world: &World| {
         [a, b].map(|entity| world.get::<Everything>(entity).expect("everything").count)
     };
     assert_eq!(counts(&world), [42, 42]);
-    Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+    apply(&mut inspector, &mut world);
     assert_eq!(counts(&world), [7, 42]);
-    assert_eq!(inspector.log.edits().len(), 1);
+    assert_eq!(logged(&world), 1);
     // The earlier entity's refusal isn't shown beside this one's same field.
     assert!(inspector.refusals.is_empty());
 }
@@ -845,7 +948,7 @@ fn a_value_refused_shows_beside_its_field_until_one_is_set() {
         path: "count".to_owned(),
         value,
     };
-    inspector.apply(&mut world, inspector.picked, count(Value::UInt(200)));
+    inspector.set_now(&mut world, inspector.picked, count(Value::UInt(200)));
     let refused = format!(
         "can't set `Everything.count` of entity {}: 200 is above the field's max, 100",
         id(&world, entity)
@@ -856,14 +959,14 @@ fn a_value_refused_shows_beside_its_field_until_one_is_set() {
         world.get::<Everything>(entity).expect("everything").count,
         42
     );
-    inspector.apply(&mut world, inspector.picked, count(Value::UInt(99)));
+    inspector.set_now(&mut world, inspector.picked, count(Value::UInt(99)));
     assert_eq!(
         world.get::<Everything>(entity).expect("everything").count,
         99
     );
     let texts = frames(&mut inspector, &mut world, &ctx);
     assert!(!texts.contains(&refused), "{texts:?}");
-    inspector.apply(&mut world, inspector.picked, count(Value::UInt(200)));
+    inspector.set_now(&mut world, inspector.picked, count(Value::UInt(200)));
     let other = world.spawn(everything());
     inspector.pick(id(&world, other));
     assert!(inspector.refusals.is_empty());
@@ -951,7 +1054,7 @@ fn a_drag_is_one_edit_which_the_keys_undo_and_redo() {
     }
     let dragged = weight(&world);
     assert!(sets > 1 && dragged != 2.5, "{sets} sets, to {dragged}");
-    assert_eq!(inspector.log.edits().len(), 1, "one edit");
+    assert_eq!(logged(&world), 1, "one edit");
     for (keys, expected) in [
         (shortcut(egui::Key::Z, false), 2.5),
         (shortcut(egui::Key::Z, true), dragged),
@@ -980,7 +1083,7 @@ fn an_undo_refused_for_another_authors_set_offers_undo_anyway() {
         path: "count".to_owned(),
         value: Value::UInt(7),
     };
-    inspector.apply(&mut world, Some(picked), edit);
+    inspector.set_now(&mut world, Some(picked), edit);
     let mut agent = Log::named("`gg`");
     let set = Operation::Set {
         entity: picked,
@@ -1025,7 +1128,7 @@ fn an_undo_refused_for_another_authors_set_offers_undo_anyway() {
 }
 
 #[test]
-fn frames_that_change_nothing_queue_nothing() {
+fn frames_that_change_nothing_send_nothing() {
     let mut world = World::default();
     let entity = world.spawn(everything());
     let ctx = crate::egui_context();
@@ -1040,7 +1143,7 @@ fn frames_that_change_nothing_queue_nothing() {
     for _ in 0..3 {
         texts = run(&mut inspector, &mut world, Vec::new(), true).0;
     }
-    assert!(inspector.queued.is_empty(), "drawing queues nothing");
+    assert!(none_sent(), "drawing sends nothing");
     let at = beside(&texts, find(&texts, "Everything", "weight"));
     let weight = |world: &World| world.get::<Everything>(entity).expect("everything").weight;
     for _ in 0..2 {
@@ -1051,9 +1154,9 @@ fn frames_that_change_nothing_queue_nothing() {
         for _ in 0..10 {
             run(&mut inspector, &mut world, Vec::new(), false);
         }
-        assert!(inspector.queued.is_empty(), "idle frames queue nothing");
+        assert!(none_sent(), "idle frames send nothing");
     }
-    assert_eq!(inspector.log.edits().len(), 2, "two edits");
+    assert_eq!(logged(&world), 2, "two edits");
     for _ in 0..2 {
         run(
             &mut inspector,
@@ -1065,8 +1168,11 @@ fn frames_that_change_nothing_queue_nothing() {
     assert_eq!(weight(&world).to_bits(), 2.5f64.to_bits());
 }
 
+/// A pass's sets, steps and operations go to the run's queue in order, as edits of the Inspector's
+/// author: a gesture's sets as amends of one gesture, a step as an undo or redo, forced or not,
+/// and each operation an apply of its own.
 #[test]
-fn its_commands_are_values_that_queue_them_again() {
+fn a_pass_sends_the_authors_edits_in_order() {
     let mut world = World::default();
     let entity = world.spawn(everything());
     let mut inspector = Inspector::default();
@@ -1083,203 +1189,98 @@ fn its_commands_are_values_that_queue_them_again() {
         held: true,
         ..Cues::default()
     };
-    inspector.queue(Pass {
+    let pass = Pass {
         sets,
         cues: pressed(),
         ..Pass::default()
-    });
+    };
+    send(&mut inspector, &world, pass);
     for step in [Step::Undo, Step::Redo, Step::ForceUndo, Step::ForceRedo] {
-        inspector.queue(Pass {
+        let pass = Pass {
             chosen: Some(step),
             ..Pass::default()
-        });
+        };
+        send(&mut inspector, &world, pass);
     }
-    // A set, then operations, the first ending its edit, so no seal does.
-    inspector.queue(Pass {
+    let pass = Pass {
         sets: vec![set("count", Value::UInt(8))],
         cues: pressed(),
         ..Pass::default()
-    });
+    };
+    send(&mut inspector, &world, pass);
     let picked = id(&world, entity);
     let operations = vec![
         empty(None),
-        empty(Some(picked)),
         Command::Duplicate(vec![picked]),
-        Command::Delete(vec![picked]),
         Command::Add(picked, "Sprite".to_owned(), Sprite::default().to_value()),
-        Command::Remove(picked, "Everything".to_owned()),
-        Command::Revert(picked, "Everything".to_owned(), "count".to_owned()),
-        Command::Unlink(picked),
-        Command::Reparent(picked, Some(picked)),
         Command::Reparent(picked, None),
         Command::Rename(picked, "Renamed".to_owned()),
     ];
-    inspector.queue(Pass {
+    let pass = Pass {
         operations,
         ..Pass::default()
-    });
-    let values = |queue: &Queue| (0..queue.len()).map(|i| queue.value(i)).collect::<Vec<_>>();
-    let queued = values(&inspector.queued);
-    // The press began no edit (none went on); the release ended the one it began.
-    let names: Vec<&str> = queued
-        .iter()
-        .map(|value| reflect::variant(value).expect("a variant").0)
+    };
+    send(&mut inspector, &world, pass);
+    let sent = RUN.with_borrow_mut(|(_, authored)| mem::take(&mut authored.edits));
+    let tags: Vec<u64> = sent.iter().map(|&(tag, _)| tag).collect();
+    assert!(tags.is_sorted() && !tags.is_empty(), "{tags:?}");
+    let author = |edit: &edits::Edit| edit.author().to_owned();
+    assert!(sent.iter().all(|(_, edit)| author(edit) == AUTHOR));
+    let gestures: Vec<u64> = (sent.iter())
+        .filter_map(|(_, edit)| match edit {
+            edits::Edit::Amend { gesture, .. } => Some(*gesture),
+            _ => None,
+        })
+        .collect();
+    let [first, second, third] = gestures[..] else {
+        panic!("three sets: {gestures:?}");
+    };
+    assert_eq!(first, second, "a gesture's sets");
+    assert_ne!(second, third, "steps end the gesture");
+    let kinds: Vec<String> = (sent.iter())
+        .map(|(_, edit)| match edit {
+            edits::Edit::Amend { .. } => "Amend".to_owned(),
+            edits::Edit::Undo { force, .. } => format!("Undo {force}"),
+            edits::Edit::Redo { force, .. } => format!("Redo {force}"),
+            edits::Edit::Apply { operations, .. } => {
+                let names = operations.iter().map(|operation| {
+                    let said = operation.to_string();
+                    said.split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                });
+                format!("Apply {}", names.collect::<Vec<_>>().join(" "))
+            }
+            other => panic!("{other:?}"),
+        })
         .collect();
     assert_eq!(
-        names,
+        kinds,
         [
-            "Set",
-            "Set",
-            "Seal",
-            "Undo",
-            "Redo",
-            "ForceUndo",
-            "ForceRedo",
-            "Set",
-            "Create",
-            "Create",
-            "Duplicate",
-            "Delete",
-            "Add",
-            "Remove",
-            "Revert",
-            "Unlink",
-            "Reparent",
-            "Reparent",
-            "Rename"
+            "Amend",
+            "Amend",
+            "Undo false",
+            "Redo false",
+            "Undo true",
+            "Redo true",
+            "Amend",
+            "Apply create",
+            "Apply duplicate",
+            "Apply add",
+            "Apply make",
+            "Apply add"
         ]
     );
-    let mut again = Queue::default();
-    for value in &queued {
-        again
-            .push(value)
-            .unwrap_or_else(|error| panic!("{value:?}: {error}"));
-    }
-    assert_eq!(values(&again), queued);
-    let named = |name: &str, value| (Ident::Owned(name.to_owned()), value);
-    let fields = |entity: &str| {
-        vec![
-            named("entity", Value::String(entity.to_owned())),
-            named("component", Value::String("Everything".to_owned())),
-            named("path", Value::String("count".to_owned())),
-            named("value", Value::UInt(1)),
-        ]
-    };
-    for (value, code) in [
-        (
-            Value::Variant("Set".into(), fields("5F3A9C0E12B47D68")),
-            "ecs.bad_id",
-        ),
-        (
-            Value::Variant("Set".into(), fields("")[1..].to_vec()),
-            "reflect.missing_field",
-        ),
-        (
-            Value::Variant("Seal".into(), fields("")),
-            "reflect.no_field",
-        ),
-        (
-            Value::Variant("Cut".into(), Vec::new()),
-            "reflect.no_variant",
-        ),
-        (Value::UInt(1), "reflect.wrong_kind"),
-    ] {
-        let error = again.push(&value).expect_err("refused");
-        assert_eq!(error.code(), code, "{value:?}: {error}");
-    }
-    let error = again.push(&Value::Variant("Cut".into(), Vec::new()));
-    let error = error.expect_err("no such command").to_string();
-    assert!(
-        error.contains(
-            "`Create`, `Delete`, `Duplicate`, `Add`, `Remove`, `Revert`, `Unlink`, `Reparent` and \
-             `Rename`"
-        ),
-        "{error}"
-    );
-    let text = |text: &str| Value::String(text.to_owned());
-    let create = |parent, components| {
-        let fields = vec![named("parent", parent), named("components", components)];
-        Value::Variant("Create".into(), fields)
-    };
-    let bad_id = Value::Option(Some(Box::new(text("5F3A9C0E12B47D68"))));
-    let entity = picked.to_string();
-    let add = vec![
-        named("entity", text(&entity)),
-        named("component", Value::UInt(1)),
-        named("value", Value::Struct(Vec::new())),
-    ];
-    for (value, code, at) in [
-        (
-            create(text(&entity), Value::Struct(Vec::new())),
-            "reflect.wrong_kind",
-            "parent",
-        ),
-        (
-            create(bad_id, Value::Struct(Vec::new())),
-            "ecs.bad_id",
-            "parent",
-        ),
-        (
-            create(Value::Option(None), Value::List(Vec::new())),
-            "reflect.wrong_kind",
-            "components",
-        ),
-        (
-            Value::Variant("Delete".into(), vec![named("entity", Value::UInt(1))]),
-            "reflect.wrong_kind",
-            "entity",
-        ),
-        (
-            Value::Variant("Add".into(), add),
-            "reflect.wrong_kind",
-            "component",
-        ),
-        (
-            Value::Variant("Remove".into(), fields(&entity)[..1].to_vec()),
-            "reflect.missing_field",
-            "",
-        ),
-        (
-            Value::Variant(
-                "Reparent".into(),
-                vec![
-                    named("entity", text(&entity)),
-                    named("parent", text(&entity)),
-                ],
-            ),
-            "reflect.wrong_kind",
-            "parent",
-        ),
-        (
-            Value::Variant(
-                "Rename".into(),
-                vec![
-                    named("entity", text(&entity)),
-                    named("name", Value::UInt(1)),
-                ],
-            ),
-            "reflect.wrong_kind",
-            "name",
-        ),
-    ] {
-        let error = again.push(&value).expect_err("refused");
-        assert_eq!(error.code(), code, "{value:?}: {error}");
-        let says = format!("at `{at}`: ");
-        assert_eq!(
-            error.to_string().starts_with(&says),
-            !at.is_empty(),
-            "{error}"
-        );
-    }
-    assert_eq!(again.len(), queued.len());
+    // Taken from the queue unapplied: nothing answers them.
+    inspector.sent.clear();
 }
 
-/// - Adds and removes, queued as a recording replays them, are made at the next tick through
-///   the log; undo takes them back.
+/// - Adds and removes apply as the run applies the Inspector's edits; undo takes them back.
 /// - A remove, like an add, forgets what its component refused.
 /// - Either clears a refusal shown above the components. One refused shows there too.
 #[test]
-fn components_are_added_and_removed_at_the_next_tick() {
+fn components_are_added_and_removed_as_the_run_applies_them() {
     let mut world = World::default();
     let entity = world.spawn((Transform::IDENTITY, everything()));
     world.register::<Sprite>().expect("registered");
@@ -1294,45 +1295,40 @@ fn components_are_added_and_removed_at_the_next_tick() {
     };
     // Above its bounds, on a component it lacks.
     let count = refused("Everything", "count", Value::UInt(200));
-    inspector.apply(&mut world, Some(picked), count);
+    inspector.set_now(&mut world, Some(picked), count);
     let tint = refused("Sprite", "color", Value::F32(1.0));
-    inspector.apply(&mut world, Some(picked), tint);
+    inspector.set_now(&mut world, Some(picked), tint);
     assert_eq!(inspector.refusals.len(), 1);
     let says = inspector.not_done.clone().expect("refused");
     assert!(says.contains("has no `Sprite`"), "{says}");
-    let named = |name: &str, value| (Ident::Owned(name.to_owned()), value);
-    let text = |text: &str| Value::String(text.to_owned());
-    let operation = |name: &str, component: &str, value: Option<Value>| {
-        let mut fields = vec![
-            named("entity", text(&picked.to_string())),
-            named("component", text(component)),
-        ];
-        fields.extend(value.map(|value| named("value", value)));
-        Value::Variant(name.to_owned().into(), fields)
-    };
     let sprite = Sprite {
         color: Vec4::new(0.5, 0.25, 1.0, 1.0),
         ..Sprite::default()
     };
-    let tick = |inspector: &mut Inspector, world: &mut World, values: &[Value]| {
-        for value in values {
-            let pushed = Commands::push(&mut inspector.queued, value);
-            pushed.unwrap_or_else(|error| panic!("{value:?}: {error}"));
-        }
-        Layer::tick(inspector, world, Tick { number: 0 });
+    let tick = |inspector: &mut Inspector, world: &mut World, operations: Vec<Command>| {
+        let pass = Pass {
+            operations,
+            ..Pass::default()
+        };
+        send(inspector, world, pass);
+        apply(inspector, world);
     };
-    let added = operation("Add", "Sprite", Some(sprite.to_value()));
-    let removed = operation("Remove", "Everything", None);
-    tick(&mut inspector, &mut world, &[added, removed]);
+    let added = Command::Add(picked, "Sprite".to_owned(), sprite.to_value());
+    let removed = Command::Remove(picked, "Everything".to_owned());
+    tick(&mut inspector, &mut world, vec![added, removed]);
     let names: Vec<&str> = world.components_of(entity).expect("alive").collect();
     assert_eq!(names, ["Transform", "Sprite"]);
     let color = world.get::<Sprite>(entity).expect("a sprite").color;
     assert_eq!(color, sprite.color);
     assert!(inspector.refusals.is_empty() && inspector.not_done.is_none());
-    assert_eq!(inspector.log.edits().len(), 2);
+    assert_eq!(logged(&world), 2);
     // Refused (it has one), and said so above its components.
-    let again = operation("Add", "Transform", Some(Transform::IDENTITY.to_value()));
-    tick(&mut inspector, &mut world, &[again]);
+    let again = Command::Add(
+        picked,
+        "Transform".to_owned(),
+        Transform::IDENTITY.to_value(),
+    );
+    tick(&mut inspector, &mut world, vec![again]);
     let says = inspector.not_done.clone().expect("refused");
     let starts = format!("can't add `Transform` to {picked}: ");
     assert!(says.starts_with(&starts), "{says}");
@@ -1350,11 +1346,15 @@ fn components_are_added_and_removed_at_the_next_tick() {
     let heading = format!("Entity {picked}");
     assert!(find(&texts, &says, &says).max.y < find(&texts, &says, &heading).min.y);
     for _ in 0..2 {
-        inspector.queue(Pass {
-            chosen: Some(Step::Undo),
-            ..Pass::default()
-        });
-        Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+        send(
+            &mut inspector,
+            &world,
+            Pass {
+                chosen: Some(Step::Undo),
+                ..Pass::default()
+            },
+        );
+        apply(&mut inspector, &mut world);
     }
     assert_eq!(inspector.not_done, None);
     assert_eq!(world.get::<Everything>(entity), Some(&everything()));
@@ -1443,13 +1443,17 @@ fn an_instances_overrides_are_marked_and_reverted_and_its_root_unlinked() {
     shown(&mut inspector, &mut world, click(Primary, revert.center()));
     let place = |world: &World| world.get::<Transform>(bulb).expect("alive").translation;
     assert_eq!(place(&world), DVec3::new(0.0, 1.0, 0.0), "the prefab's");
-    assert_eq!(inspector.log.edits().len(), 1, "one edit");
+    assert_eq!(logged(&world), 1, "one edit");
     let undo = |inspector: &mut Inspector, world: &mut World| {
-        inspector.queue(Pass {
-            chosen: Some(Step::Undo),
-            ..Pass::default()
-        });
-        Layer::tick(inspector, world, Tick { number: 0 });
+        send(
+            inspector,
+            world,
+            Pass {
+                chosen: Some(Step::Undo),
+                ..Pass::default()
+            },
+        );
+        apply(inspector, world);
     };
     undo(&mut inspector, &mut world);
     assert_eq!(place(&world), DVec3::new(0.0, 5.0, 0.0), "undone");
@@ -1504,7 +1508,7 @@ fn a_number_is_typed(every: u32) {
     sets += run(&mut inspector, &mut world, enter()).1;
     run(&mut inspector, &mut world, Vec::new());
     assert!(sets > 1 && weight(&world) == 0.75, "{sets} sets");
-    assert_eq!(inspector.log.edits().len(), 1, "one edit");
+    assert_eq!(logged(&world), 1, "one edit");
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
     run(&mut inspector, &mut world, Vec::new());
     assert_eq!(weight(&world).to_bits(), 2.5f64.to_bits());
@@ -1614,7 +1618,7 @@ fn a_torn_off_inspector_keeps_its_drags_and_keys() {
     }
     let dragged = weight(&world);
     assert!(sets > 1 && dragged != 2.5, "{sets} sets, to {dragged}");
-    assert_eq!(inspector.log.edits().len(), 1, "one edit");
+    assert_eq!(logged(&world), 1, "one edit");
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
     assert_eq!(weight(&world).to_bits(), 2.5f64.to_bits());
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, true));
@@ -1646,7 +1650,7 @@ fn each_click_is_an_edit_and_a_text_field_keeps_its_keys() {
     run(&mut inspector, &mut world, click(Primary, checkbox));
     run(&mut inspector, &mut world, click(Primary, checkbox));
     assert!(on(&world));
-    assert_eq!(inspector.log.edits().len(), 2);
+    assert_eq!(logged(&world), 2);
     // With the Find field holding the keys, undo hits its text, not an edit.
     run(
         &mut inspector,
@@ -1656,11 +1660,11 @@ fn each_click_is_an_edit_and_a_text_field_keeps_its_keys() {
     let field = find_field(&run(&mut inspector, &mut world, Vec::new()));
     run(&mut inspector, &mut world, click(Primary, field));
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
-    assert_eq!(inspector.log.edits().len(), 2);
+    assert_eq!(logged(&world), 2);
     let away = click(Primary, egui::pos2(1500.0, 3900.0));
     run(&mut inspector, &mut world, away);
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
-    assert_eq!(inspector.log.edits().len(), 1);
+    assert_eq!(logged(&world), 1);
     assert!(!on(&world));
     // Still two edits: a press begins each.
     run(&mut inspector, &mut world, click(Primary, field));
@@ -1668,7 +1672,7 @@ fn each_click_is_an_edit_and_a_text_field_keeps_its_keys() {
     for events in [slide(weight), slide(weight)].concat() {
         run(&mut inspector, &mut world, events);
     }
-    assert_eq!(inspector.log.edits().len(), 3);
+    assert_eq!(logged(&world), 3);
 }
 
 /// A frame of the open Edit and Entity menus' items alone, then the tick that makes the clicked
@@ -1689,7 +1693,7 @@ fn menu(
     };
     let mut output = ctx.run_ui(input, |ui| {
         let mut pass = Pass {
-            chosen: inspector.edit_menu(ui, &inspector.pending()),
+            chosen: inspector.edit_menu(ui, &pending(inspector, world)),
             ..Pass::default()
         };
         inspector.entity_menu(world, ui, &mut pass.operations);
@@ -1715,7 +1719,7 @@ fn the_edit_menu_names_its_steps_and_a_refused_one_says_why() {
         path: "count".to_owned(),
         value: Value::UInt(99),
     };
-    inspector.apply(&mut world, inspector.picked, edit);
+    inspector.set_now(&mut world, inspector.picked, edit);
     let mut time = 0.0;
     let mut run = |inspector: &mut Inspector, world: &mut World, events| {
         time += 1.0;
@@ -1752,7 +1756,7 @@ fn the_edit_menu_names_its_steps_and_a_refused_one_says_why() {
     // With its entity gone, the edit can't be undone, and the Inspector panel says so.
     world.despawn(entity).expect("alive");
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
-    assert_eq!(inspector.log.undoable(), None);
+    assert_eq!(undoable(&world), None);
     let mut texts = Vec::new();
     for _ in 0..3 {
         time += 1.0;
@@ -1763,15 +1767,12 @@ fn the_edit_menu_names_its_steps_and_a_refused_one_says_why() {
     assert!(said, "{texts:?}");
 }
 
-/// A world cleared, replaced or restored by a lower layer is another; the Inspector's next tick
-/// finds it and:
-/// - unpicks, closes every row, forgets refusals and clears its log, so Undo names nothing;
-/// - drops what was queued for the old world, neither making it here (a replace or restore
-///   gives the named entity back under its ID) nor having it refused, as a cleared world would.
-///
-/// Edits from then on are this world's.
+/// A world cleared, replaced or restored by a lower layer is another; the Inspector's next update
+/// finds it and unpicks, closes every row, and forgets refusals and what it sent. Undo names
+/// nothing: the run's log of the author's edits is the world's. An answer of what it sent before
+/// shows nothing. Edits from then on are this world's.
 #[test]
-fn another_world_unpicks_and_drops_the_edits_made_to_the_one_before() {
+fn another_world_unpicks_and_drops_what_was_sent_to_the_one_before() {
     let ctx = crate::egui_context();
     let count = |value| Edit {
         component: "Everything".to_owned(),
@@ -1794,7 +1795,6 @@ fn another_world_unpicks_and_drops_the_edits_made_to_the_one_before() {
         inspector.pick(picked);
         inspector.expanded.insert(id(&world, parent));
         make(&mut inspector, &mut world, set(7));
-        inspector.apply(&mut world, Some(picked), count(200));
         time += 1.0;
         let texts = menu(&mut inspector, &mut world, &ctx, time, Vec::new());
         let undo = format!("Undo set `Everything.count` of {picked}");
@@ -1802,19 +1802,22 @@ fn another_world_unpicks_and_drops_the_edits_made_to_the_one_before() {
         assert!(named, "{case}: {texts:?}");
         inspector.not_done = Some("can't undo it".to_owned());
         inspector.not_found = Some("no entity has ID 0123456789abcdef".to_owned());
-        // For the next tick: a delete, then a set of an ongoing gesture.
-        inspector.queue(Pass {
+        // Sent, unanswered as a lockstep tick's would be: a delete, then a set of a gesture.
+        let delete = Pass {
             operations: vec![Command::Delete(vec![picked])],
             ..Pass::default()
-        });
-        inspector.queue(Pass {
+        };
+        send(&mut inspector, &world, delete);
+        let held = Pass {
             cues: Cues {
                 held: true,
                 ..Cues::default()
             },
             ..set(9)
-        });
-        assert_eq!(inspector.queued.len(), 2, "{case}");
+        };
+        send(&mut inspector, &world, held);
+        assert_eq!(inspector.sent.len(), 2, "{case}");
+        let unanswered = RUN.with_borrow_mut(|(_, authored)| mem::take(&mut authored.edits));
         match case {
             "cleared" => world.clear(),
             "replaced" => {
@@ -1822,18 +1825,27 @@ fn another_world_unpicks_and_drops_the_edits_made_to_the_one_before() {
             }
             _ => world.clone_from(&snapshot),
         }
-        Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
-        assert_eq!(inspector.log.undoable(), None, "{case}");
+        update(&mut inspector, &world);
+        assert_eq!(undoable(&world), None, "{case}");
         assert_eq!(inspector.picked, None, "{case}");
         assert!(inspector.expanded.is_empty(), "{case}");
         assert!(inspector.refusals.is_empty(), "{case}");
-        // Dropped, not refused, as the delete would be in a cleared world.
         assert_eq!(inspector.not_done, None, "{case}");
         assert_eq!(inspector.not_found, None, "{case}");
         assert!(
-            inspector.queued.is_empty() && inspector.open.is_none(),
+            inspector.sent.is_empty() && inspector.open.is_none(),
             "{case}"
         );
+        // Their refusals, as of a cleared world, come to nothing.
+        RUN.with_borrow_mut(|(_, authored)| {
+            for (tag, _) in unanswered {
+                let refused = gg_core::Error::new("ecs.no_entity", "gone");
+                authored.done.push((tag, Err(refused)));
+            }
+        });
+        update(&mut inspector, &world);
+        assert_eq!(inspector.not_done, None, "{case}");
+        assert!(inspector.refusals.is_empty(), "{case}");
         time += 1.0;
         let texts = menu(&mut inspector, &mut world, &ctx, time, Vec::new());
         let unnamed = texts.iter().any(|(text, _)| text == "Undo");
@@ -1842,113 +1854,74 @@ fn another_world_unpicks_and_drops_the_edits_made_to_the_one_before() {
             assert_eq!(world.entities(None).expect("every entity").len(), 0);
             continue;
         }
-        // Given back under its ID, neither set nor deleted.
         let entity = world.entity(picked).expect("given back");
         let counted = |world: &World| {
             let all = world.get::<Everything>(entity);
             all.expect("everything").count
         };
-        assert_eq!(counted(&world), 42, "{case}");
         inspector.pick(picked);
-        make(&mut inspector, &mut world, set(9));
-        assert_eq!(counted(&world), 9, "{case}");
-        assert!(inspector.log.undoable().is_some(), "{case}");
+        make(&mut inspector, &mut world, set(10));
+        assert_eq!(counted(&world), 10, "{case}");
+        assert!(undoable(&world).is_some(), "{case}");
     }
 }
 
-/// When a layer swaps a copy in to play and back to stop, the returning world finds its edits,
-/// pick and open rows as they were, and its undo works. The copy's go, and so do an earlier
-/// world's, which never returns.
+/// When a layer swaps a copy in to play and back to stop, the returning world finds its pick and
+/// open rows as they were. The copy's go, and so do an earlier world's, which never returns.
 #[test]
-fn the_world_left_coming_back_finds_its_edits_pick_and_rows() {
+fn the_world_left_coming_back_finds_its_pick_and_rows() {
     let mut world = World::default();
     let [parent, child] = [(); 2].map(|()| world.spawn(everything()));
     world.set_parent(child, Some(parent)).expect("no cycle");
     let picked = id(&world, child);
-    let count = |value| Pass {
-        sets: vec![Edit {
-            component: "Everything".to_owned(),
-            path: "count".to_owned(),
-            value: Value::UInt(value),
-        }],
-        ..Pass::default()
-    };
     let mut inspector = Inspector::default();
+    update(&mut inspector, &world);
     inspector.pick(picked);
     inspector.expanded.insert(id(&world, parent));
-    make(&mut inspector, &mut world, count(7));
     let copy = world.clone();
     let mut left = mem::replace(&mut world, copy);
-    Layer::tick(&mut inspector, &mut world, Tick { number: 1 });
-    assert_eq!(inspector.log.undoable(), None, "the copy's own");
-    assert_eq!(inspector.picked, None);
+    update(&mut inspector, &world);
+    assert_eq!(inspector.picked, None, "the copy's own");
     inspector.pick(picked);
-    make(&mut inspector, &mut world, count(8));
     mem::swap(&mut world, &mut left);
-    Layer::tick(&mut inspector, &mut world, Tick { number: 2 });
+    update(&mut inspector, &world);
     assert_eq!(inspector.picked, Some(picked));
     assert!(inspector.expanded.contains(&id(&world, parent)));
-    let counted = |world: &World| world.get::<Everything>(child).expect("alive").count;
-    assert_eq!(counted(&world), 7);
-    inspector.queue(Pass {
-        chosen: Some(Step::Undo),
-        ..Pass::default()
-    });
-    Layer::tick(&mut inspector, &mut world, Tick { number: 3 });
-    assert_eq!(counted(&world), 42, "undone in it");
     // A cleared world is another for good: neither it nor the copy returns.
     world.clear();
-    Layer::tick(&mut inspector, &mut world, Tick { number: 4 });
+    update(&mut inspector, &world);
     mem::swap(&mut world, &mut left);
-    Layer::tick(&mut inspector, &mut world, Tick { number: 5 });
-    assert_eq!(inspector.log.undoable(), None, "the copy's went");
+    update(&mut inspector, &world);
     assert_eq!(inspector.picked, None);
 }
 
-/// Through `restored`, as the tool API's `stop` brings back the world as edited with no tick
-/// between, the returning world finds its edits, pick and open rows as they were, and its undo
-/// works. So it does after another copy has played, and in a run whose edited world never ticked.
+/// Through `restored`, as the tool API's `stop` brings back the world as edited with no update
+/// between, the returning world finds its pick and open rows as they were. So it does after
+/// another copy has played, and in a run whose edited world never updated.
 #[test]
-fn the_world_left_coming_back_through_restored_finds_its_edits_pick_and_rows() {
+fn the_world_left_coming_back_through_restored_finds_its_pick_and_rows() {
     let mut cx = Context::seeded(1);
     let world = cx.world_mut();
     let [parent, child] = [(); 2].map(|()| world.spawn(everything()));
     world.set_parent(child, Some(parent)).expect("no cycle");
     let [parent, picked] = [parent, child].map(|entity| id(world, entity));
-    let count = |value| Pass {
-        sets: vec![Edit {
-            component: "Everything".to_owned(),
-            path: "count".to_owned(),
-            value: Value::UInt(value),
-        }],
-        ..Pass::default()
-    };
-    let counted = |cx: &Context| cx.world().get::<Everything>(child).expect("alive").count;
     let mut inspector = Inspector::default();
+    Layer::attach(&mut inspector, &mut cx);
     inspector.pick(picked);
     inspector.expanded.insert(parent);
-    make(&mut inspector, cx.world_mut(), count(7));
     for play in 1..=2 {
-        // A copy plays in its place; its first tick puts the world's aside.
+        // A copy plays in its place, which its next update finds.
         let copy = cx.world().clone();
         let edited = mem::replace(cx.world_mut(), copy);
-        Layer::tick(&mut inspector, cx.world_mut(), Tick { number: 1 });
+        Layer::update(&mut inspector, &mut cx, Duration::ZERO);
         assert_eq!(inspector.picked, None, "play {play}");
         inspector.pick(picked);
-        make(&mut inspector, cx.world_mut(), count(8));
         *cx.world_mut() = edited;
         Layer::restored(&mut inspector, &mut cx);
         assert_eq!(inspector.picked, Some(picked), "play {play}");
         assert!(inspector.expanded.contains(&parent), "play {play}");
-        assert_eq!(counted(&cx), 7, "play {play}");
     }
-    inspector.queue(Pass {
-        chosen: Some(Step::Undo),
-        ..Pass::default()
-    });
-    Layer::tick(&mut inspector, cx.world_mut(), Tick { number: 2 });
-    assert_eq!(counted(&cx), 42, "undone in it");
-    // A run restored from a snapshot starts stopped: its edited world never ticks, yet is picked
+    // A run restored from a snapshot starts stopped: its edited world never updates, yet is picked
     // and opened in after the Inspector attached or was restored.
     for start in ["attached", "restored"] {
         let mut inspector = Inspector::default();
@@ -1960,7 +1933,7 @@ fn the_world_left_coming_back_through_restored_finds_its_edits_pick_and_rows() {
         inspector.expanded.insert(parent);
         let copy = cx.world().clone();
         let edited = mem::replace(cx.world_mut(), copy);
-        Layer::tick(&mut inspector, cx.world_mut(), Tick { number: 3 });
+        Layer::update(&mut inspector, &mut cx, Duration::ZERO);
         assert_eq!(inspector.picked, None, "{start}: the copy's own");
         *cx.world_mut() = edited;
         Layer::restored(&mut inspector, &mut cx);
@@ -1969,11 +1942,11 @@ fn the_world_left_coming_back_through_restored_finds_its_edits_pick_and_rows() {
     }
 }
 
-/// With ticks rerun on a copy of the world (`--sync-test`), the Inspector's sets, undos and
-/// redos rerun on the copy through a copy of the log as each tick started: the copy never
-/// parts from the world. The world keeps its serial and log; its undos and redos go on.
+/// With ticks rerun on a copy of the world (`--sync-test`), the Inspector's sets, undos and redos
+/// apply between ticks, before the copy is taken: the copy never parts from the world, which keeps
+/// its serial, and the Inspector its pick.
 #[test]
-fn a_sync_tests_copy_takes_the_inspectors_edits_undos_and_redos_as_the_world_did() {
+fn a_sync_tests_copy_takes_the_world_as_the_inspectors_edits_left_it() {
     let mut cx = Context::seeded(1);
     let entity = cx.world_mut().spawn(everything());
     let picked = id(cx.world(), entity);
@@ -1982,27 +1955,37 @@ fn a_sync_tests_copy_takes_the_inspectors_edits_undos_and_redos_as_the_world_did
     stack.sync_test();
     stack.attach(&mut cx).expect("loaded");
     let serial = cx.world().serial();
-    let set = |count| {
-        let edit = Edit {
-            component: "Everything".to_owned(),
+    let author = || AUTHOR.to_owned();
+    let set = |gesture, count| edits::Edit::Amend {
+        author: author(),
+        gesture,
+        operations: vec![Operation::Set {
+            entity: picked,
+            component: "Everything".into(),
             path: "count".to_owned(),
             value: Value::UInt(count),
-        };
-        vec![Command::Set(picked, edit), Command::Seal]
+        }],
+    };
+    let undo = || edits::Edit::Undo {
+        author: author(),
+        force: false,
+    };
+    let redo = edits::Edit::Redo {
+        author: author(),
+        force: false,
     };
     let ticks = [
-        (set(7), 7),
-        (set(8), 8),
-        (vec![Command::Step(Step::Undo)], 7),
-        (vec![Command::Step(Step::Undo)], 42),
-        (vec![Command::Step(Step::Redo)], 7),
+        (set(1, 7), 7),
+        (set(2, 8), 8),
+        (undo(), 7),
+        (undo(), 42),
+        (redo, 7),
     ];
-    for (number, (commands, count)) in (0..).zip(ticks) {
-        let queue = stack.commands_of(0).expect("its queue");
-        for command in commands {
-            let value = Queue(vec![command]).value(0);
-            queue.push(&value).expect("queued");
-        }
+    for (number, (edit, count)) in (0..).zip(ticks) {
+        let tag = cx.dev.authored.draw();
+        cx.dev.authored.edits.push((tag, edit));
+        stack.author(&mut cx);
+        assert!(matches!(cx.dev.authored.done[..], [(done, Ok(_))] if done == tag));
         assert!(stack.tick(&mut cx, Tick { number }));
         assert!(
             !cx.exiting(),
@@ -2289,7 +2272,7 @@ fn context_menus_create_and_delete_entities() {
     let clicked = click(Primary, item);
     frame_ticking(&mut inspector, &mut world, &ctx, now(), clicked, false);
     assert_eq!(alive(&world), 0, "made at the next tick");
-    Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+    apply(&mut inspector, &mut world);
     let root = world.roots().next().expect("a root");
     assert_eq!(inspector.picked, Some(id(&world, root)));
     assert_eq!(world.get::<Name>(root), Some(&called("Empty Entity")));
@@ -2461,7 +2444,7 @@ fn a_click_below_the_rows_unpicks() {
         path: "count".to_owned(),
         value: Value::UInt(200),
     };
-    inspector.apply(&mut world, inspector.picked, refused);
+    inspector.set_now(&mut world, inspector.picked, refused);
     let mut texts = Vec::new();
     let below = click(Primary, egui::pos2(200.0, 3000.0));
     for (time, events) in [Vec::new(), below, Vec::new(), Vec::new()]
@@ -2892,27 +2875,6 @@ fn clicks_with_ctrl_and_shift_pick_several_which_delete_and_copy_as_one_edit() {
     assert_ne!(b_id, d_id);
 }
 
-/// Commands on several entities are values like one's; recordings from before multiselect
-/// still read.
-#[test]
-fn deletes_and_duplicates_of_one_entity_as_recordings_had_them_read() {
-    let id: EntityId = "0123456789abcdef".parse().expect("an ID");
-    let mut queue = Queue::default();
-    for name in ["Delete", "Duplicate"] {
-        let entity = ("entity".into(), Value::String(id.to_string()));
-        queue
-            .push(&Value::Variant(name.into(), vec![entity]))
-            .expect("one entity's");
-    }
-    let [Command::Delete(deleted), Command::Duplicate(copied)] = &queue.0[..] else {
-        panic!("a delete and a duplicate");
-    };
-    assert_eq!((deleted, copied), (&vec![id], &vec![id]));
-    let entities = Value::List(vec![Value::String(id.to_string())]);
-    let written = Value::Variant("Delete".into(), vec![("entities".into(), entities)]);
-    assert_eq!(queue.value(0), written);
-}
-
 /// A row dragged onto another makes its entity that one's last child, opening its row; onto the
 /// space below the rows, a root; onto one of its descendants, nothing.
 #[test]
@@ -3083,7 +3045,7 @@ fn add_component_adds_a_types_default() {
         primary: false,
     };
     assert_eq!(world.get::<Camera>(entity), Some(&made));
-    assert_eq!(inspector.log.edits().len(), 1);
+    assert_eq!(logged(&world), 1);
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
     assert_eq!(world.get::<Camera>(entity), None);
 }
@@ -3125,7 +3087,7 @@ fn a_components_menu_removes_it() {
         world.get::<Sprite>(entity).is_some(),
         "removed at the next tick"
     );
-    Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+    apply(&mut inspector, &mut world);
     assert!(world.get::<Sprite>(entity).is_none());
     run(
         &mut inspector,
@@ -3205,10 +3167,10 @@ fn a_components_menu_opens_in_a_panel_smaller_than_its_contents() {
                 ui.scope_builder(inspect, |ui| {
                     ui.set_clip_rect(panel);
                     let scroll = egui::ScrollArea::vertical();
-                    let pending = inspector.pending();
+                    let pending = pending(&inspector, &world);
                     scroll.show(ui, |ui| inspector.inspect(&world, ui, &mut pass, &pending));
                 });
-                inspector.queue(pass);
+                send(&mut inspector, &world, pass);
             });
             output.textures_delta.clear();
             shapes = output.shapes;
@@ -3408,10 +3370,10 @@ fn options_turn_on_with_what_they_last_held_or_their_defaults() {
     );
     let why = (texts.iter()).any(|(text, _)| text.contains("a texture has no default"));
     assert!(why, "{texts:?}");
-    let edits = inspector.log.edits().len();
+    let edits = logged(&world);
     run(&mut inspector, &mut world, click(Primary, none));
     assert_eq!(world.get::<Sprite>(sprite).expect("a sprite").texture, None);
-    assert_eq!(inspector.log.edits().len(), edits);
+    assert_eq!(logged(&world), edits);
 }
 
 /// An option that's on, holding a struct, keeps its fields within its row: with every option
@@ -3499,7 +3461,7 @@ fn a_variant_that_holds_whats_opaque_shows_disabled() {
     run(&mut inspector, &mut world, click(Primary, held));
     let form = &world.get::<Everything>(entity).expect("everything").form;
     assert_eq!(form, &Form::Point);
-    assert_eq!(inspector.log.edits().len(), 0);
+    assert_eq!(logged(&world), 0);
 }
 
 /// An axis button resets its component alone to the default, a click an edit:
@@ -3554,7 +3516,7 @@ fn axis_buttons_set_their_component_to_its_default() {
     );
     let rect = world.get::<Sprite>(entity).expect("a sprite").rect;
     assert_eq!(rect, [Vec2::new(0.1, 0.2), Vec2::new(1.0, 0.6)]);
-    assert_eq!(inspector.log.edits().len(), 4);
+    assert_eq!(logged(&world), 4);
 }
 
 /// Axis button labels draw in [`crate::BOLD`]'s family where the context binds it (the
@@ -3629,12 +3591,12 @@ fn an_axis_drag_sets_its_component_alone() {
         sets += run(&mut inspector, &mut world, events, false).1;
         let moved = world.get_mut::<Transform>(entity).expect("a transform");
         moved.translation.y += 1.0;
-        Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+        apply(&mut inspector, &mut world);
     }
     let dragged = translation(&world);
     assert!(sets > 1 && dragged.x != 0.0, "{sets} sets, to {dragged}");
     assert_eq!(dragged.y, 5.0);
-    assert_eq!(inspector.log.edits().len(), 1, "one edit");
+    assert_eq!(logged(&world), 1, "one edit");
     run(
         &mut inspector,
         &mut world,
@@ -3676,10 +3638,14 @@ fn sets_of_a_vector_and_of_its_components_draw_in_order() {
             Vec3::new(4.5, 5.5, 6.5),
         ),
     ] {
-        inspector.queue(Pass {
-            sets,
-            ..Pass::default()
-        });
+        send(
+            &mut inspector,
+            &world,
+            Pass {
+                sets,
+                ..Pass::default()
+            },
+        );
         let mut texts = Vec::new();
         for _ in 0..3 {
             time += 1.0;
@@ -3693,7 +3659,7 @@ fn sets_of_a_vector_and_of_its_components_draw_in_order() {
                 .unwrap_or_else(|_| panic!("a number: {text}"))
         });
         assert_eq!(Vec3::from(shown), made, "{texts:?}");
-        Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+        apply(&mut inspector, &mut world);
         let held = world.get::<Transform>(entity).expect("a transform");
         assert_eq!(held.translation, made.as_dvec3());
     }
@@ -3777,10 +3743,10 @@ fn a_vectors_axes_fit_a_panel_as_narrow_as_the_editors() {
                 ui.scope_builder(inspect, |ui| {
                     ui.set_clip_rect(panel);
                     let scroll = egui::ScrollArea::vertical();
-                    let pending = inspector.pending();
+                    let pending = pending(&inspector, &world);
                     scroll.show(ui, |ui| inspector.inspect(&world, ui, &mut pass, &pending));
                 });
-                inspector.queue(pass);
+                send(&mut inspector, &world, pass);
             });
             output.textures_delta.clear();
             texts = texts_in(&output.shapes);
@@ -3807,7 +3773,7 @@ fn a_value_refused_for_a_component_shows_under_its_vector() {
         path: "offset.x".to_owned(),
         value: Value::UInt(1),
     };
-    inspector.apply(&mut world, inspector.picked, refused);
+    inspector.set_now(&mut world, inspector.picked, refused);
     let says = format!(
         "can't set `Everything.offset.x` of entity {}: expected F32, got UInt",
         id(&world, entity)
@@ -3828,22 +3794,9 @@ fn a_value_refused_for_a_component_shows_under_its_vector() {
     assert!(message.min.y > offset.max.y, "{texts:?}");
 }
 
-/// The names of the commands `inspector` has queued, as a recording reads them.
-fn queued_names(inspector: &Inspector) -> Vec<&'static str> {
-    let queue = &inspector.queued;
-    let names = (0..queue.len()).map(|i| match reflect::variant(&queue.value(i)) {
-        Ok(("Set", _)) => "Set",
-        Ok(("Seal", _)) => "Seal",
-        Ok(("Undo", _)) => "Undo",
-        Ok(("Create", _)) => "Create",
-        other => panic!("not a set, a seal, an undo or a create: {other:?}"),
-    });
-    names.collect()
-}
-
 /// A link gesture is one edit, whatever the panels' input says meanwhile (a drag in the game's
 /// view doesn't pass through it). Across passes whose cues let go, press and release, its sets
-/// queue as `Set`s, its seal as a `Seal`, and one undo reverses it. Its first set ends an
+/// are amends of one gesture, which its seal ends, and one undo reverses it. Its first set ends an
 /// ongoing panel edit; a panel set ends the gesture.
 #[test]
 fn a_gesture_of_the_links_is_one_edit_whatever_the_panels_cues() {
@@ -3863,11 +3816,15 @@ fn a_gesture_of_the_links_is_one_edit_whatever_the_panels_cues() {
         held: true,
         ..Cues::default()
     };
-    inspector.queue(Pass {
-        sets: vec![count(7)],
-        cues: held(),
-        ..Pass::default()
-    });
+    send(
+        &mut inspector,
+        &world,
+        Pass {
+            sets: vec![count(7)],
+            cues: held(),
+            ..Pass::default()
+        },
+    );
     let cues = [
         Cues::default(),
         Cues {
@@ -3882,23 +3839,26 @@ fn a_gesture_of_the_links_is_one_edit_whatever_the_panels_cues() {
     ];
     for (x, cues) in [1.0, 2.0, 3.0].into_iter().zip(cues) {
         link.set(picked, "Transform", "translation", at(x));
-        inspector.queue(Pass {
-            cues,
-            ..Pass::default()
-        });
+        send(
+            &mut inspector,
+            &world,
+            Pass {
+                cues,
+                ..Pass::default()
+            },
+        );
     }
     link.seal();
-    inspector.queue(Pass::default());
-    let names = ["Set", "Seal", "Set", "Set", "Set", "Seal"];
-    assert_eq!(queued_names(&inspector), names);
-    Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+    send(&mut inspector, &world, Pass::default());
+    assert_eq!(sent_names(), ["Set 0", "Set 1", "Set 1", "Set 1"]);
+    assert!(
+        inspector.gesture.is_none(),
+        "the link's seal ended its gesture"
+    );
+    apply(&mut inspector, &mut world);
     let translation = |world: &World| world.get::<Transform>(entity).map(|at| at.translation);
     assert_eq!(translation(&world), Some(DVec3::new(3.0, 0.0, 0.0)));
-    assert_eq!(
-        inspector.log.edits().len(),
-        2,
-        "the count's, and the link's"
-    );
+    assert_eq!(logged(&world), 2, "the count's, and the link's");
     make(
         &mut inspector,
         &mut world,
@@ -3911,13 +3871,17 @@ fn a_gesture_of_the_links_is_one_edit_whatever_the_panels_cues() {
     let typed = world.get::<Everything>(entity).map(|all| all.count);
     assert_eq!(typed, Some(7));
     link.set(picked, "Transform", "translation", at(4.0));
-    inspector.queue(Pass::default());
-    inspector.queue(Pass {
-        sets: vec![count(9)],
-        cues: held(),
-        ..Pass::default()
-    });
-    assert_eq!(queued_names(&inspector), ["Set", "Seal", "Set"]);
+    send(&mut inspector, &world, Pass::default());
+    send(
+        &mut inspector,
+        &world,
+        Pass {
+            sets: vec![count(9)],
+            cues: held(),
+            ..Pass::default()
+        },
+    );
+    assert_eq!(sent_names(), ["Set 0", "Set 1"]);
 }
 
 /// A link set belongs to its entity, whatever's picked as it's queued: here, one picked through
@@ -3951,14 +3915,18 @@ fn the_links_sets_wait_until_a_tick_makes_them() {
     assert!(!link.waiting());
     link.set(picked, "Transform", "translation", at(1.0));
     assert!(link.waiting(), "from the set");
-    inspector.queue(Pass::default());
+    send(&mut inspector, &world, Pass::default());
     link.set(picked, "Transform", "translation", at(2.0));
-    inspector.queue(Pass {
-        chosen: Some(Step::Undo),
-        ..Pass::default()
-    });
+    send(
+        &mut inspector,
+        &world,
+        Pass {
+            chosen: Some(Step::Undo),
+            ..Pass::default()
+        },
+    );
     assert!(link.waiting(), "until a tick");
-    Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+    apply(&mut inspector, &mut world);
     assert!(!link.waiting());
     assert_eq!(world.get::<Transform>(entity), Some(&Transform::IDENTITY));
     // A non-unit rotation, which the world refuses.
@@ -3994,10 +3962,14 @@ fn the_panel_draws_the_links_sets_from_the_frame_theyre_made() {
         path: "count".to_owned(),
         value: Value::UInt(n),
     };
-    inspector.queue(Pass {
-        sets: vec![count(9)],
-        ..Pass::default()
-    });
+    send(
+        &mut inspector,
+        &world,
+        Pass {
+            sets: vec![count(9)],
+            ..Pass::default()
+        },
+    );
     link.set(picked, "Everything", "count", Value::UInt(7));
     for time in 3..5 {
         let time = f64::from(time);
@@ -4047,8 +4019,8 @@ fn the_link_picks_a_living_entity_and_unpicks_for_any_other() {
     assert_eq!(link.picked(), Some(child_id));
 }
 
-/// A restored world, being another, drops the link's sets queued for the old world (those no
-/// pass has taken) and the pick it asked for.
+/// A restored world, being another, drops the link's sets no pass has taken and the pick it asked
+/// for. Those a pass took applied to the world they were made in.
 #[test]
 fn another_world_drops_what_the_link_asked_of_the_one_before() {
     let mut world = World::default();
@@ -4058,14 +4030,16 @@ fn another_world_drops_what_the_link_asked_of_the_one_before() {
     let ctx = crate::egui_context();
     let mut inspector = Inspector::default();
     let link = inspector.link();
-    Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+    update(&mut inspector, &world);
     let at = |x: f64| Value::DVec3(DVec3::new(x, 0.0, 0.0));
     link.set(picked, "Transform", "translation", at(1.0));
-    inspector.queue(Pass::default());
+    make(&mut inspector, &mut world, Pass::default());
+    let moved = world.get::<Transform>(entity).map(|at| at.translation);
+    assert_eq!(moved, Some(DVec3::new(1.0, 0.0, 0.0)));
     link.set(picked, "Transform", "translation", at(2.0));
     link.pick(Some(picked));
     world.clone_from(&snapshot);
-    Layer::tick(&mut inspector, &mut world, Tick { number: 1 });
+    update(&mut inspector, &world);
     assert!(!link.waiting() && link.pending().is_empty());
     assert_eq!(world.get::<Transform>(entity), Some(&Transform::IDENTITY));
     frame(&mut inspector, &mut world, &ctx, 1.0, Vec::new());
@@ -4082,20 +4056,28 @@ fn the_link_counts_the_undos_and_redos_asked_for() {
     inspector.pick(id(&world, entity));
     let link = inspector.link();
     assert_eq!(link.stepped(), 0);
-    inspector.queue(Pass {
-        chosen: Some(Step::Undo),
-        ..Pass::default()
-    });
-    assert_eq!(link.stepped(), 1);
-    inspector.queue(Pass {
-        cues: Cues {
-            step: Some(Step::Redo),
-            ..Cues::default()
+    send(
+        &mut inspector,
+        &world,
+        Pass {
+            chosen: Some(Step::Undo),
+            ..Pass::default()
         },
-        ..Pass::default()
-    });
+    );
+    assert_eq!(link.stepped(), 1);
+    send(
+        &mut inspector,
+        &world,
+        Pass {
+            cues: Cues {
+                step: Some(Step::Redo),
+                ..Cues::default()
+            },
+            ..Pass::default()
+        },
+    );
     assert_eq!(link.stepped(), 2);
-    inspector.queue(Pass::default());
+    send(&mut inspector, &world, Pass::default());
     assert_eq!(link.stepped(), 2, "a pass without a step");
     frame(
         &mut inspector,
@@ -4210,10 +4192,10 @@ fn a_create_through_the_link_makes_a_root_and_picks_it() {
     link.create(components);
     assert!(!link.idle(), "until a pass takes it");
     assert_eq!(link.creates().len(), 1);
-    inspector.queue(Pass::default());
-    assert_eq!(queued_names(&inspector), ["Set", "Create"]);
+    send(&mut inspector, &world, Pass::default());
+    assert_eq!(sent_names(), ["Set 0", "Create"]);
     assert!(link.creates().is_empty());
-    Layer::tick(&mut inspector, &mut world, Tick { number: 0 });
+    apply(&mut inspector, &mut world);
     let mut named = world.query::<(Entity, &Name)>();
     let rock = named.find_map(|(entity, name)| (name.0 == "Rock").then_some(entity));
     let rock = rock.expect("made");

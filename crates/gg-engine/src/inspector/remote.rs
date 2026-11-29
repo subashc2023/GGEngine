@@ -540,9 +540,6 @@ mod imp {
                             &Command::Unlink(id) => ("unlink", Some(id), None),
                             &Command::Reparent(id, _) => ("reparent", Some(id), None),
                             &Command::Rename(id, _) => ("rename", Some(id), None),
-                            Command::Set(..) | Command::Seal | Command::Step(_) => {
-                                unreachable!("the menus choose no sets, seals or steps")
-                            }
                         };
                         let (entity, parent) = (entity.map(display), parent.map(display));
                         warn!(
@@ -1157,9 +1154,6 @@ mod imp {
                                 value: Some(value(&Name(name.clone()).to_value())?),
                             },
                         },
-                        Command::Set(..) | Command::Seal | Command::Step(_) => {
-                            unreachable!("the menus choose no sets, seals or steps")
-                        }
                         Command::Delete(_) | Command::Duplicate(_) => {
                             unreachable!("matched above")
                         }

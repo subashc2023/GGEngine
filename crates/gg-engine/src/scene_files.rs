@@ -127,7 +127,7 @@ pub(crate) struct Open {
     /// Its file's author, one of the scene files'; `None` while untitled (after the tool API's
     /// `scene new`, or in a game with no start scene).
     pub(crate) author: Option<String>,
-    /// Owned entities its file's text doesn't hold: those clients' edits made into it, those a
+    /// Owned entities its file's text doesn't hold: those authors' edits made into it, those a
     /// save left out as gone, and those its file's saves took out of the text. Each once, in ID
     /// order; gone ones are kept, for an undo.
     pub(crate) made: Vec<EntityId>,

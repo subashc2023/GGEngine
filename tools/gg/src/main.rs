@@ -885,9 +885,10 @@ edited and its scene file. Without it, the answer's `note` says the world as edi
                 usage: "undo [--author <NAME>] [--force]",
                 summary: "Undo gg's last edit, or author NAME's, printing it, or `null` if there's none",
                 details: "\
-An author is an MCP client's name, `gg`, or a scene file's path, as `scenes/grid.ron`. An undo
-that would change what another author set since is refused and kept (`ops.overwrites`), naming
-them: undo theirs first, or `--force` it over theirs. What the game's ticks changed refuses nothing.
+An author is an MCP client's name, `gg`, a scene file's path, as `scenes/grid.ron`, or `inspector`,
+the game's own Inspector. An undo that would change what another author set since is refused and
+kept (`ops.overwrites`), naming them: undo theirs first, or `--force` it over theirs. What the
+game's ticks changed refuses nothing.
 ",
             },
             Help {

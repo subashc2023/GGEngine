@@ -1,4 +1,5 @@
-//! The overlays' state, kept file and flag, the tool API's checks, and the layer's key and clicks.
+//! The overlays' state, kept file and flag, the tool API's checks, and the layer's key, clicks and
+//! Inspector.
 
 use gg_api::{OverlayGroup, Overlays, Pass, Shown};
 use gg_renderer::Channel;
@@ -6,7 +7,7 @@ use gg_renderer::Channel;
 use super::DebugOverlays;
 use super::state::{self, Overlay, State, check, same};
 use crate::layer::Stack;
-use crate::{Context, Event, Key, Layer, MouseButton};
+use crate::{Context, Event, Key, Layer, MouseButton, Reflect, Transform};
 
 /// The names of the overlays `state` reports on.
 fn on(state: &State) -> Vec<String> {
@@ -227,9 +228,32 @@ fn a_click_picks_with_the_bar_open_and_entities_or_inspector_on() {
     assert!(stack.event(&mut cx, &click(true)).is_continue());
 }
 
+/// The layer's Inspector sends its edits for the run to apply between ticks, not as commands of
+/// the layer's, and takes what each did as the layer updates, its panels showing or not.
 #[test]
-fn the_layer_hands_on_the_inspectors_commands_for_recordings() {
-    let mut overlays = DebugOverlays::default();
-    let commands = overlays.commands().expect("the Inspector's commands");
-    assert_eq!(commands.len(), 0);
+fn the_layers_inspector_edits_through_the_run_and_hears_back_as_it_updates() {
+    let mut cx = Context::new(None);
+    let mut stack = Stack::default();
+    let overlays = DebugOverlays::default();
+    let link = overlays.inspector.link();
+    stack.push_overlay(overlays);
+    assert!(stack.commands_of(0).is_none(), "no commands to record");
+    cx.dev.overlays.set(Overlay::Entities, true);
+    link.create(vec![("Transform".into(), Transform::IDENTITY.to_value())]);
+    let egui = crate::egui_context();
+    let mut dock = crate::dock::Dock::new(None, crate::chrome::Chrome::Os, None, false, &[]);
+    let mut output = egui.run_ui(egui::RawInput::default(), |root| {
+        dock.begin(root);
+        stack.ui(&mut cx, &mut crate::Ui::new(root, &mut dock));
+        dock.end(root);
+    });
+    output.textures_delta.clear();
+    assert_eq!(cx.dev.authored.edits.len(), 1, "sent");
+    cx.dev.overlays.all_off();
+    stack.author(&mut cx);
+    stack.update(&mut cx, std::time::Duration::ZERO);
+    let made = cx.world().query::<(crate::Entity, &Transform)>().next();
+    let made = made.and_then(|(entity, _)| cx.world().id(entity));
+    assert!(made.is_some());
+    assert_eq!(link.picked(), made);
 }

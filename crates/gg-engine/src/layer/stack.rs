@@ -198,7 +198,7 @@ impl Stack {
     }
 
     /// Each layer's queued commands as values, bottom up: none for one that queues none, or whose
-    /// commands are edits ([`Commands::edits`], the Inspector's), which `play` doesn't hold.
+    /// commands are edits ([`Commands::edits`]), which `play` doesn't hold.
     #[cfg(feature = "dev")]
     pub(crate) fn queued(&mut self) -> Vec<Vec<Value>> {
         let values = |queue: &mut dyn Commands| (0..queue.len()).map(|i| queue.value(i)).collect();
@@ -538,6 +538,34 @@ impl Stack {
         }
     }
 
+    /// Applies the edits the game's own Inspectors made since ([`Authored`]), in order, between
+    /// ticks, each as [`offer`](Self::offer) does a client's: so a recording keeps it, it joins the
+    /// open scene, and it passes through a playing copy to the world as edited. A lockstep session
+    /// applies it at a tick to come. What each did waits in `cx` for the Inspectors' next update,
+    /// as do the edits of earlier frames a lockstep tick has applied since.
+    ///
+    /// [`Authored`]: crate::edits::Authored
+    #[cfg(feature = "dev")]
+    pub(crate) fn author(&mut self, cx: &mut Context) {
+        cx.dev.authored.done.clear();
+        if cx.dev.authored.edits.is_empty() && cx.dev.authored.offered.is_empty() {
+            return;
+        }
+        let offered = mem::take(&mut cx.dev.authored.offered);
+        for (ticket, tag) in offered {
+            match self.offered(ticket) {
+                Some((_, done)) => cx.dev.authored.done.push((tag, done)),
+                None => cx.dev.authored.offered.push((ticket, tag)),
+            }
+        }
+        for (tag, edit) in mem::take(&mut cx.dev.authored.edits) {
+            match self.offer(cx, edit, false) {
+                Offered::Now(done) => cx.dev.authored.done.push((tag, done)),
+                Offered::Later(ticket) => cx.dev.authored.offered.push((ticket, tag)),
+            }
+        }
+    }
+
     /// Applies the save of `author`'s scene file, now `text`, between ticks
     /// ([`scene_files::apply_save`]), or offers it in a lockstep session like
     /// [`offer`](Self::offer). It logs what it did.
@@ -665,10 +693,6 @@ impl Stack {
             recorder.start(&self.names, cx.world.stream_state());
         }
         self.tell_session(cx);
-        #[cfg(feature = "dev")]
-        {
-            cx.dev.sync_tested = self.sync_test.is_some();
-        }
         self.load(cx)?;
         #[cfg(feature = "dev")]
         cx.read_scenes();
@@ -703,10 +727,6 @@ impl Stack {
     ) -> Result<(u64, bool)> {
         let _zone = gg_core::zone!();
         self.tell_session(cx);
-        #[cfg(feature = "dev")]
-        {
-            cx.dev.sync_tested = self.sync_test.is_some();
-        }
         self.load(cx)?;
         cx.attached = true;
         // A joiner's textures go by its host's names, and its scripts and mods are its host's, as
@@ -885,9 +905,9 @@ impl Stack {
     /// API's `scene open` and `scene new`. Then every author's edits start afresh, since none could
     /// undo past it: the world is [renewed](World::renew), refusing every log's earlier entries;
     /// the authors' logs go; each layer's queue empties, as what it held was for the world before;
-    /// and each layer picks up from the world, bottom up, like [`stop`](Self::stop), so the
-    /// in-process Inspector drops its own. If `apply` is refused, its changes are undone and
-    /// nothing else changes.
+    /// and each layer picks up from the world, bottom up, like [`stop`](Self::stop), so the game's
+    /// own Inspector unpicks. If `apply` is refused, its changes are undone and nothing else
+    /// changes.
     ///
     /// Fails if `apply` does.
     #[cfg(feature = "dev")]

@@ -406,8 +406,8 @@ own lines.
   create, duplicate, delete, add, remove, set, reparent, and unlink, link or revert an instance
   ([ops.rs](crates/gg-engine/src/ecs/ops.rs)). An operation names entities by ID, checks everything
   before anything changes, and keeps what it takes out, typed, so an undo brings back what's opaque.
-  Each author, a client by its `hello` name or a scene file by its path, has its own log, so
-  several edit at once. A log undoes edits whole and merges a gesture's sets
+  Each author, a client by its `hello` name, a scene file by its path or the game's own Inspector
+  as `inspector`, has its own log, so several edit at once. A log undoes edits whole and merges a gesture's sets
   ([log.rs](crates/gg-engine/src/ecs/log.rs), [edits.rs](crates/gg-engine/src/edits.rs)). The
   world marks each field an edit sets with the log whose set it holds. An undo or redo that would
   change a field another author set since is refused and kept (`ops.overwrites`), until they undo
@@ -510,10 +510,8 @@ exactly one tick. Once the layers have attached, the world changes only at their
 `Context::world_mut` panics elsewhere, and a tick gets the world but no `Context`, so it goes by the
 world, its commands and its layer's setup, never by the frame's time, input or drawing. A replay
 runs the ticks with nothing between them, so a layer keeps between ticks only its setup and its
-queue. The Inspector's log is the exception, which a replay rebuilds from the recorded edits: its
-inverses hold typed columns tied to the world they were made in, so it can't be a component.
-Operations are authoring's commands: the Inspector's wait for its next tick, and the tool API's and
-scene files' apply between ticks.
+queue. Operations are authoring's commands, which apply between ticks: the tool API's, scene files'
+and the game's own Inspector's.
 
 ## Networking
 
@@ -547,10 +545,10 @@ starts none, as a recording holds a run alone or a session from its start.
   which `--sync-test` checks.
 - **Peers keep alike in time**: the one ahead runs its ticks slower, as GGPO's time sync has it.
   Otherwise a rollback peer ahead predicts far, and a lockstep peer ahead stalls at each jitter.
-- **Edits and patches are inputs too**: the tool API's edits, scene files' and scripts' saves,
-  `gg run`'s patches, and commands of a queue that edits (`Commands::edits`, the Inspector's). Each
-  applies once, at a tick run on both peers' inputs, so the authors' and the Inspector's logs undo
-  through a world taken back. The host alone watches scene files and scripts, and picks each
+- **Edits and patches are inputs too**: the tool API's and the game's own Inspector's edits, scene
+  files' and scripts' saves, `gg run`'s patches, and commands of a queue that edits
+  (`Commands::edits`). Each applies once, at a tick run on both peers' inputs, so the authors' logs
+  undo through a world taken back. The host alone watches scene files and scripts, and picks each
   patch's tick. So the host alone saves a scene: it writes the file and keeps nothing, and its
   watch sends the save to both peers as any other. Kept, the save would part the host's last
   applied text from the joiner's, and the next save would apply otherwise on each.

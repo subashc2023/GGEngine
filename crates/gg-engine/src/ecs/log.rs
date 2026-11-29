@@ -86,7 +86,7 @@ struct Entry {
 }
 
 impl Log {
-    /// An empty log that refusals name `name`, such as `` `gg` `` or `the Inspector`.
+    /// An empty log that refusals name `name`, such as `` `gg` ``.
     pub fn named(name: &str) -> Self {
         Log {
             name: Some(name.into()),

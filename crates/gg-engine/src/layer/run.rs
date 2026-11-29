@@ -318,12 +318,20 @@ impl Context {
         }
     }
 
-    /// Whether a SyncTest reruns each tick on a copy of the world (`--sync-test`,
-    /// [`Layer::swapped`]). The Inspector's tick then keeps its log as the tick started, for the
-    /// rerun.
+    /// What the game's own Inspector edits through: the world in place, author `author`'s log of
+    /// it, and the queue its edits go in for the run to apply.
     #[cfg(feature = "dev")]
-    pub(crate) fn sync_tested(&self) -> bool {
-        self.dev.sync_tested
+    pub(crate) fn authoring(
+        &mut self,
+        author: &str,
+    ) -> (
+        &World,
+        Option<&crate::ecs::Log>,
+        &mut crate::edits::Authored,
+    ) {
+        let mut logs = self.authors.logs(&self.world);
+        let log = logs.find(|&(name, _)| name == author).map(|(_, log)| log);
+        (&self.world, log, &mut self.dev.authored)
     }
 
     /// The player this run plays: 0 for a lockstep host (`--host`, [`host`](Self::host)), 1 for

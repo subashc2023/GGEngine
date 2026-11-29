@@ -12,8 +12,8 @@ use crate::reflect::{Ident, Shape, Type, Types, Value};
 /// A link to an [`Inspector`], from [`Inspector::link`]: another layer, such as a tool's handles
 /// in the game's view, picks and edits through it as the panels do.
 ///
-/// - Its sets and creates join the Inspector's commands: the next tick makes them and a recording
-///   keeps them. The Edit menu undoes and redoes them.
+/// - Its sets and creates are the Inspector's edits, which the run applies between ticks and a
+///   recording keeps. The Edit menu undoes and redoes them.
 /// - A gesture is the link's sets from the first to its [seal](Self::seal), of any fields and
 ///   entities. It is one edit.
 ///
@@ -35,7 +35,7 @@ pub(super) struct Linked {
     /// The sets, creates and seals made since the last pass, in order. A set is the latest of its
     /// field since the seal before it, at the place that latest came.
     pub(super) pending: Vec<Linking>,
-    /// Whether sets the Inspector has queued wait for its next tick.
+    /// Whether sets made through the link wait for the run to apply them.
     pub(super) queued: bool,
     /// Whether a remote Inspector, as of its last pass, has edits unsent or unanswered.
     pub(super) unanswered: bool,
@@ -118,8 +118,8 @@ impl InspectorLink {
         self.0.borrow_mut().pick = Some(Picking::Toggle(id));
     }
 
-    /// Sets field `path` of `entity`'s `component` to `value` at the Inspector's next tick, on
-    /// whatever `entity` is picked by then.
+    /// Sets field `path` of `entity`'s `component` to `value` as the run next applies the
+    /// Inspector's edits, between ticks.
     ///
     /// The set joins the link's gesture, which [`seal`](Self::seal) ends, so the Edit menu undoes
     /// a drag in one step.
@@ -129,7 +129,7 @@ impl InspectorLink {
     /// - Between two passes only the latest value of each field is kept, so a mouse reporting a
     ///   thousand moves a second doesn't set a thousand. A vector set whole and one of its
     ///   components keep their order.
-    /// - Until the tick, the Inspector panel draws the field as the set will make it.
+    /// - Until it applies, the Inspector panel draws the field as the set will make it.
     /// - A refusal shows and is logged like the panels'; one for a component `entity` lacks shows
     ///   above its components.
     ///
@@ -171,8 +171,9 @@ impl InspectorLink {
         }
     }
 
-    /// Creates a root with `components`, each a type's name and whole value, at the Inspector's
-    /// next tick, after the link's earlier sets and seals, like the Entity menu's Create Empty.
+    /// Creates a root with `components`, each a type's name and whole value, as the run next
+    /// applies the Inspector's edits, after the link's earlier sets and seals, like the Entity
+    /// menu's Create Empty.
     ///
     /// It ends the link's gesture and is one undo. The Inspector picks the new entity unless the
     /// pick changes first. A refusal shows above the components and is logged.
@@ -206,9 +207,9 @@ impl InspectorLink {
         }
     }
 
-    /// Whether a set made through the link is still waiting: until a tick makes or drops it
-    /// (refused, or of a world cleared, replaced or restored since). For a remote Inspector, until
-    /// a read after the game's answer shows it, or the game refuses it.
+    /// Whether a set made through the link is still waiting: until the run applies or refuses it,
+    /// or a world cleared, replaced or restored since drops it. For a remote Inspector, until a
+    /// read after the game's answer shows it, or the game refuses it.
     ///
     /// Until then, the caller draws the field as the value set.
     pub fn waiting(&self) -> bool {
@@ -224,8 +225,8 @@ impl InspectorLink {
     /// connection sends from then on reaches the game after all of them, as a save must. Unlike
     /// [`waiting`](Self::waiting), it doesn't wait for a read to show the answer.
     ///
-    /// The local Inspector has nothing unanswered: only a set or create awaiting its next pass
-    /// makes it not idle.
+    /// The local Inspector has nothing unanswered: the run applies its edits before it answers
+    /// any request. Only a set or create awaiting its next pass makes it not idle.
     pub fn idle(&self) -> bool {
         let linked = self.0.borrow();
         let edit = |linking: &Linking| !matches!(linking, Linking::Seal);

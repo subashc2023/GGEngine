@@ -157,8 +157,8 @@ pub trait Layer {
     /// as a copy of the world from the tick's start replaces the world, before the layers' ticks
     /// run again on it, each given back the commands it applied; and again as the world comes back.
     ///
-    /// The layer moves what it keeps by a world's [serial](World::serial) to the world in place, as
-    /// the Inspector moves its log, so its tick goes the same on the copy and on the world after.
+    /// The layer moves what it keeps by a world's [serial](World::serial) to the world in place, so
+    /// its tick goes the same on the copy and on the world after.
     /// What it keeps by entity IDs holds in both. It queues nothing: the engine fills its queue.
     /// The default does nothing, for a layer that keeps nothing by a world's serial.
     fn swapped(&mut self, _cx: &mut Context) {}
@@ -238,7 +238,7 @@ pub trait Commands {
     /// Checks that [`push`](Self::push) would queue the command `value` makes, without queuing it.
     /// A recording checks each command it records, so it holds none its replay would refuse. The
     /// default checks nothing, for a queue whose `push` takes every value its
-    /// [`value`](Self::value) gives, as the Inspector's does.
+    /// [`value`](Self::value) gives.
     ///
     /// Fails as `push` would.
     fn check(&self, value: &Value) -> Result<()> {
@@ -246,10 +246,10 @@ pub trait Commands {
         Ok(())
     }
 
-    /// Whether the commands are edits of the world, as the Inspector's are. A rollback session
-    /// (`--rollback`) applies them only at a tick it has both peers' inputs for, like edits from
-    /// outside the layers, so each applies once: what applies them logs them, and a tick run again
-    /// would log again. The default, `false`, is a game's, whose ticks go by the world, the tick
+    /// Whether the commands are edits of the world, kept in a log their layer undoes through. A
+    /// rollback session (`--rollback`) applies them only at a tick it has both peers' inputs for,
+    /// like edits from outside the layers, so each applies once: what applies them logs them, and
+    /// a tick run again would log again. The default, `false`, is a game's, whose ticks go by the world, the tick
     /// and their commands alone, and may run again.
     fn edits(&self) -> bool {
         false
@@ -601,9 +601,8 @@ pub(crate) struct Dev {
     pub(crate) scripts: crate::luau::Files,
     /// The world as edited, while a copy plays in its place ([`Stack::play`]).
     pub(crate) edited: Option<Edited>,
-    /// Whether a SyncTest runs each tick again (`--sync-test`), as the layers attach or pick up
-    /// from a restore.
-    sync_tested: bool,
+    /// The edits the game's own Inspectors made, which the run applies as a frame starts.
+    pub(crate) authored: crate::edits::Authored,
     /// Another process's game's frames, as [`show_frame_times`](Context::show_frame_times) gave
     /// them, and the number of the last.
     pub(crate) game_perf: Option<(Perf, u64)>,
@@ -637,7 +636,7 @@ impl Dev {
             hot_reload: None,
             scripts: crate::luau::Files::default(),
             edited: None,
-            sync_tested: false,
+            authored: crate::edits::Authored::default(),
             game_perf: None,
             embeds_game: false,
             game_max_fps: None,
