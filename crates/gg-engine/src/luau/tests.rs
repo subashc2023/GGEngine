@@ -4,7 +4,7 @@ use gg_core::math::DVec3;
 use gg_core::math::{Quat, Vec3, libm};
 use mlua::Value as Lua_;
 
-use super::api::{PARAMS, PRINTED, printed};
+use super::api::{NAMES, PRINTED, printed};
 use super::compile::check;
 use super::fields::{handle, set};
 #[cfg(feature = "dev")]
@@ -1245,8 +1245,8 @@ fn a_script_sets_its_entity_s_state_machine_s_parameters() {
     // A call refused for its value keeps no name; those past the checks are kept, including the
     // missing parameter's.
     let host = host.host.borrow();
-    let params = host.shared.params.borrow();
-    let kept: Vec<&str> = params.iter().map(|(_, name)| name.as_str()).collect();
+    let names = host.shared.names.borrow();
+    let kept: Vec<&str> = names.iter().map(|(_, name)| &**name).collect();
     assert_eq!(kept, ["speed", "pounce", "grounded", "height"]);
 }
 
@@ -1292,7 +1292,7 @@ fn names_past_those_a_vm_keeps_set_their_parameters_too() {
         let set = machine.param(&format!("p{i}"));
         assert_eq!(set, Some(ParamValue::Float(i as f32)), "p{i}");
     }
-    assert_eq!(host.host.borrow().shared.params.borrow().len(), PARAMS);
+    assert_eq!(host.host.borrow().shared.names.borrow().len(), NAMES);
 }
 
 /// Keeps what `tostring` and `string.format`'s `%*` write of a table, function, thread, buffer

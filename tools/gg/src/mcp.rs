@@ -896,7 +896,8 @@ const TOOLS: &[Tool] = &[
                       writing over nothing, its root at its origin, and links the entity to it as \
                       one edit, which `undo` unlinks, leaving the file; its entities keep their \
                       IDs. Answers the prefab's path from the asset root and its name, its asset \
-                      ID.",
+                      ID. A run started afresh has it only where code loads it \
+                      (`Context::add_prefab`) or a scene names it.",
         properties: || {
             json!({
                 "id": entity(),

@@ -232,7 +232,7 @@ fn fail(code: &'static str, message: String) -> mlua::Error {
 }
 
 /// `script.bad_argument`: argument `what` is `got`, not `expected`.
-fn argument(what: &str, expected: &str, got: &Lua_) -> mlua::Error {
+pub(super) fn argument(what: &str, expected: &str, got: &Lua_) -> mlua::Error {
     let message = format!("{what} is {expected}, not a {}", got.type_name());
     fail("script.bad_argument", message)
 }

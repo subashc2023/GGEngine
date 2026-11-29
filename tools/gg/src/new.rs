@@ -282,9 +282,10 @@ camera and lights its world; `fps` is 3D too. Scenes name the engine's shapes as
 navigation, sounds and music, particles, prefabs, tweens and models' clips. Animation and
 navigation move only at ticks where a layer runs `step_animation` and `step_navigation`.
 
-Scripts and UI files reload as they're saved, but a new one does nothing until code loads it. A
-script's component can ride on a Rust one (`gg.declare`'s `on`), as Rust keeps what scripts can't
-reach, such as finding entities.
+Scripts and UI files reload as they're saved, but a new one does nothing until code loads it. So
+does a prefab, past the run that saved it, even one a script spawns by path. A script's component
+can ride on a Rust one (`gg.declare`'s `on`), as Rust keeps what scripts can't reach, such as input
+and a UI's values.
 
 `gg`, the engine's command-line tool, runs here as in the engine's workspace: `gg run` runs the game
 supervised, reloading it as it's edited; `gg check` runs it headless; `gg ship` lays it out as it

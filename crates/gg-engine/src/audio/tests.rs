@@ -217,7 +217,33 @@ fn a_worlds_queue_empties_as_its_sounds_play() {
         assert_eq!(world.sounds_queued().count(), 0);
     }
     let queue = world.resource::<Queue>().expect("the queue");
-    assert!(queue.0.capacity() >= 2 && audio.queued.capacity() >= 2);
+    assert!(queue.sounds.capacity() >= 2 && audio.queued.capacity() >= 2);
+}
+
+/// A sound queued by name plays as the one added under it, and one no sound has plays nothing,
+/// warned of once; a tick rollback runs again plays a named sound once.
+#[test]
+fn sounds_queued_by_name_play_as_the_sound_added_so() {
+    let mut audio: Audio = Audio::default();
+    let chime = audio.add("chime", silence(480));
+    let mut world = World::default();
+    for _ in 0..2 {
+        world.play_named("chime".into(), Place::Nowhere);
+        world.play_named("nope".into(), Place::At(DVec3::X));
+        audio.play_queued(&mut world);
+        let queue = world.resource::<Queue>().expect("the queue");
+        assert_eq!(
+            (queue.named().count(), world.sounds_queued().count()),
+            (0, 0)
+        );
+    }
+    assert_eq!(audio.unknown, [Arc::<str>::from("nope")]);
+    let mut played = Vec::new();
+    for _ in 0..2 {
+        world.play_named("chime".into(), Place::Nowhere);
+        audio.play_queued_again(&mut world, &mut played);
+        assert_eq!(played, [chime]);
+    }
 }
 
 /// A run without an output, as headless, logs each sound and music it starts all the same, so an

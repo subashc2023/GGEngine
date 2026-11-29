@@ -1,21 +1,25 @@
-//! The rest of what scripts call: `print`, `tostring`, casts, paths, tweens, clips, params.
+//! The rest of what scripts call: `print`, `tostring`, casts, paths, tweens, clips, params,
+//! sounds.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use gg_core::Error;
 use gg_core::math::{Quat, Vec2, Vec3, Vec4};
 use mlua::{Function, LightUserData, Lua, LuaString, Table, Value as Lua_, Vector};
 use tracing::info;
 
+#[cfg(doc)]
+use super::Mods;
 use super::fields::{
     bits, entity_of, field_of, handle, missing, named, quat_of, reaching, vec3_of, vector3_of,
 };
-#[cfg(doc)]
-use super::{Mods, Shared};
-use super::{denied, entities, shared};
+use super::{Shared, denied, entities, shared};
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
-use crate::{Cast, Curve, Ease, Hit3D, ParamValue, Playback, Shape3D, Tween, TweenValue, World};
+use crate::{
+    Cast, Curve, Ease, Hit3D, ParamValue, Place, Playback, Shape3D, Tween, TweenValue, World,
+};
 
 /// The most bytes of a printed line, past which it's cut, saying so. Without it a mod's lines,
 /// each up to its VM's memory, could fill the log.
@@ -185,10 +189,27 @@ fn cast(
     })
 }
 
-/// The most parameter names a VM keeps for `gg.set_param` ([`Shared`]'s `params`). Far more than a
-/// game's state machines name, few enough that a linear search is cheap and that names a script
-/// gives without end hold little.
-pub(super) const PARAMS: usize = 64;
+/// The most names a VM keeps for the calls that take one ([`Shared`]'s `names`). Far more than a
+/// game's scripts name, few enough that a linear search is cheap and that names a script gives
+/// without end hold little.
+pub(super) const NAMES: usize = 64;
+
+/// The text of `name`, which a call was given: kept among the first [`NAMES`] names, which a call
+/// naming one again finds by the interned string's address without allocating.
+///
+/// Fails as mlua does for a string that isn't UTF-8.
+pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str>> {
+    let mut names = shared.names.borrow_mut();
+    let at = name.to_pointer();
+    if let Some((_, text)) = names.iter().find(|(held, _)| held.to_pointer() == at) {
+        return Ok(text.clone());
+    }
+    let text: Arc<str> = Arc::from(&*name.to_str()?);
+    if names.len() < NAMES {
+        names.push((name.clone(), text.clone()));
+    }
+    Ok(text)
+}
 
 /// `gg.find_path(from, to)`: [`World::find_path`]'s corners as an array of vectors, or nil. A mod
 /// needs `read` of the whole world: the navmesh tells where every static collider is.
@@ -361,22 +382,8 @@ pub(super) fn set_param(
                 )));
             }
         };
-        let mut params = shared.params.borrow_mut();
-        let at = name.to_pointer();
-        let known = params.iter().position(|(held, _)| held.to_pointer() == at);
-        let unheld;
-        let name = match known {
-            Some(known) => params[known].1.as_str(),
-            None if params.len() < PARAMS => {
-                let text = name.to_str()?.to_owned();
-                params.push((name, text));
-                params[params.len() - 1].1.as_str()
-            }
-            None => {
-                unheld = name.to_str()?;
-                &*unheld
-            }
-        };
+        let name = text_of(shared, &name)?;
+        let name = &*name;
         let mut world = shared.world.borrow_mut();
         let set = world.set_param(entity, name, value);
         set.map_err(|error| {
@@ -386,6 +393,38 @@ pub(super) fn set_param(
             );
             mlua::Error::external(Error::new(error.code(), message))
         })
+    })
+}
+
+/// `gg.play_sound(name, at)`: [`World::play_named`] from `at`, an entity, a point or nowhere (nil
+/// or `gg.entity`). What plays never feeds the world, so a mod needs nothing to play a sound.
+pub(super) fn play_sound(_: &Lua, (name, at): (Lua_, Lua_)) -> mlua::Result<()> {
+    shared(|shared| {
+        entities::ticking(shared, "plays sounds")?;
+        let Lua_::String(name) = name else {
+            return Err(entities::argument(
+                "`gg.play_sound`'s name",
+                "a sound's name",
+                &name,
+            ));
+        };
+        let place = match at {
+            Lua_::Nil => Place::Nowhere,
+            Lua_::LightUserData(data) if bits(data) == 0 => Place::Nowhere,
+            Lua_::LightUserData(data) => Place::On(entity_of(data)?),
+            Lua_::Vector(at) => Place::At(vec3_of(at).as_dvec3()),
+            other => {
+                let expected = "an entity, a vector or nil";
+                return Err(entities::argument(
+                    "`gg.play_sound`'s place",
+                    expected,
+                    &other,
+                ));
+            }
+        };
+        let name = text_of(shared, &name)?;
+        shared.world.borrow_mut().play_named(name, place);
+        Ok(())
     })
 }
 

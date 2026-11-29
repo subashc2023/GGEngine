@@ -12,6 +12,7 @@ mod decode;
 pub(crate) use decode::{Encoded, decode, read_music};
 
 use std::mem;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gg_core::math::libm::log10f;
@@ -163,10 +164,25 @@ fn position(world: &World, entity: Entity) -> Option<DVec3> {
     Some(pose.matrix.translation)
 }
 
-/// The sounds a world's ticks queued ([`World::play_sound`]). A resource, empty between ticks, so
-/// no snapshot holds one; no hash, recording or scene reads it.
+/// The sounds a world's ticks queued: by handle ([`World::play_sound`]), and by the name a layer
+/// added one as, as scripts do. A resource, empty between ticks, so no snapshot holds one; no hash,
+/// recording or scene reads it.
 #[derive(Clone, Default)]
-pub(crate) struct Queue(Vec<(Sound, Spot)>);
+pub(crate) struct Queue {
+    sounds: Vec<(Sound, Spot)>,
+    /// Each name shared with the VM that queued it, so a queue allocates nothing for it.
+    named: Vec<(Arc<str>, Spot)>,
+}
+
+impl Queue {
+    /// The sounds queued by name, with where from.
+    #[cfg(test)]
+    pub(crate) fn named(&self) -> impl Iterator<Item = (&str, Place)> {
+        self.named
+            .iter()
+            .map(|(name, spot)| (&**name, spot.place()))
+    }
+}
 
 impl World {
     /// Queues `sound` to play from `place` once the tick has run, in a run that plays sound
@@ -177,18 +193,32 @@ impl World {
     /// it allocates nothing.
     pub fn play_sound(&mut self, sound: Sound, place: Place) {
         let spot = Spot::new(place, self);
-        match self.resource_mut::<Queue>() {
-            Some(queue) => queue.0.push((sound, spot)),
-            None => {
-                self.insert_resource(Queue(vec![(sound, spot)]));
-            }
-        }
+        self.queue().sounds.push((sound, spot));
     }
 
-    /// The sounds queued and not yet played: for tests that call a game's ticks directly.
+    /// Queues the sound a layer added as `name` ([`Context::add_sound`](crate::Context::add_sound))
+    /// to play from `place`, as [`play_sound`](Self::play_sound) does, for scripts. A name no sound
+    /// has plays nothing, warning `audio.no_sound` once per name as the queue plays, so the tick,
+    /// which never reads what plays, runs alike in runs with and without the sound.
+    pub(crate) fn play_named(&mut self, name: Arc<str>, place: Place) {
+        let spot = Spot::new(place, self);
+        self.queue().named.push((name, spot));
+    }
+
+    /// Gives the world a queue if it has none.
+    fn queue(&mut self) -> &mut Queue {
+        if self.resource::<Queue>().is_none() {
+            self.insert_resource(Queue::default());
+        }
+        self.resource_mut::<Queue>().expect("inserted")
+    }
+
+    /// The sounds queued by handle and not yet played: for tests that call a game's ticks directly.
     #[doc(hidden)]
     pub fn sounds_queued(&self) -> impl Iterator<Item = (Sound, Place)> + '_ {
-        let queued = self.resource::<Queue>().map_or(&[][..], |queue| &queue.0);
+        let queued = self
+            .resource::<Queue>()
+            .map_or(&[][..], |queue| &queue.sounds);
         queued.iter().map(|&(sound, spot)| (sound, spot.place()))
     }
 }
@@ -235,6 +265,8 @@ pub(crate) struct Audio<B: Backend = CpalBackend> {
     queued: Vec<(Sound, Spot)>,
     /// Whether the mixer was full as the last sound started, so it warns once as it fills.
     full: bool,
+    /// The names queued that no sound has, each warned of once.
+    unknown: Vec<Arc<str>>,
     playback: Playback,
 }
 
@@ -250,6 +282,7 @@ impl<B: Backend> Default for Audio<B> {
             listener: None,
             queued: Vec::new(),
             full: false,
+            unknown: Vec::new(),
             playback: Playback::default(),
         }
     }
@@ -520,7 +553,8 @@ impl<B: Backend> Audio<B> {
         let Some(queue) = world.resource_mut::<Queue>() else {
             return;
         };
-        mem::swap(&mut queue.0, &mut self.queued);
+        self.resolve(queue);
+        mem::swap(&mut queue.sounds, &mut self.queued);
         let mut queued = mem::take(&mut self.queued);
         for (sound, spot) in queued.drain(..) {
             self.start(sound, spot, world);
@@ -535,7 +569,8 @@ impl<B: Backend> Audio<B> {
         let Some(queue) = world.resource_mut::<Queue>() else {
             return;
         };
-        let mut queued = mem::take(&mut queue.0);
+        self.resolve(queue);
+        let mut queued = mem::take(&mut queue.sounds);
         let mut before = played.clone();
         for &(sound, spot) in &queued {
             match before.iter().position(|&was| was == sound) {
@@ -551,7 +586,31 @@ impl<B: Backend> Audio<B> {
         queued.clear();
         // Kept for its memory.
         if let Some(queue) = world.resource_mut::<Queue>() {
-            queue.0 = queued;
+            queue.sounds = queued;
+        }
+    }
+
+    /// Moves the sounds `queue` holds by name among those it holds by handle, leaving out names
+    /// no sound has, each warning `audio.no_sound` the first time.
+    fn resolve(&mut self, queue: &mut Queue) {
+        for (name, spot) in queue.named.drain(..) {
+            match self.sounds.iter().position(|(held, _)| **held == *name) {
+                Some(at) => {
+                    let index = u32::try_from(at).expect("fewer than 2³² sounds");
+                    queue.sounds.push((Sound(index), spot));
+                }
+                None if self.unknown.contains(&name) => {}
+                None => {
+                    let names: Vec<&str> = self.sounds.iter().map(|(held, _)| &**held).collect();
+                    warn!(
+                        code = "audio.no_sound",
+                        sound = &*name,
+                        "No sound was added as {name:?}, so it plays nothing: the sounds are \
+                         {names:?}"
+                    );
+                    self.unknown.push(name);
+                }
+            }
         }
     }
 

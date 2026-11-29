@@ -71,7 +71,8 @@ Each phase's milestones, and what each deferred, are in git history.
   in one process, its towers' numbers tuned in a script mid-wave, every script and UI save
   reloading in under 0.3 s; then `gg wait` telling the game's warnings since the last, headless
   runs logging their sounds, prefab saves making their folders, and the prelude's models, nav
-  agents and UI events (2026-11-29)
+  agents and UI events; and scripts finding entities by component and by name, and playing sounds
+  by name (2026-11-29)
 
 ## Open
 
@@ -242,7 +243,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Scripts: `has` a component, find by `Name`, reading strings, input, random numbers from the world, a machine's state; create and destroy hooks | A script needs it |
+| Scripts: reading strings, input, random numbers from the world, a machine's state, setting a UI's values; create and destroy hooks | A script needs it |
 | Calls into a script with arguments, or events scripts hook | A game hands a script what happened, as the card demo encodes plays in a field |
 | A tick's budget for all of a game's script calls, or one by time in development builds | A runaway script's crawl gets in the way |
 | luau-lsp type definitions, and debugging over DAP (`gg dap`) | Someone works on scripts in a code editor |

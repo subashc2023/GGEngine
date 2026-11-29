@@ -1074,8 +1074,9 @@ plays follows from the world, and never feeds it.
 
 - **Ticks queue sounds in the world** (`World::play_sound`), which the engine plays and empties
   once each tick has run. So no snapshot, hash, recording or scene holds one, and each lockstep peer
-  plays what its own ticks queue. Layers play their UI's sounds as they update
-  (`Context::play_sound`).
+  plays what its own ticks queue. Scripts queue them by the name a layer added them as, which the
+  engine finds as it plays, so a name no sound has never fails a tick. Layers play their UI's sounds
+  as they update (`Context::play_sound`).
 - **Sounds decode whole as they load; music streams**, held in memory as compressed as its file
   is, so a long piece takes little memory and a play never reads the disk. Layers play one music at
   a time. Ticks play none: a layer that reads the world as it updates plays what the world calls

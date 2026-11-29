@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use std::ffi::c_int;
 use std::path::Path;
 use std::rc::{Rc, Weak};
-#[cfg(feature = "dev")]
 use std::sync::Arc;
 use std::{io, ptr};
 
@@ -23,7 +22,7 @@ use crate::reflect::{Ident, Type, Value};
 use crate::{Context, Entity, Tick, World};
 
 #[cfg(doc)]
-use api::PARAMS;
+use api::NAMES;
 #[cfg(doc)]
 use fields::handle_of;
 
@@ -35,6 +34,7 @@ mod contacts;
 mod debugger;
 mod entities;
 mod fields;
+mod finding;
 // Luau's interrupt and debugger hooks, which mlua reaches only through its raw API: this module
 // alone may use unsafe code.
 #[allow(unsafe_code)]
@@ -100,14 +100,17 @@ const BUDGET: u32 = 1_000_000;
 /// `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.alive` change the world at once. What
 /// they give an entity, or spawn, starts this VM's scripts on it at the next tick; another VM's
 /// scripts that run later in the tick, a mod's, run them as they come. A chunk calls none of them,
-/// nor `gg.tween`, `gg.play` or `gg.set_param`, and writes no field (`script.loading`): it runs
-/// again as a lockstep joiner loads it. Failures keep the engine's codes, such as `ecs.no_entity`
-/// for a despawned entity and `script.bad_argument` for an argument of another kind.
+/// nor `gg.tween`, `gg.play`, `gg.set_param` or `gg.play_sound`, and writes no field
+/// (`script.loading`): it runs again as a lockstep joiner loads it. Failures keep the engine's
+/// codes, such as `ecs.no_entity` for a despawned entity and `script.bad_argument` for an argument
+/// of another kind.
 ///
 /// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` do as
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
-/// [`World::play`] and [`World::set_param`] do. A `gg.set_param` call allocates nothing once its VM
-/// has been given the parameter's name, among the first 64 it's given.
+/// [`World::play`] and [`World::set_param`] do. `gg.each`, `gg.has` and `gg.find` find entities by
+/// component and by [`Name`](crate::Name), ordered by ID. `gg.play_sound` queues a sound by the
+/// name a layer added it as, as [`World::play_sound`] queues one by handle. Calls that take a name
+/// allocate nothing once their VM has been given it, among the first 64 names it's given.
 ///
 /// Scripts run alike on every platform, as the simulation must (docs/LUAU.md's sandbox lists what
 /// is gone or checked):
@@ -240,10 +243,13 @@ struct Shared {
     budget: Cell<u32>,
     /// `None` for a game's own scripts, which reach everything.
     held: Option<Held>,
-    /// The first [`PARAMS`] names scripts gave `gg.set_param`: the Luau string (held so its
-    /// address stays its own) and its text. A call naming one again finds the text by the interned
-    /// string's address; reading a Luau string's text through mlua allocates.
-    params: RefCell<Vec<(LuaString, String)>>,
+    /// The first [`NAMES`] names scripts gave calls that take one (`gg.set_param`, `gg.each`,
+    /// `gg.play_sound`…): the Luau string (held so its address stays its own) and its text. A call
+    /// naming one again finds the text by the interned string's address; reading a Luau string's
+    /// text through mlua allocates.
+    names: RefCell<Vec<(LuaString, Arc<str>)>>,
+    /// The entities `gg.each` lists, kept for its memory.
+    found: RefCell<Vec<Entity>>,
     /// What the scripts gave entities this run, which no tick runs for until they run again
     /// ([`entities`]): each spawned entity with `None`, each given component with its type and
     /// those riding on it. Never iterated, so its order counts for nothing; cleared in place, so it

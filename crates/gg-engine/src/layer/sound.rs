@@ -20,8 +20,8 @@ impl Context {
     /// into memory. Ticks queue it with [`World::play_sound`]; layers play it with
     /// [`play_sound`](Self::play_sound).
     ///
-    /// `name` names it in errors and the log; the add logs `asset.sound_loaded` at the debug level,
-    /// with its time. A file added again, by any form of its path, gives the first sound. In a
+    /// `name` names it in errors and the log, and to scripts, whose `gg.play_sound` plays it by
+    /// name. The add logs `asset.sound_loaded` at the debug level, with its time. A file added again, by any form of its path, gives the first sound. In a
     /// development run serving the tool API, it decodes again as its file changes, playing the new
     /// file from its next play; a change that doesn't decode warns and keeps the old.
     ///

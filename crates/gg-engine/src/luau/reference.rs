@@ -13,7 +13,7 @@ use crate::grant::Grant;
 const REFERENCE: &str = include_str!("../../../../docs/LUAU.md");
 
 /// The sources whose diagnostic codes a script or mod load can see.
-const SOURCES: [&str; 9] = [
+const SOURCES: [&str; 10] = [
     include_str!("mod.rs"),
     include_str!("api.rs"),
     include_str!("compile.rs"),
@@ -22,6 +22,7 @@ const SOURCES: [&str; 9] = [
     include_str!("mods.rs"),
     include_str!("entities.rs"),
     include_str!("contacts.rs"),
+    include_str!("finding.rs"),
     include_str!("../grant.rs"),
 ];
 

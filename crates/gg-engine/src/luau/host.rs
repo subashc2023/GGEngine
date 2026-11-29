@@ -13,8 +13,8 @@ use mlua::{
 use tracing::{info, warn};
 
 use super::api::{
-    cast_box, cast_capsule, cast_ray, cast_sphere, find_path, play, print, set_param, tween,
-    unit_axis, written,
+    cast_box, cast_capsule, cast_ray, cast_sphere, find_path, play, play_sound, print, set_param,
+    tween, unit_axis, written,
 };
 use super::compile::{compiled, compiler};
 #[cfg(feature = "dev")]
@@ -24,7 +24,7 @@ use super::fields::{
 };
 use super::{
     BUDGET, Chunk, Declaring, Field, Held, Host, Loaded, Loading, SHARED, Shared, contacts,
-    entities, hooks,
+    entities, finding, hooks,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -67,7 +67,8 @@ impl Host {
                 loading: RefCell::new(None),
                 budget: Cell::new(BUDGET),
                 held,
-                params: RefCell::new(Vec::new()),
+                names: RefCell::new(Vec::new()),
+                found: RefCell::new(Vec::new()),
                 fresh: RefCell::new(HashSet::new()),
                 #[cfg(feature = "dev")]
                 hooked: debugger::Hooked::new(lua.clone()),
@@ -185,8 +186,10 @@ impl Host {
         gg.raw_set("tween", lua.create_function(tween)?)?;
         gg.raw_set("play", lua.create_function(play)?)?;
         gg.raw_set("set_param", lua.create_function(set_param)?)?;
+        gg.raw_set("play_sound", lua.create_function(play_sound)?)?;
         contacts::install(&lua, &gg)?;
         entities::register(&lua, &gg)?;
+        finding::install(&lua, &gg)?;
         gg.set_readonly(true);
         globals.raw_set("gg", gg)?;
         lua.sandbox(true)?;

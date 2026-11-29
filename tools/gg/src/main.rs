@@ -864,7 +864,8 @@ Writes the prefab and its ID file at PATH, in a folder under the asset root that
 made if missing, or in `prefabs` named after the entity, writing over nothing; and links ENTITY to
 it as one edit, which `undo` unlinks, leaving the file. Its entities keep their IDs. While a copy
 plays, it saves them as the world as edited has them. Prints the prefab's path and name. ENTITY is
-an ID or a name, as `entity` takes it.
+an ID or a name, as `entity` takes it. The run that saves it has it loaded; a run started afresh has
+it only where code loads it (`Context::add_prefab`) or a scene names it, as a script's spawn needs.
 ",
             },
             Help {

@@ -33,8 +33,8 @@ Lifecycle, in order:
    `gg.component` finds only types already registered, so a game registers its Rust component
    types before it loads a script that names them, else `script.bad`. The chunk runs
    again where its changes are already made, so `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`,
-   `gg.tween`, `gg.play`, `gg.set_param` and field writes fail in it with `script.loading`,
-   refusing the script. Once it has run, every table it keeps, globals included, is frozen; a
+   `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound` and field writes fail in it with
+   `script.loading`, refusing the script. Once it has run, every table it keeps, globals included, is frozen; a
    chunk that keeps a coroutine or a buffer is refused (`script.state`). Keep state in
    components' fields.
 3. **`tick(entity, dt)`.** The only hook, optional; anything but a function is `script.bad`. It
@@ -62,7 +62,7 @@ Lifecycle, in order:
 | vector | Luau's native four-wide `vector`, `vector.create(x, y, z, w)`, w optional. A `Vec2` reads as `(x, y, 0, 0)` and writes from `x`, `y`; a `Vec3` as `(x, y, z, 0)`; a `Vec4` whole. A `DVec3` position, such as a `Transform`'s `translation`, reads as a `Vec3`, each part rounded to the nearest `f32`, and writes from `x`, `y`, `z` as they are. So positions, the casts' included, step 2 mm at 16 km from the origin and 6 cm at 1,000 km. `vector.angle` is gone. |
 | quaternion | A vector `(x, y, z, w)`, as `gg.quat` makes. Identity is `(0, 0, 0, 1)`. |
 
-Strings, enums, structs and lists are fields scripts can't reach: they have no handle. A script can still give a string field as it makes a component (`gg.spawn`, `gg.add`).
+Strings, enums, structs and lists are fields scripts can't reach: they have no handle. A script can still give a string field as it makes a component (`gg.spawn`, `gg.add`), and find an entity by its `Name` (`gg.find`).
 
 ## Components and fields
 
@@ -99,7 +99,7 @@ component:
 
 | Call | Returns | Does |
 | :- | :- | :- |
-| `gg.spawn(components?, options?)` | entity | Spawns an entity. `components` maps type name to a table of fields; a tuple struct's are `0`, `1`, and so on, and a tuple struct of one field also takes that field's value bare: `{ Name = "Lift", Tint = vector.create(1, 0, 0, 1) }`. `options`: `parent = entity` makes it that entity's last child; `prefab = "id or path"` spawns that prefab's instance with it as the root, the components given replacing the prefab's, and `Transform` the identity if not given (`asset.no_prefab`). Any other option is `script.bad_option`. |
+| `gg.spawn(components?, options?)` | entity | Spawns an entity. `components` maps type name to a table of fields; a tuple struct's are `0`, `1`, and so on, and a tuple struct of one field also takes that field's value bare: `{ Name = "Lift", Tint = vector.create(1, 0, 0, 1) }`. `options`: `parent = entity` makes it that entity's last child; `prefab = "id or path"` spawns that prefab's instance with it as the root, the components given replacing the prefab's, and `Transform` the identity if not given. The prefab must be one the game loaded, by Rust's `Context::add_prefab` or a scene naming it, else `asset.no_prefab`. Any other option is `script.bad_option`. |
 | `gg.despawn(entity)` | | Despawns it and its descendants. |
 | `gg.add(entity, component, fields?)` | | Gives it a component it hasn't (`reflect.has_component`). `fields` is a table, or for a tuple struct of one field that field's value. |
 | `gg.remove(entity, component)` | | Takes the component away (`reflect.missing_component`). |
@@ -107,6 +107,32 @@ component:
 
 ```lua
 local kid = gg.spawn({ Transform = { translation = p }, Spin = {} }, { parent = entity })
+```
+
+## Finding entities
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.each(component)` | `{ entity, ... }` | The living entities with component type `component`, a Rust type or a script's, ordered by ID. Allocates the array. |
+| `gg.has(entity, component)` | boolean | Whether `entity` has component type `component`; false for a despawned entity, `gg.entity` and nil. |
+| `gg.find(name)` | entity or nil | The living entity whose `Name` is `name`, the one with the least ID of several, or nil. |
+
+IDs order entities alike on every peer, in a replay and after a restart, whatever components they
+gained. A type there isn't is `reflect.unknown_type`, and a name that isn't a string
+`script.bad_argument`. `gg.has` and `gg.find` allocate nothing once their VM has been given the
+name, among the first 64 names it's given.
+
+```lua
+local Transform = gg.component("Transform")
+
+local function nearest(from)
+    local found, best = nil, math.huge
+    for _, enemy in gg.each("Enemy") do
+        local d = vector.magnitude(enemy[Transform.translation] - from)
+        if d < best then found, best = enemy, d end
+    end
+    return found
+end
 ```
 
 ## Math
@@ -169,6 +195,17 @@ scripts: a game `gg new` made doesn't, until its layer's tick calls it.
 ```lua
 gg.tween(entity, Shard.angle, 3.14, 0.5, { curve = "Back", ease = "Out", playback = "PingPong" })
 ```
+
+## Sound
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.play_sound(name, at?)` | | Plays the sound a layer added as `name` (Rust's `Context::add_sound`) once the tick has run. It plays from `at`: an entity, which it follows; a vector, a point; or nowhere, for nil or `gg.entity`, like a UI's sounds. |
+
+What plays never feeds the world, so a tick runs alike with or without sound, headless included.
+So a name no sound has plays nothing and doesn't fail: it warns `audio.no_sound` once, listing the
+sounds. A call allocates nothing once its VM has been given the name, among the first 64 names it's
+given. Each sound started logs `Sound started` at the debug level.
 
 ## The sandbox
 
@@ -236,6 +273,9 @@ What a mod's scripts need:
 | `gg.spawn` | `write` of some type, and of each type it gives; with no components, under a `parent`, or of a `prefab`, `write` of the whole world |
 | `gg.despawn` | `write` of the whole world |
 | `gg.cast_ray`, `gg.cast_sphere`, `gg.cast_box`, `gg.cast_capsule`, `gg.find_path`, `gg.contacts`, `gg.contact_events` | `read` of the whole world |
+| `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
+| `gg.find` | `read:Name` |
+| `gg.play_sound` | nothing: what plays never feeds the world |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
 | `gg.play` | `write:Animator` |
 | `gg.set_param` | `write:AnimationStates` |
@@ -261,7 +301,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.renamed` | a reload declares another component name |
 | `script.unknown` | a reload of a path no layer loaded |
 | `script.loading` | a call that changes the world, field writes included, in a chunk |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` or `gg.alive`, or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find` or `gg.play_sound`, or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn` |
 | `script.error` | warn, once per script until it reloads: a tick failed. Carries `script`, `entity` and `cause`, the code of the engine's error it failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |
