@@ -407,14 +407,16 @@ own lines.
   ([ops.rs](crates/gg-engine/src/ecs/ops.rs)). An operation names entities by ID, checks everything
   before anything changes, and keeps what it takes out, typed, so an undo brings back what's opaque.
   Each author, a client by its `hello` name, a scene file by its path or the game's own Inspector
-  as `inspector`, has its own log, so several edit at once. A log undoes edits whole and merges a gesture's sets
-  ([log.rs](crates/gg-engine/src/ecs/log.rs), [edits.rs](crates/gg-engine/src/edits.rs)). The
-  world marks each field an edit sets with the log whose set it holds. An undo or redo that would
-  change a field another author set since is refused and kept (`ops.overwrites`), until they undo
-  theirs or it's forced. The game's ticks mark nothing, so they never block an undo. Edits
-  apply between ticks, and recordings keep them. A scene file saved while the game runs applies as
-  the operations from what it held to what it holds, keeping what the game changed that the file
-  doesn't ([scene_files.rs](crates/gg-engine/src/scene_files.rs)).
+  as `inspector`, has its own log, so several edit at once. A log undoes edits whole and merges a
+  gesture's sets ([log.rs](crates/gg-engine/src/ecs/log.rs),
+  [edits.rs](crates/gg-engine/src/edits.rs)). The world marks each field an edit sets with the log
+  whose set it holds, and each exclusive field it makes false, as other cameras' `primary`. An undo
+  or redo that would change a field another author set since is refused and kept
+  (`ops.overwrites`), until they undo theirs or it's forced. An undo gives its fields back the
+  marks they had, as if its edit had never applied. The game's ticks mark nothing, so they never
+  block an undo. Edits apply between ticks, and recordings keep them. A scene file saved while the
+  game runs applies as the operations from what it held to what it holds, keeping what the game
+  changed that the file doesn't ([scene_files.rs](crates/gg-engine/src/scene_files.rs)).
 - **The open scene.** A project's game has one scene open, which the tool API's `scene` opens, saves
   and empties. It owns its file's entities and those authors' edits made in it, never the game's
   code's, so a save writes the scene alone. A save refuses a file changed since it last applied

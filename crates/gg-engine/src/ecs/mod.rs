@@ -666,6 +666,7 @@ impl World {
         let mut emptied = self.emptied();
         emptied.resources = mem::take(&mut self.resources);
         *self = emptied;
+        self.forget_all_marks();
     }
 
     /// Like [`clear`](Self::clear), but keeps the entities: each slot a log kept for a deleted
@@ -689,6 +690,7 @@ impl World {
             }
         }
         self.kept.clear();
+        self.forget_all_marks();
         self.serial = next_serial();
         // Its rows changed, as the serial says too.
         self.version += 1;
@@ -845,8 +847,9 @@ impl World {
         let at = self.meta[index as usize].location;
         let at = at.expect("the slot's entity is alive");
         let moved = self.tables[at.table as usize].swap_remove(at.row as usize);
-        self.leave(index, at, moved);
+        let id = self.leave(index, at, moved);
         self.free_slot(index);
+        self.forget_marks(id);
     }
 
     /// Like [`remove_slot`](Self::remove_slot), but returns the entity's components and leaves the

@@ -700,7 +700,7 @@ mod tests {
 
     /// An author's sets of one field in one gesture undo whole. Another gesture, or any other edit
     /// of the author's between them (refused or not), starts another edit. Another author's edits
-    /// leave the gesture going.
+    /// of other fields leave the gesture going; one of its field starts another edit too.
     #[test]
     fn a_gestures_sets_undo_whole() {
         let (mut world, id) = world();
@@ -723,14 +723,32 @@ mod tests {
         for y in [1.0, 2.0, 3.0] {
             edit(&mut authors, &mut world, amend(1, set(id, y)));
         }
-        let other = Edit::Apply {
+        let agent = |operation| Edit::Apply {
             author: "agent".to_owned(),
-            operations: vec![set(id, 9.0)],
+            operations: vec![operation],
         };
-        edit(&mut authors, &mut world, other);
+        let scale = Operation::Set {
+            entity: id,
+            component: "Transform".into(),
+            path: "scale.x".to_owned(),
+            value: Value::F32(2.0),
+        };
+        edit(&mut authors, &mut world, agent(scale));
         edit(&mut authors, &mut world, amend(1, set(id, 4.0)));
         edit(&mut authors, &mut world, undo());
         assert_eq!(y(&world), 0.0, "the gesture undone whole");
+        edit(&mut authors, &mut world, amend(9, set(id, 1.0)));
+        edit(&mut authors, &mut world, agent(set(id, 9.0)));
+        edit(&mut authors, &mut world, amend(9, set(id, 2.0)));
+        edit(&mut authors, &mut world, undo());
+        assert_eq!(y(&world), 9.0, "the agent's set stopped the gesture");
+        let agent_undo = Edit::Undo {
+            author: "agent".to_owned(),
+            force: false,
+        };
+        edit(&mut authors, &mut world, agent_undo);
+        edit(&mut authors, &mut world, undo());
+        assert_eq!(y(&world), 0.0, "each undone");
         edit(&mut authors, &mut world, amend(2, set(id, 5.0)));
         edit(&mut authors, &mut world, amend(3, set(id, 6.0)));
         edit(&mut authors, &mut world, undo());

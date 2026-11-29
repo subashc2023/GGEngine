@@ -1,5 +1,6 @@
 //! The log of the edits applied to a world: what undo and redo step through.
 
+use std::iter;
 use std::sync::Arc;
 
 use gg_core::{Error, Result};
@@ -35,13 +36,19 @@ use crate::reflect::Value;
 /// The last entry done keeps each component its sets changed, whole, so a refused append rolls
 /// its edit back exactly. It lets them go once another entry is done or it's undone.
 ///
-/// Each log is an author's. The world marks each field an edit sets (a set, revert or reparent)
-/// with the log whose set it holds, and when. An undo or redo is refused (`ops.overwrites`)
-/// where it would change a field another log set since it was applied, undone or redone: it
-/// would put its values back over another author's. That includes a component it takes away or
-/// entities it takes out, with a field another log set. Undoing that author's edit first lets it
-/// through, as does forcing it ([`undo_forced`](Self::undo_forced)). What code and ticks change
-/// marks nothing, so refuses nothing.
+/// Each log is an author's. The world marks each field an edit sets (a set, revert or reparent),
+/// and each exclusive field it makes false on other entities, with the log whose set it holds,
+/// and when. An undo or redo is refused (`ops.overwrites`) where it would change a field another
+/// log set since it was applied, undone or redone: it would put its values back over another
+/// author's. That includes:
+/// - a component it takes away, or entities it takes out, with a field another log set;
+/// - an exclusive field it makes false on another entity, as a camera made primary again takes
+///   another's `primary`.
+///
+/// Undoing that author's edit first lets it through, as does forcing it
+/// ([`undo_forced`](Self::undo_forced)). What code and ticks change marks nothing, so refuses
+/// nothing. An undo gives its fields back the marks they had, as if its edit had never applied,
+/// so the author whose value it puts back can still undo theirs.
 pub struct Log {
     /// Applied and not undone, the first applied first.
     done: Vec<Entry>,
@@ -139,9 +146,10 @@ impl Log {
             for (mut set, named) in world.clears(&operation) {
                 match world.apply(&mut set) {
                     Ok(inverse) => {
+                        fields.extend(ops::field_of(&set));
+                        fields.extend(inverse.excluded());
                         inverses.push(inverse);
                         of.push(i);
-                        fields.extend(ops::field_of(&set));
                         cleared.push((i, set, named));
                     }
                     Err(error) => {
@@ -152,9 +160,10 @@ impl Log {
             }
             match world.apply(&mut operation) {
                 Ok(inverse) => {
+                    fields.extend(ops::field_of(&operation));
+                    fields.extend(inverse.excluded());
                     inverses.push(inverse);
                     of.push(i);
-                    fields.extend(ops::field_of(&operation));
                     applied.push(operation);
                 }
                 Err(error) => {
@@ -188,9 +197,10 @@ impl Log {
             };
             match world.apply(&mut set) {
                 Ok(inverse) => {
+                    fields.extend(ops::field_of(&set));
+                    fields.extend(inverse.excluded());
                     inverses.push(inverse);
                     of.push(i);
-                    fields.extend(ops::field_of(&set));
                 }
                 Err(error) => {
                     roll_back(world, inverses);
@@ -279,7 +289,9 @@ impl Log {
     /// joins that entry: it takes the new value and keeps the entry's inverse plus the exclusive
     /// fields each set made false, so one undo undoes the gesture. A set starts a gesture;
     /// [`seal`](Self::seal) ends it. A [`PrefabRoot`](crate::PrefabRoot) set joins none: each
-    /// relinks its instance, and the first set's inverse would take out only its own spawns.
+    /// relinks its instance, and the first set's inverse would take out only its own spawns. Nor
+    /// does a set of a field another author set since the gesture began: the gesture goes on from
+    /// it as an entry of its own, so each undo puts back the value before it.
     ///
     /// It is [`amend_all`](Self::amend_all) of one operation.
     pub fn amend(&mut self, world: &mut World, operation: Operation) -> Result<()> {
@@ -307,9 +319,20 @@ impl Log {
             && field.is_some()
             && !relinks
             && self.done.last().is_some_and(|entry| {
+                // Another author's set since, of a field it sets or makes false, would be lost to
+                // both undos: the gesture's would put back what came before it, and theirs what
+                // the gesture had set.
+                let theirs = |field: &Field| {
+                    world
+                        .set_since(self.id, entry.since, &Reach::Field(field))
+                        .is_some()
+                };
+                let mut sets = operations.iter().filter_map(ops::field_of);
                 entry.scenes == scenes
                     && set_field(&entry.operations) == field
                     && entry.inverses.len() == entry.operations.len()
+                    && !sets.any(|field| theirs(&field))
+                    && !entry.fields.iter().any(|(field, _)| theirs(field))
             });
         if !joins {
             // A gesture goes on from an entry of sets of one field, of an entity each.
@@ -341,7 +364,12 @@ impl Log {
         let entry = self.done.last_mut().expect("an entry joined");
         for (operation, later) in operations.into_iter().zip(laters) {
             let field = ops::field_of(&operation).expect("a gesture's sets");
-            let before = world.mark(&field, mark);
+            for field in iter::once(field).chain(later.excluded()) {
+                let before = world.mark(&field, mark);
+                if !entry.fields.iter().any(|(set, _)| *set == field) {
+                    entry.fields.push((field, before));
+                }
+            }
             let at = entry
                 .operations
                 .iter()
@@ -355,7 +383,6 @@ impl Log {
                     entry.of.push(entry.operations.len());
                     entry.operations.push(operation);
                     entry.inverses.push(later);
-                    entry.fields.push((field, before));
                 }
             }
         }
@@ -494,14 +521,7 @@ impl Log {
             return Ok(false);
         };
         if !force && let Some((field, mark)) = overwritten(world, self.id, entry) {
-            let operation = &entry.operations[0];
-            let who = world.log_name(mark.log);
-            let field = field.named();
-            let message = format!(
-                "can't {doing} {operation}: {who} has set {field} since, which this would put \
-                 back. Undo that first, or force this {doing}: the edit stays in the log"
-            );
-            return Err(Error::new("ops.overwrites", message));
+            return Err(overwrites(world, doing, &entry.operations[0], &field, mark));
         }
         let mut entry = from.pop().expect("an entry, as above");
         // Undone last first, redone first first, so each finds the world as the one after it (or
@@ -523,6 +543,31 @@ impl Log {
             release(world, entry);
             return Err(error.with_message(message));
         }
+        // The exclusive fields it made false on other entities, as a camera made primary again
+        // takes another's `primary`: refused like the fields it sets, the world as before.
+        let again: Vec<Field> = entry
+            .inverses
+            .iter()
+            .flat_map(Inverse::excluded_again)
+            .collect();
+        let (log, since) = (self.id, entry.since);
+        let theirs = |world: &World, field| world.set_since(log, since, &Reach::Field(field));
+        if !force && let Some((field, mark)) = again.iter().find_map(|field| theirs(world, field)) {
+            for &i in order.iter().rev() {
+                let back = world.take_back(&mut entry.inverses[i]);
+                back.expect("an inverse just turned rolls back");
+            }
+            if let Step::Redo = step {
+                entry.inverses.iter_mut().for_each(Inverse::settle);
+            }
+            let error = overwrites(world, doing, &entry.operations[0], &field, mark);
+            from.push(entry);
+            return Err(error);
+        }
+        // Forced over another log's set, they hold this step's mark, as its own fields do.
+        let forced: Vec<&Field> = (again.iter())
+            .filter(|field| force && theirs(world, field).is_some())
+            .collect();
         for operation in &entry.operations {
             let entity = operation.entity().map(display);
             debug!(code, entity, operation = %operation, "{done}");
@@ -551,6 +596,12 @@ impl Log {
                 }
             }
         }
+        if !forced.is_empty() {
+            self.name_in(world);
+        }
+        for field in forced {
+            world.mark(field, mark);
+        }
         entry.since = at;
         match step {
             // Nothing rolls back an entry undone: a redo applies it afresh.
@@ -571,10 +622,8 @@ impl Log {
         fields: Vec<Field>,
         since: u64,
     ) -> Vec<(Field, Option<Mark>)> {
-        if let Some(name) = &self.name
-            && !fields.is_empty()
-        {
-            world.name_log(self.id, name);
+        if !fields.is_empty() {
+            self.name_in(world);
         }
         let mark = Mark {
             log: self.id,
@@ -585,6 +634,13 @@ impl Log {
             (field, before)
         });
         marked.collect()
+    }
+
+    /// Names it in `world`'s marks, as refusals name it, if it has a name.
+    fn name_in(&self, world: &mut World) {
+        if let Some(name) = &self.name {
+            world.name_log(self.id, name);
+        }
     }
 
     /// Pushes `entry` as the last done, which keeps its roll-back data; the one before lets its
@@ -672,13 +728,34 @@ fn overwritten(world: &World, log: u64, entry: &Entry) -> Option<(Field, Mark)> 
     if !entry.inverses.iter().all(|inverse| inverse.of(world)) {
         return None;
     }
-    let fields = entry.fields.iter().map(|(field, _)| Reach::Field(field));
+    // Exclusive fields an earlier undo made false, which the redo makes true again.
+    let excluded: Vec<Field> = entry.inverses.iter().flat_map(Inverse::excluded).collect();
+    let fields = entry.fields.iter().map(|(field, _)| field);
+    let fields = fields.chain(&excluded).map(Reach::Field);
     let reaches = entry
         .inverses
         .iter()
         .filter_map(|inverse| world.reach(inverse));
     let mut reaches = fields.chain(reaches);
     reaches.find_map(|reach| world.set_since(log, entry.since, &reach))
+}
+
+/// The refusal of `doing` (an undo or redo) of the edit of `operation`, which would change
+/// `field`, set since by `mark`'s log (`ops.overwrites`).
+fn overwrites(
+    world: &World,
+    doing: &str,
+    operation: &Operation,
+    field: &Field,
+    mark: Mark,
+) -> Error {
+    let who = world.log_name(mark.log);
+    let field = field.named();
+    let message = format!(
+        "can't {doing} {operation}: {who} has set {field} since, which this would change. Undo \
+         that first, or force this {doing}: the edit stays in the log"
+    );
+    Error::new("ops.overwrites", message)
 }
 
 /// Gives `fields`, an entry's dropped as rolled back, the marks they had, last first.
@@ -1814,12 +1891,21 @@ pub(super) mod tests {
             code(ours.undo(&mut x.world)),
             Err("ops.overwrites".to_owned())
         );
-        // Ours, as a gesture, goes on over theirs: their undo would put back what it replaced.
+    }
+
+    /// A gesture's set after another author's set of its field is an edit of its own: undone,
+    /// it puts back theirs, and theirs what the gesture had set before it.
+    #[test]
+    fn a_gesture_stops_at_another_authors_set() {
+        let mut x = fixture();
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
         let f = x.id(x.f);
+        let start = count_of(&x.world, x.f);
         ours.amend(&mut x.world, count(f, 1)).expect("applied");
         theirs.apply(&mut x.world, count(f, 2)).expect("applied");
-        ours.amend(&mut x.world, count(f, 3)).expect("joined");
-        assert_eq!(ours.undoable(), Some(&[count(f, 3)][..]));
+        ours.amend(&mut x.world, count(f, 3)).expect("applied");
+        ours.amend(&mut x.world, count(f, 4)).expect("joined");
+        assert_eq!(ours.edits().len(), 2, "two edits");
         let refused = theirs
             .undo(&mut x.world)
             .expect_err("under ours")
@@ -1828,5 +1914,148 @@ pub(super) mod tests {
             refused.contains("`gg` has set `Everything.count`"),
             "{refused}"
         );
+        assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), Value::UInt(2));
+        assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), Value::UInt(1));
+        assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), start);
+    }
+
+    /// An undo gives its fields back the marks they had, as if its edit had never applied: the
+    /// author whose value it puts back can still undo theirs. A redo then goes through, which
+    /// refuses theirs.
+    #[test]
+    fn an_undo_gives_its_fields_back_the_marks_they_had() {
+        let mut x = fixture();
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
+        let f = x.id(x.f);
+        let start = count_of(&x.world, x.f);
+        theirs.apply(&mut x.world, count(f, 1)).expect("applied");
+        ours.apply(&mut x.world, count(f, 2)).expect("applied");
+        assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), start);
+        assert_eq!(code(ours.redo(&mut x.world)), Ok(true));
+        assert_eq!(count_of(&x.world, x.f), Value::UInt(2));
+        assert_eq!(
+            code(theirs.redo(&mut x.world)),
+            Err("ops.overwrites".to_owned())
+        );
+    }
+
+    /// A set of lamp `entity`'s `lit`, an exclusive field.
+    fn light(entity: EntityId, lit: bool) -> Operation {
+        Operation::Set {
+            entity,
+            component: "Lamp".into(),
+            path: "lit".to_owned(),
+            value: Value::Bool(lit),
+        }
+    }
+
+    /// The exclusive fields an edit makes false on other entities are its own: its undo, which
+    /// makes them true again, is refused over another author's set of one since.
+    #[test]
+    fn the_exclusive_fields_an_edit_makes_false_are_its_own() {
+        let (mut world, lamps, _) = lamps();
+        let [a, _, c] = lamps.map(|lamp| world.id(lamp).expect("alive"));
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
+        ours.apply(&mut world, light(c, true)).expect("lit");
+        theirs.apply(&mut world, light(a, true)).expect("lit");
+        assert_eq!(lit(&world, lamps), [true, false, false]);
+        let refused = ours.undo(&mut world).expect_err("over theirs").to_string();
+        let named = format!("`editor` has set `Lamp.lit` of {c} since");
+        assert!(refused.contains(&named), "{refused}");
+        assert_eq!(lit(&world, lamps), [true, false, false]);
+        assert_eq!(code(theirs.undo(&mut world)), Ok(true));
+        assert_eq!(lit(&world, lamps), [false, false, true]);
+        assert_eq!(code(ours.undo(&mut world)), Ok(true));
+        assert_eq!(lit(&world, lamps), [true, true, false]);
+    }
+
+    /// An undo that lights a lamp again puts out the others, but not one another author lit
+    /// since: it's refused and the world is as before, the edit's inverse too, until they undo
+    /// theirs.
+    #[test]
+    fn an_undo_that_puts_out_another_authors_lamp_is_refused() {
+        let (mut world, lamps, _) = lamps();
+        let [a, _, c] = lamps.map(|lamp| world.id(lamp).expect("alive"));
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
+        ours.apply(&mut world, light(a, false)).expect("put out");
+        theirs.apply(&mut world, light(c, true)).expect("lit");
+        assert_eq!(lit(&world, lamps), [false, false, true]);
+        let refused = ours.undo(&mut world).expect_err("puts theirs out");
+        let message = refused.to_string();
+        assert_eq!(refused.code(), "ops.overwrites", "{message}");
+        let named = format!("`editor` has set `Lamp.lit` of {c} since");
+        assert!(message.contains(&named), "{message}");
+        assert_eq!(lit(&world, lamps), [false, false, true]);
+        assert_eq!(ours.undoable(), Some(&[light(a, false)][..]), "kept");
+        assert_eq!(code(theirs.undo(&mut world)), Ok(true));
+        assert_eq!(lit(&world, lamps), [false, true, false]);
+        // As it was: the second lamp, lit as it applied, stays lit, and a redo puts out only
+        // the first.
+        assert_eq!(code(ours.undo(&mut world)), Ok(true));
+        assert_eq!(lit(&world, lamps), [true, true, false]);
+        assert_eq!(code(ours.redo(&mut world)), Ok(true));
+        assert_eq!(lit(&world, lamps), [false, true, false]);
+    }
+
+    /// A delete undone that brings back a lit lamp is refused where it would put out one another
+    /// author lit since. Forced, it puts it out, and their undo is refused.
+    #[test]
+    fn a_delete_undone_that_puts_out_another_authors_lamp_is_refused() {
+        let (mut world, lamps, _) = lamps();
+        let [a, _, c] = lamps.map(|lamp| world.id(lamp).expect("alive"));
+        let (mut ours, mut theirs) = (Log::named("`gg`"), Log::named("`editor`"));
+        let delete = Operation::Delete { entity: a };
+        ours.apply(&mut world, delete).expect("deleted");
+        theirs.apply(&mut world, light(c, true)).expect("lit");
+        assert_eq!(
+            code(ours.undo(&mut world)),
+            Err("ops.overwrites".to_owned())
+        );
+        assert!(!world.contains(lamps[0]), "still deleted");
+        assert_eq!(code(ours.undo_forced(&mut world)), Ok(true));
+        assert_eq!(lit(&world, lamps), [true, false, false]);
+        let refused = theirs.undo(&mut world).expect_err("over ours").to_string();
+        let named = format!("`gg` has set `Lamp.lit` of {c} since");
+        assert!(refused.contains(&named), "{refused}");
+    }
+
+    /// The world drops an entity's marks as it goes for good: despawned, deleted and let go by
+    /// its log, or cleared. Kept for an undo, they stay.
+    #[test]
+    fn marks_go_with_their_entities() {
+        let mut x = fixture();
+        let mut log = Log::named("`gg`");
+        let (f, s) = (x.id(x.f), x.id(x.s));
+        log.apply(&mut x.world, count(f, 1)).expect("applied");
+        let scale = Operation::Set {
+            entity: s,
+            component: "Transform".into(),
+            path: "scale.x".to_owned(),
+            value: Value::F32(2.0),
+        };
+        log.apply(&mut x.world, scale).expect("applied");
+        assert!(x.world.marked(f) && x.world.marked(s));
+        x.world.despawn(x.s).expect("alive");
+        assert!(!x.world.marked(s), "despawned");
+        log.apply(&mut x.world, Operation::Delete { entity: f })
+            .expect("deleted");
+        assert!(x.world.marked(f), "kept for an undo");
+        log.clear(&mut x.world);
+        assert!(!x.world.marked(f), "let go");
+        let c = x.id(x.c);
+        let parent = Operation::Reparent {
+            entity: c,
+            parent: None,
+        };
+        log.apply(&mut x.world, parent).expect("reparented");
+        assert!(x.world.marked(c));
+        log.clear(&mut x.world);
+        x.world.clear();
+        assert!(!x.world.marked(c), "cleared");
     }
 }

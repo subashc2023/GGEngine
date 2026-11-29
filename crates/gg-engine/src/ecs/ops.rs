@@ -205,6 +205,18 @@ pub(super) struct Inverse {
     /// component, in order: one made true since is made false where applying it makes another
     /// true ([`World::exclude_again`]).
     trues: Vec<(ComponentId, EntityId)>,
+    /// What the last [`World::undo`] of it changed beyond `undo`, until settled, which
+    /// [`take_back`](World::take_back) reverses too.
+    turned: Option<Turned>,
+}
+
+/// What [`World::undo`] changes in an inverse beyond its `undo`.
+struct Turned {
+    /// The inverse's `trues` before.
+    trues: Vec<(ComponentId, EntityId)>,
+    /// Whether it wrapped the reverse in exclusive fields it made false
+    /// ([`World::exclude_again`]).
+    wrapped: bool,
 }
 
 enum Undo {
@@ -287,6 +299,17 @@ struct Excluded {
     field: &'static str,
 }
 
+impl Excluded {
+    /// It as a field a log marks.
+    fn field(&self) -> Field {
+        Field {
+            entity: self.entity,
+            component: self.component.clone(),
+            path: self.field.to_owned(),
+        }
+    }
+}
+
 /// An entity a delete, or a create undone, took out of the world.
 struct Taken {
     /// Its handle, valid again on return: its slot is kept.
@@ -324,6 +347,7 @@ impl World {
             world: self.serial,
             undo,
             trues: self.true_ids(),
+            turned: None,
         })
     }
 
@@ -394,17 +418,18 @@ impl World {
     /// or a link does, makes it false on each other entity it was true on `before`, unless
     /// `kept` holds it, and wraps `undo` so that its reverse makes them true again. An undo keeps
     /// those true as its operation was applied, so it gives back what code made several; an
-    /// entity made true since, by another author or code, is made false.
+    /// entity made true since, by another author or code, is made false. Returns whether it
+    /// wrapped `undo`.
     fn exclude_again(
         &mut self,
         before: &HashSet<(ComponentId, Entity)>,
         kept: &[(ComponentId, EntityId)],
         undo: &mut Undo,
-    ) {
+    ) -> bool {
         let after = self.exclusive_trues();
         let made: HashSet<ComponentId> = (after.difference(before)).map(|&(id, _)| id).collect();
         if made.is_empty() {
-            return;
+            return false;
         }
         // In ID order, as peers apply alike.
         let mut others: Vec<(ComponentId, EntityId, Entity)> = (before.intersection(&after))
@@ -426,7 +451,7 @@ impl World {
             });
         }
         if excluded.is_empty() {
-            return;
+            return false;
         }
         let undone = mem::replace(undo, Undo::Uncreate(Vec::new()));
         *undo = Undo::Exclusive {
@@ -434,6 +459,7 @@ impl World {
             excluded,
             to: true,
         };
+        true
     }
 
     /// The sets, run ahead of a delete `operation`, that clear to `None` each field
@@ -503,8 +529,9 @@ impl World {
         self.check_world(inverse)?;
         let before = self.exclusive_trues();
         self.revert(&mut inverse.undo, false)?;
-        self.exclude_again(&before, &inverse.trues, &mut inverse.undo);
-        inverse.trues = self.true_ids();
+        let wrapped = self.exclude_again(&before, &inverse.trues, &mut inverse.undo);
+        let trues = mem::replace(&mut inverse.trues, self.true_ids());
+        inverse.turned = Some(Turned { trues, wrapped });
         Ok(())
     }
 
@@ -518,6 +545,25 @@ impl World {
         self.check_world(inverse)?;
         self.revert(&mut inverse.undo, true)?;
         inverse.trues = self.true_ids();
+        Ok(())
+    }
+
+    /// [Rolls back](Self::roll_back) the [`undo`](Self::undo) of `inverse` just done, and what
+    /// that changed beyond it: the exclusive fields it made false
+    /// ([`exclude_again`](Self::exclude_again)) are true again, and `inverse` is as before, for
+    /// an undo or redo refused after it turned. Refused like `roll_back`.
+    pub(super) fn take_back(&mut self, inverse: &mut Inverse) -> Result<()> {
+        self.roll_back(inverse)?;
+        let Turned { trues, wrapped } = inverse.turned.take().expect("an undo just turned it");
+        if wrapped {
+            let Undo::Exclusive { undo, .. } =
+                mem::replace(&mut inverse.undo, Undo::Uncreate(Vec::new()))
+            else {
+                unreachable!("the undo wrapped it");
+            };
+            inverse.undo = *undo;
+        }
+        inverse.trues = trues;
         Ok(())
     }
 
@@ -565,10 +611,21 @@ impl World {
             && let Undo::Set {
                 set,
                 kept: Some(kept),
-                ..
+                before,
             } = undo
         {
-            return self.put_back(set, &mut **kept);
+            let Operation::Set { value: put, .. } = &*set else {
+                unreachable!("a set's inverse is a set");
+            };
+            let put = put.clone();
+            self.put_back(set, &mut **kept)?;
+            // It now sets back what the field held, over `put`: whole in `kept`, opaque parts
+            // too, as a set keeps it.
+            let Operation::Set { value: held, .. } = &*set else {
+                unreachable!("a set's inverse is a set");
+            };
+            *before = drops_opaque(held, &put).then(|| kept.cloned());
+            return Ok(());
         }
         if let Undo::Relink { .. } = undo {
             return self.relink_back(undo);
@@ -800,7 +857,9 @@ impl World {
     /// the gesture makes them true. The rest of `later` is let go; the first set's inverse
     /// covers it.
     pub(super) fn join(&mut self, inverse: &mut Inverse, later: Inverse) {
-        let Inverse { world, undo, trues } = later;
+        let Inverse {
+            world, undo, trues, ..
+        } = later;
         inverse.trues = trues;
         let Undo::Exclusive { undo, excluded, .. } = undo else {
             self.let_go_of(world, undo);
@@ -831,6 +890,7 @@ impl World {
                 for taken in taken {
                     self.free_slot(taken.entity.index);
                     self.free_id(taken.id);
+                    self.forget_marks(taken.id);
                 }
             }
             Undo::Exclusive { undo, .. } => self.let_go(*undo),
@@ -2053,9 +2113,39 @@ impl Inverse {
         self.world == world.serial
     }
 
+    /// The exclusive fields it sets on other entities as it applies, in each of its
+    /// [`Undo::Exclusive`]s: those its operation made false, or that its undo or redo did.
+    pub(super) fn excluded(&self) -> Vec<Field> {
+        let mut fields = Vec::new();
+        let mut undo = &self.undo;
+        while let Undo::Exclusive {
+            undo: inner,
+            excluded,
+            ..
+        } = undo
+        {
+            fields.extend(excluded.iter().map(Excluded::field));
+            undo = inner;
+        }
+        fields
+    }
+
+    /// The exclusive fields its last [`World::undo`] made false on other entities, which were
+    /// true then. Read right after that undo: anything else that turns it leaves this stale.
+    pub(super) fn excluded_again(&self) -> Vec<Field> {
+        let wrapped = self.turned.as_ref().is_some_and(|turned| turned.wrapped);
+        match &self.undo {
+            Undo::Exclusive { excluded, .. } if wrapped => {
+                excluded.iter().map(Excluded::field).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Lets go of what only a [roll back](World::roll_back) reads, a set's component kept whole,
-    /// once nothing will roll its operation back.
+    /// and what an undo changed beyond its own, once nothing will roll its operation back.
     pub(super) fn settle(&mut self) {
+        self.turned = None;
         fn settle(undo: &mut Undo) {
             match undo {
                 Undo::Set { kept, .. } => *kept = None,
@@ -2147,6 +2237,10 @@ impl Inverse {
             world: self.world,
             undo: copied(&self.undo),
             trues: self.trues.clone(),
+            turned: self.turned.as_ref().map(|turned| Turned {
+                trues: turned.trues.clone(),
+                wrapped: turned.wrapped,
+            }),
         }
     }
 

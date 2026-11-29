@@ -43,9 +43,10 @@ pub(super) enum Reach<'a> {
 }
 
 /// The fields logs' edits set, each with the mark of the log whose set it holds, and the steps
-/// the logs took: each edit, amend, undo and redo is one. A world's resource, so copies and
-/// rollback take it with the world; no hash, snapshot file or recording holds it. Copies share
-/// it until one writes, so a copy each tick (rollback's, a SyncTest's) allocates nothing.
+/// the logs took: each edit, amend, undo and redo is one. An entity's marks go once it's gone
+/// for good ([`World::forget_marks`]). A world's resource, so copies and rollback take it with
+/// the world; no hash, snapshot file or recording holds it. Copies share it until one writes, so
+/// a copy each tick (rollback's, a SyncTest's) allocates nothing.
 #[derive(Clone, Default)]
 pub(super) struct Authored(Arc<Record>);
 
@@ -106,6 +107,26 @@ impl World {
         fields.retain(|(component, path, _)| *component != field.component || *path != field.path);
         if fields.is_empty() {
             record.fields.remove(&field.entity);
+        }
+    }
+
+    /// Drops the marks of entity `id`'s fields once it's gone for good: no entity has its ID and
+    /// no log keeps it for an undo. Allocates only where it had some.
+    pub(super) fn forget_marks(&mut self, id: EntityId) {
+        if self.by_id.contains_key(&id) || self.kept.contains_key(&id) {
+            return;
+        }
+        let authored = self.resource::<Authored>();
+        if authored.is_some_and(|authored| authored.0.fields.contains_key(&id)) {
+            self.record().fields.remove(&id);
+        }
+    }
+
+    /// Drops every field's marks, as no log's entries apply to the world any more.
+    pub(super) fn forget_all_marks(&mut self) {
+        let authored = self.resource::<Authored>();
+        if authored.is_some_and(|authored| !authored.0.fields.is_empty()) {
+            self.record().fields.clear();
         }
     }
 
@@ -171,6 +192,15 @@ fn overlaps(a: &str, b: &str) -> bool {
             .is_some_and(|rest| outer.is_empty() || rest.is_empty() || rest.starts_with(['.', '[']))
     };
     within(a, b) || within(b, a)
+}
+
+#[cfg(test)]
+impl World {
+    /// Whether a field of entity `id` is marked.
+    pub(super) fn marked(&self, id: EntityId) -> bool {
+        let authored = self.resource::<Authored>();
+        authored.is_some_and(|authored| authored.0.fields.contains_key(&id))
+    }
 }
 
 #[cfg(test)]

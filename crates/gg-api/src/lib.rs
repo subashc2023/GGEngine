@@ -282,10 +282,11 @@
 //!   - and as saving a scene of the entity fails, as `scene.outside` for one that refers outside
 //!     its subtree.
 //! - `undo`, `redo`: undo an author's last edit, the client's own by default or one its name gives:
-//!   a scene file's path, or `inspector` for the game's own Inspector; or redo the last it undid. `null` for none. An edit the world refuses to
-//!   undo or redo, as when an entity it changed is gone, fails and is dropped. One that would
-//!   change what another author set since fails and stays (`ops.overwrites`): `force` puts its
-//!   values back over the other's. What the game's ticks changed refuses nothing.
+//!   a scene file's path, or `inspector` for the game's own Inspector; or redo the last it undid.
+//!   `null` for none. An edit the world refuses to undo or redo, as when an entity it changed is
+//!   gone, fails and is dropped. One that would change what another author set since fails and
+//!   stays (`ops.overwrites`): `force` puts its values back over the other's. What the game's
+//!   ticks changed refuses nothing.
 //! - `logs`: events of the game's JSON log, of the last it keeps, at most 10,000 and 8 MiB of
 //!   lines. A `from` given with another run's `run`, as a client following the logs across a
 //!   restart gives, reads from the oldest kept, so it misses nothing it can still have.

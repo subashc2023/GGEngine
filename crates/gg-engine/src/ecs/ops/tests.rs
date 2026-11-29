@@ -1116,6 +1116,36 @@ fn opaque_state_stays_with_its_element_and_comes_back_with_an_undo() {
     world.release(other);
 }
 
+/// An undo taken back, as a log's refused after it turned, leaves the inverse as before: its next
+/// undo still brings back the variant switched from, opaque state included.
+#[test]
+fn an_undo_taken_back_still_brings_back_opaque_state() {
+    use crate::reflect::tests::Form;
+    let mut world = World::seeded(0x5109);
+    world.register::<Slots>().expect("registered");
+    let entity = world.spawn(Slots {
+        slots: Vec::new(),
+        form: Form::Held(Handle(7)),
+    });
+    let id = world.id(entity).expect("alive");
+    let mut point = Operation::Set {
+        entity: id,
+        component: "Slots".into(),
+        path: "form".to_owned(),
+        value: Form::Point.to_value(),
+    };
+    let mut switched = world.apply(&mut point).expect("switched");
+    let form = |world: &World| world.get::<Slots>(entity).expect("slots").form.clone();
+    world.undo(&mut switched).expect("undone");
+    assert_eq!(form(&world), Form::Held(Handle(7)));
+    world.take_back(&mut switched).expect("taken back");
+    assert_eq!(form(&world), Form::Point);
+    assert!(switched.keeps_before());
+    world.undo(&mut switched).expect("undone");
+    assert_eq!(form(&world), Form::Held(Handle(7)));
+    world.release(switched);
+}
+
 /// A form that may hold a handle, a list of slots, a slot and a turn; code changes all freely.
 #[derive(Clone, Debug, PartialEq, crate::Reflect)]
 struct Rigged {
