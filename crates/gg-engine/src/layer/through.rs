@@ -52,8 +52,8 @@ impl Through {
     /// - an append the copy refused, which dropped the edit it added to, as an undo of that edit;
     /// - an undo or redo, stepped by the copy or refused and dropped, where the world as edited
     ///   would step the same edit the copy's log did. Their logs step alike only as far as edits
-    ///   passed alike: the copy's starts afresh at `play`, and the world as edited may refuse what
-    ///   the copy took.
+    ///   passed alike: the copy's starts as a copy of the other's at `play`, and the world as
+    ///   edited may refuse what the copy took.
     ///
     /// Nothing passes once the copy's ticks have changed scene, as the worlds' entities are then
     /// different scenes'. Nothing passes for an edit of the copy alone, or for an undo or redo of

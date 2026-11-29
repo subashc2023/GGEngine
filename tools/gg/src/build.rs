@@ -15,14 +15,18 @@ use serde_json::Value;
 
 use crate::{Scope, dx};
 
-/// Cargo, run in `dir`, or `gg`'s own: the one running `gg` (`cargo gg`), else the first on `PATH`.
+/// Cargo, run in `dir`, or `gg`'s own ([`cargo_program`]).
 pub(crate) fn cargo(dir: Option<&Path>) -> Command {
-    let mut command =
-        Command::new(std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo")));
+    let mut command = Command::new(cargo_program());
     if let Some(dir) = dir {
         command.current_dir(dir);
     }
     command
+}
+
+/// The cargo running `gg` (`cargo gg`), else the first on `PATH`.
+pub(crate) fn cargo_program() -> OsString {
+    std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
 
 /// What a build made: its executable, and `GG_SOURCE` if its build script gives one (gg-api's
@@ -118,6 +122,11 @@ struct Said {
     exe: Option<PathBuf>,
     source: Option<String>,
     errors: Vec<String>,
+}
+
+/// rustc's errors in cargo's JSON `lines`, plain, each once.
+pub(crate) fn read_errors(lines: impl Iterator<Item = String>) -> Vec<String> {
+    read_messages(lines, |_| {}).errors
 }
 
 /// Reads cargo's JSON `lines`, giving `show` each rustc message as rendered.

@@ -171,6 +171,29 @@ impl Authors {
         logs.map(|author| (author.name.as_str(), &author.log))
     }
 
+    /// Copies of the logs, for a copy of their world: their world has serial `from`, and the copy
+    /// `to`. Each copy steps the copy as its log steps their world ([`Log::copied`]), so an undo
+    /// of the copy steps on into edits made before it. None if the logs are another world's.
+    #[cfg(feature = "dev")]
+    pub(crate) fn copied(&self, from: u64, to: u64) -> Authors {
+        if self.world != Some(from) {
+            return Authors::default();
+        }
+        let logs = self.logs.iter().map(|author| {
+            let mut log = author.log.copied();
+            log.rebind(from, to);
+            Author {
+                name: author.name.clone(),
+                log,
+                gesture: None,
+            }
+        });
+        Authors {
+            logs: logs.collect(),
+            world: Some(to),
+        }
+    }
+
     fn has(&self, author: &str) -> bool {
         self.logs.iter().any(|logged| logged.name == author)
     }

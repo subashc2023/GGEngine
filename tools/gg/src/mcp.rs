@@ -219,7 +219,10 @@ const TOOLS: &[Tool] = &[
                       `build_ms`, which leaves out `queued_ms`, the time it waited for another \
                       game's build, and, for a save's, `saved_ms` to when the game serves \
                       again), or a failed one (`patch_failed`, `restart_failed`, \
-                      `rebuild_failed`, with its `error`), with `at`, ms since the epoch; `reload` is the latest patch or \
+                      `rebuild_failed`, with its `error`), or the run's check of the game's test \
+                      code, which builds leave out, finding it broken (`tests_broken`, with its \
+                      `error`) or building again (`tests_fixed`), with `at`, ms since the epoch; \
+                      `reload` is the latest patch or \
                       rebuild. `files_looked` is when the game last looked at its scene, script \
                       and asset files, and `files` the last event it logged of each scene, script \
                       and asset file since the last `wait` answered, at most 20 files', with \

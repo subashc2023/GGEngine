@@ -92,9 +92,10 @@ pub(crate) struct State {
     /// `rebuilt` with its `why` and `build_ms`, and `saved_ms` once its game serves again, for a
     /// rebuild a save started. A rebuild's game then starts again from a snapshot.
     pub(crate) reload: Option<Value>,
-    /// The latest [`MOST_KEPT`] outcomes, oldest first: [`reload`](Self::reload)'s kind, and
-    /// `patch_failed`, `restart_failed` and `rebuild_failed` with their `error`, each with `at`. A
-    /// rebuild's has `warnings` once its processes ended, restarting for the next.
+    /// The latest [`MOST_KEPT`] outcomes, oldest first: [`reload`](Self::reload)'s kind;
+    /// `patch_failed`, `restart_failed` and `rebuild_failed` with their `error`; and
+    /// [`TestCode`](crate::test_code::TestCode)'s `tests_broken` and `tests_fixed`; each with `at`.
+    /// A rebuild's has `warnings` once its processes ended, restarting for the next.
     pub(crate) reloads: Vec<Value>,
 }
 

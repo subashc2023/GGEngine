@@ -104,7 +104,7 @@ and scene files' saves change both, so `gg scene save` writes them but not what 
 copy alone, for a test's setup, such as a health of 0 to see an end screen.
 `cargo gg help run` has the details. `cargo gg mcp` serves the same commands over MCP.
 While the game runs, call `target/debug/gg`, which `cargo gg run` built, or the installed `gg`:
-`cargo gg` waits on the build's lock while `gg run` rebuilds the game.
+`cargo gg` waits on the build's lock while `gg run` rebuilds the game or checks its tests.
 
 ### Debugging and measuring
 

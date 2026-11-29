@@ -2480,7 +2480,7 @@ pub struct Edits {
 /// What `edits` answers: each author's log.
 ///
 /// In the order the authors first edited, of the world the game runs since a world last took its
-/// place, as a restore does. `play` starts the logs afresh for the copy, and `stop` brings back the
+/// place, as a restore does. `play` gives the copy copies of the logs, and `stop` brings back the
 /// world as edited's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {

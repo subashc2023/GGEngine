@@ -537,6 +537,66 @@ fn an_undo_over_another_authors_set_is_kept_in_both_worlds_until_forced() {
     );
 }
 
+/// A copy plays with copies of the authors' logs, so its undo steps on into edits made before
+/// `play`, in both worlds, as does its redo, a create's taking back the entity under its ID. So
+/// they do after a `stop` and another `play`.
+#[test]
+fn a_copys_undo_steps_on_into_edits_made_before_play() {
+    let logged = crate::testing::logged();
+    let dir = Scratch::new("scene-files-through-before");
+    let (_, ids) = project(&dir.0, 1);
+    let id = ids[0];
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    look_now(&mut cx, &mut stack);
+    let step = |cx: &mut Context, stack: &mut Stack, undo: bool| {
+        let (author, force) = ("gg".to_owned(), false);
+        let edit = if undo {
+            Edit::Undo { author, force }
+        } else {
+            Edit::Redo { author, force }
+        };
+        client(cx, stack, edit);
+    };
+    let both = |cx: &Context| (x(cx.world(), id), x(held(cx), id));
+    let made_in = |cx: &Context, made| {
+        let [copy, edited] = [cx.world(), held(cx)].map(|world| world.entity(made).is_some());
+        (copy, edited)
+    };
+    apply(&mut cx, &mut stack, "gg", vec![set_x(id, 2.0)]);
+    let made = apply(&mut cx, &mut stack, "gg", vec![create()]);
+    let [made] = made[..] else {
+        panic!("one made: {made:?}");
+    };
+    stack.play(&mut cx, 0);
+    step(&mut cx, &mut stack, true);
+    assert_eq!(
+        made_in(&cx, made),
+        (false, false),
+        "the create undone in both"
+    );
+    step(&mut cx, &mut stack, true);
+    assert_eq!(both(&cx), (0.0, 0.0));
+    step(&mut cx, &mut stack, false);
+    assert_eq!(both(&cx), (2.0, 2.0));
+    assert_eq!(stack.stop(&mut cx), Some(0));
+    assert_eq!(x(cx.world(), id), 2.0);
+    stack.play(&mut cx, 0);
+    step(&mut cx, &mut stack, true);
+    assert_eq!(both(&cx), (0.0, 0.0));
+    step(&mut cx, &mut stack, false);
+    step(&mut cx, &mut stack, false);
+    assert_eq!(made_in(&cx, made), (true, true), "under its ID in both");
+    assert_eq!(both(&cx), (2.0, 2.0));
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(
+        !codes.iter().any(|code| code == "play.not_kept"),
+        "{codes:?}"
+    );
+    assert_eq!(stack.stop(&mut cx), Some(0));
+    assert!(cx.world().entity(made).is_some());
+}
+
 /// An edit the copy refuses, but an amend, ends its author's gesture in the world as edited too:
 /// the next amend starts an edit of its own in both, so an undo takes back the same in both.
 #[test]

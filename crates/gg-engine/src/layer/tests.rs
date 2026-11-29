@@ -3425,7 +3425,9 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
     assert_eq!((held.world.serial(), held.ticks), (edited, 40));
     assert_eq!(held.scenes, std::slice::from_ref(&file));
     assert_ne!(cx.world().serial(), edited, "a copy plays");
-    assert_eq!(cx.authors.logs(cx.world()).count(), 0);
+    let logs = cx.authors.logs(cx.world());
+    let copied: Vec<usize> = logs.map(|(_, log)| log.edits().count()).collect();
+    assert_eq!(copied, [1], "a copy of the log, for the copy");
     // The copy's tick takes the queue, and play queues another.
     let queue = stack.commands_of(0).expect("a queue");
     assert_eq!(queue.len(), 1, "the copy's first tick applies it");

@@ -29,6 +29,7 @@ use crate::hotpatch::Restart;
 use crate::reach::{self, Code, Prints};
 use crate::run::{self, Run, Stamp, event, millis};
 use crate::runs::{self, Asked, MOST_KEPT, State};
+use crate::test_code::TestCode;
 
 /// How long the sources must stay the same before a change is acted on: an editor's save may
 /// write twice (a file, then its rename). A later save while the patch builds supersedes it.
@@ -115,6 +116,11 @@ pub(crate) struct Patches {
     looked: Stamps,
     /// The stamps of the files watched outside the game's modules, as scanned at `rested`.
     rest: Stamps,
+    /// The stamps of the game's integration tests, as scanned at `rested`, which only
+    /// [`TestCode`] checks.
+    tested: Stamps,
+    /// `None` in tests, which run no cargo.
+    test_code: Option<TestCode>,
     rested: Option<Instant>,
     job: Option<Job>,
     libs: Vec<PathBuf>,
@@ -272,6 +278,8 @@ impl Patches {
             seen,
             since: Instant::now(),
             rest: Stamps::new(),
+            tested: Stamps::new(),
+            test_code: Some(TestCode::new(&run.package, run.release, run.dir())),
             rested: None,
             job: None,
             libs: Vec::new(),
@@ -414,6 +422,7 @@ impl Patches {
             // A module the build read is watched as a module alone.
             rest.retain(|path, _| !modules.contains_key(path));
             (self.rest, self.rested) = (rest, Some(now));
+            self.tested = self.sources.scan_tests();
         }
         let mut stamps = self.rest.clone();
         stamps.extend(modules);
@@ -444,7 +453,29 @@ impl Patches {
                 self.look(games);
             }
         }
+        self.check_tests();
         rebuilt
+    }
+
+    /// Tends [`TestCode`]: it checks while the game's code holds every edit, nothing builds and
+    /// the last build or patch didn't fail, whose errors the test code would repeat.
+    fn check_tests(&mut self) {
+        let idle = self.job.is_none()
+            && self.rebuilt.is_none()
+            && self.asked.is_none()
+            && self.failed.is_none()
+            && !self.fresh
+            && self.seen == self.looked;
+        let sources = idle.then(|| {
+            let mut hasher = DefaultHasher::new();
+            (&self.seen, &self.tested).hash(&mut hasher);
+            hasher.finish()
+        });
+        let test_code = self.test_code.as_mut();
+        if let Some(outcome) = test_code.and_then(|test_code| test_code.tend(sources)) {
+            event(&outcome);
+            self.outcome(outcome);
+        }
     }
 
     /// Notes that the game starts as new processes on the build: the succeeded rebuild's, if any,
@@ -484,6 +515,9 @@ impl Patches {
     /// Waits for the job under way, so dx removes the environment it wrote and no build outlives
     /// the run's lock.
     pub(crate) fn finish(&mut self) {
+        if let Some(test_code) = &mut self.test_code {
+            test_code.stop();
+        }
         match self.job.take() {
             Some(Job::Rebuild { thread, .. }) => drop(thread.join()),
             Some(Job::Patch { thread, .. }) => drop(thread.join()),
@@ -1739,6 +1773,8 @@ struct Sources {
     modules: PathBuf,
     /// The game's package's directory, which its modules' directory may be.
     game: PathBuf,
+    /// Its integration tests' directory.
+    tests: PathBuf,
     dirs: Vec<PathBuf>,
     files: Vec<PathBuf>,
     /// The workspace's lock file, among `files`.
@@ -1758,10 +1794,15 @@ impl Sources {
         files.extend(package.build_script.clone());
         files.sort();
         files.dedup();
-        let game = package.manifest.parent().map(Path::to_owned);
+        let game = package
+            .manifest
+            .parent()
+            .map(Path::to_owned)
+            .unwrap_or_default();
         Self {
             modules: package.modules.clone(),
-            game: game.unwrap_or_default(),
+            tests: game.join("tests"),
+            game,
             dirs: package.deps.clone(),
             files,
             lock,
@@ -1799,6 +1840,14 @@ impl Sources {
             &|path: &Path| self.module(path),
             &mut stamps,
         );
+        stamps
+    }
+
+    /// The stamps of the game's integration tests, which no build of the game reads.
+    fn scan_tests(&self) -> Stamps {
+        let mut stamps = Stamps::new();
+        let rust = |path: &Path| path.extension().is_some_and(|extension| extension == "rs");
+        walk(&self.tests, false, &rust, &mut stamps);
         stamps
     }
 
@@ -2158,6 +2207,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: vec![root.join("engine")],
             files: files.iter().map(|file| root.join(file)).collect(),
             lock: root.join("Cargo.lock"),
@@ -2265,6 +2315,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: vec![root.join("engine")],
             files: files.iter().map(|file| root.join(file)).collect(),
             lock: root.join("Cargo.lock"),
@@ -2441,6 +2492,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: Vec::new(),
             files: vec![root.join("Cargo.toml"), root.join("Cargo.lock")],
             lock: root.join("Cargo.lock"),
@@ -2538,6 +2590,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: Vec::new(),
             files: files.iter().map(|file| root.join(file)).collect(),
             lock: root.join("Cargo.lock"),
@@ -2599,6 +2652,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: Vec::new(),
             files: files.iter().map(|file| root.join(file)).collect(),
             lock: root.join("Cargo.lock"),
@@ -2650,6 +2704,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: Vec::new(),
             files: Vec::new(),
             lock: root.join("Cargo.lock"),
@@ -2695,6 +2750,8 @@ mod tests {
             seen,
             since: Instant::now(),
             rest: Stamps::new(),
+            tested: Stamps::new(),
+            test_code: None,
             rested: None,
             job: None,
             libs: Vec::new(),
@@ -2728,6 +2785,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: Vec::new(),
             files: vec![manifest.clone()],
             lock: root.join("Cargo.lock"),
@@ -2785,6 +2843,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: Vec::new(),
             files: Vec::new(),
             lock: root.join("Cargo.lock"),
@@ -2876,6 +2935,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: Vec::new(),
             files: Vec::new(),
             lock: root.join("Cargo.lock"),
@@ -2924,6 +2984,7 @@ mod tests {
         let sources = Sources {
             modules: root.join("game/src"),
             game: root.join("game"),
+            tests: root.join("game/tests"),
             dirs: Vec::new(),
             files: Vec::new(),
             lock: root.join("Cargo.lock"),

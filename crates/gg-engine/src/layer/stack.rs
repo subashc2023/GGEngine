@@ -827,22 +827,24 @@ impl Stack {
     /// `play` of a stopped run, and a project's game's start. Authors' edits pass through to the
     /// world as edited ([`Through`](super::through::Through)), which is held aside until
     /// [`stop`](Self::stop),
-    /// with its ticks, scene files, open scene and the authors' edits; the copy starts their logs
-    /// afresh and its open scene as a copy. The layers are told nothing: what they hold of the
-    /// world holds of the copy, which goes on exactly as the world would.
+    /// with its ticks, scene files, open scene and the authors' edits. The copy takes copies of
+    /// their logs, so an undo there steps on into edits made before, and its open scene as a
+    /// copy. The layers are told nothing: what they hold of the world holds of the copy, which
+    /// goes on exactly as the world would.
     #[cfg(feature = "dev")]
     pub(crate) fn play(&mut self, cx: &mut Context, ticks: u64) {
         let _zone = gg_core::zone!();
         let copy = cx.world.clone();
         let world = mem::replace(&mut cx.world, copy);
         let entities = world.entities(None).map_or(0, |entities| entities.len());
+        let copied = cx.authors.copied(world.serial(), cx.world.serial());
         cx.dev.edited = Some(Edited {
             world,
             ticks,
             scenes: cx.scenes.files.clone(),
             cached: cx.scenes.cached.clone(),
             open: cx.scenes.open.clone(),
-            authors: mem::take(&mut cx.authors),
+            authors: mem::replace(&mut cx.authors, copied),
             attached: false,
             played: Vec::new(),
             queued: self.queued(),

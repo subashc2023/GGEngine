@@ -294,8 +294,9 @@ server](crates/gg-engine/src/api/server.rs) how a game answers.
   inputs, go alike. A project's game that can
   stop starts so, playing a copy of the world its layers attached, so a scene save writes what
   authors made, not what play did. Authors' edits and scene files' saves pass through to the world
-  as edited, by ID, as the copy's log applied them; an undo passes only where both logs would step
-  the same edit. The world as edited refuses edits of what the copy's ticks made, and takes none
+  as edited, by ID, as the copy's log applied them. The copy plays with copies of the authors'
+  logs, so its undo steps on into edits made before `play`; an undo passes only where both logs
+  would step the same edit. The world as edited refuses edits of what the copy's ticks made, and takes none
   once they change scene (`play.not_kept`). An edit `play` marks (`gg set --play`) changes the copy
   alone, as ticks do, so a test's setup stays out of the scene file; the copy's log marks its place
   so its undo passes nothing either. It's refused while stopped, as no copy plays. Paused frames

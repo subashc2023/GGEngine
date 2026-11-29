@@ -20,6 +20,7 @@ mod run;
 mod runs;
 mod settings;
 mod ship;
+mod test_code;
 
 use std::fs;
 use std::io::Write as _;
@@ -204,6 +205,12 @@ The game logs failures as warnings too: `gg.patch_failed`, `gg.rebuild_failed`. 
 match the running build again after a failed rebuild, `recovered` says so, and the failure leaves
 the run's state.
 
+Builds leave out PACKAGE's test code, so while the game runs every edit and nothing builds, `run`
+checks it in the background: `cargo check --tests`, at the lowest priority, stopped by a change or
+a build. Edits to PACKAGE's `tests` count. Test code that stops building is `tests_broken`, with
+rustc's errors; once it builds again, `tests_fixed`. The first check builds every dependency's
+metadata, and cargo commands in the target directory wait for a check under way.
+
 Without dx, or where patches can't reach (as with `--release`), with restarts on and no
 `--no-patch`, gg builds with cargo and watches all the same (`watching`, `patches` false): every
 change rebuilds and restarts from a snapshot, rustc's errors in `rebuild_failed`. A failed first
@@ -332,7 +339,10 @@ Each has `at` (ms since the epoch, as `updated`):
   from a snapshot, `saved_ms` counted to when it serves again (every peer), for a rebuild a save
   started;
 - {\"event\":\"patch_failed\", \"restart_failed\" or \"rebuild_failed\",\"error\":{..},\"at\":..}, a build
-  that failed, or a restart in place, which rebuilds.
+  that failed, or a restart in place, which rebuilds;
+- {\"event\":\"tests_broken\",\"error\":{..},\"check_ms\":..,\"at\":..}, the game's test code no
+  longer building, as `run`'s check found after the edits listed before it; `tests_fixed` once it
+  builds again.
 A rebuild's `build_ms` leaves out the time it waited for another game's build, `queued_ms` if it
 waited. The game applies those files itself, as they're saved; `files_looked` is when it last
 looked at them all. `files` has the last event it logged of each file since the last `wait`
@@ -396,8 +406,8 @@ Peers start afresh together. Fails with:
                 details: "\
 A game already playing is left as it is. A project's game under `gg run` starts playing a copy of
 the world its layers' `attach` built. Edits and scene files' saves while a copy plays apply to both
-worlds; its ticks change the copy alone, as do `set --play` and `apply --play`. The copy's edits
-start afresh: `undo` reaches none made before the `play`.
+worlds; its ticks change the copy alone, as do `set --play` and `apply --play`. `undo` and `redo`
+in the copy step on into the edits made before the `play`, in both worlds.
 ",
             },
             Help {
