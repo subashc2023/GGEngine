@@ -407,7 +407,8 @@ start afresh: `undo` reaches none made before the `play`.
                 details: "\
 Only edits, scene files' saves, `scene open` and `scene new` change the world as edited. While a copy
 plays, `stop` brings the world as edited back, with the edits made meanwhile; what the copy's ticks
-did goes. `play` then plays it again from there. Recorded runs and lockstep peers refuse it.
+did goes. `play` then plays it again from there, its first tick applying again what the layers
+queued for it, as their `attach` does. Recorded runs and lockstep peers refuse it.
 ",
             },
             Help {

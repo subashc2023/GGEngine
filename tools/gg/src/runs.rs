@@ -519,7 +519,9 @@ fn down_as(told: &Value) -> Failure {
 /// - `gg.cargo`: cargo can't name the target directory.
 pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
     let target = build::target_dir(pick.project.as_deref().and_then(Path::parent))?;
-    let (asked, start) = (now_ms(), Instant::now());
+    // A look within this millisecond may have started before the call, missing a save just before
+    // it. One from the next started after: the run times its looks as they start.
+    let (asked, start) = (now_ms().saturating_add(1), Instant::now());
     loop {
         let told = found(&target, pick, start, timeout)?;
         if let Some(waited) = waited(&told, asked) {
@@ -599,8 +601,7 @@ pub(crate) fn rebuild(pick: &Pick, timeout: Duration, fresh: bool) -> Result<Val
         return Err(Failure::new("gg.no_rebuild", message));
     }
     let request = rebuild_path(&path(&target, package), fresh);
-    // Before the request, which the run takes after: its answer's time is later.
-    let asked = now_ms();
+    let asked = asking();
     fs::write(&request, gg.to_string()).map_err(|error| {
         let message = format!(
             "can't ask the `gg run` in process {gg} to rebuild the game, writing {}: {error}",
@@ -632,6 +633,16 @@ pub(crate) fn rebuild(pick: &Pick, timeout: Duration, fresh: bool) -> Result<Val
         }
         thread::sleep(READ);
     }
+}
+
+/// The time a [`rebuild`] asks at (ms since the epoch): the next millisecond, returned once it
+/// has begun. A run's take of an earlier request may share the current one, as a `rebuild` called
+/// just after another's answer can. Its answer then never passes for this request's, which the
+/// run takes after.
+fn asking() -> u64 {
+    let asked = now_ms().saturating_add(1);
+    thread::sleep(Duration::from_millis(1));
+    asked
 }
 
 /// Waits, within `timeout` of `start`, until `pick`'s game has looked at its scene, script and
@@ -1409,6 +1420,21 @@ mod tests {
             );
         }
         assert_eq!(left, [false; 3], "the run's file and requests are gone");
+    }
+
+    /// A `rebuild` asks after every take before it, even one in the same millisecond, and once
+    /// its time has come: a take after, of its request, is never earlier.
+    #[test]
+    fn a_rebuild_asks_after_every_take_before_it() {
+        for _ in 0..20 {
+            let taken = now_ms();
+            let asked = asking();
+            let written = now_ms();
+            assert!(
+                taken < asked && asked <= written,
+                "{taken} {asked} {written}"
+            );
+        }
     }
 
     /// A game down says what its run does, with the build's errors.

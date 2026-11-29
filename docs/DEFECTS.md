@@ -131,7 +131,7 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 
 | Defect | Fix | Worth it when |
 |---|---|---|
-| A restore whose only change is reordered enum variants warns `snapshot.hash`, though every value came back: snapshots name variants, the hash digests places | Write a digest of each type's fields and variants; check the hash only where all match | The warning misleads someone |
+| A restore checks no hash once any type's fields or variants changed order or type since, even a type no value in the world has: one that goes otherwise then goes unwarned (`snapshot.hash`) | Digest only the types the world's values reach | Someone relies on `snapshot.hash` across such edits |
 | A restore retakes a texture's or model's removal where its notes line up, and can't tell a layer's add from text's load of the same file: a rebuilt layer adding it draws its stand-in, unwarned | Note text's loads apart from layers' adds | A game removes text-loaded assets and is rebuilt to add them |
 | A rebuild whose `load` adds an asset ahead of those it added before, as a new UI's font, leaves out each `MeshDraw` code made, as the showcase's of its own meshes (`snapshot.changed`): those entities draw nothing until code adds them again, as `gg rebuild --fresh` does. A draw holds assets by index. Models' nodes take their parts' draws again | Restore draws by their assets' names, as PLAN's `MeshDraw` row says | A game that makes its draws in code gets assets added to its `load` as it runs |
 
@@ -273,7 +273,6 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 | An undo of an edit to a cell's entity, once the cell has gone out, is refused as for a deleted one (by reading, not run) | Bring the cells in, then apply | Someone undoes past a save with the camera far away |
 | Each author undoes through its own log, so undoing one author's set puts its old value back over another author's later set | Refuse an undo where the field no longer holds what it set, unless forced | Two agents, or an agent and a scene file, edit the same fields |
 | The scene watch loads a saved file's old and new text and diffs them on the main thread: 100,000 sprites would hold a frame over a second | Load and diff on a thread; apply at a later frame | Large scene files are watched |
-| What a layer queues as it attaches applies at the first Play alone: Stop empties queues and snapshots hold none, so a second Play of the sandbox has no swarm | Hold queues with the world as edited, restoring them at Stop, and snapshot them | A project's game queues as it attaches |
 | A game's own Inspector edits at its ticks: while stopped, its edits wait for Play, whose first tick drops them | Apply them between ticks through the context's authors | Someone edits a stopped windowed game through its own panels |
 | What a game's own Inspector creates or duplicates isn't the open scene's: a save leaves it out, and the scene doesn't count as unsaved | Apply its edits through the authors, as the row above says | Someone builds a scene through those panels |
 | While a copy plays, as under `gg run`, a game's own Inspector edits the copy alone: `stop` drops its edits and a scene save leaves them out | Apply its edits through the authors and `Through`, as the rows above say | Someone tunes a playing game through its own panels |

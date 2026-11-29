@@ -1062,7 +1062,7 @@ impl Api {
     fn answer_snapshot(
         &mut self,
         cx: &Context,
-        stack: &Stack,
+        stack: &mut Stack,
         stepper: &Stepper,
         call: Call,
         reply: Reply,
@@ -1571,10 +1571,10 @@ fn still_down(cx: &Context, release: &InputEvent) -> bool {
 /// `error` as the API answers it.
 /// Why a snapshot can't be taken yet, if it can't: `api.not_ticked` before the first tick of a run
 /// playing the world its layers attached, or a copy of it, as that tick applies what they queued.
-/// A run stopped is snapshotted before its first tick too, so a restart keeps the world as edited;
-/// what the layers queued as they attached goes, as at a `stop` that brings that world back. So is
-/// one restored from a snapshot (its layers attached nothing), which may not tick for a while if
-/// restored paused.
+/// A run stopped is snapshotted before its first tick too, with the world as edited and what the
+/// layers queued for its next tick, which a restart keeps for the next `play`. So is one restored
+/// from a snapshot (its layers attached nothing), which may not tick for a while if restored
+/// paused.
 fn unticked(cx: &Context, stepper: &Stepper) -> Option<Failure> {
     let unticked = stepper.fresh()
         && !stepper.stopped()
@@ -1588,21 +1588,28 @@ fn unticked(cx: &Context, stepper: &Stepper) -> Option<Failure> {
 /// which the engine `named` if no path was given, answering `reply` if any.
 fn taken(
     cx: &Context,
-    stack: &Stack,
+    stack: &mut Stack,
     stepper: &Stepper,
     path: PathBuf,
     named: bool,
     reply: Option<Reply>,
 ) -> Taken {
-    let run = match &cx.dev.edited {
-        Some(edited) => Run::Held {
-            world: Box::new(edited.world.clone()),
-            scenes: edited.scenes.clone(),
-            open: edited.open.clone(),
-            ticks: edited.ticks,
-        },
-        None if stepper.stopped() => Run::Stopped,
-        None => Run::Playing,
+    // What the layers queued for the world as edited's next tick: a stopped run's are theirs.
+    let (run, queued) = match &cx.dev.edited {
+        Some(edited) => {
+            let run = Run::Held {
+                world: Box::new(edited.world.clone()),
+                scenes: edited.scenes.clone(),
+                open: edited.open.clone(),
+                ticks: edited.ticks,
+            };
+            (run, stack.queued_by_name(&edited.queued))
+        }
+        None if stepper.stopped() => {
+            let queued = stack.queued();
+            (Run::Stopped, stack.queued_by_name(&queued))
+        }
+        None => (Run::Playing, Vec::new()),
     };
     Taken {
         world: cx.world().clone(),
@@ -1612,6 +1619,7 @@ fn taken(
         scripts: cx.hosts.applied(),
         mods: cx.mods.applied(),
         run,
+        queued,
         paused: stepper.paused(),
         ticks: stepper.ticks,
         path,

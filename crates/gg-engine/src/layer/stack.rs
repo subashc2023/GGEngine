@@ -197,6 +197,63 @@ impl Stack {
         self.layers.get_mut(index)?.commands()
     }
 
+    /// Each layer's queued commands as values, bottom up: none for one that queues none, or whose
+    /// commands are edits ([`Commands::edits`], the Inspector's), which `play` doesn't hold.
+    #[cfg(feature = "dev")]
+    pub(crate) fn queued(&mut self) -> Vec<Vec<Value>> {
+        let values = |queue: &mut dyn Commands| (0..queue.len()).map(|i| queue.value(i)).collect();
+        let layers = self.layers.iter_mut();
+        let queues = layers.map(|layer| layer.commands().filter(|queue| !queue.edits()));
+        queues
+            .map(|queue| queue.map(values).unwrap_or_default())
+            .collect()
+    }
+
+    /// [`queued`](Self::queued), by each layer's name, as a snapshot writes them.
+    #[cfg(feature = "dev")]
+    pub(crate) fn queued_by_name(&self, queued: &[Vec<Value>]) -> Vec<(&'static str, Vec<Value>)> {
+        (self.names.iter().copied())
+            .zip(queued.iter().cloned())
+            .collect()
+    }
+
+    /// Fills each layer's queue, bottom up, from `queued`, as [`requeue`] does.
+    #[cfg(feature = "dev")]
+    fn requeue_all(&mut self, queued: &[Vec<Value>]) {
+        let layers = self.layers.iter_mut().zip(&self.names);
+        for ((layer, name), queued) in layers.zip(queued) {
+            if let Some(queue) = layer.commands() {
+                requeue(queue, queued, name);
+            }
+        }
+    }
+
+    /// The commands `snapshot` holds queued for the world as edited's next tick, for each layer
+    /// bottom up, matched by name in order; entities are those of `world`, the world as edited.
+    #[cfg(feature = "dev")]
+    fn queued_in(&self, snapshot: &Snapshot, world: &World) -> Vec<Vec<Value>> {
+        let mut queued = vec![Vec::new(); self.layers.len()];
+        let mut taken = vec![false; self.layers.len()];
+        for (layer, commands) in snapshot.queued(world) {
+            let at =
+                (self.names.iter().zip(&taken)).position(|(name, taken)| *name == layer && !taken);
+            match at {
+                Some(at) => {
+                    queued[at] = commands;
+                    taken[at] = true;
+                }
+                None => warn!(
+                    code = "snapshot.queue_refused",
+                    path = %snapshot.from,
+                    layer,
+                    "The snapshot holds commands layer {layer} queued for the world as edited's \
+                     next tick, but the app has no such layer: they're dropped"
+                ),
+            }
+        }
+        queued
+    }
+
     /// What runs each tick again, if sync-tested.
     #[cfg(test)]
     pub(crate) fn sync_test_mut(&mut self) -> Option<&mut SyncTest> {
@@ -684,12 +741,17 @@ impl Stack {
             // edited to load into.
             let loaded = snapshot.held.as_ref().map(|held| (held, cx.world.clone()));
             let ticks = self.restore_in_place(cx, snapshot)?;
+            if snapshot.stopped {
+                let queued = self.queued_in(snapshot, &cx.world);
+                self.requeue_all(&queued);
+            }
             if let Some((held, mut world)) = loaded {
                 snapshot.restore_held(&mut world)?;
                 world.share_assets(&cx.assets);
                 let start = cx.start.as_deref();
                 let open =
                     (held.open.clone()).unwrap_or_else(|| scene_files::opened(start, &held.scenes));
+                let queued = self.queued_in(snapshot, &world);
                 cx.dev.edited = Some(Edited {
                     world,
                     ticks: held.ticks,
@@ -699,6 +761,7 @@ impl Stack {
                     authors: Authors::default(),
                     attached: false,
                     played: Vec::new(),
+                    queued,
                 });
             }
             return Ok((ticks, snapshot.stopped));
@@ -768,7 +831,7 @@ impl Stack {
     /// afresh and its open scene as a copy. The layers are told nothing: what they hold of the
     /// world holds of the copy, which goes on exactly as the world would.
     #[cfg(feature = "dev")]
-    pub(crate) fn play(&self, cx: &mut Context, ticks: u64) {
+    pub(crate) fn play(&mut self, cx: &mut Context, ticks: u64) {
         let _zone = gg_core::zone!();
         let copy = cx.world.clone();
         let world = mem::replace(&mut cx.world, copy);
@@ -782,6 +845,7 @@ impl Stack {
             authors: mem::take(&mut cx.authors),
             attached: false,
             played: Vec::new(),
+            queued: self.queued(),
         });
         info!(ticks, entities, "Playing a copy of the world as edited");
     }
@@ -789,9 +853,10 @@ impl Stack {
     /// Brings back the world as edited that [`play`](Self::play) held aside, for the tool API's
     /// `stop`: the very world, with its scene files, open scene and authors' edits. The copy and
     /// all done to it go, except scripts reloaded since: the world holds their components as they
-    /// declare them now ([`Scripts`](crate::Scripts)). Empties each layer's queue, meant for the
-    /// copy's ticks, and has each layer pick up from the world, bottom up ([`Layer::restored`]).
-    /// Returns the world's ticks; `None`, changing nothing, for a run playing from its start.
+    /// declare them now ([`Scripts`](crate::Scripts)). Each layer's queue holds again what it held
+    /// as `play` began, such as what it queued as it attached, so the next `play` starts over
+    /// alike. Then each layer picks up from the world, bottom up ([`Layer::restored`]). Returns
+    /// the world's ticks; `None`, changing nothing, for a run playing from its start.
     #[cfg(feature = "dev")]
     pub(crate) fn stop(&mut self, cx: &mut Context) -> Option<u64> {
         let edited = cx.dev.edited.take()?;
@@ -806,11 +871,7 @@ impl Stack {
         cx.seen_scene();
         // Its scripts' components as their scripts declare them now, though they reloaded since.
         cx.hosts.migrate(&mut cx.world);
-        for layer in &mut self.layers {
-            if let Some(queue) = layer.commands() {
-                queue.clear();
-            }
-        }
+        self.requeue_all(&edited.queued);
         for layer in &mut self.layers {
             layer.restored(cx);
         }
@@ -821,9 +882,10 @@ impl Stack {
     /// Has `apply` change `cx`'s world between ticks through a log no author undoes, for the tool
     /// API's `scene open` and `scene new`. Then every author's edits start afresh, since none could
     /// undo past it: the world is [renewed](World::renew), refusing every log's earlier entries;
-    /// the authors' logs go; and each layer picks up from the world, bottom up, like
-    /// [`stop`](Self::stop), so the in-process Inspector drops its own. If `apply` is refused, its
-    /// changes are undone and nothing else changes.
+    /// the authors' logs go; each layer's queue empties, as what it held was for the world before;
+    /// and each layer picks up from the world, bottom up, like [`stop`](Self::stop), so the
+    /// in-process Inspector drops its own. If `apply` is refused, its changes are undone and
+    /// nothing else changes.
     ///
     /// Fails if `apply` does.
     #[cfg(feature = "dev")]
@@ -845,6 +907,12 @@ impl Stack {
         cx.authors = Authors::default();
         cx.scenes.changed();
         cx.hosts.migrate(&mut cx.world);
+        // What the layers queued for the world as edited goes with it.
+        for layer in &mut self.layers {
+            if let Some(queue) = layer.commands() {
+                queue.clear();
+            }
+        }
         for layer in &mut self.layers {
             layer.restored(cx);
         }
@@ -1430,6 +1498,25 @@ fn patched(recorder: &mut Option<Recorder>, table: subsecond::JumpTable, ticks: 
         recorder.patched(&library);
     }
     Ok(())
+}
+
+/// Empties `queue`, layer `layer`'s, and queues `commands` on it: what it held for the world as
+/// edited's next tick. One it refuses, as one whose type changed since a snapshot, is dropped,
+/// warning `engine.queue_refused`.
+#[cfg(feature = "dev")]
+fn requeue(queue: &mut dyn Commands, commands: &[Value], layer: &str) {
+    queue.clear();
+    for command in commands {
+        if let Err(error) = queue.push(command) {
+            warn!(
+                code = "engine.queue_refused",
+                layer,
+                refused = error.code(),
+                "Layer {layer} refuses a command it queued for the world as edited's next tick, \
+                 which is dropped: {error:#}"
+            );
+        }
+    }
 }
 
 /// The name of type `L`, without path or generics: `Inspector`.

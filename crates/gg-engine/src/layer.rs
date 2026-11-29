@@ -704,6 +704,9 @@ pub(crate) struct Edited {
     /// place in the author's log in the copy, counted from the first done: undoing or redoing one
     /// passes nothing through ([`Through`](through::Through)).
     pub(crate) played: Vec<(String, usize)>,
+    /// Each layer's queue as the copy began to play, bottom up: the commands it held for this
+    /// world's next tick, such as its `attach`'s at a run's start. `stop` puts them back.
+    pub(crate) queued: Vec<Vec<Value>>,
 }
 
 #[cfg(test)]

@@ -37,6 +37,8 @@ pub(super) struct Taken {
     pub(super) mods: Vec<crate::luau::ModText>,
     /// What the run was doing, with any world as edited it held; the restored run goes on.
     pub(super) run: Run,
+    /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up.
+    pub(super) queued: Vec<(&'static str, Vec<crate::reflect::Value>)>,
     /// Whether the simulation was paused; the restored run then is.
     pub(super) paused: bool,
     pub(super) ticks: u64,
@@ -148,6 +150,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
         scripts,
         mods,
         run,
+        queued,
         paused,
         ticks,
         path,
@@ -166,7 +169,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
             mods: &mods,
             seen: None,
         };
-        let written = snapshot::write_paused(&of, &run, paused, app, &layers, ticks);
+        let written = snapshot::write_paused(&of, &run, paused, &queued, app, &layers, ticks);
         let written = written.and_then(|text| {
             if path.parent() == Some(crate::beside_exe("snapshots").as_path()) {
                 fs::create_dir_all(crate::beside_exe("snapshots")).map_err(|error| {

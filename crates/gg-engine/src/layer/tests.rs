@@ -2418,6 +2418,7 @@ fn a_prefab_change_one_world_refuses_changes_neither() {
         authors: Authors::default(),
         attached: false,
         played: Vec::new(),
+        queued: Vec::new(),
     });
     cx.world_mut().register::<Lit>().expect("describes itself");
     let lit = text.replace(
@@ -3339,10 +3340,48 @@ impl Layer for Restorable {
     }
 }
 
+/// A queue of edits, as the Inspector's is.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+struct Edits(Vec<u32>);
+
+#[cfg(feature = "dev")]
+impl Commands for Edits {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn value(&self, i: usize) -> Value {
+        self.0[i].to_value()
+    }
+    fn push(&mut self, value: &Value) -> Result<()> {
+        self.0.push(u32::from_value(value)?);
+        Ok(())
+    }
+    fn edits(&self) -> bool {
+        true
+    }
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Queues edits, as the Inspector does.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+struct Editor(Edits);
+
+#[cfg(feature = "dev")]
+impl Layer for Editor {
+    fn commands(&mut self) -> Option<&mut dyn Commands> {
+        Some(&mut self.0)
+    }
+}
+
 /// `play` sets the world as edited aside (ticks, scene files, authors' edits) while a copy plays
-/// with edits of its own. `stop` restores that world with them, empties each layer's queue, has
-/// each pick up from the world once, and returns its ticks. With none held, `stop` changes nothing;
-/// a recorded run refuses it.
+/// with edits of its own. `stop` restores that world with them, refills each layer's queue as it
+/// was at `play`, but empties a queue of edits, has each pick up from the world once, and returns
+/// its ticks. A second `play` then starts alike. With none held, `stop` changes nothing; a recorded
+/// run refuses it.
 #[cfg(feature = "dev")]
 #[test]
 fn stop_brings_back_the_world_as_edited_that_play_held() {
@@ -3352,6 +3391,7 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
         queued: Vec::new(),
         restored: Rc::clone(&restored),
     });
+    stack.push_layer(Editor::default());
     let mut cx = Context::seeded(1);
     let hero = cx.world_mut().spawn(Transform::IDENTITY);
     let file = SceneFile::new(
@@ -3375,6 +3415,8 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
     cx.apply_edit(set(1.0)).expect("set");
     let queue = stack.commands_of(0).expect("a queue");
     queue.push(&Value::UInt(7)).expect("queued");
+    let edits = stack.commands_of(1).expect("a queue");
+    edits.push(&Value::UInt(5)).expect("queued");
     assert_eq!(stack.stop(&mut cx), None, "nothing held");
     assert_eq!((queued(&mut stack), restored.get()), (1, 0));
     let (edited, hash) = (cx.world().serial(), cx.world().hash());
@@ -3384,6 +3426,11 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
     assert_eq!(held.scenes, std::slice::from_ref(&file));
     assert_ne!(cx.world().serial(), edited, "a copy plays");
     assert_eq!(cx.authors.logs(cx.world()).count(), 0);
+    // The copy's tick takes the queue, and play queues another.
+    let queue = stack.commands_of(0).expect("a queue");
+    assert_eq!(queue.len(), 1, "the copy's first tick applies it");
+    queue.clear();
+    queue.push(&Value::UInt(9)).expect("queued");
     cx.apply_edit(set(2.0)).expect("set in the copy");
     cx.scenes.files.clear();
     assert_eq!(stack.stop(&mut cx), Some(40));
@@ -3393,13 +3440,107 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
     let logs = cx.authors.logs(cx.world());
     let edits: Vec<usize> = logs.map(|(_, log)| log.edits().count()).collect();
     assert_eq!(edits, [1], "the edit made before `play` alone");
-    assert_eq!((queued(&mut stack), restored.get()), (0, 1));
+    assert_eq!(restored.get(), 1);
+    let queue = stack.commands_of(0).expect("a queue");
+    let again: Vec<Value> = (0..queue.len()).map(|i| queue.value(i)).collect();
+    assert_eq!(again, [Value::UInt(7)], "as at `play`");
+    assert_eq!(stack.commands_of(1).map(|edits| edits.len()), Some(0));
+    stack.play(&mut cx, 40);
+    assert_eq!(
+        queued(&mut stack),
+        1,
+        "the second copy's first tick applies it too"
+    );
+    assert_eq!(stack.stop(&mut cx), Some(40));
     assert_eq!(stack.refuses_stop(), None);
     let dir = crate::dirs::tests::Scratch::new("stop-recorded");
     std::fs::create_dir_all(&dir.0).expect("a directory");
     let recorder = Recorder::create(&dir.0.join("run.recording"), "Tested");
     stack.record(recorder.expect("created"));
     assert!(stack.refuses_stop().is_some());
+}
+
+/// A restart in place keeps what the layers queued for the world as edited's next tick: a
+/// stopped run's in its layers' queues, a playing copy's with the world as edited, given again at
+/// `stop`. A layer the app no longer has loses its own, warned of.
+#[cfg(feature = "dev")]
+#[test]
+fn a_restart_keeps_what_the_layers_queued_for_the_world_as_edited() {
+    use crate::snapshot::{self, Run, Snapshot};
+
+    let stacked = || {
+        let mut stack = Stack::default();
+        stack.push_layer(Restorable {
+            queued: Vec::new(),
+            restored: Rc::default(),
+        });
+        stack
+    };
+    let mut stack = stacked();
+    let mut cx = Context::seeded(1);
+    stack.attach(&mut cx).expect("loaded");
+    let queue = stack.commands_of(0).expect("a queue");
+    queue.push(&Value::UInt(7)).expect("queued");
+    let none = scene_files::Open::default();
+    let write = |cx: &Context, run: &Run, queued: &[(&str, Vec<Value>)]| {
+        let of = snapshot::Of {
+            world: cx.world(),
+            scenes: &[],
+            cached: &[],
+            open: &none,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+        };
+        let layers = ["Restorable"];
+        let text = snapshot::write_paused(&of, run, false, queued, "Tested", &layers, 0);
+        let snapshot = Snapshot::parse(text.expect("written"), "kept".to_owned(), "Tested");
+        snapshot.expect("read")
+    };
+    let restored = |snapshot: &Snapshot| {
+        let (mut stack, mut cx) = (stacked(), Context::seeded(2));
+        (stack.restore(&mut cx, snapshot, true)).expect("restored");
+        (stack, cx)
+    };
+    let queued_of = |stack: &mut Stack| {
+        let queue = stack.commands_of(0).expect("a queue");
+        (0..queue.len()).map(|i| queue.value(i)).collect::<Vec<_>>()
+    };
+    let queued = stack.queued();
+    let stopped = write(&cx, &Run::Stopped, &stack.queued_by_name(&queued));
+    let (mut again, _) = restored(&stopped);
+    assert_eq!(queued_of(&mut again), [Value::UInt(7)], "a stopped run's");
+    stack.play(&mut cx, 0);
+    let queue = stack.commands_of(0).expect("a queue");
+    queue.clear();
+    let edited = cx.dev.edited.as_ref().expect("held");
+    let held = Run::Held {
+        world: Box::new(edited.world.clone()),
+        scenes: Vec::new(),
+        open: scene_files::Open::default(),
+        ticks: 0,
+    };
+    let holding = write(&cx, &held, &stack.queued_by_name(&edited.queued));
+    let (mut again, mut restored_cx) = restored(&holding);
+    assert!(
+        queued_of(&mut again).is_empty(),
+        "the copy's own, taken by its tick"
+    );
+    assert_eq!(again.stop(&mut restored_cx), Some(0));
+    assert_eq!(
+        queued_of(&mut again),
+        [Value::UInt(7)],
+        "the world as edited's"
+    );
+    let logged = crate::testing::logged();
+    let gone = write(&cx, &Run::Stopped, &[("Gone", vec![Value::UInt(1)])]);
+    let (mut again, _) = restored(&gone);
+    assert!(queued_of(&mut again).is_empty());
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(
+        codes.iter().any(|code| code == "snapshot.queue_refused"),
+        "{codes:?}"
+    );
 }
 
 /// Without a window, as in headless runs and tests, a file dialog shows nothing, so it picks

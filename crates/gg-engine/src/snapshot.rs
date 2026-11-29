@@ -4,6 +4,9 @@
 //!
 //! - the app, the engine and build, and the layers from the bottom up;
 //! - the ticks run, and the world's hash;
+//! - each named type's shape: a digest of its fields' and variants' names and types, in order, by
+//!   which the hash digests values. A restore checks the hash only where they all match, so a
+//!   reordered enum's variants, which come back by name, don't warn;
 //! - the assets the layers added and removed, which name what's opaque in the world, and the
 //!   shaders and meshes the engine added when first asked for, among them in order;
 //! - each texture's name where its run named it otherwise than by path (as by ID), with the path.
@@ -20,6 +23,9 @@
 //! - `stopped` for a run the tool API stopped, or, for one playing a copy of the world as edited
 //!   (held aside), `edited`, that world's ticks and hash, then its scene files, open scene and
 //!   world, written as the run's are;
+//! - `queued` lines, one a layer by its name: the commands it queued for the world as edited's next
+//!   tick, as its `attach` does, in a stopped run or one holding a world as edited. The restored
+//!   run's `play` gives them again;
 //! - `paused` if its simulation was, as the tool API's `pause` leaves it;
 //! - `end`.
 //!
@@ -33,6 +39,7 @@
 //! layers Sandbox PerfPanel Inspector
 //! ticks 1234
 //! hash 58183b6352a09a44 fb695ce29daa8479
+//! shape Transform 3c1f9a07d2e85b64
 //! asset engine shader 1 text
 //! asset texture 1 2 2 assets/checkerboard.png
 //! named List([String("5f3c9a1e07b2d846"), String("assets/checkerboard.png")])
@@ -66,7 +73,7 @@ use crate::cells::Seen;
 use crate::ecs::WorldHash;
 use crate::luau::ModText;
 use crate::recording::text::{Text, read_mod, read_named};
-use crate::reflect::Value;
+use crate::reflect::{Field, Shape, Type, Types, Value};
 use crate::scene_files::{Open, SceneFile};
 
 /// A snapshot file's first line: the format and its version. A change to its lines or its values'
@@ -109,20 +116,23 @@ pub(crate) struct Of<'r> {
 }
 
 /// The snapshot text of `of` for app `app` with `layers` from the bottom up, after `ticks` ticks,
-/// its run doing `run`, its simulation not paused.
+/// its run doing `run`, its simulation not paused, no layer's commands queued.
 ///
 /// Fails as [`World::save_whole`] does.
 pub(crate) fn write(of: &Of, run: &Run, app: &str, layers: &[&str], ticks: u64) -> Result<String> {
-    write_paused(of, run, false, app, layers, ticks)
+    write_paused(of, run, false, &[], app, layers, ticks)
 }
 
-/// Like [`write()`], with the simulation paused if `paused` (the file's `paused` line).
+/// Like [`write()`], with the simulation paused if `paused` (the file's `paused` line), and
+/// `queued`: each layer's commands queued for the world as edited's next tick, by its name, bottom
+/// up. A stopped run's are in its layers' queues; one holding a world as edited holds them with it.
 ///
 /// Fails as `write` does.
 pub(crate) fn write_paused(
     of: &Of,
     run: &Run,
     paused: bool,
+    queued: &[(&str, Vec<Value>)],
     app: &str,
     layers: &[&str],
     ticks: u64,
@@ -149,6 +159,9 @@ pub(crate) fn write_paused(
     writeln!(out, "layers {}", layers.join(" ")).expect(written);
     writeln!(out, "ticks {ticks}").expect(written);
     writeln!(out, "hash {}", world.hash_seen(seen)).expect(written);
+    for (name, shape) in shapes(world.types()) {
+        writeln!(out, "shape {name} {shape:016x}").expect(written);
+    }
     for added in world.assets().added() {
         writeln!(out, "asset {added}").expect(written);
     }
@@ -187,6 +200,12 @@ pub(crate) fn write_paused(
     }
     write_scenes(&mut out, scenes, open, world);
     world.save_seen(&mut out, seen)?;
+    // Entities in queued commands are the world as edited's.
+    #[cfg_attr(
+        not(feature = "dev"),
+        allow(unused_mut, reason = "only development builds hold a world as edited")
+    )]
+    let mut edited = world;
     match run {
         Run::Playing => {}
         #[cfg(feature = "dev")]
@@ -201,7 +220,13 @@ pub(crate) fn write_paused(
             writeln!(out, "edited {ticks} {}", world.hash()).expect(written);
             write_scenes(&mut out, scenes, open, world);
             world.save_whole(&mut out)?;
+            edited = world;
         }
+    }
+    for (layer, commands) in queued.iter().filter(|(_, commands)| !commands.is_empty()) {
+        write!(out, "queued {layer} ").expect(written);
+        crate::recording::text::write(&mut out, &Value::List(commands.clone()), edited);
+        out.push('\n');
     }
     if paused {
         out.push_str("paused\n");
@@ -372,6 +397,67 @@ pub(crate) fn save(path: &Path, text: &str) -> Result<()> {
     })
 }
 
+/// Each named type of `types` by name, with its shape's digest: its fields' and variants' names,
+/// kinds and types, in order, by which [`World::hash`] digests values. A field naming another type
+/// takes its name, not its shape, which its own digest covers. 64-bit FNV-1a, alike on every
+/// platform.
+fn shapes(types: &Types) -> impl Iterator<Item = (&str, u64)> {
+    use std::fmt::Write as _;
+
+    fn field_types(out: &mut String, types: &Types, fields: &[Field]) {
+        for field in fields {
+            write!(out, "{}:", field.name).expect("a string takes any text");
+            ty(out, types, &field.ty);
+            out.push(',');
+        }
+    }
+    fn ty(out: &mut String, types: &Types, of: &Type) {
+        match of {
+            Type::Option(inner) | Type::List(inner) | Type::Array(inner, _) => {
+                let kind = match of {
+                    Type::Option(_) => "Option",
+                    Type::List(_) => "List",
+                    _ => "Array",
+                };
+                out.push_str(kind);
+                out.push('<');
+                ty(out, types, inner);
+                if let Type::Array(_, len) = of {
+                    write!(out, ";{len}").expect("a string takes any text");
+                }
+                out.push('>');
+            }
+            Type::Named(index) => out.push_str(&types.info(*index).name),
+            leaf => write!(out, "{leaf:?}").expect("a string takes any text"),
+        }
+    }
+    let mut text = String::new();
+    types.iter().map(move |(_, info)| {
+        text.clear();
+        match &info.shape {
+            Shape::Struct { fields, tuple } => {
+                text.push_str(if *tuple { "tuple(" } else { "struct(" });
+                field_types(&mut text, types, fields);
+            }
+            Shape::Enum(variants) => {
+                text.push_str("enum(");
+                for variant in variants {
+                    let tuple = if variant.tuple { "tuple" } else { "struct" };
+                    write!(text, "{} {tuple}(", variant.name).expect("a string takes any text");
+                    field_types(&mut text, types, &variant.fields);
+                    text.push_str("),");
+                }
+            }
+            Shape::Opaque => text.push_str("opaque("),
+        }
+        text.push(')');
+        let digest = (text.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |digest, byte| {
+            (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        (&*info.name, digest)
+    })
+}
+
 /// A snapshot file as a restored run reads it: the checked header, the world's lines (loaded once
 /// the layers have) and what its run was doing.
 pub(crate) struct Snapshot {
@@ -381,6 +467,9 @@ pub(crate) struct Snapshot {
     layers: Vec<String>,
     ticks: u64,
     hash: WorldHash,
+    /// Each named type's shape digest as its run had it, by name ([`shapes`]); none in a file
+    /// written before shapes were.
+    shapes: Vec<(String, u64)>,
     /// What its run's layers added, in order, and the textures it loaded where text named them.
     assets: Vec<String>,
     /// The name its run gave each texture it named otherwise than by path, keyed by path. Its
@@ -412,6 +501,16 @@ pub(crate) struct Snapshot {
     pub(crate) paused: bool,
     /// The world as edited, if taken while a copy of it played.
     pub(crate) held: Option<Held>,
+    /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up:
+    /// a list each.
+    #[cfg_attr(
+        not(feature = "dev"),
+        allow(
+            dead_code,
+            reason = "only development builds stop or hold a world as edited"
+        )
+    )]
+    queued: Vec<(String, Text)>,
     /// The type changes `snapshot.changed` warned of, so that the world as edited, restored after
     /// the world with the same types, warns only of its own.
     warned: Mutex<Vec<String>>,
@@ -485,6 +584,22 @@ impl Snapshot {
         let hash =
             world_hash(hash).ok_or_else(|| refused(format!("`{hash}` isn't a world's hash")))?;
         let mut world = 6;
+        let mut shapes = Vec::new();
+        while let Some(shape) = lines
+            .get(world)
+            .and_then(|line| line.strip_prefix("shape "))
+        {
+            let read = (shape.split_once(' '))
+                .and_then(|(name, digest)| Some((name, u64::from_str_radix(digest, 16).ok()?)));
+            let (name, digest) = read.ok_or_else(|| {
+                refused(format!(
+                    "line {}: a type's shape is its name and a digest in hex",
+                    world + 1
+                ))
+            })?;
+            shapes.push((name.to_owned(), digest));
+            world += 1;
+        }
         let mut assets = Vec::new();
         while let Some(added) = lines
             .get(world)
@@ -597,6 +712,25 @@ impl Snapshot {
         if paused {
             last -= 1;
         }
+        // The `queued` lines, before `paused`.
+        let mut queued = Vec::new();
+        while last > world
+            && let Some(line) = lines[last - 1].strip_prefix("queued ")
+        {
+            last -= 1;
+            let read = line.split_once(' ').and_then(|(layer, commands)| {
+                let from = "queued ".len() + layer.len() + 2;
+                let commands = Text::parse(commands, from).ok()?;
+                matches!(commands, Text::List(_)).then(|| (layer.to_owned(), commands))
+            });
+            queued.push(read.ok_or_else(|| {
+                refused(format!(
+                    "line {}: a layer's queued commands are its name and a list of them",
+                    last + 1
+                ))
+            })?);
+        }
+        queued.reverse();
         // The world's lines end at `end`, `paused`, `stopped` or `edited`, which none starts with.
         let tails =
             |line: &str| line == "stopped" || line == "paused" || line.starts_with("edited ");
@@ -648,6 +782,7 @@ impl Snapshot {
             layers: layers.collect(),
             ticks,
             hash,
+            shapes,
             assets,
             names,
             scripts,
@@ -659,6 +794,7 @@ impl Snapshot {
             stopped,
             paused,
             held,
+            queued,
             text,
             warned: Mutex::default(),
         })
@@ -712,6 +848,32 @@ impl Snapshot {
             (now, name)
         });
         self.names = names.collect();
+    }
+
+    /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up,
+    /// their entities those with their IDs in `world`, the world as edited.
+    #[cfg(feature = "dev")]
+    pub(crate) fn queued<'s>(
+        &'s self,
+        world: &'s World,
+    ) -> impl Iterator<Item = (&'s str, Vec<Value>)> {
+        self.queued.iter().map(|(layer, commands)| {
+            let commands = match commands.value(world) {
+                Value::List(commands) => commands,
+                _ => unreachable!("read as a list"),
+            };
+            (layer.as_str(), commands)
+        })
+    }
+
+    /// The named types of `types` whose shapes differ from those its run had ([`shapes`]).
+    fn reshaped(&self, types: &Types) -> Vec<&str> {
+        let now: HashMap<&str, u64> = shapes(types).collect();
+        let reshaped = self
+            .shapes
+            .iter()
+            .filter(|(name, shape)| (now.get(name.as_str())).is_some_and(|now| now != shape));
+        reshaped.map(|(name, _)| name.as_str()).collect()
     }
 
     /// Loads the snapshot's world into `world`, replacing its entities ([`World::load_whole`]).
@@ -853,12 +1015,22 @@ impl Snapshot {
         }
         let restored = restored.expect("hashed once loaded");
         if changes.is_empty() && restored != hash {
-            warn!(
-                code = "snapshot.hash",
-                path = %path,
-                "The {what} restored hashes {restored}, where the {what} saved hashed {hash}: it \
-                 goes on otherwise than it would have"
-            );
+            let reshaped = self.reshaped(world.types());
+            if reshaped.is_empty() {
+                warn!(
+                    code = "snapshot.hash",
+                    path = %path,
+                    "The {what} restored hashes {restored}, where the {what} saved hashed {hash}: \
+                     it goes on otherwise than it would have"
+                );
+            } else {
+                info!(
+                    path = %path,
+                    "The {what} restored hashes otherwise than saved, unchecked: {} changed the \
+                     order or types of their fields or variants, by which it digests values",
+                    crate::reflect::list(reshaped)
+                );
+            }
         }
         Ok(())
     }
@@ -1220,7 +1392,7 @@ mod tests {
         let mut kept = Vec::new();
         for run in [Run::Playing, Run::Stopped, held] {
             for paused in [false, true] {
-                let text = write_paused(&of, &run, paused, "Tested", &[], 5).expect("written");
+                let text = write_paused(&of, &run, paused, &[], "Tested", &[], 5).expect("written");
                 assert_eq!(text.contains("\npaused\n"), paused);
                 let snapshot = Snapshot::parse(text, "paused".to_owned(), "Tested");
                 let snapshot = snapshot.expect("read");
@@ -1243,11 +1415,122 @@ mod tests {
                 (true, false, true),
             ]
         );
-        let stopped = write_paused(&of, &Run::Stopped, true, "Tested", &[], 5).expect("written");
+        let stopped =
+            write_paused(&of, &Run::Stopped, true, &[], "Tested", &[], 5).expect("written");
         let broken = stopped.replace("stopped\npaused\n", "paused\nstopped\n");
         let refused = Snapshot::parse(broken, "broken".to_owned(), "Tested");
         let refused = refused.err().map(|error| error.code().to_owned());
         assert_eq!(refused.as_deref(), Some("snapshot.format"));
+    }
+
+    /// A stopped run's snapshot, and one holding a world as edited, keep each layer's commands
+    /// queued for that world's next tick, before `paused`, their entities by ID; a layer with none
+    /// writes no line. A line that isn't a layer's name and a list is refused.
+    #[test]
+    fn queued_commands_come_back_with_the_world_as_edited() {
+        let mut world = World::seeded(1);
+        let hero = world.spawn(Transform::IDENTITY);
+        let none = Open::default();
+        let of = Of {
+            world: &world,
+            scenes: &[],
+            cached: &[],
+            open: &none,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+        };
+        let commands = vec![Value::UInt(7), Value::Entity(hero)];
+        let queued = [("Keeper", commands.clone()), ("Idle", Vec::new())];
+        let held = || Run::Held {
+            world: Box::new(world.clone()),
+            scenes: Vec::new(),
+            open: Open::default(),
+            ticks: 3,
+        };
+        for (run, paused) in [(Run::Stopped, false), (held(), true)] {
+            let text = write_paused(&of, &run, paused, &queued, "Tested", &[], 5);
+            let text = text.expect("written");
+            let id = world.id(hero).expect("alive");
+            let line = format!("queued Keeper List([UInt(7), Entity(\"{id}\")])\n");
+            let after = if paused { "paused\nend\n" } else { "end\n" };
+            assert!(text.ends_with(&format!("{line}{after}")), "{text}");
+            assert!(!text.contains("queued Idle"), "{text}");
+            let snapshot = Snapshot::parse(text.clone(), "queued".to_owned(), "Tested");
+            let snapshot = snapshot.expect("read");
+            let read: Vec<_> = snapshot.queued(&world).collect();
+            assert_eq!(read, [("Keeper", commands.clone())]);
+            assert_eq!(snapshot.paused, paused);
+            let mut restored = Context::seeded(2);
+            (snapshot.restore(restored.world_mut(), &[])).expect("restored");
+            assert_eq!(restored.world().hash(), world.hash());
+            let broken = text.replace(&line, "queued Keeper UInt(7)\n");
+            let refused = Snapshot::parse(broken, "broken".to_owned(), "Tested");
+            let refused = refused.err().map(|error| error.code().to_owned());
+            assert_eq!(refused.as_deref(), Some("snapshot.format"));
+        }
+    }
+
+    /// An enum as it was before its variants were reordered.
+    #[derive(Clone, Copy, Debug, PartialEq, crate::Component)]
+    #[reflect(name = "Mood")]
+    enum Mood {
+        Calm,
+        Angry,
+    }
+
+    /// The same enum with its variants reordered, which values name.
+    #[derive(Clone, Copy, Debug, PartialEq, crate::Component)]
+    #[reflect(name = "Mood")]
+    enum Reordered {
+        Angry,
+        Calm,
+    }
+
+    /// A world restored where a type's variants were reordered since comes back by their names,
+    /// hashing otherwise unwarned: the type's shape differs, by which the hash digests. Its values
+    /// changed instead, it warns `snapshot.hash`, as it does for a file written before shapes were.
+    #[test]
+    fn a_reordered_enum_restores_unwarned() {
+        let mut saved = World::seeded(1);
+        let angry = saved.spawn(Mood::Angry);
+        let id = saved.id(angry).expect("alive");
+        let none = Open::default();
+        let text = write(&saved, &[], &none, &Run::Playing, "Tested", &[], 0).expect("written");
+        assert!(text.contains("\nshape Mood "), "{text}");
+        let restored = |text: &str, reordered: bool| {
+            let logged = crate::testing::logged();
+            let mut world = World::seeded(2);
+            let snapshot = Snapshot::parse(text.to_owned(), "mood".to_owned(), "Tested");
+            let snapshot = snapshot.expect("read");
+            let mood = if reordered {
+                world.register::<Reordered>().expect("described");
+                snapshot.restore(&mut world, &[]).expect("restored");
+                let entity = world.entity(id).expect("restored");
+                *world.get::<Reordered>(entity).expect("a mood") == Reordered::Angry
+            } else {
+                world.register::<Mood>().expect("described");
+                snapshot.restore(&mut world, &[]).expect("restored");
+                let entity = world.entity(id).expect("restored");
+                *world.get::<Mood>(entity).expect("a mood") == Mood::Angry
+            };
+            let codes: Vec<String> = logged.codes.try_iter().collect();
+            (mood, codes.iter().any(|code| code == "snapshot.hash"))
+        };
+        assert_eq!(restored(&text, false), (true, false), "as saved");
+        assert_eq!(restored(&text, true), (true, false), "reordered");
+        let calm = text.replace("Variant(\"Angry\"", "Variant(\"Calm\"");
+        assert_ne!(calm, text);
+        assert!(restored(&calm, false).1, "another value");
+        let unshaped: String = (text.lines())
+            .filter(|line| !line.starts_with("shape "))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(
+            restored(&unshaped, true),
+            (true, true),
+            "written before shapes"
+        );
     }
 
     /// Adds a mesh of `N`-float vertices as it loads.

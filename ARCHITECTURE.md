@@ -289,8 +289,9 @@ server](crates/gg-engine/src/api/server.rs) how a game answers.
   restart shows what the layers' first update made of the restored world.
 - **Play and stop.** Stopped (`stop`, or `--stopped`), no tick runs: the world is the world as
   edited, which only authors' edits, scene files' saves and the open scene's New and Open change.
-  `play` runs a copy, holding the world as edited, its scene files and authors' logs aside until
-  `stop`, so two plays of one world, given the same inputs, go alike. A project's game that can
+  `play` runs a copy, holding the world as edited, its scene files, authors' logs and what the
+  layers queued for its next tick aside until `stop`, so two plays of one world, given the same
+  inputs, go alike. A project's game that can
   stop starts so, playing a copy of the world its layers attached, so a scene save writes what
   authors made, not what play did. Authors' edits and scene files' saves pass through to the world
   as edited, by ID, as the copy's log applied them; an undo passes only where both logs would step
