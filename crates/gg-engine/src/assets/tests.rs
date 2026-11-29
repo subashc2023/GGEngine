@@ -102,23 +102,38 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     assert_eq!(state(&catalog, "b.png"), (b, Some("asset.id_changed")));
     assert_eq!(codes(), ["asset.id_changed"]);
 
-    // An ID file that doesn't read, and one named for it but for case, which stay as they are.
+    // An ID file that doesn't read, which stays as it is; and one named for its asset but for
+    // case, which a run that writes ID files renames for it.
     let broken = "(id: \"5f3c";
     write("bad.png", "");
     write("bad.png.meta", broken);
     write("Case.png", "");
     write("case.png.meta", &meta("1d2c3b4a59687f0e"));
+    rescan(&mut catalog, false);
     rescan(&mut catalog, true);
     rescan(&mut catalog, true);
     assert_eq!(state(&catalog, "bad.png"), (None, Some("asset.bad_meta")));
     assert_eq!(read("bad.png.meta"), broken);
-    assert_eq!(state(&catalog, "Case.png"), (None, Some("asset.meta_case")));
+    let case = Some(id("1d2c3b4a59687f0e"));
+    assert_eq!(state(&catalog, "Case.png"), (case, None));
+    let respelled = names().contains(&"Case.png.meta".to_owned());
+    assert!(respelled && !names().contains(&"case.png.meta".to_owned()));
+    let respelled = ["asset.meta_case", "asset.bad_meta", "asset.meta_renamed"];
+    assert_eq!(codes(), respelled);
+    // An asset renamed in case alone keeps its ID, its ID file renamed with it.
+    write("hero.png", "");
+    rescan(&mut catalog, true);
+    let hero = state(&catalog, "hero.png").0.expect("an ID written");
+    fs::rename(root.join("hero.png"), root.join("Hero.png")).expect("renamed");
+    rescan(&mut catalog, true);
+    assert_eq!(state(&catalog, "Hero.png"), (Some(hero), None));
+    assert_eq!(catalog.path(hero), Some("Hero.png"));
     assert!(
-        !names().contains(&"Case.png.meta".to_owned()),
+        names().contains(&"Hero.png.meta".to_owned()),
         "{:?}",
         names()
     );
-    assert_eq!(codes(), ["asset.meta_case", "asset.bad_meta"]);
+    assert_eq!(codes(), ["asset.id_written", "asset.meta_renamed"]);
 
     // Two that hold one ID, the first by path keeping it; and one whose asset isn't there.
     let shared = "2b3c4d5e6f708192";

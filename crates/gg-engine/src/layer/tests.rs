@@ -2777,6 +2777,28 @@ fn a_texture_that_reads_but_doesnt_decode_loads_and_warns() {
     }
 }
 
+/// A model a layer added is loaded still once renamed with its ID file, found by its ID, which names
+/// it as its images.
+#[cfg(feature = "dev")]
+#[test]
+fn a_model_renamed_since_it_loaded_is_loaded_still_by_its_id() {
+    let scratch = crate::dirs::tests::Scratch::new("renamed-model");
+    let models = scratch.0.join("models");
+    std::fs::create_dir_all(&models).expect("a directory");
+    let gltf = crate::gltf::tests::triangle_gltf(|_| {});
+    std::fs::write(models.join("m.gltf"), gltf).expect("a model");
+    let mut cx = Context::seeded(0).root(scratch.0.clone());
+    cx.scan_assets(true);
+    let model = cx.add_model("m", models.join("m.gltf"));
+    model.unwrap_or_else(|error| panic!("{error:#}"));
+    assert!(cx.has_added("models/m.gltf"));
+    for (from, to) in [("m.gltf", "n.gltf"), ("m.gltf.meta", "n.gltf.meta")] {
+        std::fs::rename(models.join(from), models.join(to)).expect("renamed");
+    }
+    cx.scan_assets(true);
+    assert!(cx.has_added("models/n.gltf"), "by its ID");
+}
+
 /// A removed texture keeps its name, which finds it still, so the world's hash reads nothing of the
 /// removal. Where text names it, it loads anew under its own handle. The removal is noted once, by
 /// index and path; the engine's own textures aren't removed.

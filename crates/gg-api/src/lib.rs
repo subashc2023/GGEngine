@@ -215,13 +215,14 @@
 //!   their ID files' IDs ([`asset::Meta`]). It answers once the game has looked at the root since
 //!   it asked, or at once from its last look while frames pause, so an asset added or renamed since
 //!   is listed. A run that writes ID files (a game alone or a lockstep host serving the API) has by
-//!   then written each missing one and moved beside its file each that a rename left behind, as it
-//!   does as it starts and watches the root. An asset's `problem` says what's wrong with its ID
+//!   then written each missing one, moved beside its file each that a rename left behind, and
+//!   renamed each misnamed, as it does as it starts and watches the root. An asset's `problem` says what's wrong with its ID
 //!   file:
 //!   - `asset.no_id`: none, in a run that writes none, a lockstep joiner: its host writes it, as a
 //!     game alone does;
 //!   - `asset.bad_meta`: one that doesn't read; fix it, or remove it for a fresh one;
-//!   - `asset.meta_case`: one whose name differs from `<file>.meta` in case alone; rename it;
+//!   - `asset.meta_case`: one whose name differs from `<file>.meta` in case or Unicode form
+//!     alone, in a run that writes no ID files or couldn't rename it; rename it;
 //!   - `asset.duplicate_id`: one holding the ID another asset has this run, as a copy's does, or
 //!     none while another ID file holds its ID. From the next run the first asset by path whose ID
 //!     file holds the ID has it, as the message says; another goes without until its file is

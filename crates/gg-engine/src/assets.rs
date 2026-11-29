@@ -762,7 +762,7 @@ pub(crate) fn scan(
 /// changed. Warns of each problem once a run, and writes the ID files missing if `writes`.
 ///
 /// The problems: `asset.no_id` (none, where the run writes none), `asset.bad_meta` (an ID file that
-/// doesn't read; its asset goes without an ID), `asset.meta_case` (one named so in case alone),
+/// doesn't read; its asset goes without an ID), `asset.meta_case` (one misnamed, left so),
 /// `asset.duplicate_id`, `asset.orphaned` (an ID file without its asset), `asset.id_changed`,
 /// `asset.unwritten` and `asset.unlisted` (what the scan couldn't take). The run rewrites no ID
 /// file there: one that doesn't read may be a merge's conflict or someone's edit.
@@ -772,10 +772,11 @@ pub(crate) fn scan(
 /// an ID two hold. An asset whose ID file holds the ID of a gone asset the run had takes it, as
 /// after a rename that took the ID file along, logging `asset.renamed`.
 ///
-/// Where the run `writes`, an asset new to the run without an ID file takes one a rename left
-/// behind, moved beside it, if its file holds what that ID's asset last held (see [`renamed`]),
-/// `prints` telling. Any other without one gets one written whole beside it: the ID it has this
-/// run, else a drawn one, unless another ID file holds it now.
+/// Where the run `writes`, an asset's misnamed ID file is renamed for it (see [`respelled`]). An
+/// asset new to the run without an ID file takes one a rename left behind, moved beside it, if its
+/// file holds what that ID's asset last held (see [`renamed`]), `prints` telling. Any other without
+/// one gets one written whole beside it: the ID it has this run, else a drawn one, unless another
+/// ID file holds it now.
 #[cfg(feature = "dev")]
 pub(crate) fn scanned<'f>(
     catalog: &Catalog,
@@ -802,14 +803,20 @@ pub(crate) fn scanned<'f>(
         cataloged.kind = scanned.kind;
         cataloged.present = true;
     }
-    let renamed = if writes {
-        renamed(&next, found, prints)
+    let respelled = if writes {
+        respelled(found)
     } else {
         HashMap::new()
     };
-    // Each asset's ID file as found or as moved beside it.
+    let renamed = if writes {
+        renamed(&next, found, &respelled, prints)
+    } else {
+        HashMap::new()
+    };
+    // Each asset's ID file as found, as renamed for it or as moved beside it.
     let moved: HashMap<&str, Result<Meta, Failure>> = (renamed.iter())
         .map(|(&path, &(_, id))| (path, Ok(Meta { id })))
+        .chain(respelled)
         .collect();
     let meta_of = |scanned: &'f Scanned| moved.get(scanned.path.as_str()).or(scanned.meta.as_ref());
     // Each ID an ID file holds, by the path of the first that holds it.
@@ -835,7 +842,7 @@ pub(crate) fn scanned<'f>(
         }
     }
     for scanned in &found.assets {
-        let paired = renamed.contains_key(scanned.path.as_str());
+        let paired = moved.contains_key(scanned.path.as_str());
         let meta = meta_of(scanned);
         let (id, problem) = identify(&mut next, &held, &first, scanned, meta, writes, paired);
         let cataloged = (next.assets.get_mut(scanned.path.as_str())).expect("found");
@@ -883,8 +890,8 @@ pub(crate) fn scanned<'f>(
     (next != *catalog).then_some(next)
 }
 
-/// The ID and problem, if any, `scanned` gets of its ID file `meta`, found beside it or a rename's
-/// moved there (`paired`). Warns of the problem once a run, writes the ID file if it's missing and
+/// The ID and problem, if any, `scanned` gets of its ID file `meta`, found beside it, or renamed
+/// for it or moved there (`paired`), which [`respelled`] and [`renamed`] logged. Warns of the problem once a run, writes the ID file if it's missing and
 /// the run `writes`, and binds the ID in `next` if it's new there (see [`scanned`]).
 ///
 /// - `held`: each ID an ID file holds, by the path of the first that holds it.
@@ -1080,20 +1087,22 @@ fn identify(
 /// file's path, which is moved beside it, and the ID. Logs `asset.renamed`.
 ///
 /// An ID file is left behind if the scan finds it without its asset, holding an ID that no asset
-/// found holds in its ID file, nor has this run. Two new assets alike, or two ID files left behind
-/// whose assets were alike, pair with none: a copy may be either. The move links the ID file
-/// beside the asset, which fails rather than write over one there, then removes it, so a failed
-/// move leaves it where it was.
+/// found holds in its ID file, as found or `respelled`, nor has this run. Two new assets alike, or
+/// two ID files left behind whose assets were alike, pair with none: a copy may be either. The
+/// move never writes over an ID file there, and of runs moving one ID file at once, one does
+/// ([`dirs::move_once`]): a failed move leaves it where it was.
 ///
 /// Reads each new asset's file of a length such an asset had (see [`Prints`]).
 #[cfg(feature = "dev")]
 fn renamed<'f>(
     next: &Catalog,
     found: &'f Scan,
+    respelled: &HashMap<&str, Result<Meta, Failure>>,
     prints: &mut Prints,
 ) -> HashMap<&'f str, (&'f str, AssetId)> {
-    let held: HashSet<AssetId> = (found.assets.iter())
-        .filter_map(|scanned| Some(scanned.meta.as_ref()?.as_ref().ok()?.id))
+    let as_found = (found.assets.iter()).filter_map(|scanned| scanned.meta.as_ref());
+    let held: HashSet<AssetId> = (as_found.chain(respelled.values()))
+        .filter_map(|meta| Some(meta.as_ref().ok()?.id))
         .collect();
     let taken = |id: &AssetId| {
         let holder = next.ids.get(id).and_then(|holder| next.assets.get(holder));
@@ -1129,12 +1138,9 @@ fn renamed<'f>(
         else {
             continue;
         };
-        if fs::hard_link(&orphan.file, Meta::path(&asset.file)).is_err() {
+        if dirs::move_once(&orphan.file, &Meta::path(&asset.file)).is_err() {
             continue;
         }
-        // Should it stay, its ID is in two ID files, and later scans warn of it as left without
-        // its asset, saying to delete it.
-        let _ = fs::remove_file(&orphan.file);
         let (path, from) = (asset.path.as_str(), orphan.path.as_str());
         let was = from.rsplit_once('.').map_or(from, |(asset, _)| asset);
         info!(
@@ -1148,6 +1154,34 @@ fn renamed<'f>(
         renamed.insert(path, (from, *id));
     }
     renamed
+}
+
+/// The assets `found` whose ID files are misnamed (`asset.meta_case`), each by its path with what
+/// its ID file holds once renamed for it ([`dirs::respell`]). Logs `asset.meta_renamed` for each.
+/// One that can't be renamed is left out, and warned of as misnamed.
+#[cfg(feature = "dev")]
+fn respelled(found: &Scan) -> HashMap<&str, Result<Meta, Failure>> {
+    let mut respelled = HashMap::new();
+    for scanned in &found.assets {
+        let (Some(Err(failure)), Some(misnamed)) = (&scanned.meta, &scanned.misnamed) else {
+            continue;
+        };
+        let name = misnamed.rsplit('/').next().unwrap_or(misnamed);
+        let (from, to) = (scanned.file.with_file_name(name), Meta::path(&scanned.file));
+        if failure.code != "asset.meta_case" || dirs::respell(&from, &to).is_err() {
+            continue;
+        }
+        let path = scanned.path.as_str();
+        info!(
+            code = "asset.meta_renamed",
+            path,
+            from = &**misnamed,
+            "Renamed {misnamed} {path}.meta, as {path} is spelled: their names differed in case or \
+             Unicode form alone, which some file systems tell apart"
+        );
+        respelled.insert(path, Meta::read(&to));
+    }
+    respelled
 }
 
 /// What tells a renamed asset's file from another: its length and a hash of its bytes, each 8 mixed

@@ -372,8 +372,9 @@ own lines.
 - **Asset IDs.** Each texture, model, font, prefab and UI has an ID that outlives its file's name,
   in an ID file beside it (`stone.png.meta`), committed and moved with it. Everything that names an
   asset, from scenes to the world's hash, names it by ID, or by path where it has none. A
-  development run serving the tool API, but a lockstep joiner, writes the ID files missing and
-  moves a renamed file's old one beside it, paired by content
+  development run serving the tool API, but a lockstep joiner, writes the ID files missing, moves
+  a renamed file's old one beside it, paired by content, and renames one that differs from its
+  asset's name in case or Unicode form alone
   ([asset.rs](crates/gg-api/src/asset.rs), [assets.rs](crates/gg-engine/src/assets.rs),
   [asset_watch.rs](crates/gg-engine/src/asset_watch.rs)); `gg fetch` writes those of what it
   fetches. A run never rewrites an ID file it can't read, which may be a merge's conflict. A run's

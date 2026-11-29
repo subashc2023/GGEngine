@@ -183,16 +183,19 @@ impl Context {
     }
 
     /// Whether a layer added the file at `path` from the root, by any form of its path, as a
-    /// texture, sprite sheet or model, and hasn't removed it. Also true if a texture its asset ID
-    /// names is loaded, such as one loaded before a rename. Resolving the file takes about 0.1 ms
-    /// on Windows.
+    /// texture, sprite sheet or model, and hasn't removed it. Also true if a texture or model its
+    /// asset ID names is loaded, such as one loaded before a rename. Resolving the file takes about
+    /// 0.1 ms on Windows.
     #[cfg(feature = "dev")]
     pub(crate) fn has_added(&self, path: &str) -> bool {
         let file = (self.root.as_deref()).and_then(|root| assets::file_of(&root.join(path)));
         let by_file = file.is_some_and(|file| {
             self.loaded.textures.contains_key(&file) || self.loaded.models.contains_key(&file)
         });
-        let id = self.assets.catalog().id(path);
-        by_file || id.is_some_and(|id| self.assets.live_texture(&id.to_string()).is_some())
+        let id = self.assets.catalog().id(path).map(|id| id.to_string());
+        by_file
+            || id.is_some_and(|id| {
+                self.assets.live_texture(&id).is_some() || self.assets.live_model(&id).is_some()
+            })
     }
 }

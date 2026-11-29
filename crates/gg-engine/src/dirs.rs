@@ -146,13 +146,100 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
 
 /// Writes `data` as a new file at `path`, whole or not at all; `AlreadyExists` if anything is
 /// there. It's written beside `path`, flushed, hard-linked at `path` and removed either way, so
-/// two processes never both write one and none reads one half-written. Makes no directories.
+/// two processes never both write one and none reads one half-written. Where links fail, as on
+/// FAT and exFAT, it's written at `path` as a new file, which a reader may find part written.
+/// Makes no directories.
 #[cfg(feature = "dev")]
 pub(crate) fn create(path: &Path, data: &[u8]) -> io::Result<()> {
     let (temporary, file) = create_beside(path, open_new)?;
-    let created = flush(file, data, None).and_then(|()| fs::hard_link(&temporary, path));
+    let created = flush(file, data, None).and_then(|()| place(&temporary, path, link));
     let _ = fs::remove_file(&temporary);
     created
+}
+
+/// Moves the file `from` to `to`, never over a file there, and once: of processes moving it at
+/// once, one does and the others fail. It's renamed to a name of this process's beside `from`
+/// first, which one rename alone can do, then placed at `to` as [`create`] places a file, and
+/// removed. Fails if `from` is gone or `to` taken, leaving it at `from`.
+#[cfg(feature = "dev")]
+pub(crate) fn move_once(from: &Path, to: &Path) -> io::Result<()> {
+    move_once_with(from, to, link)
+}
+
+/// [`move_once`], linking by `link`.
+#[cfg(feature = "dev")]
+fn move_once_with(
+    from: &Path,
+    to: &Path,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let mut claimed = from.as_os_str().to_owned();
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    claimed.push(format!(".{}-{count}.moving", std::process::id()));
+    let claimed = PathBuf::from(claimed);
+    fs::rename(from, &claimed)?;
+    let placed = place(&claimed, to, &link);
+    // Put back as it was placed, never over a file someone wrote at `from` meanwhile; if that
+    // fails, it stays under the claimed name, which says what it was.
+    let back = match &placed {
+        Ok(()) => Ok(()),
+        Err(_) => place(&claimed, from, &link),
+    };
+    if back.is_ok() {
+        let _ = fs::remove_file(&claimed);
+    }
+    placed
+}
+
+/// Renames the file `from` to `to`, whose name differs in case or Unicode form alone, which the
+/// file system may take for the same name, never over another file. It's linked at `to` and
+/// removed where the names name two files, as on Linux. Where the link is refused, as `to` names
+/// `from` itself or links fail, it's renamed if `to`'s folder lists no entry spelled as `to` is.
+#[cfg(feature = "dev")]
+pub(crate) fn respell(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::hard_link(from, to) {
+        Ok(()) => fs::remove_file(from),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(error),
+        Err(error) => {
+            let (Some(dir), Some(name)) = (to.parent(), to.file_name()) else {
+                return Err(error);
+            };
+            let listed = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+            if listed.iter().any(|entry| entry.file_name() == name) {
+                return Err(error);
+            }
+            fs::rename(from, to)
+        }
+    }
+}
+
+/// [`fs::hard_link`], for any lifetimes of its paths.
+#[cfg(feature = "dev")]
+fn link(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)
+}
+
+/// Places the file `temporary` at `path` by `link`, failing with `AlreadyExists` if anything is
+/// there. Where linking fails otherwise, as on FAT and exFAT, writes its bytes there as a new
+/// file, removed if the write fails.
+#[cfg(feature = "dev")]
+fn place(
+    temporary: &Path,
+    path: &Path,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match link(temporary, path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+            let data = fs::read(temporary)?;
+            let written = flush(open_new(path)?, &data, None);
+            if written.is_err() {
+                let _ = fs::remove_file(path);
+            }
+            written
+        }
+        linked => linked,
+    }
 }
 
 /// A new file beside `target`, made by `open`, which must fail with `AlreadyExists` if the name
@@ -302,6 +389,85 @@ pub(crate) mod tests {
             .collect::<Result<_, _>>()
             .expect("Unicode");
         assert_eq!(names, ["stone.png.meta"], "no file of its own left");
+    }
+
+    /// The names in `dir`, sorted.
+    #[cfg(feature = "dev")]
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = (fs::read_dir(dir).expect("listed"))
+            .map(|entry| entry.expect("an entry").file_name().into_string())
+            .collect::<Result<_, _>>()
+            .expect("Unicode");
+        names.sort_unstable();
+        names
+    }
+
+    /// Where links fail, as on FAT and exFAT, a file is written new in place of a link: never over
+    /// one there, and a move still moves once.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_file_is_written_new_where_links_fail() {
+        let scratch = Scratch::new("no-links");
+        fs::create_dir_all(&scratch.0).expect("a directory");
+        fn unlinked(_: &Path, _: &Path) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+        let [a, b, c] = ["a.meta", "b.meta", "c.meta"].map(|name| scratch.0.join(name));
+        fs::write(&a, b"held").expect("written");
+        place(&a, &b, unlinked).expect("written new");
+        assert_eq!(fs::read(&b).expect("the file"), b"held");
+        let taken = place(&a, &b, unlinked).expect_err("there already");
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        move_once_with(&b, &c, unlinked).expect("moved");
+        assert_eq!(fs::read(&c).expect("the file"), b"held");
+        assert_eq!(names(&scratch.0), ["a.meta", "c.meta"]);
+    }
+
+    /// A move takes a file once and never over another; a failed one leaves it where it was.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_file_moves_once_and_never_over_another() {
+        let scratch = Scratch::new("move-once");
+        fs::create_dir_all(&scratch.0).expect("a directory");
+        let [a, b, c] = ["a.meta", "b.meta", "c.meta"].map(|name| scratch.0.join(name));
+        fs::write(&a, b"held").expect("written");
+        fs::write(&c, b"other").expect("written");
+        move_once(&a, &b).expect("moved");
+        let gone = move_once(&a, &c).expect_err("moved already");
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+        let taken = move_once(&b, &c).expect_err("there already");
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            names(&scratch.0),
+            ["b.meta", "c.meta"],
+            "nothing claimed left"
+        );
+        assert_eq!(fs::read(&b).expect("put back"), b"held");
+        assert_eq!(fs::read(&c).expect("kept"), b"other");
+    }
+
+    /// A rename in case or Unicode form alone takes, whether the file system tells the names apart
+    /// or not, but never over another file.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_file_is_respelled_in_case_or_unicode_form_alone() {
+        let scratch = Scratch::new("respelled");
+        fs::create_dir_all(&scratch.0).expect("a directory");
+        let at = |name: &str| scratch.0.join(name);
+        let (composed, decomposed) = ("caf\u{e9}.png.meta", "cafe\u{301}.png.meta");
+        for (from, to) in [("hero.png.meta", "Hero.png.meta"), (composed, decomposed)] {
+            fs::write(at(from), b"held").expect("written");
+            respell(&at(from), &at(to)).expect("respelled");
+            assert_eq!(names(&scratch.0), [to], "{to:?}");
+            assert_eq!(fs::read(at(to)).expect("the file"), b"held");
+            fs::remove_file(at(to)).expect("removed");
+        }
+        fs::write(at("x.meta"), b"x").expect("written");
+        fs::write(at("y.meta"), b"y").expect("written");
+        respell(&at("x.meta"), &at("y.meta")).expect_err("another file");
+        assert_eq!(fs::read(at("y.meta")).expect("kept"), b"y");
+        let gone = respell(&at("z.meta"), &at("Z.meta")).expect_err("no such file");
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
     }
 
     /// A private file is 0600 in 0700 directories, even replacing a file others could read.

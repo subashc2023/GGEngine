@@ -200,8 +200,8 @@ pub struct Scan {
 /// It holds its path from the root, `/` between parts, such as `assets/stone.png`; the file, as the
 /// scan reached it; its stamp, `None` if its listing gave none; its kind; and its ID file: `None`
 /// if there's none, or what it holds, or why it doesn't. That's `asset.bad_meta` for one that
-/// doesn't read or isn't a regular file, and `asset.meta_case` for one whose name matches only
-/// ignoring case, whose path from the root `misnamed` gives.
+/// doesn't read or isn't a regular file, and `asset.meta_case` for one misnamed (see [`scan`]),
+/// whose path from the root `misnamed` gives.
 #[derive(Debug, PartialEq)]
 pub struct Scanned {
     pub path: String,
@@ -239,6 +239,10 @@ pub struct Unread {
 /// [`UNBUILT`]'s, which a package's root holds. It never goes through a link, and finds each ID
 /// file by its exact name: asking the file system instead would answer otherwise on Windows' and
 /// macOS's, which ignore case, than on Linux's.
+///
+/// An asset without an ID file of its exact name takes one misnamed beside it, if one is: named
+/// for it in case alone, or else found by its ID file's name on Unix, as macOS's file system finds
+/// a name in either Unicode form. Each misnamed ID file is the first such asset's by name.
 pub fn scan(root: &Path) -> Scan {
     let mut scan = Scan::default();
     // Each folder still to scan, and its path from the root, `""` for the root itself.
@@ -272,15 +276,26 @@ pub fn scan(root: &Path) -> Scan {
                     "asset.bad_meta",
                     "it isn't a regular file",
                 ))),
-                None => misnamed.get(&id_file.to_lowercase()).map(|&found| {
-                    claimed.insert(found);
-                    found_as = Some(join(&at, found));
-                    let message = format!(
-                        "its ID file is `{found}`, whose name differs from `{id_file}` in case \
-                         alone"
-                    );
-                    Err(Failure::new("asset.meta_case", message))
-                }),
+                None => {
+                    let unclaimed = |found: &&str| !claimed.contains(found);
+                    let by_case = misnamed.get(&id_file.to_lowercase()).copied();
+                    let found = match by_case.filter(unclaimed) {
+                        Some(found) => Some((found, "in case alone")),
+                        None => {
+                            let left = misnamed.values().copied().filter(unclaimed);
+                            let found = spelled_otherwise(&dir, &id_file, left);
+                            found.map(|found| (found, "in a way this file system ignores"))
+                        }
+                    };
+                    found.map(|(found, how)| {
+                        claimed.insert(found);
+                        found_as = Some(join(&at, found));
+                        let message = format!(
+                            "its ID file is `{found}`, whose name differs from `{id_file}` {how}"
+                        );
+                        Err(Failure::new("asset.meta_case", message))
+                    })
+                }
             };
             scan.assets.push(Scanned {
                 path: join(&at, name),
@@ -450,6 +465,33 @@ fn entries(dir: &Path, at: &str, unread: &mut Vec<Unread>) -> Option<BTreeMap<St
 
 /// The name of the file whose ID file `name` would be: `name` without its `.meta`, in any case;
 /// `None` for a name that doesn't end so.
+/// Which of `candidates`, ID files in folder `dir`, the file system finds by the name `id_file`,
+/// though the folder lists it spelled otherwise: macOS's ignores Unicode's forms, so `café`
+/// composed finds `café` decomposed. Told by the file each name reaches, which Unix alone says;
+/// elsewhere, `None`.
+#[cfg(unix)]
+fn spelled_otherwise<'n>(
+    dir: &Path,
+    id_file: &str,
+    candidates: impl Iterator<Item = &'n str>,
+) -> Option<&'n str> {
+    use std::os::unix::fs::MetadataExt;
+    let mut candidates = candidates.peekable();
+    // A stat per asset without its ID file, and only beside one misnamed.
+    candidates.peek()?;
+    let asked = fs::symlink_metadata(dir.join(id_file)).ok()?;
+    let same = |name: &&str| {
+        let found = fs::symlink_metadata(dir.join(name));
+        found.is_ok_and(|found| (found.dev(), found.ino()) == (asked.dev(), asked.ino()))
+    };
+    candidates.find(same)
+}
+
+#[cfg(not(unix))]
+fn spelled_otherwise<'n>(_: &Path, _: &str, _: impl Iterator<Item = &'n str>) -> Option<&'n str> {
+    None
+}
+
 fn stem(name: &str) -> Option<&str> {
     let path = Path::new(name);
     let meta =
@@ -756,5 +798,55 @@ mod tests {
         let unread: Vec<_> = unlisted.unread.iter().map(|unread| &*unread.path).collect();
         assert_eq!(unread, ["."], "the root itself");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// An ID file named for its asset in another Unicode form is its asset's, misnamed, where the
+    /// file system takes the two for one name (APFS), and an orphan where it doesn't (Linux's).
+    /// Where it stores names decomposed (HFS+, macOS's exFAT), the two are one. One named for two
+    /// assets but for case is the first's.
+    #[test]
+    fn a_misnamed_id_file_is_one_asset_s_whatever_its_spelling() {
+        let root = std::env::temp_dir().join(format!("gg-api-spelled-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (spelled, cased) = (root.join("spelled"), root.join("cased"));
+        fs::create_dir_all(&spelled).unwrap();
+        let (composed, decomposed) = ("caf\u{e9}.png", "cafe\u{301}.png");
+        fs::write(spelled.join(decomposed), "").unwrap();
+        fs::write(spelled.join(format!("{composed}.meta")), STONE).unwrap();
+        let found = scan(&spelled);
+        let one_name = fs::symlink_metadata(spelled.join(format!("{decomposed}.meta"))).is_ok();
+        let stored = (fs::read_dir(&spelled).unwrap())
+            .any(|entry| entry.unwrap().file_name() == *format!("{decomposed}.meta"));
+        let asset = &found.assets[0];
+        assert_eq!(asset.path, decomposed);
+        if stored {
+            let named = matches!(asset.meta, Some(Ok(_))) && asset.misnamed.is_none();
+            assert!(named, "named alike: {asset:?}");
+        } else if one_name {
+            let Some(Err(failure)) = &asset.meta else {
+                panic!("misnamed: {asset:?}");
+            };
+            assert_eq!(failure.code, "asset.meta_case", "{failure:?}");
+            assert_eq!(asset.misnamed, Some(format!("{composed}.meta")));
+            assert!(found.orphans.is_empty(), "{:?}", found.orphans);
+        } else {
+            assert_eq!((&asset.meta, &asset.misnamed), (&None, &None));
+            assert_eq!(found.orphans[0].path, format!("{composed}.meta"));
+        }
+
+        // Two assets named alike but for case, where the file system tells them apart.
+        fs::create_dir_all(&cased).unwrap();
+        for name in ["CASE.png", "Case.png"] {
+            fs::write(cased.join(name), "").unwrap();
+        }
+        fs::write(cased.join("case.png.meta"), STONE).unwrap();
+        let found = scan(&cased);
+        if found.assets.len() == 2 {
+            let misnamed = found.assets.iter().map(|asset| asset.misnamed.as_deref());
+            let first = [Some("case.png.meta"), None];
+            assert_eq!(misnamed.collect::<Vec<_>>(), first);
+            assert_eq!(found.assets[1].meta, None);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

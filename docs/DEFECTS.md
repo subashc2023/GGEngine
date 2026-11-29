@@ -205,11 +205,7 @@ fix, and when the fix is worth it. Work not built yet is in [PLAN.md](PLAN.md)'s
 | Defect | Fix | Worth it when |
 |---|---|---|
 | A save over a hard-linked file (scene, dock layout, pipeline cache) renames a new file over it, so the other links keep the old content | Write such files in place, or say so | Someone keeps scenes behind hard links |
-| On FAT or exFAT, which lack hard links, a run writes no ID files (`asset.unwritten`) | Fall back to create-new where linking fails | Someone develops on such a drive |
-| On macOS, an asset and its ID file named in different Unicode normalizations get no ID (`asset.no_id`), the ID file called an orphan (`asset.orphaned`), whose advice loses the ID | Ask the file system for the ID file; take it as misnamed (`asset.meta_case`) | Someone names assets outside ASCII on a Mac |
-| A rename in case alone, which Windows and macOS allow, keeps the ID only for the run (`asset.meta_case`); then the asset goes without until the ID file is renamed | Rename the ID file with its asset | Someone renames assets in case alone |
-| The tool API's `assets` lists a model renamed since a layer added it as not loaded: a model's ID names its images alone | Track loaded models by ID too | A tool acts on whether a model is loaded |
-| Two runs writing ID files (the editor's game and an agent's) can each write one for a renamed asset in overlapping scans: two ID files hold the ID (`asset.duplicate_id`) | After linking, list the folder again and remove ours if another holds the ID | Several such runs are common |
+| On FAT or exFAT, which lack hard links, an ID file is written in place: another run scanning at that moment can read it part written, warning `asset.bad_meta`, and its asset takes the ID a scan later | Retry a read that ends early before warning | Two runs share such a drive |
 | While a shader fails, the watcher looks at its files' folders but not subfolders: a broken include in a subfolder, fixed, waits for another change | Watch the includes the compiler named | Shaders include from subfolders |
 
 ## Cooking
