@@ -351,10 +351,12 @@ reloaded`, a UI's `ui.reloaded`, a prefab's `prefab.reloaded`, a shader's `shade
 its `path`), a texture's, model's or font's `texture.reloaded`, `model.reloaded` or
 `font.reloaded`, a warning why one didn't apply, a script's error. The first `wait` of a run lists
 the latest 20.
-`warnings` lists the warnings and errors the restarted games logged after each rebuild or restart in
-place listed, as a restore's `snapshot.changed` or `gg.attach_changed`: each with its `code` and
-`message`, a `count` if it repeats, and under `--peers 2` the `pid` of the peer that logged it; at
-most 20, `warnings_more` more; none for patches alone.
+`warnings` lists the warnings and errors the game logged since the last `wait` answered, and those
+the restarted games logged after each rebuild or restart in place listed, as a restore's
+`snapshot.changed` or `gg.attach_changed`, or a script's `script.error` at a tick after its reload:
+each with its `code` and `message`, a `count` if it repeats, and under `--peers 2` the `pid` of the
+peer that logged it; at most 20, `warnings_more` more. A script's tick runs after the reload a
+`wait` answers, so its error shows in the next.
 Fails with:
 - `gg.build_failed` and rustc's errors, if the edits don't build;
 - `gg.waiting`, if the game ended and waits for a change;
@@ -859,10 +861,10 @@ copy plays, it's any edit. Fails with `api.stopped` while the game is stopped.
                 summary: "Save an entity and its descendants as a new prefab, linked to it",
                 details: "\
 Writes the prefab and its ID file at PATH, in a folder under the asset root that its scan reaches,
-or in `prefabs` named after the entity, writing over nothing; and links ENTITY to it as one edit,
-which `undo` unlinks, leaving the file. Its entities keep their IDs. While a copy plays, it saves
-them as the world as edited has them. Prints the prefab's path and name. ENTITY is an ID or a
-name, as `entity` takes it.
+made if missing, or in `prefabs` named after the entity, writing over nothing; and links ENTITY to
+it as one edit, which `undo` unlinks, leaving the file. Its entities keep their IDs. While a copy
+plays, it saves them as the world as edited has them. Prints the prefab's path and name. ENTITY is
+an ID or a name, as `entity` takes it.
 ",
             },
             Help {
@@ -911,9 +913,9 @@ game's ticks changed refuses nothing.
 Prints a line per event, as its JSON log has it, of the last 10,000 the game keeps; with
 `--follow`, then each as it's logged, until the game ends. LEVEL is `error`, `warn`, `info`, `debug`
 or `trace`, given alone or as `--level`. A game's own `info!` lines, such as a goal reached, need
-`gg logs info`. An agent can't
-hear the game: windowed and embedded runs log each sound or music started, `Sound started` or
-`Music started`, at `debug`.
+`gg logs info`. An agent can't hear the game, but it logs each sound or music started, at `debug`:
+`Sound started` or `Music started`, with `silent` where it has no output, as headless. Paused, as
+for the ticks `step` runs, none starts.
 ",
             },
             Help {

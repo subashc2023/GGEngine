@@ -109,21 +109,22 @@ impl crate::Context {
     /// an instance under its subtree's IDs. While a copy plays, it saves them as the world as
     /// edited has them, where it has `id`, as a scene save would. The file is new, written whole
     /// or not at all, over nothing. It goes at `path` (absolute or from the asset root, in a
-    /// folder the asset scan reaches, ending in `.prefab`), or else in `prefabs/` under the root
-    /// (made if missing), named after the entity's [`Name`](crate::Name) in at most [`STEM`]
-    /// lowercase letters, digits and `_`, or `prefab` without one, with `-2`, `-3`… while that file
-    /// or its ID file exists. Writes the ID file beside it, takes it into the asset database, and
-    /// adds the prefab by its ID: always a new one, whatever a file there gave before. If the ID
-    /// file can't be written, warns `asset.unwritten` and names the prefab by its path.
+    /// folder the asset scan reaches, made if missing, ending in `.prefab`), or else in `prefabs/`
+    /// under the root (made if missing), named after the entity's [`Name`](crate::Name) in at most
+    /// [`STEM`] lowercase letters, digits and `_`, or `prefab` without one, with `-2`, `-3`… while
+    /// that file or its ID file exists. Writes the ID file beside it, takes it into the asset
+    /// database, and adds the prefab by its ID: always a new one, whatever a file there gave
+    /// before. If the ID file can't be written, warns `asset.unwritten` and names the prefab by its
+    /// path.
     ///
     /// Fails, writing nothing, with:
     /// - `engine.no_root` in a game that names no asset root.
     /// - `ecs.no_entity` for an ID no living entity has.
     /// - what `World::save_prefab` fails with, as for a subtree that wouldn't link to the text.
     /// - `engine.bad_prefab` for a text of more than 16 MiB, which no load reads.
-    /// - `asset.outside_root` for a path outside the root, in a folder that isn't there (a save
-    ///   makes none), or that the asset scan doesn't reach ([`reached`](gg_api::asset::reached)):
-    ///   a folder starting with `.`, a `target` or a top-level `tests`.
+    /// - `asset.outside_root` for a path outside the root, through a missing folder named `..`, or
+    ///   in a folder the asset scan doesn't reach ([`reached`](gg_api::asset::reached)): one
+    ///   starting with `.`, a `target` or a top-level `tests`.
     /// - `asset.exists` for a path where a file is, or the ID file a deleted asset left, whose ID
     ///   scenes may name.
     /// - `asset.unwritten` if the file can't be written.
@@ -171,15 +172,29 @@ impl crate::Context {
             Error::new("asset.unwritten", message).with_source(error)
         };
         let base = std::fs::canonicalize(&root).map_err(|e| unwritten(&root, e))?;
-        // The folder it goes in, as the disk resolves it, under the root.
+        // The folder it goes in, under the root: the nearest one there as the disk resolves it,
+        // then the folders a save makes, which no `..` names.
         let folder = |given: &Path| -> Result<std::path::PathBuf> {
-            let dir = given.parent().unwrap_or(&root);
-            let dir = std::fs::canonicalize(dir)
-                .map_err(|_| outside(given, "whose folder isn't there, as a save makes none"))?;
-            if !dir.starts_with(&base) {
+            let (mut there, mut missing) = (given.parent().unwrap_or(&root), Vec::new());
+            let found = loop {
+                if let Ok(found) = std::fs::canonicalize(there) {
+                    break found;
+                }
+                match (there.parent(), there.file_name()) {
+                    (Some(parent), Some(name)) => {
+                        missing.push(name);
+                        there = parent;
+                    }
+                    _ => return Err(outside(given, "whose folders can't be made")),
+                }
+            };
+            if !found.starts_with(&base) {
                 return Err(outside(given, "which is outside it"));
             }
-            Ok(dir)
+            Ok(missing
+                .into_iter()
+                .rev()
+                .fold(found, |dir, name| dir.join(name)))
         };
         // The path from the root of file `name` in `dir` (from `folder`, for `given`), which the
         // asset scan must reach, so the next run finds the prefab by ID and a package holds it.
@@ -212,6 +227,7 @@ impl crate::Context {
                     );
                     return Err(Error::new("asset.exists", message));
                 }
+                std::fs::create_dir_all(&dir).map_err(|e| unwritten(&dir, e))?;
                 // Named as given, as the folder's canonical path may be one Windows spells
                 // `\\?\`.
                 match crate::dirs::create(&file, text.as_bytes()) {
@@ -444,6 +460,28 @@ mod tests {
         let saved = world.save_scene(&[world.entity(root).expect("alive")]);
         let saved = saved.expect("saved");
         assert!(saved.contains(&now.to_string()), "by its ID: {saved}");
+    }
+
+    /// A save makes the folders its path names under the root, once nothing refuses it. A path
+    /// through `..` from a missing folder, or into a folder the scan skips, makes none.
+    #[test]
+    fn a_prefab_save_makes_its_folders() {
+        let dir = Scratch::new("prefab-folders");
+        let mut cx = lamp(&dir.0);
+        let root = id(0xa01);
+        for path in ["new/../../x.prefab", "made/.hidden/x.prefab"] {
+            let saved = cx.save_prefab(root, Some(Path::new(path)));
+            assert_eq!(refused(saved), "asset.outside_root", "{path}");
+        }
+        for folder in ["new", "made"] {
+            assert!(!dir.0.join(folder).exists(), "{folder} made");
+        }
+        let saved = cx.save_prefab(root, Some(Path::new("deep/er/x.prefab")));
+        let path = saved.expect("saved").path;
+        let scan = gg_api::asset::scan(&dir.0);
+        let listed = scan.assets.iter().map(|asset| &*asset.path);
+        assert_eq!(listed.collect::<Vec<_>>(), [&*path]);
+        assert_eq!(&*path, "deep/er/x.prefab");
     }
 
     /// A prefab is saved only where the asset scan finds it, so the next run finds it by ID and a

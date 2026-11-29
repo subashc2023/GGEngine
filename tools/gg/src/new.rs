@@ -278,7 +278,13 @@ world, adds a debug overlay of its own, and tests seeded ticks. `tps`, a 3D game
 a capsule by a character controller, steps physics at each tick (`step_physics`), follows it with a
 camera and lights its world; `fps` is 3D too. Scenes name the engine's shapes as models, such as
 `ModelRoot("gg:cube")`, and code spawns a model by `Model::spawn`. `cards` is a game of UI, and
-`showcase/scenes` holds a scene per feature.
+`showcase` shows each feature, a scene each in `showcase/scenes` and their code in its `src`:
+navigation, sounds and music, particles, prefabs, tweens and models' clips. Animation and
+navigation move only at ticks where a layer runs `step_animation` and `step_navigation`.
+
+Scripts and UI files reload as they're saved, but a new one does nothing until code loads it. A
+script's component can ride on a Rust one (`gg.declare`'s `on`), as Rust keeps what scripts can't
+reach, such as finding entities.
 
 `gg`, the engine's command-line tool, runs here as in the engine's workspace: `gg run` runs the game
 supervised, reloading it as it's edited; `gg check` runs it headless; `gg ship` lays it out as it

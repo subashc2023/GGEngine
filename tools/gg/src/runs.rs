@@ -654,7 +654,8 @@ fn asking() -> u64 {
 /// - `reloads`, every outcome the run had since the last `wait` answered, oldest first, at most
 ///   [`MOST_RELOADS`] and `reloads_more` before them ([`listed`]); `reload` stays the latest.
 /// - `warnings` and `warnings_more` ([`about_warnings`]), what the games restarted by those rebuilds
-///   warned of.
+///   warned of, and what the game warned of since the last `wait` answered (or among its latest
+///   [`FILE_EVENTS_READ`] before one).
 /// - `files`, the last event it logged of each scene, script, UI and prefab file ([`about_files`])
 ///   since the last `wait` answered, or among its latest [`FILE_EVENTS_READ`] before one: so a save
 ///   the game applied before this wait began is listed, but not again in the next.
@@ -702,15 +703,16 @@ fn looked(
     let logs = read.as_ref().or(logs.as_ref());
     answer(&at, gg, shown.until.unwrap_or(until), logs);
     let mut tally = shown.warnings;
+    // Peers' are told apart by pid; the picked one is the host unless `--pid` says.
+    let pids = told["pids"].as_array().filter(|pids| pids.len() > 1);
+    let pid = pids.and_then(|pids| pick.pid.map(u64::from).or(pids[0].as_u64()));
     if shown.rebuilt {
         // The game runs since the latest rebuild, which the listed always hold, being the latest
-        // outcomes: all its events since it started are that rebuild's. Peers' are told apart by
-        // pid; the picked one is the host unless `--pid` says.
+        // outcomes: all its events since it started are that rebuild's.
         let events = read_events(&mut client, json!({"level": "warn"}));
-        let pids = told["pids"].as_array().filter(|pids| pids.len() > 1);
-        let pid = pids.and_then(|pids| pick.pid.map(u64::from).or(pids[0].as_u64()));
         tally_events(&mut tally, &events, pid);
     }
+    tally_since(&mut tally, &events, pid);
     let (warnings, more) = told_warnings(tally, MOST_WARNINGS);
     if !warnings.is_empty() {
         told["warnings"] = Value::Array(warnings);
@@ -843,6 +845,21 @@ fn tally_events(listed: &mut Tally, events: &[Box<serde_json::value::RawValue>],
         if severe {
             let (code, message) = (event["code"].clone(), event["message"].clone());
             tally_add(listed, code, message, pid, 1);
+        }
+    }
+}
+
+/// Adds the warnings and errors among `events`, the game's since the last `wait` answered, of the
+/// peer `pid` if given, that `listed` lacks: those it has, the listed outcomes kept, are counted
+/// there. So a wait tells what the game warned of beside them, such as a script's write refused
+/// at a tick after its reload, which `files` lists only until the script's next event.
+fn tally_since(listed: &mut Tally, events: &[Box<serde_json::value::RawValue>], pid: Option<u64>) {
+    let mut since = Tally::new();
+    tally_events(&mut since, events, pid);
+    for warning in since {
+        let (code, message, pid) = (&warning.0, &warning.1, &warning.2);
+        if !(listed.iter()).any(|(c, m, p, _)| (c, m, p) == (code, message, pid)) {
+            listed.push(warning);
         }
     }
 }
@@ -1222,6 +1239,40 @@ mod tests {
         ]});
         let shown = listed(&mut told, 20);
         assert!(!shown.rebuilt && shown.until.is_none());
+    }
+
+    /// A wait tells what the game warned of since the last answer, beside what the listed
+    /// restarts kept: a script's refused write at a tick after its reload, though a later event of
+    /// the script hides it from `files`. A kept warning, in the log too, counts once.
+    #[test]
+    fn a_wait_lists_the_warnings_since_the_last_answer() {
+        let line = |level: &str, code: &str, message: &str| {
+            let line = json!({"level": level, "code": code, "message": message});
+            serde_json::value::RawValue::from_string(line.to_string()).expect("a line")
+        };
+        let added = "Run.gold: added, at its default";
+        let mut told = json!({"reloads": [
+            {"event": "restarted", "at": 10, "warnings": [{"code": "snapshot.changed",
+                "message": added}]},
+        ]});
+        let mut tally = listed(&mut told, 0).warnings;
+        let refused = "can't reach `Enemy.health`: -1 is below the field's min, 0";
+        let events = [
+            line("WARN", "snapshot.changed", added),
+            line("WARN", "script.error", refused),
+            line("INFO", "", "Script reloaded"),
+            line("WARN", "script.error", refused),
+        ];
+        tally_since(&mut tally, &events, None);
+        let (told, more) = told_warnings(tally, MOST_WARNINGS);
+        assert_eq!(more, 0);
+        assert_eq!(
+            told,
+            [
+                json!({"code": "snapshot.changed", "message": added}),
+                json!({"code": "script.error", "message": refused, "count": 2}),
+            ]
+        );
     }
 
     /// A wait lists UI and prefab files as it does scenes and scripts.

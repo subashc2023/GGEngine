@@ -67,6 +67,11 @@ Each phase's milestones, and what each deferred, are in git history.
   desync; then peers restarting in place together, keeping their session, in 1.6 to 1.9 s from save
   where a rebuild of both took 3.6 to 8.6; `rebuilt` giving `saved_ms`, asset reloads listed in
   `gg wait`'s `files`, and a host saving its scene file (2026-11-28)
+- **A game grown through scripts and UI files**: a tower defense of its own grown by five requests
+  in one process, its towers' numbers tuned in a script mid-wave, every script and UI save
+  reloading in under 0.3 s; then `gg wait` telling the game's warnings since the last, headless
+  runs logging their sounds, prefab saves making their folders, and the prelude's models, nav
+  agents and UI events (2026-11-29)
 
 ## Open
 

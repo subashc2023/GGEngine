@@ -230,9 +230,12 @@ const TOOLS: &[Tool] = &[
                       `scene.applied`, `Script reloaded`, `ui.reloaded`, `prefab.reloaded`, \
                       `shader.reloaded`, `texture.reloaded`, `model.reloaded`, `font.reloaded`, \
                       a warning why one didn't apply, a script's error. `warnings` lists the \
-                      warnings the restarted games logged after each rebuild listed (`code`, \
-                      `message`, `count` if repeated, at most 20, `warnings_more` more), \
-                      as a restore's `snapshot.changed`: read them. Fails with \
+                      warnings the game logged since the last `wait` answered, and those the \
+                      restarted games logged after each rebuild listed (`code`, `message`, \
+                      `count` if repeated, at most 20, `warnings_more` more), as a restore's \
+                      `snapshot.changed` or a script's `script.error`: read them. A script's \
+                      tick runs after the reload a `wait` answers, so its error shows in the \
+                      next. Fails with \
                       `gg.build_failed` and rustc's errors if the edits don't build (the game runs \
                       its old code), `gg.waiting` if the game ended and waits for a change, or \
                       `gg.timeout`.",

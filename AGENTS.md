@@ -124,7 +124,7 @@ While the game runs, call `target/debug/gg`, which `cargo gg run` built, or the 
   [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
 - The simulation: `--record`, `--replay`, `--dump` and `--sync-test`; a slow link, `--link`.
 - Sound: an agent can't hear it, but each sound or music started logs `Sound started` or
-  `Music started` at the debug level.
+  `Music started` at the debug level, headless runs' with `silent`.
 
 ## Gates
 

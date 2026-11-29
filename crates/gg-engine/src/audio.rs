@@ -557,6 +557,8 @@ impl<B: Backend> Audio<B> {
 
     /// Starts `sound` from `spot` if the output's open and the run is playing. Past the 128
     /// sounds kira's mixer plays at once, it's left out, warning `audio.full` as the mixer fills.
+    /// Without an output, as headless, it's logged as started all the same, `silent`, so an agent
+    /// sees what a game plays.
     fn start(&mut self, sound: Sound, mut spot: Spot, world: &World) {
         let loaded = self.sounds.len();
         let Some((name, data)) = self.sounds.get(sound.0 as usize) else {
@@ -565,12 +567,13 @@ impl<B: Backend> Audio<B> {
                 sound.0
             );
         };
-        let Output::Open(mixer) = &mut self.output else {
-            return;
-        };
         if self.playback != Playback::Playing {
             return;
         }
+        let Output::Open(mixer) = &mut self.output else {
+            debug!(sound = &**name, silent = true, "Sound started");
+            return;
+        };
         let (panning, volume) = heard(self.listener.as_ref(), spot.follow(world));
         match mixer.sounds.play(data.panning(panning).volume(volume)) {
             Ok(handle) => {
@@ -632,12 +635,14 @@ impl<B: Backend> Audio<B> {
     }
 
     /// Starts `music` looping on the music's bus from `at` seconds in (or as far into its loop),
-    /// fading in over `fade`, if the output's open. Warns `audio.music_failed` if it can't start.
+    /// fading in over `fade`, if the output's open; without one, it's logged as started all the
+    /// same, `silent`, as a sound is. Warns `audio.music_failed` if it can't start.
     fn start_music(&mut self, music: Music, at: f64, fade: Duration) -> Option<MusicHandle> {
+        let (name, encoded) = &self.music[music.0 as usize];
         let Output::Open(mixer) = &mut self.output else {
+            debug!(music = &**name, at, silent = true, "Music started");
             return None;
         };
-        let (name, encoded) = &self.music[music.0 as usize];
         let stream = Stream::new(encoded.bytes.clone(), name);
         let stream = stream.expect("a music's bytes probe as they did as they were read");
         let at = at % (encoded.frames as f64 / f64::from(stream.decoding.rate));

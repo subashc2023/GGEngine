@@ -47,7 +47,9 @@ Lifecycle, in order:
 4. **Reload** (development builds, on save, between ticks). The chunk runs again. The component's
    name can't change (`script.renamed`). Fields migrate by name: a kept field keeps its value, a
    new one takes its default, a dropped one goes, and one whose kind changed takes its default and
-   warns `script.field_reset`. A failed reload leaves the script as it was.
+   warns `script.field_reset`. A failed reload leaves the script as it was. So a changed default
+   reaches only components made after: a number to tune as the game runs goes in a local of the
+   chunk, which every entity's tick reads.
 
 ## Types
 
@@ -150,9 +152,13 @@ A collider's `sensor`, `membership` and `filter` are its component's fields:
 | :- | :- | :- |
 | `gg.find_path(from, to)` | `{ vector, ... }` or nil | The corners of the shortest path over the world's navmesh, `from` to `to`. nil without a navmesh volume, for an end off the mesh, or where no path joins them. |
 
-An agent's destination steers it: `entity[NavAgent.destination] = to`, nil to stop.
+An agent's destination steers it: `entity[NavAgent.destination] = to`, nil to stop. It moves at
+ticks where a layer runs `step_navigation`.
 
 ## Animation
+
+Tweens, clips and state machines move only at ticks where a layer runs `step_animation`, after the
+scripts: a game `gg new` made doesn't, until its layer's tick calls it.
 
 | Call | Returns | Does |
 | :- | :- | :- |

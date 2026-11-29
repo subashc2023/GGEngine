@@ -220,6 +220,33 @@ fn a_worlds_queue_empties_as_its_sounds_play() {
     assert!(queue.0.capacity() >= 2 && audio.queued.capacity() >= 2);
 }
 
+/// A run without an output, as headless, logs each sound and music it starts all the same, so an
+/// agent sees what a game plays; stopped, it starts none, and logs none.
+#[test]
+fn a_run_without_output_logs_what_it_starts() {
+    let mut audio: Audio = Audio::default();
+    let sound = audio.add("chime", silence(480));
+    let encoded = Encoded {
+        bytes: Arc::from(wav(&[0; 480])),
+        frames: 480,
+    };
+    let music = audio.add_music("theme", encoded);
+    let world = World::default();
+    let logged = crate::testing::logged();
+    audio.play(sound, Place::Nowhere, &world);
+    audio.play_music(Some(music), Duration::ZERO);
+    // Events without a code: `Sound started` and `Music started`.
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["", ""]);
+    audio.follow(Playback::Stopped);
+    audio.play(sound, Place::Nowhere, &world);
+    assert_eq!(
+        logged.codes.try_iter().count(),
+        0,
+        "nothing starts, stopped"
+    );
+}
+
 /// A sound decodes to what kira's own decoding does: frames, rate, settings and slice alike.
 /// Covers the crate's test sounds, WAV and Ogg Vorbis (whose first packet decodes to no frames).
 #[test]
