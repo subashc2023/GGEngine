@@ -828,8 +828,8 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
         Error::new(
             "renderer.no_slangc",
             format!(
-                "can't run slangc, {}, to compile shader {name:?}; install the Vulkan SDK, or \
-                 set SLANGC to slangc's path and rebuild",
+                "can't run slangc, {}, to compile shader {name:?}; run `cargo gg setup`, or set \
+                 SLANGC to slangc's path, and rebuild",
                 slangc.display()
             ),
         )

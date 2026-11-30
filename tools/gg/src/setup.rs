@@ -1,0 +1,578 @@
+//! `gg setup`: installs what the engine's builds and runs need, for the user, without admin rights.
+//!
+//! | What | Release | Where it goes |
+//! |---|---|---|
+//! | slangc | Slang's that CI pins: the slangc action's `SLANG`, checked against its digest | The tools folder |
+//! | The Vulkan SDK, on macOS: the loader, KosmicKrisp and the validation layer | ship.yml's `SDK`, checked against its `DIGEST` | The tools folder, without the SDK's system-wide install |
+//! | dx, for patches | The workspace's subsecond | `cargo install` |
+//! | cargo-about, for `gg ship`'s notices | [`ship::CARGO_ABOUT`] | `cargo install` |
+//!
+//! - The tools folder ([`tools_dir`]) holds each release in a folder named by it. One already there
+//!   is kept, so setup runs again cheaply.
+//! - `env.sh` in the tools folder sets the variables that builds and runs find them by. A shell's
+//!   profile sources it. `env.ps1` does the same for PowerShell.
+//! - On Linux and Windows the Vulkan loader and driver come with the GPU's driver. The validation
+//!   layer comes from the distribution on Linux and from LunarG's SDK on Windows. Setup says so,
+//!   because installing them takes admin rights.
+//! - On macOS, dx's build needs OpenSSL. Setup installs Homebrew's `openssl@3` if it's missing.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use gg_api::Failure;
+use serde_json::json;
+
+use crate::fetch::{curl, sha256};
+use crate::{build, dx, ship};
+
+/// CI's slangc action, the home of Slang's release and its digests.
+const SLANG_ACTION: &str = include_str!("../../../.github/actions/slangc/action.yml");
+/// The shipping workflow, the home of the macOS Vulkan SDK's release and digest.
+const SHIP_WORKFLOW: &str = include_str!("../../../.github/workflows/ship.yml");
+/// The workspace's manifest, which pins subsecond's release, and so dx's.
+const WORKSPACE: &str = include_str!("../../../Cargo.toml");
+
+/// A download pinned to its SHA-256.
+#[derive(Debug, PartialEq, Eq)]
+struct Pinned {
+    release: String,
+    url: String,
+    /// Lowercase hex.
+    sha256: String,
+}
+
+/// Installs each tool, printing a JSON line for each, then one naming the env files and what to
+/// do next.
+///
+/// A tool's line has `installed` or `kept`. On Linux and Windows a `vulkan` line says what to
+/// install by hand.
+///
+/// Fails with:
+/// - `gg.setup`: a tool can't be fetched, checked, unpacked or installed, or the user's folders
+///   can't be found;
+/// - `gg.fetch` and `gg.no_curl`, as `gg fetch` does;
+/// - `gg.no_dx` and `gg.dx_version` if dx still isn't subsecond's release once installed.
+pub(crate) fn setup() -> Result<(), Failure> {
+    let tools = tools_dir()?;
+    fs::create_dir_all(&tools).map_err(|error| {
+        failed(format!(
+            "can't make the tools folder {}: {error}",
+            tools.display()
+        ))
+    })?;
+    let mut env = vec![("SLANGC", slang(&tools)?)];
+    if cfg!(target_os = "macos") {
+        env.extend(vulkan_sdk(&tools)?);
+    } else {
+        crate::print(&vulkan_note().to_string());
+    }
+    install_dx(&tools)?;
+    install_cargo_about(&tools)?;
+    let (sh, ps1) = write_env(&tools, &env)?;
+    let next = if cfg!(windows) {
+        format!(
+            "add `. \"{}\"` to your PowerShell profile ($PROFILE), then open a new shell",
+            ps1.display()
+        )
+    } else {
+        format!(
+            "add `. \"{}\"` to your shell's profile (~/.zshenv, ~/.bashrc), then open a new shell",
+            sh.display()
+        )
+    };
+    crate::print(&json!({"setup": tools, "env": sh, "env_ps1": ps1, "next": next}).to_string());
+    Ok(())
+}
+
+fn failed(message: String) -> Failure {
+    Failure::new("gg.setup", message)
+}
+
+/// The folder setup installs into, beside the engine's per-user folders (gg-engine's `dirs`).
+///
+/// - Windows: `%LOCALAPPDATA%\GGEngine\tools`.
+/// - macOS: `~/Library/Application Support/GGEngine/tools`.
+/// - Elsewhere: `$XDG_DATA_HOME/ggengine/tools`, by default `~/.local/share/ggengine/tools`.
+///
+/// Fails with `gg.setup` if the variables it's made from are unset.
+fn tools_dir() -> Result<PathBuf, Failure> {
+    tools_in(std::env::consts::OS, &|name| std::env::var_os(name)).ok_or_else(|| {
+        failed(
+            "can't tell the user's folders: HOME, or LOCALAPPDATA on Windows, is unset".to_owned(),
+        )
+    })
+}
+
+fn tools_in(os: &str, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let path = |name: &str| {
+        let value = PathBuf::from(var(name)?);
+        value.is_absolute().then_some(value)
+    };
+    let base = match os {
+        "windows" => path("LOCALAPPDATA")?.join("GGEngine"),
+        "macos" => path("HOME")?.join("Library/Application Support/GGEngine"),
+        _ => (path("XDG_DATA_HOME"))
+            .or_else(|| Some(path("HOME")?.join(".local/share")))?
+            .join("ggengine"),
+    };
+    Some(base.join("tools"))
+}
+
+/// CI's name for `os` on `arch`, as [`std::env::consts`] give them: the slangc action's case.
+fn runner(os: &str, arch: &str) -> Option<&'static str> {
+    Some(match (os, arch) {
+        ("linux", "x86_64") => "Linux-X64",
+        ("linux", "aarch64") => "Linux-ARM64",
+        ("windows", "x86_64") => "Windows-X64",
+        ("windows", "aarch64") => "Windows-ARM64",
+        ("macos", "aarch64") => "macOS-ARM64",
+        _ => return None,
+    })
+}
+
+/// The value after `key` on the first line that starts with it, trimmed and unquoted.
+fn value<'t>(text: &'t str, key: &str) -> Option<&'t str> {
+    let line = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(key))?;
+    Some(line.trim().trim_matches('"'))
+}
+
+/// The Slang release `action` pins, as `runner`'s archive: `None` where the action lists none.
+///
+/// The action's case gives each runner's archive on one line (`macOS-ARM64) asset=macos-aarch64`)
+/// and its digest on the next (`digest=…`).
+fn slang_pin(action: &str, runner: &str) -> Option<Pinned> {
+    let release = value(action, "SLANG:")?.to_owned();
+    let mut lines = action.lines().map(str::trim);
+    let asset = lines.find_map(|line| line.strip_prefix(runner)?.strip_prefix(") asset="))?;
+    let digest = lines.next()?.strip_prefix("digest=")?;
+    let sha256 = digest.trim_end_matches(";;").trim().to_owned();
+    let archive = format!("slang-{release}-{asset}.tar.gz");
+    let url =
+        format!("https://github.com/shader-slang/slang/releases/download/v{release}/{archive}");
+    Some(Pinned {
+        release,
+        url,
+        sha256,
+    })
+}
+
+/// The macOS Vulkan SDK `workflow` (ship.yml) pins.
+fn sdk_pin(workflow: &str) -> Option<Pinned> {
+    let release = value(workflow, "SDK:")?.to_owned();
+    let sha256 = value(workflow, "DIGEST:")?.to_owned();
+    let url =
+        format!("https://sdk.lunarg.com/sdk/download/{release}/mac/vulkansdk-macos-{release}.zip");
+    Some(Pinned {
+        release,
+        url,
+        sha256,
+    })
+}
+
+/// The subsecond release `manifest` (the workspace's) pins exactly: `0.7.2` for `"=0.7.2"`.
+fn subsecond(manifest: &str) -> Option<&str> {
+    Some(value(manifest, "subsecond =")?.trim_start_matches('='))
+}
+
+/// Fetches `pin` into `to`, through `<to>.part`, checking its SHA-256.
+///
+/// Fails like [`curl`], and with `gg.setup` for a download that can't be read or moved, or whose
+/// SHA-256 isn't the pin's. That download is removed.
+fn fetch(pin: &Pinned, to: &Path) -> Result<(), Failure> {
+    let part = to.with_added_extension("part");
+    curl(&pin.url, &part)?;
+    let data = fs::read(&part)
+        .map_err(|error| failed(format!("can't read {}: {error}", part.display())))?;
+    let got = sha256(&data);
+    if got != pin.sha256 {
+        let _ = fs::remove_file(&part);
+        return Err(failed(format!(
+            "{}'s SHA-256 is {got}, not {}, as pinned",
+            pin.url, pin.sha256
+        )));
+    }
+    fs::rename(&part, to).map_err(|error| failed(format!("can't move {}: {error}", to.display())))
+}
+
+/// Runs `command`, failing with `gg.setup` and `what` if it doesn't start or fails.
+///
+/// Its stdout goes to gg's stderr, so gg's stdout stays JSON lines.
+fn run(command: &mut Command, what: &str) -> Result<(), Failure> {
+    let status = (command.stdin(Stdio::null()))
+        .stdout(std::io::stderr())
+        .status()
+        .map_err(|error| failed(format!("{what} doesn't start: {error}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(failed(format!("{what} failed ({status})")))
+    }
+}
+
+/// Makes `dir` empty, removing what a failed install left.
+fn emptied(dir: &Path) -> Result<(), Failure> {
+    if dir.exists() {
+        fs::remove_dir_all(dir)
+            .map_err(|error| failed(format!("can't remove {}: {error}", dir.display())))?;
+    }
+    fs::create_dir_all(dir)
+        .map_err(|error| failed(format!("can't make {}: {error}", dir.display())))
+}
+
+/// Whether slangc at `exe` is `release`: it prints `2026.20`, or `2026.17-25-gc7954ebd1` for a
+/// build after a release.
+fn slangc_is(exe: &Path, release: &str) -> bool {
+    let Ok(output) = Command::new(exe).arg("-version").output() else {
+        return false;
+    };
+    let printed = String::from_utf8_lossy(&output.stderr);
+    (printed.trim().strip_prefix(release))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.']))
+}
+
+/// Installs the Slang release CI pins into `tools`, returning slangc's path.
+fn slang(tools: &Path) -> Result<PathBuf, Failure> {
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let pin = runner(os, arch)
+        .and_then(|runner| slang_pin(SLANG_ACTION, runner))
+        .ok_or_else(|| {
+            failed(format!(
+                "Slang's release has no build for {os} on {arch} that CI pins: install slangc \
+                 and set SLANGC to its path"
+            ))
+        })?;
+    let dir = tools.join(format!("slang-{}", pin.release));
+    let exe = dir.join("bin").join(if cfg!(windows) {
+        "slangc.exe"
+    } else {
+        "slangc"
+    });
+    let line = |state: &str| json!({"slangc": exe, "release": pin.release, "state": state});
+    if slangc_is(&exe, &pin.release) {
+        crate::print(&line("kept").to_string());
+        return Ok(exe);
+    }
+    emptied(&dir)?;
+    let archive = tools.join(format!("slang-{}.tar.gz", pin.release));
+    fetch(&pin, &archive)?;
+    let unpacked = run(
+        Command::new("tar")
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&dir),
+        "tar, unpacking Slang,",
+    );
+    let _ = fs::remove_file(&archive);
+    unpacked?;
+    if !slangc_is(&exe, &pin.release) {
+        return Err(failed(format!(
+            "{} doesn't run as Slang {} once unpacked",
+            exe.display(),
+            pin.release
+        )));
+    }
+    crate::print(&line("installed").to_string());
+    Ok(exe)
+}
+
+/// Installs the Vulkan SDK ship.yml pins into `tools`, without its system-wide install, returning
+/// the variables that the loader and builds find it by.
+///
+/// `VK_DRIVER_FILES` names KosmicKrisp alone, so the loader never picks the SDK's MoltenVK.
+fn vulkan_sdk(tools: &Path) -> Result<Vec<(&'static str, PathBuf)>, Failure> {
+    let pin = sdk_pin(SHIP_WORKFLOW)
+        .ok_or_else(|| failed("ship.yml pins no Vulkan SDK (`SDK` and `DIGEST`)".to_owned()))?;
+    let root = tools.join(format!("vulkan-sdk-{}", pin.release));
+    let sdk = root.join("macOS");
+    let vulkan = sdk.join("share/vulkan");
+    let env = vec![
+        ("VULKAN_SDK", sdk.clone()),
+        (
+            "VK_DRIVER_FILES",
+            vulkan.join("icd.d/libkosmickrisp_icd.json"),
+        ),
+        ("VK_ADD_LAYER_PATH", vulkan.join("explicit_layer.d")),
+    ];
+    let whole = sdk.join("lib/libvulkan.1.dylib").is_file()
+        && env.iter().skip(1).all(|(_, path)| path.exists());
+    let line = |state: &str| json!({"vulkan_sdk": sdk, "release": pin.release, "state": state});
+    if whole {
+        crate::print(&line("kept").to_string());
+        return Ok(env);
+    }
+    let unzipped = tools.join(format!("vulkan-sdk-{}-installer", pin.release));
+    emptied(&unzipped)?;
+    let zip = tools.join(format!("vulkansdk-macos-{}.zip", pin.release));
+    fetch(&pin, &zip)?;
+    let installed = run(
+        Command::new("unzip")
+            .arg("-q")
+            .arg(&zip)
+            .arg("-d")
+            .arg(&unzipped),
+        "unzip, unpacking the Vulkan SDK,",
+    )
+    .and_then(|()| {
+        if root.exists() {
+            fs::remove_dir_all(&root)
+                .map_err(|error| failed(format!("can't remove {}: {error}", root.display())))?;
+        }
+        let name = format!("vulkansdk-macOS-{}", pin.release);
+        let installer = (unzipped.join(format!("{name}.app")))
+            .join("Contents/MacOS")
+            .join(&name);
+        run(
+            Command::new(installer)
+                .arg("--root")
+                .arg(&root)
+                .args(["--accept-licenses", "--default-answer", "--confirm-command"])
+                .args(["install", "copy_only=1"]),
+            "the Vulkan SDK's installer",
+        )
+    });
+    let _ = fs::remove_file(&zip);
+    let _ = fs::remove_dir_all(&unzipped);
+    installed?;
+    crate::print(&line("installed").to_string());
+    Ok(env)
+}
+
+/// What to install by hand for Vulkan on Linux and Windows, which takes admin rights.
+fn vulkan_note() -> serde_json::Value {
+    let install = if cfg!(windows) {
+        "install LunarG's Vulkan SDK (https://vulkan.lunarg.com/sdk/home) for the validation \
+         layer; the GPU's driver gives the loader and Vulkan 1.4"
+    } else {
+        "install a Vulkan 1.4 driver, the loader and the validation layer, and the build's \
+         libraries; on Debian or Ubuntu: `sudo apt-get install libvulkan1 mesa-vulkan-drivers \
+         vulkan-validationlayers pkgconf libudev-dev libasound2-dev libssl-dev`"
+    };
+    json!({"vulkan": "by hand", "install": install})
+}
+
+/// Installs dx of the workspace's subsecond release, unless it's on the PATH.
+///
+/// It builds in `tools`, outside the workspace, so the workspace's cargo config doesn't apply.
+fn install_dx(tools: &Path) -> Result<(), Failure> {
+    let release = subsecond(WORKSPACE)
+        .ok_or_else(|| failed("the workspace's Cargo.toml pins no subsecond release".to_owned()))?;
+    let line = |state: &str| json!({"dx": release, "state": state});
+    if dx::check(release).is_ok() {
+        crate::print(&line("kept").to_string());
+        return Ok(());
+    }
+    if cfg!(target_os = "macos") {
+        openssl()?;
+    }
+    run(
+        build::cargo(Some(tools))
+            .args(["install", "dioxus-cli", "--locked", "--version"])
+            .arg(release),
+        "`cargo install dioxus-cli`",
+    )?;
+    dx::check(release)?;
+    crate::print(&line("installed").to_string());
+    Ok(())
+}
+
+/// Installs Homebrew's `openssl@3` unless it's there, because dx's build links OpenSSL.
+///
+/// Fails with `gg.setup` if it's missing and Homebrew doesn't run.
+fn openssl() -> Result<(), Failure> {
+    let there = Command::new("brew")
+        .args(["--prefix", "--installed", "openssl@3"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match there {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => run(
+            Command::new("brew").args(["install", "openssl@3"]),
+            "`brew install openssl@3`",
+        ),
+        Err(_) => Err(failed(
+            "dx's build needs OpenSSL, which Homebrew installs (`brew install openssl@3`), and \
+             Homebrew doesn't run: install Homebrew from https://brew.sh"
+                .to_owned(),
+        )),
+    }
+}
+
+/// Installs cargo-about of [`ship::CARGO_ABOUT`]'s release, unless it's there.
+fn install_cargo_about(tools: &Path) -> Result<(), Failure> {
+    let release = ship::CARGO_ABOUT;
+    let line = |state: &str| json!({"cargo_about": release, "state": state});
+    let output = build::cargo(Some(tools))
+        .args(["about", "--version"])
+        .stderr(Stdio::null())
+        .output();
+    let said = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+    if said.is_ok_and(|said| said.split_whitespace().nth(1) == Some(release)) {
+        crate::print(&line("kept").to_string());
+        return Ok(());
+    }
+    run(
+        build::cargo(Some(tools))
+            .args(["install", "--locked", "--features", "cli"])
+            .arg(format!("cargo-about@{release}")),
+        "`cargo install cargo-about`",
+    )?;
+    crate::print(&line("installed").to_string());
+    Ok(())
+}
+
+/// Writes `env.sh` and `env.ps1` into `tools`, setting `env`, and returns their paths.
+fn write_env(tools: &Path, env: &[(&str, PathBuf)]) -> Result<(PathBuf, PathBuf), Failure> {
+    let (sh, ps1) = env_texts(env)?;
+    let paths = (tools.join("env.sh"), tools.join("env.ps1"));
+    for (path, text) in [(&paths.0, sh), (&paths.1, ps1)] {
+        fs::write(path, text)
+            .map_err(|error| failed(format!("can't write {}: {error}", path.display())))?;
+    }
+    Ok(paths)
+}
+
+/// `env.sh`'s and `env.ps1`'s texts, setting `env`.
+///
+/// Fails with `gg.setup` for a path that isn't UTF-8 or holds a quote, which the files can't
+/// quote.
+fn env_texts(env: &[(&str, PathBuf)]) -> Result<(String, String), Failure> {
+    let header = "# Written by `gg setup`: the tools GGEngine's builds and runs use. Source it in \
+                  your shell's profile.\n";
+    let (mut sh, mut ps1) = (header.to_owned(), header.to_owned());
+    for (name, path) in env {
+        let value = path
+            .to_str()
+            .filter(|value| !value.contains(['"', '\'', '$', '`']))
+            .ok_or_else(|| {
+                failed(format!(
+                    "{} can't go in an env file: it isn't UTF-8, or holds a quote, `$` or `` ` ``",
+                    path.display()
+                ))
+            })?;
+        sh.push_str(&format!("export {name}=\"{value}\"\n"));
+        ps1.push_str(&format!("$env:{name} = '{value}'\n"));
+    }
+    Ok((sh, ps1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_runner_ci_builds_on_has_a_pinned_slang() {
+        let platforms = [
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+            ("macos", "aarch64"),
+        ];
+        for (os, arch) in platforms {
+            let runner = runner(os, arch).expect("a runner");
+            let pin = slang_pin(SLANG_ACTION, runner).expect(runner);
+            assert!(pin.release.starts_with("20"), "{pin:?}");
+            assert_eq!(pin.sha256.len(), 64, "{pin:?}");
+            assert!(pin.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            assert!(pin.url.ends_with(".tar.gz"), "{pin:?}");
+        }
+        assert_eq!(runner("macos", "x86_64"), None);
+    }
+
+    #[test]
+    fn slang_pins_read_the_actions_case() {
+        let action = "\
+        case \"$RUNNER_OS-$RUNNER_ARCH\" in
+          Linux-X64) asset=linux-x86_64-glibc-2.28
+            digest=aaaa ;;
+          macOS-ARM64) asset=macos-aarch64
+            digest=bbbb ;;
+        esac
+      env:
+        SLANG: \"2026.20\"
+";
+        let pin = slang_pin(action, "macOS-ARM64").expect("a pin");
+        assert_eq!(
+            pin,
+            Pinned {
+                release: "2026.20".to_owned(),
+                url: "https://github.com/shader-slang/slang/releases/download/v2026.20/\
+                      slang-2026.20-macos-aarch64.tar.gz"
+                    .to_owned(),
+                sha256: "bbbb".to_owned(),
+            }
+        );
+        assert_eq!(slang_pin(action, "Windows-X64"), None);
+    }
+
+    #[test]
+    fn the_sdk_and_dx_pins_read_their_homes() {
+        let sdk = sdk_pin(SHIP_WORKFLOW).expect("ship.yml's SDK");
+        assert!(sdk.release.starts_with("1.4."), "{sdk:?}");
+        assert_eq!(sdk.sha256.len(), 64);
+        assert!(
+            sdk.url
+                .ends_with(&format!("vulkansdk-macos-{}.zip", sdk.release))
+        );
+        let release = subsecond(WORKSPACE).expect("subsecond's release");
+        assert!(release.starts_with("0."), "{release}");
+        assert_eq!(subsecond("subsecond = \"=0.7.2\""), Some("0.7.2"));
+    }
+
+    #[test]
+    fn tools_go_beside_the_engines_per_user_folders() {
+        let env = |pairs: &'static [(&str, &str)]| {
+            move |name: &str| {
+                (pairs.iter())
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        };
+        let local = env(&[("LOCALAPPDATA", r"C:\Users\Ada\AppData\Local")]);
+        let home = env(&[("HOME", "/home/ada")]);
+        let xdg = env(&[("HOME", "/home/ada"), ("XDG_DATA_HOME", "/data")]);
+        let relative = env(&[("HOME", "/home/ada"), ("XDG_DATA_HOME", "data")]);
+        if cfg!(windows) {
+            assert_eq!(
+                tools_in("windows", &local),
+                Some(PathBuf::from(r"C:\Users\Ada\AppData\Local\GGEngine\tools"))
+            );
+        } else {
+            let at = |path: &str| Some(PathBuf::from(path));
+            let macos = "/home/ada/Library/Application Support/GGEngine/tools";
+            assert_eq!(tools_in("macos", &home), at(macos));
+            assert_eq!(
+                tools_in("linux", &home),
+                at("/home/ada/.local/share/ggengine/tools")
+            );
+            assert_eq!(tools_in("linux", &xdg), at("/data/ggengine/tools"));
+            assert_eq!(
+                tools_in("linux", &relative),
+                at("/home/ada/.local/share/ggengine/tools")
+            );
+        }
+        assert_eq!(tools_in("windows", &home), None);
+        assert_eq!(tools_in("linux", &local), None);
+    }
+
+    #[test]
+    fn env_files_set_each_variable_and_refuse_what_they_cant_quote() {
+        let env = [
+            ("SLANGC", PathBuf::from("/a b/slangc")),
+            ("VULKAN_SDK", PathBuf::from("/sdk/macOS")),
+        ];
+        let (sh, ps1) = env_texts(&env).expect("texts");
+        assert!(sh.ends_with("export SLANGC=\"/a b/slangc\"\nexport VULKAN_SDK=\"/sdk/macOS\"\n"));
+        assert!(ps1.ends_with("$env:SLANGC = '/a b/slangc'\n$env:VULKAN_SDK = '/sdk/macOS'\n"));
+        for bad in ["/a\"b", "/a'b", "/a$b", "/a`b"] {
+            let failure = env_texts(&[("SLANGC", PathBuf::from(bad))]).expect_err(bad);
+            assert_eq!(failure.code, "gg.setup");
+        }
+    }
+}

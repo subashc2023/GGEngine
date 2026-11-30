@@ -40,6 +40,9 @@ fn shipping() -> Vec<&'static str> {
     args
 }
 
+/// The cargo-about release that writes a shipped game's notices, as CI installs it.
+pub(crate) const CARGO_ABOUT: &str = "0.9.2";
+
 /// The loader's name in a bundle's `Contents/Frameworks`, and the name of the SDK's link to it.
 /// gg-gpu loads the loader by this name.
 const LOADER: &str = "libvulkan.1.dylib";
@@ -456,8 +459,8 @@ struct Sdk {
 /// - `gg.no_sdk`: no `dir`, or a file isn't there or doesn't read.
 /// - `gg.sdk_version`: the loader is older than [`OLDEST_LOADER`] or its file names no release.
 fn sdk(dir: Option<OsString>) -> Result<Sdk, Failure> {
-    let install = "install the Vulkan SDK, 1.4.363.0 or later, and set VULKAN_SDK to its `macOS` \
-                   folder, whose loader and KosmicKrisp a macOS bundle holds";
+    let install = "run `gg setup`, or install the Vulkan SDK, 1.4.363.0 or later, and set VULKAN_SDK \
+                   to its `macOS` folder, whose loader and KosmicKrisp a macOS bundle holds";
     let missing = |what: String| Failure::new("gg.no_sdk", format!("{what}; {install}"));
     let dir = dir.filter(|dir| !dir.is_empty()).map(PathBuf::from);
     let dir = dir.ok_or_else(|| missing("VULKAN_SDK isn't set".to_owned()))?;
@@ -596,8 +599,10 @@ fn about(root: &Path) -> Result<(), Failure> {
     if ran.is_ok_and(|status| status.success()) {
         return Ok(());
     }
-    let message = "cargo-about, which writes a shipped game's notices, doesn't run: install it, \
-                   `cargo install --locked --features cli cargo-about@0.9.2`";
+    let message = format!(
+        "cargo-about, which writes a shipped game's notices, doesn't run: install it, `gg setup` \
+         or `cargo install --locked --features cli cargo-about@{CARGO_ABOUT}`"
+    );
     Err(Failure::new("gg.notices", message))
 }
 

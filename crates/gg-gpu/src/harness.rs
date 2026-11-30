@@ -186,7 +186,8 @@ impl Tests {
 pub fn assert_validating(validation: &Validation) {
     assert!(
         validation.enabled(),
-        "GPU tests run under validation; install the Vulkan SDK's validation layer"
+        "GPU tests run under validation; install the Vulkan SDK's validation layer (on macOS, \
+         `cargo gg setup`)"
     );
     assert!(
         validation.synchronization(),

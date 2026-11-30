@@ -20,6 +20,7 @@ mod reach;
 mod run;
 mod runs;
 mod settings;
+mod setup;
 mod ship;
 mod test_code;
 
@@ -82,6 +83,29 @@ struct Help {
 
 /// The commands' help, by group, in `gg help`'s order.
 const COMMANDS: &[(&str, &[Help])] = &[
+    (
+        "Set up",
+        &[Help {
+            name: "setup",
+            usage: "setup",
+            summary: "Install the tools the engine's builds and runs need, for this user",
+            details: "\
+Installs, without admin rights, and keeps what's already there:
+- slangc, of the Slang release CI pins, checked against its digest, in the tools folder;
+- on macOS, the Vulkan SDK `gg ship` bundles (loader, KosmicKrisp, validation layer), checked
+  against its digest, in the tools folder, without the SDK's system-wide install;
+- dx, of the workspace's subsecond release, for patches (on macOS, Homebrew's `openssl@3` first, if
+  missing, for its build);
+- cargo-about 0.9.2, for `gg ship`'s notices.
+The tools folder is `~/Library/Application Support/GGEngine/tools` on macOS,
+`%LOCALAPPDATA%\\GGEngine\\tools` on Windows, else `~/.local/share/ggengine/tools`. Setup writes
+`env.sh` and `env.ps1` there, which set `SLANGC` and, on macOS, `VULKAN_SDK`, `VK_DRIVER_FILES` and
+`VK_ADD_LAYER_PATH`: source one in your shell's profile. On Linux and Windows, it says what to
+install by hand for Vulkan, which takes admin rights. Prints a line per tool, `installed` or
+`kept`, then one naming the env files and what to do next (`gg.setup`).
+",
+        }],
+    ),
     (
         "Build and run",
         &[
@@ -1042,6 +1066,7 @@ enum Command {
     Check(Check),
     Ship(Ship),
     Fetch(Scope),
+    Setup,
     /// A new game's name, and the engine a game outside the workspace builds against.
     New(String, Option<new::Engine>),
     /// The running games, only those of the project whose manifest it names.
@@ -1108,6 +1133,7 @@ fn main() -> ExitCode {
         Command::Check(check) => run::check(&check),
         Command::Ship(ship) => ship::ship(&ship).map(|()| true),
         Command::Fetch(scope) => fetch::fetch(&scope).map(|()| true),
+        Command::Setup => setup::setup().map(|()| true),
         Command::New(name, engine) => new::new(&name, engine.as_ref()).map(|()| true),
         Command::Sessions(project) => game::sessions(project.as_deref()).map(|sessions| {
             print(&sessions.to_string());
@@ -1476,6 +1502,10 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         "retry" => {
             parsed.positional(0, 0, "retry")?;
             Command::Retry(parsed.pick()?)
+        }
+        "setup" => {
+            parsed.positional(0, 0, "setup")?;
+            Command::Setup
         }
         "mcp" => mcp_args(&mut parsed)?,
         "call" => call_args(&mut parsed)?,

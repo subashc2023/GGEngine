@@ -264,7 +264,7 @@ fn spirv(shader: &str, entries: &[(&str, &str)]) -> Vec<u8> {
         .output()
         .unwrap_or_else(|error| {
             panic!(
-                "can't run {}: {error}; install the Vulkan SDK, or set SLANGC to slangc's path",
+                "can't run {}: {error}; run `cargo gg setup`, or set SLANGC to slangc's path",
                 slangc.display()
             )
         });

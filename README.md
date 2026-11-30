@@ -32,26 +32,36 @@ and the APIs still change.
 
 ## Requirements
 
+After cloning, run `cargo gg setup`. It installs, for your user and without admin rights, the tools
+marked † below, and keeps those already there. Then add the line it prints to your shell's profile,
+which sets the variables the build and runs find them by.
+
 - Rust 1.99.1. [rust-toolchain.toml](rust-toolchain.toml) pins it, so rustup installs it for you.
-- A GPU and driver with Vulkan 1.4. For debug builds and tests, also the Khronos validation layer
-  (the Vulkan SDK has it).
-- `slangc`, the Slang shader compiler. The build uses `SLANGC`, then the Vulkan SDK's, then the
-  first on the `PATH`. [CI's action](.github/actions/slangc/action.yml) pins the release whose
-  SPIR-V the reference images expect.
+- A GPU and driver with Vulkan 1.4. Debug builds and tests also need the Khronos validation layer.
+  - macOS: Apple Silicon and macOS 26, through KosmicKrisp. † The Vulkan SDK holds the loader,
+    KosmicKrisp and the layer.
+  - Linux: your distribution's loader, driver and layer (Debian: `libvulkan1`,
+    `mesa-vulkan-drivers`, `vulkan-validationlayers`).
+  - Windows: the GPU's driver, and the layer from [LunarG's Vulkan SDK](https://vulkan.lunarg.com).
+- † `slangc`, the Slang shader compiler, of the release
+  [CI's action](.github/actions/slangc/action.yml) pins, whose SPIR-V the reference images expect.
+  The build uses `SLANGC`, then the Vulkan SDK's, then the first on the `PATH`.
 - A C and C++ compiler, for VMA, Luau, zstd and meshoptimizer.
-- On Linux: `pkgconf`, `libudev-dev` and `libasound2-dev` (Debian names).
-- For edits that patch into a running game: `dx`, dioxus-cli at the release of the workspace's
-  `subsecond` (`cargo install dioxus-cli --version 0.7.2 --locked`). Without it, `cargo gg run`
-  rebuilds and restarts the game for every edit.
+- On Linux: `pkgconf`, `libudev-dev`, `libasound2-dev` and, for dx's build, `libssl-dev` (Debian
+  names).
+- † For edits that patch into a running game: `dx`, dioxus-cli at the release of the workspace's
+  `subsecond`. Without it, `cargo gg run` rebuilds and restarts the game for every edit. On macOS
+  its build needs Homebrew's `openssl@3`, which setup installs.
 - On macOS, for quick restarts: your terminal, or the app running your agent, under System
   Settings › Privacy & Security › Developer Tools. Otherwise macOS scans each new build as it
   first launches: about 3 s a restart for a game's 200 MB debug executable, and 2.4 s more for a
   new game's first patch.
-- For `cargo gg ship`: cargo-about 0.9.2.
+- † For `cargo gg ship`: cargo-about 0.9.2.
 
 ## Quick start
 
 ```sh
+cargo gg setup                      # slangc, dx, cargo-about, and the Vulkan SDK on macOS
 cargo run -p editor                 # the editor's hub: open a project, such as games/shards
 cargo run -p sandbox                # 100,000 sprites and a scene file
 cargo run -p sandbox -- --help      # the flags every app shares

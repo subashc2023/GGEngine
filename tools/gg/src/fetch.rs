@@ -185,7 +185,7 @@ fn stamp(at: &Path) -> Option<(u64, u64)> {
 ///
 /// Fails with `gg.no_curl` if curl doesn't start, and with `gg.fetch` and curl's message if curl
 /// fails.
-fn curl(url: &str, to: &Path) -> Result<(), Failure> {
+pub(crate) fn curl(url: &str, to: &Path) -> Result<(), Failure> {
     let output = Command::new("curl")
         .args([
             "--fail",
@@ -210,7 +210,7 @@ fn curl(url: &str, to: &Path) -> Result<(), Failure> {
 }
 
 /// The SHA-256 of `data` (FIPS 180-4), in lowercase hex.
-fn sha256(data: &[u8]) -> String {
+pub(crate) fn sha256(data: &[u8]) -> String {
     /// The first 32 bits of the fractional parts of the cube roots of the first 64 primes.
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,

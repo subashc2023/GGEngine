@@ -69,6 +69,7 @@ A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --op
 ## Commands
 
 ```sh
+cargo gg setup                                   # slangc, dx, cargo-about; on macOS, the Vulkan SDK
 cargo run -p editor                              # the hub opens a project; in games/shards, Shards
 cargo run -p sandbox -- --help                   # the flags every app shares
 cargo run -p sandbox -- --headless --frames 60   # does the engine run? 0 means cleanly
@@ -85,9 +86,10 @@ gg new <NAME> --engine <ENGINE>                  # outside: ./NAME; ENGINE a che
 cargo run -p cook -- games/shards target/debug/gg-shards.ggpk   # for a build --no-default-features
 ```
 
-Requirements are in [README.md](README.md#requirements). The build warns when `slangc` isn't the
-release [CI's action](.github/actions/slangc/action.yml) pins, whose SPIR-V can differ. Development
-builds compile games' shaders with it as they run; builds without `dev` use the package's.
+Requirements are in [README.md](README.md#requirements); `cargo gg setup` installs what it can. The
+build warns when `slangc` isn't the release [CI's action](.github/actions/slangc/action.yml) pins,
+whose SPIR-V can differ. Development builds compile games' shaders with it as they run; builds
+without `dev` use the package's.
 
 ### Working on a running game
 

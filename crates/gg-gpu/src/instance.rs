@@ -118,7 +118,7 @@ impl Instance {
                 ),
                 None if cfg!(target_os = "macos") => {
                     "can't load the Vulkan loader, by name, from `VULKAN_SDK`'s lib, \
-                     /usr/local/lib or /opt/homebrew/lib; install the Vulkan SDK"
+                     /usr/local/lib or /opt/homebrew/lib; `cargo gg setup` installs it"
                         .to_owned()
                 }
                 None => {
@@ -160,7 +160,7 @@ impl Instance {
             warn!(
                 code = "gpu.no_validation_layer",
                 layer = "VK_LAYER_KHRONOS_validation",
-                "Validation is on, but its layer isn't installed, so nothing is validated; install the Vulkan SDK"
+                "Validation is on, but its layer isn't installed, so nothing is validated; install the Vulkan SDK (on macOS, `cargo gg setup`)"
             );
         }
         let validating = desc.validation && has_layer;
