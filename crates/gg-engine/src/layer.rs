@@ -4,6 +4,7 @@ mod adds;
 #[cfg(feature = "dev")]
 mod catalog;
 mod cell_stream;
+mod folders;
 mod frame;
 mod named;
 mod ray;
@@ -19,6 +20,7 @@ mod world;
 
 #[cfg(all(test, feature = "dev"))]
 pub(crate) use adds::model_types;
+pub use folders::UiFolder;
 #[cfg(feature = "dev")]
 pub(crate) use stack::Offered;
 #[cfg(feature = "dev")]
@@ -667,6 +669,10 @@ pub(crate) struct Dev {
     hot_reload: Option<HotReload>,
     /// The script files the layers loaded, which development builds watch.
     pub(crate) scripts: crate::luau::Files,
+    /// The folders of UIs and sounds the layers added, which development builds watch for files
+    /// added.
+    ui_folders: Vec<folders::UiWatch>,
+    sound_folders: Vec<folders::Added>,
     /// The world as edited, while a copy plays in its place ([`Stack::play`]).
     pub(crate) edited: Option<Edited>,
     /// The edits the game's own Inspectors made. The run applies them as a frame starts.
@@ -705,6 +711,8 @@ impl Dev {
             asset_watch: None,
             hot_reload: None,
             scripts: crate::luau::Files::default(),
+            ui_folders: Vec::new(),
+            sound_folders: Vec::new(),
             edited: None,
             authored: crate::edits::Authored::default(),
             game_perf: None,

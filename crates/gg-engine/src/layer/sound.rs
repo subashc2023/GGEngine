@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
-use gg_core::{Error, Result};
+use gg_core::Result;
 use tracing::{debug, info};
 
 use super::Context;
@@ -67,36 +67,6 @@ impl Context {
             "Sound loaded"
         );
         Ok(sound)
-    }
-
-    /// Adds each audio file in `folder` and the folders inside it as a sound, and returns them in
-    /// the order of their names.
-    ///
-    /// An audio file is a file whose extension is `wav`, `ogg`, `flac` or `mp3`, in any case. Each
-    /// is named by its path within `folder`, without the extension, `/` between parts:
-    /// `sounds/coin.wav` is `coin`. Scripts' `gg.play_sound` plays it by that name. Each is added
-    /// like [`add_sound`](Self::add_sound) adds it. A folder not there holds none.
-    ///
-    /// A file added to the folder later loads only as the layer adds the folder again, such as
-    /// when `gg run` restarts the game.
-    ///
-    /// # Errors
-    ///
-    /// - `engine.bad_sound` if the folder, or a folder inside it, can't be read.
-    /// - Any error of [`add_sound`](Self::add_sound), at the first sound that fails.
-    pub fn add_sounds(&mut self, folder: impl AsRef<Path>) -> Result<Vec<Sound>> {
-        let folder = folder.as_ref();
-        let audio = |path: &Path| assets::has_extension(path, &["wav", "ogg", "flac", "mp3"]);
-        let paths = self.files_in(folder, audio).map_err(|error| {
-            let message = format!("can't read the sounds in {}: {error}", folder.display());
-            Error::new("engine.bad_sound", message)
-        })?;
-        let mut sounds = Vec::with_capacity(paths.len());
-        for path in paths {
-            let name = super::adds::named_within(folder, &path);
-            sounds.push(self.add_sound(&name, &path)?);
-        }
-        Ok(sounds)
     }
 
     /// Plays `sound` now from `place` ([`Place`]), in a run that plays sound

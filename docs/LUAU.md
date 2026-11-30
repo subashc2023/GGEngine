@@ -315,7 +315,7 @@ gg.tween(entity, Shard.angle, 3.14, 0.5, { curve = "Back", ease = "Out", playbac
 
 | Call | Returns | Does |
 | :- | :- | :- |
-| `gg.play_sound(name, at?)` | | Plays the sound a layer added as `name` (Rust's `Context::add_sound`, or `Context::add_sounds`, which names `sounds/coin.wav` as `coin`), once the tick has run. `at` says where it plays from: an entity, which it follows; a vector, a point; or nowhere, for nil or `gg.entity`, like a UI's sounds. |
+| `gg.play_sound(name, at?)` | | Plays the sound a layer added as `name` (Rust's `Context::add_sound`, or `Context::add_sounds`, which names `sounds/coin.wav` as `coin` and, in a development build, adds one saved to the folder later), once the tick has run. `at` says where it plays from: an entity, which it follows; a vector, a point; or nowhere, for nil or `gg.entity`, like a UI's sounds. |
 
 What plays never feeds the world, so a tick runs alike with or without sound, headless included.
 
@@ -330,7 +330,8 @@ What plays never feeds the world, so a tick runs alike with or without sound, he
 
 A script sets what a game's UIs show, and hears what players press and change in them. It names
 the UIs a layer added (Rust's `Context::add_ui`) by the name each was added as, and their nodes by
-name. `Context::add_uis` adds a folder's UIs, naming `ui/hud.ui` as `hud`. [game_ui's root](../crates/gg-engine/src/game_ui/mod.rs) says what a UI file holds.
+name. `Context::add_uis` adds a folder's UIs, naming `ui/hud.ui` as `hud`, and a development
+build adds one saved to the folder later. [game_ui's root](../crates/gg-engine/src/game_ui/mod.rs) says what a UI file holds.
 
 | Call | Returns | Does |
 | :- | :- | :- |

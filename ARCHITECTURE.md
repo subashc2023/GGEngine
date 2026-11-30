@@ -977,7 +977,8 @@ A game's own UI is separate from egui. It draws on the view's canvas (`Context::
 - The UI is text and sprites, anchored to the view and scaled with its height. They draw into the
   view, so captures show them.
 - A `.ui` file is a tree of named nodes. A layer adds one (`Context::add_ui`), or a folder's
-  (`Context::add_uis`, which `gg new`'s game draws), and drives it by name through `GameUi`
+  (`Context::add_uis`, whose `UiFolder` `gg new`'s game draws, adding files saved to the folder
+  later), and drives it by name through `GameUi`
   ([game_ui](crates/gg-engine/src/game_ui/mod.rs)).
 - Scripts also set its nodes by name, from their ticks. Their sets apply as each tick ends.
 - A UI's state belongs to the run, not the world. Each lockstep peer has its own, and none of it is

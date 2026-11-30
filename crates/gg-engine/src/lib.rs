@@ -302,7 +302,7 @@ pub use input::Input;
 #[doc(inline)]
 pub use inspector::Inspector;
 use layer::Stack;
-pub use layer::{Commands, Context, Layer, Loading, Pick, Tick, Window};
+pub use layer::{Commands, Context, Layer, Loading, Pick, Tick, UiFolder, Window};
 pub use lens::{DepthOfField, Lens, MotionBlur};
 pub use light::{Light, LightKind};
 pub use luau::{Mods, Scripts};
@@ -346,8 +346,8 @@ pub mod prelude {
         Circle, Commands, Component, Context, Control, Controls, Entity, Error, Event, Font,
         GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name, NavAgent, PadButton, Place,
         Projection, Reflect, Rng, Scripts, Shader, Shape, Sound, Source, Sprite, Stick, TextStyle,
-        Tick, Tint, Toward, Transform, UiEvent, UiValue, World, step_animation, step_navigation,
-        step_physics,
+        Tick, Tint, Toward, Transform, UiEvent, UiFolder, UiValue, World, step_animation,
+        step_navigation, step_physics,
     };
 }
 

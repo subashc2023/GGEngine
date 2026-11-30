@@ -86,7 +86,7 @@ const MAIN: &str = r#"//! {name}, a game made with GGEngine.
 //! scene's saves as it runs, and binds the actions again as their file is saved.
 //! The Luau scripts in `scripts/` load as the game starts, and a development build loads one added
 //! there as it's saved. So do the UI files in `ui/` and the sounds in `sounds/`, which scripts name
-//! by their file names, but one added there loads only as `gg run` restarts the game.
+//! by their file names.
 
 // A build without `dev`, which is how the game ships, opens no console window on Windows. Its JSON
 // log still records the run. What it prints still reaches a process it's piped to, such as a tool
@@ -141,7 +141,7 @@ struct Game {
     /// They run after the player moves, at each tick.
     scripts: Scripts,
     /// The UIs of `ui/`, drawn in the order of their names, so the last is on top.
-    uis: Vec<GameUi>,
+    uis: UiFolder,
 }
 
 impl Game {
@@ -150,7 +150,7 @@ impl Game {
             actions: ActionFile::default(),
             commands: Vec::new(),
             scripts: Scripts::new().expect("Luau starts"),
-            uis: Vec::new(),
+            uis: UiFolder::default(),
         }
     }
 }
@@ -206,9 +206,8 @@ impl Layer for Game {
         // Binds the actions again once their file is saved. What was held lets go.
         let commands = &mut self.commands;
         self.actions.look(cx, |change| queue(commands, change));
-        for &ui in &self.uis {
-            ui.draw(cx);
-        }
+        // Adds the UI files saved to `ui/` since, in a development build.
+        self.uis.draw(cx);
     }
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -223,11 +222,7 @@ impl Layer for Game {
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         // The top UI first. The engine queues what a UI does as input, which scripts hear
         // (`gg.ui.pressed`, `gg.ui.changed`).
-        for &ui in self.uis.iter().rev() {
-            if ui.event(cx, event).is_some() {
-                break;
-            }
-        }
+        self.uis.event(cx, event);
         // Queued now, so the next tick applies them. Shared, so scripts read them too
         // (`gg.action`).
         let commands = &mut self.commands;
@@ -333,7 +328,7 @@ A game made with GGEngine. It is a workspace of its own, and it builds against
 - The layer adds each UI file and sound by its name within its folder, without the extension
   (`Context::add_uis`, `Context::add_sounds`). So scripts name `ui/hud.ui` as `"hud"`
   (`gg.ui.set_text("hud", ...)`) and `sounds/coin.wav` as `"coin"` (`gg.play_sound("coin")`). The
-  layer draws the UIs and passes them input, so their buttons and widgets work.
+  layer draws the UIs and passes them input, so their buttons and widgets work (`UiFolder`).
 - `gg actions` lists the game's actions with what each does, in the words of `actions.ron`'s
   `does`. Keep those words true as controls change.
 - Scripts read the actions by name, such as `gg.action.axis2("Steer")`, because the layer feeds
@@ -370,8 +365,7 @@ game's doesn't yet.
 
 - A script added to `scripts/` loads as it's saved, and scripts reload as they're saved. A script
   declares a component, so it acts once an entity has that component.
-- UI files and sounds reload as they're saved too. One added to `ui/` or `sounds/` loads as the
-  game starts again: `gg rebuild` restarts it, keeping its world.
+- UI files and sounds load and reload as they're saved too, once added to `ui/` or `sounds/`.
 - The same holds for a prefab, in any run after the one that saved it, even a prefab a script
   spawns by path.
 - A script's component can ride on a Rust one (`gg.declare`'s `on`).
