@@ -144,7 +144,7 @@ impl Layer for Game {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         // Registered first, because the script names the type.
         cx.world_mut().register::<Fight>()?;
-        self.scripts.load(cx, root.join("scripts/effects.luau"))?;
+        self.scripts.load_folder(cx, root.join("scripts"))?;
         self.ui = Some(cx.add_ui("fight", root.join("ui/fight.ui"))?);
         Ok(())
     }

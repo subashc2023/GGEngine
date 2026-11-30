@@ -286,7 +286,7 @@ impl Layer for Game {
         // Registered first: the script names Score.
         cx.world_mut()
             .register_all::<(Player, Rig, Target, Pickup, Score)>()?;
-        self.scripts.load(cx, root.join("scripts/report.luau"))?;
+        self.scripts.load_folder(cx, root.join("scripts"))?;
         self.hud = Some(cx.add_ui("hud", root.join("ui/hud.ui"))?);
         Ok(())
     }

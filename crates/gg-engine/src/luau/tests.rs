@@ -358,6 +358,73 @@ fn a_reload_runs_from_the_next_tick_its_components_keeping_the_fields_it_keeps()
     assert_eq!(steps(&cx), 1055);
 }
 
+/// A folder's scripts load in the order of their paths, those in folders inside it too. Only files
+/// ending in `.luau` are scripts. A folder not there holds none.
+///
+/// An edit adding a script inside the folder loads it, and one outside any is unknown. A world
+/// from before the add, such as one restored, gets its type as the scripts next run.
+#[test]
+fn a_folder_s_scripts_load_and_one_added_loads_through_an_edit() {
+    let dir = Scratch::new("luau-folder");
+    let (mut cx, _) = loaded(&dir, &[]);
+    let scripts = dir.0.join("scripts");
+    fs::create_dir_all(scripts.join("sub")).expect("a directory");
+    // `Copy` names `Step`, so it loads second: `step.luau` sorts before `sub/`.
+    fs::write(scripts.join("step.luau"), stepper(1, "by = 1")).expect("written");
+    fs::write(scripts.join("sub/copy.LUAU"), COPY).expect("written");
+    fs::write(scripts.join("notes.txt"), "not a script").expect("written");
+    let mut host = Scripts::new().expect("Luau starts");
+    let declared = host.load_folder(&mut cx, &scripts).expect("loaded");
+    assert_eq!(declared, ["Step", "Copy"]);
+    let none = host.load_folder(&mut cx, dir.0.join("none"));
+    assert_eq!(none.expect("none").len(), 0);
+
+    let added = stepper(1, "by = 1").replace("\"Step\"", "\"Added\"");
+    let add = |cx: &mut Context, path: &str| {
+        let text = added.clone();
+        cx.apply_edit(Edit::Script {
+            path: path.to_owned(),
+            text,
+        })
+    };
+    add(&mut cx, "scripts/sub/added.luau").expect("added");
+    assert!(cx.world().component_named("Added").is_some());
+    for outside in ["other/added.luau", "scriptsold/added.luau"] {
+        let unknown = add(&mut cx, outside).expect_err("outside the folder");
+        assert_eq!(unknown.code(), "script.unknown", "{outside}");
+    }
+
+    let mut before = World::default();
+    before.register::<Mover>().expect("described");
+    let mover = before.spawn(Mover::new());
+    host.run(&mut before);
+    before
+        .add_default(mover, "Added")
+        .expect("its type declared");
+    host.run(&mut before);
+    assert_eq!(before.get::<Mover>(mover).expect("a mover").steps, 1);
+}
+
+/// A development build's watch loads a script added to a folder that loaded, as a save.
+#[cfg(feature = "dev")]
+#[test]
+fn a_script_added_to_a_loaded_folder_loads_as_it_s_saved() {
+    let dir = Scratch::new("luau-folder-watch");
+    let (mut cx, _) = loaded(&dir, &[]);
+    let scripts = dir.0.join("scripts");
+    fs::write(scripts.join("step.luau"), stepper(1, "by = 1")).expect("written");
+    let mut host = Scripts::new().expect("Luau starts");
+    host.load_folder(&mut cx, &scripts).expect("loaded");
+    fs::create_dir_all(scripts.join("sub")).expect("a directory");
+    fs::write(scripts.join("sub/copy.luau"), COPY).expect("written");
+    let mut stack = crate::layer::Stack::default();
+    look(&mut cx, &mut stack);
+    assert!(cx.world().component_named("Copy").is_some());
+    let applied = cx.hosts.applied();
+    let paths: Vec<&str> = applied.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["scripts/sub/copy.luau", "scripts/step.luau"]);
+}
+
 /// A reload that moves its type's fields reaches the handles every other VM holds, like its own.
 ///
 /// Such VMs include another layer's and a mod's. Each handle finds its field where it is now, and a

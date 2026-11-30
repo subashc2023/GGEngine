@@ -16,6 +16,10 @@ Write a function as `gg.<name>` and a code as `` `script.bad` ``.
 A script is a `.luau` file that declares one component type and returns it. Adding that component
 to an entity (in a scene's RON, by `gg.add`, in a prefab) runs the script's `tick` for it.
 
+A game's layer loads its scripts in Rust. `Scripts::load_folder` loads every script in a folder,
+usually `scripts/`, and a development build loads a script added there as it's saved. So a new
+script needs no Rust. `Scripts::load` loads one file.
+
 ```lua
 local Shard = gg.component("Shard")                    -- a Rust component's field handles
 local Spin = gg.declare("Spin", { speed = 1.5 })       -- this script's component
@@ -71,6 +75,8 @@ Lifecycle, in order:
      - a dropped field goes;
      - a field whose kind changed takes its default and warns `script.field_reset`.
    - A failed reload leaves the script as it was.
+   - A script added to a loaded folder loads the same way, between ticks. One that fails loads at
+     its next save. A script taken out runs on until the game starts again.
    - So a changed default reaches only components made after the reload. A number to tune as the
      game runs goes in a local of the chunk, which every entity's tick reads.
 
@@ -441,14 +447,14 @@ Each has a stable `code` and names its subject. The scripts' own:
 
 | Code | When |
 | :- | :- |
-| `script.unreadable` | a script file can't be read, isn't a regular file or isn't UTF-8 |
+| `script.unreadable` | a script file or a folder of scripts can't be read, or a script isn't a regular file or isn't UTF-8 |
 | `script.pow` | the text uses `^` |
 | `script.header` | the text sets `--!optimize` or `--!native` |
 | `script.bad` | it doesn't compile, fails as its chunk runs, declares none or two components, returns other than its component, or has a bad `tick` or field |
 | `script.state` | a function assigns a local of the chunk, or the chunk keeps a coroutine or a buffer |
 | `script.vm` | Luau can't start, or its bytecode can't be read |
 | `script.renamed` | a reload declares another component name |
-| `script.unknown` | a reload of a path no layer loaded |
+| `script.unknown` | a reload of a path no layer loaded, nor a folder holding it |
 | `script.loading` | in a chunk, a call that changes the world (field writes included), plays a sound, sets a UI or draws a random number |
 | `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.play_sound` or `gg.ui`'s calls; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn` |

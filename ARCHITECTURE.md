@@ -323,6 +323,7 @@ the details.
   Quests, dialogue and level events reload in milliseconds.
   - A script file declares one component, its fields and a tick per entity, like a native `Script`
     does. Adding the component attaches the script.
+  - A game loads a folder of scripts, so a script added there loads as it's saved, without Rust.
   - Scripts reach Rust components through reflection, without hand-written bindings.
   - What scripts can use is in [docs/LUAU.md](docs/LUAU.md). Their rules are on
     [`Scripts`](crates/gg-engine/src/luau/mod.rs).

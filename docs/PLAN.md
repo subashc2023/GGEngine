@@ -55,6 +55,8 @@ Each phase's milestones, and what each deferred, are in git history.
   UI saves reloading in under 0.3 s; scripts find entities, play sounds, set UIs (2026-11-29)
 - **Scripts hear a game's UIs**: presses and changes are the engine's own input, recorded and sent
   like commands; `gg.ui.pressed` and `gg.ui.changed` (2026-11-30)
+- **Scripts added without Rust**: games load a folder of scripts, and a script added there loads as
+  it's saved, through the edit a reload takes (2026-11-30)
 
 ## Open
 

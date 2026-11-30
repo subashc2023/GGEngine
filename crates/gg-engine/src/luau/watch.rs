@@ -1,6 +1,7 @@
 //! Development builds' watch of the layers' script files.
 //!
-//! The watch reloads a script as it's saved, through an edit, like scene files.
+//! The watch reloads a script as it's saved, through an edit, like scene files. It loads a script
+//! added to a folder whose scripts load through the same edit.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,9 @@ const LOOK: Duration = Duration::from_millis(200);
 #[derive(Default)]
 pub(crate) struct Files {
     files: Vec<File>,
+    /// The folders whose scripts load, each by its path from the project's root and on the disk. A
+    /// look lists each again, and offers a script not yet watched as a save.
+    folders: Vec<(String, PathBuf)>,
     looked: Option<Instant>,
     /// When the last look that read every file saved before it started, by the wall clock.
     looked_at: Option<SystemTime>,
@@ -43,6 +47,13 @@ impl Files {
         });
     }
 
+    /// Watches the folder at `path`, named `name`, for scripts added to it.
+    pub(crate) fn watch_folder(&mut self, name: String, path: &Path) {
+        if !self.folders.iter().any(|(kept, _)| *kept == name) {
+            self.folders.push((name, path.to_owned()));
+        }
+    }
+
     /// Counts each text of `applied` (a path and text) as last read for its watched script.
     ///
     /// The script's file counts as not yet read. The next look offers the file as a save if it
@@ -65,6 +76,58 @@ impl Files {
     }
 }
 
+/// Watches each script found in the watched folders that isn't watched yet, and adds it to
+/// `saves` (a path and text) unless it fails to compile.
+///
+/// The scripts go in the order [`Scripts::load_folder`](super::Scripts::load_folder) loads them.
+/// Returns whether every folder and new script could be read. A script that couldn't is found again
+/// by a later look.
+fn added(files: &mut Files, saves: &mut Vec<(String, String)>) -> bool {
+    let mut read_all = true;
+    for (folder, at) in &files.folders {
+        let Ok(found) = super::scripts_in(at) else {
+            read_all = false;
+            continue;
+        };
+        let mut found: Vec<(String, PathBuf)> = (found.into_iter())
+            .map(|path| {
+                let within = crate::assets::name_of(Some(at), &path);
+                let name = match folder.as_str() {
+                    "" => within.to_string(),
+                    folder => format!("{folder}/{within}"),
+                };
+                (name, path)
+            })
+            .filter(|(name, _)| !files.files.iter().any(|file| file.name == *name))
+            .collect();
+        found.sort();
+        for (name, path) in found {
+            let stamp = stamp(&path);
+            let Ok(text) = fs::read_to_string(&path) else {
+                read_all = false;
+                continue;
+            };
+            let compiles = super::compiles(&name, &text);
+            files.files.push(File {
+                name: name.clone(),
+                path,
+                stamp,
+                text: text.clone(),
+            });
+            if let Err(error) = compiles {
+                warn!(
+                    code = error.code(),
+                    script = name,
+                    "{error:#}; the script loads once it's saved and compiles"
+                );
+                continue;
+            }
+            saves.push((name, text));
+        }
+    }
+    read_all
+}
+
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     fs::metadata(path)
         .and_then(|meta| Ok((meta.modified()?, meta.len())))
@@ -81,7 +144,7 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
     let now = Instant::now();
     let files = &mut cx.dev.scripts;
     if !stack.watches_files()
-        || files.files.is_empty()
+        || (files.files.is_empty() && files.folders.is_empty())
         || files.looked.is_some_and(|looked| now - looked < LOOK)
     {
         return;
@@ -116,6 +179,7 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
         }
         saves.push((file.name.clone(), text));
     }
+    read_all &= added(files, &mut saves);
     if read_all {
         files.looked_at = Some(started);
     }

@@ -1650,7 +1650,7 @@ mod tests {
         }
     }
 
-    /// Runs a Luau script at `path` that moves its entity each tick.
+    /// Runs a Luau script at `path`, or a folder's scripts, that moves its entity each tick.
     #[cfg(feature = "dev")]
     struct Stepped {
         scripts: crate::Scripts,
@@ -1660,8 +1660,13 @@ mod tests {
     #[cfg(feature = "dev")]
     impl Layer for Stepped {
         fn load(&mut self, cx: &mut Context) -> Result<()> {
-            let loaded = self.scripts.load(cx, &self.path);
-            loaded.unwrap_or_else(|error| panic!("{error:#}"));
+            if self.path.is_dir() {
+                let loaded = self.scripts.load_folder(cx, &self.path);
+                loaded.unwrap_or_else(|error| panic!("{error:#}"));
+            } else {
+                let loaded = self.scripts.load(cx, &self.path);
+                loaded.unwrap_or_else(|error| panic!("{error:#}"));
+            }
             Ok(())
         }
 
@@ -1729,6 +1734,62 @@ mod tests {
         let stepped = ended.entities(Some("Step")).expect("a type").next();
         let by = ended.get_field(stepped.expect("stepped"), "Step", "by");
         assert_eq!(by.expect("its field"), crate::reflect::Value::F64(10.0));
+        let replayed = replay_all(app(), &text).map_err(|(_, error)| error.to_string());
+        assert_eq!(replayed, Ok((ticks, ended.hash())));
+    }
+
+    /// A script added to a folder whose scripts loaded is recorded as an edit. It replays to the
+    /// recorded hashes, loading at the same tick, without the file on the disk.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_script_added_to_a_folder_replays() {
+        let dir = Scratch::new("recording-script-added");
+        let folder = dir.0.join("scripts");
+        fs::create_dir_all(&folder).expect("a directory");
+        let step = "local Transform = gg.component(\"Transform\")\n\
+             local Step = gg.declare(\"Step\", {})\n\
+             function Step.tick(entity, dt)\n\
+                 entity[Transform.translation] = entity[Transform.translation]\n\
+                     + vector.create(1, 0, 0)\n\
+             end\n\
+             return Step\n";
+        fs::write(folder.join("step.luau"), step).expect("written");
+        // It rides on every transform, so the stepped entity gets it as the scripts run.
+        let hop = "local Transform = gg.component(\"Transform\")\n\
+             local Hop = gg.declare(\"Hop\", {}, { on = \"Transform\" })\n\
+             function Hop.tick(entity, dt)\n\
+                 entity[Transform.translation] = entity[Transform.translation]\n\
+                     + vector.create(0, 1, 0)\n\
+             end\n\
+             return Hop\n";
+        let app = || {
+            let scripts = crate::Scripts::new().expect("Luau starts");
+            let path = folder.clone();
+            App::new("Recorded").layer(Stepped { scripts, path })
+        };
+        let name = crate::assets::name_of(None, &folder.join("hop.luau")).to_string();
+        let frames = [Tick::DT; 8];
+        let mut frame = 0;
+        let (text, ticks, ended) = recorded_with(app(), &frames, |stack, cx, _| {
+            frame += 1;
+            if frame == 4 {
+                let text = hop.to_owned();
+                let edit = Edit::Script {
+                    path: name.clone(),
+                    text,
+                };
+                stack.edit(cx, edit).expect("added");
+            }
+        });
+        let edits = text.lines().filter(|line| line.starts_with("@ "));
+        assert_eq!(edits.count(), 1, "{text}");
+        let at = ended.query::<&Transform>().next().map(|at| at.translation);
+        let hops = (ticks - 3) as f64;
+        assert_eq!(
+            at,
+            Some(gg_core::math::DVec3::new(ticks as f64, hops, 0.0)),
+            "added at the fourth tick"
+        );
         let replayed = replay_all(app(), &text).map_err(|(_, error)| error.to_string());
         assert_eq!(replayed, Ok((ticks, ended.hash())));
     }

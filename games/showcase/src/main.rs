@@ -145,19 +145,6 @@ fn app() -> App {
     app.layer(Showcase::new()).debug_overlays()
 }
 
-/// The game's scripts, by their paths from its directory. Each declares the component it is.
-const SCRIPTS: [&str; 9] = [
-    "scripts/bob.luau",
-    "scripts/follow.luau",
-    "scripts/moods.luau",
-    "scripts/pace.luau",
-    "scripts/pulse.luau",
-    "scripts/spin.luau",
-    "scripts/swing.luau",
-    "scripts/tour.luau",
-    "scripts/walk.luau",
-];
-
 /// What the keys and a pad do: walk the walkers of `walk.luau`, and have them jump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -474,10 +461,9 @@ impl Showcase {
 impl Layer for Showcase {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        // Development builds watch each script and reload it as it's saved.
-        for script in SCRIPTS {
-            self.scripts.load(cx, root.join(script))?;
-        }
+        // Each script declares the component it is. Development builds reload a script as it's
+        // saved, and load one added to the folder.
+        self.scripts.load_folder(cx, root.join("scripts"))?;
         register(cx.world_mut())?;
         let [from, to] = WORLD_CELLS.map(|cell| Cell(IVec3::from_array(cell)));
         cx.make_cells(WORLD_FOLDER, from, to, world_cell);

@@ -83,6 +83,8 @@ const MAIN: &str = r#"//! {name}, a game made with GGEngine.
 //!
 //! Its start scene, `scenes/main.ron`, holds a camera and the player, a square that the arrow keys,
 //! WASD or a pad's left stick move. A development build applies the scene's saves as it runs.
+//! The Luau scripts in `scripts/` load as the game starts, and a development build loads one added
+//! there as it's saved.
 
 // A build without `dev`, which is how the game ships, opens no console window on Windows. Its JSON
 // log still records the run. What it prints still reaches a process it's piped to, such as a tool
@@ -134,6 +136,8 @@ enum Act {
 struct Game {
     actions: Actions<Act>,
     commands: Vec<Command>,
+    /// They run after the player moves, at each tick.
+    scripts: Scripts,
 }
 
 impl Game {
@@ -154,14 +158,19 @@ impl Game {
         Self {
             actions,
             commands: Vec::new(),
+            scripts: Scripts::new().expect("Luau starts"),
         }
     }
 }
 
 impl Layer for Game {
-    /// Registers the player, which the start scene names.
+    /// Registers the player, which the start scene names, then loads the scripts, which may name
+    /// it too.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
-        cx.world_mut().register::<Player>()
+        cx.world_mut().register::<Player>()?;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        self.scripts.load_folder(cx, root.join("scripts"))?;
+        Ok(())
     }
 
     fn attach(&mut self, cx: &mut Context) {
@@ -193,6 +202,7 @@ impl Layer for Game {
             let by = player.heading * player.speed * dt;
             at.translation += by.extend(0.0).as_dvec3();
         }
+        self.scripts.run(world);
     }
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -273,7 +283,9 @@ A game made with GGEngine. It is a workspace of its own, and it builds against
 - The start scene, `scenes/main.ron`, holds a camera and a square with the game's `Player`
   component.
 - `src/main.rs` registers `Player` and binds the arrow keys, WASD and a pad's left stick. At each
-  tick it moves the square by the commands those controls queue.
+  tick it moves the square by the commands those controls queue, then runs the scripts.
+- `scripts/` holds the game's Luau scripts. `gg new` makes none, so the folder comes with the
+  first.
 - `gg actions` lists the game's actions with what each does, in the words `Actions::describe` gave
   it. Keep those words true as controls change.
 
@@ -306,7 +318,9 @@ and `step_navigation`.
 
 ## Scripts, UI files and prefabs
 
-- Scripts and UI files reload as they're saved. A new one does nothing until code loads it.
+- A script added to `scripts/` loads as it's saved, and scripts reload as they're saved. A script
+  declares a component, so it acts once an entity has that component.
+- UI files reload as they're saved too. A new one does nothing until code loads it.
 - The same holds for a prefab, in any run after the one that saved it, even a prefab a script
   spawns by path.
 - A script's component can ride on a Rust one (`gg.declare`'s `on`). Rust keeps what scripts can't

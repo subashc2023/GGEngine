@@ -7,10 +7,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 #[cfg(feature = "dev")]
 use std::ffi::c_int;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::{io, ptr};
+use std::{fs, io, ptr};
 
 #[cfg(feature = "dev")]
 use gg_api::StopReason;
@@ -85,7 +85,9 @@ const BUDGET: u32 = 1_000_000;
 ///
 /// In a development build, a saved file reloads between ticks. The reload goes through an edit
 /// that a recording keeps and a replay applies at the same point. Both peers of a lockstep session
-/// apply the edit at one tick. A reload may change fields, not the name. Each component keeps the
+/// apply the edit at one tick. A script added to a folder that [`load_folder`](Self::load_folder)
+/// loaded loads through the same edit. A world from before it loaded, such as one restored, gets
+/// its type. A reload may change fields, not the name. Each component keeps the
 /// fields whose name and kind it had, and the rest take their defaults. A restored world and
 /// components an undo puts back migrate the same way. A changed default reaches only components
 /// added after the reload. An undo doesn't take a reload back. Saving the file as it was does, and
@@ -169,6 +171,9 @@ struct Host {
     shared: Shared,
     /// In the order of their components' names.
     scripts: Vec<Loaded>,
+    /// The folders [`Scripts::load_folder`] loaded, by their paths from the project's root. An
+    /// edit that adds a script inside one loads it here ([`Hosts::reload`]).
+    folders: Vec<String>,
     /// The serial of the world whose component types the handles name, and the types' revision.
     /// Another VM's reload moves the revision on by declaring its type again.
     resolved: Option<(u64, u64)>,
@@ -557,6 +562,63 @@ impl Scripts {
         Ok(component)
     }
 
+    /// Loads every script in `folder` and the folders inside it, and returns the component type
+    /// names they declare.
+    ///
+    /// A script is a file whose extension is `luau`, in any case. They load in the order of their
+    /// paths' bytes, `/` between parts, on every OS. Each loads like [`load`](Self::load). A folder
+    /// not there holds no scripts.
+    ///
+    /// In a development build, a script added to the folder later loads between ticks, through the
+    /// same edit as a reload ([`Scripts`]). So recordings and lockstep peers take it too. This
+    /// holds unless the run reads its game's package, as for [`load`](Self::load). A script taken
+    /// out of the folder runs on until the game starts again.
+    ///
+    /// # Errors
+    ///
+    /// - `script.unreadable`: the folder, or a folder inside it, can't be read.
+    /// - Any error of [`load`](Self::load), at the first script that fails.
+    pub fn load_folder(
+        &mut self,
+        cx: &mut Context,
+        folder: impl AsRef<Path>,
+    ) -> Result<Vec<String>> {
+        let folder = folder.as_ref();
+        let name = crate::assets::name_of(cx.root.as_deref(), folder);
+        {
+            let mut host = self.host.borrow_mut();
+            if !host.folders.iter().any(|kept| **kept == *name) {
+                host.folders.push(name.to_string());
+            }
+        }
+        cx.hosts.add(&self.host);
+        let scripts = match cx.files.packaged() {
+            Some(_) => {
+                let paths = cx.files.paths().into_iter();
+                Ok(paths
+                    .filter(|path| path.starts_with(folder) && is_script(path))
+                    .collect())
+            }
+            None => scripts_in(folder),
+        };
+        let mut scripts = scripts.map_err(|error| {
+            Error::new(
+                "script.unreadable",
+                format!("can't read the scripts in {}: {error}", folder.display()),
+            )
+        })?;
+        scripts.sort_by_cached_key(|path| crate::assets::name_of(Some(folder), path));
+        let mut components = Vec::with_capacity(scripts.len());
+        for path in scripts {
+            components.push(self.load(cx, path)?);
+        }
+        #[cfg(feature = "dev")]
+        if !cx.reads_package() {
+            cx.dev.scripts.watch_folder(name.to_string(), folder);
+        }
+        Ok(components)
+    }
+
     /// Runs each script's tick once per entity with its component, as [`Scripts`] says. A failing
     /// script warns `script.error` once until it reloads, and runs on for the other entities.
     /// Allocates nothing the scripts don't.
@@ -620,25 +682,30 @@ impl Hosts {
 
     /// Reloads the script at `path` with `text` in `world`, between ticks, as an edit asks.
     ///
-    /// The host that loaded the script reloads it. The script runs from the next tick, and fields
-    /// change as [`Scripts`] says. Logs `Script reloaded`, or why it's refused. A refused script
-    /// runs as it did.
+    /// The host that loaded the script reloads it. If none did, the host that loaded a folder
+    /// holding `path` loads it as a script added there. The script runs from the next tick, and
+    /// fields change as [`Scripts`] says. Logs `Script reloaded` or `Script added`, or why it's
+    /// refused. A refused script runs as it did.
     ///
     /// # Errors
     ///
-    /// - `script.unknown`: no layer loaded a script at `path`.
+    /// - `script.unknown`: no layer loaded a script at `path`, nor a folder holding it.
     /// - `script.renamed`: it declares another component.
     /// - Any other failure of a script's load.
     pub(crate) fn reload(&self, world: &mut World, path: &str, text: String) -> Result<()> {
         let host = self
             .hosts()
             .find(|host| host.borrow().loaded(path).is_some());
+        let folder = || self.hosts().find(|host| host.borrow().holds(path));
         let reloaded = match host {
             Some(host) => host.borrow_mut().reload(world, path, text),
-            None => Err(Error::new(
-                "script.unknown",
-                format!("no layer loaded a script at {path}, so none reloads"),
-            )),
+            None => match folder() {
+                Some(host) => host.borrow_mut().add(world, path, text),
+                None => Err(Error::new(
+                    "script.unknown",
+                    format!("no layer loaded a script at {path}, nor a folder holding it"),
+                )),
+            },
         };
         if let Err(error) = &reloaded {
             warn!(
@@ -679,6 +746,36 @@ impl Hosts {
             let _ = self.reload(world, path, text.clone());
         }
     }
+}
+
+/// Whether the file at `path` is a script: its extension is `luau`, in any case.
+fn is_script(path: &Path) -> bool {
+    (path.extension()).is_some_and(|extension| extension.eq_ignore_ascii_case("luau"))
+}
+
+/// The scripts on the disk in `folder` and the folders inside it, in no set order. A folder not
+/// there holds none.
+///
+/// A link to a folder isn't followed, so a link back up can't loop.
+pub(crate) fn scripts_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut scripts = Vec::new();
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                folders.push(path);
+            } else if is_script(&path) {
+                scripts.push(path);
+            }
+        }
+    }
+    Ok(scripts)
 }
 
 /// The message that a mod isn't granted `capability`, which `what` needs.

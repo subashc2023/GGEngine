@@ -61,7 +61,11 @@ pub(super) struct Game {
 impl Layer for Game {
     fn load(&mut self, cx: &mut Context) -> Result<()> {
         if let Some((scripts, path)) = &mut self.script {
-            scripts.load(cx, path).expect("loaded");
+            if path.is_dir() {
+                scripts.load_folder(cx, path).expect("loaded");
+            } else {
+                scripts.load(cx, path).expect("loaded");
+            }
         }
         if self.modded {
             // Registered before the mods, because they ride on it.
@@ -2699,6 +2703,73 @@ fn a_joiner_runs_its_host_s_scripts_which_reload_on_both_peers_as_they_re_saved(
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let applied = vec![("scripts/spin.luau".to_owned(), saved)];
     assert_eq!(host.cx.hosts.applied(), applied);
+    assert_eq!(joiner.cx.hosts.applied(), applied);
+}
+
+/// A script added to the host's folder of scripts loads on both peers before the same tick. The
+/// joiner's folder lacks the file, and the joiner doesn't look.
+#[cfg(feature = "dev")]
+#[test]
+fn a_script_added_to_the_host_s_folder_loads_on_both_peers() {
+    use std::fs;
+
+    use crate::dirs::tests::Scratch;
+
+    let _real_time = crate::testing::real_time();
+    let spin = "local Spin = gg.declare(\"Spin\", { count = 0 })\n\
+         function Spin.tick(entity, dt)\n\
+             entity[Spin.count] = entity[Spin.count] + 1\n\
+         end\n\
+         return Spin\n";
+    let game = |name: &str| {
+        let dir = Scratch::new(name);
+        let folder = dir.0.join("scripts");
+        fs::create_dir_all(&folder).expect("a directory");
+        fs::write(folder.join("spin.luau"), spin).expect("written");
+        let scripts = crate::Scripts::new().expect("Luau starts");
+        let game = Game {
+            script: Some((scripts, folder.clone())),
+            ..Game::default()
+        };
+        (dir, folder, game)
+    };
+    let (host_dir, folder, ours) = game("net-folder-host");
+    let mut host = Peer::host(Context::seeded(1).root(&host_dir.0), ours, 10);
+    let (joiner_dir, _, theirs) = game("net-folder-joiner");
+    let address = host.net().listening.expect("listening").to_string();
+    let cx = Context::seeded(2).root(&joiner_dir.0);
+    let mut joiner = Peer::new(
+        &Net::Join(crate::args::Toward::Address(address)),
+        cx,
+        theirs,
+    );
+    join(&mut host, &mut joiner);
+    let at = host.next.max(joiner.next) + 5;
+    meet(&mut host, &mut joiner, at);
+
+    // It rides on `Spin`, so the spinner gets it as the scripts run.
+    let hop = "local Hop = gg.declare(\"Hop\", { count = 0 }, { on = \"Spin\" })\n\
+         function Hop.tick(entity, dt)\n\
+             entity[Hop.count] = entity[Hop.count] + 1\n\
+         end\n\
+         return Hop\n";
+    fs::write(folder.join("hop.luau"), hop).expect("written");
+    crate::luau::look(&mut host.cx, &mut host.stack);
+    assert_eq!(host.net().offered.len(), 1);
+    let hops = |peer: &Peer| {
+        let world = peer.cx.world();
+        world
+            .entities(Some("Hop"))
+            .is_ok_and(|mut hops| hops.next().is_some())
+    };
+    until(&mut host, &mut joiner, |host, joiner| {
+        hops(host) && hops(joiner)
+    });
+    let met = host.next.max(joiner.next) + 5;
+    meet(&mut host, &mut joiner, met);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let applied = host.cx.hosts.applied();
+    assert_eq!(applied.len(), 2, "{applied:?}");
     assert_eq!(joiner.cx.hosts.applied(), applied);
 }
 

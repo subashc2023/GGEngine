@@ -309,7 +309,7 @@ impl Layer for Shards {
         let music = cx.add_music("match", root.join("music/match.ogg"))?;
         cx.play_music(Some(music), MUSIC_FADE_IN);
         register(cx.world_mut())?;
-        self.scripts.load(cx, root.join("scripts/spin.luau"))?;
+        self.scripts.load_folder(cx, root.join("scripts"))?;
         // Mods read the world and write only sprites, like the rainbow writing the shards' colors.
         let grant = Grant::parse(["read", "write:Sprite"]).expect("capabilities");
         self.mods = Some(Mods::load(cx, grant));

@@ -79,6 +79,7 @@ impl Host {
             },
             lua,
             scripts: Vec::new(),
+            folders: Vec::new(),
             resolved: None,
             limit,
             goal: 0,
@@ -268,6 +269,23 @@ impl Host {
         self.scripts.iter().position(|loaded| loaded.path == path)
     }
 
+    /// Whether `path` is inside a folder this host loaded, so a script added there loads here.
+    pub(super) fn holds(&self, path: &str) -> bool {
+        self.folders.iter().any(|folder| {
+            folder.is_empty()
+                || path
+                    .strip_prefix(folder.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
+    /// Loads `text`, a script just added at `path` inside one of its folders, between ticks.
+    pub(super) fn add(&mut self, world: &mut World, path: &str, text: String) -> Result<()> {
+        let component = self.load(world, path, text)?;
+        info!(script = path, component, "Script added");
+        Ok(())
+    }
+
     pub(super) fn run(&mut self, world: &mut World) {
         let _zone = gg_core::zone!();
         if self.scripts.is_empty() {
@@ -381,12 +399,17 @@ impl Host {
     }
 
     /// Redeclares each type the scripts declare in `world` whose fields differ from the scripts',
-    /// like a reload does. Then [`resolve`](Self::resolve)s.
+    /// like a reload does, and declares each type `world` lacks. Then [`resolve`](Self::resolve)s.
     ///
-    /// Such a world is one from before a reload.
+    /// Such a world is one from before a reload, or from before a script was added.
     pub(super) fn migrate(&mut self, world: &mut World) {
         for script in &self.scripts {
+            let held = self.shared.held.as_ref();
             let Some(id) = world.component_named(&script.component) else {
+                let (path, fields) = (&script.path, script.fields.clone());
+                if let Err(error) = world.declare(&script.component, &doc(held, path), fields) {
+                    warn!(code = error.code(), script = path, "{error:#}");
+                }
                 continue;
             };
             // A Rust type has the name, and the script doesn't run for it.
@@ -397,7 +420,6 @@ impl Host {
                 continue;
             }
             let (path, component) = (&script.path, &script.component);
-            let held = self.shared.held.as_ref();
             let fields = script.fields.clone();
             if let Err(error) = redeclare(world, held, path, id, component, fields) {
                 warn!(code = error.code(), script = path, "{error:#}");
