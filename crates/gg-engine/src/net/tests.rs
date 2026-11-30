@@ -104,6 +104,14 @@ impl Layer for Game {
                 score.points[usize::from(player)] += 1_000;
             }
         }
+        // Each tick a player holds `Walk` is worth 1 to them.
+        for player in 0..2 {
+            if world.action(player, "Walk") != gg_core::math::Vec2::ZERO {
+                for score in world.query_mut::<&mut Score>() {
+                    score.points[usize::from(player)] += 1;
+                }
+            }
+        }
         if let Some((scripts, _)) = &mut self.script {
             scripts.run(world);
         }
@@ -837,7 +845,7 @@ fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
 /// heard the press.
 #[test]
 fn rollback_peers_hear_each_ui_press_once() {
-    use crate::game_ui::UiInput;
+    use crate::heard::Heard;
 
     let _real_time = crate::testing::real_time();
     let (codes, logged) = mpsc::channel();
@@ -852,14 +860,14 @@ fn rollback_peers_hear_each_ui_press_once() {
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
     for _ in 0..5 {
-        joiner.cx.ui_inputs().push(UiInput::Pressed {
+        joiner.cx.heard().push(Heard::Pressed {
             player: 1,
             ui: "menu".to_owned(),
             node: "play".to_owned(),
         });
         // Each press goes out with a tick's inputs of its own.
         until(&mut host, &mut joiner, |_, joiner| {
-            joiner.cx.ui_inputs().is_empty()
+            joiner.cx.heard().is_empty()
         });
     }
     let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
@@ -870,6 +878,51 @@ fn rollback_peers_hear_each_ui_press_once() {
     let [rollbacks, ..] = host.net().rolled;
     assert!(rollbacks > 0, "the host rolled back");
     let codes: Vec<String> = logged.try_iter().collect();
+    let parted = ["net.desync", "net.bad_command", "net.lost"];
+    assert!(
+        !codes.iter().any(|code| parted.contains(&code.as_str())),
+        "{codes:?}"
+    );
+}
+
+/// Rollback peers over a slow link hold a joiner's action alike, from the tick it moved to the
+/// tick it let go, after rolling back to each.
+#[test]
+fn rollback_peers_hold_a_joiner_s_action_alike() {
+    use crate::heard::Heard;
+    use gg_core::math::Vec2;
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let game = Game {
+        rollback: true,
+        link: Some(SLOW),
+        ..Game::default()
+    };
+    let mut host = Peer::host(Context::seeded(1), game, 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    for x in [1.0, 0.0] {
+        joiner.cx.heard().push(Heard::Action {
+            player: 1,
+            action: "Walk".to_owned(),
+            value: Vec2::new(x, 0.0),
+        });
+        until(&mut host, &mut joiner, |_, joiner| {
+            joiner.cx.heard().is_empty()
+        });
+        let at = joiner.next + 6;
+        meet(&mut host, &mut joiner, at);
+    }
+    let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
+    settle(&mut host, &mut joiner, at);
+    let walked = host.score()[1];
+    assert!(walked >= 6, "walked {walked} ticks");
+    assert_eq!(joiner.score(), host.score());
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let [rollbacks, ..] = host.net().rolled;
+    assert!(rollbacks > 0, "the host rolled back");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
     let parted = ["net.desync", "net.bad_command", "net.lost"];
     assert!(
         !codes.iter().any(|code| parted.contains(&code.as_str())),
@@ -2534,19 +2587,19 @@ fn a_peer_s_command_for_the_other_s_player_is_refused_by_both() {
 /// player is refused by both.
 #[test]
 fn a_joiner_s_ui_press_is_heard_by_both_peers_as_its_player_s() {
-    use crate::game_ui::UiInput;
+    use crate::heard::Heard;
 
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
-    let press = |player| UiInput::Pressed {
+    let press = |player| Heard::Pressed {
         player,
         ui: "menu".to_owned(),
         node: "play".to_owned(),
     };
-    joiner.cx.ui_inputs().extend([press(0), press(1)]);
+    joiner.cx.heard().extend([press(0), press(1)]);
     // A command of the game's own, so `sent` waits for the inputs to go out.
     joiner.stack_commands(Command::Add {
         player: 1,
@@ -2555,6 +2608,63 @@ fn a_joiner_s_ui_press_is_heard_by_both_peers_as_its_player_s() {
     let at = sent(&mut host, &mut joiner) + 2;
     meet(&mut host, &mut joiner, at);
     assert_eq!((host.score(), joiner.score()), ([0, 1_010], [0, 1_010]));
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let refused = codes.iter().filter(|code| *code == "net.bad_command");
+    assert_eq!(refused.count(), 2, "one by each peer: {codes:?}");
+    assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
+}
+
+/// Actions hold on both peers from tick to tick, each as its player's.
+///
+/// The host's action, held as the joiner joins, holds in the joiner's world too. The joiner's
+/// holds as player 1's until it lets go. Its action naming the host's player is refused by both.
+#[test]
+fn actions_hold_on_both_peers_as_their_player_s() {
+    use crate::heard::Heard;
+    use gg_core::math::Vec2;
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let walk = |player, x| Heard::Action {
+        player,
+        action: "Walk".to_owned(),
+        value: Vec2::new(x, 0.0),
+    };
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 0);
+    host.cx.heard().push(walk(0, 1.0));
+    // The action applies at the tick the input delay puts it at.
+    while host.score()[0] < 2 {
+        assert!(host.next < 100, "the host never walked");
+        host.turn();
+    }
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    joiner.cx.heard().extend([walk(0, 0.0), walk(1, 1.0)]);
+    joiner.stack_commands(Command::Add {
+        player: 1,
+        points: 0,
+    });
+    let at = sent(&mut host, &mut joiner) + 4;
+    meet(&mut host, &mut joiner, at);
+    joiner.cx.heard().push(walk(1, 0.0));
+    joiner.stack_commands(Command::Add {
+        player: 1,
+        points: 0,
+    });
+    let at = sent(&mut host, &mut joiner) + 2;
+    meet(&mut host, &mut joiner, at);
+    let ([host_walked, walked], from) = (host.score(), host.next);
+    let at = host.next.max(joiner.next) + 4;
+    meet(&mut host, &mut joiner, at);
+    assert!(walked >= 4, "the joiner walked {walked} ticks");
+    let ticks = u32::try_from(host.next - from).expect("a few ticks");
+    assert_eq!(
+        host.score(),
+        [host_walked + ticks, walked],
+        "the host walks on"
+    );
+    assert_eq!(host.score(), joiner.score());
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let refused = codes.iter().filter(|code| *code == "net.bad_command");

@@ -992,7 +992,16 @@ Input enters the simulation only as commands.
 
 - A layer polls `Context::input` for what's presented, or binds `Actions` and queues each change of
   an action's value.
-- What an action holds is a component that its commands set.
+- A layer may share its actions' changes (`Actions::event_shared`), so a game needs no Rust to act
+  on them.
+  - Each change is input of the engine's own, in the queue a UI's presses take, naming the action
+    and the run's player.
+  - The world keeps each player's values from change to change, in a saved resource. So rollback,
+    snapshots and joiners have them, and scripts read them through `gg.action`
+    ([docs/LUAU.md](docs/LUAU.md#actions)).
+  - A world brought back between ticks lets go of the run's player's actions, by input, because
+    its layers no longer see them held.
+- Otherwise what an action holds is a component that its commands set.
   - So a tap between two frames applies at one tick, and a hold applies at every tick.
   - Snapshots and replays keep it.
 - A recording holds actions' changes, never keys. So binding actions to other keys changes nothing

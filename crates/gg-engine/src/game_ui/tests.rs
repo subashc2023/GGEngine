@@ -1293,19 +1293,19 @@ fn a_uis_presses_and_changes_are_queued_for_the_next_tick() {
     let named = || ("options".to_owned(), "player".to_owned());
     let ((ui, node), (pressed_ui, pressed_node)) = (named(), named());
     let expected = [
-        UiInput::Text {
+        Heard::Text {
             player: 0,
             ui,
             node,
             value: "code".to_owned(),
         },
-        UiInput::Pressed {
+        Heard::Pressed {
             player: 0,
             ui: pressed_ui,
             node: pressed_node,
         },
     ];
-    assert_eq!(*cx.ui_inputs(), expected);
+    assert_eq!(*cx.heard(), expected);
 }
 
 /// A list's children lie down from its top, clipped to it.

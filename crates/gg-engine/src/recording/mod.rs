@@ -5,7 +5,7 @@
 //! A recording is text, a line at a time:
 //!
 //! ```text
-//! gg-recording 9
+//! gg-recording 10
 //! app Sandbox
 //! engine 0.1.0 debug
 //! layers Sandbox PerfPanel Inspector
@@ -27,7 +27,7 @@
 //! - The world's hash at attach: content, then layout.
 //! - Per tick, commands as `>`, the applying layer's index and the value as `text` writes it;
 //!   then the tick's number and the world's hash after it. The index past the layers is what
-//!   players did to the game's UIs (`game_ui`'s `UiInput`).
+//!   players did to the game's UIs and actions (the crate's `heard` module).
 //! - `end`, once the run ended.
 //!
 //! A `patch` line names the library of a patch to the run's code, applied between ticks through
@@ -60,14 +60,17 @@ use crate::assets::Counts;
 use crate::cells::Cell;
 use crate::ecs::{MAX_DEPTH, WorldHash};
 use crate::edits::Edit;
-use crate::game_ui::HEARD;
+use crate::heard::HEARD;
 use crate::layer::Commands;
 use crate::luau::ModText;
 use crate::{App, BUILD, Context, Tick, World, perf};
 use text::Text;
 
 /// A recording's first line. A change to its lines or to its values' text raises the version.
-const FORMAT: &str = "gg-recording 9";
+const FORMAT: &str = "gg-recording 10";
+
+/// The format before what players did to actions, among the engine's input, and read too.
+const BEFORE_ACTIONS: &str = "gg-recording 9";
 
 /// The format before commands of what players did to UIs, and read too.
 const BEFORE_UI_INPUT: &str = "gg-recording 8";
@@ -402,8 +405,8 @@ impl Recording {
         match lines.next() {
             Some((
                 _,
-                FORMAT | BEFORE_UI_INPUT | BEFORE_FORCE | BEFORE_CELLS | BEFORE_GESTURES
-                | BEFORE_PATCHES | BEFORE_MODS | BEFORE_NAMES | BEFORE_EDITS,
+                FORMAT | BEFORE_ACTIONS | BEFORE_UI_INPUT | BEFORE_FORCE | BEFORE_CELLS
+                | BEFORE_GESTURES | BEFORE_PATCHES | BEFORE_MODS | BEFORE_NAMES | BEFORE_EDITS,
             )) => {}
             Some((_, line)) if line.starts_with("gg-recording ") => {
                 return Err(format_error(format!(
@@ -1328,7 +1331,7 @@ mod tests {
         fn tick(&mut self, world: &mut World, _: Tick) {
             let pressed = world.pressed("menu", "play");
             let volume = match world.changed("menu", "volume") {
-                Some((crate::game_ui::Change::Number(volume), _)) => Some(volume),
+                Some((crate::heard::Change::Number(volume), _)) => Some(volume),
                 _ => None,
             };
             let mut listened = world.query_mut::<&mut Listened>();
@@ -1347,16 +1350,16 @@ mod tests {
     /// run's hashes. A replay without it goes another way at its tick.
     #[test]
     fn ui_input_is_recorded_and_replays() {
-        use crate::game_ui::UiInput;
+        use crate::heard::Heard;
 
         let menu = |node: &str| ("menu".to_owned(), node.to_owned());
         let app = || App::new("Heard").layer(Listener);
         let (text, ticks, ended) = recorded_with(app(), &[Tick::DT; 6], |_, cx, ticks| {
-            let inputs = cx.ui_inputs();
+            let inputs = cx.heard();
             match ticks {
                 1 => {
                     let (ui, node) = menu("play");
-                    inputs.push(UiInput::Pressed {
+                    inputs.push(Heard::Pressed {
                         player: 0,
                         ui,
                         node,
@@ -1364,14 +1367,14 @@ mod tests {
                 }
                 3 => {
                     let (ui, node) = menu("volume");
-                    inputs.push(UiInput::Number {
+                    inputs.push(Heard::Number {
                         player: 0,
                         ui,
                         node,
                         value: 0.25,
                     });
                     let (ui, node) = menu("play");
-                    inputs.push(UiInput::Pressed {
+                    inputs.push(Heard::Pressed {
                         player: 0,
                         ui,
                         node,
@@ -1397,6 +1400,78 @@ mod tests {
             .collect();
         let (ran, error) = replay_all(app(), &without).expect_err("another way");
         assert_eq!((ran, error.code()), (1, "replay.diverged"), "{error}");
+    }
+
+    /// How far [`Walker`] walked, a step a tick at `Walk`'s value, and how often it jumped.
+    #[derive(Clone, Copy, Component)]
+    struct Walked {
+        steps: f32,
+        jumps: u32,
+    }
+
+    /// Walks and jumps its entity by player 0's actions, as a script reads them.
+    struct Walker;
+
+    impl Layer for Walker {
+        fn attach(&mut self, cx: &mut Context) {
+            cx.world_mut().spawn(Walked {
+                steps: 0.0,
+                jumps: 0,
+            });
+        }
+
+        fn tick(&mut self, world: &mut World, _: Tick) {
+            let walk = world.action(0, "Walk").x;
+            let jumped = world.action_pressed("Jump").is_some();
+            let mut walked = world.query_mut::<&mut Walked>();
+            let walked = walked.next().expect("the walker's entity");
+            walked.steps += walk;
+            walked.jumps += u32::from(jumped);
+        }
+    }
+
+    /// What players did to actions is recorded at the index past the layers. Each value holds
+    /// from tick to tick, and the run replays to its hashes. A replay without a change goes
+    /// another way at its tick.
+    #[test]
+    fn action_input_is_recorded_and_replays() {
+        use crate::heard::Heard;
+        use gg_core::math::Vec2;
+
+        let app = || App::new("Acting").layer(Walker);
+        let act = |action: &str, x| Heard::Action {
+            player: 0,
+            action: action.to_owned(),
+            value: Vec2::new(x, 0.0),
+        };
+        let (text, ticks, ended) = recorded_with(app(), &[Tick::DT; 8], |_, cx, ticks| {
+            let inputs = cx.heard();
+            match ticks {
+                1 => inputs.extend([act("Walk", 1.0), act("Jump", 1.0), act("Jump", 0.0)]),
+                5 => inputs.push(act("Walk", 0.0)),
+                _ => {}
+            }
+        });
+        let walked = *ended.query::<&Walked>().next().expect("the walker");
+        assert_eq!(
+            (walked.steps, walked.jumps),
+            (4.0, 1),
+            "walked ticks 1 to 4"
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], FORMAT);
+        let heard: Vec<usize> = (lines.iter().enumerate())
+            .filter(|(_, line)| line.starts_with("> 1 ") && line.contains("\"Action\""))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(heard.len(), 4, "{text}");
+        assert_eq!(replay_all(app(), &text).ok(), Some((ticks, ended.hash())));
+        let without: String = (lines.iter().enumerate())
+            .filter(|(at, _)| *at != heard[3])
+            .map(|(_, line)| format!("{line}\n"))
+            .collect();
+        let (ran, error) = replay_all(app(), &without).expect_err("another way");
+        assert_eq!((ran, error.code()), (5, "replay.diverged"), "{error}");
     }
 
     /// A run recorded at its own frame rate replays to its hashes and final world, without frames.
@@ -1885,7 +1960,7 @@ mod tests {
         let after_end = format!("{text}0 {hash}\n");
         let named = |line: &str| changed(&text, 4, &format!("{}\n{line}", lines[4]));
         let cases = [
-            (changed(&text, 0, "gg-recording 10"), "replay.format", None),
+            (changed(&text, 0, "gg-recording 11"), "replay.format", None),
             (changed(&text, 0, "(entities: {})"), "replay.format", None),
             (
                 lines[..3].iter().map(|line| format!("{line}\n")).collect(),

@@ -145,6 +145,7 @@ mod game_ui;
 mod gltf;
 pub mod grant;
 pub mod grid;
+mod heard;
 #[cfg(feature = "dev")]
 mod hot_reload;
 mod image;

@@ -236,6 +236,7 @@ impl Context {
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;
             world.register_saved::<crate::luau::Random>()?;
+            world.register_saved::<crate::heard::Acting>()?;
             world.register_saved::<CellState>()
         });
         registered.expect("the engine's components describe themselves");
@@ -278,6 +279,7 @@ impl Context {
             over: Draws::default(),
             canvas: canvas::Drawn::default(),
             uis: game_ui::Uis::default(),
+            heard: Vec::new(),
             colliders: false,
             navmesh: false,
             outline: None,

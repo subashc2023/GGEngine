@@ -214,10 +214,11 @@ impl Layer for Game {
         self.actions.controls()
     }
 
-    fn event(&mut self, _: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued now, so the next tick applies them.
+    fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        // Queued now, so the next tick applies them. Shared, so scripts read them too
+        // (`gg.action`).
         let commands = &mut self.commands;
-        self.actions.event(event, |change| {
+        self.actions.event_shared(cx, event, |change| {
             if let Change::Axis2(Act::Steer, heading) = change {
                 commands.push(Command::Steer { heading });
             }
@@ -288,6 +289,8 @@ A game made with GGEngine. It is a workspace of its own, and it builds against
   first.
 - `gg actions` lists the game's actions with what each does, in the words `Actions::describe` gave
   it. Keep those words true as controls change.
+- Scripts read the actions by name, such as `gg.action.axis2("Steer")`, because the layer feeds
+  them through `Actions::event_shared`.
 
 ## What to read
 

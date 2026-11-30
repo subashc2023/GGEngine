@@ -28,6 +28,7 @@ use api::NAMES;
 #[cfg(doc)]
 use fields::handle_of;
 
+mod action;
 mod api;
 mod bytecode;
 mod compile;
@@ -112,10 +113,11 @@ const BUDGET: u32 = 1_000_000;
 /// `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.alive` change the world at once. This
 /// VM's scripts start on what these calls spawn or give an entity at the next tick. Another VM's
 /// scripts that run later in the tick, such as a mod's, start on it as it comes. A chunk calls none
-/// of these functions, nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.ui`'s or
-/// `math.random`, and writes no field (`script.loading`). The reason is that a chunk runs again as
-/// a lockstep joiner loads it. Failures keep the engine's codes, such as `ecs.no_entity` for a
-/// despawned entity and `script.bad_argument` for an argument of another kind.
+/// of these functions, nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.ui`'s,
+/// `gg.action`'s or `math.random`, and writes no field (`script.loading`). The reason is that a
+/// chunk runs again as a lockstep joiner loads it. Failures keep the engine's codes, such as
+/// `ecs.no_entity` for a despawned entity and `script.bad_argument` for an argument of another
+/// kind.
 ///
 /// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` work like
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
@@ -124,9 +126,11 @@ const BUDGET: u32 = 1_000_000;
 /// name a layer added it as, like [`World::play_sound`] queues one by handle. `gg.ui`'s sets
 /// queue what they set of the UIs a layer added, by name. They apply once the tick has run.
 /// `gg.ui.pressed` and `gg.ui.changed` read what players did to those UIs since the last tick,
-/// which is the tick's input. A mod neither sets nor hears a UI. A call that takes a name allocates
-/// nothing once its VM has been given that name, if the name is among the first 64 names the VM is
-/// given. `gg.ui.changed` of a text field makes its string.
+/// which is the tick's input. `gg.action`'s calls read the actions a layer shares
+/// ([`Actions::event_shared`](crate::Actions::event_shared)). A mod neither sets nor hears a UI,
+/// and reads no action. A call that takes a name allocates nothing once its VM has been given that
+/// name, if the name is among the first 64 names the VM is given. `gg.ui.changed` of a text field
+/// makes its string.
 ///
 /// Scripts run alike on every platform, because the simulation must. docs/LUAU.md's sandbox lists
 /// what is gone or checked.

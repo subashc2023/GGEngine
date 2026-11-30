@@ -23,7 +23,7 @@ use super::fields::{
     component, declare, describe, handle, quat_of, read, vec3_of, vector_of, vector3_of, write,
 };
 use super::{
-    BUDGET, Chunk, Declaring, Field, Held, Host, Loaded, Loading, SHARED, Shared, contacts,
+    BUDGET, Chunk, Declaring, Field, Held, Host, Loaded, Loading, SHARED, Shared, action, contacts,
     entities, finding, hooks, random, ui,
 };
 #[cfg(doc)]
@@ -198,6 +198,7 @@ impl Host {
         entities::register(&lua, &gg)?;
         finding::install(&lua, &gg)?;
         ui::install(&lua, &gg)?;
+        action::install(&lua, &gg)?;
         gg.set_readonly(true);
         globals.raw_set("gg", gg)?;
         lua.sandbox(true)?;

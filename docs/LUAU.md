@@ -342,6 +342,50 @@ end
 return Menu
 ```
 
+## Actions
+
+A script reads what players do with the game's actions: the keys, buttons and sticks a layer binds
+(Rust's `Actions`). It names an action as `Debug` writes it, such as `"Jump"` for `Act::Jump`. The
+layer shares its actions by feeding events to `Actions::event_shared` in place of `Actions::event`.
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.action.held(action, player?)` | boolean | Whether the player's action is away from rest: a button held, an axis not 0. |
+| `gg.action.axis(action, player?)` | number | An axis's value from -1 to 1, a button's 1 or 0, or a pair of axes' across. |
+| `gg.action.axis2(action, player?)` | vector | A pair of axes' value, of length at most 1: across in `x`, up in `y`. |
+| `gg.action.pressed(action)` | number or nil | The player who moved the action from rest since the last tick, or nil. If several did, the lowest. |
+| `gg.action.released(action)` | number or nil | The player who brought the action back to rest since the last tick, or nil. If several did, the lowest. |
+
+- `player` is 0 if left out. A player is 0 outside a session, else `Context::player`'s number.
+- An action's changes are input, like UI presses.
+  - Each reaches the tick after it. A recording keeps it, and both lockstep peers hear both
+    players'.
+  - The value holds from change to change, so a tick reads it every time. The world keeps it, so a
+    snapshot, a rollback and a lockstep joiner have it.
+  - A press and its release between two ticks give both `pressed` and `released` in the next.
+- An action that never changed is at rest. A name is never checked, so a misspelled one reads at
+  rest with no warning.
+- A world brought back between ticks lets go of the run's player's actions at the next tick, like
+  losing focus. That's after a restart, a restore from a snapshot, and the tool API's `stop`.
+- Actions fed to `Actions::event` reach no script. Feed those that only move the run's own view
+  there, such as a camera's.
+- A call allocates nothing once its VM has been given the name, if it is among the first 64 names
+  the VM is given.
+
+```lua
+local Player = gg.component("Player")
+local Walk = gg.declare("Walk", {}, { on = "Player" })
+
+function Walk.tick(entity, dt)
+    entity[Player.heading] = gg.action.axis2("Steer")
+    if gg.action.pressed("Jump") then
+        entity[Player.jumps] += 1
+    end
+end
+
+return Walk
+```
+
 ## The sandbox
 
 A VM has the base library, `coroutine`, `table`, `string`, `utf8`, `bit32`, `math`, `buffer` and
@@ -427,6 +471,7 @@ What a mod's scripts need:
 | `gg.find` | `read:Name` |
 | `gg.play_sound` | nothing: what plays never feeds the world |
 | `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value`, `gg.ui.pressed`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
+| `gg.action.held`, `gg.action.axis`, `gg.action.axis2`, `gg.action.pressed`, `gg.action.released` | refused: no grant reaches the game's input |
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
 | `gg.play` | `write:Animator` |
@@ -455,8 +500,8 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.vm` | Luau can't start, or its bytecode can't be read |
 | `script.renamed` | a reload declares another component name |
 | `script.unknown` | a reload of a path no layer loaded, nor a folder holding it |
-| `script.loading` | in a chunk, a call that changes the world (field writes included), plays a sound, sets a UI or draws a random number |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.play_sound` or `gg.ui`'s calls; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.loading` | in a chunk, a call that changes the world (field writes included), plays a sound, sets or hears a UI, reads an action or draws a random number |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.play_sound`, `gg.ui`'s or `gg.action`'s calls; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn` |
 | `script.error` | warn, once per script until it reloads: a tick failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the tick failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |

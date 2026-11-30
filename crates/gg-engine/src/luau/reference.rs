@@ -15,7 +15,7 @@ use crate::grant::Grant;
 const REFERENCE: &str = include_str!("../../../../docs/LUAU.md");
 
 /// The keys of `gg` that are tables of functions.
-const TABLES: [&str; 2] = ["quat", "ui"];
+const TABLES: [&str; 3] = ["action", "quat", "ui"];
 
 /// The sources whose diagnostic codes a script or mod load can see.
 const SOURCES: [&str; 12] = [

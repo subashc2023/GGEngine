@@ -258,14 +258,14 @@ mod tests {
     /// A tick's rerun hears what players did to UIs, like its first run, and only that tick does.
     #[test]
     fn a_rerun_hears_the_ticks_ui_input_again() {
-        use crate::game_ui::UiInput;
+        use crate::heard::Heard;
 
         let mut cx = Context::seeded(0);
         let mut stack = Stack::default();
         stack.push_layer(Listener);
         stack.sync_test();
         stack.attach(&mut cx).expect("loaded");
-        cx.ui_inputs().push(UiInput::Pressed {
+        cx.heard().push(Heard::Pressed {
             player: 0,
             ui: "menu".to_owned(),
             node: "play".to_owned(),

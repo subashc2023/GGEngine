@@ -3,8 +3,8 @@
 //!
 //! - A set is queued in the world and applies once the tick has run (`World::set_ui`). What a UI
 //!   shows is the run's, never the world's, so a script sets it and never reads it.
-//! - What players pressed and changed is the tick's input (`game_ui`'s `heard`), which every run
-//!   of the tick hears alike.
+//! - What players pressed and changed is the tick's input (the crate's `heard` module), which every
+//!   run of the tick hears alike.
 //! - A mod neither sets nor hears a UI, because no grant reaches its game's UIs.
 
 use std::sync::Arc;
@@ -14,7 +14,8 @@ use mlua::{Lua, LuaString, Table, Value as Lua_};
 use super::api::text_of;
 use super::entities::{self, argument};
 use super::{Shared, shared};
-use crate::game_ui::{Change, UiSet};
+use crate::game_ui::UiSet;
+use crate::heard::Change;
 
 /// Adds `gg.ui` and its functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -277,40 +278,40 @@ mod tests {
     /// A script hears the tick's presses and changes by UI and node, with the player of each.
     #[test]
     fn a_script_hears_what_players_pressed_and_changed() {
-        use crate::game_ui::UiInput;
+        use crate::heard::Heard;
 
         let mut host = Host::new(None).expect("Luau starts");
         let mut world = World::default();
         let named = |node: &str| ("menu".to_owned(), node.to_owned());
         let (ui, node) = named("play");
-        let pressed = UiInput::Pressed {
+        let pressed = Heard::Pressed {
             player: 1,
             ui,
             node,
         };
         let (ui, node) = named("volume");
-        let number = UiInput::Number {
+        let number = Heard::Number {
             player: 0,
             ui,
             node,
             value: 0.5,
         };
         let (ui, node) = named("sound");
-        let on = UiInput::On {
+        let on = Heard::On {
             player: 1,
             ui,
             node,
             value: false,
         };
         let (ui, node) = named("quality");
-        let choice = UiInput::Choice {
+        let choice = Heard::Choice {
             player: 0,
             ui,
             node,
             value: 2,
         };
         let (ui, node) = named("name");
-        let text = UiInput::Text {
+        let text = Heard::Text {
             player: 0,
             ui,
             node,
@@ -322,8 +323,8 @@ mod tests {
                      both(gg.ui.changed(\"menu\", \"volume\")), both(gg.ui.changed(\"menu\", \"sound\")),\n\
                      both(gg.ui.changed(\"menu\", \"quality\")), both(gg.ui.changed(\"menu\", \"name\")),\n\
                      gg.ui.changed(\"menu\", \"play\")";
-        type Heard = (Option<u8>, Option<u8>, Table, Table, Table, Table, Lua_);
-        let heard: Heard = call(&mut host, &mut world, heard).expect("heard");
+        type Got = (Option<u8>, Option<u8>, Table, Table, Table, Table, Lua_);
+        let heard: Got = call(&mut host, &mut world, heard).expect("heard");
         assert_eq!((heard.0, heard.1), (Some(1), None));
         let pair = |table: &Table| {
             let value: Lua_ = table.raw_get(1).expect("a value");

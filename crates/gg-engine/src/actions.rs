@@ -6,7 +6,8 @@ use std::fmt::Debug;
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 
-use crate::{Event, Key, MouseButton, Pad, PadButton, Stick, Trigger};
+use crate::heard::Heard;
+use crate::{Context, Event, Key, MouseButton, Pad, PadButton, Stick, Trigger};
 
 /// What a binding reads: a key (by position), a mouse button, or any gamepad's button, stick
 /// direction (0 to 1) or trigger pull.
@@ -187,7 +188,8 @@ struct Held {
 ///
 /// The layer binds them at start and feeds [`event`](Self::event) each event its
 /// [`Layer::event`](crate::Layer::event) gets. It queues the changes as commands, because a tick
-/// goes only by its commands. Values are for what's presented, such as the camera. Unlike
+/// goes only by its commands. [`event_shared`](Self::event_shared) also gives the changes to the
+/// game's scripts. Values are for what's presented, such as the camera. Unlike
 /// [`Input`](crate::Input), actions don't see a press that a layer above handled.
 ///
 /// Bindings add up, and so do pads. A button is held while any of its sources is held. Axes add,
@@ -356,6 +358,37 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         if moved {
             self.changes(changed);
         }
+    }
+
+    /// Feeds an event like [`event`](Self::event), and shares each change with the game's
+    /// scripts.
+    ///
+    /// Each change is also queued as input of the engine's own for the next tick, naming the
+    /// action as `Debug` writes it and the run's player. Recordings and peers carry it, and
+    /// scripts read it through `gg.action` (docs/LUAU.md's Actions). Use it for what the game's
+    /// simulation does, and [`event`](Self::event) for what stays in the run, such as a camera.
+    pub fn event_shared(
+        &mut self,
+        cx: &mut Context,
+        event: &Event<'_>,
+        mut changed: impl FnMut(Change<A>),
+    ) {
+        let player = cx.player().unwrap_or(0);
+        self.event(event, |change| {
+            let (action, value) = match change {
+                Change::Pressed(action) => (action, Vec2::X),
+                Change::Released(action) => (action, Vec2::ZERO),
+                Change::Axis(action, x) => (action, Vec2::new(x, 0.0)),
+                Change::Axis2(action, value) => (action, value),
+            };
+            let action = format!("{action:?}");
+            cx.hear(Heard::Action {
+                player,
+                action,
+                value,
+            });
+            changed(change);
+        });
     }
 
     /// Whether `action` is away from rest: a button held, an axis not 0.
@@ -700,6 +733,46 @@ mod tests {
         assert_eq!(let_go, [Change::Released(Act::Jump)]);
         let both = [Change::Pressed(Act::Jump), Change::Pressed(Act::Move)];
         assert_eq!(feed(&mut actions, &[key(Key::Space, true)]), both);
+    }
+
+    /// A shared event gives the layer its changes, and queues each for the next tick by the
+    /// action's name and the run's player.
+    #[test]
+    fn a_shared_event_queues_each_change_for_the_next_tick() {
+        let mut cx = Context::seeded(0);
+        let mut actions = Actions::default();
+        actions
+            .bind(Act::Jump, Binding::Button(Source::Key(Key::Space)))
+            .expect("bound");
+        actions.bind(Act::Move, Binding::WASD).expect("bound");
+        let mut changes = Vec::new();
+        for event in [
+            key(Key::Space, true),
+            key(Key::KeyD, true),
+            key(Key::Space, false),
+        ] {
+            actions.event_shared(&mut cx, &event, |change| changes.push(change));
+        }
+        let given = [
+            Change::Pressed(Act::Jump),
+            Change::Axis2(Act::Move, Vec2::X),
+            Change::Released(Act::Jump),
+        ];
+        assert_eq!(changes, given);
+        let heard = |action: &str, value| Heard::Action {
+            player: 0,
+            action: action.to_owned(),
+            value,
+        };
+        let queued = [
+            heard("Jump", Vec2::X),
+            heard("Move", Vec2::X),
+            heard("Jump", Vec2::ZERO),
+        ];
+        assert_eq!(*cx.heard(), queued);
+        // A plain event shares nothing.
+        actions.event(&key(Key::KeyD, false), |_| {});
+        assert_eq!(cx.heard().len(), 3);
     }
 
     fn stick(pad: usize, value: Vec2) -> Event<'static> {
