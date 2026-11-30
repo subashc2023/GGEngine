@@ -460,8 +460,8 @@ fn a_reload_reaches_the_handles_other_vms_hold_of_its_fields() {
     assert_eq!(speed(&cx), 1.0, "its field gone");
 }
 
-/// A world from before a reload that changed fields holds them as they are now, once `stop` brings
-/// it back. So do components an undo restores.
+/// A world from before a reload that changed fields holds them as they are now, held aside and once
+/// `stop` brings it back. So do components an undo restores.
 #[cfg(feature = "dev")]
 #[test]
 fn what_comes_back_from_before_a_reload_holds_its_fields_as_they_are_now() {
@@ -483,12 +483,15 @@ fn what_comes_back_from_before_a_reload_holds_its_fields_as_they_are_now() {
     let mut stack = crate::layer::Stack::default();
     stack.play(&mut cx, 0);
     reload(&mut cx, stepper(1, "by = 1, ahead = true")).expect("reloaded");
-    assert_eq!(stack.stop(&mut cx), Some(0));
     let expected = Value::Struct(vec![
         ("ahead".into(), Value::Bool(true)),
         ("by".into(), Value::F64(4.0)),
     ]);
     let step = |world: &World, entity| world.get_field(entity, "Step", "").expect("a stepper");
+    // The world as edited holds the fields as the reload left them, so a snapshot holds them too.
+    let edited = &cx.dev.edited.as_ref().expect("held aside").world;
+    assert_eq!(step(edited, kept), expected, "the world as edited");
+    assert_eq!(stack.stop(&mut cx), Some(0));
     assert_eq!(step(cx.world(), kept), expected);
     log.undo(cx.world_mut()).expect("undone");
     let world = cx.world();
@@ -1229,6 +1232,33 @@ end
 
 return Pulse
 "#;
+
+/// A script's tween in a world no layer steps the animation of warns `script.unanimated` once, a
+/// pass after it starts. Where a layer steps it, after the scripts as a game does, nothing warns.
+#[test]
+fn a_tween_in_a_world_whose_animation_no_layer_steps_warns_once() {
+    use crate::{Transform, step_animation};
+
+    for steps in [false, true] {
+        let dir = Scratch::new(&format!("luau-unanimated-{steps}"));
+        let (mut cx, mut host) = loaded(&dir, &[("scripts/pulse.luau", PULSE)]);
+        let world = cx.world_mut();
+        for _ in 0..2 {
+            let pulsing = world.spawn(Transform::IDENTITY);
+            world.add_default(pulsing, "Pulse").expect("added");
+        }
+        let logged = crate::testing::logged();
+        for _ in 0..4 {
+            host.run(cx.world_mut());
+            if steps {
+                step_animation(cx.world_mut());
+            }
+        }
+        let codes = logged.codes.try_iter();
+        let warned = codes.filter(|code| code == "script.unanimated").count();
+        assert_eq!(warned, usize::from(!steps), "stepped: {steps}");
+    }
+}
 
 /// A script tweens its entity's fields, Rust's and its own, from their values, with the curve,
 /// ease, playback and wait it names, like code does. A tween it can't start is refused where asked,

@@ -1,0 +1,620 @@
+//! Actions a data file binds, such as the `actions.ron` of a game `gg new` made.
+//!
+//! The file holds what `gg actions` lists, as RON: each action's name, kind, what it does and its
+//! bindings' sources, in the tool API's names. A development build binds it again as it's saved, so
+//! a new key needs no Rust. The file's format is [`ActionFile`]'s doc.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::io;
+use std::ops::{Deref, DerefMut};
+use std::path::Path;
+#[cfg(feature = "dev")]
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+#[cfg(feature = "dev")]
+use std::time::{Duration, Instant, SystemTime};
+
+use gg_core::{Error, Result};
+use ron::extensions::Extensions;
+use serde::Deserialize;
+#[cfg(feature = "dev")]
+use tracing::{info, warn};
+
+use super::{Actions, Binding, Change, Source, Toward};
+use crate::{Context, Key, MouseButton, PadButton, Stick, Trigger};
+
+/// The most bytes an actions file may hold.
+const MOST: u64 = 1 << 20;
+
+/// The least time between looks at the file, the same as scripts'.
+#[cfg(feature = "dev")]
+const LOOK: Duration = Duration::from_millis(200);
+
+/// An action a data file names. `Debug` writes the name bare, as scripts and `gg actions` name it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ActionName(&'static str);
+
+impl ActionName {
+    /// The action named `name`.
+    ///
+    /// The run keeps each name it's given till it ends, so the name can be `Copy`. A file names
+    /// few, and binding it again names the same ones.
+    pub fn new(name: &str) -> Self {
+        static NAMES: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
+        let mut names = NAMES.lock().expect("no thread panics holding it");
+        if let Some(&kept) = names.get(name) {
+            return Self(kept);
+        }
+        let kept: &'static str = Box::leak(name.into());
+        names.insert(kept);
+        Self(kept)
+    }
+
+    /// The action's name, as the file gives it.
+    pub fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Debug for ActionName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl PartialEq<str> for ActionName {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for ActionName {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+/// Actions bound by a data file, from [`Context::load_actions`].
+///
+/// It derefs to its [`Actions`], which a layer feeds and lists as it would its own. Call
+/// [`look`](Self::look) once a frame, so a development build binds the file again as it's saved.
+/// Bindings made in code go at that point, and controls described apart stay.
+///
+/// The file is a RON list of actions, each with its name, kind, bindings and, optionally, what it
+/// does. A binding lists its sources: a button's one, an axis's negative then positive, and a pair
+/// of axes' left, right, down and up. Sources and kinds go by the tool API's names, so `gg actions`
+/// lists the file as it reads.
+///
+/// ```ron
+/// [
+///     (
+///         name: "Jump",
+///         kind: button,
+///         does: "Jumps: `Jumper.height` units high",
+///         bindings: [[key("Space")], [pad_button(south)]],
+///     ),
+///     (
+///         name: "Walk",
+///         kind: axis,
+///         bindings: [[key("KeyA"), key("KeyD")], [pad_stick(left, left), pad_stick(left, right)]],
+///     ),
+/// ]
+/// ```
+///
+/// A source is a key by its position's name, `key("KeyW")`; a mouse button, `button(left)`, or
+/// `button(other(9))`; a pad's button, `pad_button(south)`; a stick's way, `pad_stick(left, up)`;
+/// or a trigger's travel, `pad_trigger(right)`.
+///
+/// Its default binds none and watches no file.
+#[derive(Debug, Default)]
+pub struct ActionFile {
+    actions: Actions<ActionName>,
+    /// `None` for a file read from a package, which isn't saved as the game runs.
+    #[cfg(feature = "dev")]
+    watch: Option<Watch>,
+}
+
+#[cfg(feature = "dev")]
+#[derive(Debug)]
+struct Watch {
+    path: PathBuf,
+    /// The file's modified time and length as last read. `None` while there's no file.
+    stamp: Option<(SystemTime, u64)>,
+    looked: Option<Instant>,
+}
+
+impl Deref for ActionFile {
+    type Target = Actions<ActionName>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.actions
+    }
+}
+
+impl DerefMut for ActionFile {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.actions
+    }
+}
+
+impl ActionFile {
+    /// Binds the file's actions again if it was saved since the last look.
+    ///
+    /// It looks at most every 200 ms. First what was held lets go, like losing focus: `changed`
+    /// gets each action's return to rest, which scripts hear too ([`Actions::event_shared`]). A
+    /// file that doesn't read as actions warns `engine.bad_actions`, and the actions stay as they
+    /// were. A file deleted binds none.
+    ///
+    /// It does nothing in a build without `dev`, or for a file read from a package.
+    pub fn look(&mut self, cx: &mut Context, changed: impl FnMut(Change<ActionName>)) {
+        #[cfg(feature = "dev")]
+        self.look_dev(cx, changed);
+        #[cfg(not(feature = "dev"))]
+        let _ = (cx, changed);
+    }
+
+    #[cfg(feature = "dev")]
+    fn look_dev(&mut self, cx: &mut Context, changed: impl FnMut(Change<ActionName>)) {
+        let Some(watch) = &mut self.watch else {
+            return;
+        };
+        let now = Instant::now();
+        if watch.looked.is_some_and(|looked| now - looked < LOOK) {
+            return;
+        }
+        watch.looked = Some(now);
+        let stamp = stamp(&watch.path);
+        if stamp == watch.stamp {
+            return;
+        }
+        let read = match stamp {
+            None => Ok(Actions::default()),
+            // The file is being written, or held by its writer. A later look reads it, because
+            // the kept stamp stays unchanged.
+            Some(_) => match std::fs::read_to_string(&watch.path) {
+                Ok(text) => parse(&watch.path, &text),
+                Err(_) => return,
+            },
+        };
+        watch.stamp = stamp;
+        let mut actions = match read {
+            Ok(actions) => actions,
+            Err(error) => {
+                warn!(
+                    code = error.code(),
+                    path = %watch.path.display(),
+                    "{error:#}; the actions stay as they were"
+                );
+                return;
+            }
+        };
+        self.actions
+            .event_shared(cx, &crate::Event::Focused(false), changed);
+        actions.others = std::mem::take(&mut self.actions.others);
+        self.actions = actions;
+        info!(
+            path = %watch.path.display(),
+            actions = self.actions.actions.len(),
+            "Bound the actions again, from their saved file"
+        );
+    }
+}
+
+impl Context {
+    /// Binds the actions in the file at `path`, such as a game's `actions.ron`.
+    ///
+    /// The file's format is [`ActionFile`]'s doc. A file not there binds none, and a development
+    /// build binds it once it's saved ([`ActionFile::look`]). A run from a package reads the file
+    /// from the package.
+    ///
+    /// # Errors
+    ///
+    /// - `engine.bad_actions` if the file can't be read or isn't a list of actions; if a kind's
+    ///   binding has another number of sources, or a key no name; if an action is listed twice or
+    ///   has no binding; or if [`Actions::bind`] refuses a binding.
+    pub fn load_actions(&mut self, path: impl AsRef<Path>) -> Result<ActionFile> {
+        let path = path.as_ref();
+        let bad = |why: String| {
+            let message = format!("can't read the actions at {}: {why}", path.display());
+            Error::new("engine.bad_actions", message)
+        };
+        #[cfg(feature = "dev")]
+        let stamp = stamp(path);
+        let actions = match self.files.read(path, MOST + 1) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Actions::default(),
+            Err(error) => return Err(bad(error.to_string())),
+            Ok(bytes) if bytes.len() as u64 > MOST => return Err(bad("it's over 1 MiB".into())),
+            Ok(bytes) => {
+                let text = String::from_utf8(bytes).map_err(|error| bad(error.to_string()))?;
+                parse(path, &text)?
+            }
+        };
+        Ok(ActionFile {
+            actions,
+            #[cfg(feature = "dev")]
+            watch: self.files.packaged().is_none().then(|| Watch {
+                path: path.to_owned(),
+                stamp,
+                looked: None,
+            }),
+        })
+    }
+}
+
+#[cfg(feature = "dev")]
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// The actions the file at `path` binds, whose text is `text`.
+///
+/// Fails like [`Context::load_actions`], naming the file.
+fn parse(path: &Path, text: &str) -> Result<Actions<ActionName>> {
+    let bad = |why: String| {
+        let message = format!("the actions at {} don't bind: {why}", path.display());
+        Error::new("engine.bad_actions", message)
+    };
+    let all: Vec<ListedAction> = (ron::Options::default())
+        .with_default_extension(Extensions::IMPLICIT_SOME)
+        .from_str(text)
+        .map_err(|error| bad(error.to_string()))?;
+    let mut actions = Actions::default();
+    for (at, listed) in all.iter().enumerate() {
+        let name = &listed.name;
+        if name.is_empty() {
+            return Err(bad(format!("action {} has no name", at + 1)));
+        }
+        if all[..at].iter().any(|before| before.name == *name) {
+            return Err(bad(format!(
+                "`{name}` is listed twice; list each action once, with all its bindings"
+            )));
+        }
+        if listed.bindings.is_empty() {
+            return Err(bad(format!("`{name}` has no binding")));
+        }
+        let action = ActionName::new(name);
+        for sources in &listed.bindings {
+            let binding =
+                binding(listed.kind, sources).map_err(|why| bad(format!("`{name}`: {why}")))?;
+            actions
+                .bind(action, binding)
+                .map_err(|error| bad(format!("{error:#}")))?;
+        }
+        if let Some(does) = &listed.does {
+            actions.describe(action, does.clone());
+        }
+    }
+    Ok(actions)
+}
+
+/// The binding of `kind` that reads `sources`, or why there's none.
+fn binding(kind: Kind, sources: &[ListedSource]) -> std::result::Result<Binding, String> {
+    let sources: Vec<Source> = sources
+        .iter()
+        .map(ListedSource::source)
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(match (kind, &sources[..]) {
+        (Kind::Button, &[source]) => Binding::Button(source),
+        (Kind::Axis, &[negative, positive]) => Binding::Axis { negative, positive },
+        (Kind::Axis2, &[left, right, down, up]) => Binding::Axis2 {
+            x: [left, right],
+            y: [down, up],
+        },
+        (kind, sources) => {
+            let wants = match kind {
+                Kind::Button => "a button's binding has 1 source",
+                Kind::Axis => "an axis's binding has 2 sources, its negative then its positive",
+                Kind::Axis2 => "a pair of axes' binding has 4 sources: left, right, down and up",
+            };
+            return Err(format!("{wants}, not {}", sources.len()));
+        }
+    })
+}
+
+/// An action as the file lists it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListedAction {
+    name: String,
+    kind: Kind,
+    #[serde(default)]
+    does: Option<String>,
+    bindings: Vec<Vec<ListedSource>>,
+}
+
+/// An action's kind, as the tool API names it.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Button,
+    Axis,
+    Axis2,
+}
+
+/// A source, as the tool API names it.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ListedSource {
+    Key(String),
+    Button(ListedButton),
+    PadButton(ListedPadButton),
+    PadStick(ListedSide, ListedToward),
+    PadTrigger(ListedSide),
+}
+
+impl ListedSource {
+    fn source(&self) -> std::result::Result<Source, String> {
+        let side = |side: &ListedSide| match side {
+            ListedSide::Left => (Stick::Left, Trigger::Left),
+            ListedSide::Right => (Stick::Right, Trigger::Right),
+        };
+        Ok(match self {
+            Self::Key(name) => Source::Key(Key::from_name(name).ok_or_else(|| {
+                format!("no key is named `{name}`; keys go by their position, as `KeyW` or `Space`")
+            })?),
+            Self::Button(button) => Source::Button(match *button {
+                ListedButton::Left => MouseButton::Left,
+                ListedButton::Right => MouseButton::Right,
+                ListedButton::Middle => MouseButton::Middle,
+                ListedButton::Back => MouseButton::Back,
+                ListedButton::Forward => MouseButton::Forward,
+                ListedButton::Other(number) => MouseButton::Other(number),
+            }),
+            Self::PadButton(button) => Source::PadButton(PadButton::ALL[*button as usize]),
+            Self::PadStick(stick, toward) => Source::PadStick(
+                side(stick).0,
+                match toward {
+                    ListedToward::Left => Toward::Left,
+                    ListedToward::Right => Toward::Right,
+                    ListedToward::Down => Toward::Down,
+                    ListedToward::Up => Toward::Up,
+                },
+            ),
+            Self::PadTrigger(trigger) => Source::PadTrigger(side(trigger).1),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ListedButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+    Other(u16),
+}
+
+/// A pad's button, in the order of [`PadButton::ALL`].
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ListedPadButton {
+    South,
+    East,
+    North,
+    West,
+    LeftShoulder,
+    RightShoulder,
+    LeftTrigger,
+    RightTrigger,
+    Select,
+    Start,
+    Mode,
+    LeftThumb,
+    RightThumb,
+    #[serde(rename = "dpad_up")]
+    DPadUp,
+    #[serde(rename = "dpad_down")]
+    DPadDown,
+    #[serde(rename = "dpad_left")]
+    DPadLeft,
+    #[serde(rename = "dpad_right")]
+    DPadRight,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ListedSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ListedToward {
+    Left,
+    Right,
+    Down,
+    Up,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Controls;
+
+    const FILE: &str = r#"[
+        (
+            name: "Jump",
+            kind: button,
+            does: "Jumps",
+            bindings: [[key("Space")], [pad_button(dpad_up)], [button(other(9))]],
+        ),
+        (
+            name: "Walk",
+            kind: axis,
+            bindings: [[pad_trigger(left), pad_trigger(right)]],
+        ),
+        (
+            name: "Steer",
+            kind: axis2,
+            bindings: [[key("KeyA"), key("KeyD"), key("KeyS"), key("KeyW")],
+                [pad_stick(left, left), pad_stick(left, right), pad_stick(left, down),
+                    pad_stick(left, up)]],
+        ),
+    ]"#;
+
+    fn parsed(text: &str) -> Result<Actions<ActionName>> {
+        parse(Path::new("actions.ron"), text)
+    }
+
+    /// The file binds each action by name, of its kind, with what it does, as `gg actions` lists
+    /// it.
+    #[test]
+    fn a_file_binds_actions_by_name() {
+        let actions = parsed(FILE).expect("bound");
+        let Controls {
+            bindings,
+            described,
+            others,
+        } = actions.controls();
+        let names: Vec<&str> = bindings.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Jump", "Jump", "Jump", "Walk", "Steer", "Steer"],
+            "Debug writes names bare"
+        );
+        assert_eq!(bindings[0].1, Binding::Button(Source::Key(Key::Space)));
+        assert_eq!(
+            bindings[1].1,
+            Binding::Button(Source::PadButton(PadButton::DPadUp))
+        );
+        let other = Source::Button(MouseButton::Other(9));
+        assert_eq!(bindings[2].1, Binding::Button(other));
+        let (negative, positive) = (Trigger::Left, Trigger::Right);
+        let (negative, positive) = (Source::PadTrigger(negative), Source::PadTrigger(positive));
+        assert_eq!(bindings[3].1, Binding::Axis { negative, positive });
+        assert_eq!(
+            (bindings[4].1, bindings[5].1),
+            (Binding::WASD, Binding::stick(Stick::Left))
+        );
+        assert_eq!(described, [("Jump".to_owned(), "Jumps".to_owned())]);
+        assert!(others.is_empty());
+        assert_eq!(ActionName::new("Jump"), "Jump");
+        assert_eq!(
+            ActionName::new("Jump").name().as_ptr(),
+            ActionName::new("Jump").name().as_ptr()
+        );
+    }
+
+    /// A file that doesn't bind is refused whole, saying why.
+    #[test]
+    fn a_file_that_doesn_t_bind_is_refused() {
+        let jump = |kind: &str, bindings: &str| {
+            format!("[(name: \"Jump\", kind: {kind}, bindings: [{bindings}])]")
+        };
+        for (text, why) in [
+            ("(", "isn't RON"),
+            (
+                &*jump("button", "[key(\"Space\"), key(\"KeyW\")]"),
+                "1 source",
+            ),
+            (&*jump("axis", "[key(\"Space\")]"), "2 sources"),
+            (&*jump("axis2", "[key(\"KeyA\")]"), "4 sources"),
+            (
+                &*jump("button", "[key(\"Spacebar\")]"),
+                "no key is named `Spacebar`",
+            ),
+            (&*jump("button", ""), "no binding"),
+            (
+                &*jump("button", "[pad_trigger(left)]"),
+                "goes part of the way",
+            ),
+            (
+                &*jump("axis", "[key(\"KeyA\"), key(\"KeyA\")]"),
+                "both the negative",
+            ),
+            (&*jump("jump", "[key(\"Space\")]"), "`jump`"),
+            (
+                "[(name: \"Jump\", kind: button, bindings: [], keys: [])]",
+                "`keys`",
+            ),
+            (
+                &format!(
+                    "{}, {}",
+                    jump("button", "[key(\"Space\")]").trim_end_matches(']'),
+                    jump("button", "[key(\"KeyW\")]").trim_start_matches('[')
+                ),
+                "listed twice",
+            ),
+            (
+                "[(name: \"\", kind: button, bindings: [[key(\"Space\")]])]",
+                "no name",
+            ),
+        ] {
+            let error = parsed(text).expect_err(why);
+            assert_eq!(error.code(), "engine.bad_actions", "{why}");
+            let message = format!("{error:#}");
+            assert!(message.contains("actions.ron"), "{message}");
+            if why != "isn't RON" {
+                assert!(message.contains(why), "{why}: {message}");
+            }
+        }
+    }
+
+    /// A development build binds the file again as it's saved, letting go of what was held. A
+    /// file that doesn't bind leaves the actions as they were, and one deleted binds none.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_saved_file_binds_again_and_lets_go_of_what_was_held() {
+        use gg_core::math::Vec2;
+
+        let press = |key| crate::Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+        };
+        let scratch = crate::dirs::tests::Scratch::new("action-file");
+        std::fs::create_dir_all(&scratch.0).expect("a directory");
+        let path = scratch.0.join("actions.ron");
+        let mut cx = Context::seeded(1).root(&scratch.0);
+        let mut actions = cx.load_actions(&path).expect("none yet");
+        assert!(actions.controls().bindings.is_empty());
+        std::fs::write(&path, FILE).expect("written");
+        let mut changes = Vec::new();
+        actions.look(&mut cx, |change| changes.push(change));
+        assert!(changes.is_empty());
+        actions.event_shared(&mut cx, &press(Key::KeyW), |change| changes.push(change));
+        let steer = ActionName::new("Steer");
+        assert_eq!(changes, [Change::Axis2(steer, Vec2::Y)]);
+        actions.describe_control(crate::Control::Scroll, "Zooms");
+        // Steer goes to the arrows. Another length, so the stamp differs within a clock tick.
+        let arrows = FILE.replace(
+            "key(\"KeyA\"), key(\"KeyD\"), key(\"KeyS\"), key(\"KeyW\")",
+            "key(\"ArrowLeft\"), key(\"ArrowRight\"), key(\"ArrowDown\"), key(\"ArrowUp\")",
+        );
+        std::fs::write(&path, &arrows).expect("written");
+        changes.clear();
+        cx.heard.clear();
+        actions.watch.as_mut().expect("watched").looked = None;
+        actions.look(&mut cx, |change| changes.push(change));
+        assert_eq!(changes, [Change::Axis2(steer, Vec2::ZERO)], "let go");
+        let let_go = crate::heard::Heard::Action {
+            player: 0,
+            action: "Steer".to_owned(),
+            value: Vec2::ZERO,
+        };
+        assert_eq!(cx.heard, [let_go], "scripts hear it");
+        assert_eq!(actions.controls().bindings[4].1, Binding::ARROWS);
+        assert_eq!(
+            actions.controls().others.len(),
+            1,
+            "controls described apart stay"
+        );
+        std::fs::write(&path, "[(").expect("written");
+        actions.watch.as_mut().expect("watched").looked = None;
+        actions.look(&mut cx, |_| ());
+        assert_eq!(
+            actions.controls().bindings[4].1,
+            Binding::ARROWS,
+            "as they were"
+        );
+        std::fs::remove_file(&path).expect("removed");
+        actions.watch.as_mut().expect("watched").looked = None;
+        actions.look(&mut cx, |_| ());
+        assert!(actions.controls().bindings.is_empty(), "deleted");
+    }
+}

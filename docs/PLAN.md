@@ -64,6 +64,9 @@ Each phase's milestones, and what each deferred, are in git history.
   actions (2026-11-30)
 - **Scripts hear events**: Rust code and scripts send an entity a named event with values, and its
   scripts' `heard` hears it in the next tick; the card demo logs its fights' ends so (2026-11-30)
+- **A game grown without Rust**: a game `gg new` made loads its `ui/` and `sounds/`, binds its
+  actions from `actions.ron` and steps animation, so its scripts show UIs, play sounds, tween and
+  read new keys; a tween nothing steps warns (2026-11-30)
 
 ## Open
 
@@ -242,6 +245,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | Scripts: reading strings, a machine's state; a mod's grant to set or hear its game's UIs, or read its actions | A script needs it |
 | Rust hearing the events scripts send; calls into a script that return an answer | A game's Rust code needs what a script decided |
+| A UI file or sound added to a game's folder loading as it's saved, as a script does, not at the next restart | Adding them by `gg rebuild` (about 4 s) gets in the way |
 | A tick's budget for all of a game's script calls, or one by time in development builds | A runaway script's crawl gets in the way |
 | luau-lsp type definitions, and debugging over DAP (`gg dap`) | Someone works on scripts in a code editor |
 | Debugger: watches, expressions, conditions, logpoints, stops on errors, chunk breakpoints, stepping from a pause, keys | Someone debugs at length |

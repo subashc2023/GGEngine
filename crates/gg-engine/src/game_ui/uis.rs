@@ -267,7 +267,7 @@ impl Uis {
     }
 
     /// The names the layers added their UIs as, each once, in the order they came.
-    pub(super) fn names(&self) -> Vec<&str> {
+    pub(crate) fn names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         for state in &self.states {
             if !names.contains(&&*state.name) {

@@ -850,6 +850,60 @@ impl Context {
         Ok(self.uis.add(found, name))
     }
 
+    /// Adds each UI file in `folder` and the folders inside it, and returns the UIs in the order of
+    /// their names.
+    ///
+    /// A UI file is a file whose extension is `ui`, in any case. Each is named by its path within
+    /// `folder`, without the extension, `/` between parts: `ui/hud.ui` is `hud`, and
+    /// `ui/menus/pause.ui` is `menus/pause`. Scripts set and hear them by those names
+    /// (docs/LUAU.md's A game's UI). Each is added like [`add_ui`](Self::add_ui) adds it. A folder
+    /// not there holds none.
+    ///
+    /// A UI file added to the folder later loads only as the layer adds the folder again, such as
+    /// when `gg run` restarts the game.
+    ///
+    /// # Errors
+    ///
+    /// - `engine.bad_ui` if the folder, or a folder inside it, can't be read.
+    /// - Any error of [`add_ui`](Self::add_ui), at the first UI that fails.
+    pub fn add_uis(&mut self, folder: impl AsRef<Path>) -> Result<Vec<GameUi>> {
+        let folder = folder.as_ref();
+        let paths = self.files_in(folder, |path| assets::has_extension(path, &["ui"]));
+        let paths = paths.map_err(|error| {
+            let message = format!("can't read the UIs in {}: {error}", folder.display());
+            Error::new("engine.bad_ui", message)
+        })?;
+        let mut uis = Vec::with_capacity(paths.len());
+        for path in paths {
+            let name = named_within(folder, &path);
+            uis.push(self.add_ui(&name, &path)?);
+        }
+        Ok(uis)
+    }
+
+    /// The files in `folder` and the folders inside it that `keep` takes, in the order of their
+    /// paths' bytes within `folder`, `/` between parts, on every OS.
+    ///
+    /// A run reading its game's package lists the package's files there. A folder not there holds
+    /// none.
+    pub(crate) fn files_in(
+        &self,
+        folder: &Path,
+        keep: impl Fn(&Path) -> bool,
+    ) -> std::io::Result<Vec<PathBuf>> {
+        let mut files = match self.files.packaged() {
+            Some(_) => {
+                let paths = self.files.paths().into_iter();
+                paths
+                    .filter(|path| path.starts_with(folder) && keep(path))
+                    .collect()
+            }
+            None => assets::files_in(folder, keep)?,
+        };
+        files.sort_by_cached_key(|path| assets::name_of(Some(folder), path));
+        Ok(files)
+    }
+
     /// Loads each font and texture that the nodes of `document`, a UI's, name and that isn't
     /// loaded yet.
     ///
@@ -1062,4 +1116,13 @@ fn layout<T>() -> String {
 /// path.
 pub(crate) fn model_types() -> String {
     format!("{} {}", layout::<ModelVertex>(), layout::<ModelParams>())
+}
+
+/// The name of the file at `path` within `folder`, without its extension, `/` between parts.
+pub(super) fn named_within(folder: &Path, path: &Path) -> String {
+    let name = assets::name_of(Some(folder), path);
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() && !stem.ends_with('/') => stem.to_owned(),
+        _ => name.to_string(),
+    }
 }

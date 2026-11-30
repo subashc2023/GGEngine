@@ -292,6 +292,43 @@ impl Layer for Sends {
     }
 }
 
+/// A folder's UI files and sounds are added in the order of their names within it, each named
+/// without its extension, the folders inside it too. Other files are left out, and a folder not
+/// there holds none.
+#[test]
+fn a_folder_s_uis_and_sounds_are_added_by_their_names_within_it() {
+    let scratch = crate::dirs::tests::Scratch::new("ui-and-sound-folders");
+    let (ui, sounds) = (scratch.0.join("ui"), scratch.0.join("sounds"));
+    std::fs::create_dir_all(ui.join("menus")).expect("a directory");
+    std::fs::create_dir_all(sounds.join("hits")).expect("a directory");
+    let file = r#"(nodes: [Text(name: "score", text: "0")])"#;
+    for name in ["hud.ui", "menus/pause.UI", "a.ui"] {
+        std::fs::write(ui.join(name), file).expect("written");
+    }
+    std::fs::write(ui.join("notes.txt"), "not a UI").expect("written");
+    let wav = audio::tests::wav(&[0; 480]);
+    for name in ["coin.wav", "hits/wall.WAV"] {
+        std::fs::write(sounds.join(name), &wav).expect("written");
+    }
+    std::fs::write(sounds.join("coin.txt"), "not a sound").expect("written");
+    let mut cx = Context::seeded(1).root(&scratch.0);
+    let uis = cx.add_uis(&ui).expect("added");
+    assert_eq!(uis.len(), 3);
+    assert_eq!(cx.uis.names(), ["a", "hud", "menus/pause"]);
+    let added = cx.add_sounds(&sounds).expect("added");
+    // Scripts play them by those names.
+    let world = cx.world_mut();
+    for name in ["hits/wall", "coin"] {
+        world.play_named(name.into(), Place::Nowhere);
+    }
+    let mut played = Vec::new();
+    cx.play_queued_again(&mut played);
+    assert_eq!(played, [added[1], added[0]]);
+    let none = scratch.0.join("none");
+    assert!(cx.add_uis(&none).expect("none").is_empty());
+    assert!(cx.add_sounds(&none).expect("none").is_empty());
+}
+
 /// A game UI takes mouse presses and wheel over its buttons and lists from the layers below.
 ///
 /// The layers below are those under the layer that sent the UI. Releases go on. UI and context

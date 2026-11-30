@@ -976,8 +976,9 @@ A game's own UI is separate from egui. It draws on the view's canvas (`Context::
 
 - The UI is text and sprites, anchored to the view and scaled with its height. They draw into the
   view, so captures show them.
-- A `.ui` file is a tree of named nodes. A layer adds one (`Context::add_ui`) and drives it by name
-  through `GameUi` ([game_ui](crates/gg-engine/src/game_ui/mod.rs)).
+- A `.ui` file is a tree of named nodes. A layer adds one (`Context::add_ui`), or a folder's
+  (`Context::add_uis`, which `gg new`'s game draws), and drives it by name through `GameUi`
+  ([game_ui](crates/gg-engine/src/game_ui/mod.rs)).
 - Scripts also set its nodes by name, from their ticks. Their sets apply as each tick ends.
 - A UI's state belongs to the run, not the world. Each lockstep peer has its own, and none of it is
   hashed, snapshot or recorded.
@@ -1005,6 +1006,11 @@ Input enters the simulation only as commands.
     ([docs/LUAU.md](docs/LUAU.md#actions)).
   - A world brought back between ticks lets go of the run's player's actions, by input, because
     its layers no longer see them held.
+- A layer may bind its actions from a data file (`Context::load_actions`), so a game binds a new
+  key without Rust.
+  - The file holds what `gg actions` lists, as RON, and names each action by a string.
+  - A development build binds the file again as it's saved, letting go of what was held.
+  - A game `gg new` made binds its actions so. Its Rust acts on its own action, the steer, by name.
 - Otherwise what an action holds is a component that its commands set.
   - So a tap between two frames applies at one tick, and a hold applies at every tick.
   - Snapshots and replays keep it.

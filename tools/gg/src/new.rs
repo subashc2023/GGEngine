@@ -82,9 +82,11 @@ fn main() -> Result<(), gg_api::Failure> {
 const MAIN: &str = r#"//! {name}, a game made with GGEngine.
 //!
 //! Its start scene, `scenes/main.ron`, holds a camera and the player, a square that the arrow keys,
-//! WASD or a pad's left stick move. A development build applies the scene's saves as it runs.
+//! WASD or a pad's left stick move, as `actions.ron` binds them. A development build applies the
+//! scene's saves as it runs, and binds the actions again as their file is saved.
 //! The Luau scripts in `scripts/` load as the game starts, and a development build loads one added
-//! there as it's saved.
+//! there as it's saved. So do the UI files in `ui/` and the sounds in `sounds/`, which scripts name
+//! by their file names, but one added there loads only as `gg run` restarts the game.
 
 // A build without `dev`, which is how the game ships, opens no console window on Windows. Its JSON
 // log still records the run. What it prints still reaches a process it's piped to, such as a tool
@@ -93,6 +95,7 @@ const MAIN: &str = r#"//! {name}, a game made with GGEngine.
 
 use std::ops::ControlFlow;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use gg_engine::prelude::*;
 
@@ -111,6 +114,10 @@ fn app() -> App {
 }
 
 /// What the player steers: it moves `speed` units a second along `heading`.
+///
+/// A number of the Rust code's to tune live is best in a component, such as `speed`, which `gg set`
+/// changes as the game runs. A script's is best in a local of its chunk, which a reload changes
+/// (docs/LUAU.md's Reload).
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Player {
     #[reflect(min = 0.0, default = 4.0)]
@@ -126,49 +133,37 @@ enum Command {
     Steer { heading: Vec2 },
 }
 
-/// What the keys and pads are bound to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Act {
-    Steer,
-}
-
 /// The game's layer.
 struct Game {
-    actions: Actions<Act>,
+    /// What `actions.ron` binds. Scripts read each action by its name.
+    actions: ActionFile,
     commands: Vec<Command>,
     /// They run after the player moves, at each tick.
     scripts: Scripts,
+    /// The UIs of `ui/`, drawn in the order of their names, so the last is on top.
+    uis: Vec<GameUi>,
 }
 
 impl Game {
     fn new() -> Self {
-        let mut actions = Actions::default();
-        let steer = [Binding::WASD, Binding::ARROWS, Binding::stick(Stick::Left)];
-        let bound = actions.bind_all(steer.map(|binding| (Act::Steer, binding)));
-        bound.expect("the bindings are pairs of axes, of other sources");
-        // This text is what `gg actions` says the action does, so an agent plays without reading
-        // this code. Name what the value moves, its units, and the fields that set them or that it
-        // changes. `describe_control` lists the mouse's look, clicks and wheel the same way.
-        //
-        // This runs as the game starts, so an edit to a constant it reads restarts the game in
-        // place instead of patching it. Numbers to tune live best in components, which `gg set`
-        // changes as the game runs.
-        let steer = "Moves the player: [x, y], right and up; 1 is `Player.speed` units a second";
-        actions.describe(Act::Steer, steer);
         Self {
-            actions,
+            actions: ActionFile::default(),
             commands: Vec::new(),
             scripts: Scripts::new().expect("Luau starts"),
+            uis: Vec::new(),
         }
     }
 }
 
 impl Layer for Game {
-    /// Registers the player, which the start scene names, then loads the scripts, which may name
-    /// it too.
+    /// Registers the player, which the start scene names. Then binds the actions, adds the UIs
+    /// and sounds, which scripts name, and loads the scripts, which may name the player too.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         cx.world_mut().register::<Player>()?;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        self.actions = cx.load_actions(root.join("actions.ron"))?;
+        self.uis = cx.add_uis(root.join("ui"))?;
+        cx.add_sounds(root.join("sounds"))?;
         self.scripts.load_folder(cx, root.join("scripts"))?;
         Ok(())
     }
@@ -203,6 +198,17 @@ impl Layer for Game {
             at.translation += by.extend(0.0).as_dvec3();
         }
         self.scripts.run(world);
+        // After the scripts, so a tween or clip they start moves in the tick it starts.
+        step_animation(world);
+    }
+
+    fn update(&mut self, cx: &mut Context, _: Duration) {
+        // Binds the actions again once their file is saved. What was held lets go.
+        let commands = &mut self.commands;
+        self.actions.look(cx, |change| queue(commands, change));
+        for &ui in &self.uis {
+            ui.draw(cx);
+        }
     }
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -215,17 +221,53 @@ impl Layer for Game {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        // The top UI first. The engine queues what a UI does as input, which scripts hear
+        // (`gg.ui.pressed`, `gg.ui.changed`).
+        for &ui in self.uis.iter().rev() {
+            if ui.event(cx, event).is_some() {
+                break;
+            }
+        }
         // Queued now, so the next tick applies them. Shared, so scripts read them too
         // (`gg.action`).
         let commands = &mut self.commands;
-        self.actions.event_shared(cx, event, |change| {
-            if let Change::Axis2(Act::Steer, heading) = change {
-                commands.push(Command::Steer { heading });
-            }
-        });
+        self.actions
+            .event_shared(cx, event, |change| queue(commands, change));
         ControlFlow::Continue(())
     }
 }
+
+/// Queues the command an action's change gives, for Rust's own actions: the steer moves the player.
+/// Scripts act on the rest.
+fn queue(commands: &mut Vec<Command>, change: Change<ActionName>) {
+    if let Change::Axis2(action, heading) = change
+        && action == "Steer"
+    {
+        commands.push(Command::Steer { heading });
+    }
+}
+"#;
+
+/// The actions, as `Context::load_actions` reads them: the steer, which Rust queues as a command.
+const ACTIONS: &str = r#"// What the keys, mouse and pads do. A development build binds this file again as it's saved.
+//
+// - Scripts read each action by its name (`gg.action`). Rust acts on `Steer`.
+// - `gg actions` lists what each does, in the words of its `does`. Say what the value moves, in
+//   what units, and name the fields that set them, so an agent plays without reading the code.
+// - Each binding lists its sources: a button's one, an axis's negative then positive, and a pair of
+//   axes' left, right, down and up. gg-engine's `ActionFile` says how to name them.
+[
+    (
+        name: "Steer",
+        kind: axis2,
+        does: "Moves the player: [x, y], right and up; 1 is `Player.speed` units a second",
+        bindings: [
+            [key("KeyA"), key("KeyD"), key("KeyS"), key("KeyW")],
+            [key("ArrowLeft"), key("ArrowRight"), key("ArrowDown"), key("ArrowUp")],
+            [pad_stick(left, left), pad_stick(left, right), pad_stick(left, down), pad_stick(left, up)],
+        ],
+    ),
+]
 "#;
 
 /// The start scene, in canonical text: a camera, and the player's square.
@@ -283,12 +325,17 @@ A game made with GGEngine. It is a workspace of its own, and it builds against
 
 - The start scene, `scenes/main.ron`, holds a camera and a square with the game's `Player`
   component.
-- `src/main.rs` registers `Player` and binds the arrow keys, WASD and a pad's left stick. At each
-  tick it moves the square by the commands those controls queue, then runs the scripts.
-- `scripts/` holds the game's Luau scripts. `gg new` makes none, so the folder comes with the
-  first.
-- `gg actions` lists the game's actions with what each does, in the words `Actions::describe` gave
-  it. Keep those words true as controls change.
+- `actions.ron` binds the arrow keys, WASD and a pad's left stick to the action `Steer`.
+- `src/main.rs` registers `Player`. At each tick it moves the square by the commands `Steer`
+  queues, runs the scripts, then steps animation (`step_animation`), which moves scripts' tweens and clips.
+- `scripts/` holds the game's Luau scripts, `ui/` its UI files and `sounds/` its sounds. `gg new`
+  makes none, so each folder comes with its first file.
+- The layer adds each UI file and sound by its name within its folder, without the extension
+  (`Context::add_uis`, `Context::add_sounds`). So scripts name `ui/hud.ui` as `"hud"`
+  (`gg.ui.set_text("hud", ...)`) and `sounds/coin.wav` as `"coin"` (`gg.play_sound("coin")`). The
+  layer draws the UIs and passes them input, so their buttons and widgets work.
+- `gg actions` lists the game's actions with what each does, in the words of `actions.ron`'s
+  `does`. Keep those words true as controls change.
 - Scripts read the actions by name, such as `gg.action.axis2("Steer")`, because the layer feeds
   them through `Actions::event_shared`.
 
@@ -316,19 +363,21 @@ The engine's games, in its `games/`, show how:
   `src`: navigation, sounds and music, particles, prefabs, tweens and models' clips.
 
 Scenes name the engine's shapes as models, such as `ModelRoot("gg:cube")`, and code spawns a model
-by `Model::spawn`. Animation and navigation move only at ticks where a layer runs `step_animation`
-and `step_navigation`.
+by `Model::spawn`. Navigation moves only at ticks where a layer runs `step_navigation`, which this
+game's doesn't yet.
 
 ## Scripts, UI files and prefabs
 
 - A script added to `scripts/` loads as it's saved, and scripts reload as they're saved. A script
   declares a component, so it acts once an entity has that component.
-- UI files reload as they're saved too. A new one does nothing until code loads it.
+- UI files and sounds reload as they're saved too. One added to `ui/` or `sounds/` loads as the
+  game starts again: `gg rebuild` restarts it, keeping its world.
 - The same holds for a prefab, in any run after the one that saved it, even a prefab a script
   spawns by path.
-- A script's component can ride on a Rust one (`gg.declare`'s `on`). Rust keeps what scripts can't
-  reach, such as actions' input. A script hears a UI's presses and changes itself
-  (`gg.ui.pressed`, `gg.ui.changed`).
+- A script's component can ride on a Rust one (`gg.declare`'s `on`).
+- A new action, key or button is an edit to `actions.ron`, which binds again as it's saved.
+  Scripts read actions by name (`gg.action`). Rust acts only on `Steer`, by its name.
+- A script hears a UI's presses and changes itself (`gg.ui.pressed`, `gg.ui.changed`).
 
 ## `gg`
 
@@ -620,6 +669,7 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
         ("Cargo.toml", MANIFEST.replace("{name}", name)),
         ("build.rs", BUILD.to_owned()),
         (Project::FILE, project(name).text()),
+        ("actions.ron", ACTIONS.to_owned()),
         ("scenes/main.ron", SCENE.to_owned()),
         ("src/main.rs", MAIN.replace("{name}", name)),
     ]
@@ -745,7 +795,7 @@ mod tests {
             .map(|failure| failure.code);
         let empty = fs::read_dir(&there).expect("there").next().is_none();
         let _ = fs::remove_dir_all(&games);
-        assert_eq!(files.len(), 5);
+        assert_eq!(files.len(), 6);
         assert_eq!(project, Ok(super::project("probe")));
         assert!(manifest.contains("name = \"gg-probe\""), "{manifest}");
         // Sessions name the build by its source, which the build script digests.
@@ -807,7 +857,7 @@ mod tests {
         let project = Project::read(&dir);
         let _ = fs::remove_dir_all(&here);
         let engine = |file: &str| fs::read_to_string(root().join(file)).expect("the engine's");
-        assert_eq!(written.expect("an engine").expect("written").len(), 14);
+        assert_eq!(written.expect("an engine").expect("written").len(), 15);
         assert_eq!(project, Ok(super::project("probe")));
         assert!(manifest.starts_with(WORKSPACE.split("{engine}").next().expect("a head")));
         assert!(manifest.ends_with(&MANIFEST.replace("{name}", "probe")));

@@ -245,7 +245,9 @@ use tracing::{debug, error, info, warn};
 
 use package::{Files, Package};
 
-pub use actions::{Actions, Binding, Change, Control, Controls, Source, Toward};
+pub use actions::{
+    ActionFile, ActionName, Actions, Binding, Change, Control, Controls, Source, Toward,
+};
 pub use animation::{
     AnimationParam, AnimationState, AnimationStates, Animator, BlendPoint, Curve, Ease, Flipbook,
     ParamCondition, ParamTest, ParamValue, Play, Playback, StateMotion, StateTransition, Tween,
@@ -340,11 +342,12 @@ pub mod prelude {
     pub use crate::math::{Mat4, Quat, Vec2, Vec2Swizzles, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
     pub use crate::tracing::{debug, error, info, warn};
     pub use crate::{
-        Actions, Align, App, Binding, Blend, Bus, Camera, Cast, Change, Circle, Commands,
-        Component, Context, Control, Controls, Entity, Error, Event, Font, GameUi, Key, Layer,
-        Mesh, Model, ModelRoot, MouseButton, Name, NavAgent, PadButton, Place, Projection, Reflect,
-        Rng, Scripts, Shader, Shape, Sound, Source, Sprite, Stick, TextStyle, Tick, Tint, Toward,
-        Transform, UiEvent, UiValue, World, step_animation, step_navigation, step_physics,
+        ActionFile, ActionName, Actions, Align, App, Binding, Blend, Bus, Camera, Cast, Change,
+        Circle, Commands, Component, Context, Control, Controls, Entity, Error, Event, Font,
+        GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name, NavAgent, PadButton, Place,
+        Projection, Reflect, Rng, Scripts, Shader, Shape, Sound, Source, Sprite, Stick, TextStyle,
+        Tick, Tint, Toward, Transform, UiEvent, UiValue, World, step_animation, step_navigation,
+        step_physics,
     };
 }
 

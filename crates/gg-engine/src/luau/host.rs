@@ -73,6 +73,8 @@ impl Host {
                 held,
                 names: RefCell::new(Vec::new()),
                 found: RefCell::new(Vec::new()),
+                animating: Cell::new(None),
+                unanimated_warned: Cell::new(false),
                 fresh: RefCell::new(HashSet::new()),
                 #[cfg(feature = "dev")]
                 hooked: debugger::Hooked::new(lua.clone()),
@@ -293,6 +295,27 @@ impl Host {
         Ok(())
     }
 
+    /// Warns `script.unanimated`, once, if the scripts started an animation in an earlier pass and
+    /// no layer has ever stepped the world's animation, so it stays where it started.
+    ///
+    /// Checked a pass later, because a layer may step animation after its scripts in a tick.
+    fn warn_unanimated(&self, world: &World) {
+        let shared = &self.shared;
+        let Some(started) = shared.animating.take() else {
+            return;
+        };
+        if shared.unanimated_warned.get() || world.resource::<crate::animation::Stepped>().is_some()
+        {
+            return;
+        }
+        shared.unanimated_warned.set(true);
+        warn!(
+            code = "script.unanimated",
+            "a script started {started}, but no layer steps this world's animation \
+             (`step_animation` in its tick), so it doesn't move"
+        );
+    }
+
     pub(super) fn run(&mut self, world: &mut World) {
         let _zone = gg_core::zone!();
         if self.scripts.is_empty() {
@@ -308,6 +331,7 @@ impl Host {
             }
             _ => self.migrate(world),
         }
+        self.warn_unanimated(world);
         let dt = Tick::DT.as_secs_f64();
         let mut list = world.take_list();
         let Self {

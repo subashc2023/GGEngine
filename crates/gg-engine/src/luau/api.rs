@@ -344,7 +344,9 @@ pub(super) fn tween(_: &Lua, (entity, key, to, seconds, options): TweenArgs) -> 
             }
         }
         let started = world.tween(entity, tween);
-        started.map_err(|error| reaching(&world, entity, field, &error))
+        started.map_err(|error| reaching(&world, entity, field, &error))?;
+        shared.animating.set(Some("a tween"));
+        Ok(())
     })
 }
 
@@ -368,7 +370,9 @@ pub(super) fn play(
                 named(&world, entity)
             );
             mlua::Error::external(Error::new(error.code(), message))
-        })
+        })?;
+        shared.animating.set(Some("a clip"));
+        Ok(())
     })
 }
 
@@ -411,7 +415,11 @@ pub(super) fn set_param(
                 named(&world, entity)
             );
             mlua::Error::external(Error::new(error.code(), message))
-        })
+        })?;
+        shared
+            .animating
+            .set(Some("a state machine's parameter change"));
+        Ok(())
     })
 }
 

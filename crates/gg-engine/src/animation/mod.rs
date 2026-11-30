@@ -35,6 +35,11 @@ pub enum Playback {
     PingPong,
 }
 
+/// Marks a world whose animation a layer has stepped, so scripts warn of tweens and clips started
+/// where none does.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stepped;
+
 /// Steps `world`'s animation one [`Tick::DT`](crate::Tick::DT), as a system in a layer's tick.
 ///
 /// Run it after what starts tweens, plays clips and sets state machines' parameters, such as
@@ -43,6 +48,9 @@ pub enum Playback {
 /// plays), then [`Animator`]s.
 pub fn step_animation(world: &mut World) {
     let _zone = gg_core::zone!();
+    if world.resource::<Stepped>().is_none() {
+        world.insert_resource(Stepped);
+    }
     flipbook::step(world);
     tween::step(world);
     states::step(world);

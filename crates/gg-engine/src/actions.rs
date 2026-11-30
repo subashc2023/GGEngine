@@ -9,6 +9,10 @@ use gg_core::{Error, Result};
 use crate::heard::Heard;
 use crate::{Context, Event, Key, MouseButton, Pad, PadButton, Stick, Trigger};
 
+mod file;
+
+pub use file::{ActionFile, ActionName};
+
 /// What a binding reads: a key (by position), a mouse button, or any gamepad's button, stick
 /// direction (0 to 1) or trigger pull.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

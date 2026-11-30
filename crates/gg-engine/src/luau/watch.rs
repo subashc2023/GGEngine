@@ -85,7 +85,7 @@ impl Files {
 fn added(files: &mut Files, saves: &mut Vec<(String, String)>) -> bool {
     let mut read_all = true;
     for (folder, at) in &files.folders {
-        let Ok(found) = super::scripts_in(at) else {
+        let Ok(found) = crate::assets::files_in(at, super::is_script) else {
             read_all = false;
             continue;
         };

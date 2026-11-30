@@ -729,7 +729,8 @@ Then `controls`: what the layers read apart from their actions, each with its `l
 hands as its events of those names. A look's `does` gives its radians a unit of motion.
 
 A layer lists them through `Layer::actions`, from its `Actions`' `describe` and
-`describe_control`; a game's layer that doesn't lists none.
+`describe_control`; a game's layer that doesn't lists none. A game `new` made binds its actions in
+`actions.ron`, which holds what this lists, as RON, and binds again as it's saved.
 ",
             },
             Help {

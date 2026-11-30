@@ -298,7 +298,8 @@ at ticks where a layer runs `step_navigation`.
 ## Animation
 
 Tweens, clips and state machines move only at ticks where a layer runs `step_animation`, after the
-scripts. A game `gg new` made doesn't run it until its layer's tick calls it.
+scripts. A game `gg new` made runs it. Where no layer ever has, the scripts' next pass after a
+`gg.tween`, `gg.play` or `gg.set_param` warns `script.unanimated`, once.
 
 | Call | Returns | Does |
 | :- | :- | :- |
@@ -314,7 +315,7 @@ gg.tween(entity, Shard.angle, 3.14, 0.5, { curve = "Back", ease = "Out", playbac
 
 | Call | Returns | Does |
 | :- | :- | :- |
-| `gg.play_sound(name, at?)` | | Plays the sound a layer added as `name` (Rust's `Context::add_sound`), once the tick has run. `at` says where it plays from: an entity, which it follows; a vector, a point; or nowhere, for nil or `gg.entity`, like a UI's sounds. |
+| `gg.play_sound(name, at?)` | | Plays the sound a layer added as `name` (Rust's `Context::add_sound`, or `Context::add_sounds`, which names `sounds/coin.wav` as `coin`), once the tick has run. `at` says where it plays from: an entity, which it follows; a vector, a point; or nowhere, for nil or `gg.entity`, like a UI's sounds. |
 
 What plays never feeds the world, so a tick runs alike with or without sound, headless included.
 
@@ -322,13 +323,14 @@ What plays never feeds the world, so a tick runs alike with or without sound, he
   the sounds.
 - A call allocates nothing once its VM has been given the name, if it is among the first 64 names
   the VM is given.
-- Each sound started logs `Sound started` at the debug level.
+- Each sound started logs `Sound started` at the debug level. None starts while the run is paused,
+  as in the ticks `gg step` runs.
 
 ## A game's UI
 
 A script sets what a game's UIs show, and hears what players press and change in them. It names
 the UIs a layer added (Rust's `Context::add_ui`) by the name each was added as, and their nodes by
-name. [game_ui's root](../crates/gg-engine/src/game_ui/mod.rs) says what a UI file holds.
+name. `Context::add_uis` adds a folder's UIs, naming `ui/hud.ui` as `hud`. [game_ui's root](../crates/gg-engine/src/game_ui/mod.rs) says what a UI file holds.
 
 | Call | Returns | Does |
 | :- | :- | :- |
@@ -403,6 +405,10 @@ return Menu
 A script reads what players do with the game's actions: the keys, buttons and sticks a layer binds
 (Rust's `Actions`). It names an action as `Debug` writes it, such as `"Jump"` for `Act::Jump`. The
 layer shares its actions by feeding events to `Actions::event_shared` in place of `Actions::event`.
+
+A data file can bind them, so a new key needs no Rust: `Context::load_actions` reads a file such as
+the `actions.ron` of a game `gg new` made, and names each action by the file's string
+(`ActionFile`). A development build binds the file again as it's saved.
 
 | Call | Returns | Does |
 | :- | :- | :- |
@@ -562,6 +568,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.bad_option` | an unknown option of `gg.spawn` |
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |
+| `script.unanimated` | warn, once a VM: scripts started a tween, a clip or a parameter change, and no layer has stepped the world's animation |
 | `mod.bad`, `mod.unreadable`, `mod.wrong_game`, `mod.ungranted` | a mod's refusals, as above |
 | `mod.unprinted` | warn: a mod printed past 32 lines in a second of ticks |
 | `grant.unknown` | a manifest asks for a capability there isn't |

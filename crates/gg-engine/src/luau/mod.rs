@@ -7,10 +7,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 #[cfg(feature = "dev")]
 use std::ffi::c_int;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::{fs, io, ptr};
+use std::{io, ptr};
 
 #[cfg(feature = "dev")]
 use gg_api::StopReason;
@@ -298,6 +298,13 @@ struct Shared {
     names: RefCell<Vec<(LuaString, Arc<str>)>>,
     /// The entities `gg.each` lists, kept for its memory.
     found: RefCell<Vec<Entity>>,
+    /// What the scripts last started that only `step_animation` moves (`gg.tween`, `gg.play`,
+    /// `gg.set_param`), such as "a tween", until the next pass checks a layer steps it.
+    ///
+    /// Taken by the pass, which warns `script.unanimated` once a VM if the world's animation was
+    /// never stepped.
+    animating: Cell<Option<&'static str>>,
+    unanimated_warned: Cell<bool>,
     /// What the scripts gave entities this run ([`entities`]).
     ///
     /// No tick runs for these until the scripts run again. It holds each spawned entity with
@@ -620,22 +627,12 @@ impl Scripts {
             }
         }
         cx.hosts.add(&self.host);
-        let scripts = match cx.files.packaged() {
-            Some(_) => {
-                let paths = cx.files.paths().into_iter();
-                Ok(paths
-                    .filter(|path| path.starts_with(folder) && is_script(path))
-                    .collect())
-            }
-            None => scripts_in(folder),
-        };
-        let mut scripts = scripts.map_err(|error| {
+        let scripts = cx.files_in(folder, is_script).map_err(|error| {
             Error::new(
                 "script.unreadable",
                 format!("can't read the scripts in {}: {error}", folder.display()),
             )
         })?;
-        scripts.sort_by_cached_key(|path| crate::assets::name_of(Some(folder), path));
         let mut components = Vec::with_capacity(scripts.len());
         for path in scripts {
             components.push(self.load(cx, path)?);
@@ -778,32 +775,7 @@ impl Hosts {
 
 /// Whether the file at `path` is a script: its extension is `luau`, in any case.
 fn is_script(path: &Path) -> bool {
-    (path.extension()).is_some_and(|extension| extension.eq_ignore_ascii_case("luau"))
-}
-
-/// The scripts on the disk in `folder` and the folders inside it, in no set order. A folder not
-/// there holds none.
-///
-/// A link to a folder isn't followed, so a link back up can't loop.
-pub(crate) fn scripts_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut scripts = Vec::new();
-    let mut folders = vec![folder.to_owned()];
-    while let Some(folder) = folders.pop() {
-        let entries = match fs::read_dir(&folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            entries => entries?,
-        };
-        for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                folders.push(path);
-            } else if is_script(&path) {
-                scripts.push(path);
-            }
-        }
-    }
-    Ok(scripts)
+    crate::assets::has_extension(path, &["luau"])
 }
 
 /// The message that a mod isn't granted `capability`, which `what` needs.

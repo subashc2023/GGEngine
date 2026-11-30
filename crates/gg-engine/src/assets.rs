@@ -16,8 +16,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 #[cfg(feature = "dev")]
 use std::fs::File;
+use std::io;
 #[cfg(feature = "dev")]
-use std::io::{self, Read};
+use std::io::Read;
 #[cfg(feature = "dev")]
 use std::mem;
 use std::path::{self, Path, PathBuf};
@@ -659,6 +660,39 @@ pub(crate) fn name_of(root: Option<&Path>, path: &Path) -> Arc<str> {
     } else {
         text.replace(path::MAIN_SEPARATOR, "/").into()
     }
+}
+
+/// The files on the disk in `folder` and the folders inside it that `keep` takes, in no set order.
+/// A folder not there holds none.
+///
+/// A link to a folder isn't followed, so a link back up can't loop.
+pub(crate) fn files_in(folder: &Path, keep: impl Fn(&Path) -> bool) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                folders.push(path);
+            } else if keep(&path) {
+                files.push(path);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Whether the file at `path` has one of `extensions`, in any case.
+pub(crate) fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    let extension = path.extension();
+    extension.is_some_and(|extension| {
+        (extensions.iter()).any(|wanted| extension.eq_ignore_ascii_case(wanted))
+    })
 }
 
 /// The file at `path` as the OS resolves `.`, `..`, links and (on Windows) case, so one file is one

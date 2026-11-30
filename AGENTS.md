@@ -138,7 +138,8 @@ not those that start things: `run`, `check`, `ship`, `new` and `fetch` need a sh
   [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
 - **The simulation.** `--record`, `--replay`, `--dump` and `--sync-test`. For a slow link, `--link`.
 - **Sound.** An agent can't hear it. Each sound or music started logs `Sound started` or
-  `Music started` at the debug level, with `silent` in a headless run.
+  `Music started` at the debug level, with `silent` in a headless run. None starts while paused,
+  as in the ticks `gg step` runs.
 
 ## Gates
 

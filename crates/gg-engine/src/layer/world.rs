@@ -557,6 +557,12 @@ impl Context {
         match edit {
             Edit::Script { path, text } => {
                 self.hosts.reload(&mut self.world, &path, text)?;
+                // The world as edited takes the script's fields too. A snapshot then holds them,
+                // and a restart in place doesn't warn that it added them.
+                #[cfg(feature = "dev")]
+                if let Some(edited) = &mut self.dev.edited {
+                    self.hosts.migrate(&mut edited.world);
+                }
                 Ok(Done::Applied(Vec::new()))
             }
             Edit::Scene { path, text } => {
