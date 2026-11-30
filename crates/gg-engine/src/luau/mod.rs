@@ -119,10 +119,12 @@ const BUDGET: u32 = 1_000_000;
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
 /// [`World::play`] and [`World::set_param`]. `gg.each`, `gg.has` and `gg.find` find entities by
 /// component and by [`Name`](crate::Name), ordered by ID. `gg.play_sound` queues a sound by the
-/// name a layer added it as, like [`World::play_sound`] queues one by handle. `gg.ui`'s calls
-/// queue what they set of the UIs a layer added, by name. They apply once the tick has run. A mod
-/// sets no UI. A call that takes a name allocates nothing once its VM has been given that name, if
-/// the name is among the first 64 names the VM is given.
+/// name a layer added it as, like [`World::play_sound`] queues one by handle. `gg.ui`'s sets
+/// queue what they set of the UIs a layer added, by name. They apply once the tick has run.
+/// `gg.ui.pressed` and `gg.ui.changed` read what players did to those UIs since the last tick,
+/// which is the tick's input. A mod neither sets nor hears a UI. A call that takes a name allocates
+/// nothing once its VM has been given that name, if the name is among the first 64 names the VM is
+/// given. `gg.ui.changed` of a text field makes its string.
 ///
 /// Scripts run alike on every platform, because the simulation must. docs/LUAU.md's sandbox lists
 /// what is gone or checked.

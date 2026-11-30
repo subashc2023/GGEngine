@@ -57,9 +57,13 @@
 //! lockstep peer has its own, and none is hashed, snapshot or recorded. In development builds the
 //! file is read again as it changes. Each node keeps, by name, what code and input set of it,
 //! offsets included.
+//!
+//! What players press and change is input, though: the next tick hears it, and recordings and
+//! peers carry it ([`heard`](mod@heard)).
 
 mod draw;
 mod file;
+mod heard;
 mod input;
 mod layout;
 mod scripted;
@@ -82,6 +86,7 @@ use crate::{Align, Context, Event, Font, Input, TextStyle};
 
 use draw::over;
 pub(crate) use file::read;
+pub(crate) use heard::{Change, HEARD, UiInput};
 use layout::{Laid, share};
 pub(crate) use scripted::{Sets, UiSet};
 pub(crate) use uis::Uis;
@@ -723,7 +728,11 @@ impl GameUi {
     ///   the player.
     ///
     /// A layer that handles the event itself also sees it, and asks `pointer_over` on its own.
+    ///
+    /// The engine also queues each press and change as input for the next tick, naming the run's
+    /// player. Scripts read it in that tick (docs/LUAU.md's A game's UI).
     pub fn event(self, cx: &mut Context, event: &Event<'_>) -> Option<UiEvent> {
+        let player = cx.player().unwrap_or(0);
         let Parts {
             uis,
             fonts,
@@ -742,6 +751,9 @@ impl GameUi {
         let done = state.event(event, cursor, input, fonts);
         let copied = state.copied.take();
         uis.consumed |= takes;
+        if let Some(done) = &done {
+            uis.hear(self, player, done);
+        }
         #[cfg(feature = "dev")]
         if let (Some(heard), Some(done)) = (&mut uis.heard, &done) {
             heard.push((self, done.clone()));

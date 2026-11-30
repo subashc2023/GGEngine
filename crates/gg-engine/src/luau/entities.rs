@@ -1069,8 +1069,8 @@ return Kid
         }
     }
 
-    /// A chunk writes nothing. Fields, tweens, clips, parameters, sounds, UIs and random draws are
-    /// refused too with `script.loading`, for the same reason as entities.
+    /// A chunk writes nothing. Fields, tweens, clips, parameters, sounds, UIs' sets and input, and
+    /// random draws are refused too with `script.loading`, for the same reason as entities.
     #[test]
     fn a_script_s_chunk_writes_no_field_tween_clip_or_parameter() {
         let dir = Scratch::new("luau-entities-chunk-writes");
@@ -1085,6 +1085,7 @@ return Kid
             "gg.remove(gg.entity, \"Body\")",
             "gg.play_sound(\"bell\")",
             "gg.ui.set_text(\"hud\", \"gold\", \"GOLD\")",
+            "local _ = gg.ui.pressed(\"menu\", \"play\")",
             "local _ = math.random()",
         ];
         for (i, write) in writes.iter().enumerate() {

@@ -53,6 +53,8 @@ Each phase's milestones, and what each deferred, are in git history.
   desync; peers restart in place together, keeping their session, in 1.6 to 1.9 s (2026-11-28)
 - **A game grown through scripts and UI files**: a tower defense grown by five requests, script and
   UI saves reloading in under 0.3 s; scripts find entities, play sounds, set UIs (2026-11-29)
+- **Scripts hear a game's UIs**: presses and changes are the engine's own input, recorded and sent
+  like commands; `gg.ui.pressed` and `gg.ui.changed` (2026-11-30)
 
 ## Open
 
@@ -229,7 +231,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Scripts: reading strings, input (a UI's presses, actions; an open question), a machine's state; create and destroy hooks; a mod's grant to set its game's UIs | A script needs it |
+| Scripts: reading strings, actions' input, a machine's state; create and destroy hooks; a mod's grant to set or hear its game's UIs | A script needs it |
 | Calls into a script with arguments, or events scripts hook | A game hands a script what happened, as the card demo encodes plays in a field |
 | A tick's budget for all of a game's script calls, or one by time in development builds | A runaway script's crawl gets in the way |
 | luau-lsp type definitions, and debugging over DAP (`gg dap`) | Someone works on scripts in a code editor |
@@ -292,15 +294,6 @@ Defects are in [DEFECTS.md](DEFECTS.md).
   - Recommendation: no cap for a game's own scripts, as Rust has none. For mods, a few hundred a
     tick beside their interrupt budget, failing as the budget does.
   - Decide before mods that spawn ship.
-- **How a script hears input: a UI's presses and a game's actions.**
-  - Now: input reaches ticks only as a layer's commands, so recordings, lockstep and rollback carry
-    it.
-  - Recommendation: the engine takes each UI's presses and changes as input of its own, recorded
-    and sent like a layer's commands. A script asks in its tick (`gg.ui.pressed(ui, button)`), so a
-    game needs no Rust for them. Actions come after.
-  - The other way: a layer hands its scripts what it heard through its own commands. That needs a
-    few lines of Rust per game.
-  - Decide before scripts take input.
 - **Which game Phase 21's match is played on.** The 3D demo, whose menu hosted and joined, is
   deleted.
   - The choices: Shards by its flags (`--relay`, the host printing its code), or Shards given a

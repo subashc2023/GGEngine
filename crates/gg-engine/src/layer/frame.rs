@@ -372,6 +372,12 @@ impl Context {
         }
     }
 
+    /// What players did to UIs since the last tick, for the next. For tests.
+    #[cfg(test)]
+    pub(crate) fn ui_inputs(&mut self) -> &mut Vec<game_ui::UiInput> {
+        &mut self.uis.inputs
+    }
+
     /// The UI sets that the world's ticks queued ([`World::set_ui`](crate::World::set_ui)).
     ///
     /// [`set_queued_ui`](Self::set_queued_ui) applies them.

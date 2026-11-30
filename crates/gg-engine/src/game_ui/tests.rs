@@ -1271,6 +1271,43 @@ fn a_ui_s_copies_go_to_the_context() {
     assert_eq!(cx.copied.as_deref(), Some("code"));
 }
 
+/// Each press and change a UI gives its layer is queued too, by the UI's name, for the next tick.
+/// A move of the focus and Back aren't.
+#[test]
+fn a_uis_presses_and_changes_are_queued_for_the_next_tick() {
+    let scratch = crate::dirs::tests::Scratch::new("ui-heard");
+    std::fs::create_dir_all(&scratch.0).expect("a directory");
+    let path = scratch.0.join("widgets.ui");
+    std::fs::write(&path, WIDGETS).expect("a UI");
+    let mut cx = Context::seeded(0).root(scratch.0.clone());
+    let ui = cx.add_ui("options", &path).expect("added");
+    ui.set_focus(&mut cx, "player").expect("focused");
+    for event in [
+        Event::Paste("code"),
+        press(Key::Enter),
+        press(Key::Tab),
+        press(Key::Escape),
+    ] {
+        ui.event(&mut cx, &event);
+    }
+    let named = || ("options".to_owned(), "player".to_owned());
+    let ((ui, node), (pressed_ui, pressed_node)) = (named(), named());
+    let expected = [
+        UiInput::Text {
+            player: 0,
+            ui,
+            node,
+            value: "code".to_owned(),
+        },
+        UiInput::Pressed {
+            player: 0,
+            ui: pressed_ui,
+            node: pressed_node,
+        },
+    ];
+    assert_eq!(*cx.ui_inputs(), expected);
+}
+
 /// A list's children lie down from its top, clipped to it.
 ///
 /// The wheel scrolls them no further than they reach, and a relayout keeps the scroll. A child

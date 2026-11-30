@@ -244,6 +244,40 @@ mod tests {
         assert!(codes.contains(&"sync_test.matched".to_owned()), "{codes:?}");
     }
 
+    /// Spawns an entity at each tick that hears the menu's `play` pressed.
+    struct Listener;
+
+    impl Layer for Listener {
+        fn tick(&mut self, world: &mut World, _: Tick) {
+            if world.pressed("menu", "play").is_some() {
+                world.spawn(Transform::IDENTITY);
+            }
+        }
+    }
+
+    /// A tick's rerun hears what players did to UIs, like its first run, and only that tick does.
+    #[test]
+    fn a_rerun_hears_the_ticks_ui_input_again() {
+        use crate::game_ui::UiInput;
+
+        let mut cx = Context::seeded(0);
+        let mut stack = Stack::default();
+        stack.push_layer(Listener);
+        stack.sync_test();
+        stack.attach(&mut cx).expect("loaded");
+        cx.ui_inputs().push(UiInput::Pressed {
+            player: 0,
+            ui: "menu".to_owned(),
+            node: "play".to_owned(),
+        });
+        for number in 0..2 {
+            assert!(stack.tick(&mut cx, Tick { number }));
+            assert!(!cx.exiting(), "tick {number}");
+        }
+        assert_eq!(cx.world().query::<&Transform>().count(), 1, "heard once");
+        assert_eq!(stack.sync_test_mut().map(|sync| sync.matched()), Some(2));
+    }
+
     /// A layer keeping state between ticks parts the copy from the world.
     ///
     /// The rerun finds the layer's state as the first run left it. The rerun fails naming the first

@@ -5,7 +5,7 @@
 //! A recording is text, a line at a time:
 //!
 //! ```text
-//! gg-recording 7
+//! gg-recording 9
 //! app Sandbox
 //! engine 0.1.0 debug
 //! layers Sandbox PerfPanel Inspector
@@ -26,7 +26,8 @@
 //!   the installed mods.
 //! - The world's hash at attach: content, then layout.
 //! - Per tick, commands as `>`, the applying layer's index and the value as `text` writes it;
-//!   then the tick's number and the world's hash after it.
+//!   then the tick's number and the world's hash after it. The index past the layers is what
+//!   players did to the game's UIs (`game_ui`'s `UiInput`).
 //! - `end`, once the run ended.
 //!
 //! A `patch` line names the library of a patch to the run's code, applied between ticks through
@@ -59,13 +60,17 @@ use crate::assets::Counts;
 use crate::cells::Cell;
 use crate::ecs::{MAX_DEPTH, WorldHash};
 use crate::edits::Edit;
+use crate::game_ui::HEARD;
 use crate::layer::Commands;
 use crate::luau::ModText;
 use crate::{App, BUILD, Context, Tick, World, perf};
 use text::Text;
 
 /// A recording's first line. A change to its lines or to its values' text raises the version.
-const FORMAT: &str = "gg-recording 8";
+const FORMAT: &str = "gg-recording 9";
+
+/// The format before commands of what players did to UIs, and read too.
+const BEFORE_UI_INPUT: &str = "gg-recording 8";
 
 /// The format before forced undos and redos, and read too.
 ///
@@ -397,8 +402,8 @@ impl Recording {
         match lines.next() {
             Some((
                 _,
-                FORMAT | BEFORE_FORCE | BEFORE_CELLS | BEFORE_GESTURES | BEFORE_PATCHES
-                | BEFORE_MODS | BEFORE_NAMES | BEFORE_EDITS,
+                FORMAT | BEFORE_UI_INPUT | BEFORE_FORCE | BEFORE_CELLS | BEFORE_GESTURES
+                | BEFORE_PATCHES | BEFORE_MODS | BEFORE_NAMES | BEFORE_EDITS,
             )) => {}
             Some((_, line)) if line.starts_with("gg-recording ") => {
                 return Err(format_error(format!(
@@ -531,7 +536,8 @@ impl Recording {
         // Where the value starts: after `> `, the layer and a space.
         let column = "> ".len() + layer.len() + 2;
         let layers = self.layers.len();
-        let layer = layer.parse().ok().filter(|&layer| layer < layers);
+        // The index past the layers is the UIs' queue.
+        let layer = layer.parse().ok().filter(|&layer| layer <= layers);
         let layer = layer.ok_or_else(|| {
             let what = format!("a command for a layer the recording's {layers} haven't");
             Error::new("replay.bad_command", format!("line {number}: {what}"))
@@ -719,7 +725,7 @@ impl Replay {
             .stack
             .replay_tick(&mut self.cx, tick, |layer, commands, world| {
                 let mut recorded = ticked.commands.iter().filter(|c| c.layer == layer);
-                let name = &names[layer];
+                let name = names.get(layer).map_or(HEARD, String::as_str);
                 let Some(commands) = commands else {
                     return match recorded.next() {
                         Some(command) => Err(Error::new(
@@ -1298,6 +1304,101 @@ mod tests {
         assert_eq!((replayed, stood_in()), ((2, ended), 2));
     }
 
+    /// What [`Listener`] heard: the ticks the menu's `play` was pressed at, the last presser, and
+    /// the volume as last changed.
+    #[derive(Clone, Copy, Component)]
+    struct Listened {
+        presses: u32,
+        presser: u8,
+        volume: f32,
+    }
+
+    /// Keeps in its entity what each tick heard of the menu's UI.
+    struct Listener;
+
+    impl Layer for Listener {
+        fn attach(&mut self, cx: &mut Context) {
+            cx.world_mut().spawn(Listened {
+                presses: 0,
+                presser: 0,
+                volume: 1.0,
+            });
+        }
+
+        fn tick(&mut self, world: &mut World, _: Tick) {
+            let pressed = world.pressed("menu", "play");
+            let volume = match world.changed("menu", "volume") {
+                Some((crate::game_ui::Change::Number(volume), _)) => Some(volume),
+                _ => None,
+            };
+            let mut listened = world.query_mut::<&mut Listened>();
+            let listened = listened.next().expect("the listener's entity");
+            if let Some(player) = pressed {
+                listened.presses += 1;
+                listened.presser = player;
+            }
+            if let Some(volume) = volume {
+                listened.volume = volume;
+            }
+        }
+    }
+
+    /// What players did to UIs is recorded at the index past the layers, and replays to the
+    /// run's hashes. A replay without it goes another way at its tick.
+    #[test]
+    fn ui_input_is_recorded_and_replays() {
+        use crate::game_ui::UiInput;
+
+        let menu = |node: &str| ("menu".to_owned(), node.to_owned());
+        let app = || App::new("Heard").layer(Listener);
+        let (text, ticks, ended) = recorded_with(app(), &[Tick::DT; 6], |_, cx, ticks| {
+            let inputs = cx.ui_inputs();
+            match ticks {
+                1 => {
+                    let (ui, node) = menu("play");
+                    inputs.push(UiInput::Pressed {
+                        player: 0,
+                        ui,
+                        node,
+                    });
+                }
+                3 => {
+                    let (ui, node) = menu("volume");
+                    inputs.push(UiInput::Number {
+                        player: 0,
+                        ui,
+                        node,
+                        value: 0.25,
+                    });
+                    let (ui, node) = menu("play");
+                    inputs.push(UiInput::Pressed {
+                        player: 0,
+                        ui,
+                        node,
+                    });
+                }
+                _ => {}
+            }
+        });
+        let listened = *ended.query::<&Listened>().next().expect("the listener");
+        assert_eq!((listened.presses, listened.volume), (2, 0.25));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], FORMAT);
+        let heard: Vec<usize> = (lines.iter().enumerate())
+            .filter(|(_, line)| line.starts_with("> 1 "))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(heard.len(), 3, "{text}");
+        assert!(lines[heard[0]].contains("Pressed"), "{text}");
+        assert_eq!(replay_all(app(), &text).ok(), Some((ticks, ended.hash())));
+        let without: String = (lines.iter().enumerate())
+            .filter(|(at, _)| *at != heard[0])
+            .map(|(_, line)| format!("{line}\n"))
+            .collect();
+        let (ran, error) = replay_all(app(), &without).expect_err("another way");
+        assert_eq!((ran, error.code()), (1, "replay.diverged"), "{error}");
+    }
+
     /// A run recorded at its own frame rate replays to its hashes and final world, without frames.
     ///
     /// A copy with a changed command or hash diverges at that tick. A copy cut off mid-line replays
@@ -1723,7 +1824,7 @@ mod tests {
         let after_end = format!("{text}0 {hash}\n");
         let named = |line: &str| changed(&text, 4, &format!("{}\n{line}", lines[4]));
         let cases = [
-            (changed(&text, 0, "gg-recording 9"), "replay.format", None),
+            (changed(&text, 0, "gg-recording 10"), "replay.format", None),
             (changed(&text, 0, "(entities: {})"), "replay.format", None),
             (
                 lines[..3].iter().map(|line| format!("{line}\n")).collect(),
@@ -1763,7 +1864,7 @@ mod tests {
                 Some(command + 1),
             ),
             (
-                changed(&text, command, "> 2 Opaque"),
+                changed(&text, command, "> 3 Opaque"),
                 "replay.bad_command",
                 Some(command + 1),
             ),

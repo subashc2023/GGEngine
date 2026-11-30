@@ -264,9 +264,9 @@ What plays never feeds the world, so a tick runs alike with or without sound, he
 
 ## A game's UI
 
-A script sets what a game's UIs show. It names the UIs a layer added (Rust's `Context::add_ui`) by
-the name each was added as, and their nodes by name. [game_ui's
-root](../crates/gg-engine/src/game_ui/mod.rs) says what a UI file holds.
+A script sets what a game's UIs show, and hears what players press and change in them. It names
+the UIs a layer added (Rust's `Context::add_ui`) by the name each was added as, and their nodes by
+name. [game_ui's root](../crates/gg-engine/src/game_ui/mod.rs) says what a UI file holds.
 
 | Call | Returns | Does |
 | :- | :- | :- |
@@ -274,6 +274,8 @@ root](../crates/gg-engine/src/game_ui/mod.rs) says what a UI file holds.
 | `gg.ui.set_visible(ui, node, visible)` | | Shows or hides a node and what's under it. |
 | `gg.ui.set_disabled(ui, node, disabled)` | | Disables or enables a button or widget. |
 | `gg.ui.set_value(ui, node, value)` | | Sets what a widget holds: a number for a slider's value or a drop-down's choice from 0; a boolean for a toggle's; a string for a text field's. |
+| `gg.ui.pressed(ui, node)` | number or nil | The player who pressed the button since the last tick, or nil. If several did, the host's. Enter on a text field presses it. |
+| `gg.ui.changed(ui, node)` | value, number; or nil | What a widget holds after the players' changes since the last tick, and the player who made the last. The value is as `set_value` takes it. nil if none changed it. |
 
 - A set applies once the tick has run, to every UI added under the name, like Rust's `GameUi`
   setters.
@@ -300,8 +302,39 @@ end
 return Hud
 ```
 
-A UI's presses reach the layer that drives it. That layer queues a command for its tick, like for
-other input. To have a script act on a press, the command sets a field the script reads.
+Presses and changes are input, like a layer's commands.
+
+- Each reaches the tick after it, and only that tick. Every script and layer of the tick hears it.
+- A recording keeps it, a replay gives it back, and both lockstep peers hear both players'.
+- A player is 0 outside a session, else `Context::player`'s number.
+- The layer that drives the UI still gets each press from `GameUi::event`. A game may act on it in
+  Rust, in a script, or both.
+- Back (Escape, a pad's East) and focus moves aren't input a tick hears.
+- A name is never checked, so a misspelled UI or node gives nil and no warning. So does `pressed`
+  on a widget, or `changed` on a button. The calls read the tick's input, not the UIs, because a
+  headless run or replay has no UIs.
+- A toggle switched off gives `false`, so test what `changed` gives with `~= nil`.
+
+```lua
+local Run = gg.component("Run")
+local Menu = gg.declare("Menu", {}, { on = "Run" })
+
+function Menu.tick(entity)
+    if gg.ui.pressed("menu", "restart") then
+        entity[Run.lives] = 10
+    end
+    local volume = gg.ui.changed("menu", "volume")
+    if volume ~= nil then
+        entity[Run.volume] = volume
+    end
+    local music = gg.ui.changed("menu", "music")
+    if music ~= nil then
+        entity[Run.music] = if music then 1 else 0
+    end
+end
+
+return Menu
+```
 
 ## The sandbox
 
@@ -387,7 +420,7 @@ What a mod's scripts need:
 | `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
 | `gg.find` | `read:Name` |
 | `gg.play_sound` | nothing: what plays never feeds the world |
-| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value` | refused: no grant reaches the game's UIs |
+| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value`, `gg.ui.pressed`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
 | `gg.play` | `write:Animator` |

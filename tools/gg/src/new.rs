@@ -310,8 +310,8 @@ and `step_navigation`.
 - The same holds for a prefab, in any run after the one that saved it, even a prefab a script
   spawns by path.
 - A script's component can ride on a Rust one (`gg.declare`'s `on`). Rust keeps what scripts can't
-  reach, such as input: a UI's presses reach the layer, and the layer's command can set a field a
-  script reads.
+  reach, such as actions' input. A script hears a UI's presses and changes itself
+  (`gg.ui.pressed`, `gg.ui.changed`).
 
 ## `gg`
 

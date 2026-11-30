@@ -19,6 +19,7 @@ use crate::edits::Edit;
 use crate::edits::{Authors, Done};
 #[cfg(doc)]
 use crate::game_ui::GameUi;
+use crate::game_ui::HEARD;
 #[cfg(feature = "dev")]
 use crate::net::Ticket;
 use crate::net::{Outside, Session, SessionStatus, Turn};
@@ -951,6 +952,8 @@ impl Stack {
         // scripts may have reloaded since.
         cx.hosts.migrate(&mut cx.world);
         self.requeue_all(&edited.queued);
+        // What players did to the copy's UIs was for the copy.
+        cx.uis.inputs.clear();
         for layer in &mut self.layers {
             layer.restored(cx);
         }
@@ -997,6 +1000,7 @@ impl Stack {
                 queue.clear();
             }
         }
+        cx.uis.inputs.clear();
         for layer in &mut self.layers {
             layer.restored(cx);
         }
@@ -1159,9 +1163,12 @@ impl Stack {
                 *due_restart = Some(due);
                 return false;
             }
+            let mut heard = mem::take(&mut cx.uis.inputs);
+            let heard_queue: (usize, &mut dyn Commands) = (layers.len(), &mut heard);
             let queues = layers.iter_mut().enumerate();
             let queues = queues.filter_map(|(index, layer)| Some((index, layer.commands()?)));
-            net.start_tick(tick.number, queues, &cx.world);
+            net.start_tick(tick.number, queues.chain([heard_queue]), &cx.world);
+            cx.uis.inputs = heard;
         }
         Self::run(layers, names, recorder, net.as_mut(), sync_test, cx, tick);
         true
@@ -1171,10 +1178,15 @@ impl Stack {
     ///
     /// In order:
     ///
-    /// 1. Each layer's tick, from the bottom up. After each, the world shares the context's assets
+    /// 1. What players did to UIs since the last tick goes in the world ([`World::hear`]).
+    /// 2. Each layer's tick, from the bottom up. After each, the world shares the context's assets
     ///    again ([`Context::share_assets`]).
-    /// 2. The world's cells come in and go out ([`Context::stream_cells`]), wherever a tick runs.
-    /// 3. The sounds the tick queued play ([`World::play_sound`]).
+    /// 3. The UI input leaves the world. The world's cells come in and go out
+    ///    ([`Context::stream_cells`]), wherever a tick runs.
+    /// 4. The sounds the tick queued play ([`World::play_sound`]).
+    ///
+    /// The UI input is a queue like a layer's, at the index past the layers. Sessions, recordings
+    /// and SyncTest carry it like one.
     ///
     /// A recording gets each layer's commands just before its tick applies them. So a tick that
     /// panics leaves them in the recording. The recording also gets the world's hash after the
@@ -1280,6 +1292,20 @@ impl Stack {
                 recorder.cell_came(cell, digest);
             }
         }
+        // What players did to UIs goes in the world first, so every layer's tick hears it.
+        let mut heard = mem::take(&mut cx.uis.inputs);
+        let at = layers.len();
+        if let Some(merged) = &merged {
+            merged.fill(at, HEARD, &mut heard, cx);
+        }
+        if let Some(recorder) = recorder.as_mut() {
+            recorder.queued(at, HEARD, &heard, &cx.world);
+        }
+        if let Some(sync_test) = sync_test.as_mut() {
+            sync_test.queued(at, HEARD, &heard, &cx.world);
+        }
+        cx.world.hear(&mut heard);
+        cx.uis.inputs = heard;
         for (index, layer) in layers.iter_mut().enumerate() {
             if let Some(merged) = &merged
                 && let Some(queue) = layer.commands()
@@ -1300,6 +1326,7 @@ impl Stack {
             cx.change_asked_scene();
             cx.share_assets();
         }
+        cx.world.forget_heard();
         cx.stream_cells();
         match net.as_deref_mut().and_then(|net| net.played(tick.number)) {
             Some(played) => cx.play_queued_again(played),
@@ -1356,6 +1383,7 @@ impl Stack {
                 Some((index, (0..queue.len()).map(|i| queue.value(i)).collect()))
             })
             .collect();
+        let heard = mem::take(&mut cx.uis.inputs);
         for number in from..next {
             if number + 1 == next {
                 cx.capture();
@@ -1379,6 +1407,7 @@ impl Stack {
                 pushed.expect("a queue queues again what it held");
             }
         }
+        cx.uis.inputs = heard;
         net.rolled_back(from, next);
     }
 
@@ -1386,7 +1415,8 @@ impl Stack {
     ///
     /// The cells the tick brings in are prepared then, unless the tick before prepared them.
     /// `fill` refills each layer's emptied queue. It's given the layer's index, its queue if any,
-    /// and the world as its tick finds it. A SyncTest reruns the tick.
+    /// and the world as its tick finds it. It fills the UIs' queue first, at the index past the
+    /// layers. A SyncTest reruns the tick.
     ///
     /// Fails if `fill` does, or like [`run_again`](Self::run_again), which ends the SyncTest.
     pub(crate) fn replay_tick(
@@ -1410,6 +1440,16 @@ impl Stack {
             sync_test.take(&cx.world);
         }
         cx.enter_coming();
+        let mut heard = mem::take(&mut cx.uis.inputs);
+        let filled = fill(layers.len(), Some(&mut heard), &cx.world);
+        if filled.is_ok() {
+            if let Some(sync_test) = sync_test.as_mut() {
+                sync_test.queued(layers.len(), HEARD, &heard, &cx.world);
+            }
+            cx.world.hear(&mut heard);
+        }
+        cx.uis.inputs = heard;
+        filled?;
         for (index, layer) in layers.iter_mut().enumerate() {
             fill(index, layer.commands(), &cx.world)?;
             if let Some(sync_test) = sync_test.as_mut()
@@ -1421,6 +1461,7 @@ impl Stack {
             cx.change_asked_scene();
             cx.share_assets();
         }
+        cx.world.forget_heard();
         cx.stream_cells();
         cx.play_queued();
         if let Some(again) = sync_test.as_mut()
@@ -1454,6 +1495,11 @@ impl Stack {
             layer.swapped(cx);
         }
         cx.enter_coming();
+        // The tick's UI input goes in the copy again, ahead of the layers' ticks.
+        let mut heard = mem::take(&mut cx.uis.inputs);
+        sync_test.give_back(layers.len(), &mut heard);
+        cx.world.hear(&mut heard);
+        cx.uis.inputs = heard;
         for (index, layer) in layers.iter_mut().enumerate() {
             if let Some(queue) = layer.commands() {
                 sync_test.give_back(index, queue);
@@ -1462,6 +1508,7 @@ impl Stack {
             cx.change_asked_scene();
             cx.share_assets();
         }
+        cx.world.forget_heard();
         cx.stream_cells();
         mem::swap(&mut cx.world, sync_test.world_mut());
         for layer in layers.iter_mut() {

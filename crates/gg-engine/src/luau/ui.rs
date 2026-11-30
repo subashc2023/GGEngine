@@ -1,9 +1,11 @@
 //! `gg.ui` (docs/LUAU.md): what a script sets of the UIs a layer added, by the names it added them
-//! as.
+//! as, and what players pressed and changed of them.
 //!
-//! A set is queued in the world and applies once the tick has run (`World::set_ui`). What a UI
-//! shows is the run's, never the world's, so a script sets it and never reads it. A mod sets no
-//! UI, because no grant reaches its game's UIs.
+//! - A set is queued in the world and applies once the tick has run (`World::set_ui`). What a UI
+//!   shows is the run's, never the world's, so a script sets it and never reads it.
+//! - What players pressed and changed is the tick's input (`game_ui`'s `heard`), which every run
+//!   of the tick hears alike.
+//! - A mod neither sets nor hears a UI, because no grant reaches its game's UIs.
 
 use std::sync::Arc;
 
@@ -12,7 +14,7 @@ use mlua::{Lua, LuaString, Table, Value as Lua_};
 use super::api::text_of;
 use super::entities::{self, argument};
 use super::{Shared, shared};
-use crate::game_ui::UiSet;
+use crate::game_ui::{Change, UiSet};
 
 /// Adds `gg.ui` and its functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -21,6 +23,8 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     ui.raw_set("set_visible", lua.create_function(set_visible)?)?;
     ui.raw_set("set_disabled", lua.create_function(set_disabled)?)?;
     ui.raw_set("set_value", lua.create_function(set_value)?)?;
+    ui.raw_set("pressed", lua.create_function(pressed)?)?;
+    ui.raw_set("changed", lua.create_function(changed)?)?;
     ui.set_readonly(true);
     gg.raw_set("ui", ui)
 }
@@ -31,7 +35,7 @@ type Args = (Lua_, Lua_, Lua_);
 /// `gg.ui.set_text(ui, node, text)`: what a text, button, toggle or text field says.
 fn set_text(_: &Lua, (ui, node, text): Args) -> mlua::Result<()> {
     shared(|shared| {
-        let (ui, node) = names(shared, "set_text", &ui, &node)?;
+        let (ui, node) = names(shared, "set_text", SETS, &ui, &node)?;
         let Lua_::String(text) = text else {
             return Err(argument("`gg.ui.set_text`'s text", "a string", &text));
         };
@@ -42,7 +46,7 @@ fn set_text(_: &Lua, (ui, node, text): Args) -> mlua::Result<()> {
 /// `gg.ui.set_visible(ui, node, visible)`: whether a node and what's under it show.
 fn set_visible(_: &Lua, (ui, node, visible): Args) -> mlua::Result<()> {
     shared(|shared| {
-        let (ui, node) = names(shared, "set_visible", &ui, &node)?;
+        let (ui, node) = names(shared, "set_visible", SETS, &ui, &node)?;
         let visible = boolean("`gg.ui.set_visible`'s visibility", &visible)?;
         shared
             .world
@@ -55,7 +59,7 @@ fn set_visible(_: &Lua, (ui, node, visible): Args) -> mlua::Result<()> {
 /// `gg.ui.set_disabled(ui, node, disabled)`: whether a button or widget is disabled.
 fn set_disabled(_: &Lua, (ui, node, disabled): Args) -> mlua::Result<()> {
     shared(|shared| {
-        let (ui, node) = names(shared, "set_disabled", &ui, &node)?;
+        let (ui, node) = names(shared, "set_disabled", SETS, &ui, &node)?;
         let disabled = boolean("`gg.ui.set_disabled`'s disabling", &disabled)?;
         shared
             .world
@@ -72,7 +76,7 @@ fn set_disabled(_: &Lua, (ui, node, disabled): Args) -> mlua::Result<()> {
 /// - A string is a text field's.
 fn set_value(_: &Lua, (ui, node, value): Args) -> mlua::Result<()> {
     shared(|shared| {
-        let (ui, node) = names(shared, "set_value", &ui, &node)?;
+        let (ui, node) = names(shared, "set_value", SETS, &ui, &node)?;
         let set = match value {
             Lua_::Integer(number) => UiSet::Number(number as f64),
             Lua_::Number(number) => UiSet::Number(number),
@@ -88,7 +92,47 @@ fn set_value(_: &Lua, (ui, node, value): Args) -> mlua::Result<()> {
     })
 }
 
-/// The UI's and node's names, `ui` and `node`, that `gg.ui.<call>` sets, once it may.
+/// For [`names`]: the call sets a UI.
+const SETS: bool = false;
+
+/// For [`names`]: the call hears a UI's presses or changes.
+const HEARS: bool = true;
+
+/// `gg.ui.pressed(ui, node)`: the player who pressed the button this tick, or nil.
+///
+/// If several did, it's the first in the tick's inputs: the host's before the joiner's.
+fn pressed(_: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<Option<u8>> {
+    shared(|shared| {
+        let (ui, node) = names(shared, "pressed", HEARS, &ui, &node)?;
+        Ok(shared.world.borrow().pressed(&ui, &node))
+    })
+}
+
+/// `gg.ui.changed(ui, node)`: what a widget holds after this tick's changes, and the player who
+/// made the last; or nil.
+///
+/// The value is a slider's number, a toggle's boolean, a drop-down's choice from 0, or a text
+/// field's string, as `gg.ui.set_value` takes them.
+fn changed(lua: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<(Lua_, Option<u8>)> {
+    shared(|shared| {
+        let (ui, node) = names(shared, "changed", HEARS, &ui, &node)?;
+        let world = shared.world.borrow();
+        let Some((change, player)) = world.changed(&ui, &node) else {
+            return Ok((Lua_::Nil, None));
+        };
+        let value = match change {
+            Change::Number(number) => Lua_::Number(f64::from(number)),
+            Change::On(on) => Lua_::Boolean(on),
+            Change::Choice(choice) => Lua_::Number(f64::from(choice)),
+            Change::Text(text) => Lua_::String(lua.create_string(text)?),
+        };
+        Ok((value, Some(player)))
+    })
+}
+
+/// The UI's and node's names, `ui` and `node`, that `gg.ui.<call>` names, once it may.
+///
+/// `hears` says whether the call hears the UI rather than setting it, for the refusals.
 ///
 /// Fails with:
 ///
@@ -101,14 +145,20 @@ fn set_value(_: &Lua, (ui, node, value): Args) -> mlua::Result<()> {
 fn names(
     shared: &Shared,
     call: &str,
+    hears: bool,
     ui: &Lua_,
     node: &Lua_,
 ) -> mlua::Result<(Arc<str>, Arc<str>)> {
-    entities::ticking(shared, "sets a UI")?;
+    let (does, doing) = if hears {
+        ("hears a UI", "heard a UI")
+    } else {
+        ("sets a UI", "set a UI")
+    };
+    entities::ticking(shared, does)?;
     if let Some(held) = &shared.held {
         let message = format!(
-            "mod `{}` set a UI by `gg.ui.{call}`: a mod sets none, as no grant reaches its game's \
-             UIs",
+            "mod `{}` {doing} by `gg.ui.{call}`: a mod neither sets nor hears one, as no grant \
+             reaches its game's UIs",
             held.name
         );
         return Err(mlua::Error::external(gg_core::Error::new(
@@ -224,7 +274,82 @@ mod tests {
         assert_eq!(kept, [&["hud"][..], &nodes].concat());
     }
 
-    /// Arguments of other kinds are refused. A mod's set is refused too, at any grant.
+    /// A script hears the tick's presses and changes by UI and node, with the player of each.
+    #[test]
+    fn a_script_hears_what_players_pressed_and_changed() {
+        use crate::game_ui::UiInput;
+
+        let mut host = Host::new(None).expect("Luau starts");
+        let mut world = World::default();
+        let named = |node: &str| ("menu".to_owned(), node.to_owned());
+        let (ui, node) = named("play");
+        let pressed = UiInput::Pressed {
+            player: 1,
+            ui,
+            node,
+        };
+        let (ui, node) = named("volume");
+        let number = UiInput::Number {
+            player: 0,
+            ui,
+            node,
+            value: 0.5,
+        };
+        let (ui, node) = named("sound");
+        let on = UiInput::On {
+            player: 1,
+            ui,
+            node,
+            value: false,
+        };
+        let (ui, node) = named("quality");
+        let choice = UiInput::Choice {
+            player: 0,
+            ui,
+            node,
+            value: 2,
+        };
+        let (ui, node) = named("name");
+        let text = UiInput::Text {
+            player: 0,
+            ui,
+            node,
+            value: "ADA".to_owned(),
+        };
+        world.hear(&mut vec![pressed, number, on, choice, text]);
+        let heard = "local function both(a, b) return {a, b} end\n\
+                     return gg.ui.pressed(\"menu\", \"play\"), gg.ui.pressed(\"menu\", \"quit\"),\n\
+                     both(gg.ui.changed(\"menu\", \"volume\")), both(gg.ui.changed(\"menu\", \"sound\")),\n\
+                     both(gg.ui.changed(\"menu\", \"quality\")), both(gg.ui.changed(\"menu\", \"name\")),\n\
+                     gg.ui.changed(\"menu\", \"play\")";
+        type Heard = (Option<u8>, Option<u8>, Table, Table, Table, Table, Lua_);
+        let heard: Heard = call(&mut host, &mut world, heard).expect("heard");
+        assert_eq!((heard.0, heard.1), (Some(1), None));
+        let pair = |table: &Table| {
+            let value: Lua_ = table.raw_get(1).expect("a value");
+            let player: u8 = table.raw_get(2).expect("a player");
+            (value, player)
+        };
+        assert_eq!(pair(&heard.2), (Lua_::Number(0.5), 0));
+        assert_eq!(pair(&heard.3), (Lua_::Boolean(false), 1));
+        assert_eq!(pair(&heard.4), (Lua_::Number(2.0), 0));
+        let (name, player) = pair(&heard.5);
+        assert_eq!(
+            (name.to_string().expect("a string"), player),
+            ("ADA".to_owned(), 0)
+        );
+        assert!(heard.6.is_nil(), "pressed, not changed");
+        world.forget_heard();
+        let after: Option<u8> = call(
+            &mut host,
+            &mut world,
+            "return gg.ui.pressed(\"menu\", \"play\")",
+        )
+        .expect("heard");
+        assert_eq!(after, None, "the tick is over");
+    }
+
+    /// Arguments of other kinds are refused. A mod's set and read are refused too, at any grant.
     #[test]
     fn sets_a_ui_can_t_take_are_refused() {
         let mut host = Host::new(None).expect("Luau starts");
@@ -236,6 +361,8 @@ mod tests {
             "gg.ui.set_visible(\"hud\", \"over\", 0)",
             "gg.ui.set_disabled(\"hud\", \"start\", nil)",
             "gg.ui.set_value(\"hud\", \"volume\", {})",
+            "gg.ui.pressed(\"menu\", 1)",
+            "gg.ui.changed(nil, \"volume\")",
         ] {
             let ran = call::<()>(&mut host, &mut world, text);
             assert_eq!(code(ran), Some("script.bad_argument"), "{text}");
@@ -244,8 +371,12 @@ mod tests {
         let grant = Grant::parse(["write"]).expect("capabilities");
         let held = Held::new("skin".to_owned(), grant);
         let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
-        let text = "gg.ui.set_text(\"hud\", \"gold\", \"GOLD\")";
-        let ran = call::<()>(&mut modded, &mut world, text);
-        assert_eq!(code(ran), Some("mod.ungranted"));
+        for text in [
+            "gg.ui.set_text(\"hud\", \"gold\", \"GOLD\")",
+            "gg.ui.pressed(\"menu\", \"play\")",
+        ] {
+            let ran = call::<()>(&mut modded, &mut world, text);
+            assert_eq!(code(ran), Some("mod.ungranted"), "{text}");
+        }
     }
 }

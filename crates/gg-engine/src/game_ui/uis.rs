@@ -12,7 +12,7 @@ use gg_renderer::{Texture, Viewport};
 use super::disc;
 #[cfg(feature = "dev")]
 use super::layout::Rect;
-use super::{Document, GameUi, State, cursor_on, units};
+use super::{Document, GameUi, State, UiInput, cursor_on, units};
 #[cfg(feature = "dev")]
 use super::{Kind, Node, PRESSED, UiEvent, UiValue, Widget};
 #[cfg(feature = "dev")]
@@ -45,6 +45,10 @@ pub(crate) struct Uis {
     /// Kept so each warns once. An entry is a UI name no UI has, with no node, or a node of a UI
     /// of that name that refused a set.
     pub(super) warned: Vec<(Arc<str>, Option<Arc<str>>)>,
+    /// What players did to the UIs since the last tick, for the next tick (`heard`'s module).
+    ///
+    /// The layer stack carries it like a layer's queue.
+    pub(crate) inputs: Vec<UiInput>,
     /// What [`GameUi::event`] gave the layers since [`heed`](Self::heed), by UI.
     ///
     /// `None` while unheeded, so frames keep nothing.

@@ -94,6 +94,12 @@ impl Layer for Game {
                 score.points[usize::from(player)] += points;
             }
         }
+        // A press of the menu's `play` is worth 1,000 to its presser.
+        if let Some(player) = world.pressed("menu", "play") {
+            for score in world.query_mut::<&mut Score>() {
+                score.points[usize::from(player)] += 1_000;
+            }
+        }
         if let Some((scripts, _)) = &mut self.script {
             scripts.run(world);
         }
@@ -813,6 +819,52 @@ fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
         again >= rollbacks && most <= MOST_PREDICTED,
         "{again} {most}"
     );
+    let codes: Vec<String> = logged.try_iter().collect();
+    let parted = ["net.desync", "net.bad_command", "net.lost"];
+    assert!(
+        !codes.iter().any(|code| parted.contains(&code.as_str())),
+        "{codes:?}"
+    );
+}
+
+/// Rollback peers over a slow link hear each of a joiner's UI presses once, at one tick.
+///
+/// The host runs ahead on the joiner's inputs predicted empty, then rolls back to the tick that
+/// heard the press.
+#[test]
+fn rollback_peers_hear_each_ui_press_once() {
+    use crate::game_ui::UiInput;
+
+    let _real_time = crate::testing::real_time();
+    let (codes, logged) = mpsc::channel();
+    let subscriber = tracing_subscriber::registry().with(Codes(codes));
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let game = Game {
+        rollback: true,
+        link: Some(SLOW),
+        ..Game::default()
+    };
+    let mut host = Peer::host(Context::seeded(1), game, 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    for _ in 0..5 {
+        joiner.cx.ui_inputs().push(UiInput::Pressed {
+            player: 1,
+            ui: "menu".to_owned(),
+            node: "play".to_owned(),
+        });
+        // Each press goes out with a tick's inputs of its own.
+        until(&mut host, &mut joiner, |_, joiner| {
+            joiner.cx.ui_inputs().is_empty()
+        });
+    }
+    let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
+    settle(&mut host, &mut joiner, at);
+    assert_eq!(host.score(), [0, 5_000]);
+    assert_eq!(joiner.score(), [0, 5_000]);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let [rollbacks, ..] = host.net().rolled;
+    assert!(rollbacks > 0, "the host rolled back");
     let codes: Vec<String> = logged.try_iter().collect();
     let parted = ["net.desync", "net.bad_command", "net.lost"];
     assert!(
@@ -2467,6 +2519,38 @@ fn a_peer_s_command_for_the_other_s_player_is_refused_by_both() {
     let at = sent(&mut host, &mut joiner) + 2;
     meet(&mut host, &mut joiner, at);
     assert_eq!((host.score(), joiner.score()), ([0, 10], [0, 10]));
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let refused = codes.iter().filter(|code| *code == "net.bad_command");
+    assert_eq!(refused.count(), 2, "one by each peer: {codes:?}");
+    assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
+}
+
+/// A joiner's UI press is heard by both peers' ticks as player 1's. Its press naming the host's
+/// player is refused by both.
+#[test]
+fn a_joiner_s_ui_press_is_heard_by_both_peers_as_its_player_s() {
+    use crate::game_ui::UiInput;
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    let press = |player| UiInput::Pressed {
+        player,
+        ui: "menu".to_owned(),
+        node: "play".to_owned(),
+    };
+    joiner.cx.ui_inputs().extend([press(0), press(1)]);
+    // A command of the game's own, so `sent` waits for the inputs to go out.
+    joiner.stack_commands(Command::Add {
+        player: 1,
+        points: 10,
+    });
+    let at = sent(&mut host, &mut joiner) + 2;
+    meet(&mut host, &mut joiner, at);
+    assert_eq!((host.score(), joiner.score()), ([0, 1_010], [0, 1_010]));
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let refused = codes.iter().filter(|code| *code == "net.bad_command");
