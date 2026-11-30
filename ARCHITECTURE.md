@@ -688,9 +688,10 @@ and passes go under the look's. A game names its own overlays as it asks whether
 A game's own UI is apart from egui, on the view's canvas (`Context::canvas`): text and sprites
 anchored to the view and scaled with its height, drawn into the view, so captures show them. A
 `.ui` file is a tree of named nodes, which a layer adds (`Context::add_ui`) and drives by name
-through `GameUi` ([game_ui](crates/gg-engine/src/game_ui/mod.rs)). A UI's state is the run's, not
-the world's: each lockstep peer has its own, and none of it is hashed, snapshot or recorded, so a
-choice that changes the game queues a command, as input does.
+through `GameUi` ([game_ui](crates/gg-engine/src/game_ui/mod.rs)). Scripts set its nodes by name
+too, from their ticks, applied as each tick ends. A UI's state is the run's, not the world's: each
+lockstep peer has its own, and none of it is hashed, snapshot or recorded. So a script sets it but
+never reads it, and a choice that changes the game queues a command, as input does.
 
 Input enters the simulation only as commands. A layer polls `Context::input` for what's presented,
 or binds `Actions` and queues each change of an action's value. What an action holds is a component

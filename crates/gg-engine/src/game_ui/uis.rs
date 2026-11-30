@@ -39,6 +39,10 @@ pub(crate) struct Uis {
     pub(super) consumed: bool,
     /// What [`GameUi::set_text_fmt`] writes, kept for its room.
     pub(super) written: String,
+    /// The scripts' sets warned of ([`Context::set_queued_ui`](crate::Context::set_queued_ui)),
+    /// so each warns once: a UI name none has, with no node; a node of a UI so named that refused
+    /// one.
+    pub(super) warned: Vec<(Arc<str>, Option<Arc<str>>)>,
     /// What [`GameUi::event`] gave the layers since [`heed`](Self::heed), by UI; `None` while
     /// unheeded, so frames keep nothing.
     #[cfg(feature = "dev")]
@@ -230,6 +234,34 @@ impl Uis {
             Some(state) => state,
             None => panic!("{ui:?} is a UI of another context"),
         }
+    }
+
+    /// How many UIs the layers added.
+    pub(super) fn count(&self) -> usize {
+        self.states.len()
+    }
+
+    /// Whether `ui`'s layer added it as `name`.
+    ///
+    /// # Panics
+    ///
+    /// If `ui` is another context's.
+    pub(super) fn is_named(&self, ui: GameUi, name: &str) -> bool {
+        match self.states.get(ui.0 as usize) {
+            Some(state) => state.name == name,
+            None => panic!("{ui:?} is a UI of another context"),
+        }
+    }
+
+    /// The names the layers added their UIs as, each once, in the order they came.
+    pub(super) fn names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for state in &self.states {
+            if !names.contains(&&*state.name) {
+                names.push(&state.name);
+            }
+        }
+        names
     }
 
     /// Where the tool API's `press` clicks button or widget `node`, of the UI named `ui` if given:

@@ -167,7 +167,7 @@ fn scripts_go_without_what_would_run_otherwise_on_another_platform_or_in_another
             removed = os == nil and debug == nil and collectgarbage == nil and gcinfo == nil\n\
                 and getfenv == nil and setfenv == nil and loadstring == nil and require == nil\n\
                 and newproxy == nil,\n\
-            random = math.random == nil and math.randomseed == nil and vector.angle == nil,\n\
+            random = math.random ~= nil and math.randomseed == nil and vector.angle == nil,\n\
             sin = math.sin(1.2345),\n\
             pow = math.pow(2, 0.5),\n\
             log = math.log(10, 3),\n\

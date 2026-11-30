@@ -52,6 +52,7 @@ mod draw;
 mod file;
 mod input;
 mod layout;
+mod scripted;
 #[cfg(test)]
 mod tests;
 mod uis;
@@ -72,6 +73,7 @@ use crate::{Align, Context, Event, Font, Input, TextStyle};
 use draw::over;
 pub(crate) use file::read;
 use layout::{Laid, share};
+pub(crate) use scripted::{Sets, UiSet};
 pub(crate) use uis::Uis;
 
 /// A UI [`Context::add_ui`] added: its index among its context's.

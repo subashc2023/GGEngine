@@ -345,6 +345,12 @@ impl Context {
         }
     }
 
+    /// The UI sets the world's ticks queued ([`World::set_ui`](crate::World::set_ui)), which
+    /// [`set_queued_ui`](Self::set_queued_ui) applies.
+    pub(crate) fn ui_sets(&mut self) -> Option<&mut game_ui::Sets> {
+        self.world.resource_mut()
+    }
+
     /// Each UI the layers added, laid out for the view as the last frame handed it off, as the
     /// tool API's `ui` lists them.
     #[cfg(feature = "dev")]

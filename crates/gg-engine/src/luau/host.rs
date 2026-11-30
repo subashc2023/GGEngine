@@ -24,7 +24,7 @@ use super::fields::{
 };
 use super::{
     BUDGET, Chunk, Declaring, Field, Held, Host, Loaded, Loading, SHARED, Shared, contacts,
-    entities, finding, hooks,
+    entities, finding, hooks, random, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -106,7 +106,8 @@ impl Host {
         let tostring = move |lua: &Lua, value: Lua_| written(lua, &luau, value);
         globals.raw_set("tostring", lua.create_function(tostring)?)?;
         let math: Table = globals.raw_get("math")?;
-        math.raw_remove("random")?;
+        // Drawn from the world's stream: its seed is the run's.
+        math.raw_set("random", lua.create_function(random::random)?)?;
         math.raw_remove("randomseed")?;
         type Unary = fn(f64) -> f64;
         let unary: [(&str, Unary); 11] = [
@@ -190,6 +191,7 @@ impl Host {
         contacts::install(&lua, &gg)?;
         entities::register(&lua, &gg)?;
         finding::install(&lua, &gg)?;
+        ui::install(&lua, &gg)?;
         gg.set_readonly(true);
         globals.raw_set("gg", gg)?;
         lua.sandbox(true)?;

@@ -33,10 +33,10 @@ Lifecycle, in order:
    `gg.component` finds only types already registered, so a game registers its Rust component
    types before it loads a script that names them, else `script.bad`. The chunk runs
    again where its changes are already made, so `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`,
-   `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound` and field writes fail in it with
-   `script.loading`, refusing the script. Once it has run, every table it keeps, globals included, is frozen; a
-   chunk that keeps a coroutine or a buffer is refused (`script.state`). Keep state in
-   components' fields.
+   `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.ui`'s calls, `math.random` and
+   field writes fail in it with `script.loading`, refusing the script. Once it has run, every
+   table it keeps, globals included, is frozen; a chunk that keeps a coroutine or a buffer is
+   refused (`script.state`). Keep state in components' fields.
 3. **`tick(entity, dt)`.** The only hook, optional; anything but a function is `script.bad`. It
    runs once per entity with the component each tick, where the layer's tick chooses, before
    physics; `dt` is the fixed step, 1/64 s. Scripts run in their components' name order, each over
@@ -150,6 +150,23 @@ end
 `math` is Luau's, but its functions whose precision is the platform's are libm's, so results match
 on every platform.
 
+`math.random` draws from a stream the world holds, not Luau's, which the clock seeds. So every peer,
+replay and restored run draws alike:
+
+| Call | Returns |
+| :- | :- |
+| `math.random()` | a number from 0 up to 1, 1 left out, in steps of 2^-53 |
+| `math.random(m)` | a whole number from 1 to `m` |
+| `math.random(m, n)` | a whole number from `m` to `n` |
+
+- Bounds are whole numbers within 2^53 of 0, the first no more than the last, else
+  `script.bad_argument`.
+- Every VM, mods' included, draws from the one stream, in call order.
+- The world gets the stream at a script's first draw, seeded from its entity IDs' stream. Runs
+  seeded alike, as a recording and its replay are, draw alike; an unseeded run draws its own.
+- Snapshots carry it, so a restored run and a lockstep joiner go on from where it was.
+- A chunk draws none (`script.loading`), and `math.randomseed` is gone: the seed is the run's.
+
 ## Physics
 
 These need 2D or 3D physics to have stepped, and read the world as the last step left it.
@@ -207,12 +224,51 @@ So a name no sound has plays nothing and doesn't fail: it warns `audio.no_sound`
 sounds. A call allocates nothing once its VM has been given the name, among the first 64 names it's
 given. Each sound started logs `Sound started` at the debug level.
 
+## A game's UI
+
+A script sets what a game's UIs show: the UIs a layer added (Rust's `Context::add_ui`), by the name
+it added each as, and their nodes by name. [game_ui's root](../crates/gg-engine/src/game_ui/mod.rs)
+says what a UI file holds.
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.ui.set_text(ui, node, text)` | | Has a text, button, toggle or text field say `text`, a string. |
+| `gg.ui.set_visible(ui, node, visible)` | | Shows or hides a node and what's under it. |
+| `gg.ui.set_disabled(ui, node, disabled)` | | Disables or enables a button or widget. |
+| `gg.ui.set_value(ui, node, value)` | | Sets what a widget holds: a number, a slider's, or a drop-down's choice from 0; a boolean, a toggle's; a string, a text field's. |
+
+- A set applies once the tick has run, to every UI added under the name, as Rust's `GameUi`
+  setters do. It's kept when the file reloads, and setting what a node shows already changes
+  nothing, so a tick may set it every time.
+- What a UI shows is the run's, never the world's: each lockstep peer shows what its own ticks
+  set. A script can't read it, so a tick runs alike with or without a UI, headless included.
+- A name no UI has, or a node that refuses the set (`ui.no_node`, `ui.wrong_kind`,
+  `ui.bad_value`), sets nothing. It warns once per UI and node, `ui.no_ui` for the name.
+- A call allocates nothing once its VM has been given the names, among the first 64 names it's
+  given. The text is the script's own string.
+
+```lua
+local Run = gg.component("Run")
+local Hud = gg.declare("Hud", {}, { on = "Run" })
+
+function Hud.tick(entity)
+    gg.ui.set_text("hud", "gold", `GOLD {entity[Run.gold]}`)
+    gg.ui.set_visible("hud", "over", entity[Run.lives] == 0)
+end
+
+return Hud
+```
+
+A UI's presses reach the layer that drives it, which queues a command for its tick, as for other
+input. To have a script act on a press, the command sets a field the script reads.
+
 ## The sandbox
 
 A VM has the base library, `coroutine`, `table`, `string`, `utf8`, `bit32`, `math`, `buffer` and
 `vector`. Gone: `os`, `io`, `debug`, `require`, `loadstring`, `getfenv`, `setfenv`, `newproxy`,
-`collectgarbage`, `gcinfo`, `math.random`, `math.randomseed` and `vector.angle`. Globals and
-libraries are read-only; a script's own globals freeze once its chunk has run.
+`collectgarbage`, `gcinfo`, `math.randomseed` and `vector.angle`. `math.random` draws from the
+world's stream ([Math](#math)). Globals and libraries are read-only; a script's own globals freeze
+once its chunk has run.
 
 - **Same everywhere.** `^` is refused. Library functions that make an integer of a number
   (`string.sub`'s positions, `bit32`'s and `buffer`'s arguments, `string.format`'s conversions)
@@ -276,6 +332,8 @@ What a mod's scripts need:
 | `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
 | `gg.find` | `read:Name` |
 | `gg.play_sound` | nothing: what plays never feeds the world |
+| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value` | refused: no grant reaches the game's UIs |
+| `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
 | `gg.play` | `write:Animator` |
 | `gg.set_param` | `write:AnimationStates` |
@@ -300,8 +358,8 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.vm` | Luau can't start, or its bytecode can't be read |
 | `script.renamed` | a reload declares another component name |
 | `script.unknown` | a reload of a path no layer loaded |
-| `script.loading` | a call that changes the world, field writes included, in a chunk |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find` or `gg.play_sound`, or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.loading` | a call that changes the world, field writes included, plays a sound, sets a UI or draws a random number, in a chunk |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.play_sound` or `gg.ui`'s calls, bounds `math.random` refuses, or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn` |
 | `script.error` | warn, once per script until it reloads: a tick failed. Carries `script`, `entity` and `cause`, the code of the engine's error it failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |

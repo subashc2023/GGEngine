@@ -12,8 +12,11 @@ use crate::grant::Grant;
 /// docs/LUAU.md, the reference.
 const REFERENCE: &str = include_str!("../../../../docs/LUAU.md");
 
+/// The keys of `gg` that are tables of functions.
+const TABLES: [&str; 2] = ["quat", "ui"];
+
 /// The sources whose diagnostic codes a script or mod load can see.
-const SOURCES: [&str; 10] = [
+const SOURCES: [&str; 12] = [
     include_str!("mod.rs"),
     include_str!("api.rs"),
     include_str!("compile.rs"),
@@ -23,10 +26,12 @@ const SOURCES: [&str; 10] = [
     include_str!("entities.rs"),
     include_str!("contacts.rs"),
     include_str!("finding.rs"),
+    include_str!("random.rs"),
+    include_str!("ui.rs"),
     include_str!("../grant.rs"),
 ];
 
-/// Each key of `gg` in `host`'s VM, `gg.quat`'s as `quat.identity`.
+/// Each key of `gg` in `host`'s VM, those of its tables as `quat.identity` and `ui.set_text`.
 fn keys(host: &Host) -> BTreeSet<String> {
     let gg: Table = host.lua.globals().get("gg").expect("the gg table");
     let mut keys = BTreeSet::new();
@@ -43,7 +48,8 @@ fn keys(host: &Host) -> BTreeSet<String> {
     keys
 }
 
-/// The names `text` gives `gg` (`gg.spawn`, `gg.quat.rotate`), without the `gg.`.
+/// The names `text` gives `gg` (`gg.spawn`, `gg.quat.rotate`, `gg.ui.set_text`), without the
+/// `gg.`.
 fn mentioned(text: &str) -> BTreeSet<String> {
     let name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
     let mut found = BTreeSet::new();
@@ -60,9 +66,11 @@ fn mentioned(text: &str) -> BTreeSet<String> {
         }
         let after = rest[end..].strip_prefix('.');
         match after {
-            Some(sub) if head == "quat" && sub.starts_with(|c: char| c.is_ascii_lowercase()) => {
+            Some(sub)
+                if TABLES.contains(&head) && sub.starts_with(|c: char| c.is_ascii_lowercase()) =>
+            {
                 let end = sub.find(|c| !name(c)).unwrap_or(sub.len());
-                found.insert(format!("quat.{}", &sub[..end]));
+                found.insert(format!("{head}.{}", &sub[..end]));
             }
             _ => {
                 found.insert(head.to_owned());
@@ -94,10 +102,10 @@ fn docs_luau_has_an_entry_for_each_gg_function_and_none_for_one_that_is_gone() {
         missing.is_empty(),
         "docs/LUAU.md has no `gg.<name>` entry for: {missing:?}"
     );
-    // `gg.quat` itself is a key of `gg`, a table whose own keys are listed.
+    // `gg.quat` and `gg.ui` themselves are keys of `gg`, tables whose own keys are listed.
     let stale: Vec<&String> = documented
         .iter()
-        .filter(|name| *name != "quat" && !keys.contains(*name))
+        .filter(|name| !TABLES.contains(&name.as_str()) && !keys.contains(*name))
         .collect();
     assert!(
         stale.is_empty(),

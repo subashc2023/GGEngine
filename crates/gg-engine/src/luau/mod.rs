@@ -41,8 +41,10 @@ mod finding;
 mod hooks;
 mod host;
 mod mods;
+mod random;
 #[cfg(test)]
 mod reference;
+mod ui;
 
 #[cfg(feature = "dev")]
 pub(crate) use compile::compiles;
@@ -50,6 +52,7 @@ pub(crate) use compile::compiles;
 pub(crate) use debugger::Debugger;
 pub use mods::Mods;
 pub(crate) use mods::{ModText, RunMods};
+pub(crate) use random::Random;
 
 // A script's light userdata, a pointer, holds an entity's 64 bits.
 const _: () = assert!(
@@ -100,17 +103,19 @@ const BUDGET: u32 = 1_000_000;
 /// `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.alive` change the world at once. What
 /// they give an entity, or spawn, starts this VM's scripts on it at the next tick; another VM's
 /// scripts that run later in the tick, a mod's, run them as they come. A chunk calls none of them,
-/// nor `gg.tween`, `gg.play`, `gg.set_param` or `gg.play_sound`, and writes no field
-/// (`script.loading`): it runs again as a lockstep joiner loads it. Failures keep the engine's
-/// codes, such as `ecs.no_entity` for a despawned entity and `script.bad_argument` for an argument
-/// of another kind.
+/// nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.ui`'s or `math.random`, and
+/// writes no field (`script.loading`): it runs again as a lockstep joiner loads it. Failures keep
+/// the engine's codes, such as `ecs.no_entity` for a despawned entity and `script.bad_argument`
+/// for an argument of another kind.
 ///
 /// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` do as
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
 /// [`World::play`] and [`World::set_param`] do. `gg.each`, `gg.has` and `gg.find` find entities by
 /// component and by [`Name`](crate::Name), ordered by ID. `gg.play_sound` queues a sound by the
-/// name a layer added it as, as [`World::play_sound`] queues one by handle. Calls that take a name
-/// allocate nothing once their VM has been given it, among the first 64 names it's given.
+/// name a layer added it as, as [`World::play_sound`] queues one by handle. `gg.ui`'s calls queue
+/// what they set of the UIs a layer added, by name, applied once the tick has run; a mod sets
+/// none. Calls that take a name allocate nothing once their VM has been given it, among the first
+/// 64 names it's given.
 ///
 /// Scripts run alike on every platform, as the simulation must (docs/LUAU.md's sandbox lists what
 /// is gone or checked):
@@ -125,7 +130,8 @@ const BUDGET: u32 = 1_000_000;
 ///   `string.format` at a number its conversion would cast so, or write as a non-finite float,
 ///   which C libraries write each their own way. Not checked: the iterators `ipairs` and
 ///   `utf8.codes` return, if a script calls one itself.
-/// - `math.random`'s state is outside the world, seeded from the clock: it's gone.
+/// - `math.random` draws from a stream the world holds, which its snapshots carry, not Luau's,
+///   which is seeded from the clock; `math.randomseed` is gone.
 /// - An entity is light userdata of its 64 bits, which tables hash and compare by, not an address.
 /// - The VM collects garbage at set points, not by Luau's clock: after a chunk runs, and after
 ///   ticks once the scripts have allocated as much as the VM holds alive. So weak tables hold

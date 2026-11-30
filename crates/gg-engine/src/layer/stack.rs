@@ -1114,8 +1114,9 @@ impl Stack {
     /// - a client: its own.
     ///
     /// Where the tick may run again (a rollback peer's or a client's), its sounds are kept so a
-    /// rerun doesn't replay them ([`Context::play_queued_again`]). The session is told once it has
-    /// run ([`Session::ran`]).
+    /// rerun doesn't replay them ([`Context::play_queued_again`]). What it set of UIs applies
+    /// each run ([`Context::set_queued_ui`]). The session is told once it has run
+    /// ([`Session::ran`]).
     ///
     /// A SyncTest copies the world once the edits apply, keeps each layer's commands as its tick
     /// applies them, and reruns the tick ([`run_again`](Self::run_again)). A failure ends the run
@@ -1227,6 +1228,7 @@ impl Stack {
             Some(played) => cx.play_queued_again(played),
             None => cx.play_queued(),
         }
+        cx.set_queued_ui();
         if let Some(again) = sync_test.as_mut()
             && let Err(error) = Self::run_again(layers, again, cx, tick)
         {
