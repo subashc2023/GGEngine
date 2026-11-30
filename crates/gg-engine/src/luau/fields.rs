@@ -223,8 +223,8 @@ pub(super) fn declare(
                 return refuse(loading, "script.bad", what);
             };
             let field = field.to_str()?.to_owned();
-            if field == "tick" {
-                let what = format!("`{name}.tick` is the script's tick, not a field");
+            if let hook @ ("tick" | "added" | "removed") = &*field {
+                let what = format!("`{name}.{hook}` is the script's hook, not a field");
                 return refuse(loading, "script.bad", what);
             }
             let (kind, default) = match default {

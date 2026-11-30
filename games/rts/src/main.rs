@@ -360,7 +360,7 @@ impl Layer for Game {
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         // Queued now, so the next tick applies them.
         let commands = &mut self.commands;
-        self.actions.event(event, |change| {
+        self.actions.event_shared(cx, event, |change| {
             if let Change::Axis2(Act::Pan, dir) = change {
                 commands.push(Command::Pan { dir });
             }

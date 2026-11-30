@@ -193,6 +193,10 @@ impl AnyColumn for Column {
         Value::Struct(fields.collect())
     }
 
+    fn declared_row(&self, row: usize) -> (&Arc<Declared>, &[Slot]) {
+        (&self.declared, self.row(row))
+    }
+
     fn part(&self, row: usize, index: u32) -> Option<&dyn Reflect> {
         self.row(row).get(index as usize).map(Slot::reflect)
     }

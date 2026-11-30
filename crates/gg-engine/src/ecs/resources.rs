@@ -166,6 +166,12 @@ impl Resources {
             .find(|slot| slot.type_id == TypeId::of::<T>())
     }
 
+    /// The `T`, to change, if there's one. It borrows only the resources, not their world.
+    pub(super) fn get_mut<T: Resource>(&mut self) -> Option<&mut T> {
+        let resource: &mut dyn Any = &mut **self.slot_mut::<T>()?.resource.as_mut()?;
+        resource.downcast_mut()
+    }
+
     /// No resources, but the same saved types.
     pub(super) fn emptied(&self) -> Self {
         Self {

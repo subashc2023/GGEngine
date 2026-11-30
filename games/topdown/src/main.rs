@@ -402,7 +402,7 @@ impl Layer for Game {
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         // Queued now, so the next tick applies them.
         let commands = &mut self.commands;
-        self.actions.event(event, |change| match change {
+        self.actions.event_shared(cx, event, |change| match change {
             Change::Axis2(Act::Steer, heading) => commands.push(Command::Steer { heading }),
             Change::Axis2(Act::AimStick, stick) if stick.length() > 0.3 => {
                 commands.push(Command::Aim {

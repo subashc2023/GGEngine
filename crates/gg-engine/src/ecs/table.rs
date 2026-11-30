@@ -12,7 +12,7 @@ use std::{iter, mem};
 
 use gg_core::{Error, Result};
 
-use super::declared::{self, Declared, Kind, is_identifier};
+use super::declared::{self, Declared, Kind, Slot, is_identifier};
 use super::{Component, Entity, World, hash};
 use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInfo, Types, Value};
 
@@ -767,6 +767,16 @@ pub trait AnyColumn: Any + Send + Sync {
 
     /// `row`'s value, as reflection reads it.
     fn value(&self, row: usize) -> Value;
+
+    /// A declared type's fields, and `row`'s values of them.
+    ///
+    /// # Panics
+    ///
+    /// - The column isn't a declared type's.
+    fn declared_row(&self, row: usize) -> (&Arc<Declared>, &[Slot]) {
+        let _ = row;
+        unreachable!("only a declared type's column has its fields")
+    }
 
     /// Part `index` of `row`'s value, like [`Reflect::part`].
     ///

@@ -59,6 +59,9 @@ Each phase's milestones, and what each deferred, are in git history.
   it's saved, through the edit a reload takes (2026-11-30)
 - **Scripts read the player's actions**: a layer shares its actions' changes as the engine's own
   input, and `gg.action` reads each player's values, presses and releases (2026-11-30)
+- **Scripts hear their components come and go**: `added` as a script first comes to an entity,
+  `removed` with the component's last fields and place after it leaves; every demo shares its
+  actions (2026-11-30)
 
 ## Open
 
@@ -235,7 +238,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Scripts: reading strings, a machine's state; create and destroy hooks; a mod's grant to set or hear its game's UIs, or read its actions | A script needs it |
+| Scripts: reading strings, a machine's state; a mod's grant to set or hear its game's UIs, or read its actions | A script needs it |
 | Calls into a script with arguments, or events scripts hook | A game hands a script what happened, as the card demo encodes plays in a field |
 | A tick's budget for all of a game's script calls, or one by time in development builds | A runaway script's crawl gets in the way |
 | luau-lsp type definitions, and debugging over DAP (`gg dap`) | Someone works on scripts in a code editor |

@@ -1744,6 +1744,7 @@ impl World {
         let mut taken = Vec::new();
         self.take_apart(root, |world, entity, parent| {
             let id = world.id(entity).expect("alive");
+            world.going(entity, None, parent);
             let row = world.vacate(entity.index);
             taken.push(Taken {
                 entity,

@@ -337,7 +337,7 @@ impl World {
     /// would overflow the stack. Up to the depth games nest to, the walk stays on the stack and
     /// allocates nothing, because a sound following an entity reads it each frame. Deeper slots go
     /// in a list.
-    fn placed(&self, entity: Entity) -> Option<(DAffine3, Quat)> {
+    pub(super) fn placed(&self, entity: Entity) -> Option<(DAffine3, Quat)> {
         const NEAR: usize = 32;
         let (mut near, mut far) = ([NONE; NEAR], Vec::new());
         let lineage = iter::successors(Some(entity.index), |&at| {
@@ -367,7 +367,10 @@ impl World {
     /// Fails with `ecs.no_entity` if it isn't alive, removing nothing.
     pub fn despawn(&mut self, entity: Entity) -> Result<()> {
         self.locate(entity)?;
-        self.take_apart(entity, |world, taken, _| world.remove_slot(taken.index));
+        self.take_apart(entity, |world, taken, parent| {
+            world.going(taken, None, parent);
+            world.remove_slot(taken.index);
+        });
         Ok(())
     }
 
@@ -423,7 +426,7 @@ impl World {
         }
     }
 
-    fn parent_of(&self, index: u32) -> Option<Entity> {
+    pub(super) fn parent_of(&self, index: u32) -> Option<Entity> {
         some(self.meta[index as usize].links.parent).map(|parent| self.entity_at(parent))
     }
 

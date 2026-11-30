@@ -322,7 +322,9 @@ the details.
 - **Luau runs in every build, for mods and quick scripts.** Players install sandboxed mods.
   Quests, dialogue and level events reload in milliseconds.
   - A script file declares one component, its fields and a tick per entity, like a native `Script`
-    does. Adding the component attaches the script.
+    does. Adding the component attaches the script. Its `added` and `removed` run as it comes to an
+    entity and after the component leaves; the world keeps what they await, so rollback and
+    joiners run them alike.
   - A game loads a folder of scripts, so a script added there loads as it's saved, without Rust.
   - Scripts reach Rust components through reflection, without hand-written bindings.
   - What scripts can use is in [docs/LUAU.md](docs/LUAU.md). Their rules are on

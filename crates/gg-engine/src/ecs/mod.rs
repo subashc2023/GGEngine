@@ -16,6 +16,7 @@ mod by_name;
 mod declared;
 mod diff;
 mod file;
+mod gone;
 mod hash;
 mod hierarchy;
 mod id;
@@ -42,10 +43,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gg_core::{Error, Result};
 
 pub use by_name::Entities;
-pub(crate) use declared::Kind;
+pub(crate) use declared::{Declared, Kind, Slot};
 pub use diff::Difference;
 #[cfg(feature = "dev")]
 pub(crate) use diff::SceneEdit;
+pub(crate) use gone::{Gone, Started};
 pub use hash::{Digest, WorldHash};
 pub(crate) use hash::{bytes_digest, text_digest};
 use hierarchy::Links;
@@ -610,6 +612,7 @@ impl World {
     /// [`take`](Self::take) for an unknown type. Takes `entity`'s component `id`, at `at`, into a
     /// one-row column.
     fn take_out(&mut self, entity: Entity, at: Location, id: ComponentId) -> Box<dyn AnyColumn> {
+        self.going(entity, Some(id), self.parent_of(entity.index));
         let mut column = self.components.new_column(id);
         let from = &mut self.tables[at.table as usize];
         let position = from.position(id).expect("the entity has the component");
@@ -685,13 +688,14 @@ impl World {
     /// So no handle from before names an entity. The component types and [`Resource`]s stay, and
     /// no ID drawn before is drawn again. The world becomes another (see
     /// [`serial`](Self::serial)) and refuses what undoes an earlier operation. So clear any
-    /// [`Log`] of it too.
+    /// [`Log`] of it too. Scripts' `removed` doesn't run for what went, as for a scene changed.
     pub fn clear(&mut self) {
         let _zone = gg_core::zone!();
         let mut emptied = self.emptied();
         emptied.resources = mem::take(&mut self.resources);
         *self = emptied;
         self.forget_all_marks();
+        self.forget_hooked();
     }
 
     /// Like [`clear`](Self::clear), but keeps the entities.

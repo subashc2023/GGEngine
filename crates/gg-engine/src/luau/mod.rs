@@ -79,10 +79,18 @@ const BUDGET: u32 = 1_000_000;
 /// docs/LUAU.md is the reference for what scripts can do. This doc says what the Rust side
 /// guarantees.
 ///
-/// A script declares a component type. [`run`](Self::run) runs each script's `tick` once per entity
-/// with its component, where the layer's tick chooses. Entities go in query order, and scripts in
-/// the order of their components' names. The VM stays on the thread that made it, and that thread
-/// runs the ticks.
+/// A script declares a component type. [`run`](Self::run) runs each script's pass, where the
+/// layer's tick chooses. Scripts go in the order of their components' names. A pass runs the
+/// script's hooks, each optional:
+///
+/// - `removed`, for each component its script came to that has left an entity since, in the order
+///   they left. The world keeps what left as it left, with its fields and its entity's place.
+/// - Then, for each entity with the component in query order: `added` if the script hasn't come to
+///   it before, then `tick`.
+///
+/// The world keeps which entities each script came to, and what left, as saved resources. So
+/// snapshots, rollback and lockstep joiners keep them, and a replay runs the hooks where the run
+/// did. The VM stays on the thread that made it, and that thread runs the passes.
 ///
 /// In a development build, a saved file reloads between ticks. The reload goes through an edit
 /// that a recording keeps and a replay applies at the same point. Both peers of a lockstep session
@@ -185,6 +193,9 @@ struct Host {
     limit: Option<usize>,
     /// What the VM may hold before the next set point collects garbage.
     goal: usize,
+    /// What left a script's component, taken from the world for its `removed`. Kept for its
+    /// memory.
+    gone: crate::ecs::Gone,
 }
 
 /// What a mod's scripts are held to ([`Mods`]).
@@ -473,6 +484,10 @@ struct Loaded {
     on: Option<String>,
     on_id: Option<ComponentId>,
     tick: Option<Function>,
+    added: Option<Function>,
+    removed: Option<Function>,
+    /// The component's table, which `gg.declare` returned: its fields' handles by name.
+    table: Table,
     /// Its [`Chunk`]'s function, which a development build's debugger keeps instead.
     #[cfg(not(feature = "dev"))]
     chunk: Function,
@@ -512,6 +527,9 @@ struct Chunk {
     id: ComponentId,
     on: Option<String>,
     tick: Option<Function>,
+    added: Option<Function>,
+    removed: Option<Function>,
+    table: Table,
     function: Function,
 }
 

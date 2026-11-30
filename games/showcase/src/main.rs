@@ -556,7 +556,7 @@ impl Layer for Showcase {
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         // Queued now, rather than at the next update, so that the next tick applies them.
         let commands = &mut self.commands;
-        self.actions.event(event, |change| match change {
+        self.actions.event_shared(cx, event, |change| match change {
             Change::Axis2(Act::Walk, heading) => commands.push(Command::Walk { heading }),
             Change::Pressed(Act::Jump) => commands.push(Command::Jump),
             _ => {}

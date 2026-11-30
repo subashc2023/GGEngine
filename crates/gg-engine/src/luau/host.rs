@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::{mem, ptr};
 
-use gg_core::math::{Quat, libm};
+use gg_core::math::{DVec3, Quat, libm};
 use gg_core::{Error, Result};
 use mlua::chunk::ChunkMode;
 use mlua::{
@@ -28,9 +28,9 @@ use super::{
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
-use crate::ecs::{ComponentId, Kind};
+use crate::ecs::{ComponentId, Declared, Gone, Kind, Slot};
 use crate::reflect::{Ident, Value, list};
-use crate::{Tick, World};
+use crate::{Entity, Tick, World};
 
 /// The least garbage a VM gathers before a set point collects it; see [`Host::collect`]. A VM with
 /// a larger live heap lets its garbage grow to the live heap's size.
@@ -83,6 +83,7 @@ impl Host {
             resolved: None,
             limit,
             goal: 0,
+            gone: Gone::default(),
         };
         host.collect(true);
         Ok(host)
@@ -257,6 +258,9 @@ impl Host {
                 on_id: (chunk.on.as_deref()).and_then(|on| world.component_named(on)),
                 on: chunk.on,
                 tick: chunk.tick,
+                added: chunk.added,
+                removed: chunk.removed,
+                table: chunk.table,
                 #[cfg(not(feature = "dev"))]
                 chunk: chunk.function,
                 failed: false,
@@ -305,7 +309,11 @@ impl Host {
         let dt = Tick::DT.as_secs_f64();
         let mut list = world.take_list();
         let Self {
-            shared, scripts, ..
+            shared,
+            scripts,
+            lua,
+            gone,
+            ..
         } = self;
         // A mod's calls this tick share one budget.
         shared.budget.set(BUDGET);
@@ -326,9 +334,30 @@ impl Host {
                         }
                     }
                 }
-                let Some(tick) = &script.tick else {
-                    continue;
-                };
+                let Loaded {
+                    path,
+                    tick,
+                    added,
+                    removed,
+                    table,
+                    failed,
+                    ..
+                } = script;
+                // What left the component, in the order it went. Taken even without a hook, so it
+                // doesn't pile up.
+                shared.world.borrow_mut().take_gone(id, gone);
+                if let Some(removed) = removed {
+                    for (entity, then, slots, position) in gone.iter() {
+                        let last = {
+                            let world = shared.world.borrow();
+                            last(lua, table, world.declared(id), then, slots, position)
+                        };
+                        calling(shared);
+                        let ran = last
+                            .and_then(|last| removed.call::<()>((handle(entity.to_bits()), last)));
+                        failing(shared, path, failed, entity, ran);
+                    }
+                }
                 shared.world.borrow().list_with(id, &mut list);
                 for &entity in &list {
                     // Skips an entity gone or stripped of the component since the list was made, or
@@ -337,26 +366,20 @@ impl Host {
                     {
                         continue;
                     }
-                    if shared.held.is_none() {
-                        shared.budget.set(BUDGET);
-                    }
-                    #[cfg(feature = "dev")]
-                    shared.hooked.call();
-                    let ran = tick.call::<()>((handle(entity.to_bits()), dt));
-                    if let Err(error) = ran
-                        && !mem::replace(&mut script.failed, true)
+                    if shared.world.borrow_mut().start(entity, id)
+                        && let Some(added) = added
                     {
-                        let world = shared.world.borrow();
-                        let entity = world.id(entity).map(|id| id.to_string());
-                        // The engine's own error code, such as for a despawned entity reached.
-                        let cause = error.downcast_ref::<Error>().map(Error::code);
-                        warn!(
-                            code = "script.error",
-                            script = script.path,
-                            entity,
-                            cause,
-                            "{error}; it runs on, for this entity and others, as it does"
-                        );
+                        calling(shared);
+                        let ran = added.call::<()>(handle(entity.to_bits()));
+                        failing(shared, path, failed, entity, ran);
+                        if !shared.world.borrow().has(entity, id) {
+                            continue;
+                        }
+                    }
+                    if let Some(tick) = tick {
+                        calling(shared);
+                        let ran = tick.call::<()>((handle(entity.to_bits()), dt));
+                        failing(shared, path, failed, entity, ran);
                     }
                 }
             }
@@ -390,6 +413,9 @@ impl Host {
         loaded.on_id = (chunk.on.as_deref()).and_then(|on| world.component_named(on));
         loaded.on = chunk.on;
         loaded.tick = chunk.tick;
+        loaded.added = chunk.added;
+        loaded.removed = chunk.removed;
+        loaded.table = chunk.table;
         #[cfg(not(feature = "dev"))]
         {
             loaded.chunk = chunk.function;
@@ -502,20 +528,19 @@ impl Host {
         if !ptr::eq(returned.to_pointer(), table.to_pointer()) {
             return Err(returns(path, &component));
         }
-        let tick = match table.raw_get::<Lua_>("tick") {
-            Ok(Lua_::Function(tick)) => Some(tick),
-            Ok(Lua_::Nil) => None,
-            Ok(other) => {
-                return Err(Error::new(
-                    "script.bad",
-                    format!(
-                        "{path}: `{component}.tick` is a {}, where it's a function or nil",
-                        other.type_name()
-                    ),
-                ));
-            }
-            Err(error) => return Err(bad(path, &error)),
+        let hook = |name: &str| match table.raw_get::<Lua_>(name) {
+            Ok(Lua_::Function(hook)) => Ok(Some(hook)),
+            Ok(Lua_::Nil) => Ok(None),
+            Ok(other) => Err(Error::new(
+                "script.bad",
+                format!(
+                    "{path}: `{component}.{name}` is a {}, where it's a function or nil",
+                    other.type_name()
+                ),
+            )),
+            Err(error) => Err(bad(path, &error)),
         };
+        let (tick, added, removed) = (hook("tick")?, hook("added")?, hook("removed")?);
         settle(&self.lua, path, &env, &table)?;
         if changed {
             let held = self.shared.held.as_ref();
@@ -527,6 +552,9 @@ impl Host {
             id,
             on,
             tick,
+            added,
+            removed,
+            table,
             function,
         })
     }
@@ -572,6 +600,72 @@ impl Host {
         }
         self.resolved = Some((world.serial(), world.types_revision()));
     }
+}
+
+/// Readies a call into a script for `entity`: a game's call gets its own budget.
+fn calling(shared: &Shared) {
+    if shared.held.is_none() {
+        shared.budget.set(BUDGET);
+    }
+    #[cfg(feature = "dev")]
+    shared.hooked.call();
+}
+
+/// Warns `script.error` for a call into the script at `path` that failed for `entity`, once until
+/// the script reloads (`failed`).
+fn failing(shared: &Shared, path: &str, failed: &mut bool, entity: Entity, ran: mlua::Result<()>) {
+    let Err(error) = ran else {
+        return;
+    };
+    if mem::replace(failed, true) {
+        return;
+    }
+    let world = shared.world.borrow();
+    let entity = world.id(entity).map(|id| id.to_string());
+    // The engine's own error code, such as for a despawned entity reached.
+    let cause = error.downcast_ref::<Error>().map(Error::code);
+    warn!(
+        code = "script.error",
+        script = path,
+        entity,
+        cause,
+        "{error}; it runs on, for this entity and others, as it does"
+    );
+}
+
+/// A `removed` hook's `last`: the component's fields as they were (`then`'s, of `slots`) by their
+/// handles in `table`, and `position`, where its entity was in the world.
+///
+/// It leaves out a field the type no longer has (`now`) by that name and kind, because a reload
+/// dropped or changed it.
+fn last(
+    lua: &Lua,
+    table: &Table,
+    now: Option<&Declared>,
+    then: &Declared,
+    slots: &[Slot],
+    position: DVec3,
+) -> mlua::Result<Table> {
+    let last = lua.create_table_with_capacity(0, slots.len() + 1)?;
+    for ((name, kind), slot) in then.fields.iter().zip(slots) {
+        let fields = now.map_or(&[][..], |now| &now.fields[..]);
+        let kept = fields.iter().any(|(field, of)| field == name && of == kind);
+        let key = table.raw_get::<Lua_>(&**name)?;
+        let (true, Lua_::LightUserData(key)) = (kept, key) else {
+            continue;
+        };
+        let value = match *slot {
+            Slot::Bool(b) => Lua_::Boolean(b),
+            Slot::Number(x) => Lua_::Number(x),
+            Slot::Vector(v) => Lua_::Vector(vector3_of(v)),
+            Slot::Entity(entity) => entity.map_or(Lua_::Nil, |entity| {
+                Lua_::LightUserData(handle(entity.to_bits()))
+            }),
+        };
+        last.raw_set(key, value)?;
+    }
+    last.raw_set("position", Lua_::Vector(vector3_of(position.as_vec3())))?;
+    Ok(last)
 }
 
 /// Freezes what a script's chunk keeps once it has run; see [`Scripts`].

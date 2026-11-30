@@ -55,18 +55,44 @@ Lifecycle, in order:
    - Once the chunk has run, every table it keeps is frozen, globals included.
    - A chunk that keeps a coroutine or a buffer is refused (`script.state`).
    - Keep state in components' fields.
-3. **`tick(entity, dt)`.** The only hook, and it is optional.
-   - Anything but a function is `script.bad`.
-   - It runs once per entity with the component each tick, before physics. The layer's tick
-     chooses where.
-   - `dt` is the fixed step, 1/64 s.
-   - Scripts run in their components' name order.
-   - Each script runs over the entities listed as its pass starts. It skips any entity despawned or
-     without the component by its turn.
-   - An entity a script spawns or gives a component ticks that component's script from the next
-     tick.
-   - A failing tick warns `script.error` once per script until the script reloads. Other ticks
+3. **Hooks.** A script assigns its hooks to its component's table. Each is optional, and anything
+   but a function is `script.bad`.
+
+   | Hook | Runs |
+   | :- | :- |
+   | `tick(entity, dt)` | Once per entity with the component each tick. `dt` is the fixed step, 1/64 s. |
+   | `added(entity)` | Once per entity, as the script first comes to it, just before that entity's first `tick`. |
+   | `removed(entity, last)` | Once per entity the script came to, after the component leaves it, at the script's next pass. |
+
+   - A script's pass runs each tick, before physics; the layer's tick chooses where. Scripts run in
+     their components' name order.
+   - A pass runs `removed` first, for each component that left since the last pass, in the order
+     they left. Then it comes to each entity with the component, ordered as a query lists them:
+     `added` if it hasn't before, then `tick`.
+   - Each pass runs over the entities listed as it starts. It skips any entity despawned or without
+     the component by its turn.
+   - An entity a script spawns or gives a component gets that component's `added` and `tick` from
+     the next pass.
+   - A component leaves as its entity is despawned or deleted, a parent's despawn included, or as
+     the component is removed. Rust code, scripts and edits all count. A world cleared, as a scene
+     change clears it, runs no `removed`.
+   - A component given and taken before its script came to it gets neither `added` nor `removed`.
+   - In `removed`, `entity` is despawned unless only the component was removed (`gg.alive` says
+     which). `last` holds the component's fields as they were, by the script's handles
+     (`last[Enemy.worth]`), and `last.position`, where the entity was in the world. A field a
+     reload has since dropped or changed in kind isn't there.
+   - The world keeps which entities each script came to, and what left, so snapshots, rollback
+     and lockstep joiners keep them. A reload that adds `added` doesn't run it for entities the
+     script already came to.
+   - A failing hook warns `script.error` once per script until the script reloads. Other calls
      still run.
+
+   ```lua
+   function Enemy.removed(entity, last)
+       gg.spawn({ Transform = { translation = last.position }, Coin = { worth = last[Enemy.worth] } })
+   end
+   ```
+
 4. **Reload** (development builds, on save, between ticks). The chunk runs again.
    - The component's name can't change (`script.renamed`).
    - Fields migrate by name:
@@ -100,7 +126,7 @@ entity by its `Name` (`gg.find`).
 | Call | Returns | Does |
 | :- | :- | :- |
 | `gg.component(name)` | table | Returns a read-only table of type `name`'s field handles, by field name (`Shard.angle`). A tuple struct's fields are named `0`, `1` and so on (`Tint["0"]`). Fields of kinds scripts can't reach are nil. Call it once, in the chunk. An unknown name fails without a code, naming the types. In a mod, a type the mod may neither read nor write fails with `mod.ungranted`. |
-| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type: each entity with one gets this component, at its defaults, before the tick. Returns the table of its handles (`Spin`), which the script assigns `tick` to. `script.bad` for a default of another kind, a field named `tick`, a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
+| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type: each entity with one gets this component, at its defaults, before the tick. Returns the table of its handles (`Spin`), which the script assigns its hooks to. `script.bad` for a default of another kind, a field named `tick`, `added` or `removed`, a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
 | `gg.entity` | | Not a function: the entity-valued "none". Use it as a field's default, or as a cast's `exclude` for none. `gg.alive` says it's dead. `gg.despawn` refuses it (`ecs.no_entity`). |
 
 `entity[handle]` reads that field of that entity, and `entity[handle] = value` writes it. A write
@@ -495,7 +521,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.unreadable` | a script file or a folder of scripts can't be read, or a script isn't a regular file or isn't UTF-8 |
 | `script.pow` | the text uses `^` |
 | `script.header` | the text sets `--!optimize` or `--!native` |
-| `script.bad` | it doesn't compile, fails as its chunk runs, declares none or two components, returns other than its component, or has a bad `tick` or field |
+| `script.bad` | it doesn't compile, fails as its chunk runs, declares none or two components, returns other than its component, or has a bad hook or field |
 | `script.state` | a function assigns a local of the chunk, or the chunk keeps a coroutine or a buffer |
 | `script.vm` | Luau can't start, or its bytecode can't be read |
 | `script.renamed` | a reload declares another component name |
@@ -503,7 +529,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.loading` | in a chunk, a call that changes the world (field writes included), plays a sound, sets or hears a UI, reads an action or draws a random number |
 | `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.play_sound`, `gg.ui`'s or `gg.action`'s calls; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn` |
-| `script.error` | warn, once per script until it reloads: a tick failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the tick failed with |
+| `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |
 | `mod.bad`, `mod.unreadable`, `mod.wrong_game`, `mod.ungranted` | a mod's refusals, as above |
 | `mod.unprinted` | warn: a mod printed past 32 lines in a second of ticks |

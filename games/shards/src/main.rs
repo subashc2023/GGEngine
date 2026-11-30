@@ -436,7 +436,7 @@ impl Layer for Shards {
         let (player, sounds, was) = (*player, *sounds, *menu);
         // Whether the menu opens or closes, and what's chosen in it.
         let (mut toggled, mut chosen) = (false, None);
-        actions.event(event, |change| match (*menu, change) {
+        actions.event_shared(cx, event, |change| match (*menu, change) {
             (_, Change::Pressed(Act::Menu)) => toggled = true,
             (None, Change::Axis2(Act::Steer, heading)) => {
                 commands.push(Command::Steer { player, heading });

@@ -164,7 +164,7 @@ fn a_script_that_fails_for_one_entity_runs_on_for_the_others() {
 fn scripts_go_without_what_would_run_otherwise_on_another_platform_or_in_another_run() {
     let dir = Scratch::new("luau-sandbox");
     let script = "return gg.declare(\"Gone\", {\n\
-            removed = os == nil and debug == nil and collectgarbage == nil and gcinfo == nil\n\
+            stripped = os == nil and debug == nil and collectgarbage == nil and gcinfo == nil\n\
                 and getfenv == nil and setfenv == nil and loadstring == nil and require == nil\n\
                 and newproxy == nil,\n\
             random = math.random ~= nil and math.randomseed == nil and vector.angle == nil,\n\
@@ -174,7 +174,7 @@ fn scripts_go_without_what_would_run_otherwise_on_another_platform_or_in_another
         })\n";
     let (cx, _host) = loaded(&dir, &[("scripts/gone.luau", script)]);
     let world = cx.world();
-    assert_eq!(default(world, "Gone", "removed"), Some(Value::Bool(true)));
+    assert_eq!(default(world, "Gone", "stripped"), Some(Value::Bool(true)));
     assert_eq!(default(world, "Gone", "random"), Some(Value::Bool(true)));
     let sin = default(world, "Gone", "sin");
     assert_eq!(sin, Some(Value::F64(libm::sin(1.2345))));
@@ -326,14 +326,14 @@ fn a_reload_runs_from_the_next_tick_its_components_keeping_the_fields_it_keeps()
     host.run(cx.world_mut());
     let steps = |cx: &Context| cx.world().get::<Mover>(mover).expect("a mover").steps;
     assert_eq!(steps(&cx), 55);
-    // `gone` is dropped, `on` changed kind, and `added` is added. `by` now sorts second, where the
+    // `gone` is dropped, `on` changed kind, and `ahead` is added. `by` now sorts second, where the
     // other script's handle must find it.
-    let fields = "by = 2, on = 7, added = vector.create(1, 2, 3)";
+    let fields = "by = 2, on = 7, ahead = vector.create(1, 2, 3)";
     reload(&mut cx, stepper(100, fields)).expect("reloaded");
     let world = cx.world();
     let spun = world.get_field(mover, "Step", "").expect("a stepper");
     let expected = Value::Struct(vec![
-        ("added".into(), Value::Vec3(Vec3::new(1.0, 2.0, 3.0))),
+        ("ahead".into(), Value::Vec3(Vec3::new(1.0, 2.0, 3.0))),
         ("by".into(), Value::F64(5.0)),
         ("on".into(), Value::F64(7.0)),
     ]);
@@ -481,10 +481,10 @@ fn what_comes_back_from_before_a_reload_holds_its_fields_as_they_are_now() {
     log.apply_all(world, vec![delete]).expect("deleted");
     let mut stack = crate::layer::Stack::default();
     stack.play(&mut cx, 0);
-    reload(&mut cx, stepper(1, "by = 1, added = true")).expect("reloaded");
+    reload(&mut cx, stepper(1, "by = 1, ahead = true")).expect("reloaded");
     assert_eq!(stack.stop(&mut cx), Some(0));
     let expected = Value::Struct(vec![
-        ("added".into(), Value::Bool(true)),
+        ("ahead".into(), Value::Bool(true)),
         ("by".into(), Value::F64(4.0)),
     ]);
     let step = |world: &World, entity| world.get_field(entity, "Step", "").expect("a stepper");
@@ -1510,4 +1510,200 @@ fn the_handles_of_fields_are_the_same_whatever_a_vm_made_before() {
     );
     assert!(afresh.is_some());
     assert_eq!(afresh, after);
+}
+
+/// Keeps count of `Life`'s hooks, on one entity.
+const TALLY: &str = "return gg.declare(\"Tally\", {\n\
+        starts = 0, ends = 0, worth = 0, at = vector.create(0, 0, 0), alive = true,\n\
+    })\n";
+
+/// Counts its `added` and `removed` on the tally, with what `removed` is given, and its entity's
+/// ticks in the mover's steps.
+const LIFE: &str = r#"
+local Mover = gg.component("Mover")
+local Tally = gg.component("Tally")
+local Life = gg.declare("Life", { worth = 3 })
+
+local function tally()
+    return gg.each("Tally")[1]
+end
+
+function Life.added(entity)
+    local tally = tally()
+    tally[Tally.starts] = tally[Tally.starts] + 1
+    entity[Mover.steps] = entity[Mover.steps] + 100
+end
+
+function Life.removed(entity, last)
+    local tally = tally()
+    tally[Tally.ends] = tally[Tally.ends] + 1
+    tally[Tally.worth] = tally[Tally.worth] + last[Life.worth]
+    tally[Tally.at] = last.position
+    tally[Tally.alive] = gg.alive(entity)
+end
+
+function Life.tick(entity, dt)
+    entity[Mover.steps] = entity[Mover.steps] + 1
+end
+
+return Life
+"#;
+
+/// Runs `between`, as a layer's code would, then `host`'s scripts.
+fn tick_with(cx: &mut Context, host: &mut Scripts, between: impl FnOnce(&mut World)) {
+    between(cx.world_mut());
+    host.run(cx.world_mut());
+}
+
+/// The tally's counts: `starts`, `ends`, `worth`.
+fn tallied(world: &World) -> [f64; 3] {
+    let ledger = world.entities(Some("Tally")).expect("declared").next();
+    let ledger = ledger.expect("a tally");
+    ["starts", "ends", "worth"].map(|field| match world.get_field(ledger, "Tally", field) {
+        Ok(Value::F64(x)) => x,
+        other => panic!("a number, not {other:?}"),
+    })
+}
+
+#[test]
+fn added_runs_once_for_each_entity_and_removed_once_its_started_component_leaves() {
+    let dir = Scratch::new("luau-hooks");
+    let scripts = [("scripts/tally.luau", TALLY), ("scripts/life.luau", LIFE)];
+    let (mut cx, mut host) = loaded(&dir, &scripts);
+    let world = cx.world_mut();
+    let ledger = world.spawn(());
+    world.add_default(ledger, "Tally").expect("added");
+    let at = |translation| crate::Transform {
+        translation,
+        ..crate::Transform::IDENTITY
+    };
+    let parent = world.spawn(at(DVec3::new(10.0, 0.0, 0.0)));
+    let child = world.spawn((Mover::new(), at(DVec3::new(1.0, 2.0, 3.0))));
+    world.set_parent(child, Some(parent)).expect("both alive");
+    // Given its component outside a tick, as a scene's load gives it.
+    world.add_default(child, "Life").expect("added");
+    world
+        .set_field(child, "Life", "worth", &Value::F64(5.0))
+        .expect("set");
+    let steps = |world: &World, entity| world.get::<Mover>(entity).expect("a mover").steps;
+    tick_with(&mut cx, &mut host, |_| {});
+    tick_with(&mut cx, &mut host, |_| {});
+    assert_eq!(steps(cx.world(), child), 102, "added once, then each tick");
+    assert_eq!(tallied(cx.world()), [1.0, 0.0, 0.0]);
+
+    // Its parent despawned takes it too, and its script's next pass hears of it.
+    tick_with(&mut cx, &mut host, |world| {
+        world.despawn(parent).expect("alive")
+    });
+    let world = cx.world();
+    assert_eq!(tallied(world), [1.0, 1.0, 5.0]);
+    let at = world.get_field(ledger, "Tally", "at").expect("a tally");
+    assert_eq!(
+        at,
+        Value::Vec3(Vec3::new(11.0, 2.0, 3.0)),
+        "where it was in the world"
+    );
+    let alive = world.get_field(ledger, "Tally", "alive").expect("a tally");
+    assert_eq!(alive, Value::Bool(false));
+
+    // Taken away from a live entity, then given again: `removed`, then `added` again.
+    let world = cx.world_mut();
+    let kept = world.spawn(Mover::new());
+    world.add_default(kept, "Life").expect("added");
+    tick_with(&mut cx, &mut host, |_| {});
+    tick_with(&mut cx, &mut host, |world| {
+        world.remove_named(kept, "Life").expect("had it")
+    });
+    assert_eq!(tallied(cx.world()), [2.0, 2.0, 8.0]);
+    let alive = cx
+        .world()
+        .get_field(ledger, "Tally", "alive")
+        .expect("a tally");
+    assert_eq!(alive, Value::Bool(true));
+    tick_with(&mut cx, &mut host, |world| {
+        world.add_default(kept, "Life").expect("added")
+    });
+    assert_eq!(tallied(cx.world()), [3.0, 2.0, 8.0]);
+
+    // Given and taken before its script's pass: never started, so neither hook runs.
+    tick_with(&mut cx, &mut host, |world| {
+        let brief = world.spawn(Mover::new());
+        world.add_default(brief, "Life").expect("added");
+        world.despawn(brief).expect("alive");
+    });
+    assert_eq!(tallied(cx.world()), [3.0, 2.0, 8.0]);
+    // Despawned, as a layer's code does.
+    tick_with(&mut cx, &mut host, |world| {
+        world.despawn(kept).expect("alive")
+    });
+    assert_eq!(tallied(cx.world()), [3.0, 3.0, 11.0]);
+    // A clear forgets what the hooks await, so nothing is `removed`, and the new tally counts from
+    // nothing.
+    let again = cx.world_mut().spawn(Mover::new());
+    cx.world_mut().add_default(again, "Life").expect("added");
+    tick_with(&mut cx, &mut host, |_| {});
+    tick_with(&mut cx, &mut host, |world| {
+        world.clear();
+        let ledger = world.spawn(());
+        world.add_default(ledger, "Tally").expect("added");
+    });
+    assert_eq!(tallied(cx.world()), [0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn what_hooks_await_is_kept_by_copies_and_saves() {
+    let dir = Scratch::new("luau-hooks-saved");
+    let scripts = [("scripts/tally.luau", TALLY), ("scripts/life.luau", LIFE)];
+    let (mut cx, mut host) = loaded(&dir, &scripts);
+    let world = cx.world_mut();
+    world
+        .register_saved::<crate::ecs::Gone>()
+        .expect("registered");
+    world
+        .register_saved::<crate::ecs::Started>()
+        .expect("registered");
+    let ledger = world.spawn(());
+    world.add_default(ledger, "Tally").expect("added");
+    let [going, staying] = [world.spawn(Mover::new()), world.spawn(Mover::new())];
+    for entity in [going, staying] {
+        world.add_default(entity, "Life").expect("added");
+    }
+    tick_with(&mut cx, &mut host, |_| {});
+    // Gone after the scripts ran, so the next pass hears of it.
+    let world = cx.world_mut();
+    world
+        .set_field(going, "Life", "worth", &Value::F64(7.0))
+        .expect("set");
+    world.despawn(going).expect("alive");
+    let mut text = String::new();
+    cx.world().save_whole(&mut text).expect("saved");
+    let mut copy = cx.world().clone();
+    let mut loaded = cx.world().clone();
+    loaded
+        .load_whole(text.lines().enumerate(), true)
+        .expect("loads");
+    for world in [cx.world_mut(), &mut copy, &mut loaded] {
+        host.run(world);
+        assert_eq!(
+            tallied(world),
+            [2.0, 1.0, 7.0],
+            "no `added` again, and `removed` once"
+        );
+    }
+}
+
+#[test]
+fn a_hook_that_isn_t_a_function_or_a_field_named_as_one_is_refused() {
+    for (name, text) in [
+        (
+            "hook-number",
+            "local Hooked = gg.declare(\"Hooked\", {})\nHooked.added = 3\nreturn Hooked",
+        ),
+        (
+            "hook-field",
+            "return gg.declare(\"Hooked\", { removed = 1 })",
+        ),
+    ] {
+        assert_eq!(refused(name, text).code(), "script.bad", "{name}");
+    }
 }
