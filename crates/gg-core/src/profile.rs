@@ -1,15 +1,17 @@
-//! Tracy's zones, plots and frame marks, compiled out without the `tracy` feature. Zones are for
-//! work of about 10 µs or more, never one per item of a frame's content: that costs more than it
-//! measures.
+//! Tracy's zones, plots and frame marks, compiled out without the `tracy` feature.
 //!
-//! Each macro is defined twice, by gg-core's feature, so that gg-core decides for every caller.
-//! tracy-client's macros expand to `unsafe` blocks, sound for the literal names these take. rustc
-//! doesn't lint another crate's macro expansions, so callers that forbid `unsafe_code` compile.
+//! Zones are for work of about 10 µs or more. Never use one per item of a frame's content, because
+//! that costs more than it measures.
+//!
+//! Each macro is defined twice, once for each state of gg-core's feature, so that gg-core decides
+//! for every caller. tracy-client's macros expand to `unsafe` blocks. Those blocks are sound for
+//! the literal names these macros take. rustc doesn't lint another crate's macro expansions, so
+//! callers that forbid `unsafe_code` compile.
 
 use std::ffi::CStr;
 use std::fmt::Display;
 
-/// Whether zones reach Tracy: gg-core's `tracy` feature.
+/// Whether zones reach Tracy. gg-core's `tracy` feature sets it.
 pub const ENABLED: bool = cfg!(feature = "tracy");
 
 #[doc(hidden)]
@@ -21,7 +23,7 @@ pub use tracy_client as __tracy;
 pub struct Zone {
     #[cfg(feature = "tracy")]
     span: tracy_client::Span,
-    /// `!Send` and `!Sync`, as Tracy's zones are, so both builds accept the same code.
+    /// Makes the zone `!Send` and `!Sync` like Tracy's zones, so both builds accept the same code.
     #[cfg(not(feature = "tracy"))]
     _not_send: std::marker::PhantomData<*const ()>,
 }
@@ -41,8 +43,10 @@ impl Zone {
         }
     }
 
-    /// Shows `text` with the zone. Tracy copies it each time, so it's for a few times a tick at
-    /// most. Without the feature, it isn't formatted.
+    /// Shows `text` with the zone.
+    ///
+    /// Tracy copies the text each time, so call this a few times a tick at most. Without the
+    /// feature, `text` isn't formatted.
     pub fn text(&self, text: impl Display) {
         #[cfg(feature = "tracy")]
         self.span.emit_text(&text.to_string());
@@ -57,8 +61,10 @@ pub fn frame_mark() {
     tracy_client::frame_mark();
 }
 
-/// Starts a zone that ends as its guard drops. `let _zone = zone!();` names it after its function,
-/// and `zone!("wait for the GPU")` by a literal, as Tracy keeps every name.
+/// Starts a zone that ends when its guard drops.
+///
+/// `let _zone = zone!();` names the zone after its function. `zone!("wait for the GPU")` names it
+/// by a literal, because Tracy keeps every name.
 #[cfg(feature = "tracy")]
 #[macro_export]
 macro_rules! zone {
@@ -70,8 +76,10 @@ macro_rules! zone {
     };
 }
 
-/// Starts a zone that ends as its guard drops. `let _zone = zone!();` names it after its function,
-/// and `zone!("wait for the GPU")` by a literal, as Tracy keeps every name.
+/// Starts a zone that ends when its guard drops.
+///
+/// `let _zone = zone!();` names the zone after its function. `zone!("wait for the GPU")` names it
+/// by a literal, because Tracy keeps every name.
 #[cfg(not(feature = "tracy"))]
 #[macro_export]
 macro_rules! zone {
@@ -104,8 +112,10 @@ macro_rules! plot {
     }};
 }
 
-/// The name of some GPU work, such as a pass, from [`label!`](crate::label): its debug label, and
-/// with the feature its zone on Tracy's GPU timeline.
+/// The name of some GPU work, such as a pass, made by [`label!`](crate::label).
+///
+/// The name is the work's debug label. With the feature, it also names the work's zone on Tracy's
+/// GPU timeline.
 #[derive(Clone, Copy)]
 pub struct Label {
     name: &'static CStr,
@@ -164,7 +174,7 @@ macro_rules! label {
     }};
 }
 
-/// `name`, which ends in its only nul, as a C string.
+/// Converts `name`, which ends in its only nul, to a C string.
 #[doc(hidden)]
 pub const fn __c_name(name: &'static str) -> &'static CStr {
     match CStr::from_bytes_with_nul(name.as_bytes()) {
@@ -173,15 +183,17 @@ pub const fn __c_name(name: &'static str) -> &'static CStr {
     }
 }
 
-/// Tracy's timeline of one GPU queue, its zones timed by timestamps the GPU writes into queries.
+/// Tracy's timeline of one GPU queue. Timestamps the GPU writes into queries time its zones.
 pub struct GpuTimeline {
     #[cfg(feature = "tracy")]
     context: tracy_client::GpuContext,
 }
 
 impl GpuTimeline {
-    /// A timeline for a GPU whose clock read `timestamp` just now and ticks every `period`
-    /// nanoseconds. `None` without the feature, or past Tracy's 255 in a process.
+    /// Creates a timeline for a GPU whose clock read `timestamp` just now and ticks every `period`
+    /// nanoseconds.
+    ///
+    /// Returns `None` without the feature, or past Tracy's limit of 255 timelines in a process.
     pub fn new(name: &str, timestamp: i64, period: f32) -> Option<Self> {
         #[cfg(feature = "tracy")]
         {
@@ -197,8 +209,9 @@ impl GpuTimeline {
         }
     }
 
-    /// Begins a zone at the timestamp the GPU writes into `query`, which no zone awaiting its times
-    /// may hold.
+    /// Begins a zone at the timestamp the GPU writes into `query`.
+    ///
+    /// No zone that still awaits its times may hold `query`.
     pub fn begin(&self, label: Label, query: u16) {
         #[cfg(feature = "tracy")]
         self.context.begin_span(label.location, query);
@@ -222,7 +235,7 @@ impl GpuTimeline {
         let _ = (query, timestamp);
     }
 
-    /// Realigns the timeline with Tracy's clock against drift: the GPU's read `timestamp` just now.
+    /// Realigns the timeline with Tracy's clock against drift. The GPU read `timestamp` just now.
     pub fn sync(&self, timestamp: i64) {
         #[cfg(feature = "tracy")]
         self.context.sync_gpu_time(timestamp);

@@ -18,9 +18,12 @@ const CONNECT: Duration = Duration::from_secs(2);
 /// How long each following `logs` waits for events, in milliseconds.
 const FOLLOWING_MS: u64 = 1_000;
 
-/// Which game to call, how long to wait, the client name (the author of its edits), the
-/// capabilities to keep the connection to (`None`: all), and inside a project its manifest's path,
-/// whose games alone are reached.
+/// Which game to call, and how.
+///
+/// - How long to wait.
+/// - The client name, the author of its edits.
+/// - The capabilities to keep the connection to (`None`: all).
+/// - Inside a project, its manifest's path. Only that project's games are reached.
 #[derive(Clone)]
 pub(crate) struct Pick {
     pub(crate) pid: Option<u32>,
@@ -39,8 +42,10 @@ fn session_files(project: Option<&Path>) -> Result<Vec<(PathBuf, Session)>, Fail
     })
 }
 
-/// The sessions naming the project manifest at `manifest`, by canonical path: a game may name it
-/// in another form, as Windows' `\\?\`, or through a link. One naming no project is dropped.
+/// The sessions naming the project manifest at `manifest`, compared by canonical path.
+///
+/// A game may name the manifest in another form, like Windows' `\\?\`, or through a link. A
+/// session naming no project is dropped.
 fn scoped(sessions: Vec<(PathBuf, Session)>, manifest: &Path) -> Vec<(PathBuf, Session)> {
     let Ok(manifest) = fs::canonicalize(manifest) else {
         return Vec::new();
@@ -55,7 +60,7 @@ fn scoped(sessions: Vec<(PathBuf, Session)>, manifest: &Path) -> Vec<(PathBuf, S
         .collect()
 }
 
-/// The session files of each profile of `target`: cargo's, as `target/debug`, dx's, as
+/// The session files of each profile of `target`: cargo's, like `target/debug`, and dx's, like
 /// `target/x86_64-pc-windows-msvc/desktop-dev`.
 fn sessions_in(target: &Path) -> Vec<(PathBuf, Session)> {
     let dirs = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
@@ -67,8 +72,8 @@ fn sessions_in(target: &Path) -> Vec<(PathBuf, Session)> {
     sessions.collect()
 }
 
-/// Connects to `session`'s game; removes its file at `path` if the game ended (a crash or kill
-/// leaves it).
+/// Connects to `session`'s game. Removes its file at `path` if the game ended, because a crash or
+/// kill leaves the file.
 fn connect_to(
     path: &Path,
     session: &Session,
@@ -86,11 +91,13 @@ fn connect_to(
 }
 
 /// Connects to each of `sessions` ([`connect_to`]), warning of other API revisions
-/// ([`warn_protocol`]). A game failing otherwise than by ending is left out if another answers,
-/// its file kept: a kill's file may name a port another process now has, which mustn't fail every
+/// ([`warn_protocol`]).
+///
+/// A game that fails other than by ending is left out if another game answers, and its file is
+/// kept. A kill's file may name a port another process now has, and that mustn't fail every
 /// command.
 ///
-/// Fails as the first that failed, if none answered.
+/// If none answered, fails like the first that failed.
 fn answering(
     sessions: impl IntoIterator<Item = (PathBuf, Session)>,
     client: &str,
@@ -142,9 +149,11 @@ fn protocol_drift(session: &Session) -> Option<String> {
 
 /// Connects to the running game `pick` picks.
 ///
-/// Fails with `gg.no_game` if none runs, unless a `gg run` says why ([`runs::down`]:
-/// `gg.rebuilding`, `gg.build_failed`, `gg.waiting`, `gg.starting`);
-/// `gg.which_game` if several do; and as [`answering`] does.
+/// Fails with:
+/// - `gg.no_game` if none runs, unless a `gg run` says why ([`runs::down`]: `gg.rebuilding`,
+///   `gg.build_failed`, `gg.waiting`, `gg.starting`);
+/// - `gg.which_game` if several run;
+/// - like [`answering`].
 pub(crate) fn connect(pick: &Pick) -> Result<Client, Failure> {
     let picked = session_files(pick.project.as_deref())?
         .into_iter()
@@ -201,8 +210,8 @@ pub(crate) fn connect(pick: &Pick) -> Result<Client, Failure> {
     Ok(client)
 }
 
-/// The host of two peers of one lockstep session (host and joiner of one app): both apply its
-/// edits and patches. `None` for others.
+/// The host of two peers of one lockstep session, the host and joiner of one app. Both peers apply
+/// the session's edits and patches. `None` for other sessions.
 fn host_of(sessions: &[&Session]) -> Option<usize> {
     let [a, b] = sessions else {
         return None;
@@ -213,9 +222,9 @@ fn host_of(sessions: &[&Session]) -> Option<usize> {
 }
 
 /// Sends `method` with `params` to the game `pick` picks. A `quit` that no game answers ends the
-/// `gg run` waiting without one ([`runs::quit`]).
+/// `gg run` that waits without a game ([`runs::quit`]).
 ///
-/// Fails as the call does; a late answer says what the game waits for ([`waits`]).
+/// Fails like the call. A late answer says what the game waits for ([`waits`]).
 pub(crate) fn call(pick: &Pick, method: &str, params: Value) -> Result<Box<RawValue>, Failure> {
     let mut client = match connect(pick) {
         Ok(client) => client,
@@ -260,7 +269,7 @@ pub(crate) fn call(pick: &Pick, method: &str, params: Value) -> Result<Box<RawVa
     }
 }
 
-/// Whether `failure` leaves a call unanswered, which the game may have taken.
+/// Whether `failure` leaves a call unanswered. The game may still have taken such a call.
 fn unanswered(failure: &Failure) -> bool {
     matches!(failure.code.as_str(), "api.timeout" | "api.closed")
 }
@@ -270,8 +279,8 @@ fn new_key() -> String {
     format!("{:016x}", RandomState::new().hash_one(std::process::id()))
 }
 
-/// The last call that changed a game and went unanswered, which `gg retry` sends again: the
-/// method, its parameters and its key.
+/// The last call that changed a game and went unanswered: the method, its parameters and its key.
+/// `gg retry` sends it again.
 struct Unanswered {
     method: String,
     params: Value,
@@ -285,7 +294,7 @@ impl Unanswered {
         Ok(target.join(format!("gg-retry-{pid}.json")))
     }
 
-    /// Keeps it at `path`, removing beside it those of games that ended.
+    /// Keeps the call at `path`, and removes the calls beside it kept for games that ended.
     fn keep(&self, path: &Path) -> Result<(), Failure> {
         let kept = json!({"method": self.method, "params": self.params, "key": self.key});
         let written = fs::write(path, kept.to_string());
@@ -296,9 +305,11 @@ impl Unanswered {
         Ok(())
     }
 
-    /// Removes from `target` the calls kept for games with no session file there, which ended, but
-    /// the one at `kept`: no retry reaches them. Session files count by name, `<app>-<pid>.json`,
-    /// read or not, as another version of gg may not read them.
+    /// Removes from `target` the calls kept for games that ended, except the one at `kept`.
+    ///
+    /// A game ended if it has no session file there, and no retry reaches its call. Session files
+    /// count by name, `<app>-<pid>.json`, whether they read or not, because another version of gg
+    /// may not read them.
     fn prune(target: &Path, kept: &Path) {
         let names = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
         let profiles = names(target).flat_map(|dir| {
@@ -328,7 +339,7 @@ impl Unanswered {
         }
     }
 
-    /// The call kept at `path`, if one is, whole.
+    /// The call kept at `path`, if a whole one is kept.
     fn read(path: &Path) -> Option<Self> {
         let kept: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
         Some(Self {
@@ -339,16 +350,18 @@ impl Unanswered {
     }
 }
 
-/// Sends the picked game's last call that changed it and went unanswered again, with its key, so
-/// the game answers as it did rather than doing it again ([`gg_api::Request::key`]). Forgets it
-/// once answered. A game that ended takes it along.
+/// Sends again the picked game's last call that changed it and went unanswered.
+///
+/// The call goes with its key, so the game answers as it did instead of doing the call again
+/// ([`gg_api::Request::key`]). The call is forgotten once answered. A game that ended takes the
+/// call with it.
 ///
 /// Fails with:
-/// - `gg.no_retry` if none of the game's is kept;
+/// - `gg.no_retry` if none of the game's calls is kept;
 /// - `gg.no_keys` for a game of an older engine, which ignores keys;
-/// - `api.forgotten` if the game no longer keeps its answer, having answered 64 keyed calls
-///   since: it did nothing;
-/// - as the call does, `api.timeout` keeping it for another retry.
+/// - `api.forgotten` if the game no longer keeps its answer, because it has answered 64 keyed
+///   calls since; the game did nothing;
+/// - like the call; `api.timeout` keeps the call for another retry.
 pub(crate) fn retry(pick: &Pick) -> Result<Box<RawValue>, Failure> {
     let mut client = connect(pick)?;
     let (pid, app) = (client.welcome().pid, client.welcome().app.clone());
@@ -374,9 +387,11 @@ pub(crate) fn retry(pick: &Pick) -> Result<Box<RawValue>, Failure> {
     answered.map_err(|failure| waits(pick, &kept.method, failure))
 }
 
-/// The API's `Shown` for `given`: a unit variant's name, as `roughness`, stays a string; any other
-/// string is an image's debug name, as `view depth`, and becomes `{"image": NAME}`; an object of
-/// an `image` alone is kept.
+/// The API's `Shown` for `given`.
+///
+/// - A unit variant's name, like `roughness`, stays a string.
+/// - Any other string is an image's debug name, like `view depth`, and becomes `{"image": NAME}`.
+/// - An object of only an `image` is kept.
 ///
 /// Fails with `gg.args` for an empty name, one over [`gg_api::MOST_IMAGE_NAME`] bytes, or
 /// anything else.
@@ -402,10 +417,13 @@ pub(crate) fn shown(given: &Value) -> Result<Value, Failure> {
     Ok(json!({"image": name}))
 }
 
-/// Captures with `params` once per show of `shows` ([`shown`]'s). Several are all of one world:
-/// one connection, the game paused if it plays, resumed after. Each answer is a `Captured`.
+/// Captures with `params` once per show of `shows` ([`shown`]'s). Each answer is a `Captured`.
 ///
-/// Fails as the call does; the first capture that fails, or else `resume`; none follows it.
+/// Several captures are all of one world: they share one connection, and the game is paused if it
+/// plays and resumed after.
+///
+/// Fails like the call: with the first capture that fails, or else with `resume`. No capture
+/// follows a failed one.
 pub(crate) fn captures(
     pick: &Pick,
     params: Value,
@@ -451,9 +469,11 @@ pub(crate) fn joined(answers: &[Box<RawValue>]) -> String {
     format!("[{}]", answers.join(","))
 }
 
-/// `failure`, `method`'s, with what the game waits for (its `ping` says, on a new connection) if
-/// it's `api.timeout` and a stopped script, file dialog, window menu or load holds the main
-/// thread, not a hang; else as it is.
+/// `failure`, `method`'s, saying what the game waits for when its main thread is held.
+///
+/// It says so only for `api.timeout`, when a stopped script, file dialog, window menu or load holds
+/// the main thread, not a hang. The game's `ping`, on a new connection, says what it waits for. Any
+/// other failure is returned as it is.
 pub(crate) fn waits(pick: &Pick, method: &str, failure: Failure) -> Failure {
     if failure.code != "api.timeout" {
         return failure;
@@ -479,10 +499,10 @@ pub(crate) fn waits(pick: &Pick, method: &str, failure: Failure) -> Failure {
     Failure::new(failure.code, message)
 }
 
-/// The running games, of the project at `project` alone: session fields, frames run, and what each
+/// The running games, only of the project at `project`: session fields, frames run, and what each
 /// waits for.
 ///
-/// Fails as [`answering`] does, and as a game's ping fails.
+/// Fails like [`answering`], and like a game's ping.
 pub(crate) fn sessions(project: Option<&Path>) -> Result<Value, Failure> {
     let mut games = Vec::new();
     for (session, mut client) in answering(session_files(project)?, "gg", None)? {
@@ -502,11 +522,12 @@ pub(crate) fn sessions(project: Option<&Path>) -> Result<Value, Failure> {
     Ok(Value::Array(games))
 }
 
-/// Prints the game's events at `level` and above, as JSON log lines, oldest first up to the last
-/// logged at the first answer; with `follow`, then each as logged, until the game or stdout ends,
-/// as with `head`.
+/// Prints the game's events at `level` and above, as JSON log lines.
 ///
-/// Fails as [`connect`] and the calls do, but not for the game ending while it follows.
+/// It prints oldest first, up to the last event logged at the first answer. With `follow`, it then
+/// prints each event as it's logged, until the game ends or stdout ends, as with `head`.
+///
+/// Fails like [`connect`] and the calls, except for the game ending while it follows.
 pub(crate) fn logs(pick: &Pick, level: &str, follow: bool) -> Result<(), Failure> {
     let mut client = connect(pick)?;
     let mut read: LogEvents = client.call_as("logs", json!({"level": level}))?;
@@ -538,7 +559,8 @@ pub(crate) fn logs(pick: &Pick, level: &str, follow: bool) -> Result<(), Failure
     }
 }
 
-/// Prints `read`'s events; whether stdout took them, as it doesn't after a `head` ends.
+/// Prints `read`'s events, and returns whether stdout took them. Stdout doesn't after a `head`
+/// ends.
 fn printed(read: &LogEvents) -> bool {
     let mut out = std::io::stdout().lock();
     (read.events.iter()).all(|event| writeln!(out, "{}", event.get()).is_ok())
@@ -575,7 +597,7 @@ pub(crate) fn trimmed(mut event: Map<String, Value>) -> Value {
     Value::Object(event)
 }
 
-/// The latest log in `dir` of process `pid`, as the OS may reuse an ID.
+/// The latest log in `dir` of process `pid`. The latest, because the OS may reuse an ID.
 pub(crate) fn log_of(dir: &Path, pid: u32) -> Option<PathBuf> {
     let ending = format!("-{pid}.jsonl");
     let logs = fs::read_dir(dir).into_iter().flatten().flatten();
@@ -597,8 +619,8 @@ mod tests {
 
     use super::*;
 
-    /// An unanswered call kept for `gg retry` reads back whole, apart for each game; a file that
-    /// isn't one reads as none.
+    /// An unanswered call kept for `gg retry` reads back whole, in a separate file for each game.
+    /// A file that isn't one reads as none.
     #[test]
     fn an_unanswered_call_is_kept_whole() {
         let dir = std::env::temp_dir().join(format!("gg-retry-{}", std::process::id()));
@@ -629,14 +651,14 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Keeping a call removes those kept for games that ended, whose session files are gone, but
-    /// not a running game's.
+    /// Keeping a call removes the calls kept for games that ended, except a running game's. A game
+    /// that ended has no session file.
     #[test]
     fn keeping_a_call_removes_those_of_games_that_ended() {
         let target = std::env::temp_dir().join(format!("gg-retry-pruned-{}", std::process::id()));
         let sessions = target.join("debug").join("sessions");
         write_session(&sessions, 7, None);
-        // A session file this gg can't read, as another version's, counts too.
+        // A session file this gg can't read, like another version's, counts too.
         fs::write(sessions.join("sandbox-6.json"), "{}").expect("written");
         let kept = |pid: u32| target.join(format!("gg-retry-{pid}.json"));
         for pid in [6, 7, 8] {
@@ -722,7 +744,7 @@ mod tests {
         assert!(none.is_empty());
     }
 
-    /// Two peers of one lockstep session go through the host; other games are a choice.
+    /// Two peers of one lockstep session are reached through the host. Other games are a choice.
     #[test]
     fn a_lockstep_sessions_peers_alone_are_reached_through_the_host() {
         let session = |pid: u32, app: &str, player: Option<u8>| Session {
@@ -758,7 +780,8 @@ mod tests {
         }
     }
 
-    /// A game of another tool API revision, or none (an older engine), is told, naming both.
+    /// A game of another tool API revision, or of none (an older engine), is told. The message
+    /// names both revisions.
     #[test]
     fn a_game_of_another_revision_of_the_tool_api_is_told() {
         let session = |protocol| Session {
@@ -791,7 +814,7 @@ mod tests {
         );
     }
 
-    /// Serves `hello` on the loopback, refusing a token but `token` with `api.unauthorized`.
+    /// Serves `hello` on the loopback. It refuses any token except `token` with `api.unauthorized`.
     fn serving(token: &'static str) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = listener.local_addr().expect("its address");
@@ -820,9 +843,9 @@ mod tests {
         address
     }
 
-    /// A game failing otherwise than by ending, as a kill's file naming another game's port, is
-    /// left out while another answers, its file kept; alone, its failure is the command's. An
-    /// ended game goes, with its file.
+    /// A game that fails other than by ending is left out while another answers, and its file is
+    /// kept. An example is a kill's file naming another game's port. With no other game, its
+    /// failure is the command's. An ended game goes, with its file.
     #[test]
     fn a_session_that_fails_fails_a_command_only_if_no_other_answers() {
         let dir = std::env::temp_dir().join(format!("gg-answering-{}", std::process::id()));
@@ -869,8 +892,8 @@ mod tests {
         assert!(none.is_empty());
     }
 
-    /// A variant's name stays a string, any other is an image's; an empty or long name, or a
-    /// non-name, is refused.
+    /// A variant's name stays a string, and any other name is an image's. An empty or long name,
+    /// or a non-name, is refused.
     #[test]
     fn a_show_is_a_variant_or_an_images_name() {
         for (given, want) in [
@@ -902,8 +925,8 @@ mod tests {
         }
     }
 
-    /// The requests a game `paused` or not gets from [`captured_together`], and the result; it
-    /// fails its capture of `fail`.
+    /// The requests a game gets from [`captured_together`], and the result. The game is `paused`
+    /// or not, and fails its capture of `fail`.
     fn together(
         paused: bool,
         fail: Option<&str>,
@@ -933,8 +956,8 @@ mod tests {
         (got, result)
     }
 
-    /// Several captures of a playing game pause it and resume it after, or after one fails; of a
-    /// paused game, they leave it paused.
+    /// Several captures of a playing game pause it, then resume it after they finish or after one
+    /// fails. Several captures of a paused game leave it paused.
     #[test]
     fn several_captures_are_taken_paused_and_the_game_resumes_if_it_played() {
         let (got, result) = together(false, None);

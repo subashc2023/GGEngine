@@ -1,5 +1,7 @@
-//! The Entities panel: a row per entity, as a list of those with one component or as the tree of
-//! all. A frame finds only the rows in view.
+//! The Entities panel: a row per entity.
+//!
+//! The rows are a list of the entities with one component, or the tree of all entities. A frame
+//! finds only the rows in view.
 
 use std::collections::HashSet;
 use std::mem;
@@ -10,14 +12,16 @@ use super::inspected::Inspected;
 use super::{DELETE, DUPLICATE, FRAME, Inspector, Pass, RENAME, Renaming, empty};
 use crate::EntityId;
 
-/// An entity's row dragged, as egui's drag and drop holds it. Dropped on a row, it becomes that
-/// entity's child; below the rows, a root.
+/// An entity's row dragged, as egui's drag and drop holds it.
+///
+/// Dropped on a row, the entity becomes that row's entity's child. Dropped below the rows, it
+/// becomes a root.
 struct Moved(EntityId);
 
 /// The side of the header's glyphs, in points.
 const GLYPH: f32 = 12.0;
 
-/// A glyph of the header's buttons, painted, as neither Inter nor egui's fonts have it.
+/// A glyph of the header's buttons, painted because neither Inter nor egui's fonts have it.
 #[derive(Clone, Copy)]
 enum Glyph {
     /// A magnifier.
@@ -49,8 +53,9 @@ impl Glyph {
     }
 }
 
-/// A square button showing `glyph`, as tall as one with text, so that the header leaves the
-/// component filter the room a text button's padding would take.
+/// A square button showing `glyph`, as tall as one with text.
+///
+/// Being square, it leaves the component filter the room a text button's padding would take.
 fn glyph_button(ui: &mut egui::Ui, glyph: Glyph) -> egui::Response {
     let atom = egui::Atom::paint(egui::Vec2::splat(GLYPH), move |ui, args| {
         glyph.paint(ui.painter(), args.rect, args.fallback_text_color);
@@ -64,29 +69,33 @@ fn glyph_button(ui: &mut egui::Ui, glyph: Glyph) -> egui::Response {
 }
 
 impl Inspector {
-    /// The Entities panel: a one-row header, a row per entity listed or in the tree (only those in
-    /// view drawn), and the leftover space below.
+    /// Draws the Entities panel.
+    ///
+    /// The panel has a one-row header, a row per entity listed or in the tree, and the leftover
+    /// space below. Only the rows in view are drawn.
     ///
     /// - The space unpicks on a click, makes a root from its context menu, and makes a root of a
     ///   row dropped on it.
-    /// - The header has the magnifier (opens [`find_field`](Self::find_field) in place of the
-    ///   rest), the component filter, the count, and, for the tree, Collapse All and the + menu.
+    /// - The header has the magnifier, the component filter, the count, and, for the tree,
+    ///   Collapse All and the + menu. The magnifier opens [`find_field`](Self::find_field) in place
+    ///   of the rest.
     /// - While the panel has the keys, they frame, rename and delete the entity picked.
     ///
-    /// Operations from its menus, keys and drags, and what its window's input says of edits, go in
-    /// `pass`.
+    /// Operations from its menus, keys and drags go in `pass`. So does what its window's input says
+    /// of edits.
     pub(super) fn entities(&mut self, world: &dyn Inspected, ui: &mut egui::Ui, pass: &mut Pass) {
         pass.cues.read(ui.ctx());
         let (operations, saves) = (&mut pass.operations, &mut pass.saves);
         self.take_keys(world, ui, operations);
-        // The rename of an entity no longer picked is left, as Escape leaves it.
+        // Leaves the rename of an entity no longer picked, like Escape does.
         if (self.renaming.as_ref()).is_some_and(|renaming| self.picked != Some(renaming.id)) {
             self.renaming = None;
         }
         if let Some(waiting) = world.waiting() {
             ui.label(waiting);
         }
-        // Counted before the header picks a component, whose count the rows take below.
+        // Counted before the header picks a component. The rows below take the picked component's
+        // count.
         let counted = world.count(self.with.as_deref());
         ui.horizontal(|ui| {
             if self.finding {
@@ -122,7 +131,7 @@ impl Inspector {
         };
         let height = ui.spacing().interact_size.y;
         let scroll = egui::ScrollArea::vertical();
-        // The row a click with Shift held picks the rows up to, from the active pick's.
+        // A Shift click's row. The click picks the rows from the active pick's row up to it.
         let mut ranged = None;
         if self.with.is_some() {
             scroll.show_rows(ui, height, count, |ui, shown| {
@@ -162,8 +171,10 @@ impl Inspector {
         });
     }
 
-    /// The Find field and its ×, in place of the rest of the header, taking the keys as it opens.
-    /// Each Enter finds the next match ([`find`](Self::find)); × and Escape close and empty it.
+    /// Draws the Find field and its × in place of the rest of the header.
+    ///
+    /// The field takes the keys as it opens. Each Enter finds the next match
+    /// ([`find`](Self::find)). × and Escape close and empty the field.
     fn find_field(&mut self, world: &dyn Inspected, ui: &mut egui::Ui) {
         let right = egui::Layout::right_to_left(egui::Align::Center);
         ui.with_layout(right, |ui| {
@@ -187,7 +198,9 @@ impl Inspector {
         });
     }
 
-    /// The component filter, or All as a tree. Fills the room left in `ui`, text cut short.
+    /// Draws the component filter, or All as a tree.
+    ///
+    /// It fills the room left in `ui`, with its text cut short.
     fn with_menu(&mut self, world: &dyn Inspected, ui: &mut egui::Ui) {
         egui::ComboBox::from_id_salt("entities with")
             .width(ui.available_width())
@@ -206,8 +219,10 @@ impl Inspector {
             .on_hover_text("Lists all the entities, as a tree, or those with the component picked");
     }
 
-    /// The header's right end: the + menu (an empty root, or child of the live picked entity) and,
-    /// for the tree, Collapse All. Creates go in `operations`.
+    /// Draws the header's right end.
+    ///
+    /// It holds the + menu and, for the tree, Collapse All. The + menu creates an empty root, or an
+    /// empty child of the live picked entity. Creates go in `operations`.
     fn header(&mut self, world: &dyn Inspected, ui: &mut egui::Ui, operations: &mut Vec<Command>) {
         let live = self.picked.filter(|&id| world.alive(id) == Some(true));
         let config = egui::menu::MenuConfig::new().style(crate::menu_style);
@@ -236,19 +251,23 @@ impl Inspector {
         }
     }
 
-    /// Draws `id`'s row; in the tree, at `depth` after an arrow that shows and hides its
-    /// children's rows. While renamed, the name's field replaces the label.
+    /// Draws `id`'s row.
     ///
-    /// The label, across the row:
-    /// - A click picks it alone; Ctrl (Cmd on macOS) adds or removes it; Shift returns its ID, for
-    ///   the rows from the active pick's to it to be picked.
+    /// In the tree, the row sits at `depth`, after an arrow that shows and hides its children's
+    /// rows. While the entity is renamed, the name's field replaces the label.
+    ///
+    /// The label spans the row:
+    ///
+    /// - A click picks only it. Ctrl (Cmd on macOS) adds or removes it. Shift returns its ID, so
+    ///   the rows from the active pick's to it get picked.
     /// - A double click also frames it.
     /// - Dropping another row on it makes that entity its child.
     /// - Its context menu has Frame in View (while a layer takes frames), Rename, Copy ID, Create
-    ///   Empty Child, Duplicate Entity, Move to Root (if not a root), Delete Entity (operations go
-    ///   in `operations`) and, where `world` saves prefabs, Save as Prefab (the entity goes in
-    ///   `saves`; it and its descendants are saved, linked in place). Frame in View, Duplicate and
-    ///   Delete act on every entity picked if it's one.
+    ///   Empty Child, Duplicate Entity, Move to Root (if not a root) and Delete Entity. Their
+    ///   operations go in `operations`.
+    /// - Where `world` saves prefabs, the menu also has Save as Prefab. The entity goes in
+    ///   `saves`. It and its descendants are saved, and linked in place.
+    /// - Frame in View, Duplicate and Delete act on every entity picked, if this entity is picked.
     fn row(
         &mut self,
         world: &dyn Inspected,
@@ -258,8 +277,8 @@ impl Inspector {
         operations: &mut Vec<Command>,
         saves: &mut Vec<EntityId>,
     ) -> Option<EntityId> {
-        // The entity's own ID, not its row's, so that a context menu open on it acts on it, not
-        // on the entity that comes to its row as rows change.
+        // Scoped by the entity's own ID, not its row's. So a context menu open on the entity acts
+        // on it, not on the entity that comes to its row as rows change.
         let scope = egui::UiBuilder::new().scope_id(ui.make_persistent_id(id));
         let mut ranged = None;
         ui.scope_builder(scope, |ui| {
@@ -273,10 +292,10 @@ impl Inspector {
                     return;
                 }
                 let picked = self.is_picked(id);
-                // One line, as the rows' paging takes each to be one tall.
+                // One line, because the rows' paging treats each row as one line tall.
                 let label = egui::Button::selectable(picked, row_label(world, id))
                     .wrap_mode(egui::TextWrapMode::Extend);
-                // One widget senses both: a drag-only one over it would take its clicks.
+                // One widget senses both, because a drag-only one over it would take its clicks.
                 let label = ui.with_layout(across, |ui| ui.add(label)).inner;
                 let label = label.interact(egui::Sense::drag());
                 label.dnd_set_drag_payload(Moved(id));
@@ -342,8 +361,10 @@ impl Inspector {
         ranged
     }
 
-    /// What Duplicate and Delete on `id`'s row act on: the picked entities not under another
-    /// picked, if `id` is picked; else `id` alone.
+    /// What Duplicate and Delete on `id`'s row act on.
+    ///
+    /// If `id` is picked, they act on the picked entities not under another picked one. Otherwise
+    /// they act only on `id`.
     fn acted(&self, world: &dyn Inspected, id: EntityId) -> Vec<EntityId> {
         match self.is_picked(id) {
             true => self.uppermost(world),
@@ -351,9 +372,10 @@ impl Inspector {
         }
     }
 
-    /// Shift click: picks `rows` (the panel's, in order) from the active pick's to `to`'s, `to`
-    /// active; or `to` alone if the active pick has no row, as under a closed row. `rows` is built
-    /// per click, so no frame pays for a list of all.
+    /// Handles a Shift click: picks `rows` from the active pick's row to `to`'s, with `to` active.
+    ///
+    /// `rows` are the panel's, in order. If the active pick has no row, such as under a closed row,
+    /// it picks only `to`. `rows` is built per click, so no frame pays for a list of all.
     fn pick_rows(&mut self, rows: &[EntityId], to: EntityId) {
         let at = |id: EntityId| rows.iter().position(|&row| row == id);
         let (Some(from), Some(end)) = (self.picked.and_then(at), at(to)) else {
@@ -367,9 +389,10 @@ impl Inspector {
         self.pick_all(range);
     }
 
-    /// The name field across the renamed entity's row, focused and all selected when first drawn.
-    /// Enter or a click elsewhere renames it if the name differs (into `operations`); Escape
-    /// leaves it.
+    /// Draws the name field across the renamed entity's row.
+    ///
+    /// When first drawn, the field is focused with all its text selected. Enter or a click
+    /// elsewhere renames the entity if the name differs (into `operations`). Escape leaves it.
     fn rename_field(
         &mut self,
         world: &dyn Inspected,
@@ -397,9 +420,13 @@ impl Inspector {
         }
     }
 
-    /// The panel takes the keys at a press in `ui` and loses them at a press elsewhere. While it
-    /// has them, no text field does and the active entity is alive: F frames the picked entities,
-    /// F2 renames the active one, Delete deletes them (into `operations`).
+    /// The panel takes the keys at a press in `ui` and loses them at a press elsewhere.
+    ///
+    /// While the panel has them, no text field has them, and the active entity is alive:
+    ///
+    /// - F frames the picked entities.
+    /// - F2 renames the active one.
+    /// - Delete deletes the picked entities (into `operations`).
     fn take_keys(&mut self, world: &dyn Inspected, ui: &egui::Ui, operations: &mut Vec<Command>) {
         // A tap's release in the same frame forgets where it pressed.
         let pressed = ui.input(|input| {
@@ -428,7 +455,9 @@ impl Inspector {
     }
 
     /// Asks the link to frame ([`InspectorLink::framed`](super::InspectorLink::framed)) the picked
-    /// entities if `id` is one, else `id`, picked alone.
+    /// entities.
+    ///
+    /// If `id` isn't picked, it first picks only `id`.
     fn frame(&mut self, id: EntityId) {
         if !self.is_picked(id) {
             self.pick(id);
@@ -436,8 +465,9 @@ impl Inspector {
         self.link.borrow_mut().frame = self.picked;
     }
 
-    /// Makes `id` the active pick (alone, unless it's already picked) and its row show the name
-    /// field.
+    /// Makes `id` the active pick, and makes its row show the name field.
+    ///
+    /// `id` becomes the only pick unless it's already picked.
     fn rename(&mut self, world: &dyn Inspected, id: EntityId) {
         match self.is_picked(id) {
             true => self.add(id),
@@ -451,9 +481,11 @@ impl Inspector {
         });
     }
 
-    /// A row dropped on `target` (a label or the space below the rows) becomes the last child of
-    /// `parent`, opening its row, or a root for `None` (into `operations`). Outlines `target`
-    /// while a row held over it would go there: not onto itself, a descendant or its parent.
+    /// Makes a row dropped on `target` the last child of `parent`, or a root for `None`.
+    ///
+    /// `target` is a label or the space below the rows. The drop opens `parent`'s row and goes in
+    /// `operations`. While a row is held over `target`, `target` is outlined if the row would go
+    /// there. A row doesn't go onto itself, a descendant or its parent.
     fn drop_on(
         &mut self,
         world: &dyn Inspected,
@@ -476,8 +508,9 @@ impl Inspector {
         }
     }
 
-    /// Indents a tree row to `depth` and draws `id`'s arrow, which shows and hides its children;
-    /// with none, equal space, so labels line up.
+    /// Indents a tree row to `depth` and draws `id`'s arrow, which shows and hides its children.
+    ///
+    /// With no children, it leaves equal space instead, so labels line up.
     fn arrow(&mut self, world: &dyn Inspected, ui: &mut egui::Ui, id: EntityId, depth: usize) {
         let size = egui::vec2(ui.spacing().indent, ui.spacing().interact_size.y);
         ui.add_space(depth as f32 * size.x);
@@ -489,7 +522,7 @@ impl Inspector {
         if arrow.clicked() && !self.expanded.remove(&id) {
             self.expanded.insert(id);
         }
-        // Where a collapsing header places its own.
+        // Placed where a collapsing header places its own icon.
         let (mut icon, _) = ui.spacing().icon_rectangles(rect);
         icon.set_center(egui::pos2(rect.left() + size.x / 2.0, rect.center().y));
         let openness = if self.expanded.contains(&id) {
@@ -500,8 +533,10 @@ impl Inspector {
         egui::collapsing_header::paint_default_icon(ui, openness, &arrow.with_new_rect(icon));
     }
 
-    /// Picks the entity whose ID is in the Find field (quoted, as a scene writes it, or not), else
-    /// the next [`named`] with the text. Opens its ancestors' rows; or says why none.
+    /// Picks the entity whose ID is in the Find field, or else the next [`named`] with the text.
+    ///
+    /// The ID may be quoted, as a scene writes it, or not. Opens the entity's ancestors' rows. If
+    /// no entity is found, says why.
     fn find(&mut self, world: &dyn Inspected) -> Result<(), String> {
         let text = self.find.trim().trim_matches('"');
         let id = match text.parse::<EntityId>() {
@@ -517,8 +552,9 @@ impl Inspector {
     }
 }
 
-/// The next entity after `after`, in query order and wrapping, whose name has `text`, ignoring
-/// case; `None` if none does.
+/// The next entity after `after` whose name has `text`, ignoring case.
+///
+/// The search is in query order and wraps. `None` if no name has `text`.
 fn named(world: &dyn Inspected, text: &str, after: Option<EntityId>) -> Option<EntityId> {
     let text = text.to_lowercase();
     let ids = world.page(None, 0..world.count(None).ok()?);
@@ -530,8 +566,10 @@ fn named(world: &dyn Inspected, text: &str, after: Option<EntityId>) -> Option<E
 }
 
 /// Whether making `moved` the last child of `parent` (a root for `None`) changes its parent and
-/// makes no cycle. The walk up stops at an ancestor met again, which a hierarchy built from reads
-/// at two moments may hold.
+/// makes no cycle.
+///
+/// The walk up stops at an ancestor met again. A hierarchy built from reads at two moments may
+/// hold such a loop.
 fn moves(world: &dyn Inspected, moved: EntityId, parent: Option<EntityId>) -> bool {
     if world.parent(moved) == parent {
         return false;
@@ -547,10 +585,12 @@ fn moves(world: &dyn Inspected, moved: EntityId, parent: Option<EntityId>) -> bo
     true
 }
 
-/// The tree's rows: the roots in [`World::roots`]' order, each open one followed by its open
-/// descendants, depth first in children's order. Only open roots' rows are listed and only the
-/// page in view found, so a frame costs a few steps a table, one per open root, per row under
-/// one, and per page row: never one per root.
+/// The tree's rows.
+///
+/// The roots come in [`World::roots`]' order. Each open root is followed by its open descendants,
+/// depth first in children's order. Only open roots' rows are listed, and only the page in view
+/// is found. So a frame costs a few steps a table, one per open root, one per row under an open
+/// root, and one per page row. It never costs one per root.
 ///
 /// [`World::roots`]: crate::World::roots
 pub(super) struct Tree {
@@ -563,7 +603,7 @@ pub(super) struct Tree {
 }
 
 impl Tree {
-    /// The tree of `world`; `expanded` holds the open rows' entity IDs.
+    /// The tree of `world`. `expanded` holds the open rows' entity IDs.
     pub(super) fn new(world: &dyn Inspected, expanded: &HashSet<EntityId>) -> Self {
         let open = expanded
             .iter()
@@ -587,7 +627,7 @@ impl Tree {
         shown: Range<usize>,
     ) -> Vec<(EntityId, usize)> {
         let places: Vec<Place> = shown.map(|row| locate(row, &self.spans)).collect();
-        // The page's roots are adjacent among the roots: one query.
+        // The page's roots are adjacent among the roots, so one query finds them.
         let mut at = places.iter().filter_map(|place| match *place {
             Place::Root(at) => Some(at),
             Place::Under(..) => None,
@@ -612,9 +652,10 @@ impl Tree {
     }
 }
 
-/// The rows under `root`: its descendants with depths, depth first, as far down as `expanded`
-/// holds their parents. An entity that is its own ancestor (a hierarchy built from reads at two
-/// moments may hold one) isn't opened again.
+/// The rows under `root`: its descendants with depths, depth first.
+///
+/// The rows go as far down as `expanded` holds their parents. An entity that is its own ancestor
+/// isn't opened again. A hierarchy built from reads at two moments may hold one.
 fn descendants(
     world: &dyn Inspected,
     expanded: &HashSet<EntityId>,
@@ -645,8 +686,10 @@ enum Place {
     Under(usize, usize),
 }
 
-/// Where row `row` is. `spans` are each open root's place among the roots and its row count; its
-/// rows follow it and push later roots down.
+/// Where row `row` is.
+///
+/// `spans` are each open root's place among the roots and its row count. An open root's rows
+/// follow it and push later roots down.
 fn locate(row: usize, spans: &[(usize, usize)]) -> Place {
     // How many rows under open roots come before.
     let mut before = 0;
@@ -663,9 +706,10 @@ fn locate(row: usize, spans: &[(usize, usize)]) -> Place {
     Place::Root(row - before)
 }
 
-/// What `id`'s row says: its name alone, leaving the ID and components to the Inspector; with no
-/// name or an empty one, "Entity", faintly. Line breaks show as spaces, as `show_rows` takes each
-/// row for a line.
+/// What `id`'s row says: only its name.
+///
+/// The row leaves the ID and components to the Inspector. With no name or an empty one, it says
+/// "Entity", faintly. Line breaks show as spaces, because `show_rows` treats each row as a line.
 pub(super) fn row_label(world: &dyn Inspected, id: EntityId) -> egui::WidgetText {
     match world.name(id).filter(|name| !name.trim().is_empty()) {
         Some(name) if name.contains(['\n', '\r']) => one_line(&name).into(),
@@ -674,7 +718,7 @@ pub(super) fn row_label(world: &dyn Inspected, id: EntityId) -> egui::WidgetText
     }
 }
 
-/// `text` on one line: each line break, `\r\n` too, a space.
+/// `text` on one line: each line break, `\r\n` too, becomes a space.
 fn one_line(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\n', '\r'], " ")
 }

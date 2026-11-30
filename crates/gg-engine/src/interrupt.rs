@@ -1,10 +1,11 @@
-//! Ctrl+C ends a headless run or a server between frames, as `--frames` does, not the process at
-//! once: via the console's handler on Windows, `SIGINT`'s on Unix. A second Ctrl+C before the run
-//! ends ends the process, as the OS would.
+//! Ctrl+C ends a headless run or a server between frames, like `--frames`, not the process at once.
 //!
-//! Under `--supervised`, stdin's end also ends any run but a replay, windowed too. A supervisor
-//! holding stdin (such as `gg run`) closes it however it ends, even killed, so no game it ran
-//! (possibly embedded out of sight) outlives it.
+//! The run takes Ctrl+C through the console's handler on Windows, and through `SIGINT`'s handler
+//! on Unix. A second Ctrl+C before the run ends ends the process, as the OS would.
+//!
+//! Under `--supervised`, stdin's end also ends any run except a replay, windowed runs included. A
+//! supervisor that holds stdin (such as `gg run`) closes it however it ends, even when killed. So
+//! no game it ran (possibly embedded out of sight) outlives it.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,13 +19,14 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 /// Set once stdin has ended, under `--supervised`.
 static ORPHANED: AtomicBool = AtomicBool::new(false);
 
-/// Reads stdin to its end on a thread, then sets [`orphaned`] and calls `wake` (to wake a loop
-/// waiting for events). Warns `engine.supervised` if the thread can't start.
+/// Reads stdin to its end on a thread, then sets [`orphaned`] and calls `wake`.
+///
+/// `wake` wakes a loop that waits for events. Warns `engine.supervised` if the thread can't start.
 pub(crate) fn watch_stdin(wake: impl FnOnce() + Send + 'static) {
     let watching = thread::Builder::new()
         .name("gg-stdin".to_owned())
         .spawn(move || {
-            // A supervisor writes nothing, and a read that breaks is as good as the end.
+            // A supervisor writes nothing, and a read that breaks counts as the end.
             let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
             ORPHANED.store(true, Ordering::Relaxed);
             wake();
@@ -71,8 +73,10 @@ pub(crate) fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::Relaxed)
 }
 
-/// Takes the first Ctrl+C or Ctrl+Break. The second, and other events (a window closing), go to
-/// the OS's handler, which ends the process.
+/// Takes the first Ctrl+C or Ctrl+Break.
+///
+/// The second, and other events such as a window closing, go to the OS's handler. The OS's handler
+/// ends the process.
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn on_control(event: u32) -> windows_sys::Win32::Foundation::BOOL {
     use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};

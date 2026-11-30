@@ -1,4 +1,4 @@
-//! The console format: a line per event, colored so the message stands out and its context recedes.
+//! The console format: one line per event, colored so the message stands out and context recedes.
 //!
 //! ```text
 //!    0.505  INFO  gpu::device     GPU selected  name="NVIDIA GeForce RTX 4090" kind=discrete
@@ -21,7 +21,9 @@ use tracing_subscriber::registry::LookupSpan;
 /// The source column's width, so that messages line up.
 const SOURCE_WIDTH: usize = 15;
 
-/// Where messages start, after the time, level and source, as do later lines of a message or value.
+/// The column where messages start, after the time, level and source.
+///
+/// Later lines of a message or value start there too.
 const MESSAGE_COLUMN: usize = 8 + 8 + SOURCE_WIDTH + 1;
 
 pub(super) struct Console {
@@ -204,7 +206,7 @@ struct Fields<'a, 'w> {
 }
 
 impl Fields<'_, '_> {
-    /// Writes `field` if this pass is for it; `style` colors it among the rest.
+    /// Writes `field` if this pass is for it. `style` colors the field when it's among the rest.
     fn write(&mut self, field: &Field, value: Value<'_>, style: Style) {
         if self.result.is_err() {
             return;
@@ -247,7 +249,7 @@ impl Fields<'_, '_> {
     }
 }
 
-// `%` and `?` values arrive through `record_debug`, so they count as text whatever their type.
+// `%` and `?` values arrive through `record_debug`, so they count as text at any type.
 impl Visit for Fields<'_, '_> {
     fn record_f64(&mut self, field: &Field, value: f64) {
         self.write(field, Value::Debug(&value), self.s.number);
@@ -282,8 +284,9 @@ impl Visit for Fields<'_, '_> {
     }
 }
 
-/// A field's value, its control characters escaped so that a logged string can't move the cursor
-/// or change colors.
+/// A field's value, with control characters escaped.
+///
+/// The escapes stop a logged string from moving the cursor or changing colors.
 #[derive(Clone, Copy)]
 enum Value<'a> {
     Str(&'a str),
@@ -300,7 +303,7 @@ impl fmt::Display for Value<'_> {
     }
 }
 
-/// A value after the message, quoted if empty or holding spaces, so that its end is clear.
+/// A value after the message. It's quoted if empty or holding spaces, so that its end is clear.
 struct Quoted<'a>(Value<'a>);
 
 impl fmt::Display for Quoted<'_> {
@@ -314,7 +317,7 @@ impl fmt::Display for Quoted<'_> {
     }
 }
 
-/// Escapes control characters but tab, and starts each line after a newline at the message column.
+/// Escapes control characters except tab. Starts each line after a newline at the message column.
 struct Escape<'a, 'b>(&'a mut fmt::Formatter<'b>);
 
 impl fmt::Write for Escape<'_, '_> {

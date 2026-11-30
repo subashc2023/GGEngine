@@ -1,5 +1,7 @@
-//! The windows of the dock's torn-off groups: egui's immediate viewports. A callback opens them
-//! as egui asks and runs each pass inside the main window's; its frame renders them all.
+//! The windows of the dock's torn-off groups: egui's immediate viewports.
+//!
+//! A callback opens them as egui asks, and runs each window's pass inside the main window's pass.
+//! The main window's frame renders them all.
 
 use std::cell::RefCell;
 use std::iter;
@@ -39,8 +41,10 @@ pub(crate) struct Viewports {
     shared: Rc<RefCell<Shared>>,
 }
 
-/// What the main window's frame shares with egui's callback. Neither holds a borrow while egui
-/// runs a pass: the callback runs inside the main window's.
+/// What the main window's frame shares with egui's callback.
+///
+/// Neither holds a borrow while egui runs a pass, because the callback runs inside the main
+/// window's pass.
 struct Shared {
     /// The main window, which owns the others, and what egui knows of it.
     main: Arc<Window>,
@@ -48,7 +52,7 @@ struct Shared {
     children: Vec<Child>,
     /// This frame's passes, in run order.
     passes: Vec<Pass>,
-    /// Deferred viewports already warned about; they don't open.
+    /// Deferred viewports already warned about. They don't open.
     warned: ViewportIdSet,
     chrome: Chrome,
 }
@@ -62,7 +66,7 @@ struct Child {
     builder: ViewportBuilder,
     /// Whether the renderer presents to it yet.
     presented: bool,
-    /// The size taken while the renderer was away, told to it once back.
+    /// The size taken while the renderer was away. The renderer is told it once back.
     resized: Option<PhysicalSize<u32>>,
 }
 
@@ -93,8 +97,9 @@ impl Drawn {
 }
 
 impl Viewports {
-    /// Lets egui open windows that `main` owns, framed by `chrome`. On Wayland, where windows
-    /// can't be placed, egui keeps viewports inside the main window.
+    /// Lets egui open windows that `main` owns, framed by `chrome`.
+    ///
+    /// On Wayland, windows can't be placed, so egui keeps viewports inside the main window.
     pub(crate) fn new(
         egui: &egui::Context,
         event_loop: &ActiveEventLoop,
@@ -113,7 +118,7 @@ impl Viewports {
         }));
         let display = event_loop.display_handle().map(|display| display.as_raw());
         egui.set_embed_viewports(matches!(display, Ok(RawDisplayHandle::Wayland(_))));
-        // The callback outlives this; the windows don't.
+        // The callback outlives this. The windows don't.
         let weak = Rc::downgrade(&shared);
         egui::Context::set_immediate_viewport_renderer(move |egui, viewport| {
             let shared = weak
@@ -138,11 +143,15 @@ impl Viewports {
         input
     }
 
-    /// After the main window's pass, with the renderer back: applies egui's window changes,
-    /// closes windows it no longer shows, tells the renderer their new sizes and has it present
-    /// to new windows. `main` is the main window's input. Returns the windows' drawing in pass
-    /// order, and whether egui asked to close the main window; the layers allow that, as with
-    /// the OS's close button.
+    /// Ends a frame's windows, after the main window's pass, with the renderer back.
+    ///
+    /// - Applies egui's window changes.
+    /// - Closes windows egui no longer shows.
+    /// - Tells the renderer the windows' new sizes, and has it present to new windows.
+    ///
+    /// `main` is the main window's input. Returns the windows' drawing in pass order, and whether
+    /// egui asked to close the main window. The layers allow that close, like the OS's close
+    /// button.
     pub(crate) fn end_frame(
         &self,
         egui: &egui::Context,
@@ -166,7 +175,7 @@ impl Viewports {
                 );
             }
         }
-        // The main window's builder stays as opened; only its commands apply.
+        // The main window's builder stays as opened. Only its commands apply.
         let mut close = false;
         if let Some(output) = outputs.remove(&ViewportId::ROOT) {
             let mut commands = output.commands;
@@ -180,7 +189,7 @@ impl Viewports {
                 renderer.close_window(key(child.id));
                 return false;
             };
-            // This frame's passes saw them.
+            // This frame's passes saw the events.
             child.info.events.clear();
             // The dock never changes what only a new window changes.
             let (mut commands, _) = child.builder.patch(output.builder);
@@ -210,7 +219,7 @@ impl Viewports {
             }
             true
         });
-        // Tessellated now: the main window's pass could grow the font atlas.
+        // Tessellated now, because the main window's pass could grow the font atlas.
         let drawn = (shared.passes.drain(..))
             .map(|pass| Drawn {
                 key: key(pass.viewport),
@@ -222,8 +231,10 @@ impl Viewports {
         (drawn, close)
     }
 
-    /// Hands egui a window's event; the layers never see them. A new size waits for
-    /// [`Viewports::end_frame`]: the renderer is away rendering between frames.
+    /// Hands egui a window's event. The layers never see these events.
+    ///
+    /// A new size waits for [`Viewports::end_frame`], because the renderer is away rendering
+    /// between frames.
     pub(crate) fn window_event(&self, id: WindowId, event: &WindowEvent) {
         let mut shared = self.shared.borrow_mut();
         let Some(child) = shared
@@ -234,7 +245,7 @@ impl Viewports {
             return;
         };
         match event {
-            // They render with the main window's frames.
+            // The windows render with the main window's frames.
             WindowEvent::RedrawRequested => return,
             WindowEvent::Resized(size) => child.resized = Some(*size),
             // The dock floats the window's group over the main window instead.
@@ -256,7 +267,7 @@ impl Shared {
     }
 }
 
-/// egui's callback: runs a window's pass inside the main window's, opening the window if new.
+/// egui's callback: runs a window's pass inside the main window's pass, opening the window if new.
 fn run(shared: &RefCell<Shared>, egui: &egui::Context, viewport: ImmediateViewport<'_>) {
     let ImmediateViewport {
         ids,
@@ -289,7 +300,8 @@ fn run(shared: &RefCell<Shared>, egui: &egui::Context, viewport: ImmediateViewpo
             },
         };
         input.viewports = shared.infos();
-        // A window that couldn't open still gets its pass, as egui needs; nothing shows it.
+        // A window that couldn't open still gets its pass, because egui needs one. Nothing shows
+        // it.
         input.viewports.entry(ids.this).or_default();
         input
     };
@@ -308,11 +320,11 @@ fn run(shared: &RefCell<Shared>, egui: &egui::Context, viewport: ImmediateViewpo
         .iter_mut()
         .find(|pass| pass.viewport == ids.this)
     {
-        // egui discarded the first pass and ran another, which draws; texture changes add up.
-        // The renderer applies the windows' changes before all the main window's, as eframe
-        // does, though the passes took turns here: a texture changed in both (a growing font
-        // atlas) can miss the windows' changes. Exact order needs egui to hand over each
-        // main-window pass's changes apart.
+        // egui discarded the first pass and ran another, and the second pass draws. Texture
+        // changes add up. The renderer applies the windows' changes before all the main window's,
+        // like eframe, even though the passes took turns here. So a texture changed in both (a
+        // growing font atlas) can miss the windows' changes. Exact order needs egui to hand over
+        // each main-window pass's changes apart.
         Some(pass) => {
             pass.shapes = output.shapes;
             pass.pixels_per_point = output.pixels_per_point;
@@ -376,10 +388,12 @@ impl Child {
     }
 }
 
-/// Applies egui's changes to `window`. A move or resize hands the pointer to the OS, which on
-/// macOS, X11 and Wayland may never send back the button's release, so egui gets it as
-/// egui-winit starts the move, only while focused. On Windows the release comes back too; egui
-/// and the layers ignore it, having seen no press.
+/// Applies egui's changes to `window`.
+///
+/// A move or resize hands the pointer to the OS. On macOS, X11 and Wayland, the OS may never send
+/// back the button's release. So egui gets the release as egui-winit starts the move, which
+/// egui-winit does only while the window is focused. On Windows the release comes back too. egui
+/// and the layers ignore it, because they saw no press.
 fn apply(
     egui: &egui::Context,
     info: &mut ViewportInfo,
@@ -395,11 +409,12 @@ fn apply(
     if moves {
         input.release(egui::PointerButton::Primary);
     }
-    // egui's cut, copy and paste requests go unanswered; the engine sends none.
+    // egui's cut, copy and paste requests go unanswered. The engine sends none.
     egui_winit::process_viewport_commands(egui, info, commands, window, &mut Vec::new());
 }
 
-/// On Windows the main window owns the others: they stay above it and hide when it's minimized.
+/// On Windows, the main window owns the others, so they stay above it and hide when it's
+/// minimized.
 #[cfg(target_os = "windows")]
 fn owned_by(attributes: WindowAttributes, main: &Window) -> WindowAttributes {
     use winit::platform::windows::WindowAttributesExtWindows;
@@ -429,8 +444,9 @@ fn os_frame(_: Chrome, _: &Window) -> Result<()> {
     Ok(())
 }
 
-/// After window `title` fails to open, keeps viewports inside the main window from the next
-/// frame: the dock floats their groups over it.
+/// After window `title` fails to open, keeps viewports inside the main window from the next frame.
+///
+/// The dock then floats their groups over the main window.
 fn embed(egui: &egui::Context, error: &Error, title: &str) {
     warn!(
         code = error.code(),
@@ -440,7 +456,7 @@ fn embed(egui: &egui::Context, error: &Error, title: &str) {
     egui.set_embed_viewports(true);
 }
 
-/// The title of the window `builder` opens: the dock's is its showing panel.
+/// The title of the window `builder` opens. The dock titles a window by its showing panel.
 fn title(builder: &ViewportBuilder) -> &str {
     builder.title.as_deref().unwrap_or_default()
 }
@@ -478,9 +494,11 @@ impl WindowInput {
         self.cursor
     }
 
-    /// Hands `event` to egui. egui-winit drops a release when the cursor has left the window and
-    /// not moved since, leaving egui's and the dock's drags held; so that release goes in at the
-    /// cursor's last position.
+    /// Hands `event` to egui.
+    ///
+    /// egui-winit drops a release when the cursor has left the window and not moved since. That
+    /// would leave egui's and the dock's drags held. So this release goes in at the cursor's last
+    /// position.
     pub(crate) fn on_window_event(
         &mut self,
         window: &Window,

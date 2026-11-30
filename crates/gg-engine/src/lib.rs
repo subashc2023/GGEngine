@@ -1,46 +1,51 @@
-//! What apps build on. An app's `main` starts the engine; there's no entry-point crate.
+//! What apps build on. An app's `main` starts the engine, so there's no entry-point crate.
 //!
-//! - The main loop ticks at a fixed rate whatever the frame rate. Window, input, and actions that
-//!   name what a game does with it.
-//! - Layers change the world at its ticks. A game's own UI draws on the view's canvas, laid out
-//!   from UI files of named nodes; keys, pads and the mouse move its focus.
-//! - The world: entities and components, drawn between ticks. Each frame's render data goes to
-//!   `gg-renderer` on its own thread, a frame behind. The job system splits a query's rows across
-//!   threads.
-//! - Reflection describes component types so tools reach them by name; the Inspector edits them.
-//! - Scripts: components that act at ticks.
-//! - Physics, 2D and 3D, through rapier; its state is a world resource. [`World::cast_ray`] and
-//!   [`World::cast_shape`] find what a ray or a moving shape meets in 3D.
-//! - Random numbers a seed draws alike on every machine ([`Rng`]), and logging to the run's JSON
+//! - The main loop ticks at a fixed rate at any frame rate. The crate also has the window, input,
+//!   and actions that name what a game does with the input.
+//! - Layers change the world at its ticks. A game's own UI draws on the view's canvas. UI files of
+//!   named nodes lay it out, and keys, pads and the mouse move its focus.
+//! - The world holds entities and components, drawn between ticks. Each frame's render data goes
+//!   to `gg-renderer` on its own thread, a frame behind. The job system splits a query's rows
+//!   across threads.
+//! - Reflection describes component types so tools reach them by name. The Inspector edits them.
+//! - Scripts are components that act at ticks.
+//! - Physics, 2D and 3D, runs through rapier, and its state is a world resource.
+//!   [`World::cast_ray`] and [`World::cast_shape`] find what a ray or a moving shape meets in 3D.
+//! - A seed draws random numbers alike on every machine ([`Rng`]). Logging goes to the run's JSON
 //!   log through [`tracing`].
-//! - Navigation: a navmesh baked from static colliders, paths over it, and agents that walk them
-//!   round each other.
-//! - Animation: flipbooks and tweens. Particle emitters, whose particles the frames emit and own.
-//! - Scenes and prefabs: entities as canonical text. Worlds of cells, each a scene file, come in
-//!   around viewers and go out as text as each tick ends.
-//! - Operations: authoring changes with inverses, in a log that undoes and redoes them.
-//! - Recordings: a run's tick commands. They replay without a GPU to the same world, naming where
-//!   one diverges.
-//! - Per-frame measures for the log and the Performance panel. The grid a tool's view shows in an
+//! - Navigation bakes a navmesh from static colliders and finds paths over it. Agents walk the
+//!   paths round each other.
+//! - Animation has flipbooks and tweens. The frames emit and own particle emitters' particles.
+//! - Scenes and prefabs hold entities as canonical text. Worlds of cells, each cell a scene file,
+//!   come in around viewers and go out as text as each tick ends.
+//! - Operations are authoring changes with inverses, in a log that undoes and redoes them.
+//! - Recordings hold a run's tick commands. They replay without a GPU to the same world, and name
+//!   where a replay diverges.
+//! - Per-frame measures go to the log and the Performance panel. A tool's view shows a grid in an
 //!   axis plane.
-//! - Assets: images as textures; glTF models, whose nodes spawn as entities, with
-//!   metallic-roughness materials the world's lights light; built-in [`Shape`]s, models without a
-//!   file; a [`Tint`] per entity over the colors it draws; fonts baked into fields that draw text
-//!   crisp at any size, shaped and laid out.
-//! - Audio through kira: sounds ticks queue and layers play, panned and faded as the view hears
-//!   them (a 2D view by where they show, a perspective camera by direction and distance); music,
-//!   decoded as it plays, looping, one at a time; volume buses.
-//! - Lockstep between two peers, each tick run on both peers' inputs.
-//! - The pipeline cache's file, which windowed runs keep.
+//! - Assets are images as textures, and glTF models, whose nodes spawn as entities. Models have
+//!   metallic-roughness materials the world's lights light. Built-in [`Shape`]s are models without
+//!   a file. A [`Tint`] per entity goes over the colors it draws. Fonts are baked into fields that
+//!   draw text crisp at any size, shaped and laid out.
+//! - Audio runs through kira. Sounds that ticks queue and that layers play are panned and faded
+//!   as the view hears them: a 2D view by where they show, a perspective camera by direction
+//!   and distance. Music is decoded as it plays, loops, and plays one track at a time. Audio
+//!   also has volume buses.
+//! - Lockstep runs each tick between two peers on both peers' inputs.
+//! - Windowed runs keep the pipeline cache's file.
 //!
-//! Development builds (`dev`) add the project's manifest and assets' ID files; hot reload of
-//! shaders, textures, models, fonts, prefabs, UIs, sounds and music; the OS's file dialogs; and
-//! egui's UI, which layers draw through `Ui`: the dock, its title bars, the Inspector and
-//! Performance panels, and a game's [`DebugOverlays`].
+//! Development builds (`dev`) add:
 //!
-//! A game in one file, a square turning before a camera. [`prelude`] names what most games use;
-//! `cargo gg new` makes a game like it, its world in a scene file. `app` builds the game, and names
-//! itself so `gg run` can restart the game in place with an edit to its types ([`App::hot`]).
+//! - the project's manifest and assets' ID files;
+//! - hot reload of shaders, textures, models, fonts, prefabs, UIs, sounds and music;
+//! - the OS's file dialogs;
+//! - egui's UI, which layers draw through `Ui`: the dock, its title bars, the Inspector and
+//!   Performance panels, and a game's [`DebugOverlays`].
+//!
+//! Below is a game in one file: a square turning before a camera. [`prelude`] names what most games
+//! use. `cargo gg new` makes a game like it, with its world in a scene file. `app` builds the game.
+//! It names itself so `gg run` can restart the game in place with an edit to its types
+//! ([`App::hot`]).
 //!
 //! ```no_run
 //! use std::process::ExitCode;
@@ -106,7 +111,7 @@ mod bounds;
 mod camera;
 mod canvas;
 mod cells;
-// `dev` alone has the UI.
+// Only `dev` has the UI.
 #[cfg(feature = "dev")]
 mod chrome;
 #[doc(hidden)]
@@ -144,7 +149,7 @@ pub mod grid;
 mod hot_reload;
 mod image;
 mod input;
-// Installing the OS's Ctrl+C handler needs unsafe code, allowed in this module alone.
+// Installing the OS's Ctrl+C handler needs unsafe code, allowed only in this module.
 #[allow(unsafe_code)]
 mod interrupt;
 // Without `dev`'s UI, `none.rs` holds the Inspector's items games name, doing nothing.
@@ -163,8 +168,8 @@ mod light;
 mod loader;
 mod luau;
 mod main_loop;
-// The process's memory counts come from C functions on Windows and macOS: unsafe code, allowed in
-// this module alone.
+// The process's memory counts come from C functions on Windows and macOS. Calling them is unsafe
+// code, allowed only in this module.
 #[allow(unsafe_code)]
 mod memory;
 mod model;
@@ -176,7 +181,7 @@ mod owner;
 mod package;
 mod pads;
 mod particles;
-// subsecond patches the game's code only through unsafe code, allowed in this module alone.
+// subsecond patches the game's code only through unsafe code, allowed only in this module.
 #[cfg(feature = "dev")]
 #[allow(unsafe_code)]
 mod patch;
@@ -206,25 +211,25 @@ mod sync_test;
 mod testing;
 mod tint;
 mod transform;
-// `dev` alone has the UI.
+// Only `dev` has the UI.
 #[cfg(feature = "dev")]
 mod view_input;
-// `dev` alone has the UI.
+// Only `dev` has the UI.
 #[cfg(feature = "dev")]
 mod viewports;
 mod window;
 // Windows' own frame around a window whose title bar the UI draws needs a window procedure in
-// front of winit's. Installing it is unsafe, allowed in this module alone.
+// front of winit's. Installing it is unsafe, allowed only in this module.
 #[cfg(all(target_os = "windows", feature = "dev"))]
 #[allow(unsafe_code)]
 mod windows_frame;
 // An owner-only file, such as the tool API's session file, needs its own security descriptor on
-// Windows. Passing it is unsafe, allowed in this module alone.
+// Windows. Passing it is unsafe, allowed only in this module.
 #[cfg(all(target_os = "windows", feature = "dev"))]
 #[allow(unsafe_code)]
 mod windows_private;
-// The main thread's wait for the render thread answers its windows' messages meanwhile. That's
-// unsafe, allowed in this module alone.
+// The main thread's wait for the render thread answers its windows' messages meanwhile.
+// Answering them is unsafe, allowed only in this module.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_wait;
@@ -257,28 +262,32 @@ pub use dock::Ui;
 #[doc(inline)]
 pub use ecs::{Bundle, Component, Entity, EntityId, Parent, Query, Resource, World};
 /// The UI library [`Layer::ui`] draws with. Apps use it from here to share the engine's version.
-/// A build without `dev` has no UI but keeps it for its types.
+/// A build without `dev` has no UI but keeps egui for its types.
 pub use egui;
 pub use environment::{Adaptation, Environment};
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
 pub use font::{Align, Font, Text, TextStyle};
 pub use game_ui::{GameUi, UiEvent, UiValue};
-/// The engine's vectors, matrices and quaternions. Apps use them from here to share its version.
+/// The engine's vectors, matrices and quaternions. Apps use them from here to share the engine's
+/// version.
 pub use gg_core::math;
 /// The engine's error, with its stable code, and its result.
 pub use gg_core::{Error, Result};
 /// Tracy zones, plots and frame marks. They compile to nothing without the `tracy` feature. Apps
 /// use them from here: `let _zone = gg_engine::zone!();`.
 pub use gg_core::{plot, profile, zone};
-/// A mesh with its shader and parameters, their types erased so an entity can have one. The
-/// engine draws it with the world.
+/// A mesh with its shader and parameters, their types erased so an entity can have one.
+///
+/// The engine draws it with the world.
 pub use gg_renderer::MeshDraw;
-/// What layers add and draw through their [`Context`]: sprites, sprite sheets, circles, meshes,
-/// shaders for their vertex types (each added with its blend), textures and samplers. Also the
-/// view's viewpoint and projection (a [`Camera`] has one too) and its place in the window; an
-/// [`Environment`]'s tonemapper, antialiasing, grade, ambient occlusion, fog and reflections; the
-/// least render scale ([`Context::set_render_scale`]); and what's still streaming to the GPU
-/// ([`Context::streaming`]).
+/// What layers add and draw through their [`Context`], and what goes with it.
+///
+/// - What layers add and draw: sprites, sprite sheets, circles, meshes, shaders for their vertex
+///   types (each added with its blend), textures and samplers.
+/// - The view's viewpoint and projection (a [`Camera`] has one too) and its place in the window.
+/// - An [`Environment`]'s tonemapper, antialiasing, grade, ambient occlusion, fog and reflections.
+/// - The least render scale ([`Context::set_render_scale`]).
+/// - What's still streaming to the GPU ([`Context::streaming`]).
 pub use gg_renderer::{
     AmbientOcclusion, Antialiasing, Blend, Circle, Fog, Grade, MIN_RENDER_SCALE, Mesh, Projection,
     Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming, Texture, Tonemapper, Viewpoint,
@@ -317,7 +326,9 @@ pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};
 use snapshot::Snapshot;
 pub use tint::Tint;
-/// Logging, as the engine logs: to the run's JSON log, which `gg logs` reads, and to its console.
+/// Logging, the way the engine logs: to the run's JSON log, which `gg logs` reads, and to its
+/// console.
+///
 /// Log with fields. A warning or error has a stable code: `warn!(code = "game.no_spawn", %name,
 /// "no spawn point")`. Info and above reach the log without `RUST_LOG`.
 pub use tracing;
@@ -381,12 +392,13 @@ pub struct App {
     mods: Option<PathBuf>,
     /// When [`run`] began. The run's load is timed from it.
     started: Option<Instant>,
-    /// How sessions the layers host and join start ([`Context::host`]). The run's arguments fill
-    /// it in, but for [`predicting`](Self::predicting).
+    /// How sessions the layers host and join start ([`Context::host`]).
+    ///
+    /// The run's arguments fill it in, except [`predicting`](Self::predicting).
     own_sessions: layer::OwnSessions,
     /// Set by [`embeds_game`](Self::embeds_game).
     embeds_game: bool,
-    /// The function that builds the app, which a restart in place calls again: [`hot`](Self::hot).
+    /// The function that builds the app, called again by a restart in place ([`hot`](Self::hot)).
     #[cfg(feature = "dev")]
     hot: Option<fn() -> App>,
 }
@@ -424,9 +436,11 @@ impl App {
     }
 
     /// Names `app`, the function that builds this app, so a development build under `gg run` can
-    /// restart in place: an edit to the game's own crate that changes a type, a field or what only
-    /// startup reaches then applies as a patch, and the game builds itself again with it, keeping
-    /// its process, window and world. `main` runs what `app` returns, as ever:
+    /// restart in place.
+    ///
+    /// An edit to the game's own crate that changes a type, a field or what only startup reaches
+    /// then applies as a patch. The game builds itself again with the patch, keeping its process,
+    /// window and world. `main` runs what `app` returns, as usual:
     ///
     /// ```no_run
     /// use gg_engine::App;
@@ -440,11 +454,11 @@ impl App {
     /// }
     /// ```
     ///
-    /// The restart takes the layers of the app `app` builds, and what the run's flags set: layers
-    /// `main` adds to it go. It's refused for an app whose name, seed, project, root, window size,
-    /// title bar, view panel or docking differ from this one's: the game rebuilds instead. Threads
-    /// the layers start themselves run their old code until they end. A build without `dev`
-    /// ignores it.
+    /// The restart takes the layers of the app `app` builds, and what the run's flags set. Layers
+    /// that `main` adds to the app are dropped. The restart is refused for an app whose name, seed,
+    /// project, root, window size, title bar, view panel or docking differ from this one's. The
+    /// game rebuilds instead. Threads the layers start themselves run their old code until they
+    /// end. A build without `dev` ignores `hot`.
     #[must_use]
     pub fn hot(self, app: fn() -> App) -> Self {
         let _ = app;
@@ -455,22 +469,26 @@ impl App {
         }
     }
 
-    /// Has sessions the layers start ([`Context::host`], [`Context::join`]) predict the other
-    /// peer's inputs and roll back where a prediction missed, like `--rollback` for a session its
-    /// flags start. Both runs of one build agree, as a session's peers must. Without it, they go in
-    /// lockstep.
+    /// Makes sessions the layers start predict the other peer's inputs and roll back where a
+    /// prediction missed.
+    ///
+    /// The sessions are those of [`Context::host`] and [`Context::join`]. This is like `--rollback`
+    /// for a session the run's flags start. Both runs of one build agree, as a session's peers
+    /// must. Without it, the sessions go in lockstep.
     #[must_use]
     pub fn predicting(mut self) -> Self {
         self.own_sessions.predicting = true;
         self
     }
 
-    /// Names the app's source by its digest, `env!("GG_SOURCE")`, which a build script running
-    /// `gg_api::build::emit()` sets (gg-api's `build` says what it reads). A session's hello names
-    /// the build by this digest and the package's, so runs of one source and package join whatever
-    /// OS or machine built them (ARCHITECTURE.md's Networking). A run reading files from disk, as a
-    /// development build does without `--package`, is named by its source alone. Without a source,
-    /// the executable's digest names the app, and no other OS or machine's build shares it.
+    /// Names the app's source by its digest, `env!("GG_SOURCE")`.
+    ///
+    /// A build script running `gg_api::build::emit()` sets `GG_SOURCE` (gg-api's `build` says what
+    /// it reads). A session's hello names the build by this digest and the package's. So runs of
+    /// one source and package join whichever OS or machine built them (ARCHITECTURE.md's
+    /// Networking). A run reading files from disk, like a development build without `--package`,
+    /// is named only by its source. Without a source, the executable's digest names the app, and
+    /// no build on another OS or machine shares it.
     ///
     /// # Panics
     ///
@@ -485,8 +503,9 @@ impl App {
         self
     }
 
-    /// Gives the window the icon `png`, a PNG's bytes, such as `include_bytes!(env!("GG_ICON"))`
-    /// (gg-api's `build` names it from the manifest). Only Windows and X11 show a window's own
+    /// Gives the window the icon `png`, a PNG's bytes, such as `include_bytes!(env!("GG_ICON"))`.
+    ///
+    /// gg-api's `build` names `GG_ICON` from the manifest. Only Windows and X11 show a window's own
     /// icon. A PNG that doesn't decode warns `engine.icon`, and the window opens without it.
     #[must_use]
     pub fn icon(mut self, png: &'static [u8]) -> Self {
@@ -494,32 +513,35 @@ impl App {
         self
     }
 
-    /// Names each asset the layers add from a file by its path relative to `root`, with `/`
-    /// between parts, such as `assets/logo.png`. `root` is the game's directory,
+    /// Names each asset the layers add from a file by its path relative to `root`.
+    ///
+    /// The path has `/` between parts, such as `assets/logo.png`. `root` is the game's directory,
     /// `env!("CARGO_MANIFEST_DIR")`. Scenes, snapshots, recordings and the tool API name textures
-    /// this way, so another run or machine finds them. Without it, or for a file outside it, an
-    /// asset is named by the path the layer gave.
+    /// this way, so another run or machine finds them. Without a root, or for a file outside it,
+    /// an asset is named by the path the layer gave.
     ///
     /// In a development build, each texture, model, font and prefab under `root` has an ID in an ID
-    /// file beside it. A run serving the tool API writes missing ones, except a lockstep joiner,
-    /// whose host writes them. See ARCHITECTURE.md's Project state.
+    /// file beside it. A run serving the tool API writes missing ID files. A lockstep joiner is the
+    /// exception: its host writes them. See ARCHITECTURE.md's Project state.
     #[must_use]
     pub fn root(mut self, root: impl Into<PathBuf>) -> Self {
         self.root = Some(root.into());
         self
     }
 
-    /// Makes the app the game of the project whose manifest, `project.ron`, is in `dir`: the game's
-    /// directory, `env!("CARGO_MANIFEST_DIR")` (ARCHITECTURE.md's Project state). The layers'
-    /// assets are named from its asset root, like [`root`](Self::root).
-    /// [`Context::load_start_scene`] loads its start scene. The tool API's session file names the
-    /// manifest, so tools inside the project find the run. A manifest that doesn't read ends the
-    /// run as it starts, with its error.
+    /// Makes the app the game of the project whose manifest, `project.ron`, is in `dir`.
     ///
-    /// A build without `dev` reads no manifest: shipping builds run from cooked data, the game's
-    /// package `tools/cook` writes. It holds the asset root's files and names the start scene. The
-    /// package is `<executable>.ggpk` beside the executable, in a macOS bundle's
-    /// `Contents/Resources`, or `--package`'s, which a development build can run from too.
+    /// `dir` is the game's directory, `env!("CARGO_MANIFEST_DIR")` (ARCHITECTURE.md's Project
+    /// state). The layers' assets are named from the project's asset root, like
+    /// [`root`](Self::root). [`Context::load_start_scene`] loads its start scene. The tool API's
+    /// session file names the manifest, so tools inside the project find the run. A manifest that
+    /// doesn't read ends the run as it starts, with its error.
+    ///
+    /// A build without `dev` reads no manifest. Shipping builds run from cooked data: the game's
+    /// package, which `tools/cook` writes. The package holds the asset root's files and names the
+    /// start scene. The package is `<executable>.ggpk` beside the executable, or in a macOS
+    /// bundle's `Contents/Resources`, or `--package`'s. A development build can run from
+    /// `--package`'s too.
     #[must_use]
     pub fn project(mut self, dir: impl AsRef<Path>) -> Self {
         let dir = dir.as_ref();
@@ -537,12 +559,15 @@ impl App {
         self
     }
 
-    /// Runs the app from a game's package in any build, as the reference player runs a game
-    /// without its code. The package is `--package`'s, else the one beside the executable (see
-    /// [`project`](Self::project)); without one, the run fails as it starts (`engine.no_package`).
-    /// Assets are named by the package's IDs, from its asset root under the package's directory,
-    /// or the project's for a project's game. [`Context::load_start_scene`] loads its start scene;
-    /// [`Context::package_files`] lists its files.
+    /// Runs the app from a game's package in any build, like the reference player runs a game
+    /// without its code.
+    ///
+    /// The package is `--package`'s, else the one beside the executable (see
+    /// [`project`](Self::project)). Without one, the run fails as it starts (`engine.no_package`).
+    /// Assets are named by the package's IDs, from its asset root under the package's directory.
+    /// For a project's game the root is under the project's directory.
+    /// [`Context::load_start_scene`] loads its start scene. [`Context::package_files`] lists its
+    /// files.
     #[must_use]
     pub fn from_package(mut self) -> Self {
         self.from_package = true;
@@ -558,11 +583,13 @@ impl App {
         Ok(self)
     }
 
-    /// Opens the game's package for the files under the asset root: `given` (`--package`), else,
-    /// for a [`from_package`](Self::from_package) app or a project's game without `dev`, the one
-    /// beside the executable, unless [`package`](Self::package) gave one. The package names the
-    /// start scene and the asset root, under the project's directory, or its own for an app that
-    /// isn't a project's game.
+    /// Opens the game's package for the files under the asset root.
+    ///
+    /// The package is `given` (`--package`). Else, for a [`from_package`](Self::from_package) app
+    /// or a project's game without `dev`, it is the one beside the executable, unless
+    /// [`package`](Self::package) gave one. The package names the start scene and the asset root.
+    /// The root is under the project's directory, or under the package's own for an app that isn't
+    /// a project's game.
     ///
     /// Fails like [`Package::open`], and with `engine.no_package` for an app that runs from a
     /// package without one beside it.
@@ -613,8 +640,10 @@ impl App {
         self.project.as_ref()?.as_ref().ok()
     }
 
-    /// Draws the world's IDs from `seed`, not a random one, so IDs and what follows from them (such
-    /// as the draw order of entities at one z) repeat each run. For tests.
+    /// Draws the world's IDs from `seed`, not a random one. For tests.
+    ///
+    /// IDs and what follows from them, such as the draw order of entities at one z, then repeat
+    /// each run.
     #[doc(hidden)]
     #[must_use]
     pub fn seeded(mut self, seed: u64) -> Self {
@@ -622,9 +651,11 @@ impl App {
         self
     }
 
-    /// Spaces headless frames `dt` apart, as their measures take them, rather than a tick each. The
-    /// simulation steps as in windowed runs, so frames draw the world between ticks. A `dt` under a
-    /// tick runs at most one tick a frame, however long one takes. For tests.
+    /// Spaces headless frames `dt` apart, as their measures take them, rather than a tick each.
+    /// For tests.
+    ///
+    /// The simulation steps like it does in windowed runs, so frames draw the world between ticks.
+    /// A `dt` under a tick runs at most one tick a frame, however long a tick takes.
     #[doc(hidden)]
     #[must_use]
     pub fn headless_step(mut self, dt: Duration) -> Self {
@@ -646,24 +677,28 @@ impl App {
         self
     }
 
-    /// Adds the [`PerfPanel`] and [`Inspector`] overlays, in that order: for a tool with a
-    /// [custom title bar](Self::custom_title_bar), whose View menu closes them. A game takes
-    /// [`debug_overlays`](Self::debug_overlays).
+    /// Adds the [`PerfPanel`] and [`Inspector`] overlays, in that order.
+    ///
+    /// It is for a tool with a [custom title bar](Self::custom_title_bar), whose View menu closes
+    /// them. A game uses [`debug_overlays`](Self::debug_overlays) instead.
     #[must_use]
     pub fn dev_panels(self) -> Self {
         self.overlay(PerfPanel).overlay(Inspector::default())
     }
 
-    /// Adds the [`DebugOverlays`] overlay, which a development build's key below Esc opens: the
-    /// Performance, Entities and Inspector panels among them. Add it last, so it's on top.
+    /// Adds the [`DebugOverlays`] overlay, which a development build's key below Esc opens.
+    ///
+    /// Its panels include Performance, Entities and Inspector. Add it last, so it's on top.
     #[must_use]
     pub fn debug_overlays(self) -> Self {
         self.overlay(DebugOverlays::default())
     }
 
-    /// Has the UI draw the app's window frames instead of the OS: for tools, which want the room.
-    /// Games keep the OS's frame, as does a build without `dev`. On macOS the OS keeps its buttons
-    /// and edges.
+    /// Has the UI draw the app's window frames instead of the OS. It is for tools, which want the
+    /// room.
+    ///
+    /// Games keep the OS's frame, and so does a build without `dev`. On macOS the OS keeps its
+    /// buttons and edges.
     ///
     /// - The layers' [`Ui::menu`] menus sit behind a button in the main window's title bar.
     /// - Torn-off panels' tab bars are their windows' title bars.
@@ -681,9 +716,11 @@ impl App {
         }
     }
 
-    /// Marks a tool that shows a game it embeds, as the editor shows its Play. Its own frame rate
-    /// limit starts at Match monitor, presenting at the display's refresh rate as `--vsync` does,
-    /// unless its title bar's settings kept another. They limit the game's too.
+    /// Marks a tool that shows a game it embeds, like the editor shows its Play.
+    ///
+    /// The tool's own frame rate limit starts at Match monitor, unless its title bar's settings
+    /// kept another. Match monitor presents at the display's refresh rate, like `--vsync`. Those
+    /// settings limit the game's frame rate too.
     ///
     /// The embedded game renders a frame each time the tool takes one, so the tool's rate is the
     /// game's ceiling.
@@ -696,8 +733,9 @@ impl App {
     }
 
     /// Shows the game's view in its own panel, `name`, docked and floated like the layers' panels.
-    /// The dock fills the main window, without games' central area: for tools. The view fills the
-    /// dock until panels dock beside it, and never goes into a window of its own.
+    ///
+    /// It is for tools. The dock fills the main window, without games' central area. The view fills
+    /// the dock until panels dock beside it, and never goes into a window of its own.
     ///
     /// The layers get:
     ///
@@ -707,9 +745,10 @@ impl App {
     ///   of its widgets;
     /// - modifier keys pressed anywhere while no egui widget has focus, and every release.
     ///
-    /// A press on the view or [`Ui::over_view`]'s content gives it focus, like [`Ui::focus_view`];
-    /// a press elsewhere takes it. It has focus as the app starts; [`Ui::view_focused`] tells. A
-    /// build without `dev` changes nothing: the view fills the window, its input to the layers.
+    /// A press on the view or [`Ui::over_view`]'s content gives the view focus, like
+    /// [`Ui::focus_view`]. A press elsewhere takes focus away. The view has focus as the app
+    /// starts, and [`Ui::view_focused`] tells whether it has. A build without `dev` changes
+    /// nothing: the view fills the window, and its input goes to the layers.
     #[must_use]
     pub fn view_panel(self, name: &'static str) -> Self {
         let _ = name;
@@ -730,20 +769,21 @@ impl App {
         }
     }
 
-    /// Docks `panel` where `docked` says when it first shows in a layout that lacks it: on the
-    /// app's first run, after the View menu's Reset layout, or with a layout saved before the app
-    /// had it. A build without `dev` ignores it.
+    /// Docks `panel` where `docked` says when the panel first shows in a layout that lacks it.
     ///
-    /// - Beside a panel, it takes the share of that panel's place `docked` gives. Tabbed with one,
-    ///   the showing tab stays showing.
-    /// - Panels first showing in one frame dock in the app's order, whatever order the layers show
+    /// That happens on the app's first run, after the View menu's Reset layout, or with a layout
+    /// saved before the app had the panel. A build without `dev` ignores `dock`.
+    ///
+    /// - Docked beside a panel, it takes the share of that panel's place `docked` gives. Tabbed
+    ///   with a panel, the showing tab stays showing.
+    /// - Panels first showing in one frame dock in the app's order, at any order the layers show
     ///   them in.
     /// - A target the layout lacks stands for its own target, and so on. A panel showing before its
     ///   target docks beside the target's target, and stays there once the target shows.
     /// - A panel whose target floats, or comes to none, floats, like panels the app doesn't dock.
     ///
-    /// The editor docks three panels around its view: the Inspector takes a quarter of the window,
-    /// Entities a fifth of the rest, and Performance the bottom half of the Inspector's:
+    /// The editor docks three panels around its view. The Inspector takes a quarter of the window,
+    /// Entities a fifth of the rest, and Performance the bottom half of the Inspector's place:
     ///
     /// ```
     /// use gg_engine::App;
@@ -768,11 +808,14 @@ impl App {
 }
 
 impl App {
-    /// Whether the run can restart in place ([`hot`](Self::hot)), and why not, if its app names
-    /// its function: a development build's app that names it, run alone or as a lockstep peer,
-    /// neither recorded, sync-tested nor embedded, whose state those would hold across the
-    /// restart. A rollback peer may have predicted past the tick it would restart before, and a
-    /// server and its clients part from each other.
+    /// Whether the run can restart in place ([`hot`](Self::hot)), and why not if its app names its
+    /// function.
+    ///
+    /// A run can restart in place if it is a development build's app that names its function. It
+    /// must run on its own or as a lockstep peer. It must be neither recorded, sync-tested nor
+    /// embedded, because those would hold the run's state across the restart. A rollback peer may
+    /// have predicted past the tick it would restart before. A server and its clients would part
+    /// from each other.
     fn restarts_in_place(&self, args: &args::Args) -> (bool, Option<&'static str>) {
         #[cfg(feature = "dev")]
         {
@@ -804,9 +847,10 @@ impl App {
         }
     }
 
-    /// Takes the layers of `new`, the app [`hot`](Self::hot)'s function built again with a patch's
-    /// code, in place of this app's, which have dropped. What the run's flags set stays, as do the
-    /// files it reads.
+    /// Takes the layers of `new` in place of this app's layers, which have dropped.
+    ///
+    /// `new` is the app that [`hot`](Self::hot)'s function built again with a patch's code. What
+    /// the run's flags set stays, and so do the files the run reads.
     ///
     /// Fails with `api.restart`, taking nothing, if `new` differs from this app in what the run
     /// started with: its name, seed, project, asset root, window size, title bar, view panel or
@@ -846,8 +890,12 @@ impl App {
 /// Runs `app` until its window closes or `--frames` runs out, or replays a recording
 /// (`--replay`). Parses the flags every app shares (`--help`) and starts logging.
 ///
-/// Exits 0 on success; 1 on an engine or layer error ([`Context::fail`]), a Vulkan validation
-/// message, or a replay that diverges; 2 on bad arguments.
+/// Exit codes:
+///
+/// - 0 on success.
+/// - 1 on an engine or layer error ([`Context::fail`]), a Vulkan validation message, or a replay
+///   that diverges.
+/// - 2 on bad arguments.
 pub fn run(app: App) -> ExitCode {
     let started = Instant::now();
     let mut argv = std::env::args_os();
@@ -860,8 +908,8 @@ pub fn run(app: App) -> ExitCode {
 
 /// Like [`run`], with `args` in place of the process's arguments after its name.
 ///
-/// For tests, whose own are their harness's, and apps that take their own flags first, like the
-/// editor. `--help`'s usage names the program after the app.
+/// It is for tests, whose own arguments are their harness's, and for apps that take their own flags
+/// first, like the editor. `--help`'s usage names the program after the app.
 pub fn run_with(app: App, args: impl IntoIterator<Item = impl Into<OsString>>) -> ExitCode {
     let program = app.name.to_lowercase();
     let args = args.into_iter().map(Into::into);
@@ -891,8 +939,8 @@ fn run_args(
         }
     };
 
-    // An embedded run's tool reads events through the tool API's `logs`; stderr would show each
-    // twice.
+    // An embedded run's tool reads events through the tool API's `logs`, so stderr would show each
+    // event twice.
     let log = gg_core::log::init(app.name, &log_dir(app.name), !args.embedded);
     info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -930,29 +978,30 @@ fn run_args(
         error!(code = error.code(), "{error:#}");
         return ExitCode::FAILURE;
     }
-    // Before the replay too, whose layers load what they add from it.
+    // The package opens before the replay too, because the replay's layers load what they add
+    // from it.
     if let Err(error) = app.open_package(args.package.as_deref()) {
         error!(code = error.code(), "{error:#}");
         return ExitCode::FAILURE;
     }
     app.mods.clone_from(&args.mods);
     app.started = Some(started);
-    // Before the replay too, which ticks on them as a run does.
+    // Jobs start before the replay too, because the replay ticks on them like a run does.
     if let Err(error) = jobs::start(args.threads) {
         error!(code = error.code(), "{error:#}");
         return ExitCode::FAILURE;
     }
-    // Before the replay too, whose ticks run again as a run's do.
+    // SyncTest is set before the replay too, because the replay's ticks run again like a run's.
     if args.sync_test {
         app.stack.sync_test();
     }
-    // Before any renderer, which a replay doesn't need, and which a recording that can't be
-    // written would keep from starting.
+    // The replay goes before any renderer, because a replay doesn't need one. A recording that
+    // can't be written would also keep the renderer from starting.
     if let Some(path) = &args.replay {
         return recording::replay(app, path, args.dump);
     }
-    // Before the tool API starts: tools take a run serving it as started, so a snapshot it can't
-    // restore must end it first.
+    // The snapshot is read before the tool API starts. Tools treat a run serving the API as
+    // started, so a snapshot the run can't restore must end it first.
     let snapshot = (args.restore.as_deref())
         .map(|path| Snapshot::read(path, app.name))
         .transpose();
@@ -977,7 +1026,7 @@ fn run_args(
         own.relay = args.relay.clone().or_else(|| app.relay.clone());
         own.link = args.link;
         own.recorded = args.record.is_some();
-        // A server renders nothing, so serves no tool API, whose tools look at frames.
+        // A server renders nothing, so it serves no tool API: the API's tools look at frames.
         if matches!(args.net, Some(args::Net::Serve(_))) {
             interrupt::watch();
             if args.supervised {
@@ -985,9 +1034,9 @@ fn run_args(
             }
             return main_loop::run_server(&mut app, &args, snapshot);
         }
-        // While the renderer starts and the layers attach.
+        // Inter bakes while the renderer starts and the layers attach.
         font::bake_inter_ahead();
-        // Before the renderer starts, so tools find a run that hangs starting.
+        // The tool API starts before the renderer, so tools find a run that hangs starting.
         let player = args.net.as_ref().and_then(|net| match net {
             args::Net::Host(_) => Some(0),
             args::Net::Join(_) => Some(1),
@@ -1002,9 +1051,9 @@ fn run_args(
             args.api,
         ) {
             Ok(api) => api,
-            // An embedded run's tool reaches it only through the API (its console is off), and a
-            // stopped run plays only on the API's `play`. Either ends, saying why, rather than
-            // running unseen or stopped for good.
+            // An embedded run's tool reaches it only through the API, because its console is off.
+            // A stopped run plays only on the API's `play`. Either run ends, saying why, rather
+            // than running unseen or stopped for good.
             Err(error) if args.embedded || args.stopped => return Err(error),
             Err(error) => {
                 let consequence = "tools can't reach this run";
@@ -1035,8 +1084,9 @@ fn run_args(
     }
 }
 
-/// What a run takes from its project's manifest ([`App::project`]). `scenes` holds the folders of
-/// the scene files the tool API's `scene` opens and saves.
+/// What a run takes from its project's manifest ([`App::project`]).
+///
+/// `scenes` holds the folders of the scene files the tool API's `scene` opens and saves.
 pub(crate) struct Manifest {
     pub(crate) path: PathBuf,
     pub(crate) root: PathBuf,
@@ -1050,13 +1100,13 @@ pub(crate) struct Manifest {
 impl Manifest {
     /// Reads the manifest in `dir`.
     ///
-    /// Fails like gg-api's `Project::read`, with `project.read` or `project.bad`, and with
-    /// `engine.no_project` in a build without `dev`, which reads none.
+    /// Fails like gg-api's `Project::read`, with `project.read` or `project.bad`. Fails with
+    /// `engine.no_project` in a build without `dev`, which reads no manifest.
     pub(crate) fn read(dir: &Path) -> Result<Self> {
         #[cfg(feature = "dev")]
         {
             let project = gg_api::Project::read(dir).map_err(|failure| {
-                // Static codes, as the engine's are.
+                // Static codes, like the engine's.
                 let code = match failure.code.as_str() {
                     "project.read" => "project.read",
                     _ => "project.bad",
@@ -1081,22 +1131,23 @@ impl Manifest {
     }
 }
 
-/// The UI's font family for Inter Bold, used by the Inspector's axis buttons and open to tools'
-/// headings: `egui::FontFamily::Name(BOLD.into())`.
+/// The UI's font family for Inter Bold: `egui::FontFamily::Name(BOLD.into())`.
+///
+/// The Inspector's axis buttons use it, and tools' headings may too.
 pub const BOLD: &str = "Bold";
 
-/// egui in the engine's UI font, Inter:
+/// egui in the engine's UI font, Inter.
 ///
-/// - Regular for proportional text, its digits and minus sign tabular (a figure space wide), so
-///   changing numbers hold still.
-/// - Bold in the family [`BOLD`] names.
+/// - Regular is for proportional text. Its digits and minus sign are tabular (a figure space
+///   wide), so changing numbers hold still.
+/// - Bold is in the family [`BOLD`] names.
 /// - Both fall back to egui's proportional fonts for glyphs Inter lacks, such as egui's icons.
 ///   Monospace text and every size stay egui's.
 ///
-/// Collapsing headers are framed, as wide as their `Ui`, in the light and dark themes; the OS's
-/// picks. The fonts are in the binary; egui parses a family's as it first lays out text in it.
-/// egui's quit shortcut, Ctrl or Cmd+Q, is off: a game may use those keys, and apps quit from
-/// their own menus.
+/// Collapsing headers are framed, as wide as their `Ui`, in the light and dark themes. The OS
+/// picks the theme. The fonts are in the binary, and egui parses a family's font as it first lays
+/// out text in it. egui's quit shortcut, Ctrl or Cmd+Q, is off, because a game may use those keys
+/// and apps quit from their own menus.
 #[cfg(feature = "dev")]
 fn egui_context() -> egui::Context {
     let egui = egui::Context::default();
@@ -1104,11 +1155,12 @@ fn egui_context() -> egui::Context {
     let mut fonts = egui::FontDefinitions::default();
     let fallbacks = fonts.families[&egui::FontFamily::Proportional].clone();
     let inter: [(egui::FontFamily, &str, &'static [u8]); 2] = [
-        // Inter Regular 4.001, but its cmap maps 0 to 9 and U+2212 to their `tnum` glyphs, as
-        // Blender's Inter does: egui shapes text without OpenType's optional features. Made with
-        // fontTools: each of those code points, in each cmap subtable, set to the tnum lookups'
-        // substitute, read from a copy of the font so its GSUB saves unchanged. The head table's
-        // checksum and date are fontTools' as it saves.
+        // Inter Regular 4.001, except its cmap maps 0 to 9 and U+2212 to their `tnum` glyphs,
+        // like Blender's Inter. egui shapes text without OpenType's optional features. The font
+        // was made with fontTools. Each of those code points, in each cmap subtable, is set to
+        // the tnum lookups' substitute. The substitute is read from a copy of the font, so its
+        // GSUB saves unchanged. The head table's checksum and date are what fontTools wrote as it
+        // saved.
         (egui::FontFamily::Proportional, "Inter", font::INTER),
         (
             egui::FontFamily::Name(BOLD.into()),
@@ -1128,9 +1180,11 @@ fn egui_context() -> egui::Context {
     egui
 }
 
-/// The engine's menu style: egui's, with items padded 8 points across and 4 down (egui's are 2 and
-/// 0), as roomy as Fluent's and JetBrains', so the hover highlight frames an item's text. Rounded
-/// 4 points, like theirs. For each menu the engine shows; submenus take their parent's style.
+/// The engine's menu style, for each menu the engine shows.
+///
+/// It is egui's style, with items padded 8 points across and 4 down (egui's are 2 and 0). That is
+/// as roomy as Fluent's and JetBrains', so the hover highlight frames an item's text. Items are
+/// rounded 4 points, like theirs. Submenus take their parent's style.
 #[cfg(feature = "dev")]
 pub(crate) fn menu_style(style: &mut egui::Style) {
     egui::menu::menu_style(style);
@@ -1141,9 +1195,10 @@ pub(crate) fn menu_style(style: &mut egui::Style) {
     }
 }
 
-/// Directory `name` beside the executable, such as `target/debug/logs` under `cargo run`, or in
-/// the working directory if the executable's path is unknown. It holds logs ([`log_dir`]) and, in
-/// development builds, the tool API's session files and captures.
+/// Directory `name` beside the executable, such as `target/debug/logs` under `cargo run`.
+///
+/// If the executable's path is unknown, the directory is in the working directory. It holds logs
+/// ([`log_dir`]) and, in development builds, the tool API's session files and captures.
 pub(crate) fn beside_exe(name: &str) -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -1155,9 +1210,9 @@ pub(crate) fn beside_exe(name: &str) -> PathBuf {
 ///
 /// - In a development build, `logs` beside the executable (`target/debug/logs` under `cargo run`),
 ///   where agents find it.
-/// - Without `dev`, `logs` in the app's per-user state directory, as a shipped executable's
-///   directory may be read-only (Program Files, a signed .app). Without the variables that
-///   directory needs, beside the executable.
+/// - Without `dev`, `logs` in the app's per-user state directory, because a shipped executable's
+///   directory may be read-only (Program Files, a signed .app). Without the variables the state
+///   directory needs, `logs` beside the executable.
 ///
 /// Public for tests, which read the log.
 #[doc(hidden)]
@@ -1173,8 +1228,10 @@ pub fn log_dir(name: &str) -> PathBuf {
 }
 
 /// The default package path ([`App::project`]) for the executable `exe` on `os`
-/// ([`std::env::consts::OS`]): `<executable>.ggpk` beside it. On macOS, for an executable in a
-/// bundle's `Contents/MacOS`, it's in `Contents/Resources`, as `gg ship` lays bundles out.
+/// ([`std::env::consts::OS`]): `<executable>.ggpk` beside it.
+///
+/// On macOS, for an executable in a bundle's `Contents/MacOS`, the package is in
+/// `Contents/Resources`, the way `gg ship` lays bundles out.
 fn package_beside(exe: &Path, os: &str) -> PathBuf {
     let macos = exe
         .parent()
@@ -1194,7 +1251,8 @@ fn package_beside(exe: &Path, os: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// A package sits beside its executable, named after it; on macOS, in a bundle's Resources.
+    /// A package sits beside its executable, named after it. On macOS it sits in a bundle's
+    /// Resources.
     #[test]
     fn a_package_is_beside_its_executable_or_in_its_bundles_resources() {
         let bundled = Path::new("/Applications/Shards.app/Contents/MacOS/gg-shards");
@@ -1228,8 +1286,9 @@ mod tests {
         }
     }
 
-    /// A run's sessions use the manifest's relay, or, run from a package, the package's (or none),
-    /// like its start scene.
+    /// A run's sessions use the manifest's relay, like its start scene.
+    ///
+    /// A run from a package uses the package's relay, or none.
     #[cfg(feature = "dev")]
     #[test]
     fn a_run_takes_its_project_s_relay_from_its_manifest_or_its_package() {
@@ -1264,7 +1323,7 @@ mod tests {
         let egui = egui_context();
         // egui makes its fonts as its first pass begins.
         let mut output = egui.run_ui(egui::RawInput::default(), |_| {});
-        // As the renderer would have.
+        // Cleared as the renderer would have.
         output.textures_delta.clear();
         let icon = egui::special_emojis::GITHUB.to_string();
         egui.fonts_mut(|fonts| {
@@ -1285,7 +1344,8 @@ mod tests {
                 assert!(fonts.has_glyphs(&id, &icon), "{font} falls back");
             }
             // Tabular: a number's width doesn't change with its digits, its sign or the figure
-            // space in its place, nor with kerning, which Inter's proportional digits have.
+            // space in its place. It doesn't change with kerning either, which Inter's
+            // proportional digits have.
             let font = egui::FontId::proportional(13.0);
             let mut width = |text: &str| {
                 let white = egui::Color32::WHITE;

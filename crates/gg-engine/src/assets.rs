@@ -1,11 +1,14 @@
-//! Assets by name. Scenes, snapshots, recordings, lockstep inputs, the world's hash and the tool
-//! API name a texture by its asset ID, else its path: a handle is the renderer's own, and a restart
-//! elsewhere must find the texture again. Loaded files are keyed as the OS resolves them, so a file
-//! loads once however its path is written.
+//! Assets by name.
+//!
+//! Scenes, snapshots, recordings, lockstep inputs, the world's hash and the tool API name a texture
+//! by its asset ID, else by its path. They don't use a handle, because a handle is the renderer's
+//! own, and a restart elsewhere must find the texture again. Loaded files are keyed as the OS
+//! resolves them, so a file loads once however its path is written.
 //!
 //! In development builds, `Catalog` is the asset database: the assets under the root and the IDs
-//! their ID files hold (gg-api owns their text and scan). An ID goes with its asset through a
-//! rename or move, paired by what the file holds where the rename left its ID file behind.
+//! their ID files hold. gg-api owns the ID files' text and scan. An ID goes with its asset through
+//! a rename or move. Where a rename left its ID file behind, the pair is found by what the file
+//! holds.
 
 use std::collections::HashMap;
 #[cfg(feature = "dev")]
@@ -39,26 +42,29 @@ use crate::ecs::mix64;
 use crate::model::{Made, Nodes};
 use crate::{Font, Model, Music, Prefab, Sound};
 
-/// The textures, models, fonts and prefabs a context added, by index, each with its file's path:
-/// relative to the app's [root](crate::App::root), `/` between parts, or as given for a file
-/// outside it. A model's images take the model's path and their order, as `assets/truck.glb#0`.
+/// The textures, models, fonts and prefabs a context added, by index, each with its file's path.
 ///
-/// Text names a texture by its asset ID (16 hex digits) and a model's image by its model's ID and
-/// order, as `5f3c9a1e07b2d846#0`, if the context gave it one when adding it or since (a lockstep
-/// joiner takes its host's names), else by path. A stand-in takes the name it stands in for. The
-/// white texture has no name.
+/// The path is relative to the app's [root](crate::App::root), with `/` between parts, or as given
+/// for a file outside it. A model's images take the model's path and their order, as
+/// `assets/truck.glb#0`.
 ///
-/// A context's worlds and copies share it. Loads from text find assets here by name or path, as
-/// an entity is found by its ID; unknown text names none, and says why it couldn't load, if tried.
-/// A removed texture or model keeps its name and path, and its names go on finding it, so what the
-/// simulation reads doesn't change with when it was removed. A load by name takes it for none,
-/// loads the file anew and names the new one from then on. Development builds also hold the asset
-/// database as the last scan left it.
+/// If the context gave an asset an ID when adding it or since, text names the asset by that ID. A
+/// texture's is its asset ID (16 hex digits). A model's image's is its model's ID and its order, as
+/// `5f3c9a1e07b2d846#0`. Otherwise text names an asset by path. A lockstep joiner takes its host's
+/// names. A stand-in takes the name it stands in for. The white texture has no name.
+///
+/// A context's worlds and copies share it. Loads from text find assets here by name or path, like
+/// an entity is found by its ID. Unknown text names nothing, and says why it couldn't load, if
+/// tried. A removed texture or model keeps its name and path, and its names go on finding it. That
+/// way what the simulation reads doesn't change with when the asset was removed. A load by name
+/// treats a removed asset as none: it loads the file anew and names the new one from then on.
+/// Development builds also hold the asset database as the last scan left it.
 #[derive(Clone, Debug)]
 pub(crate) struct Assets {
     textures: Vec<Option<Named>>,
-    /// Each texture loaded from a file, by its name and by each path the layers gave its file: the
-    /// first added, if two have one. The other `_names` maps are keyed alike.
+    /// Each texture loaded from a file, by its name and by each path the layers gave its file.
+    /// Where two textures have one key, the first added keeps it. The other `_names` maps are
+    /// keyed alike.
     by_name: HashMap<Arc<str>, Texture>,
     models: Vec<NamedModel>,
     model_names: HashMap<Arc<str>, Model>,
@@ -68,25 +74,27 @@ pub(crate) struct Assets {
     prefab_names: HashMap<Arc<str>, Prefab>,
     /// What the layers added, plus textures loaded where text named them, and stand-ins, in order.
     /// Each line has how many meshes, shaders and textures there were after it, as
-    /// `texture 1 1 2 assets/logo.png`, so a snapshot's opaque indices come back only into a run
-    /// whose layers added the same; those named load again on restore.
+    /// `texture 1 1 2 assets/logo.png`. So a snapshot's opaque indices come back only into a run
+    /// whose layers added the same. Those named load again on restore.
     ///
-    /// A mesh's, shader's and model's line also gives, by name and size, the types their draws hold
-    /// the bytes of, and a shader's its blend, as
-    /// `shader 1 2 1 shaders/colored.slang game::Colored 28 () 0 Opaque`: a draw comes back only
+    /// A mesh's, shader's and model's line also gives the types their draws hold the bytes of, by
+    /// name and size. A shader's line also gives its blend, as
+    /// `shader 1 2 1 shaders/colored.slang game::Colored 28 () 0 Opaque`. A draw comes back only
     /// where its bytes mean what they did.
     ///
-    /// A file a layer adds again counts again. One that text names, already loaded, doesn't: a run
-    /// that names it otherwise (a lockstep joiner by path where its host has the ID) loads it where
-    /// that run doesn't.
+    /// A file a layer adds again counts again. A file that text names and that is already loaded
+    /// doesn't count again. A run that names it otherwise loads it where that run doesn't. An
+    /// example is a lockstep joiner that names it by path where its host has the ID.
     ///
     /// A removal is noted by index and path, as `removed texture 2 assets/logo.png`, `removed
-    /// model 0 models/truck.glb` and `removed mesh 3`, so a restored run removes it again, where
+    /// model 0 models/truck.glb` and `removed mesh 3`. A restored run then removes it again, where
     /// its own assets line up.
     added: Vec<Arc<str>>,
-    /// Why each texture that text named by an unknown name couldn't load at the last try, as the
-    /// error's code and message, for refusing text that names it. Only the last try's: that text
-    /// is refused just after, so names that never load don't pile up.
+    /// Why each texture that text named by an unknown name couldn't load at the last try.
+    ///
+    /// Each holds the error's code and message, for refusing text that names the texture. Only the
+    /// last try's failures are kept: that text is refused just after, so names that never load
+    /// don't pile up.
     failed: HashMap<Arc<str>, (&'static str, Arc<str>)>,
     /// The asset database, as [`Context::scan_assets`](crate::Context::scan_assets) last left it.
     #[cfg(feature = "dev")]
@@ -98,7 +106,7 @@ struct Named {
     texture: Texture,
     /// Its ID, else its path.
     name: Arc<str>,
-    /// As the first layer to add it wrote it.
+    /// The path as the first layer to add it wrote it.
     path: Arc<str>,
     /// See [`Assets::remove_texture`].
     removed: bool,
@@ -115,7 +123,7 @@ struct NamedModel {
 }
 
 /// A prefab as [`Assets`] holds it, named like a texture, with its file's text as last read.
-/// `None` for a stand-in, whose instances are their roots alone.
+/// The text is `None` for a stand-in, whose instances are only their roots.
 #[derive(Clone, Debug)]
 struct NamedPrefab {
     name: Arc<str>,
@@ -123,8 +131,9 @@ struct NamedPrefab {
     text: Option<Arc<str>>,
 }
 
-/// How many textures, models, fonts and prefabs there are, the white texture among them: the
-/// indices the next added take, where [`Assets::named_from`] resumes.
+/// How many textures, models, fonts and prefabs there are, including the white texture.
+///
+/// These are the indices the next added take, where [`Assets::named_from`] resumes.
 pub(crate) type Counts = (usize, usize, usize, usize);
 
 /// An asset that text names by name or path.
@@ -174,7 +183,7 @@ impl<S: AsRef<str>> Asset<S> {
 }
 
 impl Default for Assets {
-    /// The white texture alone, which every renderer's textures start with.
+    /// Only the white texture, which every renderer's textures start with.
     fn default() -> Self {
         Self {
             textures: vec![None],
@@ -207,25 +216,28 @@ impl Assets {
         Some(&named.name)
     }
 
-    /// The path of `texture`'s file: for people, whom a path tells more than an ID.
+    /// The path of `texture`'s file, for people: a path tells them more than an ID.
     pub(crate) fn path(&self, texture: Texture) -> Option<&str> {
         let named = self.textures.get(texture.index() as usize)?.as_ref()?;
         Some(&named.path)
     }
 
-    /// The texture `name` names, a removed one too: its names find it until another loads from its
-    /// file, as the simulation finds it.
+    /// The texture `name` names, a removed one too.
+    ///
+    /// Its names find it until another texture loads from its file, the same way the simulation
+    /// finds it.
     pub(crate) fn texture(&self, name: &str) -> Option<Texture> {
         self.by_name.get(name).copied()
     }
 
-    /// Like [`texture`](Self::texture), but not a removed one: what a load finds loaded.
+    /// Like [`texture`](Self::texture), except not a removed one: what a load finds loaded.
     pub(crate) fn live_texture(&self, name: &str) -> Option<Texture> {
         self.texture(name).filter(|&texture| !self.removed(texture))
     }
 
-    /// The texture of index `index` if its file's path is `path` and it isn't removed: how a run
-    /// restored from a snapshot finds what the snapshot's run removed.
+    /// The texture of index `index`, if its file's path is `path` and it isn't removed.
+    ///
+    /// A run restored from a snapshot uses it to find what the snapshot's run removed.
     pub(crate) fn live_texture_at(&self, index: u32, path: &str) -> Option<Texture> {
         let named = self.textures.get(index as usize)?.as_ref()?;
         (&*named.path == path && !named.removed).then_some(named.texture)
@@ -249,9 +261,10 @@ impl Assets {
     }
 
     /// The name and path of each texture, model, font and prefab from `from` on (see [`counts`])
-    /// that's named otherwise than by its path, as by its ID, in the order added. A run that names
-    /// assets by IDs tells those that follow it so, as a recording does its replay and a lockstep
-    /// host its joiner.
+    /// that isn't named by its path, in the order added.
+    ///
+    /// Such an asset is named by its ID, for example. A run that names assets by IDs tells the runs
+    /// that follow it, like a recording tells its replay and a lockstep host tells its joiner.
     ///
     /// [`counts`]: Self::counts
     pub(crate) fn named_from(&self, from: Counts) -> impl Iterator<Item = (&str, &str)> {
@@ -280,7 +293,7 @@ impl Assets {
         &self.prefabs[prefab.index()].path
     }
 
-    /// Whether another context added `prefab`: then these assets haven't it.
+    /// Whether these assets hold `prefab`. They don't if another context added it.
     pub(crate) fn has_prefab(&self, prefab: Prefab) -> bool {
         prefab.index() < self.prefabs.len()
     }
@@ -295,8 +308,8 @@ impl Assets {
         self.prefabs.get(prefab.index())?.text.as_ref()
     }
 
-    /// Adds the next prefab, from the file `path` names, named `name`, with `text` (`None` for a
-    /// stand-in). Both name it unless another prefab has the name.
+    /// Adds the next prefab, named `name`, from the file `path` names, with `text` (`None` for a
+    /// stand-in). Each of `name` and `path` names it, unless that one names a prefab already.
     pub(crate) fn add_prefab(
         &mut self,
         path: Arc<str>,
@@ -314,13 +327,15 @@ impl Assets {
         prefab
     }
 
-    /// Has `path`, another path to `prefab`'s file, name it too, unless it names a prefab already.
+    /// Makes `path`, another path to `prefab`'s file, name it too, unless `path` names a prefab
+    /// already.
     pub(crate) fn alias_prefab(&mut self, prefab: Prefab, path: Arc<str>) {
         self.prefab_names.entry(path).or_insert(prefab);
     }
 
     /// Like [`add_prefab`](Self::add_prefab), with `text` the run just wrote to a new file at
-    /// `path`, which names it in place of a prefab loaded there before and deleted since.
+    /// `path`. `path` names the new prefab in place of a prefab loaded there before and deleted
+    /// since.
     #[cfg(feature = "dev")]
     pub(crate) fn add_saved_prefab(
         &mut self,
@@ -332,7 +347,7 @@ impl Assets {
         self.add_prefab(path, name, Some(text))
     }
 
-    /// Its file read again.
+    /// Sets `prefab`'s text, from its file read again.
     #[cfg(feature = "dev")]
     pub(crate) fn set_prefab_text(&mut self, prefab: Prefab, text: Arc<str>) {
         self.prefabs[prefab.index()].text = Some(text);
@@ -364,7 +379,8 @@ impl Assets {
         self.fonts.push((name, path));
     }
 
-    /// Has `path`, another path to `font`'s file, name it too, unless it names a font already.
+    /// Makes `path`, another path to `font`'s file, name it too, unless `path` names a font
+    /// already.
     pub(crate) fn alias_font(&mut self, font: Font, path: Arc<str>) {
         self.font_names.entry(path).or_insert(font);
     }
@@ -405,13 +421,13 @@ impl Assets {
         self.models[model.index()].removed = true;
     }
 
-    /// What `model`'s root spawns; `None` for a model another context added.
+    /// What `model`'s root spawns. `None` for a model another context added.
     pub(crate) fn nodes(&self, model: Model) -> Option<&Nodes> {
         self.models.get(model.index()).map(|model| &model.nodes)
     }
 
-    /// Adds the next model, from the file `path` names, named `name`, whose root spawns `nodes`.
-    /// Both name it unless an unremoved model has the name.
+    /// Adds the next model, named `name`, from the file `path` names, whose root spawns `nodes`.
+    /// Each of `name` and `path` names it, unless that one names an unremoved model already.
     pub(crate) fn add_model(&mut self, path: Arc<str>, name: Arc<str>, nodes: Nodes) -> Model {
         let model = Model::new(self.models.len());
         self.models.push(NamedModel {
@@ -425,7 +441,8 @@ impl Assets {
         model
     }
 
-    /// Has `path`, another path to `model`'s file, name it too, unless it names an unremoved model.
+    /// Makes `path`, another path to `model`'s file, name it too, unless `path` names an unremoved
+    /// model.
     pub(crate) fn alias_model(&mut self, model: Model, path: Arc<str>) {
         let models = &self.models;
         let entry = self.model_names.entry(path).or_insert(model);
@@ -434,14 +451,14 @@ impl Assets {
         }
     }
 
-    /// Sets what `model`'s root spawns, its file read again.
+    /// Sets what `model`'s root spawns, from its file read again.
     #[cfg(feature = "dev")]
     pub(crate) fn set_nodes(&mut self, model: Model, nodes: Nodes) {
         self.models[model.index()].nodes = nodes;
     }
 
-    /// Adds `texture`, the next added, from the file `path` names, named `name`. Both name it
-    /// unless one names an unremoved texture.
+    /// Adds `texture`, the next added, named `name`, from the file `path` names. Both `name` and
+    /// `path` name it, except one that names an unremoved texture already.
     pub(crate) fn add_texture(&mut self, texture: Texture, path: Arc<str>, name: Arc<str>) {
         assert_eq!(
             texture.index() as usize,
@@ -458,7 +475,7 @@ impl Assets {
         self.alias(texture, path);
     }
 
-    /// Adds `texture`, the next added, which no text names, as a font's field.
+    /// Adds `texture`, the next added, which no text names, such as a font's field.
     pub(crate) fn add_unnamed(&mut self, texture: Texture) {
         assert_eq!(
             texture.index() as usize,
@@ -468,8 +485,8 @@ impl Assets {
         self.textures.push(None);
     }
 
-    /// Has `path`, another path to `texture`'s file, name it too, unless it names an unremoved
-    /// texture. `texture` keeps its first path.
+    /// Makes `path`, another path to `texture`'s file, name it too, unless `path` names an
+    /// unremoved texture. `texture` keeps its first path.
     pub(crate) fn alias(&mut self, texture: Texture, path: Arc<str>) {
         let textures = &self.textures;
         let entry = self.by_name.entry(path).or_insert(texture);
@@ -479,8 +496,9 @@ impl Assets {
         }
     }
 
-    /// The refusal of text naming a `kind` of asset `name` that none has: none is loaded, and why
-    /// it couldn't be, if it was tried.
+    /// The refusal of text that names a `kind` of asset `name` that no asset has.
+    ///
+    /// It says that none is loaded, and why it couldn't be loaded, if it was tried.
     pub(crate) fn not_found(&self, kind: &str, name: &str) -> String {
         match self.failed.get(name) {
             Some((code, why)) => {
@@ -492,8 +510,8 @@ impl Assets {
         }
     }
 
-    /// Keeps why the last try couldn't load each, for [`not_found`](Self::not_found), replacing
-    /// earlier tries'.
+    /// Keeps why the last try couldn't load each asset, for [`not_found`](Self::not_found). It
+    /// replaces earlier tries' reasons.
     pub(crate) fn failed(&mut self, failed: &[(&str, gg_core::Error)]) {
         let why = |error: &gg_core::Error| (error.code(), format!("{error:#}").into());
         let failed = failed
@@ -506,7 +524,7 @@ impl Assets {
         self.failed.contains_key(name)
     }
 
-    /// Whether `asset` names one loaded and not removed, as a load takes it.
+    /// Whether `asset` names one loaded and not removed, the way a load treats it.
     pub(crate) fn has<S: AsRef<str>>(&self, asset: &Asset<S>) -> bool {
         match asset {
             Asset::Texture(name) => self.live_texture(name.as_ref()).is_some(),
@@ -516,8 +534,9 @@ impl Assets {
         }
     }
 
-    /// Names each asset whose path `names` has by that name, and every other by its path: how a run
-    /// takes the names its recording's run, or its lockstep host, gave.
+    /// Names each asset whose path `names` has by that name, and every other asset by its path.
+    ///
+    /// This is how a run takes the names that its recording's run, or its lockstep host, gave.
     #[cfg(feature = "dev")]
     pub(crate) fn rename(&mut self, names: &HashMap<Arc<str>, Arc<str>>) {
         let Self {
@@ -559,7 +578,7 @@ impl Assets {
             }
             model.name = names.get(&model.path).unwrap_or(&model.path).clone();
         }
-        // Those not removed first, as a name finds one loaded since in place of one removed.
+        // Unremoved models go first, because a name finds one loaded since in place of one removed.
         for removed in [false, true] {
             let kept = models.iter().enumerate();
             for (index, model) in kept.filter(|(_, model)| model.removed == removed) {
@@ -568,7 +587,7 @@ impl Assets {
                     .or_insert(Model::new(index));
             }
         }
-        // Every old name goes before any new one comes, as one texture may take another's.
+        // Every old name goes before any new one comes, because one texture may take another's.
         for named in textures.iter().flatten() {
             if named.name != named.path && by_name.get(&named.name) == Some(&named.texture) {
                 by_name.remove(&named.name);
@@ -601,33 +620,37 @@ impl Assets {
     }
 }
 
-/// What the layers loaded, or was loaded where text named it, by file as [`file_of`] resolves it,
-/// so a file added again by any form of its path isn't loaded again. Removed assets are the
+/// What the layers loaded, or what was loaded where text named it, by file as [`file_of`] resolves
+/// it.
+///
+/// So a file added again by any form of its path isn't loaded again. Removed assets are the
 /// exception: their files load anew.
 #[derive(Default)]
 pub(crate) struct Loaded {
-    /// Textures and sprite sheets share it: the texture and its size in pixels, which a sheet is
-    /// cut by.
+    /// Textures and sprite sheets share it: the texture and its size in pixels. A sheet is cut by
+    /// that size.
     pub(crate) textures: HashMap<PathBuf, (Texture, [u32; 2])>,
     pub(crate) models: HashMap<PathBuf, Model>,
     pub(crate) fonts: HashMap<PathBuf, Font>,
     pub(crate) prefabs: HashMap<PathBuf, Prefab>,
     pub(crate) sounds: HashMap<PathBuf, Sound>,
     pub(crate) music: HashMap<PathBuf, Music>,
-    /// What each model is made of on the renderer, by index: nothing for a stand-in. A reload
+    /// What each model is made of on the renderer, by index. It's nothing for a stand-in. A reload
     /// replaces it and a removal removes it.
     pub(crate) made: Vec<Made>,
-    /// Each path a shader's file was added by, which the renderer knows it by, with the file it
-    /// resolves to.
+    /// Each path a shader's file was added by, with the file it resolves to. The renderer knows
+    /// the shader by that path.
     pub(crate) shaders: HashMap<PathBuf, PathBuf>,
-    /// The textures cut into sprite sheets, whose cells a reload at another size would move.
+    /// The textures cut into sprite sheets. A reload at another size would move their cells.
     #[cfg(feature = "dev")]
     pub(crate) sheets: Vec<Texture>,
 }
 
-/// The name of the file at `path`: relative to `root` if it's in `root`, else as given, `/` between
-/// parts either way. It's as the layer wrote it, not as the disk spells it, so every checkout names
-/// its files alike: a case-ignoring file system may keep the case an editor last saved.
+/// The name of the file at `path`: relative to `root` if it's in `root`, else as given.
+///
+/// Either way, it has `/` between parts. It's as the layer wrote it, not as the disk spells it, so
+/// every checkout names its files alike. A case-ignoring file system may keep the case an editor
+/// last saved.
 pub(crate) fn name_of(root: Option<&Path>, path: &Path) -> Arc<str> {
     let relative = root.and_then(|root| path.strip_prefix(root).ok());
     let text = relative.unwrap_or(path).to_string_lossy();
@@ -652,21 +675,23 @@ pub(crate) fn is_id(name: &str) -> bool {
 }
 
 /// The asset database: the textures, models, fonts and prefabs under the app's root as the scans
-/// found them, with their IDs from their ID files (gg-api reads them). An asset the run has found
-/// keeps its ID for the run even once its file is gone, until it turns up renamed or moved, which
-/// takes the ID (see [`scanned`]).
+/// found them.
+///
+/// Each has its ID from its ID file, which gg-api reads. An asset the run has found keeps its ID
+/// for the run even once its file is gone. It keeps the ID until the asset turns up renamed or
+/// moved, and the renamed or moved asset takes the ID (see [`scanned`]).
 #[cfg(feature = "dev")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Catalog {
     /// By path from the root, `/` between parts.
     assets: BTreeMap<Arc<str>, Cataloged>,
-    /// The path of the asset each ID is: bound once a run.
+    /// The path of the asset each ID is. An ID is bound once a run.
     ids: HashMap<AssetId, Arc<str>>,
     /// The ID files whose assets the last scan didn't find: path, asset's kind, and ID if it reads.
     orphans: Vec<(Arc<str>, AssetKind, Option<AssetId>)>,
     /// Why the root couldn't be listed at the last scan, if it couldn't.
     unlisted: Option<Arc<str>>,
-    /// The problems warned of, by code and path: each warns once a run.
+    /// The problems warned of, by code and path. Each warns once a run.
     warned: HashSet<(&'static str, Arc<str>)>,
 }
 
@@ -707,8 +732,8 @@ impl Catalog {
         present.map(|(path, cataloged)| (&**path, cataloged))
     }
 
-    /// Whether the last scan found an asset at `path`, from the root with `/` between parts (as
-    /// in the methods below).
+    /// Whether the last scan found an asset at `path`. `path` is from the root, with `/` between
+    /// parts, as in the methods below.
     pub(crate) fn present(&self, path: &str) -> bool {
         self.assets.get(path).is_some_and(|asset| asset.present)
     }
@@ -733,8 +758,11 @@ impl Catalog {
         self.unlisted.as_deref()
     }
 
-    /// Takes in the asset of `kind` the run just wrote at `path`, with its ID file holding `id`,
-    /// which no asset has this run: what the next scan would, so its ID finds it at once.
+    /// Takes in the asset of `kind` that the run just wrote at `path`, with its ID file holding
+    /// `id`.
+    ///
+    /// No asset has `id` this run. This does what the next scan would, so the ID finds the asset at
+    /// once.
     pub(crate) fn bind(&mut self, path: Arc<str>, kind: AssetKind, id: AssetId) {
         let cataloged = Cataloged {
             kind,
@@ -758,25 +786,35 @@ pub(crate) fn scan(
     scanned(catalog, &asset_files::scan(root), prints, writes)
 }
 
-/// What `catalog` becomes of `found`, what a scan found under the asset root, or `None` if nothing
-/// changed. Warns of each problem once a run, and writes the ID files missing if `writes`.
+/// What `catalog` becomes of `found`, what a scan found under the asset root.
 ///
-/// The problems: `asset.no_id` (none, where the run writes none), `asset.bad_meta` (an ID file that
-/// doesn't read; its asset goes without an ID), `asset.meta_case` (one misnamed, left so),
-/// `asset.duplicate_id`, `asset.orphaned` (an ID file without its asset), `asset.id_changed`,
-/// `asset.unwritten` and `asset.unlisted` (what the scan couldn't take). The run rewrites no ID
-/// file there: one that doesn't read may be a merge's conflict or someone's edit.
+/// Returns `None` if nothing changed. Warns of each problem once a run, and writes the missing ID
+/// files if `writes`.
 ///
-/// An asset found gets the ID its ID file holds, unless another asset has it this run, and keeps
-/// it for the run whatever its ID file holds later. At a run's first scan, the first by path keeps
-/// an ID two hold. An asset whose ID file holds the ID of a gone asset the run had takes it, as
-/// after a rename that took the ID file along, logging `asset.renamed`.
+/// The problems:
+///
+/// - `asset.no_id`: no ID file, where the run writes none.
+/// - `asset.bad_meta`: an ID file that doesn't read. Its asset goes without an ID.
+/// - `asset.meta_case`: a misnamed ID file, left so.
+/// - `asset.duplicate_id`.
+/// - `asset.orphaned`: an ID file without its asset.
+/// - `asset.id_changed`.
+/// - `asset.unwritten` and `asset.unlisted`: what the scan couldn't take.
+///
+/// The run rewrites no ID file for these problems, because one that doesn't read may be a merge's
+/// conflict or someone's edit.
+///
+/// An asset found gets the ID its ID file holds, unless another asset has that ID this run. It
+/// keeps that ID for the run, even if its ID file changes later. At a run's first scan, where two
+/// hold one ID, the first by path keeps it. An asset whose ID file holds the ID of a gone asset the
+/// run had takes that ID and logs `asset.renamed`. That happens after a rename that took the ID
+/// file along.
 ///
 /// Where the run `writes`, an asset's misnamed ID file is renamed for it (see [`respelled`]). An
-/// asset new to the run without an ID file takes one a rename left behind, moved beside it, if its
-/// file holds what that ID's asset last held (see [`renamed`]), `prints` telling. Any other without
-/// one gets one written whole beside it: the ID it has this run, else a drawn one, unless another
-/// ID file holds it now.
+/// asset new to the run without an ID file takes one a rename left behind, moved beside it. It
+/// takes it if its file holds what that ID's asset last held (see [`renamed`]), as `prints` tell.
+/// Any other asset without an ID file gets one written whole beside it. The file holds the ID the
+/// asset has this run, else a drawn one. No file is written if another ID file holds that ID now.
 #[cfg(feature = "dev")]
 pub(crate) fn scanned<'f>(
     catalog: &Catalog,
@@ -791,8 +829,8 @@ pub(crate) fn scanned<'f>(
     }
     let root_unread = found.unread.iter().find(|unread| unread.path == ".");
     next.unlisted = root_unread.map(|unread| unread.error.as_str().into());
-    // All found are present before any takes an ID, so a duplicate's holder and a renamed asset's
-    // former self are told present or gone whatever the path order.
+    // All assets found are present before any takes an ID. So a duplicate's holder and a renamed
+    // asset's former self are told present or gone at any path order.
     for scanned in &found.assets {
         let cataloged = (next.assets.entry(scanned.path.as_str().into())).or_insert(Cataloged {
             kind: scanned.kind,
@@ -833,8 +871,8 @@ pub(crate) fn scanned<'f>(
     for (path, id) in holders {
         held.entry(id).or_insert(path);
     }
-    // Each ID an asset's ID file holds, by the first such asset's path: who a run's first scan
-    // gives it to.
+    // Each ID an asset's ID file holds, by the first such asset's path. A run's first scan gives
+    // the ID to that asset.
     let mut first = HashMap::new();
     for scanned in &found.assets {
         if let Some(Ok(meta)) = meta_of(scanned) {
@@ -890,9 +928,12 @@ pub(crate) fn scanned<'f>(
     (next != *catalog).then_some(next)
 }
 
-/// The ID and problem, if any, `scanned` gets of its ID file `meta`, found beside it, or renamed
-/// for it or moved there (`paired`), which [`respelled`] and [`renamed`] logged. Warns of the problem once a run, writes the ID file if it's missing and
-/// the run `writes`, and binds the ID in `next` if it's new there (see [`scanned`]).
+/// The ID and problem, if any, that `scanned` gets from its ID file `meta`.
+///
+/// `meta` was found beside the asset, or renamed for it or moved there (`paired`). [`respelled`]
+/// and [`renamed`] logged that rename or move. Warns of the problem once a run. Writes the ID file
+/// if it's missing and the run `writes`. Binds the ID in `next` if it's new there (see
+/// [`scanned`]).
 ///
 /// - `held`: each ID an ID file holds, by the path of the first that holds it.
 /// - `first`: each ID an asset's ID file holds, by the first such asset's path.
@@ -926,7 +967,7 @@ fn identify(
             return (had, Some(Problem::new(code, message)));
         }
         None => {
-            // Written back, its ID would be in two files.
+            // If its ID were written back, the ID would be in two files.
             if let Some(id) = had
                 && let Some(holder) = held.get(&id)
             {
@@ -1008,8 +1049,8 @@ fn identify(
                 // A run's first scan gives an ID to the first by path whose ID file holds it.
                 let takes = first.get(&id) == Some(&path);
                 if takes && !present {
-                    // Renamed or moved, its ID file with it or moved after it: the ID goes with it,
-                    // and the old asset is no more.
+                    // The asset was renamed or moved, its ID file with it or moved after it. The ID
+                    // goes with it, and the old asset is no more.
                     next.ids.insert(id, path.into());
                     next.assets.remove(&holder);
                     if !paired {
@@ -1082,15 +1123,19 @@ fn identify(
     }
 }
 
-/// The assets `found` new to the run, without ID files, whose files hold what an ID file left
-/// behind by a rename last held (per `prints`) and no other's. Each comes by its path with that ID
-/// file's path, which is moved beside it, and the ID. Logs `asset.renamed`.
+/// The assets `found` that take an ID file a rename left behind.
 ///
-/// An ID file is left behind if the scan finds it without its asset, holding an ID that no asset
-/// found holds in its ID file, as found or `respelled`, nor has this run. Two new assets alike, or
-/// two ID files left behind whose assets were alike, pair with none: a copy may be either. The
-/// move never writes over an ID file there, and of runs moving one ID file at once, one does
-/// ([`dirs::move_once`]): a failed move leaves it where it was.
+/// Such an asset is new to the run and has no ID file. Its file holds what the ID file's asset last
+/// held (per `prints`), and what no other left-behind ID file's asset held. Each asset comes by its
+/// path, with that ID file's path and the ID. The ID file is moved beside the asset. Logs
+/// `asset.renamed`.
+///
+/// An ID file is left behind if the scan finds it without its asset, and it holds an ID that no
+/// asset has this run. No asset found may hold that ID in its ID file either, as found or
+/// `respelled`. Two new assets alike, or two ID files left behind whose assets were alike, pair
+/// with none, because a copy may be either. The move never writes over an ID file there. Of runs
+/// moving one ID file at once, only one moves it ([`dirs::move_once`]). A failed move leaves the ID
+/// file where it was.
 ///
 /// Reads each new asset's file of a length such an asset had (see [`Prints`]).
 #[cfg(feature = "dev")]
@@ -1156,9 +1201,11 @@ fn renamed<'f>(
     renamed
 }
 
-/// The assets `found` whose ID files are misnamed (`asset.meta_case`), each by its path with what
-/// its ID file holds once renamed for it ([`dirs::respell`]). Logs `asset.meta_renamed` for each.
-/// One that can't be renamed is left out, and warned of as misnamed.
+/// The assets `found` whose ID files are misnamed (`asset.meta_case`).
+///
+/// Each comes by its path, with what its ID file holds once renamed for it ([`dirs::respell`]).
+/// Logs `asset.meta_renamed` for each. One that can't be renamed is left out, and warned of as
+/// misnamed.
 #[cfg(feature = "dev")]
 fn respelled(found: &Scan) -> HashMap<&str, Result<Meta, Failure>> {
     let mut respelled = HashMap::new();
@@ -1184,8 +1231,10 @@ fn respelled(found: &Scan) -> HashMap<&str, Result<Meta, Failure>> {
     respelled
 }
 
-/// What tells a renamed asset's file from another: its length and a hash of its bytes, each 8 mixed
-/// in turn by SplitMix64's mix. Files of one length collide by chance about once in 2^64 pairs.
+/// What tells a renamed asset's file from another: its length and a hash of its bytes.
+///
+/// The hash mixes in each 8 bytes in turn by SplitMix64's mix. Files of one length collide by
+/// chance about once in 2^64 pairs.
 #[cfg(feature = "dev")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Print {
@@ -1195,7 +1244,8 @@ pub(crate) struct Print {
 
 #[cfg(feature = "dev")]
 impl Print {
-    /// How much of a file is read at a time: a multiple of 8, so only the last part ends mid-word.
+    /// How much of a file is read at a time. It's a multiple of 8, so only the last part ends
+    /// mid-word.
     const CHUNK: usize = 1 << 16;
 
     /// The print of the file at `path`. Fails like reading it.
@@ -1229,22 +1279,28 @@ fn mixed(hash: u64, bytes: &[u8]) -> u64 {
 }
 
 /// The assets' [`Print`]s, which pair a renamed asset with the ID file its rename left behind (see
-/// [`scanned`]): each file's, by path from the root, with its stamp as read, so it's read again
-/// only once it changes; and each ID's, of what its asset last held, for assets found and those
-/// whose ID files are left behind. A run that writes ID files keeps them in its clone's [`cache`]
-/// for the next, so a rename made while no run watched pairs as the next run starts.
+/// [`scanned`]).
+///
+/// It holds each file's print, by path from the root, with its stamp as read. So a file is read
+/// again only once it changes. It also holds each ID's print, of what its asset last held, for
+/// assets found and for those whose ID files are left behind. A run that writes ID files keeps the
+/// prints in its clone's [`cache`] for the next run. So a rename made while no run watched pairs as
+/// the next run starts.
 #[cfg(feature = "dev")]
 #[derive(Debug, Default)]
 pub(crate) struct Prints {
     by_path: HashMap<Arc<str>, (Option<Stamp>, Print)>,
     by_id: HashMap<AssetId, Print>,
-    /// Whether the cache couldn't be written this run, which warns once.
+    /// Whether the cache couldn't be written this run. The failure warns once.
     unsaved: bool,
 }
 
 /// What a clone's cache holds: the prints of the assets under the asset root, which resolves to
-/// `root`; the file's name is a hash of it. A file's is its path from the root, when it last
-/// changed in nanoseconds since 1970, its length and hash. An ID's is the ID, length and hash.
+/// `root`.
+///
+/// The cache file's name is a hash of `root`. A file's entry is its path from the root, when it
+/// last changed in nanoseconds since 1970, its length and its hash. An ID's entry is the ID, length
+/// and hash.
 #[cfg(feature = "dev")]
 #[derive(Serialize, Deserialize)]
 struct Cached {
@@ -1253,13 +1309,14 @@ struct Cached {
     ids: Vec<(String, u64, u64)>,
 }
 
-/// The most a cache file may hold: it's read whole.
+/// The most a cache file may hold, because it's read whole.
 #[cfg(feature = "dev")]
 const MOST_CACHED: u64 = 1 << 26;
 
 #[cfg(feature = "dev")]
 impl Prints {
-    /// What the cache at `cache` holds of `root`; none if it's missing, unreadable or another's.
+    /// What the cache at `cache` holds of `root`. None if the cache is missing, unreadable or
+    /// another root's.
     pub(crate) fn read(cache: &Path, root: &Path) -> Self {
         let _zone = gg_core::zone!();
         let read = dirs::read_file(cache, MOST_CACHED).ok();
@@ -1284,7 +1341,7 @@ impl Prints {
         }
     }
 
-    /// Writes the prints of `root` to the cache at `cache`, whole like [`dirs::write`], warning
+    /// Writes the prints of `root` to the cache at `cache`, whole like [`dirs::write`]. Warns
     /// `asset.no_cache` once a run if it can't.
     pub(crate) fn save(&mut self, cache: &Path, root: &Path) {
         let _zone = gg_core::zone!();
@@ -1331,9 +1388,11 @@ impl Prints {
         Some(print)
     }
 
-    /// Takes the prints of the assets `found` that have IDs in `catalog`, each its ID's too, reading
-    /// those whose files changed since last read. Keeps those of the IDs that ID files `found` left
-    /// behind hold, and forgets the rest. Returns whether any changed.
+    /// Takes the prints of the assets `found` that have IDs in `catalog`, each as its ID's print
+    /// too.
+    ///
+    /// Reads again the files that changed since last read. Keeps the prints of the IDs that the ID
+    /// files `found` left behind hold, and forgets the rest. Returns whether any changed.
     pub(crate) fn update(&mut self, catalog: &Catalog, found: &Scan) -> bool {
         let was = mem::take(&mut self.by_path);
         let mut changed = false;
@@ -1346,7 +1405,7 @@ impl Prints {
             let path: Arc<str> = scanned.path.as_str().into();
             let print = match was.get(&path) {
                 Some(&(stamp, print)) if stamp.is_some() && stamp == scanned.stamp => print,
-                // Being written, or held by its writer: a later look reads it.
+                // The file may be being written, or held by its writer: a later look reads it.
                 _ => match Print::of(&scanned.file) {
                     Ok(print) => {
                         changed = true;
@@ -1366,10 +1425,11 @@ impl Prints {
     }
 }
 
-/// Where the [`Prints`] of the assets under `root` are kept between runs of app `app`: a file named
-/// by a hash of the path the root resolves to, in the app's cache directory (see [`dirs::dir`]), so
-/// each clone of a game keeps its own, whichever build runs it. `None` without the directory, or
-/// for a root that doesn't resolve.
+/// Where the [`Prints`] of the assets under `root` are kept between runs of app `app`.
+///
+/// It's a file named by a hash of the path the root resolves to, in the app's cache directory (see
+/// [`dirs::dir`]). So each clone of a game keeps its own, whichever build runs it. `None` without
+/// the directory, or for a root that doesn't resolve.
 #[cfg(feature = "dev")]
 pub(crate) fn cache(app: &str, root: &Path) -> Option<PathBuf> {
     let root = file_of(root)?;

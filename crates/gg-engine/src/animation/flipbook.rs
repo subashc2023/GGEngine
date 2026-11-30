@@ -5,13 +5,15 @@ use gg_core::math::Vec2;
 use super::Playback;
 use crate::{Component, Sprite, Tick, World};
 
-/// Plays the cells of the sheet its entity's [`Sprite`] shows: `frames` cells from `first`, `rate`
-/// a second, as `playback` says, setting the sprite's `rect` to the current cell.
+/// Plays the cells of the sheet its entity's [`Sprite`] shows.
 ///
-/// The sheet is the sprite's texture cut evenly into `columns` by `rows` cells, edge to edge, as
-/// [`SpriteSheet`](crate::SpriteSheet) cuts one. Cells are fractions of the texture: the renderer
-/// knows its size, the world doesn't. A flipped `rect` (left past right, or top below bottom) stays
-/// flipped. An entity without a `Sprite` doesn't play.
+/// It plays `frames` cells from `first`, `rate` a second, as `playback` says. It sets the sprite's
+/// `rect` to the current cell.
+///
+/// The sheet is the sprite's texture cut evenly into `columns` by `rows` cells, edge to edge, like
+/// [`SpriteSheet`](crate::SpriteSheet) cuts one. Cells are fractions of the texture, because the
+/// renderer knows the texture's size and the world doesn't. A flipped `rect` (left past right, or
+/// top below bottom) stays flipped. An entity without a `Sprite` doesn't play.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct Flipbook {
     /// Cells across the sheet.
@@ -20,19 +22,20 @@ pub struct Flipbook {
     /// Cells down the sheet.
     #[reflect(min = 1, default = 1)]
     pub rows: u32,
-    /// The first cell, counted row by row from the top left: 0 is the top left, `columns` the
-    /// first of the second row.
+    /// The first cell, counted row by row from the top left. 0 is the top left, and `columns` is
+    /// the first of the second row.
     pub first: u32,
-    /// Cells played, from `first` on, row by row. Past the sheet's last, it shows the last.
+    /// Cells played, from `first` on, row by row. Past the sheet's last cell, the flipbook shows
+    /// the last cell.
     #[reflect(min = 1, default = 1)]
     pub frames: u32,
-    /// Cells a second. At 0 it stays on its cell.
+    /// Cells a second. At 0 the flipbook stays on its cell.
     #[reflect(min = 0.0, default = 12.0)]
     pub rate: f32,
     /// Plays once and stays on the last cell, loops, or goes back and forth.
     pub playback: Playback,
-    /// Seconds played. Each tick advances it; looping wraps it within a round, and playing once
-    /// stops it at the end. Negative, it waits that long on the first cell.
+    /// Seconds played. Each tick advances it. Looping wraps it within a round, and playing once
+    /// stops it at the end. A negative time waits that long on the first cell.
     pub time: f32,
 }
 
@@ -51,7 +54,7 @@ impl Default for Flipbook {
 }
 
 impl Flipbook {
-    /// The cell shown at its time, counted as `first` is.
+    /// The cell shown at the flipbook's time, counted like `first`.
     pub fn cell(&self) -> u32 {
         let frames = u64::from(self.frames.max(1));
         // A saturating cast: NaN becomes 0.
@@ -84,7 +87,7 @@ impl Flipbook {
         let (columns, rows) = (self.columns.max(1), self.rows.max(1));
         let cell = self.cell();
         let (column, row) = (cell % columns, cell / columns);
-        // In f64, where these are exact, rounded once to the nearest f32.
+        // Computed in f64, where these are exact, then rounded once to the nearest f32.
         let at = |at: u32, of: u32| (f64::from(at) / f64::from(of)) as f32;
         [
             Vec2::new(at(column, columns), at(row, rows)),
@@ -165,7 +168,7 @@ mod tests {
     }
 
     /// At 16 cells a second a cell lasts 4 of 64 ticks a second. Frames play row by row from
-    /// `first`: loops go round, ping-pongs back and forth, once stays on the last.
+    /// `first`. Loops go round, ping-pongs go back and forth, and once stays on the last.
     #[test]
     fn a_flipbook_plays_its_cells_as_its_playback_says() {
         let flipbook = Flipbook {
@@ -176,7 +179,7 @@ mod tests {
             rate: 16.0,
             ..Flipbook::default()
         };
-        // The first step's cell of each cell's four.
+        // The cell at the first of each cell's four steps.
         let every_fourth = |shown: Vec<u32>| shown.into_iter().step_by(4).collect::<Vec<_>>();
         for (playback, want) in [
             (Playback::Loop, [2, 3, 4, 5, 2, 3, 4, 5, 2, 3]),
@@ -192,8 +195,8 @@ mod tests {
         }
     }
 
-    /// A loop's time stays within a round, so a long run plays as its start did; played once, it
-    /// stays at its end; negative, it shows the first cell until its time comes.
+    /// A loop's time stays within a round, so a long run plays like its start. Played once, the
+    /// time stays at its end. A negative time shows the first cell until its time comes.
     #[test]
     fn a_flipbook_s_time_stays_within_its_round_and_waits_while_negative() {
         let looped = Flipbook {
@@ -250,7 +253,7 @@ mod tests {
         assert_eq!(rect, [Vec2::new(1.0, 0.5), Vec2::new(0.5, 1.0)]);
         step(&mut world);
         let rect = world.get::<Sprite>(entity).expect("a sprite").rect;
-        // Cell 4 is past the sheet: shows cell 3.
+        // Cell 4 is past the sheet, so the sprite shows cell 3.
         assert_eq!(rect, [Vec2::new(1.0, 0.5), Vec2::new(0.5, 1.0)]);
     }
 }

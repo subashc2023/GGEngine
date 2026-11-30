@@ -1,8 +1,9 @@
 //! Fonts: TrueType and OpenType files that layers load or text names, and the engine's own, Inter.
-//! Each bakes on load into a field: a data texture of multi-channel signed distance fields, one
-//! per glyph of Windows-1252's printable characters, so glyphs draw crisp at any size. Text is
-//! shaped with kerning, laid out in lines and drawn as those glyphs by [`Context::draw_text`] and,
-//! for a [`Text`], the world.
+//!
+//! Each font bakes on load into a field: a data texture of multi-channel signed distance fields.
+//! The field holds one per glyph of Windows-1252's printable characters, so glyphs draw crisp at
+//! any size. [`Context::draw_text`] and, for a [`Text`], the world shape text with kerning, lay it
+//! out in lines, and draw it as those glyphs.
 //!
 //! [`Context::draw_text`]: crate::Context::draw_text
 
@@ -31,12 +32,13 @@ use tracing::debug;
 use crate::package::{self, Files};
 use crate::{Component, Reflect, dirs, jobs};
 
-/// The engine's font, for text naming none: Inter regular, digits tabular, as the UI draws.
+/// The engine's font, for text that names none: Inter regular, with tabular digits, like the UI.
 pub(crate) static INTER: &[u8] = include_bytes!("../assets/fonts/Inter/Inter-Regular.ttf");
 
-/// A font [`Context::add_font`](crate::Context::add_font) or named text loaded: its index in its
-/// context, held by [`TextStyle`] and [`Text`]. Scenes, recordings, snapshots and the tool API name
-/// it like a texture, by asset ID, else path.
+/// A font that [`Context::add_font`](crate::Context::add_font) or named text loaded.
+///
+/// It is the font's index in its context, held by [`TextStyle`] and [`Text`]. Scenes, recordings,
+/// snapshots and the tool API name it like a texture: by asset ID, else by path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Font(u32);
 
@@ -60,9 +62,10 @@ pub struct TextStyle {
     pub size: f32,
     /// In linear RGBA, alpha not multiplied in.
     pub color: Vec4,
-    /// The point of the text's box at its origin, across then down. Across: left, middle or right,
-    /// for every line alike. Down: top, middle or bottom of the box, which runs from the first
-    /// line's ascent to the last line's descent.
+    /// The point of the text's box at its origin, across then down.
+    ///
+    /// Across: left, middle or right, for every line alike. Down: top, middle or bottom of the
+    /// box. The box runs from the first line's ascent to the last line's descent.
     pub align: [Align; 2],
 }
 
@@ -81,14 +84,14 @@ pub enum Align {
 /// Text the world draws at its entity.
 ///
 /// Like [`Context::draw_text`](crate::Context::draw_text) with a [`TextStyle`] of its fields.
-/// Glyphs lie in the transform's XY plane facing +Z, like a sprite; picking them finds the entity.
+/// Glyphs lie in the transform's XY plane facing +Z, like a sprite. Picking them finds the entity.
 /// Default: "Text" in the engine's font, an em a unit tall, white, centered.
 #[derive(Clone, Debug, PartialEq, Component)]
 pub struct Text {
-    /// What it says; `\n` ends a line.
+    /// What it says. `\n` ends a line.
     #[reflect(default = String::from("Text"))]
     pub text: String,
-    /// The font, by ID or path; none is the engine's own, Inter.
+    /// The font, by ID or path. None is the engine's own, Inter.
     pub font: Option<Font>,
     /// How tall the font's em is, in the transform's units.
     #[reflect(min = 0.0, default = 1.0)]
@@ -128,30 +131,36 @@ impl Text {
     }
 }
 
-/// Texels an em spans in a field: text above about this many pixels keeps corners and curves, and
-/// Windows-1252's glyphs fit a field about 1,024 texels square.
+/// Texels an em spans in a field.
+///
+/// Text above about this many pixels keeps corners and curves. Windows-1252's glyphs fit a field
+/// about 1,024 texels square.
 const EM: f64 = 48.0;
 
-/// How far a field's distances reach, in texels: `-RANGE / 2` outside a glyph's edge to `RANGE / 2`
-/// inside, held as 0 to 1. Cells reach as far past the outline, so the field fades out before the
-/// edge. Text down to an em of `EM / RANGE` pixels keeps a pixel to smooth edges over.
+/// How far a field's distances reach, in texels.
+///
+/// They run from `-RANGE / 2` outside a glyph's edge to `RANGE / 2` inside, held as 0 to 1. Cells
+/// reach as far past the outline, so the field fades out before the edge. Text down to an em of
+/// `EM / RANGE` pixels keeps a pixel to smooth edges over.
 const RANGE: f64 = 8.0;
 
-/// Texels between cells, holding the farthest outside a glyph: a linear sampler at one cell's edge
-/// takes nothing of another's.
+/// Texels between cells, holding the farthest outside a glyph.
+///
+/// So a linear sampler at one cell's edge takes nothing of another's.
 const GAP: u32 = 1;
 
-/// The most bytes a font's file may hold: above the largest (CJK) fonts' some 20 MiB.
+/// The most bytes a font's file may hold, above the largest (CJK) fonts' some 20 MiB.
 const MAX_FILE: u64 = 1 << 28;
 
-/// Windows-1252's characters that aren't Latin-1's; a field also holds printable ASCII and Latin-1.
+/// Windows-1252's characters that aren't Latin-1's. A field also holds printable ASCII and Latin-1.
 const WINDOWS_1252: [char; 27] = [
     '€', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', 'Ž', '‘', '’', '“', '”', '•', '–',
     '—', '˜', '™', 'š', '›', 'œ', 'ž', 'Ÿ',
 ];
 
-/// The characters a field holds: those Windows-1252 prints, but not the soft hyphen, which draws
-/// only at a line break and which fonts such as Inter leave out.
+/// The characters a field holds: those Windows-1252 prints, except the soft hyphen.
+///
+/// The soft hyphen draws only at a line break, and fonts such as Inter leave it out.
 fn characters() -> impl Iterator<Item = char> {
     let latin = (' '..='~')
         .chain('\u{a0}'..='\u{ac}')
@@ -160,7 +169,9 @@ fn characters() -> impl Iterator<Item = char> {
 }
 
 /// Features text is shaped without: glyph substitutions the field may lack (ligatures, contextual
-/// alternates). Kerning and mark positioning stay.
+/// alternates).
+///
+/// Kerning and mark positioning stay.
 fn features() -> [Feature; 5] {
     let off = |tag: &[u8; 4]| Feature::new(Tag::new(tag), 0, ..);
     [
@@ -185,7 +196,7 @@ pub(crate) struct Baked {
     lines: Lines,
 }
 
-/// Glyphs by ID, in order, each placed in the field, or `None` with no outline (a space).
+/// Glyphs by ID, in order. Each is placed in the field, or `None` with no outline (a space).
 type Glyphs = Vec<(u32, Option<Placed>)>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -212,9 +223,11 @@ impl Lines {
 }
 
 impl Baked {
-    /// Where glyph `id`, shaped from the character of `line` at byte `cluster`, is in the field.
-    /// `None` if it has no outline. A glyph or character the font lacks gets the `.notdef`'s,
-    /// except whitespace and control characters, which draw nothing.
+    /// Where glyph `id` is in the field.
+    ///
+    /// The glyph was shaped from the character of `line` at byte `cluster`. `None` if it has no
+    /// outline. A glyph or character the font lacks gets the `.notdef`'s place. Whitespace and
+    /// control characters are the exception: they draw nothing.
     fn placed(&self, id: u32, line: &str, cluster: u32) -> Option<Placed> {
         let found = self.glyphs.binary_search_by_key(&id, |&(id, _)| id);
         if id != 0
@@ -231,18 +244,22 @@ impl Baked {
     }
 }
 
-/// A font's field texture and, once baked, the font. `baked` is `None` for the engine's own until
-/// text is drawn in it, and for a stand-in, which draws in Inter until its file comes.
+/// A font's field texture and, once baked, the font.
+///
+/// `baked` is `None` for the engine's own until text is drawn in it. It is also `None` for a
+/// stand-in, which draws in Inter until its file comes.
 struct Slot {
     field: Texture,
     baked: Option<Baked>,
 }
 
-/// A context's fonts, by handle index, and the engine's own; and what drawing text shapes into,
-/// kept between texts so drawing allocates nothing once a text as long has been drawn.
+/// A context's fonts, by handle index, and the engine's own.
+///
+/// It also keeps what drawing text shapes into, between texts. So drawing allocates nothing once a
+/// text as long has been drawn.
 pub(crate) struct Fonts {
     /// Inter. Its field texture exists from the start, so no texture's index depends on when text
-    /// is first drawn in it, which bakes it.
+    /// is first drawn in Inter. That first drawing bakes Inter.
     inter: Slot,
     /// Inter's baked field size and texels, until [`place`](Self::place) puts them in its texture.
     unplaced: Option<([u32; 2], Vec<u8>)>,
@@ -252,7 +269,7 @@ pub(crate) struct Fonts {
 }
 
 impl Fonts {
-    /// No fonts but the engine's, whose field is a one-texel texture in `textures` until it bakes.
+    /// No fonts except the engine's. Its field is a one-texel texture in `textures` until it bakes.
     pub(crate) fn new(textures: &mut Textures) -> Self {
         let field = textures.add("Inter field", [1, 1], [0; 4].as_slice(), Texels::Data);
         let field = field.expect("a texel takes a texture");
@@ -265,8 +282,9 @@ impl Fonts {
         }
     }
 
-    /// Puts Inter's field in its texture if it baked since the last call; called as a frame is
-    /// handed off.
+    /// Puts Inter's field in its texture if it baked since the last call.
+    ///
+    /// Called as a frame is handed off.
     pub(crate) fn place(&mut self, textures: &mut Textures) {
         if let Some((size, pixels)) = self.unplaced.take() {
             let field = self.inter.field;
@@ -279,7 +297,7 @@ impl Fonts {
         self.inter.field
     }
 
-    /// Takes a font and hands out its handle; `baked` is `None` for a stand-in.
+    /// Takes a font and hands out its handle. `baked` is `None` for a stand-in.
     pub(crate) fn push(&mut self, field: Texture, baked: Option<Baked>) -> Font {
         let font = Font::new(self.fonts.len());
         self.fonts.push(Slot { field, baked });
@@ -291,17 +309,18 @@ impl Fonts {
         self.fonts[font.index()].field
     }
 
-    /// Has `font` draw as `baked` from now on; its field texture is already replaced.
+    /// Has `font` draw as `baked` from now on. Its field texture is already replaced.
     #[cfg(feature = "dev")]
     pub(crate) fn set(&mut self, font: Font, baked: Baked) {
         self.fonts[font.index()].baked = Some(baked);
     }
 
-    /// The glyphs drawing `text` in `style` with its origin at `transform`: each a transform and
-    /// glyph, for entity `id` (0 for none), as [`Context::draw_text`] says. Inter draws if the
-    /// style names no font, or for a stand-in; it bakes the first time, unless
-    /// [`bake_inter_ahead`] has, about 50 ms in release and 140 ms in debug, its field waiting for
-    /// [`place`](Self::place).
+    /// The glyphs drawing `text` in `style` with its origin at `transform`.
+    ///
+    /// Each is a transform and glyph, for entity `id` (0 for none), as [`Context::draw_text`] says.
+    /// Inter draws if the style names no font, or for a stand-in. Inter bakes the first time,
+    /// unless [`bake_inter_ahead`] has baked it. The bake takes about 50 ms in release and 140 ms
+    /// in debug, and its field waits for [`place`](Self::place).
     ///
     /// # Panics
     ///
@@ -340,7 +359,7 @@ impl Fonts {
         for line in text.split('\n') {
             let line = line.strip_suffix('\r').unwrap_or(line);
             unshaped.push_str(line);
-            // As the plan was made for, which shaping checks.
+            // Set as the plan was made for, because shaping checks it.
             unshaped.set_direction(Direction::LeftToRight);
             unshaped.set_script(harfrust::script::LATIN);
             let options = ShapeOptions::new().plan(Some(&baked.plan));
@@ -381,9 +400,10 @@ impl Fonts {
         glyphs.drain(..)
     }
 
-    /// The size of `text` in `style`, across then down, in `style.size` units: the widest line's
-    /// advance and the box's height, as [`lay_out`](Self::lay_out) aligns by. A game's UI fits
-    /// nodes to text with it. Shares `lay_out`'s memory and baking.
+    /// The size of `text` in `style`, across then down, in `style.size` units.
+    ///
+    /// It is the widest line's advance and the box's height, which [`lay_out`](Self::lay_out)
+    /// aligns by. A game's UI fits nodes to text with it. It shares `lay_out`'s memory and baking.
     ///
     /// # Panics
     ///
@@ -420,8 +440,9 @@ impl Fonts {
     }
 }
 
-/// The field and baked font of `font` in `fonts`, or `inter`'s for none or a stand-in, baking it
-/// the first time, its field waiting in `unplaced` for [`Fonts::place`].
+/// The field and baked font of `font` in `fonts`, or `inter`'s for none or a stand-in.
+///
+/// It bakes Inter the first time, and Inter's field waits in `unplaced` for [`Fonts::place`].
 ///
 /// # Panics
 ///
@@ -451,8 +472,10 @@ fn baked<'f>(
     (inter.field, &*baked)
 }
 
-/// What a font bakes into: the field's size and RGBA8 rows ([`Field`]), for a data texture, and the
-/// font drawing through it.
+/// What a font bakes into.
+///
+/// It holds the field's size and RGBA8 rows ([`Field`]), for a data texture, and the font drawing
+/// through it.
 pub(crate) struct Bake {
     pub(crate) size: [u32; 2],
     pub(crate) pixels: Vec<u8>,
@@ -461,9 +484,13 @@ pub(crate) struct Bake {
 
 /// Reads and bakes font `name`'s file at `path`, as [`Context::add_font`] says.
 ///
-/// Fails with `engine.bad_font` if the file can't be read, isn't a regular file, is over 256 MiB,
-/// isn't a TrueType or OpenType font with outlines, or has glyphs that don't fit a field of
-/// [`MAX_TEXTURE_SIZE`] texels square (see [`field`]).
+/// Fails with `engine.bad_font` if the file:
+///
+/// - can't be read;
+/// - isn't a regular file;
+/// - is over 256 MiB;
+/// - isn't a TrueType or OpenType font with outlines;
+/// - has glyphs that don't fit a field of [`MAX_TEXTURE_SIZE`] texels square (see [`field`]).
 ///
 /// [`Context::add_font`]: crate::Context::add_font
 pub(crate) fn bake(name: &str, path: &Path) -> Result<Bake> {
@@ -482,8 +509,10 @@ pub(crate) fn bake(name: &str, path: &Path) -> Result<Bake> {
     bake_bytes(name, path, bytes.into_boxed_slice())
 }
 
-/// Like [`bake`], from `files`. In a game's package it reads the font `tools/cook` baked, in
-/// [`Bake::bytes`]' format, with no baking.
+/// Like [`bake`], from `files`.
+///
+/// In a game's package it reads the font `tools/cook` baked, in [`Bake::bytes`]' format, with no
+/// baking.
 ///
 /// Fails like `bake`, and with `engine.bad_font` for a baked font that can't be read from the
 /// package or doesn't hold together.
@@ -502,11 +531,17 @@ pub(crate) fn load(name: &str, path: &Path, files: &Files) -> Result<Bake> {
 }
 
 impl Bake {
-    /// What `tools/cook` puts in a game's package; [`read`](Self::read) reads it back. Every number
-    /// is little-endian: the field's width and height, units per em, ascent, descent, gap and glyph
-    /// count; then each glyph's ID, whether it's placed, and if so its field rectangle and plane
-    /// (four floats each); then the font's file after its length; then the field's texels. A change
-    /// needs the package's version moved on.
+    /// What `tools/cook` puts in a game's package. [`read`](Self::read) reads it back.
+    ///
+    /// Every number is little-endian. In order:
+    ///
+    /// - the field's width and height, units per em, ascent, descent, gap and glyph count;
+    /// - each glyph's ID, whether it's placed, and if so its field rectangle and plane (four
+    ///   floats each);
+    /// - the font's file after its length;
+    /// - the field's texels.
+    ///
+    /// A change needs the package's version moved on.
     pub(crate) fn bytes(&self) -> Vec<u8> {
         let baked = &self.baked;
         let mut bytes = Vec::with_capacity(self.pixels.len() + baked.bytes.len() + 64);
@@ -538,10 +573,17 @@ impl Bake {
         bytes
     }
 
-    /// The font [`bytes`](Self::bytes) wrote, its shaping made again from its file. The error says
-    /// what doesn't hold together: a field of no texels or over [`MAX_TEXTURE_SIZE`] across, under
-    /// 1 unit per em, texels not matching the size, glyphs out of order, a non-finite number, bytes
-    /// left over, or a file that doesn't shape.
+    /// The font [`bytes`](Self::bytes) wrote, with its shaping made again from its file.
+    ///
+    /// The error says what doesn't hold together:
+    ///
+    /// - a field of no texels or over [`MAX_TEXTURE_SIZE`] across;
+    /// - under 1 unit per em;
+    /// - texels not matching the size;
+    /// - glyphs out of order;
+    /// - a non-finite number;
+    /// - bytes left over;
+    /// - a file that doesn't shape.
     fn read(bytes: &[u8]) -> std::result::Result<Self, String> {
         let mut read = Reading { bytes, at: 0 };
         let size = [read.u32()?, read.u32()?];
@@ -552,7 +594,7 @@ impl Bake {
             return Err(format!("its field is {} by {} texels", size[0], size[1]));
         }
         let units_per_em = read.float()?;
-        // A whole number from 1 in a font's file; shaped positions divide by it.
+        // In a font's file it is a whole number from 1. Shaped positions divide by it.
         if units_per_em < 1.0 {
             return Err(format!("it has {units_per_em} units per em"));
         }
@@ -642,10 +684,11 @@ impl<'b> Reading<'b> {
     }
 }
 
-/// What shapes left-to-right Latin text in the font in `bytes`, without [`features`]. The error
-/// says what's wrong with the font, a panic in reading it included.
+/// What shapes left-to-right Latin text in the font in `bytes`, without [`features`].
+///
+/// The error says what's wrong with the font, a panic in reading it included.
 fn shaping(bytes: &[u8]) -> std::result::Result<(ShaperData, ShapePlan), String> {
-    // harfrust can panic on a malformed font: the file's doing.
+    // harfrust can panic on a malformed font. The panic is the file's doing.
     let shaping = panic::catch_unwind(AssertUnwindSafe(|| {
         let font = FontRef::new(bytes).map_err(|error| error.to_string())?;
         let shaping = ShaperData::new(&font);
@@ -658,9 +701,10 @@ fn shaping(bytes: &[u8]) -> std::result::Result<(ShaperData, ShapePlan), String>
     shaping.unwrap_or_else(|_| Err("its reading panicked on it".to_owned()))
 }
 
-/// Starts baking the engine's font's field on the job system's other threads, where [`field_of`]
-/// keeps it, so that the first text drawn in it doesn't bake it on the main thread. Outside a pool,
-/// it bakes at that first draw.
+/// Starts baking the engine's font's field on the job system's other threads.
+///
+/// [`field_of`] keeps the field, so the first text drawn in the font doesn't bake it on the main
+/// thread. Outside a pool, the font bakes at that first draw.
 pub(crate) fn bake_inter_ahead() {
     jobs::spawn(|| {
         field_of(INTER).expect("the engine's font bakes");
@@ -713,11 +757,13 @@ fn bake_bytes(name: &str, path: &Path, bytes: Box<[u8]>) -> Result<Bake> {
 ///
 /// The error says what's wrong with the font. Bytes always bake the same, so the first asker's
 /// field is kept for later asks. Tests build contexts again and again, many at once, each adding
-/// its fonts and the engine's, and would bake each anew, about a second a font in debug. Those
-/// asking while it bakes wait for its field or its error, as [`bake_once`] says. A failed bake
-/// isn't kept: the next ask bakes again. Each kept font is some 2 MB of field and file, for the
-/// process's life; each save a development run reloads keeps another, the old staying: if runs
-/// save fonts often, keep only the latest few.
+/// its fonts and the engine's. Without the keeping, they would bake each font anew, about a second
+/// a font in debug. Those asking while a font bakes wait for its field or its error, as
+/// [`bake_once`] says. A failed bake isn't kept, so the next ask bakes again.
+///
+/// Each kept font is some 2 MB of field and file, kept for the process's life. Each save that a
+/// development run reloads keeps another, and the old one stays. If runs save fonts often, keep
+/// only the latest few.
 fn field_of(bytes: &[u8]) -> Result<(Field, bool), String> {
     bake_once(bytes, field)
 }
@@ -729,7 +775,7 @@ static FIELDS: Mutex<Vec<Arc<Flight>>> = Mutex::new(Vec::new());
 struct Flight {
     /// The font's file, which keys it.
     bytes: Box<[u8]>,
-    /// `None` until it lands, which wakes those waiting.
+    /// `None` until it lands. Landing wakes those waiting.
     field: Mutex<Option<Result<Field, String>>>,
     landed: Condvar,
 }
@@ -737,17 +783,17 @@ struct Flight {
 /// [`field_of`], baking with `bake`, which tests control.
 ///
 /// Only threads outside the job system's pool wait for another's bake. A pool thread may be
-/// running that bake further down its own stack, since a pool thread runs others' jobs while its
-/// join waits, as baking's own joins and the cook's `in_order` do: waiting there would never end.
-/// So a pool thread finding a bake in flight bakes alone, keeping nothing. A baker never waits, so
-/// every bake lands.
+/// running that bake further down its own stack, because a pool thread runs others' jobs while its
+/// join waits. Baking's own joins and the cook's `in_order` wait like that. Waiting there would
+/// never end. So a pool thread that finds a bake in flight bakes on its own and keeps nothing. A
+/// baker never waits, so every bake lands.
 fn bake_once(
     bytes: &[u8],
     bake: impl FnOnce(&[u8]) -> Result<Field, String>,
 ) -> Result<(Field, bool), String> {
     let lock = || FIELDS.lock().expect("no thread panics holding it");
-    // fdsm can panic on a malformed font: the file's doing, so it fails like an unreadable one.
-    // gg-core's panic hook still logs it.
+    // fdsm can panic on a malformed font. The panic is the file's doing, so it fails like an
+    // unreadable font. gg-core's panic hook still logs it.
     let baked = || {
         let baked = panic::catch_unwind(AssertUnwindSafe(|| bake(bytes)));
         baked.unwrap_or_else(|_| Err("its reading panicked on it".to_owned()))
@@ -776,7 +822,7 @@ fn bake_once(
     drop(fields);
     let field = baked();
     if field.is_err() {
-        // Gone before it lands, so that later asks bake again rather than take the error.
+        // Removed before it lands, so later asks bake again instead of taking the error.
         lock().retain(|kept| !Arc::ptr_eq(kept, &flight));
     }
     *flight.field.lock().expect("no thread panics holding it") = Some(field.clone());
@@ -784,9 +830,12 @@ fn bake_once(
     field.map(|field| (field, false))
 }
 
-/// What a font bakes into before its field is a texture: the size and tightly packed RGBA8 rows,
-/// top row first, each texel holding distances to a glyph's nearest edges in red, green and blue
-/// (multi-channel) and to its outline in alpha; the glyphs' places; the line metrics.
+/// What a font bakes into before its field is a texture.
+///
+/// - The size and tightly packed RGBA8 rows, top row first. Each texel holds distances to a
+///   glyph's nearest edges in red, green and blue (multi-channel), and to its outline in alpha.
+/// - The glyphs' places.
+/// - The line metrics.
 #[derive(Clone)]
 struct Field {
     size: [u32; 2],
@@ -815,13 +864,20 @@ struct Cell {
     image: ImageBuffer<Rgba<f32>, Vec<f32>>,
 }
 
-/// Bakes the font in `bytes` into a [`Field`] of the glyphs it maps [`characters`] to and its
-/// `.notdef`, glyph 0. A glyph whose outline doesn't draw goes without and draws as the `.notdef`.
-/// The error says what's wrong with the font.
+/// Bakes the font in `bytes` into a [`Field`] of the glyphs it maps [`characters`] to, and its
+/// `.notdef`, glyph 0.
 ///
-/// Fails, before any field is generated, if an outline has a non-finite point, a cell would be
-/// over [`MAX_TEXTURE_SIZE`] across, or the cells would total more texels than a field that size
-/// holds (a crafted font's can, by gigabytes); and after, if they don't pack into one.
+/// A glyph whose outline doesn't draw goes without one and draws as the `.notdef`. The error says
+/// what's wrong with the font.
+///
+/// Fails before any field is generated if:
+///
+/// - an outline has a non-finite point;
+/// - a cell would be over [`MAX_TEXTURE_SIZE`] across;
+/// - the cells would total more texels than a field that size holds (a crafted font's can, by
+///   gigabytes).
+///
+/// Fails after, if the cells don't pack into one field.
 fn field(bytes: &[u8]) -> Result<Field, String> {
     let font = FontRef::new(bytes)
         .map_err(|error| format!("isn't a TrueType or OpenType font: {error}"))?;
@@ -857,9 +913,10 @@ fn field(bytes: &[u8]) -> Result<Field, String> {
     if outlines.is_empty() {
         return Err("has no outlines of the glyphs it maps, as a font of bitmaps alone".to_owned());
     }
-    // Cells totaling more texels than the largest texture couldn't pack: refuse them before making
-    // any. A texel takes 16 bytes until packed, so a crafted font's glyphs, each field-sized, could
-    // take hundreds of gigabytes together. Cells made at once take 1 GiB at most.
+    // Refuses cells totaling more texels than the largest texture before making any, because they
+    // couldn't pack. A texel takes 16 bytes until packed, so a crafted font's glyphs, each
+    // field-sized, could take hundreds of gigabytes together. Cells made at once take 1 GiB at
+    // most.
     let most = MAX_TEXTURE_SIZE;
     let texels: u64 = (outlines.iter())
         .map(|&Outline { size: [w, h], .. }| u64::from(w) * u64::from(h))
@@ -888,7 +945,8 @@ fn field(bytes: &[u8]) -> Result<Field, String> {
     })
 }
 
-/// The [`cell`]s of `outlines`, in order, made on the job system's threads: each is independent.
+/// The [`cell`]s of `outlines`, in order, made on the job system's threads, because each is
+/// independent.
 fn bake_glyphs(mut outlines: Vec<Outline>) -> Vec<Cell> {
     // A few glyphs a job, about as long as handing one out takes.
     if outlines.len() > 4 {
@@ -901,8 +959,9 @@ fn bake_glyphs(mut outlines: Vec<Outline>) -> Vec<Cell> {
     outlines.into_iter().map(cell).collect()
 }
 
-/// Glyph `id`'s outline in cell texels, from `contours` in font units, `units` to an em; `None` if
-/// it has none, like a space.
+/// Glyph `id`'s outline in cell texels, from `contours` in font units, `units` to an em.
+///
+/// Returns `None` if the glyph has no outline, like a space.
 ///
 /// Fails if a point isn't finite, or the cell would be over [`MAX_TEXTURE_SIZE`] across (a crafted
 /// font's can, by far).
@@ -944,7 +1003,7 @@ fn outline(id: u32, contours: &[Vec<Command>], units: f64) -> Result<Option<Outl
     if shape.contours.is_empty() {
         return Ok(None);
     }
-    // Finite, as the points are; a NaN side would pass the check below.
+    // The sides are finite, because the points are. A NaN side would pass the check below.
     let width = ((high.x - low.x) * scale + 2.0 * pad).ceil();
     let height = ((high.y - low.y) * scale + 2.0 * pad).ceil();
     let most = MAX_TEXTURE_SIZE;
@@ -963,7 +1022,7 @@ fn outline(id: u32, contours: &[Vec<Command>], units: f64) -> Result<Option<Outl
     }))
 }
 
-/// The field of `outline`'s glyph; [`field`] has checked the cell's size.
+/// The field of `outline`'s glyph. [`field`] has checked the cell's size.
 fn cell(outline: Outline) -> Cell {
     let Outline {
         id,
@@ -971,19 +1030,21 @@ fn cell(outline: Outline) -> Cell {
         low,
         size: [width, height],
     } = outline;
-    // A fixed seed: a font bakes the same field every time.
+    // A fixed seed, so a font bakes the same field every time.
     let colored = Shape::edge_coloring_simple(shape, 0.03, 0);
     let prepared = colored.prepare();
     let mut image = ImageBuffer::new(width, height);
     generate_mtsdf(&prepared, RANGE, &mut image);
-    // Before the signs, as fdsm requires.
+    // Error correction comes before the signs, as fdsm requires.
     let config = ErrorCorrectionConfig::default();
     correct_error_mtsdf(&mut image, &colored, &prepared, RANGE, &config);
     correct_sign_mtsdf(&mut image, &prepared, FillRule::Nonzero);
     Cell { id, low, image }
 }
 
-/// Packs `cells` into a field on shelves, tallest first, [`GAP`] apart: size, pixels, places.
+/// Packs `cells` into a field on shelves, tallest first, [`GAP`] apart.
+///
+/// Returns the field's size, pixels and places.
 fn pack(cells: &[Cell]) -> Result<([u32; 2], Vec<u8>, Glyphs), String> {
     let mut order: Vec<&Cell> = cells.iter().collect();
     order.sort_by_key(|cell| (std::cmp::Reverse(cell.image.height()), cell.id));
@@ -995,7 +1056,7 @@ fn pack(cells: &[Cell]) -> Result<([u32; 2], Vec<u8>, Glyphs), String> {
         .map(|cell| cell.image.width())
         .max()
         .unwrap_or(1);
-    // About square, a power of two across; shelf packing fills some way short of it.
+    // The field is about square, a power of two across. Shelf packing fills some way short of it.
     let side = (area as f64 * 1.25).sqrt().ceil() as u32;
     let width = side.next_power_of_two().max(widest).min(MAX_TEXTURE_SIZE);
     let mut at = Vec::with_capacity(order.len());
@@ -1022,7 +1083,7 @@ fn pack(cells: &[Cell]) -> Result<([u32; 2], Vec<u8>, Glyphs), String> {
     for (cell, [x, y]) in order.into_iter().zip(at) {
         let (w, h) = cell.image.dimensions();
         for (row, texels) in cell.image.rows().enumerate() {
-            // Cell rows go bottom up; the field's, top down.
+            // Cell rows go bottom up, and the field's rows go top down.
             let top = (y + h - 1 - row as u32) as usize;
             let start = (top * width as usize + x as usize) * 4;
             let to = &mut pixels[start..start + w as usize * 4];
@@ -1073,7 +1134,8 @@ impl Command {
         points.into_iter().take(count)
     }
 
-    /// The segment, points mapped by `to`; `None` for a zero-length line, which has no direction.
+    /// The segment, with points mapped by `to`. `None` for a zero-length line, which has no
+    /// direction.
     fn segment(&self, to: impl Fn(Point) -> Point) -> Option<Segment> {
         Some(match *self {
             Self::Line(a, b) if a == b => return None,
@@ -1085,8 +1147,9 @@ impl Command {
 }
 
 impl Pen {
-    /// Adds `command` to the current contour, ending at `to`; ignored before any contour starts (a
-    /// malformed outline's may).
+    /// Adds `command` to the current contour, ending at `to`.
+    ///
+    /// It is ignored before any contour starts. A malformed outline's commands may come then.
     fn draw(&mut self, command: impl FnOnce(Point) -> Command, to: Point) {
         let (Some(from), Some(contour)) = (self.last, self.contours.last_mut()) else {
             return;

@@ -1,21 +1,23 @@
 //! rts, a 3D real-time strategy skeleton made with GGEngine.
 //!
-//! A camera looks down at the ground. WASD or the arrows pan it and the wheel zooms. A left click
-//! selects the unit under the cursor, a drag selects those in its box, and a click on empty ground
-//! clears the selection. A double click on a unit selects all the units on the screen. A right
-//! click on the ground orders the selected units there; with Shift held it adds the place to the
-//! end of the units' [`Route`], which they walk in order.
+//! A camera looks down at the ground. WASD or the arrows pan it and the wheel zooms.
+//!
+//! - A left click selects the unit under the cursor.
+//! - A drag selects the units in its box.
+//! - A click on empty ground clears the selection.
+//! - A double click on a unit selects all the units on the screen.
+//! - A right click on the ground orders the selected units there. With Shift held, it adds the
+//!   place to the end of the units' [`Route`]. The units walk their route in order.
 //!
 //! Each unit has [`Health`], shown as a small bar above it: green while it's healthy, red as it
 //! runs low. Red [`Enemy`] units stand at the far side. A selected unit with an [`Attack`] hits the
-//! nearest enemy in its range each time its cooldown ends, and whatever has no health left is
-//! removed.
+//! nearest enemy in its range each time its cooldown ends. Whatever has no health left is removed.
 //!
-//! The mouse becomes [`Command`]s that name units by entity, which recordings keep by ID. Ticks
-//! apply them, so a run replays and a restart from a snapshot loses nothing.
+//! The mouse becomes [`Command`]s that name units by entity. Recordings keep those entities by ID.
+//! Ticks apply the commands, so a run replays and a restart from a snapshot loses nothing.
 
-// A build without `dev`, as it ships, opens no console window on Windows: its JSON log still
-// records the run, and what it prints still reaches a process it's piped to, as a tool's or CI's.
+// A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
+// records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 use std::f32::consts::FRAC_PI_2;
@@ -31,8 +33,8 @@ fn main() -> ExitCode {
     gg_engine::run(app())
 }
 
-/// The game, with the engine's debug overlays: what `main` runs, what its recordings replay, and
-/// what a restart in place builds again (`App::hot`).
+/// The game, with the engine's debug overlays. `main` runs it, its recordings replay it, and a
+/// restart in place builds it again (`App::hot`).
 fn app() -> App {
     let app = App::new("rts")
         .project(env!("CARGO_MANIFEST_DIR"))
@@ -41,7 +43,7 @@ fn app() -> App {
     app.layer(Game::new()).debug_overlays()
 }
 
-/// The ground's half side, which units and the camera's focus stay within.
+/// The ground's half side. Units and the camera's focus stay within it.
 const BOUND: f32 = 28.0;
 /// The camera's nearest and farthest distance from its focus.
 const ZOOM: [f32; 2] = [8.0, 45.0];
@@ -51,24 +53,24 @@ const PAN_SPEED: f32 = 14.0;
 const ZOOM_STEP: f32 = 2.0;
 /// Space between units ordered to one place.
 const FORMATION: f32 = 2.4;
-/// The most places a route holds; a further one is dropped.
+/// The most places a route holds. A further place is dropped.
 const ROUTE_MAX: usize = 8;
 /// A drag shorter than this many pixels is a click.
 const CLICK_PIXELS: f64 = 5.0;
-/// Two clicks on units within this long, and `CLICK_PIXELS` of each other, are a double click.
+/// Two clicks on units within this long and `CLICK_PIXELS` of each other are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The ticks a unit may make little progress before it stops.
 const STALL: u32 = 32;
-/// The same, within its radius of its target.
+/// The ticks a unit within its radius of its target may make little progress before it stops.
 const NEAR_STALL: u32 = 4;
-/// A unit's box, which a click's ray tests: half its width, then its height.
+/// A unit's box, for a click's ray to test: half its width, then its height.
 const UNIT_BOX: [f32; 2] = [0.4, 1.0];
 /// A health bar: its width in world units, how far above the ground it floats, and its thickness
 /// in view pixels.
 const BAR: [f32; 3] = [1.2, 1.5, 5.0];
 
-/// The camera's rig: its focus on the ground and how far it hovers, which each tick turns into the
-/// camera's transform.
+/// The camera's rig: its focus on the ground and how far it hovers.
+/// Each tick turns the rig into the camera's transform.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct RtsCamera {
     /// The ground point it looks at, as x and z.
@@ -78,11 +80,11 @@ struct RtsCamera {
     /// Radians below the horizon it looks.
     #[reflect(min = 0.2, max = 1.5, default = 0.95)]
     pitch: f32,
-    /// As the last pan set it: right and up on the screen, of length at most 1.
+    /// The pan the last pan command set: right and up on the screen, of length at most 1.
     pan: Vec2,
 }
 
-/// A unit of the player's side: it walks to `target` while `moving`, in a straight line.
+/// A unit of the player's side. It walks to `target` in a straight line while `moving`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Unit {
     #[reflect(min = 0.0, default = 6.0)]
@@ -92,7 +94,7 @@ struct Unit {
     radius: f32,
     selected: bool,
     moving: bool,
-    /// As x and z.
+    /// The place it walks to, as x and z.
     target: Vec2,
     /// The ticks in a row it has made little progress toward `target`.
     stalled: u32,
@@ -113,7 +115,7 @@ struct Route {
     points: Vec<Vec2>,
 }
 
-/// How a unit of the player's side fights: it attacks only while selected.
+/// How a unit of the player's side fights. It attacks only while selected.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Attack {
     /// How far away it can hit an enemy, on the ground.
@@ -129,7 +131,7 @@ struct Attack {
     wait: u32,
 }
 
-/// An enemy of the player's units: it stands where it is and is hit by them.
+/// An enemy of the player's units. It stands where it is, and the player's units hit it.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Enemy;
 
@@ -143,18 +145,18 @@ struct Obstacle {
 /// What the keys and mouse do, applied at the next tick. Recordings keep them.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Pans the camera along `dir` until the next.
+    /// Pans the camera along `dir` until the next pan command.
     Pan { dir: Vec2 },
     /// Moves the camera in by `lines` of wheel, or out by negative ones.
     Zoom { lines: f32 },
-    /// Selects `unit` alone, or nothing for `None`.
+    /// Selects only `unit`, or nothing for `None`.
     Select { unit: Option<Entity> },
-    /// Selects `units` alone.
+    /// Selects only `units`.
     SelectMany { units: Vec<Entity> },
-    /// Selects the units on the ground inside the quad, as x and z, its corners in order round.
+    /// Selects the units on the ground inside the quad: its corners as x and z, in order round.
     SelectBox { corners: [Vec2; 4] },
-    /// Sends the selected units to `to`, as x and z, spread round it: at once, or with `queue`,
-    /// after the places they already walk to.
+    /// Sends the selected units to `to`, as x and z, spread round it.
+    /// They go at once, or with `queue`, after the places they already walk to.
     Order { to: Vec2, queue: bool },
 }
 
@@ -170,13 +172,13 @@ struct Game {
     commands: Vec<Command>,
     /// Where the left button went down, in window pixels, while it's down.
     drag: Option<[f64; 2]>,
-    /// When and where the last click on a unit let go, if no other click has since.
+    /// When and where the last click on a unit let go, if no other click has happened since.
     last_click: Option<(Instant, [f64; 2])>,
-    /// Memory ticks and frames reuse.
+    /// Memory that ticks and frames reuse.
     scratch: Scratch,
 }
 
-/// Lists a tick or a frame fills afresh, kept to keep their room.
+/// Lists that a tick or a frame fills afresh. They are kept to keep their room.
 #[derive(Default)]
 struct Scratch {
     units: Vec<(Entity, Vec2)>,
@@ -299,14 +301,14 @@ impl Layer for Game {
     }
 
     fn attach(&mut self, cx: &mut Context) {
-        // Watched as the game runs, in development builds, which apply its saves. One that doesn't
-        // load ends the run with its error.
+        // Development builds watch the start scene as the game runs and apply its saves. A scene
+        // that doesn't load ends the run with its error.
         if let Err(error) = cx.load_start_scene() {
             cx.fail(error);
         }
     }
 
-    /// Lets go of what was held as the world was taken, as when `gg run` restarts the game.
+    /// Lets go of what was held when the world was taken, such as when `gg run` restarts the game.
     fn restored(&mut self, _: &mut Context) {
         self.commands.push(Command::Pan { dir: Vec2::ZERO });
     }
@@ -400,7 +402,8 @@ impl Layer for Game {
 }
 
 impl Game {
-    /// Draws a bar above each unit with [`Health`]: a dark back and a front as long as it's full.
+    /// Draws a bar above each unit with [`Health`]: a dark back, and a front whose length is
+    /// how full the unit's health is.
     fn draw_bars(&mut self, cx: &mut Context) {
         let bars = &mut self.scratch.bars;
         bars.clear();
@@ -465,14 +468,14 @@ impl Game {
     }
 }
 
-/// Where the ray meets the ground, as x and z, or `None` if it looks up or along it.
+/// Where the ray meets the ground, as x and z. `None` if the ray looks up or along the ground.
 fn ground(ray: &Cast) -> Option<Vec2> {
     let hit = ray.meets_plane(DVec3::ZERO, Vec3::Y)?;
     Some(Vec2::new(hit.x as f32, hit.z as f32))
 }
 
-/// How far along the ray it meets the box of half sides `half` and height `high`, whose base's
-/// middle is `base`, if it does.
+/// How far along the ray it meets a box, if it does.
+/// The box has half sides `half` and height `high`, and its base's middle is `base`.
 fn hit_box(ray: (Vec3, Vec3), base: Vec3, half: f32, high: f32) -> Option<f32> {
     let (from, toward) = ray;
     let low = base + Vec3::new(-half, 0.0, -half);
@@ -577,7 +580,7 @@ fn apply(world: &mut World, command: Command) {
             let columns = (chosen as f32).sqrt().ceil().max(1.0) as usize;
             let rows = chosen.div_ceil(columns);
             let middle = Vec2::new(columns as f32 - 1.0, rows as f32 - 1.0) / 2.0;
-            // A unit that's walking keeps its route's places, then this one; the others start.
+            // A unit that's walking keeps its route's places, then this one. The others start.
             let mut later = Vec::new();
             let mut started = Vec::new();
             for (nth, (entity, unit)) in world
@@ -629,14 +632,15 @@ fn steer_camera(world: &mut World) {
     }
 }
 
-/// Whether a unit that has made little progress for `stalled` ticks stops short of its target,
-/// `left` away: soon if it's within `radius` of it, else after a while. Its slot may be taken, or
-/// inside an obstacle.
+/// Whether a unit stops short of its target after little progress for `stalled` ticks.
+///
+/// The target is `left` away. The unit stops soon if it's within `radius` of the target, or else
+/// after a while. Its slot may be taken, or inside an obstacle.
 fn gave_up(stalled: u32, left: f32, radius: f32) -> bool {
     stalled >= if left <= radius { NEAR_STALL } else { STALL }
 }
 
-/// Walks the moving units toward their targets, keeps them apart and out of obstacles.
+/// Walks the moving units toward their targets, and keeps them apart and out of obstacles.
 fn walk_units(world: &mut World, scratch: &mut Scratch) {
     let step = Tick::DT.as_secs_f32();
     scratch.obstacles.clear();
@@ -647,7 +651,7 @@ fn walk_units(world: &mut World, scratch: &mut Scratch) {
     for (entity, _, at) in world.query::<(Entity, &Unit, &Transform)>() {
         scratch.units.push((entity, on_ground(at)));
     }
-    // The others' positions are as the tick began.
+    // The other units' positions are as the tick began.
     for (entity, unit, at) in world.query_mut::<(Entity, &mut Unit, &mut Transform)>() {
         let start = on_ground(at);
         let mut here = start;
@@ -707,8 +711,8 @@ fn advance_routes(world: &mut World) {
     }
 }
 
-/// Has each selected unit hit the nearest enemy in its range once its cooldown ends, then removes
-/// what has no health left.
+/// Has each selected unit hit the nearest enemy in its range once its cooldown ends.
+/// Then removes what has no health left.
 fn fight(world: &mut World, scratch: &mut Scratch) {
     scratch.foes.clear();
     for (entity, _, at) in world.query::<(Entity, &Enemy, &Transform)>() {
@@ -742,7 +746,7 @@ fn fight(world: &mut World, scratch: &mut Scratch) {
         }
     }
     for &entity in &scratch.dead {
-        // Fails only for an entity that's gone, which a parent's removal may have taken.
+        // Fails only for an entity that's gone. A parent's removal may have taken it.
         let _ = world.despawn(entity);
     }
 }
@@ -902,7 +906,7 @@ mod tests {
         for unit in [walker, edge] {
             assert!(!world.get::<Unit>(unit).expect("alive").moving);
         }
-        // The first slot lies inside the rock; the other is past the ground's edge.
+        // The first slot lies inside the rock. The other is past the ground's edge.
         game.commands.push(Command::Order {
             to: Vec2::new(40.0, 0.0),
             queue: false,

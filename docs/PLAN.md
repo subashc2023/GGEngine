@@ -35,55 +35,41 @@ Each phase's milestones, and what each deferred, are in git history.
   outside the workspace, Foxball deleted, the docs checked against the code (2026-11-15)
 - **A polish sweep**: a README, leaner docs and comments, crates untangled, a prelude and `gg new`'s
   game, faster frames and tests, cheaper CI (2026-11-17)
-- **A reference path tracer**: ray queries, BLASes of packed vertices, specular light scattered as
-  often as its microsurface does, `path_traced` shown and captured through the tool API, the
-  raster's light held to it and its multiple scattering fitted to the walk, its tests on lavapipe
-  (2026-11-18)
-- **Debug overlays** in place of games' panels: a bar under the key below Esc, stats, the
-  Inspector's panels, lines in the world, shading channels and passes, a game's own, `gg overlays`;
-  then, after agents debugged eight games through them, `gg input` reaching egui, boxes for bounds,
-  characters' contacts and velocities, and what each overlay drew (2026-11-25)
-- **Games played by their controls**: `gg actions` listing each action's bindings and what it does,
-  and the controls read apart from actions; `gg input` setting actions by name, pads, and aims at
-  points; then four games played to their goals by agents, and their controls said (2026-11-26)
-- **Change by asking, tried**: six games grown by five requests each, by agents under `gg run`,
-  then a game of its own made by `gg new` outside the workspace; a running game playing a copy of
-  its world as edited, which edits pass through to, but those of the copy alone (`gg set --play`);
-  `gg wait` listing every outcome since the last, rebuilds' warnings and UI files' reloads; held
-  input shown; UI panels that cover, hover and offsets; captures 40 times faster in debug builds;
-  edits of tests and doc comments alone patching nothing after a patch too (2026-11-27)
-- **Restarts in place**: an edit to a game's types, fields, components or modules, or to what only
-  its start reaches, patched in as the game restarts inside its process from a snapshot, about 2 s
-  from save where a rebuild took 5 to 9; games name their app's function (`App::hot`); then a game
-  of its own grown by five requests in one process, 10 of 14 code saves restarting in place and 4
-  patching, none rebuilding (2026-11-27)
-- **Saves answered in about 1 s**: gg's own waits cut from about 0.6 s to 0.2, and on macOS gg
-  building patches itself, reading the executable's symbols once a build; a body edit answers in
-  0.7 to 0.8 s and a restart in place in 1.0 to 1.1, where both took 1.6 to 2.0 (2026-11-27)
-- **A 3D game grown by asking**: a game of its own grown by five requests in one process, each code
-  save restarting it in place; then a layer type a restart added taking patches on macOS, `gg wait`
-  listing the file events since the last, and a one-field variant's value given bare (2026-11-28)
+- **A reference path tracer**: ray queries over the models, shown and captured as `path_traced`;
+  the raster's light held to it; its tests on lavapipe (2026-11-18)
+- **Debug overlays** in place of games' panels: a bar under the key below Esc, stats, panels, lines
+  in the world, shading channels and passes, a game's own, `gg overlays` (2026-11-25)
+- **Games played by their controls**: `gg actions` listing each action's bindings; `gg input`
+  setting actions, pads and aims; four games played to their goals by agents (2026-11-26)
+- **Change by asking, tried**: six games grown by five requests each under `gg run`; play on a copy
+  of the world as edited (`gg set --play`); `gg wait` listing every outcome (2026-11-27)
+- **Restarts in place**: edits to a game's types, fields, components or modules restart it inside
+  its process from a snapshot (`App::hot`), about 2 s from save against 5 to 9 (2026-11-27)
+- **Saves answered in about 1 s**: gg builds patches itself on macOS; a body edit answers in 0.7 to
+  0.8 s and a restart in place in 1.0 to 1.1 (2026-11-27)
+- **A 3D game grown by asking**: five requests in one process, each code save restarting in place;
+  a layer type a restart added takes patches on macOS (2026-11-28)
 - **A networked game grown by asking**: Shards grown by five requests as two lockstep peers, no
-  desync; then peers restarting in place together, keeping their session, in 1.6 to 1.9 s from save
-  where a rebuild of both took 3.6 to 8.6; `rebuilt` giving `saved_ms`, asset reloads listed in
-  `gg wait`'s `files`, and a host saving its scene file (2026-11-28)
-- **A game grown through scripts and UI files**: a tower defense of its own grown by five requests
-  in one process, its towers' numbers tuned in a script mid-wave, every script and UI save
-  reloading in under 0.3 s; then `gg wait` telling the game's warnings since the last, headless
-  runs logging their sounds, prefab saves making their folders, and the prelude's models, nav
-  agents and UI events; and scripts finding entities by component and by name, playing sounds by
-  name, setting a game's UIs by name, and drawing random numbers from the world (2026-11-29)
+  desync; peers restart in place together, keeping their session, in 1.6 to 1.9 s (2026-11-28)
+- **A game grown through scripts and UI files**: a tower defense grown by five requests, script and
+  UI saves reloading in under 0.3 s; scripts find entities, play sounds, set UIs (2026-11-29)
 
 ## Open
 
-Phase 21 closes once two people on other networks, one on a phone's hotspot, play a match of a
-game's shipped builds through the rented relay, its numbers read from both ends' logs and the
-relay's, and what they call for fixed. Which game is an open question.
+**Phase 21** closes once two people on other networks, one on a phone's hotspot, play a match of a
+game's shipped builds through the rented relay.
 
-Phase 10 closes once the sandbox is checked by hand on Linux: gamepads, `Context::pick_file`'s
-dialogs, the drawn title bars, a torn-off window moved by its tab bar (X11 moves windows
-asynchronously), swapchains rebuilt as windows resize, and on Wayland whether the frame in flight
-after a maximize presents at its old size.
+- Its numbers are read from both ends' logs and the relay's, and what they call for is fixed.
+- Which game is an open question.
+
+**Phase 10** closes once the sandbox is checked by hand on Linux:
+
+- gamepads;
+- `Context::pick_file`'s dialogs;
+- the drawn title bars;
+- a torn-off window moved by its tab bar (X11 moves windows asynchronously);
+- swapchains rebuilt as windows resize;
+- on Wayland, whether the frame in flight after a maximize presents at its old size.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
@@ -294,22 +280,31 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 ## Open questions
 
-- Where uploads go on a device whose transfer queue copies whole images alone (granularity 0, 0,
-  0): it's refused, so uploads take the compute queue's family and async compute is off.
-  Recommendation: upload on the graphics queue there, keeping async compute. Decide before a game
-  targets such a device.
-- Whether scripts' spawns get a limit of their own, a number a tick: only each call's interrupt
-  budget caps them, so a game's script, or a mod granted `write`, may spawn hundreds of thousands
-  of entities a tick, which every peer simulates. Recommendation: no cap for a game's own scripts,
-  as Rust has none; for mods, a few hundred a tick beside their interrupt budget, failing as it
-  does. Decide before mods that spawn ship.
-- How a script hears input, a UI's presses and a game's actions, which reach ticks only as a
-  layer's commands, so recordings, lockstep and rollback carry them. Recommendation: the engine
-  takes each UI's presses and changes as input of its own, recorded and sent like a layer's
-  commands, and a script asks in its tick (`gg.ui.pressed(ui, button)`), so a game needs no Rust
-  for them; actions after. The other way, a layer hands its scripts what it heard through its own
-  commands, needs a few lines of Rust per game. Decide before scripts take input.
-- Which game Phase 21's match is played on, now that the 3D demo, whose menu hosted and joined, is
-  deleted: Shards by its flags (`--relay`, the host printing its code), or Shards given a Host and
-  Join menu. Recommendation: Shards by flags, as the match measures the network, which a menu
-  doesn't change, and `Context::host` and `join` have tests of their own. Decide before the match.
+- **Where uploads go on a device whose transfer queue copies only whole images** (granularity 0, 0,
+  0).
+  - Now: that queue is refused, so uploads take the compute queue's family and async compute is
+    off.
+  - Recommendation: upload on the graphics queue there, keeping async compute.
+  - Decide before a game targets such a device.
+- **Whether scripts' spawns get a limit of their own, a number a tick.**
+  - Now: only each call's interrupt budget caps them. So a game's script, or a mod granted `write`,
+    may spawn hundreds of thousands of entities a tick, which every peer simulates.
+  - Recommendation: no cap for a game's own scripts, as Rust has none. For mods, a few hundred a
+    tick beside their interrupt budget, failing as the budget does.
+  - Decide before mods that spawn ship.
+- **How a script hears input: a UI's presses and a game's actions.**
+  - Now: input reaches ticks only as a layer's commands, so recordings, lockstep and rollback carry
+    it.
+  - Recommendation: the engine takes each UI's presses and changes as input of its own, recorded
+    and sent like a layer's commands. A script asks in its tick (`gg.ui.pressed(ui, button)`), so a
+    game needs no Rust for them. Actions come after.
+  - The other way: a layer hands its scripts what it heard through its own commands. That needs a
+    few lines of Rust per game.
+  - Decide before scripts take input.
+- **Which game Phase 21's match is played on.** The 3D demo, whose menu hosted and joined, is
+  deleted.
+  - The choices: Shards by its flags (`--relay`, the host printing its code), or Shards given a
+    Host and Join menu.
+  - Recommendation: Shards by flags. The match measures the network, which a menu doesn't change,
+    and `Context::host` and `join` have tests of their own.
+  - Decide before the match.

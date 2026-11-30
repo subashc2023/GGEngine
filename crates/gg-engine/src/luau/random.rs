@@ -11,16 +11,16 @@ use crate::{Rng, World};
 /// Mixed into the world's ID stream's state to seed [`Random`], so the two streams go apart.
 const SALT: u64 = 0x9e37_79b9_7f4a_7c15;
 
-/// The largest whole number `math.random` takes: 2^53, past which numbers skip whole ones.
+/// The largest whole number `math.random` takes: 2^53. Past 2^53, numbers skip whole ones.
 const WHOLE: f64 = 9_007_199_254_740_992.0;
 
-/// The world's stream for scripts, which `math.random` draws from in call order, every VM's from
-/// the one stream.
+/// The world's stream for scripts.
 ///
-/// A resource made as a script first draws, seeded from the world's ID stream. So runs seeded alike,
-/// as a recording and its replay are, draw alike, and an unseeded run draws its own.
-/// Snapshot files hold it, so a restored run and a lockstep joiner go on from where it was; a
-/// rollback takes it back with the world. The hash doesn't read it: drawing alike is what keeps
+/// `math.random` draws from it in call order, every VM from the one stream. The stream is a
+/// resource made as a script first draws, seeded from the world's ID stream. So runs seeded alike,
+/// such as a recording and its replay, draw alike. An unseeded run draws its own. Snapshot files
+/// hold the stream, so a restored run and a lockstep joiner go on from where it was. A rollback
+/// takes it back with the world. The hash doesn't read it, because drawing alike is what keeps
 /// peers' worlds alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Random(Rng);
@@ -53,9 +53,13 @@ fn stream(world: &mut World) -> &mut Rng {
     &mut world.resource_mut::<Random>().expect("inserted").0
 }
 
-/// `math.random(m?, n?)`, as Luau's but from the world's stream ([`Random`]): from 0 up to 1, 1
-/// left out, in steps of 2^-53 without arguments; a whole number from 1 to `m`; or one from `m` to
-/// `n`. Allocates nothing once the world has its stream.
+/// `math.random(m?, n?)`, like Luau's but drawn from the world's stream ([`Random`]).
+///
+/// - Without arguments: a number from 0 up to 1, 1 left out, in steps of 2^-53.
+/// - With `m`: a whole number from 1 to `m`.
+/// - With `m` and `n`: a whole number from `m` to `n`.
+///
+/// Allocates nothing once the world has its stream.
 ///
 /// # Errors
 ///
@@ -132,7 +136,7 @@ mod tests {
                          table.insert(drawn, math.random(6))\n\
                          table.insert(drawn, math.random(-3, 3))\nend\nreturn drawn";
 
-    /// Two worlds of one seed draw alike, in any VM, a mod's too; a world of another seed draws
+    /// Two worlds of one seed draw alike in any VM, a mod's too. A world of another seed draws
     /// its own. Each draw is within its form's range.
     #[test]
     fn worlds_of_one_seed_draw_alike() {
@@ -161,8 +165,8 @@ mod tests {
         assert_eq!(ones, [1.0, 5.0]);
     }
 
-    /// The stream is the world's: a copy draws what the world would, as rollback's rerun does,
-    /// and a snapshot file carries where it was.
+    /// The stream is the world's. A copy draws what the world would, like rollback's rerun does,
+    /// and a snapshot file carries where the stream was.
     #[test]
     fn the_stream_goes_with_the_world() {
         let mut host = Host::new(None).expect("Luau starts");

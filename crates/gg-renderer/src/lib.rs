@@ -1,23 +1,24 @@
-//! Turns the render data the engine hands it each frame into images, on `gg-gpu`. It knows nothing
-//! of the scene, ECS or gameplay: it takes plain data, so rendering can run on its own thread, a
-//! frame behind the simulation.
+//! Turns the render data the engine hands it each frame into images, on `gg-gpu`.
+//!
+//! It knows nothing of the scene, ECS or gameplay. It takes plain data, so rendering can run on its
+//! own thread, a frame behind the simulation.
 //!
 //! What it draws, in the game's view as its camera sees it:
 //!
 //! - Meshes, sprites, circles, lines, grids and text, with games' shaders and textures and the
 //!   engine's.
-//! - Emitters' particles, born on the GPU into a pool of birth records that age alone carries on
-//!   from.
+//! - Emitters' particles, born on the GPU into a pool of birth records. Only age carries a particle
+//!   on from its record.
 //! - Models, by glTF's metallic-roughness materials or KHR_materials_pbrSpecularGlossiness's, under
 //!   the frame's lights.
 //! - A directional light's shadows, in cascades fitted to the view.
 //! - A sky behind it all, an image or an atmosphere made from its sun, prefiltered on the GPU. The
 //!   atmosphere hazes what's far.
-//! - Ambient occlusion from the view's depth, and reflections traced through it, in place of
-//!   specular light.
+//! - Ambient occlusion from the view's depth, and reflections traced through that depth, in place
+//!   of specular light.
 //! - Opaque and masked meshes by their meshlets, shaded from a visibility buffer.
-//! - In place of the view's light, paths traced through its models, a reference for it, on GPUs
-//!   with ray queries.
+//! - Paths traced through the view's models in place of the view's light, as a reference for it, on
+//!   GPUs with ray queries.
 //! - Height fog, a game's UI in the view's space, and the UI over the view.
 //!
 //! The view is drawn in HDR, its exposure adapting to the light it meters. It's antialiased against
@@ -175,19 +176,19 @@ pub struct Renderer {
     tonemap: TonemapPass,
     outline: OutlinePass,
     fog: FogPass,
-    /// `history` is apart, as frames take its images as targets while recording.
+    /// `history` is kept apart, because frames take its images as targets while recording.
     taa: TaaPass,
     history: taa::History,
     /// Made by the first frame that uses SMAA.
     smaa: Option<SmaaPass>,
     /// Made by the first frame that renders the view below its size.
     upscale: Option<UpscalePass>,
-    /// Made by the first frame that shows an image. `missing` is the last name it couldn't find,
-    /// which it warned of.
+    /// Made by the first frame that shows an image. `missing` is the last name the frame couldn't
+    /// find and warned of.
     show: Option<ShowPass>,
     missing: Option<String>,
     /// Made by the first frame that traces paths. `traced` is the paths a pixel took in the last
-    /// frame, if it traced; `no_ray_query`, whether frames asking to trace without ray queries
+    /// frame, if it traced. `no_ray_query` is whether frames asking to trace without ray queries
     /// were warned of.
     trace: Option<TracePass>,
     traced: Option<u32>,
@@ -196,16 +197,17 @@ pub struct Renderer {
     images: Vec<FrameImage>,
     /// Made by the first frame with a sky.
     sky: Option<SkyPass>,
-    /// Apart from the sky's pipelines, as frames take its images as targets while recording.
+    /// Kept apart from the sky's pipelines, because frames take its images as targets while
+    /// recording.
     sky_light: SkyLight,
     /// An image sky's sun, as frames find it and read it back.
     sky_sun: SkySun,
     /// Made by the first frame with an atmosphere.
     atmosphere: Option<AtmospherePass>,
-    /// The frame's lights, an atmosphere's sun dimmed by the air, or an image sky's sun in place of
+    /// The frame's lights: an atmosphere's sun dimmed by the air, or an image sky's sun in place of
     /// the directional lights. Kept across frames.
     sunlit: Vec<Light>,
-    /// Declared afresh each frame, in the last's memory.
+    /// Declared afresh each frame, in the last frame's memory.
     graph: Graph,
     /// The UI passes into the other windows, in order.
     window_passes: Vec<PassId>,
@@ -226,7 +228,7 @@ pub struct Renderer {
     half_size_occlusion: Option<bool>,
     /// From [`Settings::capture`].
     capture: Option<NonZeroU64>,
-    /// Set once rendering fails, which can leave the GPU's copies of meshes and textures
+    /// Set once rendering fails. A failure can leave the GPU's copies of meshes and textures
     /// unfinished.
     failed: bool,
     /// What [`Renderer::waited`] gives.
@@ -241,12 +243,12 @@ pub struct Renderer {
     skinning: Skinning,
     /// Writes emitters' births before the frame draws, and draws the particles.
     particles: ParticlePass,
-    /// `ao_history`, averaging the AO over frames, is apart, as frames take its images as targets
-    /// while recording.
+    /// `ao_history`, averaging the AO over frames, is kept apart, because frames take its images as
+    /// targets while recording.
     ao: AoPass,
     ao_history: ao::History,
-    /// `reflected`, the images of the view's colors it traces into, is apart, as frames take them
-    /// as targets while recording.
+    /// `reflected`, the images of the view's colors the pass traces into, is kept apart, because
+    /// frames take them as targets while recording.
     reflections: ReflectionPass,
     reflected: reflections::Images,
     /// Meters the view. `adapting` holds the game's view's exposure and a tool's look's, adapted
@@ -262,7 +264,7 @@ pub struct Renderer {
 
 enum Output {
     Window(Swapchain),
-    /// The image, and the size it's to have: the next frame remakes it if they differ.
+    /// The image, and the size it's to have. The next frame remakes the image if they differ.
     Offscreen(ColorImage, [u32; 2]),
 }
 
@@ -316,7 +318,7 @@ impl Renderer {
     }
 
     /// [`Renderer::headless`] on `instance`, in place of the one `settings.app_name` and
-    /// `settings.validation` would make. For the GPU tests, which share one.
+    /// `settings.validation` would make. For the GPU tests, which share one instance.
     ///
     /// # Panics
     ///
@@ -357,7 +359,7 @@ impl Renderer {
             );
             return Err(Error::new("renderer.no_renderdoc", message));
         }
-        // Before the passes make their pipelines.
+        // The cache loads before the passes make their pipelines.
         if let Some(data) = settings.pipeline_cache {
             device.load_pipeline_cache(data, settings.pipeline_cache_file)?;
         }
@@ -366,8 +368,8 @@ impl Renderer {
             Output::Offscreen(..) => ColorImage::FORMAT,
         };
         let upload_budget = settings.upload_budget;
-        // Each pass makes its pipelines on a thread of its own, as drivers compile shaders as
-        // pipelines are made: on macOS, seconds of a first start.
+        // Each pass makes its pipelines on a thread of its own, because drivers compile shaders as
+        // pipelines are made. On macOS, that's seconds of a first start.
         thread::scope(|scope| {
             let meshes = parallel::make(scope, || MeshPass::new(device, upload_budget));
             let view = parallel::make(scope, || ViewPass::new(device, format));
@@ -464,7 +466,7 @@ impl Renderer {
 
     /// Starts presenting to another of the app's windows, named `key` in [`Renderer::render`], of
     /// `width` by `height` drawable pixels. Its Vulkan objects are named after `title`. A headless
-    /// renderer can't: its GPU was opened without a window.
+    /// renderer can't start presenting, because its GPU was opened without a window.
     ///
     /// # Panics
     ///
@@ -509,8 +511,10 @@ impl Renderer {
         self.vsync
     }
 
-    /// Presents every window at the display's refresh rate from the next frame with `vsync`, or
-    /// as fast as frames render without, as [`Settings::vsync`] says. Headless, it does nothing.
+    /// Sets whether every window presents at the display's refresh rate, from the next frame.
+    ///
+    /// With `vsync`, windows present at the refresh rate. Without it, they present as fast as
+    /// frames render, as [`Settings::vsync`] says. Headless, it does nothing.
     pub fn set_vsync(&mut self, vsync: bool) {
         self.vsync = vsync;
         if let Output::Window(swapchain) = &mut self.output {
@@ -522,34 +526,35 @@ impl Renderer {
     }
 
     /// Renders a frame from `data` with `ui` over it, draws each other window's UI from `windows`
-    /// over black, and presents them all. `windows` is in the order egui ran their passes, before
-    /// `ui`'s: the order of their texture changes. A window not open, or with no swapchain image
-    /// free yet, is left as it was.
+    /// over black, and presents them all.
+    ///
+    /// `windows` is in the order egui ran their passes, before `ui`'s: the order of their texture
+    /// changes. A window not open, or with no swapchain image free yet, is left as it was.
     ///
     /// It reads `data.picks`, unless `data.read_picks` is false, and answers picks as [`Pick`]
-    /// says; then it outlines what `data.outline` says from this frame's IDs.
+    /// says. Then it outlines what `data.outline` says from this frame's IDs.
     ///
-    /// Returns `false` when there was nothing to render into, as when the window is minimized. The
-    /// meshes and textures then stay in `data.uploads`, and the UIs' texture changes and the picks
+    /// Returns `false` when there was nothing to render into, such as when the window is minimized.
+    /// The meshes and textures then stay in `data.uploads`. The UIs' texture changes and the picks
     /// wait for the next frame that renders.
     ///
     /// Streaming:
     ///
-    /// - The frame streams the queued meshes and textures, `data.uploads`' after those before, to
-    ///   the GPU in order, within [`Settings::upload_budget`].
-    /// - Each draws from the frame it's all there on. Until then a mesh draws nothing, and a
-    ///   texture samples as a white pixel, or zeros if its texels are data (text then draws
-    ///   nothing). One replaced draws as before until its replacement is there.
-    /// - Through a transfer queue no frame waits for the copies: what a frame streams draws in a
-    ///   later one. [`Renderer::streaming`] tells what's still on the way.
-    /// - An asset that would take GPU memory past its budget waits, warning `renderer.over_budget`
-    ///   once, while those after it go on. When nothing else is being copied it goes ahead alone,
-    ///   so a game comes up on a GPU already past its budget.
-    /// - One whose buffers or image don't fit in GPU memory warns `renderer.out_of_memory` once and
-    ///   waits, retried as room comes.
+    /// - The frame streams the queued meshes and textures to the GPU in order, within
+    ///   [`Settings::upload_budget`]. `data.uploads`' assets queue after those from before.
+    /// - Each asset draws from the first frame it's all there on. Until then a mesh draws nothing,
+    ///   and a texture samples as a white pixel, or zeros if its texels are data (text then draws
+    ///   nothing). An asset replaced draws as before until its replacement is there.
+    /// - Through a transfer queue, no frame waits for the copies. What a frame streams draws in a
+    ///   later frame. [`Renderer::streaming`] tells what's still on the way.
+    /// - An asset that would take GPU memory past its budget waits, and warns
+    ///   `renderer.over_budget` once. The assets after it go on. When nothing else is being copied,
+    ///   it goes ahead on its own, so a game comes up on a GPU already past its budget.
+    /// - An asset whose buffers or image don't fit in GPU memory warns `renderer.out_of_memory`
+    ///   once and waits. It's retried as room comes.
     /// - A mesh, texture or shader removed draws nothing, or samples as its stand-in, from the
-    ///   frame that takes the removal on. One replaced while it streams drops that stream for its
-    ///   replacement's.
+    ///   frame that takes the removal on. An asset replaced while it streams drops that stream for
+    ///   its replacement's.
     ///
     /// [`Settings::capture`]'s frame is captured through RenderDoc, which logs `Frame captured`
     /// with the capture's path. If that frame has nothing to render into, the next that renders is
@@ -560,8 +565,8 @@ impl Renderer {
     /// - Any error ends the renderer, which can then only be dropped. A failed frame can leave the
     ///   GPU's copies of meshes and textures unfinished, so every later call fails with
     ///   `renderer.failed`.
-    /// - A capture that fails to start, as while another is under way (`gpu.capture_busy`), or that
-    ///   RenderDoc doesn't make (`gpu.capture_failed`). It leaves the renderer as it was.
+    /// - A capture that fails to start, such as while another is under way (`gpu.capture_busy`),
+    ///   or that RenderDoc doesn't make (`gpu.capture_failed`). It leaves the renderer as it was.
     ///
     /// A replaced shader whose new pipeline can't be made is no error: it warns, and the shader
     /// draws as before.
@@ -569,8 +574,8 @@ impl Renderer {
     /// # Panics
     ///
     /// - If `data.uploads` holds meshes, shaders or textures taken from another [`Meshes`],
-    ///   [`Shaders`] or [`Textures`] than before, which could draw a mesh with a shader of another
-    ///   vertex or parameter type.
+    ///   [`Shaders`] or [`Textures`] than before. Mixing them could draw a mesh with a shader of
+    ///   another vertex or parameter type.
     /// - If `data.draws` draws a mesh, or with a shader, whose handle no upload has brought yet.
     /// - If its viewpoint's projection can't project, as [`Projection`] says.
     /// - If it asks more than [`MAX_PICKS`] picks.
@@ -599,7 +604,7 @@ impl Renderer {
         let capture = device.as_deref().map(Device::start_capture).transpose()?;
         let rendered = self.render_frame(data, ui, windows);
         self.failed = rendered.is_err();
-        // A frame that fails or renders nothing discards the capture, as it drops.
+        // A frame that fails or renders nothing discards the capture when the capture drops.
         let rendered = rendered?;
         if rendered && let Some(capture) = capture {
             let path = capture.end()?;
@@ -615,17 +620,20 @@ impl Renderer {
     }
 
     /// What the GPU drew in the game's view two frames before the last [`Renderer::render`] that
-    /// rendered one, as its opaque runs' culling counted on the GPU. Zero if the last call rendered
-    /// no frame, before then, and for a frame without the view or whose view had no area. Not
-    /// counted: the UI's draws, and draws of meshes not yet drawable or removed, or with shaders
-    /// removed.
+    /// rendered one, as its opaque runs' culling counted on the GPU.
+    ///
+    /// Zero if the last call rendered no frame, before then, and for a frame without the view or
+    /// whose view had no area. Not counted: the UI's draws, and draws of meshes not yet drawable or
+    /// removed, or with shaders removed.
     pub fn drawn(&self) -> DrawCounts {
         self.drawn
     }
 
     /// The GPU time of the frame two before the last [`Renderer::render`] that rendered one, from
-    /// its first pass's start to its last's end. `None` before then, and when the graphics queue
-    /// writes no timestamps. With gg-core's `tracy` feature, Tracy's GPU timeline shows each pass.
+    /// its first pass's start to its last pass's end.
+    ///
+    /// `None` before then, and when the graphics queue writes no timestamps. With gg-core's `tracy`
+    /// feature, Tracy's GPU timeline shows each pass.
     pub fn gpu_time(&self) -> Option<Duration> {
         self.frames.gpu_time()
     }
@@ -643,7 +651,7 @@ impl Renderer {
     }
 
     /// What's still streaming after the last [`Renderer::render`]. Empty once every mesh and
-    /// texture added is drawable or removed; a test renders until then.
+    /// texture added is drawable or removed. A test renders until then.
     pub fn streaming(&self) -> Streaming {
         self.meshes.streaming()
     }
@@ -655,16 +663,21 @@ impl Renderer {
     }
 
     /// The images [`Show::Image`] finds, made by the last frame that [`RenderData::list_images`]
-    /// asked: the graph's own before the show's pass, but the antialiasing's, which a frame showing
-    /// an image skips. In the order made, each name once, as its last image, which a show finds.
-    /// None for a frame with no view to draw; empty before such a frame.
+    /// asked.
+    ///
+    /// They're the graph's own images before the show's pass, except the antialiasing's, which a
+    /// frame showing an image skips. They're in the order made, each name once, as its last image,
+    /// which is the one a show finds. None for a frame with no view to draw. Empty before such a
+    /// frame.
     pub fn images(&self) -> &[FrameImage] {
         &self.images
     }
 
     /// How many paths each pixel of the last frame took, if it showed [`Show::PathTraced`] on a
-    /// GPU with ray queries. It rises by up to a few each frame to the samples asked for, and starts
-    /// over as what the paths read changes, as `Show::PathTraced` says.
+    /// GPU with ray queries.
+    ///
+    /// It rises by up to a few each frame to the samples asked for. It starts over as what the
+    /// paths read changes, as `Show::PathTraced` says.
     pub fn path_traced(&self) -> Option<u32> {
         self.traced
     }
@@ -691,9 +704,10 @@ impl Renderer {
         self.frames.arenas()
     }
 
-    /// The GPU's pipeline cache, for a later run's [`Settings::pipeline_cache`]. `None` for a
-    /// renderer made without one, and once it has failed: a lost or out-of-memory device may hand
-    /// back what no driver should be given.
+    /// The GPU's pipeline cache, for a later run's [`Settings::pipeline_cache`].
+    ///
+    /// `None` for a renderer made without one, and once the renderer has failed. A lost or
+    /// out-of-memory device may hand back what no driver should be given.
     pub fn pipeline_cache(&self) -> Result<Option<Vec<u8>>> {
         if self.failed {
             return Ok(None);
@@ -711,9 +725,10 @@ impl Renderer {
     }
 
     /// The game's view as the last [`Renderer::render`] read it back ([`RenderData::read_view`]),
-    /// with its outline but not the UI. Waits for the GPU to finish that frame, holding back the
-    /// next. `None` if that call read no view back: the view had no area or showed pixels, or there
-    /// was nothing to render into.
+    /// with its outline but not the UI.
+    ///
+    /// Waits for the GPU to finish that frame, holding back the next. `None` if that call read no
+    /// view back: the view had no area or showed pixels, or there was nothing to render into.
     pub fn view_read(&self) -> Result<Option<ImageRead<'_>>> {
         if self.view_read == 0 {
             return Ok(None);
@@ -735,8 +750,8 @@ mod tests {
     use super::*;
     use crate::frame::canvas_projection;
 
-    /// The canvas's corners are the view's, its bottom left at clip space's bottom left, whose Y
-    /// points down, and every point at the near plane.
+    /// The canvas's corners are the view's. Its bottom left is at clip space's bottom left, whose Y
+    /// points down. Every point is at the near plane.
     #[test]
     fn the_canvas_spans_the_views_pixels_at_its_near_plane() {
         let clip = canvas_projection([400, 300]);

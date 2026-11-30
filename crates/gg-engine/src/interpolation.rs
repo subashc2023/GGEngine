@@ -1,9 +1,12 @@
-//! Drawing between ticks. A copy holds where entities were as the latest tick started; each frame
-//! draws them part of the way from there to where the tick left them. What each table row draws
-//! from is found from the copy once per frame that ticked. A table's copy takes again only rows
-//! whose transforms or parents changed, while no row joined or left it. So an entity despawned in
-//! a tick vanishes up to a tick before it reaches where it stopped, and an Inspector set glides
-//! there over a tick, as a drag does.
+//! Drawing between ticks.
+//!
+//! A copy holds where entities were as the latest tick started. Each frame draws them part of the
+//! way from there to where the tick left them. What each table row draws from is found from the
+//! copy once per frame that ticked. While no row joined or left a table, the table's copy takes
+//! again only rows whose transforms or parents changed.
+//!
+//! So an entity despawned in a tick vanishes up to a tick before it reaches where it stopped. An
+//! Inspector set glides there over a tick, like a drag.
 
 use std::iter;
 
@@ -19,15 +22,18 @@ const NONE: (u32, u32) = (u32::MAX, u32::MAX);
 enum Rows {
     /// Nothing: no transforms.
     None,
-    /// The table's copy: its rows are the entities copied, with the parents copied, and each
-    /// reset row's copy is its transform.
+    /// The table's copy.
+    ///
+    /// Its rows are the entities copied, with the parents copied. Each reset row's copy is its
+    /// transform.
     Copied,
     /// What was found for each row, in `from` starting here.
     Found(u32),
 }
 
-/// A table's rows as the latest tick started: entities, transforms, and parents ([`Entity::DEAD`]
-/// for a root's); and whether it had transforms then.
+/// A table's rows as the latest tick started, and whether the table had transforms then.
+///
+/// The rows are entities, transforms, and parents ([`Entity::DEAD`] for a root's).
 #[derive(Default)]
 struct Copy {
     transformed: bool,
@@ -45,38 +51,47 @@ impl Copy {
     }
 }
 
-/// Where the world's entities were as its latest tick started, and what each row of its tables
-/// draws from. Kept from tick to tick: it allocates nothing once grown, while the world's tables
-/// keep their sizes.
+/// Where the world's entities were as its latest tick started, and what each table row draws from.
+///
+/// It is kept from tick to tick. Once grown, it allocates nothing while the world's tables keep
+/// their sizes.
 #[derive(Default)]
 pub(crate) struct Past {
-    /// The world copied: its serial, the change tick it had as copied (later changes are copied
-    /// again), and how many interpolation resets it had made. `None` before the first copy.
+    /// The world copied: its serial, its change tick when copied, and its interpolation resets.
+    ///
+    /// Changes after the change tick are copied again. The resets count is how many the world had
+    /// made. `None` before the first copy.
     copied: Option<(u64, u64, u64)>,
     /// Each table's rows copied, by table index.
     tables: Vec<Copy>,
-    /// Each slot's table and row in the copy, or [`NONE`]. Made only for a tick that left some
-    /// table's rows other than its copy's (despawns and table changes move rows, spawns append),
-    /// so a moved row still draws on from where it was.
+    /// Each slot's table and row in the copy, or [`NONE`].
+    ///
+    /// It is made only for a tick that left some table's rows other than its copy's. Despawns and
+    /// table changes move rows, and spawns append. The map lets a moved row still draw on from
+    /// where it was.
     slots: Vec<(u32, u32)>,
     /// Whether what rows draw from has been found since the copy was taken.
     resolved: bool,
     starts: Vec<Rows>,
     /// What each row of the tables not drawing from the copy draws from, table by table.
     from: Vec<Transform>,
-    /// The world serial and version `from` was found for; `None` while there's nothing to draw on
-    /// from: before the first tick, and after a world restored or replaced in a tick.
+    /// The world serial and version `from` was found for.
+    ///
+    /// `None` while there's nothing to draw on from: before the first tick, and after a world was
+    /// restored or replaced in a tick.
     found: Option<(u64, u64)>,
     /// Poses rows draw as instead, by table and row, sorted: see [`instead`](Self::instead).
     instead: Vec<(u32, u32, Transform)>,
 }
 
 impl Past {
-    /// Copies where `world`'s entities are, as a tick starts: every table with transforms, drawn
-    /// or not, since a drawn child's ancestors can be in any. A table whose rows are those it
-    /// copied before (none joined or left) copies only rows whose transforms or parents changed;
-    /// another copies whole columns. Then moves the world's change tick on, so what the tick
-    /// changes is marked as changed since the copy.
+    /// Copies where `world`'s entities are, as a tick starts.
+    ///
+    /// It copies every table with transforms, drawn or not, because a drawn child's ancestors can
+    /// be in any table. A table whose rows are those it copied before (none joined or left) copies
+    /// only rows whose transforms or parents changed. Another table copies whole columns. Then it
+    /// moves the world's change tick on, so what the tick changes is marked as changed since the
+    /// copy.
     pub(crate) fn capture(&mut self, world: &mut World) {
         let _zone = gg_core::zone!();
         let since = match self.copied {
@@ -131,19 +146,22 @@ impl Past {
         world.advance();
     }
 
-    /// Finds what each row of `world`'s tables draws from, once per tick copied: where its entity
-    /// was as the tick started, unless it jumped. A jumped entity's own transform draws from where
-    /// it is, though its ancestors still carry it on their way. It jumped if:
+    /// Finds what each row of `world`'s tables draws from, once per tick copied.
+    ///
+    /// A row draws from where its entity was as the tick started, unless the entity jumped. A
+    /// jumped entity's own transform draws from where it is, though its ancestors still carry it on
+    /// their way. An entity jumped if:
+    ///
     /// - it wasn't copied: spawned in the tick, given its transform there, or put back by an
     ///   undone delete;
     /// - its slot holds another entity than was copied;
     /// - its parent changed;
     /// - it was reset.
     ///
-    /// A world restored or replaced in the tick draws all where it is. A table with no rows joined
-    /// or left and no parent changes since its copy (most, at most ticks) draws from its copy,
-    /// which takes the transform of each changed row that was reset. Other tables' rows are found
-    /// one by one.
+    /// A world restored or replaced in the tick draws all of it where it is. Some tables have no
+    /// rows joined or left and no parent changes since their copy: most tables, at most ticks.
+    /// Such a table draws from its copy, and the copy takes the transform of each changed row that
+    /// was reset. Other tables' rows are found one by one.
     pub(crate) fn resolve(&mut self, world: &World) {
         if self.resolved {
             return;
@@ -204,8 +222,8 @@ impl Past {
                 u32::try_from(from.len()).expect("fewer than 2^32 rows"),
             ));
             for (row, (&entity, now)) in entities.iter().zip(transforms).enumerate() {
-                // The same row of its table's copy, else the row its slot was copied in, if that
-                // was its entity's.
+                // The same row of its table's copy. Else the row its slot was copied in, if that
+                // row held this entity.
                 let same = (tables.get(index))
                     .filter(|copy| copy.entities.get(row) == Some(&entity))
                     .map(|_| (index, row));
@@ -229,8 +247,10 @@ impl Past {
         *found = Some(world.version());
     }
 
-    /// Has frames of `world` as it is draw each entity of `poses` (by ID) as its pose says until
-    /// given others: how a client draws other players' entities where the server's states had them.
+    /// Has frames of `world` as it is draw each entity of `poses` (by ID) as its pose says.
+    ///
+    /// The poses hold until others are given. A client draws other players' entities this way,
+    /// where the server's states had them.
     pub(crate) fn instead(&mut self, world: &World, poses: &[(EntityId, Transform)]) {
         self.instead.clear();
         for &(id, pose) in poses {
@@ -251,8 +271,10 @@ impl Past {
         &self.instead[start..end]
     }
 
-    /// What table `table`'s rows draw from, from its first row, if they draw between ticks and
-    /// it's been found for the world as it is.
+    /// What table `table`'s rows draw from, from its first row.
+    ///
+    /// `None` unless the rows draw between ticks and what they draw from was found for the world as
+    /// it is.
     pub(crate) fn from(&self, world: &World, table: usize) -> Option<&[Transform]> {
         if self.found != Some(world.version()) {
             return None;
@@ -286,12 +308,15 @@ fn continuous(was: &Transform, now: &Transform) -> bool {
     finite && was.scale.is_negative_bitmask() == now.scale.is_negative_bitmask()
 }
 
-/// The transform `alpha` (0 to 1) of the way from `from` to `to`; or `to` if `from` isn't finite
-/// or a scale changed sign (a mirrored sprite would shrink to nothing on its way). What's equal
-/// in both comes out as `to` has it, bit for bit, so what didn't move draws as without
-/// interpolating. Rotation takes the shorter way round, normalized: near enough to a slerp for a
-/// tick's angle. Translation goes in `f64`, so an entity far from the origin moves as smoothly as
-/// one at it.
+/// The transform `alpha` (0 to 1) of the way from `from` to `to`.
+///
+/// - Returns `to` if `from` isn't finite or a scale changed sign, because a mirrored sprite would
+///   shrink to nothing on its way.
+/// - What's equal in both comes out as `to` has it, bit for bit. So what didn't move draws as it
+///   would without interpolating.
+/// - Rotation takes the shorter way round, normalized. That is near enough to a slerp for a
+///   tick's angle.
+/// - Translation goes in `f64`, so an entity far from the origin moves as smoothly as one at it.
 pub(crate) fn between(from: &Transform, to: &Transform, alpha: f32) -> Transform {
     if !continuous(from, to) {
         return *to;
@@ -360,10 +385,12 @@ mod tests {
         draws
     }
 
-    /// Each way a tick breaks an entity's way on from where it was draws it where the tick left
-    /// it, beside entities halfway on (one in a row a despawn moved it to): spawned; given a
-    /// transform; in a despawned entity's slot; put back by an undone delete; moved between
-    /// parents, or from none to one; reset; from a non-finite transform; mirrored.
+    /// Each way a tick breaks an entity's way on from where it was draws the entity where the tick
+    /// left it.
+    ///
+    /// The ways: spawned; given a transform; in a despawned entity's slot; put back by an undone
+    /// delete; moved between parents, or from none to one; reset; from a non-finite transform;
+    /// mirrored. They draw beside entities halfway on, one of them in a row a despawn moved it to.
     #[test]
     fn what_a_tick_breaks_draws_where_the_tick_left_it() {
         let mut world = World::default();
@@ -445,8 +472,10 @@ mod tests {
         assert_eq!(halfway(&world, &mut past), want);
     }
 
-    /// An entity given a pose to draw as instead (as a client draws another player's) draws as
-    /// the pose says, not between ticks, carrying its child, beside one drawn halfway.
+    /// An entity given a pose to draw as instead draws as the pose says, not between ticks.
+    ///
+    /// A client draws another player's entity this way. The entity carries its child, beside an
+    /// entity drawn halfway.
     #[test]
     fn an_entity_given_a_pose_draws_as_it_says_carrying_its_children() {
         let mut world = World::default();
@@ -477,8 +506,9 @@ mod tests {
         assert_eq!(halfway(&world, &mut past), want);
     }
 
-    /// A child moved to another parent, which moves no row, draws where the tick left it, beside a
-    /// sibling that still draws on its way.
+    /// A child moved to another parent draws where the tick left it.
+    ///
+    /// The move moves no row. A sibling beside it still draws on its way.
     #[test]
     fn a_child_given_another_parent_draws_where_the_tick_left_it() {
         let mut world = World::default();
@@ -516,7 +546,9 @@ mod tests {
     }
 
     /// A world restored from a snapshot in a tick, or replaced, draws all of it where the tick
-    /// left it, though its handles and rows are as before.
+    /// left it.
+    ///
+    /// This holds though its handles and rows are as before.
     #[test]
     fn a_world_restored_or_replaced_draws_where_the_tick_left_it() {
         let mut world = World::seeded(1);
@@ -577,8 +609,9 @@ mod tests {
         held
     }
 
-    /// Copying and finding, through ticks that move every entity, despawn one (moving another's
-    /// row) and spawn into its slot, take no more memory once grown.
+    /// Copying and finding take no more memory once grown.
+    ///
+    /// The ticks move every entity, despawn one (moving another's row) and spawn into its slot.
     #[test]
     fn capturing_and_resolving_again_take_no_more_memory() {
         let mut world = World::default();
@@ -611,9 +644,10 @@ mod tests {
         }
     }
 
-    /// A kept past, copying only changes, draws each row as a past copied afresh each tick does,
-    /// bit for bit, through ticks that move entities, change a parent, reset, change table,
-    /// spawn, despawn, and change nothing.
+    /// A kept past, copying only changes, draws each row bit for bit like a past copied afresh.
+    ///
+    /// The fresh past is copied each tick. The ticks move entities, change a parent, reset, change
+    /// table, spawn, despawn, and change nothing.
     #[test]
     fn a_kept_past_draws_from_what_a_fresh_one_does() {
         let mut world = World::default();
@@ -654,7 +688,8 @@ mod tests {
             }),
         ];
         for (what, tick) in ticks {
-            // As a tick starts: a copy afresh, and the kept one's of changes since it last copied.
+            // As a tick starts: a fresh copy, and the kept past's copy of changes since it last
+            // copied.
             let mut fresh = Past::default();
             fresh.capture(&mut world);
             kept.capture(&mut world);

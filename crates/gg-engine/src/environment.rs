@@ -1,5 +1,7 @@
-//! Environments: the component that says how the game's view shows its world's light and sky,
-//! whatever viewpoint it sees from, and which of a world's environments the view renders with.
+//! Environments: the component that says how the game's view shows its world's light and sky.
+//!
+//! An environment applies from any viewpoint the view sees from. The module also picks which of a
+//! world's environments the view renders with.
 
 use gg_renderer::{AmbientOcclusion, Antialiasing, Fog, Grade, Reflections, Tonemapper};
 use tracing::warn;
@@ -8,60 +10,79 @@ use crate::{Component, DepthOfField, Entity, EntityId, Lens, MotionBlur, Reflect
 
 /// How the game's view shows its world's light, from any viewpoint.
 ///
-/// The editor's and the tool API's looks use it too. A world has one, on an entity of its own; of
-/// several, the view uses the lowest ID and warns (`engine.environment_tie`). Without one, a world
-/// isn't tonemapped, antialiased, bloomed or graded, so in-range content like 2D sprites shows as
-/// drawn, each pixel what's at its center, and lit shading exposes as the default environment does.
+/// The editor's and the tool API's looks use it too. A world has one, on an entity of its own. If
+/// a world has several, the view uses the lowest ID and warns (`engine.environment_tie`).
+///
+/// Without one, a world isn't tonemapped, antialiased, bloomed or graded. So in-range content like
+/// 2D sprites shows as drawn, each pixel what's at its center. Lit shading then exposes like the
+/// default environment does.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct Environment {
-    /// Exposure value at ISO 100 (EV100). Lit shading scales light (lux, candela) by
-    /// 1 / (1.2 × 2^EV100): each step up halves what shows. 15 (default) suits a sunny day, about
-    /// 12 overcast, about 7 a lit room. Unlit content (sprites, text, unlit materials) is
-    /// unaffected.
+    /// Exposure value at ISO 100 (EV100).
+    ///
+    /// Lit shading scales light (lux, candela) by 1 / (1.2 × 2^EV100), so each step up halves what
+    /// shows. 15 (default) suits a sunny day, about 12 an overcast one, and about 7 a lit room.
+    /// Unlit content (sprites, text, unlit materials) is unaffected.
     #[reflect(default = 15.0)]
     pub exposure: f32,
-    /// How exposure adapts to the view's light, as eyes do ([`Adaptation`]): `exposure` until
-    /// first metered, then toward the meter. `None` (default) keeps `exposure`.
+    /// How exposure adapts to the view's light, like eyes do ([`Adaptation`]).
+    ///
+    /// The view uses `exposure` until first metered, then moves toward the meter. `None` (default)
+    /// keeps `exposure`.
     pub adaptation: Option<Adaptation>,
     /// Maps the view's HDR colors into the shown range. Khronos PBR Neutral by default.
     pub tonemapper: Tonemapper,
-    /// Temporal (default): each frame is drawn a fraction of a pixel off and resolved against
-    /// earlier ones, before tonemapping; a game's canvas is drawn after. SMAA: each frame alone,
-    /// sharper, no ghosts. Or none.
+    /// How the view antialiases.
+    ///
+    /// - Temporal (default): each frame is drawn a fraction of a pixel off and resolved against
+    ///   earlier ones, before tonemapping. A game's canvas is drawn after.
+    /// - SMAA: each frame on its own, sharper, with no ghosts.
+    /// - None.
     pub antialiasing: Antialiasing,
-    /// What shows behind the world in place of the clear color and lights models from all
-    /// around ([`Sky`]). Default: none.
+    /// What shows behind the world in place of the clear color, and lights models from all around
+    /// ([`Sky`]). Default: none.
     pub sky: Sky,
-    /// Candela per square meter that 1 in an image sky's texels stands for; colors are scaled by
-    /// it before exposure, as light is. 30,000 by default, Filament's default, suiting a sunny
-    /// day's exposure. An atmosphere uses its sun's.
+    /// Candela per square meter that 1 in an image sky's texels stands for.
+    ///
+    /// Colors are scaled by it before exposure, like light is. 30,000 by default, Filament's
+    /// default, which suits a sunny day's exposure. An atmosphere uses its sun's.
     #[reflect(default = 30_000.0)]
     pub sky_luminance: f32,
-    /// How far an image sky is turned about +Y, in radians, counterclockwise seen from above: what
-    /// shows behind the world, its light and its sun turn together, aiming the sun. 0 by default.
+    /// How far an image sky is turned about +Y, in radians, counterclockwise seen from above.
+    ///
+    /// What shows behind the world, its light and its sun turn together, so this aims the sun. 0
+    /// by default.
     #[reflect(degrees)]
     pub sky_rotation: f32,
-    /// Bloom, from 0 for none to 1. Before tonemapping and a game's canvas, colors are lerped by
-    /// this toward a weighted mean of progressively blurrier copies: light spreads, none is
-    /// added. 0.04 (default) is a subtle glow round what's far brighter than white.
+    /// Bloom, from 0 for none to 1.
+    ///
+    /// Before tonemapping and a game's canvas, colors are lerped by this toward a weighted mean of
+    /// progressively blurrier copies. Light spreads, and none is added. 0.04 (default) is a subtle
+    /// glow round what's far brighter than white.
     #[reflect(min = 0.0, max = 1.0, default = 0.04)]
     pub bloom: f32,
-    /// Grading before tonemapping (a game's canvas isn't graded): white balance, contrast,
-    /// saturation, ASC CDL slope, offset and power. The default, identity, changes nothing.
+    /// Grading before tonemapping: white balance, contrast, saturation, ASC CDL slope, offset and
+    /// power.
+    ///
+    /// A game's canvas isn't graded. The default, identity, changes nothing.
     pub grade: Grade,
-    /// How nearby geometry darkens the sky's light (never the lights') at each point, by
-    /// XeGTAO's ambient occlusion from the view's depth. On by default, at XeGTAO's radius of
-    /// half a unit; `None` for none. Perspective views with a sky only.
+    /// How nearby geometry darkens the sky's light (never the lights') at each point.
+    ///
+    /// It uses XeGTAO's ambient occlusion from the view's depth. On by default, at XeGTAO's radius
+    /// of half a unit. `None` for none. Only perspective views with a sky use it.
     #[reflect(default = Some(AmbientOcclusion::default()))]
     pub ambient_occlusion: Option<AmbientOcclusion>,
-    /// Height fog, densest low and thinning upward, lit by the sky (without one, its own
-    /// luminance) and the sun, the brightest directional light ([`Fog`]). `None` (default) for
-    /// none. Fog with a non-finite number is drawn as none, with a warning (`engine.bad_fog`).
+    /// Height fog, densest low and thinning upward ([`Fog`]).
+    ///
+    /// The sky lights it (without a sky, its own luminance does), and so does the sun, the
+    /// brightest directional light. `None` (default) for none. Fog with a non-finite number is
+    /// drawn as none, with a warning (`engine.bad_fog`).
     pub fog: Option<Fog>,
-    /// Opaque surfaces reflect the view: a ray traced through the depth replaces the sky's
-    /// specular light where it hits, blurred by roughness ([`Reflections`]). Perspective views
-    /// with a sky only. `None` (default) for none: it costs a trace per pixel and two view-sized
-    /// images, worth it for glossy surfaces.
+    /// Opaque surfaces reflect the view ([`Reflections`]).
+    ///
+    /// A ray traced through the depth replaces the sky's specular light where it hits, blurred by
+    /// roughness. Only perspective views with a sky use it. `None` (default) for none, because it
+    /// costs a trace per pixel and two view-sized images. The cost is worth it for glossy surfaces.
     pub reflections: Option<Reflections>,
     /// Blur by distance from a focus, before a game's canvas ([`DepthOfField`]). `None`
     /// (default) for none.
@@ -69,8 +90,8 @@ pub struct Environment {
     /// Blur along motion while the shutter's open, before a game's canvas ([`MotionBlur`]).
     /// `None` (default) for none.
     pub motion_blur: Option<MotionBlur>,
-    /// Lens and film effects, before a game's canvas: vignette, chromatic aberration, film grain;
-    /// none by default.
+    /// Lens and film effects, before a game's canvas: vignette, chromatic aberration, film grain.
+    /// None by default.
     pub lens: Lens,
 }
 
@@ -124,7 +145,7 @@ impl Environment {
     }
 }
 
-/// The renderer's default adaptation; the fields' defaults.
+/// The renderer's default adaptation, which gives the fields' defaults.
 fn adapted() -> gg_renderer::Adaptation {
     gg_renderer::Adaptation::default()
 }
@@ -132,46 +153,53 @@ fn adapted() -> gg_renderer::Adaptation {
 /// How an [`Environment`]'s exposure adapts to what the view sees, as eyes do between sunlight and
 /// shade.
 ///
-/// Each frame meters the view's light, before bloom and a game's canvas, from a luminance
-/// histogram, as Unreal's histogram exposure does: the mean log2 luminance of pixels between two
-/// percentiles, over 2^-12 (darker than starlight) to 2^20 candela per square meter in eighths of
-/// a stop; darker pixels, like a black sky, are left out. The exposure moves toward
-/// log2(luminance × 100 / 12.5), a reflected-light meter's at ISO 100, less the compensation,
-/// kept between the bounds. It moves at its own speeds by the simulation's time, so a paused
-/// game's holds.
+/// Each frame meters the view's light from a luminance histogram, before bloom and a game's
+/// canvas, like Unreal's histogram exposure does. The meter reads the mean log2 luminance of
+/// pixels between two percentiles. The histogram spans 2^-12 (darker than starlight) to 2^20
+/// candela per square meter, in eighths of a stop. Darker pixels, like a black sky, are left out.
 ///
-/// Until a metering returns, two frames later, frames shade at `exposure`; that first metering is
+/// The exposure moves toward log2(luminance × 100 / 12.5), a reflected-light meter's reading at
+/// ISO 100, less the compensation, kept between the bounds. It moves at its own speeds by the
+/// simulation's time, so a paused game's exposure holds.
+///
+/// Until a metering returns, two frames later, frames shade at `exposure`. That first metering is
 /// taken at once. A change to the bounds, compensation or speeds shows in the frame it's made, so
-/// a script can ease the compensation each tick. A change to the percentiles waits for a
-/// metering by them, taken at once. The tool API's look adapts apart from the game's view, so
+/// a script can ease the compensation each tick. A change to the percentiles waits for a metering
+/// by them, which is taken at once. The tool API's look adapts apart from the game's view. So
 /// looking round a dark room exposes neither the view nor a capture of it for the room.
 ///
-/// What isn't lit (sprites, text, unlit materials) shows its colors at any exposure but is
+/// What isn't lit (sprites, text, unlit materials) shows its colors at any exposure. It is still
 /// metered as though lit, brighter at darker exposures, so a view of little else runs to a bound.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Adaptation {
-    /// The lowest exposure value, EV100, it adapts to; a scene calling for lower shows darker. 0,
-    /// about a street at night, so a moonlit world shows as dark as it is.
+    /// The lowest exposure value, EV100, it adapts to. A scene calling for lower shows darker.
+    ///
+    /// It is 0, about a street at night, so a moonlit world shows as dark as it is.
     #[reflect(default = adapted().min)]
     pub min: f32,
-    /// The highest; a scene calling for higher shows brighter. 18, past snow in sunlight.
+    /// The highest exposure value it adapts to. A scene calling for higher shows brighter.
+    ///
+    /// It is 18, past snow in sunlight.
     #[reflect(default = adapted().max)]
     pub max: f32,
-    /// How many stops brighter than the meter calls for the view is exposed, as a camera's
-    /// exposure compensation: 1 doubles the brightness, -1 halves it.
+    /// How many stops brighter than the meter calls for the view is exposed.
+    ///
+    /// It works like a camera's exposure compensation: 1 doubles the brightness, -1 halves it.
     pub compensation: f32,
-    /// How fast the exposure rises toward a brighter view's, in stops a second: 3, as Unreal's.
+    /// How fast the exposure rises toward a brighter view's, in stops a second. It is 3, like
+    /// Unreal's.
     #[reflect(min = 0.0, default = adapted().speed_up)]
     pub speed_up: f32,
-    /// How fast it falls toward a darker view's, in stops a second: 1, slower, as eyes adapt to
-    /// the dark.
+    /// How fast the exposure falls toward a darker view's, in stops a second. It is 1, slower,
+    /// like eyes adapting to the dark.
     #[reflect(min = 0.0, default = adapted().speed_down)]
     pub speed_down: f32,
-    /// The luminance percentile, as a fraction, below which pixels aren't metered: 0.1, leaving
-    /// out the darkest tenth.
+    /// The luminance percentile, as a fraction, below which pixels aren't metered. It is 0.1,
+    /// leaving out the darkest tenth.
     #[reflect(min = 0.0, max = 1.0, default = adapted().low_percentile)]
     pub low_percentile: f32,
-    /// The percentile above which they aren't: 0.9, leaving out the brightest tenth.
+    /// The percentile above which pixels aren't metered. It is 0.9, leaving out the brightest
+    /// tenth.
     #[reflect(min = 0.0, max = 1.0, default = adapted().high_percentile)]
     pub high_percentile: f32,
 }
@@ -200,7 +228,7 @@ impl Default for Adaptation {
 }
 
 impl Adaptation {
-    /// It as the renderer takes it.
+    /// The adaptation as the renderer takes it.
     pub(crate) fn rendered(&self) -> gg_renderer::Adaptation {
         let &Self {
             min,
@@ -227,9 +255,10 @@ impl Adaptation {
 /// are.
 pub(crate) type Tie = (EntityId, usize);
 
-/// The environment the view renders `world` with: the lowest ID's [`Environment`], if any. Several
-/// warn (`engine.environment_tie`) when they arise and change, not every frame: `warned` tracks
-/// it.
+/// The environment the view renders `world` with: the lowest ID's [`Environment`], if any.
+///
+/// Several environments warn (`engine.environment_tie`) when they arise and when they change, not
+/// every frame. `warned` tracks the tie.
 pub(crate) fn seen(world: &World, warned: &mut Option<Tie>) -> Option<Environment> {
     let mut lowest: Option<(EntityId, Environment)> = None;
     let mut count = 0;
@@ -274,9 +303,10 @@ mod tests {
         assert!((0.8..0.82).contains(&white), "{white}");
     }
 
-    /// Fog reflects whole: its description's default is the default fog, which switching an
-    /// environment's fog on takes, and a foggy environment round-trips through its value, every
-    /// fog field included.
+    /// Fog reflects whole.
+    ///
+    /// Its description's default is the default fog, which switching an environment's fog on
+    /// takes. A foggy environment round-trips through its value, every fog field included.
     #[test]
     fn fog_reflects_whole() {
         use gg_core::math::Vec3;
@@ -307,9 +337,10 @@ mod tests {
         assert_eq!(clear.expect("made").fog, None);
     }
 
-    /// Reflections reflect whole: their description's default is the default reflections, which
-    /// switching them on takes, and a reflecting environment round-trips through its value, every
-    /// field included.
+    /// Reflections reflect whole.
+    ///
+    /// Their description's default is the default reflections, which switching them on takes. A
+    /// reflecting environment round-trips through its value, every field included.
     #[test]
     fn reflections_reflect_whole() {
         use crate::reflect::{Meta, Reflect, Types};
@@ -333,9 +364,11 @@ mod tests {
         assert_eq!(plain.expect("made").reflections, None);
     }
 
-    /// An adaptation reflects whole: its description's default is the renderer's default, which
-    /// switching it on takes, and an adapting environment round-trips through its value, handing
-    /// the renderer each field unchanged.
+    /// An adaptation reflects whole.
+    ///
+    /// Its description's default is the renderer's default, which switching it on takes. An
+    /// adapting environment round-trips through its value and hands the renderer each field
+    /// unchanged.
     #[test]
     fn adaptation_reflects_whole() {
         use crate::reflect::{Meta, Reflect, Types};
@@ -374,8 +407,10 @@ mod tests {
         assert_eq!(Environment::default().adaptation, None);
     }
 
-    /// The camera's effects reflect whole: their descriptions' defaults are their defaults, which
-    /// switching them on takes, and an environment with all of them round-trips through its value.
+    /// The camera's effects reflect whole.
+    ///
+    /// Their descriptions' defaults are their defaults, which switching them on takes. An
+    /// environment with all of them round-trips through its value.
     #[test]
     fn the_cameras_effects_reflect_whole() {
         use crate::reflect::{Meta, Reflect, Types};
@@ -414,7 +449,7 @@ mod tests {
     }
 
     /// An environment hands the renderer its image sky at its luminance and rotation, or its
-    /// atmosphere; never both, and neither without a sky.
+    /// atmosphere. It never hands both, and hands neither without a sky.
     #[test]
     fn an_environment_hands_the_renderer_its_image_sky_or_its_atmosphere() {
         let with = |sky| Environment {
@@ -446,8 +481,9 @@ mod tests {
         assert_eq!((clear.sky(), clear.atmosphere()), (None, None));
     }
 
-    /// Of several environments the view renders with the lowest ID, and a tie is warned of; with
-    /// none, there's none.
+    /// Of several environments, the view renders with the lowest ID's and warns of the tie.
+    ///
+    /// With no environment, the view has none.
     #[test]
     fn the_lowest_ids_environment_is_seen() {
         let mut world = World::default();

@@ -1,5 +1,5 @@
-//! `gg-cook`: writes a game's package from its project, as the `cook` library says, printing what
-//! it holds as lines of JSON, as `gg` prints.
+//! `gg-cook`: writes a game's package from its project, as the `cook` library says.
+//! It prints what the package holds as lines of JSON, like `gg` prints.
 
 use std::io::Write as _;
 use std::num::NonZeroUsize;

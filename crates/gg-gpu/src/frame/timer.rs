@@ -1,20 +1,22 @@
-//! A frame's time on the GPU, from timestamps read back once it has finished. The frame's time,
-//! from its first pass's start on either queue to its last's end, goes to
-//! [`Frames::gpu_time`](crate::Frames::gpu_time). With gg-core's `tracy` feature, each pass's
-//! begin and end are timed too, and Tracy shows one GPU timeline per queue.
+//! A frame's time on the GPU, from timestamps read back once the frame has finished.
+//!
+//! The frame's time runs from its first pass's start on either queue to its last pass's end. It
+//! goes to [`Frames::gpu_time`](crate::Frames::gpu_time). With gg-core's `tracy` feature, each
+//! pass's begin and end are timed too, and Tracy shows one GPU timeline per queue.
 //!
 //! Without the feature, a queue writes two timestamps a frame, not two a pass. On an M3 under
-//! KosmicKrisp, a pass's timestamps left the GPU idle 3.8 of the 16 Bistros' 18 ms at 1280×720.
+//! KosmicKrisp at 1280×720, timestamps for each pass left the GPU idle 3.8 ms of the 16 Bistros'
+//! 18 ms.
 //!
 //! Each timestamp is written once everything before it on the queue has run through every stage.
-//! A pass's time so takes in its barriers' waits, and a queue's passes follow one another on its
-//! timeline, none beginning before the one before it ended.
+//! So a pass's time includes its barriers' waits. A queue's passes follow one another on its
+//! timeline: none begins before the one before it ended.
 //!
 //! Tracy places a timeline against its CPU's clock by pairing a reading of the GPU's clock with its
-//! own, as the timeline starts and again each second, so that it doesn't drift. The reading is
-//! immediate through `VK_KHR_calibrated_timestamps` where the driver has it. Otherwise it's
-//! taken once, by a timestamp the graphics queue writes, which its submission and wait's latency
-//! puts behind.
+//! own. It pairs them as the timeline starts and again each second, so the timeline doesn't drift.
+//! Where the driver has `VK_KHR_calibrated_timestamps`, the reading is immediate. Otherwise the
+//! reading is taken once, by a timestamp the graphics queue writes. The submission's and the
+//! wait's latency put that reading behind.
 
 use std::slice;
 use std::time::{Duration, Instant};
@@ -27,8 +29,9 @@ use super::FRAMES_IN_FLIGHT;
 use super::graph::Queue;
 use crate::{Device, vk_error, vk_failed};
 
-/// The most timestamps a frame writes on a queue, two per pass: Tracy numbers a timeline's
-/// timestamps with 16 bits, and each frame in flight takes half.
+/// The most timestamps a frame writes on a queue, two per pass.
+///
+/// Tracy numbers a timeline's timestamps with 16 bits, and each frame in flight takes half.
 const MOST_TIMESTAMPS: u32 = 1 << 15;
 
 /// How often Tracy's timelines are given the GPU's clock again.
@@ -43,12 +46,13 @@ pub(crate) struct Timer {
     /// How many timestamps each slot's last frame wrote, until they're read.
     written: Vec<u32>,
     /// How many of each slot's frame's passes on the queue are yet to end. Without Tracy's
-    /// timeline, the last to end writes the frame's last timestamp.
+    /// timeline, the last pass to end writes the frame's last timestamp.
     left: Vec<usize>,
     /// What a slot's timestamps are read into.
     results: Vec<u64>,
-    /// The bits of the queue's timestamps that count, those both queues' count; `None` for a
-    /// queue that writes none, or that the device hasn't, whose passes go untimed.
+    /// The bits of the queue's timestamps that count: the bits both queues' timestamps count.
+    /// `None` for a queue that writes no timestamps, or that the device doesn't have. That queue's
+    /// passes go untimed.
     mask: Option<u64>,
     /// Tracy's timeline, with the feature, and when it was last given the GPU's clock.
     timeline: Option<(GpuTimeline, Instant)>,
@@ -57,8 +61,8 @@ pub(crate) struct Timer {
 }
 
 impl Timer {
-    /// A timer for `device`'s frames' passes on `queue`. With gg-core's `tracy` feature, it reads
-    /// the GPU's clock for Tracy's timeline.
+    /// Makes a timer for the passes of `device`'s frames on `queue`. With gg-core's `tracy`
+    /// feature, it reads the GPU's clock for Tracy's timeline.
     pub(crate) fn new(device: &Device, queue: Queue) -> Result<Self> {
         let graphics = device.timestamp_bits();
         let compute = device.compute_timestamp_bits();
@@ -96,17 +100,19 @@ impl Timer {
         })
     }
 
-    /// The first and last timestamp of the last frame whose timestamps came back, the first in the
-    /// bits that count and the last as many ticks after it as passed.
-    /// `None` before one has, after a frame of no passes on the queue, and for a queue that
-    /// writes no timestamps.
+    /// The first and last timestamp of the last frame whose timestamps came back.
+    ///
+    /// The first is in the bits that count. The last is as many ticks after the first as passed.
+    /// `None` before any frame's timestamps came back, after a frame of no passes on the queue,
+    /// and for a queue that writes no timestamps.
     pub(crate) fn span(&self) -> Option<(u64, u64)> {
         self.span
     }
 
-    /// Reads the timestamps slot `slot`'s last frame wrote (it has finished), gives them to
-    /// Tracy's timeline and takes the frame's span from them. Also gives Tracy the GPU's clock
-    /// again, if it's time and the driver reads it at once.
+    /// Reads the timestamps slot `slot`'s last frame wrote, once that frame has finished.
+    ///
+    /// Gives the timestamps to Tracy's timeline and takes the frame's span from them. Also gives
+    /// Tracy the GPU's clock again, if it's time and the driver reads the clock at once.
     pub(crate) fn finished(&mut self, device: &Device, slot: usize) -> Result<()> {
         let written = std::mem::take(&mut self.written[slot]);
         let Some(mask) = self.mask else {
@@ -138,7 +144,7 @@ impl Timer {
         };
         match read {
             Ok(()) => {}
-            // A frame that wasn't submitted, as one that failed, wrote none of them.
+            // A frame that wasn't submitted, such as one that failed, wrote no timestamps.
             Err(vk::Result::NOT_READY) => {
                 self.span = None;
                 return Ok(());
@@ -153,15 +159,17 @@ impl Timer {
                 timeline.time(id(slot, query), (timestamp & mask) as i64);
             }
         }
-        // Ticks counted past a wrap of the bits that count, if one came between.
+        // The ticks are counted past a wrap of the bits that count, if a wrap came between.
         let ticks = self.results[self.results.len() - 1].wrapping_sub(self.results[0]) & mask;
         let first = self.results[0] & mask;
         self.span = Some((first, first.wrapping_add(ticks)));
         Ok(())
     }
 
-    /// Readies slot `slot`'s pool for a frame of `passes` passes on the queue, making a larger pool
-    /// if needed, and resets it. `commands`, the queue's first batch's, have begun recording.
+    /// Readies and resets slot `slot`'s pool for a frame of `passes` passes on the queue.
+    ///
+    /// Makes a larger pool if needed. `commands` are the queue's first batch's, and have begun
+    /// recording.
     ///
     /// # Panics
     ///
@@ -224,10 +232,11 @@ impl Timer {
         Ok(())
     }
 
-    /// Writes the timestamp a pass named `label` begins at, into slot `slot`'s pool
-    /// ([`Timer::begin_frame`] readied it), in `commands`, which run on the timer's queue after
-    /// those it was readied in. Without Tracy's timeline, only the frame's first pass on the queue
-    /// writes it.
+    /// Writes the timestamp a pass named `label` begins at, into slot `slot`'s pool.
+    ///
+    /// [`Timer::begin_frame`] readied the pool. The timestamp is written in `commands`, which run
+    /// on the timer's queue after the commands the pool was readied in. Without Tracy's timeline,
+    /// only the frame's first pass on the queue writes it.
     pub(crate) fn begin(
         &mut self,
         device: &Device,
@@ -245,8 +254,8 @@ impl Timer {
         }
     }
 
-    /// Writes the timestamp the pass begun last ends at: without Tracy's timeline, only if it's
-    /// the frame's last on the queue.
+    /// Writes the timestamp the pass begun last ends at. Without Tracy's timeline, it writes it
+    /// only if that pass is the frame's last on the queue.
     pub(crate) fn end(&mut self, device: &Device, commands: vk::CommandBuffer, slot: usize) {
         self.left[slot] = self.left[slot].saturating_sub(1);
         if !self.each_pass() && self.left[slot] > 0 {
@@ -259,12 +268,13 @@ impl Timer {
         }
     }
 
-    /// Whether each pass is timed, for Tracy's timeline, rather than the frame alone.
+    /// Whether each pass is timed, for Tracy's timeline, rather than only the frame.
     fn each_pass(&self) -> bool {
         self.timeline.is_some()
     }
 
-    /// Writes the slot's next timestamp and returns its index; `None` where nothing's timed.
+    /// Writes the slot's next timestamp and returns its index. Returns `None` where nothing is
+    /// timed.
     fn write(&mut self, device: &Device, commands: vk::CommandBuffer, slot: usize) -> Option<u32> {
         self.mask?;
         let query = self.written[slot];
@@ -305,8 +315,8 @@ fn id(slot: usize, query: u32) -> u16 {
     (slot as u32 * MOST_TIMESTAMPS + query) as u16
 }
 
-/// What the GPU's clock reads once the graphics queue has run a timestamp's write, which this
-/// waits for.
+/// Reads the GPU's clock once the graphics queue has run a timestamp's write. It waits for that
+/// write.
 fn read_clock(device: &Device) -> Result<u64> {
     let info = vk::QueryPoolCreateInfo::default()
         .query_type(vk::QueryType::TIMESTAMP)

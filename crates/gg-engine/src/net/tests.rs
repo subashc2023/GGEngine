@@ -40,8 +40,9 @@ pub(super) enum Command {
     Add { player: u8, points: u32 },
 }
 
-/// Two players whose commands add to their scores. Loads the scene at `scene` and the script at
-/// `script`, if given.
+/// Two players whose commands add to their scores.
+///
+/// Loads the scene at `scene` and the script at `script`, if given.
 #[derive(Default)]
 pub(super) struct Game {
     commands: Vec<Command>,
@@ -63,7 +64,7 @@ impl Layer for Game {
             scripts.load(cx, path).expect("loaded");
         }
         if self.modded {
-            // Before the mods, which ride on it.
+            // Registered before the mods, because they ride on it.
             cx.world_mut().register::<Score>().expect("described");
             self.mods = Some(crate::Mods::load(cx, crate::Grant::all()));
         }
@@ -121,7 +122,7 @@ impl Peer {
         if let Some(clock) = clock {
             let lockstep = peer.net();
             lockstep.clock = clock;
-            // The link's losses and jitter alike each run.
+            // The link's losses and jitter are the same each run.
             lockstep.random = if matches!(net, Net::Host(_)) { 1 } else { 2 };
         }
         peer
@@ -237,8 +238,8 @@ impl Peer {
     }
 }
 
-/// The host holds its ticks until its world is sent; the joiner starts from it at the host's next
-/// tick.
+/// The host holds its ticks until its world is sent. The joiner starts from that world at the
+/// host's next tick.
 fn join(host: &mut Peer, joiner: &mut Peer) {
     let at = host.next;
     let start = Instant::now();
@@ -255,9 +256,11 @@ fn join(host: &mut Peer, joiner: &mut Peer) {
     assert!(joiner.next >= at, "{} {at}", joiner.next);
 }
 
-/// Turns both until each has taken its queued commands into its inputs, then to the first tick
-/// neither has sent for (its delay on from its next). After it none of those applies, except ones a
-/// falling delay held back, at it. One still queued might go out at a delay a busy machine raised.
+/// Turns both until each has taken its queued commands into its inputs.
+///
+/// Returns the first tick neither has sent for (its delay on from its next). After it none of those
+/// applies, except ones a falling delay held back, at it. One still queued might go out at a delay
+/// a busy machine raised.
 fn sent(host: &mut Peer, joiner: &mut Peer) -> u64 {
     let taken = |peer: &mut Peer| {
         peer.stack
@@ -309,8 +312,9 @@ fn meet(host: &mut Peer, joiner: &mut Peer, at: u64) {
     }
 }
 
-/// Meets at `at`, then waits until each peer has run every earlier tick on the other's inputs,
-/// rolling back over mispredictions: their worlds are those both peers' inputs make.
+/// Meets at `at`, then waits until each peer has run every earlier tick on the other's inputs.
+///
+/// Peers roll back over mispredictions, so their worlds are those both peers' inputs make.
 fn settle(host: &mut Peer, joiner: &mut Peer, at: u64) {
     meet(host, joiner, at);
     let start = Instant::now();
@@ -329,8 +333,9 @@ fn settle(host: &mut Peer, joiner: &mut Peer, at: u64) {
     }
 }
 
-/// Between the turns of [`join`], [`until`], [`meet`] and [`settle`]: a millisecond, on the peers'
-/// clock too if the test drives it.
+/// Pauses a millisecond between the turns of [`join`], [`until`], [`meet`] and [`settle`].
+///
+/// If the test drives the peers' clock, the millisecond passes on that clock too.
 fn pause(host: &mut Peer) {
     let clock = &host.net().clock;
     if clock.is_driven() {
@@ -339,9 +344,11 @@ fn pause(host: &mut Peer) {
     thread::sleep(Duration::from_millis(1));
 }
 
-/// Turns both for `time` in real time, each frame running `each` (which may queue commands), then
-/// per peer taking packets and running the ticks owed since its last frame, paced as
-/// [`Stepper::step`] does. [`turn`](Peer::turn) runs one tick per turn instead.
+/// Turns both for `time` in real time.
+///
+/// Each frame runs `each`, which may queue commands. Then each peer takes packets and runs the
+/// ticks owed since its last frame, paced like [`Stepper::step`] does. [`turn`](Peer::turn) runs
+/// one tick per turn instead.
 ///
 /// [`Stepper::step`]: crate::main_loop::Stepper::step
 fn real_time(
@@ -374,9 +381,11 @@ fn real_time(
     }
 }
 
-/// As [`real_time`], on the peers' driven clock: each turn moves it on a tick's time, which each
-/// peer paces and runs its owed ticks by, then turns both until each has taken every packet the
-/// other sent that turn. Late frames on a busy machine change nothing the peers measure.
+/// Like [`real_time`], on the peers' driven clock.
+///
+/// Each turn moves the clock on a tick's time. Each peer paces and runs its owed ticks by that
+/// clock. Then it turns both until each has taken every packet the other sent that turn. Late
+/// frames on a busy machine change nothing the peers measure.
 fn driven(
     host: &mut Peer,
     joiner: &mut Peer,
@@ -404,7 +413,7 @@ fn driven(
             stepper.step(owed, |tick| stack.tick(cx, tick), || Duration::ZERO);
             peer.next = stepper.ticks;
         }
-        // Loopback delivers in a moment, which a busy machine stretches: wait for it in real time.
+        // Loopback delivers in a moment, and a busy machine stretches it, so wait in real time.
         let start = Instant::now();
         loop {
             let [host, joiner] = peers.each_mut().map(|(peer, _)| packets(peer));
@@ -425,7 +434,7 @@ fn driven(
     }
 }
 
-/// The packets `peer` has sent, and taken or lost to `--link`; none without a link.
+/// The packets `peer` has sent, and taken or lost to `--link`. None without a link.
 fn packets(peer: &mut Peer) -> (u64, u64) {
     let Some(link) = &peer.net().link else {
         return (0, 0);
@@ -435,8 +444,9 @@ fn packets(peer: &mut Peer) -> (u64, u64) {
     (sent, taken + traffic.lost)
 }
 
-/// Per call queues a command for each peer's player, adding to `queued` what each score comes to
-/// once both have run every tick sent.
+/// Queues a command for each peer's player, once per call.
+///
+/// Adds to `queued` what each score comes to once both have run every tick sent.
 fn queue(host: &mut Peer, joiner: &mut Peer, queued: &mut [u32; 2]) {
     host.stack_commands(Command::Add {
         player: 0,
@@ -491,7 +501,7 @@ fn a_lockstep_session_s_delay_follows_its_link() {
     for (i, peer) in [&mut host, &mut joiner].into_iter().enumerate() {
         let ((waits, ticks), (waited, ran)) = (counts(peer), before[i]);
         let (waits, ticks) = (waits - waited, ticks - ran);
-        // Those as the delay rose, past the 200 ms the delay at first covered.
+        // Waits as the delay rose, past the 200 ms the delay at first covered.
         assert!(waits * 4 < ticks, "{waits} of {ticks} ticks waited");
         risen[i] = peer.net().delay;
         assert!(
@@ -509,7 +519,7 @@ fn a_lockstep_session_s_delay_follows_its_link() {
         FALLS + Duration::from_secs(2),
         &mut queuing,
     );
-    // On loopback it falls to the least.
+    // On loopback the delay falls to the least.
     for (i, peer) in [&mut host, &mut joiner].into_iter().enumerate() {
         let delay = peer.net().delay;
         assert!(
@@ -531,9 +541,10 @@ fn a_lockstep_session_s_delay_follows_its_link() {
     );
 }
 
-/// A rollback window follows its link past [`PREDICTED`]. The one ahead slows (a host leads its
-/// joiner by the time its world took to come and restore), so neither runs more than a few ticks
-/// ahead, and every command applies once on both.
+/// A rollback window follows its link past [`PREDICTED`].
+///
+/// The peer ahead slows, so neither runs more than a few ticks ahead. A host leads its joiner by
+/// the time its world took to come and restore. Every command applies once on both.
 #[test]
 fn rollback_peers_predict_as_far_as_their_link_needs_and_keep_alike_in_time() {
     let _real_time = crate::testing::real_time();
@@ -567,7 +578,7 @@ fn rollback_peers_predict_as_far_as_their_link_needs_and_keep_alike_in_time() {
             apart.push(host.next as i64 - joiner.next as i64);
         },
     );
-    // Unpaced they stay 6 to 9 ticks apart; paced, 0 or 1.
+    // Unpaced, they stay 6 to 9 ticks apart. Paced, they stay 0 or 1 apart.
     let most = apart.iter().map(|apart| apart.abs()).max();
     assert!(
         most.is_some_and(|most| most <= 3),
@@ -609,10 +620,14 @@ fn a_joiner_s_inputs_go_out_from_the_tick_its_host_s_world_names() {
     assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
 }
 
-/// A peer whose frames stop a while (restoring a large world) doesn't make the link seem slow:
-/// taken off the timing are what it took late (the way there and back is timed by the latest packet
-/// alone) and what the other held while it sent nothing (its echo of the clock). So neither delay
-/// goes to the most.
+/// A peer whose frames stop a while (restoring a large world) doesn't make the link seem slow.
+///
+/// Two things are taken off the timing:
+///
+/// - what the peer took late, because only the latest packet times the way there and back;
+/// - what the other peer held while this one sent nothing (its echo of the clock).
+///
+/// So neither delay goes to the most.
 #[test]
 fn a_peer_whose_frames_stop_awhile_leaves_the_delay_as_it_was() {
     let _real_time = crate::testing::real_time();
@@ -636,15 +651,17 @@ fn a_peer_whose_frames_stop_awhile_leaves_the_delay_as_it_was() {
         Duration::from_millis(300),
         &mut |_, _| {},
     );
-    // Timed by the stop, the joiner's would be the most, 16; with tests on every thread both reach
-    // 8 or so.
+    // Timed by the stop, the joiner's delay would be the most, 16. With tests on every thread, both
+    // delays reach 8 or so.
     let delays = [host.net().delay, joiner.net().delay];
     assert!(delays.iter().all(|&delay| delay < MOST_DELAY), "{delays:?}");
 }
 
-/// Counts each stall a peer's ticks make waiting for the other's inputs, from the first tick that
-/// waited to the next that ran. Here the host's: the joiner's frames stop 300 ms, less the few
-/// ticks whose inputs it had, plus the joiner's first tick's time.
+/// A peer counts each stall its ticks make waiting for the other's inputs.
+///
+/// A stall runs from the first tick that waited to the next that ran. Here the host's stall is
+/// counted. It lasts the 300 ms the joiner's frames stop, less the few ticks whose inputs the host
+/// had, plus the joiner's first tick's time.
 #[test]
 fn a_peer_counts_its_stalls_and_their_time() {
     let _real_time = crate::testing::real_time();
@@ -673,7 +690,7 @@ fn a_peer_counts_its_stalls_and_their_time() {
     let after = counted(&mut host);
     let stalled = after.1 - before.1;
     assert!(after.0 > before.0, "no stall counted");
-    // 310 ms or so; more with tests on every thread, whose frames wait to turn.
+    // 310 ms or so. More with tests on every thread, because their frames wait to turn.
     assert!(
         (Duration::from_millis(250)..Duration::from_millis(600)).contains(&stalled),
         "{stalled:?} in {} stalls",
@@ -681,9 +698,11 @@ fn a_peer_counts_its_stalls_and_their_time() {
     );
 }
 
-/// A delay or window falls to the most the link needed in the last [`FALLS`], not to what it needs
-/// at a lull: a one-way time of 11 ticks, then 8 for 2 s, then 5, the 8 counting until 2 s old. A
-/// need above rises at once, [`MARGIN`] deviations past the way.
+/// A delay or window falls to the most the link needed in the last [`FALLS`].
+///
+/// It doesn't fall to what the link needs at a lull. Here the one-way time is 11 ticks, then 8 for
+/// 2 s, then 5. The 8 counts until it is 2 s old. A higher need raises the delay or window at
+/// once, to [`MARGIN`] deviations past the way.
 #[test]
 fn a_delay_falls_to_the_most_the_link_needed_in_the_last_two_seconds() {
     let _real_time = crate::testing::real_time();
@@ -697,7 +716,7 @@ fn a_delay_falls_to_the_most_the_link_needed_in_the_last_two_seconds() {
         join(&mut host, &mut joiner);
         // The host's link still waits for its line when `join` returns.
         let net = joiner.net();
-        // Times the way one way at `ticks`, deviating by `deviation` ticks, and follows it at `at`.
+        // Sets the one-way time to `ticks`, deviating by `deviation` ticks, and follows it at `at`.
         let follow_deviating = |net: &mut Lockstep, ticks: u64, deviation: u64, at: Instant| {
             let tick = Tick::DT.as_secs_f64();
             net.link.as_mut().expect("joined").trip = Trip {
@@ -711,7 +730,7 @@ fn a_delay_falls_to_the_most_the_link_needed_in_the_last_two_seconds() {
             |net: &mut Lockstep, ticks: u64, at: Instant| follow_deviating(net, ticks, 0, at);
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        // A delay of a tick more than the way's, a window of two more, 8 at least.
+        // A delay is a tick more than the way's, and a window two more, 8 at least.
         let [most, then, least] = if rollback { [13, 10, 8] } else { [12, 9, 6] };
         assert_eq!(follow(net, 11, at(0)), most);
         for ms in (100..=2000).step_by(100) {
@@ -728,8 +747,8 @@ fn a_delay_falls_to_the_most_the_link_needed_in_the_last_two_seconds() {
         }
         assert!(has.ends_with(&[least; 10]), "{has:?}");
         assert_eq!(follow(net, 11, at(4210)), most);
-        // One way plus two deviations: 8 ticks and 2 of 2 ticks, 12, a delay of 13 and a window of
-        // 14; four would be 16, the most.
+        // One way plus two deviations: 8 ticks and 2 of 2 ticks make 12. That gives a delay of 13
+        // and a window of 14. Four deviations would make 16, the most.
         let margin = if rollback { 14 } else { 13 };
         assert_eq!(follow_deviating(net, 8, 2, at(4220)), margin);
     }
@@ -742,9 +761,11 @@ pub(super) const SLOW: Conditions = Conditions {
     loss: 0.2,
 };
 
-/// Rollback peers over a slow link run ahead on predicted-empty inputs and roll back to the first
-/// tick whose inputs held something. Commands apply once though late, lost and out of order, and
-/// worlds hash alike at each tick run on both peers' inputs.
+/// Rollback peers over a slow link apply each command once and hash alike.
+///
+/// They run ahead on predicted-empty inputs and roll back to the first tick whose inputs held
+/// something. Commands apply once though late, lost and out of order. Worlds hash alike at each
+/// tick run on both peers' inputs.
 #[test]
 fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
     let _real_time = crate::testing::real_time();
@@ -759,7 +780,8 @@ fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
     let mut host = Peer::host(Context::seeded(1), game, 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
-    // The host's player at each turn, the joiner's at every third, as keys change.
+    // The host's player gives a command at each turn, and the joiner's at every third, like keys
+    // change.
     let mut queued = [0; 2];
     for turn in 0..300 {
         host.stack_commands(Command::Add {
@@ -826,8 +848,9 @@ impl Commands for Edits {
     }
 }
 
-/// Adds its commands' points to the score it attaches, and counts them as applied, as an edit log
-/// does: a rerun tick would count them again.
+/// Adds its commands' points to the score it attaches, and counts them as applied.
+///
+/// It counts like an edit log does, so a rerun tick would count them again.
 struct Editor {
     queued: Edits,
     applied: Rc<Cell<u32>>,
@@ -852,9 +875,11 @@ impl Layer for Editor {
     }
 }
 
-/// In a rollback session a tick applying an editing queue's command runs only
-/// once it has both peers' inputs: the peer whose it is waits, the other rolls back to it. So each
-/// applies once per peer, as a layer that counts what it did needs.
+/// In a rollback session, a tick applying an editing queue's command runs only once it has both
+/// peers' inputs.
+///
+/// The peer whose command it is waits, and the other rolls back to the tick. So each command
+/// applies once per peer, like a layer that counts what it did needs.
 #[test]
 fn rollback_peers_apply_each_edit_once() {
     let _real_time = crate::testing::real_time();
@@ -912,7 +937,7 @@ fn rollback_peers_apply_each_edit_once() {
 #[derive(Reflect)]
 struct Stage(String);
 
-/// Loads `scenes/menu.ron` on attach; each tick asks for the scenes its commands name.
+/// Loads `scenes/menu.ron` on attach. Each tick asks for the scenes its commands name.
 #[derive(Default)]
 struct Stager(Vec<Stage>);
 
@@ -934,8 +959,10 @@ impl Layer for Stager {
     }
 }
 
-/// Lockstep peers (rolling back if `rollback`) each go to a scene the other's command asked for at
-/// the same tick, load the texture it names on both, and hash alike, without a desync.
+/// Lockstep peers (rolling back if `rollback`) change scenes in step, without a desync.
+///
+/// Each goes to a scene the other's command asked for, at the same tick. Both load the texture the
+/// scene names, and hash alike.
 fn peers_change_scenes_in_step(rollback: bool) {
     use std::fs;
 
@@ -1013,8 +1040,8 @@ fn peers_change_scenes_in_step(rollback: bool) {
     for peer in [&host, &joiner] {
         assert!(peer.cx.world().assets().texture("moss.png").is_some());
     }
-    // Each takes the last as final as later ticks run; a rollback peer may have taken it as
-    // predicted.
+    // Each peer takes the last change as final as later ticks run. A rollback peer may have taken
+    // it as predicted.
     let at = host.next.max(joiner.next) + 2;
     settle(&mut host, &mut joiner, at);
     let codes: Vec<String> = logged.try_iter().collect();
@@ -1034,7 +1061,9 @@ fn peers_change_scenes_in_step(rollback: bool) {
     );
 }
 
-/// Whether [`Vetoer`] vetoes scene changes: a resource, so rollback takes it back with the world.
+/// Whether [`Vetoer`] vetoes scene changes.
+///
+/// It is a resource, so rollback takes it back with the world.
 #[derive(Clone)]
 struct Vetoed;
 
@@ -1077,9 +1106,12 @@ impl Layer for Vetoer {
     }
 }
 
-/// A rollback peer that changed the scene at a tick run on the other's predicted inputs, whose
-/// actual ones held a veto, takes it back on rolling back: the world, its scene file and the logs
-/// keep nothing of it, both hash alike, and no peer logs `scene.replaced` for it.
+/// A scene change that rollback takes back leaves nothing of it.
+///
+/// A rollback peer changed the scene at a tick run on the other's predicted inputs. The other's
+/// actual inputs held a veto, so the peer takes the change back on rolling back. The world, its
+/// scene file and the logs keep nothing of the change. Both hash alike, and no peer logs
+/// `scene.replaced` for it.
 #[test]
 fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
     use std::fs;
@@ -1133,7 +1165,7 @@ fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
             .expect("the vetoer queues commands");
         queue.push(&command.to_value()).expect("queued");
     };
-    // For the same tick, the host's first.
+    // Both for the same tick, the host's first.
     queue(&mut host, Stagehand::Veto);
     queue(&mut joiner, Stagehand::Go("scenes/level.ron".to_owned()));
     for _ in 0..40 {
@@ -1181,8 +1213,9 @@ fn rollback_peers_change_scenes_in_step() {
     peers_change_scenes_in_step(true);
 }
 
-/// A peer in asset root `root` of a [`Walker`](crate::cells::tests::Walker) world of cells, rolling
-/// back over a slow link if `rollback`.
+/// A peer of a [`Walker`](crate::cells::tests::Walker) world of cells, in asset root `root`.
+///
+/// It rolls back over a slow link if `rollback`.
 fn walker(net: &Net, root: &std::path::Path, seed: u64, rollback: bool) -> Peer {
     let mut stack = Stack::default();
     stack.push_layer(crate::cells::tests::Walker::default());
@@ -1198,10 +1231,11 @@ fn walk(peer: &mut Peer, walk: crate::cells::tests::Walk) {
     queue.push(&walk.to_value()).expect("queued");
 }
 
-/// Lockstep peers (rolling back if `rollback`) bring in and take out the same cells as each moves
-/// the viewer or an entity in turn, cell 1 coming back from what it keeps. Worlds hash alike once
-/// both have run each tick on both peers' inputs, though rolling back reruns ticks across entries
-/// and exits.
+/// Lockstep peers (rolling back if `rollback`) stream cells in step.
+///
+/// They bring in and take out the same cells as each moves the viewer or an entity in turn. Cell 1
+/// comes back from what it keeps. Worlds hash alike once both have run each tick on both peers'
+/// inputs. That holds though rolling back reruns ticks across entries and exits.
 fn peers_stream_cells_in_step(rollback: bool) {
     use crate::cells::tests::{Walk, id_of, project, xs};
     use crate::dirs::tests::Scratch;
@@ -1278,8 +1312,10 @@ fn rollback_peers_stream_cells_in_step() {
     peers_stream_cells_in_step(true);
 }
 
-/// A joiner whose cell file isn't its host's, so their worlds part as the cell comes in, names it
-/// and leaves to retry later, not taking the host's world and parting again at the next cell.
+/// A joiner whose cell file differs from its host's names the file and leaves.
+///
+/// Their worlds part as the cell comes in. The joiner leaves to retry later. It doesn't take the
+/// host's world and part again at the next cell.
 #[test]
 fn a_joiner_whose_cell_file_differs_names_it_and_leaves() {
     use crate::cells::tests::{Walk, project};
@@ -1323,8 +1359,10 @@ fn a_joiner_whose_cell_file_differs_names_it_and_leaves() {
     assert!(seen.iter().any(|code| code == "net.lost"), "{seen:?}");
 }
 
-/// A joiner joining after its host's cells came and went starts from the host's world, with what
-/// the cells keep, and brings them in again alike: cell 1's entity where the host left it.
+/// A joiner joining after its host's cells came and went takes what those cells keep.
+///
+/// It starts from the host's world, with what the cells keep. It brings the cells in again alike:
+/// cell 1's entity is where the host left it.
 #[test]
 fn a_joiner_takes_what_its_host_s_cells_keep() {
     use crate::cells::tests::{Walk, id_of, project, xs};
@@ -1341,7 +1379,7 @@ fn a_joiner_takes_what_its_host_s_cells_keep() {
     );
     for step in [Walk::Viewer(25.0), Walk::Crate(12.0), Walk::Viewer(100.0)] {
         walk(&mut host, step);
-        // Past the tick its commands go out for, `DELAY` on, as a lone peer's do.
+        // Past the tick its commands go out for, `DELAY` on, like a lone peer's do.
         for _ in 0..=DELAY {
             host.turn();
         }
@@ -1421,8 +1459,10 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Partings {
     }
 }
 
-/// The Network overlay's numbers: a host and its joiner say their roles, delays and links, and have
-/// sent and taken bytes once they've played.
+/// Peers give the Network overlay its numbers.
+///
+/// A host and its joiner say their roles, delays and links. They have sent and taken bytes once
+/// they've played.
 #[cfg(feature = "dev")]
 #[test]
 fn peers_give_the_network_overlay_their_roles_delays_and_traffic() {
@@ -1451,10 +1491,13 @@ fn peers_give_the_network_overlay_their_roles_delays_and_traffic() {
     assert_eq!(alone.net_stats(), None);
 }
 
-/// A joiner joins within [`DELAY`] ticks of the host's start (it has sent no inputs before) and
-/// starts from its world; each tick runs on both players' commands on both peers, which hash alike.
-/// Worlds that part are named at their tick once by each peer, the joiner naming the field they
-/// parted at with both values, and made the same again once.
+/// Two peers run each tick on both players' inputs.
+///
+/// - A joiner joins within [`DELAY`] ticks of the host's start (it has sent no inputs before), and
+///   starts from the host's world.
+/// - Each tick runs on both players' commands on both peers, and the peers hash alike.
+/// - Worlds that part are named at their tick once by each peer, and made the same again once. The
+///   joiner names the field they parted at, with both values.
 #[test]
 fn two_peers_run_each_tick_on_both_players_inputs() {
     let _real_time = crate::testing::real_time();
@@ -1475,15 +1518,15 @@ fn two_peers_run_each_tick_on_both_players_inputs() {
     let [ours, theirs] = host.score();
     assert!(ours > 0 && theirs > 0, "{ours} {theirs}");
 
-    // The host's world changed behind the session's back between ticks: the first tick after parts
-    // the worlds by player 1's points.
+    // The host's world changed behind the session's back between ticks. The first tick after the
+    // change parts the worlds by player 1's points.
     play(&mut host, &mut joiner, 10);
     let (edited, points) = (host.next, host.score()[1]);
     let edit = host.set("cheat", 1, 5);
     host.cx.apply_edit(edit).expect("applied");
-    // The host runs ahead as far as its joiner's inputs reach, the joiner past it as far as the
-    // host's do: the joiner runs ticks after the parting one before the host's world after it
-    // comes, as over a link slower than loopback.
+    // The host runs ahead as far as its joiner's inputs reach. The joiner runs past it as far as
+    // the host's inputs reach. So the joiner runs ticks after the parting one before the host's
+    // world after it comes, like over a link slower than loopback.
     for _ in 0..DELAY * 2 {
         host.stack_commands(Command::Add {
             player: 0,
@@ -1534,9 +1577,13 @@ fn two_peers_run_each_tick_on_both_players_inputs() {
     assert_eq!(joiner - host, i64::from(points) - 5, "{parting:?}");
 }
 
-/// Hosts and joiners are networked as their layers attach, a joiner as they pick up from its host's
-/// world, and so is a host restarted from a snapshot (as `gg run` does). So a game keeps what only
-/// a run alone has (a player it plays itself) out of sessions' worlds.
+/// Hosts and joiners are networked as their layers attach and pick up.
+///
+/// - Hosts and joiners are networked as their layers attach.
+/// - A joiner is networked as its layers pick up from its host's world.
+/// - A host restarted from a snapshot (like `gg run` does) is networked too.
+///
+/// So a game keeps what only a run alone has (a player it plays itself) out of sessions' worlds.
 #[test]
 fn peers_are_networked_as_their_layers_attach_and_pick_up() {
     let _real_time = crate::testing::real_time();
@@ -1585,7 +1632,9 @@ fn peers_are_networked_as_their_layers_attach_and_pick_up() {
 }
 
 /// A joiner its host refuses (another app) closes its connection and retries only after
-/// [`REFUSED`], so the host refuses it once.
+/// [`REFUSED`].
+///
+/// So the host refuses it once.
 #[test]
 fn a_refused_joiner_waits_before_trying_again() {
     let _real_time = crate::testing::real_time();
@@ -1610,16 +1659,17 @@ fn a_refused_joiner_waits_before_trying_again() {
     assert!(other.link.is_none() && host.net().link.is_none());
 }
 
-/// A joiner given another code than its host's is refused in its handshake by the host and by
-/// itself, which retries only after [`REFUSED`], never taking the joiner's place; a joiner given
-/// the host's code then joins.
+/// A joiner given another code than its host's is refused in its handshake.
+///
+/// Both the host and the joiner itself refuse it. The refused joiner retries only after
+/// [`REFUSED`], and never takes the joiner's place. A joiner given the host's code then joins.
 #[test]
 fn a_joiner_given_another_code_is_refused() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let address = host.net().listening.expect("listening").to_string();
-    // Of the host's app and layers, so its code alone differs.
+    // Of the host's app and layers, so only its code differs.
     let layers = host.net().layers.clone();
     let layers: Vec<&str> = layers.split(' ').collect();
     let code = "0000-0000-0000-0000".parse().expect("a code");
@@ -1639,9 +1689,11 @@ fn a_joiner_given_another_code_is_refused() {
     join(&mut host, &mut joiner);
 }
 
-/// Turns a refused joiner and its host until each side has logged a refusal (`turn` counts them),
-/// then a fifth of a second, in which a joiner retrying sooner than [`REFUSED`] would be refused
-/// again.
+/// Turns a refused joiner and its host until each side has logged a refusal, then a fifth of a
+/// second more.
+///
+/// `turn` counts the refusals. In that fifth of a second, a joiner retrying sooner than
+/// [`REFUSED`] would be refused again.
 fn until_refused_and_after(mut turn: impl FnMut() -> usize) {
     let start = Instant::now();
     let mut both = None;
@@ -1656,8 +1708,10 @@ fn until_refused_and_after(mut turn: impl FnMut() -> usize) {
 }
 
 thread_local! {
-    /// Whether this thread's test links ignore the other end's `at`, so their packets stay on the
-    /// relay, as behind routers hole punching doesn't get through.
+    /// Whether this thread's test links ignore the other end's `at`.
+    ///
+    /// Their packets then stay on the relay, like behind routers that hole punching doesn't get
+    /// through.
     pub(super) static UNPUNCHED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -1694,7 +1748,7 @@ fn relayed(at: &str, game: impl Fn() -> Game) -> (Peer, Peer) {
     (host, joiner)
 }
 
-/// Plays both until each has logged `net.direct`; fails after 10 s.
+/// Plays both until each has logged `net.direct`. Fails after 10 s.
 fn until_direct(host: &mut Peer, joiner: &mut Peer, logged: &crate::testing::Logged) {
     let start = Instant::now();
     let mut direct = 0;
@@ -1710,10 +1764,12 @@ fn until_direct(host: &mut Peer, joiner: &mut Peer, logged: &crate::testing::Log
     assert_eq!(direct, 2);
 }
 
-/// A host registered alone at a relay and a joiner given its address and the code meet there by the
-/// code's room and play in step, worlds hashing alike. Their stream goes through the relay; packets
-/// go direct once both see direct works, the relay forwarding none after. With `unpunched` (as
-/// behind routers hole punching doesn't get through), all goes through it.
+/// Peers meet through a relay by the code's room and play in step, worlds hashing alike.
+///
+/// The host registers alone at the relay. The joiner is given the relay's address and the code.
+/// Their stream goes through the relay. Packets go direct once both see direct works, and the relay
+/// forwards none after. With `unpunched` (like behind routers that hole punching doesn't get
+/// through), all goes through the relay.
 fn peers_meet_through_a_relay(rollback: bool, unpunched: bool) {
     let logged = crate::testing::logged();
     let _unpunched = unpunched.then(Unpunched::new);
@@ -1770,9 +1826,11 @@ fn peers_whose_routers_let_no_packet_through_play_through_the_relay() {
     peers_meet_through_a_relay(false, true);
 }
 
-/// A joiner given another code comes for another room, which no host holds. One given the room
-/// alone (as one on the way to the relay sees it) is paired with the host and refused at the
-/// handshake, never taking the joiner's place; a joiner given the code then joins.
+/// A stranger who has the room but not the code is refused at the handshake.
+///
+/// A joiner given another code comes for another room, which no host holds. A joiner given only the
+/// room (like one on the way to the relay sees it) is paired with the host. It is refused at the
+/// handshake, and never takes the joiner's place. A joiner given the code then joins.
 #[test]
 fn a_stranger_who_has_the_room_but_not_the_code_is_refused_at_the_handshake() {
     let _real_time = crate::testing::real_time();
@@ -1827,10 +1885,13 @@ fn until_phase(peer: &mut Peer, done: impl Fn(Option<SessionPhase>) -> bool) {
     }
 }
 
-/// Runs started alone, partway through, host a session through their relay and join it by the
-/// host's code, as a game's UI starts them. A joiner given a code no run hosts waits, unhosted,
-/// until it leaves; then the peers play in step, worlds hashing alike. A leaving joiner plays on
-/// alone, its host waiting for another; a leaving host has its joiner lose it.
+/// Runs started alone host a session partway through, and join it by the host's code.
+///
+/// - They host through their relay and join, like a game's UI starts them.
+/// - A joiner given a code no run hosts waits, unhosted, until it leaves.
+/// - Then the peers play in step, worlds hashing alike.
+/// - A leaving joiner plays on alone, and its host waits for another.
+/// - A leaving host has its joiner lose it.
 fn runs_alone_host_and_join_by_the_code(rollback: bool) {
     let (relay, at) = relay();
     let networked = Rc::new(RefCell::new(Vec::new()));
@@ -1914,8 +1975,10 @@ fn runs_alone_host_and_join_by_the_code_predicting() {
     runs_alone_host_and_join_by_the_code(true);
 }
 
-/// A thread that connects through a relay notes that no host holds its room, and ends once what it
-/// looks for is gone (as a leaving joiner's: its channel closes), coming for it no more.
+/// A thread that connects through a relay notes that no host holds its room.
+///
+/// It ends once what it looks for is gone, and comes for it no more. What a leaving joiner looks
+/// for is gone once its channel closes.
 #[test]
 fn a_thread_that_connects_ends_with_its_session() {
     let _real_time = crate::testing::real_time();
@@ -1934,9 +1997,13 @@ fn a_thread_that_connects_ends_with_its_session() {
     relay.stop();
 }
 
-/// A run starts a session of its own only where it can, saying why not: no relay, a recorded run,
-/// or a code that isn't one (the error doesn't repeat it). A joiner whose relay can't be reached
-/// says so as it tries.
+/// A run starts a session of its own only where it can, and says why not.
+///
+/// - No relay.
+/// - A recorded run.
+/// - A code that isn't one. The error doesn't repeat the code.
+///
+/// A joiner whose relay can't be reached says so as it tries.
 #[test]
 fn a_run_starts_a_session_of_its_own_only_where_it_can() {
     let _real_time = crate::testing::real_time();
@@ -1962,7 +2029,7 @@ fn a_run_starts_a_session_of_its_own_only_where_it_can() {
     });
 }
 
-/// Takes a name's first IPv4 address wherever its resolver lists it, else its first.
+/// A name's first IPv4 address is taken wherever its resolver lists it, else its first address.
 #[test]
 fn a_name_s_ipv4_address_is_taken_first() {
     let at = |text: &str| text.parse::<SocketAddr>().expect("an address");
@@ -1977,8 +2044,10 @@ fn a_name_s_ipv4_address_is_taken_first() {
     );
 }
 
-/// A session whose relay is replaced at its address goes on through the new one: both peers lose
-/// their link, the host registers again within [`REGISTER`], and the joiner joins again.
+/// A session whose relay is replaced at its address goes on through the new relay.
+///
+/// Both peers lose their link. The host registers again within [`REGISTER`], and the joiner joins
+/// again.
 #[test]
 fn peers_meet_again_through_a_relay_replaced() {
     let _real_time = crate::testing::real_time();
@@ -1998,9 +2067,15 @@ fn peers_meet_again_through_a_relay_replaced() {
     again.stop();
 }
 
-/// A link takes the packets the other end sealed, each once: a repeat, one sealed under another
-/// link's keys, one under a nonce of the stream's and one in plain text, each from the other end's
-/// socket, are dropped and warned of once (`net.forged`).
+/// A link takes only the packets the other end sealed, each once.
+///
+/// These packets come from the other end's socket, and are dropped and warned of once
+/// (`net.forged`):
+///
+/// - a repeat;
+/// - one sealed under another link's keys;
+/// - one sealed under a nonce of the stream's;
+/// - one in plain text.
 #[test]
 fn a_link_takes_the_other_end_s_packets_alone_each_once() {
     let _real_time = crate::testing::real_time();
@@ -2039,8 +2114,10 @@ fn a_link_takes_the_other_end_s_packets_alone_each_once() {
     assert_eq!(forged.count(), 1);
 }
 
-/// What each end counts it sent, on its stream and in packets, the other counts taken: stream bytes
-/// as sealed (more than its lines') and packets with their bytes.
+/// What each end of a link counts it sent, the other end counts taken.
+///
+/// That holds on its stream and in packets. Stream bytes are counted as sealed, which is more than
+/// their lines' bytes. Packets are counted with their bytes.
 #[test]
 fn each_end_of_a_link_counts_what_the_other_sent() {
     let _real_time = crate::testing::real_time();
@@ -2068,8 +2145,8 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
             (stream, packets)
         })
     };
-    // Until both ways are as asserted below; counts that match alone prove nothing: they match at
-    // zero, before the links' threads have written.
+    // Until both ways are as asserted below. Counts that only match prove nothing, because they
+    // match at zero, before the links' threads have written.
     let done = |sends: u64, (stream, packets): ([u64; 2], [(u64, u64); 2])| {
         stream[0] == stream[1]
             && stream[0] > sends * lines.len() as u64
@@ -2095,8 +2172,9 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
     }
 }
 
-/// What a link writes on its stream is sealed: its bytes hold none of its lines, which the other
-/// end's keys open.
+/// What a link writes on its stream is sealed.
+///
+/// The stream's bytes hold none of its lines. The other end's keys open them.
 #[test]
 fn a_link_s_stream_holds_none_of_its_lines() {
     let _real_time = crate::testing::real_time();
@@ -2118,8 +2196,10 @@ fn a_link_s_stream_holds_none_of_its_lines() {
     assert_eq!(read, text);
 }
 
-/// A non-peer connection to `host`'s session, given its code: its stream once the handshake is done
-/// (the host turning meanwhile), and what seals writes.
+/// A non-peer connection to `host`'s session, given its code.
+///
+/// Returns its stream once the handshake is done (the host turning meanwhile), and what seals
+/// writes.
 fn stranger(host: &mut Peer) -> (TcpStream, Sealer) {
     let address = host.net().listening.expect("listening");
     let made = thread::spawn(move || {
@@ -2134,8 +2214,10 @@ fn stranger(host: &mut Peer) -> (TcpStream, Sealer) {
     (stream, Sealer::new(Arc::new(keys)))
 }
 
-/// A line as long as [`MAX_LINE`] is read; a longer one, as from a connection that never ends its
-/// line, drops the connection before its hello, freeing the joiner's place.
+/// A line as long as [`MAX_LINE`] is read.
+///
+/// A longer one drops the connection before its hello, freeing the joiner's place. A connection
+/// that never ends its line sends one.
 #[test]
 fn a_line_past_the_most_drops_its_connection() {
     let _real_time = crate::testing::real_time();
@@ -2149,7 +2231,7 @@ fn a_line_past_the_most_drops_its_connection() {
     let _logging = tracing::subscriber::set_default(subscriber);
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let (mut stranger, mut sealer) = stranger(&mut host);
-    // Written as the host reads it, the connection held open after.
+    // Written while the host reads it, and the connection held open after.
     let writer = thread::spawn(move || {
         let _ = sealer.write(&mut stranger, &vec![b'x'; MAX_LINE + 1]);
         stranger
@@ -2168,8 +2250,9 @@ fn a_line_past_the_most_drops_its_connection() {
     join(&mut host, &mut joiner);
 }
 
-/// A connection that says no hello within [`HELLO`] of the host's taking it is lost, freeing the
-/// joiner's place.
+/// A connection that says no hello within [`HELLO`] of the host taking it is lost.
+///
+/// That frees the joiner's place.
 #[test]
 fn a_connection_that_says_no_hello_is_lost() {
     let _real_time = crate::testing::real_time();
@@ -2186,7 +2269,7 @@ fn a_connection_that_says_no_hello_is_lost() {
         host.turn();
     }
     assert!(host.net().link.is_some(), "kept until its hello's time");
-    // As though that time had gone by since the host took it.
+    // As though that time had gone by since the host took the connection.
     let link = host.net().link.as_mut().expect("a link");
     link.unhello = Instant::now().checked_sub(HELLO);
     host.turn();
@@ -2196,8 +2279,10 @@ fn a_connection_that_says_no_hello_is_lost() {
     join(&mut host, &mut joiner);
 }
 
-/// A peer that says hello and then nothing (cut off, or stopped in a debugger) is lost once nothing
-/// has come by its link for the link's silence, the host playing on alone; until then it's kept.
+/// A peer that says hello and then nothing (cut off, or stopped in a debugger) is lost.
+///
+/// It is lost once nothing has come by its link for the link's silence, and the host plays on
+/// alone. Until then it's kept.
 #[test]
 fn a_peer_nothing_comes_from_is_lost() {
     let _real_time = crate::testing::real_time();
@@ -2233,9 +2318,11 @@ fn a_peer_nothing_comes_from_is_lost() {
     assert!(host.next > at, "the host plays on alone");
 }
 
-/// A peer whose frames stop longer than its link's silence (restoring a large world, a script's
-/// breakpoint) is kept, as its link's writing thread says it's there; the peers go on in step once
-/// its frames resume.
+/// A peer whose frames stop longer than its link's silence is kept by its link's thread.
+///
+/// Its frames may stop while restoring a large world or at a script's breakpoint. It is kept
+/// because its link's writing thread says it's there. The peers go on in step once its frames
+/// resume.
 #[test]
 fn a_peer_whose_frames_stop_is_kept_by_its_link_s_thread() {
     let _real_time = crate::testing::real_time();
@@ -2262,8 +2349,10 @@ fn a_peer_whose_frames_stop_is_kept_by_its_link_s_thread() {
     assert!(!codes.iter().any(|code| code == "net.lost"), "{codes:?}");
 }
 
-/// A joiner of another build, whose simulation may differ, is refused, its hello naming both
-/// builds: one of the same source and another package too.
+/// A joiner of another build is refused, because its simulation may differ.
+///
+/// The refusal of its hello names both builds. A build of the same source and another package is
+/// refused too.
 #[test]
 fn a_joiner_of_another_build_is_refused() {
     let _real_time = crate::testing::real_time();
@@ -2289,7 +2378,7 @@ fn a_joiner_of_another_build_is_refused() {
     let layers: Vec<&str> = layers.split(' ').collect();
     let join = Net::Join(crate::args::Toward::Address(address));
     let mut other = Lockstep::start(&join, TESTED, "Tested", BUILD, &layers).expect("started");
-    // Of the same source, as `BUILD`, and another package.
+    // Of the same source as `BUILD`, and another package.
     other.build = "0123456789abcdef-0000000000000000".to_owned();
     let start = Instant::now();
     let mut refused = 0;
@@ -2307,9 +2396,11 @@ fn a_joiner_of_another_build_is_refused() {
     assert!(other.link.is_none() && host.net().link.is_none());
 }
 
-/// A run that names its source is named by it and its package's bytes, so two runs of one source
-/// and package are alike wherever their packages are and one of another package isn't; or by its
-/// source alone if it reads the disk. Its hello names it so, not by its executable's digest.
+/// A run that names its source is named by its source and its package's bytes.
+///
+/// So two runs of one source and package are alike wherever their packages are, and a run of
+/// another package isn't. A run that reads the disk is named only by its source. Its hello names
+/// the run this way, not by its executable's digest.
 #[test]
 fn a_run_naming_its_source_is_named_by_it_and_its_package() {
     use crate::package::{Kind, Package, Writer};
@@ -2350,13 +2441,14 @@ fn a_run_naming_its_source_is_named_by_it_and_its_package() {
         panic!("a peer");
     };
     assert_eq!(peer.build, format!("3f8a6c2e9b1d4057-{digest:016x}"));
-    // Closed first: Windows removes no open file.
+    // Closed first, because Windows removes no open file.
     drop((session, build));
     std::fs::remove_dir_all(&dir).expect("removed");
 }
 
-/// A peer's command naming the other's player is refused by both peers, which go on in step; its
-/// command for its own player applies.
+/// A peer's command naming the other's player is refused by both peers.
+///
+/// The peers go on in step. The peer's command for its own player applies.
 #[test]
 fn a_peer_s_command_for_the_other_s_player_is_refused_by_both() {
     let _real_time = crate::testing::real_time();
@@ -2382,9 +2474,11 @@ fn a_peer_s_command_for_the_other_s_player_is_refused_by_both() {
     assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
 }
 
-/// An edit the joiner offers, and a save of a scene file the host's game loaded, apply on both
-/// peers before the same tick, each answered to its offerer. The joiner, which doesn't look at
-/// files, applies the save as the host does and keeps the file's text.
+/// Offered edits and scene saves apply on both peers before the same tick.
+///
+/// Here the joiner offers an edit, and a scene file the host's game loaded is saved. Each is
+/// answered to its offerer. The joiner doesn't look at files. It applies the save like the host
+/// does, and keeps the file's text.
 #[cfg(feature = "dev")]
 #[test]
 fn offered_edits_and_scene_saves_apply_on_both_peers() {
@@ -2397,7 +2491,7 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
     let dir = Scratch::new("net-scene");
     fs::create_dir_all(dir.0.join("scenes")).expect("a directory");
     let path = dir.0.join("scenes").join("level.ron");
-    // Seeded apart from the peers, whose worlds would have its entity's ID already.
+    // Seeded apart from the peers, because their worlds would have its entity's ID already.
     let mut file = World::seeded(3);
     let a = file.spawn(Transform::IDENTITY);
     fs::write(&path, file.save_scene(&[a]).expect("saved")).expect("written");
@@ -2422,7 +2516,8 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
     assert_eq!(host.score(), [1000, 0]);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 
-    // Saved before either peer's first look, which finds it changed from the text it loaded as.
+    // Saved before either peer's first look. That look finds the file changed from the text it
+    // loaded as.
     let moved = Transform {
         translation: DVec3::new(1.0, 2.0, 3.0),
         ..Transform::IDENTITY
@@ -2449,8 +2544,10 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
     }
 }
 
-/// A joiner runs its host's scripts, which come with its world, whatever its own files hold; a
-/// script's save, which only the host looks at, reloads on both peers before the same tick.
+/// A joiner runs its host's scripts, at any content of its own files.
+///
+/// The scripts come with the host's world. Only the host looks at a script's save. The save
+/// reloads on both peers before the same tick.
 #[cfg(feature = "dev")]
 #[test]
 fn a_joiner_runs_its_host_s_scripts_which_reload_on_both_peers_as_they_re_saved() {
@@ -2496,7 +2593,7 @@ fn a_joiner_runs_its_host_s_scripts_which_reload_on_both_peers_as_they_re_saved(
     meet(&mut host, &mut joiner, at);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 
-    // Saved with a field more, which the joiner doesn't look for.
+    // Saved with one more field. The joiner doesn't look for it.
     let saved = spin(", turned = true", 2);
     fs::write(&path, &saved).expect("written");
     crate::luau::look(&mut joiner.cx, &mut joiner.stack);
@@ -2521,7 +2618,7 @@ fn a_joiner_runs_its_host_s_scripts_which_reload_on_both_peers_as_they_re_saved(
     assert_eq!(joiner.cx.hosts.applied(), applied);
 }
 
-/// A joiner without its host's mod runs the host's, which comes with its world.
+/// A joiner without its host's mod runs the host's mod, which comes with the host's world.
 #[test]
 fn a_joiner_without_its_host_s_mod_runs_the_host_s() {
     use std::fs;
@@ -2573,12 +2670,16 @@ fn a_joiner_without_its_host_s_mod_runs_the_host_s() {
     );
 }
 
-/// Patches `gg run` gives both peers alike. The host's, alone, applies before the tick its delay on
-/// from its next. The joiner's, got before it joined, applies before the first tick of its host's
-/// world. Once joined, the host's next applies on both before the tick it chose; the joiner waits
-/// there for its own, or, in rollback, is there or past it on predicted inputs and rolls back once
-/// its patch comes. Each is answered with the tick it applied before, here a refusal: no process
-/// takes a test's tables.
+/// `gg run` gives patches to both peers alike.
+///
+/// - The host's patch, while it plays alone, applies before the tick its delay on from its next.
+/// - The joiner's patch, got before it joined, applies before the first tick of its host's world.
+/// - Once joined, the host's next patch applies on both before the tick the host chose. The joiner
+///   waits there for its own patch. In rollback, the joiner is there or past it on predicted
+///   inputs, and rolls back once its patch comes.
+///
+/// Each patch is answered with the tick it applied before. Here the answer is a refusal, because
+/// no process takes a test's tables.
 #[cfg(feature = "dev")]
 #[test]
 fn patches_apply_on_both_peers_before_the_ticks_the_host_chooses() {
@@ -2621,8 +2722,8 @@ fn patches_apply_before_the_ticks_the_host_chooses(rollback: bool) {
     assert_eq!(at, chosen);
     refused(done);
 
-    // The joiner's, from before it joined: applies as the first tick of its host's world runs, once
-    // the host's inputs for it, which follow the world, have come.
+    // The joiner's patch, from before it joined, applies as the first tick of its host's world
+    // runs. It waits until the host's inputs for that tick have come, and they follow the world.
     let mut joiner = Peer::joiner(&mut host);
     let theirs = patch(&mut joiner, table());
     let world = host.next;
@@ -2634,8 +2735,8 @@ fn patches_apply_before_the_ticks_the_host_chooses(rollback: bool) {
     assert_eq!(at, world);
     refused(done);
 
-    // The host's next: the joiner waits for its own from `gg run` though it has the host's inputs
-    // for the tick.
+    // The host's next patch. The joiner waits for its own patch from `gg run`, though it has the
+    // host's inputs for the tick.
     let second = patch(&mut host, table());
     let due = |host: &mut Peer| host.net().patches.due.last().map(|&(_, at)| at);
     until(&mut host, &mut joiner, |host, _| due(host) != Some(UNSENT));
@@ -2670,12 +2771,16 @@ fn patches_apply_before_the_ticks_the_host_chooses(rollback: bool) {
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 }
 
-/// A restart in place offered to both lockstep peers falls due before the same tick, the host's
-/// choice, which waits for it on both. Each then writes its snapshot, of the world the tick
-/// before left, and tears down, dropping its world copies with its layers but keeping its
-/// session. Built again and restored, each runs that tick next, its layers told of the session,
-/// and the worlds hash alike after. A rollback peer refuses it. Here the patch itself doesn't
-/// apply: no process takes a test's tables.
+/// A restart in place offered to both lockstep peers falls due before the same tick.
+///
+/// - The host chooses the tick, and the tick waits for the restart on both peers.
+/// - Each peer then writes its snapshot, of the world the tick before left.
+/// - Each tears down. It drops its world copies with its layers, but keeps its session.
+/// - Built again and restored, each runs that tick next, with its layers told of the session.
+/// - The worlds hash alike after.
+///
+/// A rollback peer refuses the restart. Here the patch itself doesn't apply, because no process
+/// takes a test's tables.
 #[cfg(feature = "dev")]
 #[test]
 fn restarts_in_place_fall_due_on_both_lockstep_peers_before_the_tick_the_host_chooses() {
@@ -2755,9 +2860,10 @@ fn restarts_in_place_fall_due_on_both_lockstep_peers_before_the_tick_the_host_ch
     assert_eq!(host.stack.restart_refusal(), None);
 }
 
-/// A lockstep host restarted in place takes its scripts from its snapshot, as its joiner does,
-/// not from its files: here a save its watch hasn't looked at yet. Its watch then offers that save,
-/// which applies as any other.
+/// A lockstep host restarted in place takes its scripts from its snapshot, like its joiner does.
+///
+/// It doesn't take them from its files, which here hold a save its watch hasn't looked at yet. Its
+/// watch then offers that save, and the save applies like any other.
 #[cfg(feature = "dev")]
 #[test]
 fn a_host_restarted_in_place_takes_its_scripts_from_its_snapshot_and_offers_its_files_after() {
@@ -2802,9 +2908,10 @@ fn a_host_restarted_in_place_takes_its_scripts_from_its_snapshot_and_offers_its_
     }
 }
 
-/// A restart in place keeps the names a host gives the textures it adds: the host sends those
-/// added since its inputs last went out as it tears down, and a joiner keeps those it was given
-/// for its restored context.
+/// A restart in place keeps the names a host gives the textures it adds.
+///
+/// As it tears down, the host sends the names added since its inputs last went out. A joiner keeps
+/// the names it was given for its restored context.
 #[cfg(feature = "dev")]
 #[test]
 fn a_restart_in_place_keeps_the_names_a_host_gives_its_textures() {
@@ -2823,7 +2930,7 @@ fn a_restart_in_place_keeps_the_names_a_host_gives_its_textures() {
     join(&mut host, &mut joiner);
     let together = host.next.max(joiner.next) + 3;
     meet(&mut host, &mut joiner, together);
-    // As an edit offered that names it would load it, before its inputs go out.
+    // Loaded like an offered edit that names it would load it, before the host's inputs go out.
     let (id, path): (Arc<str>, Arc<str>) = ("00000000000000aa".into(), "moss.png".into());
     host.cx
         .add_texture("moss", dir.0.join("moss.png"))
@@ -2846,9 +2953,10 @@ fn a_restart_in_place_keeps_the_names_a_host_gives_its_textures() {
 }
 
 impl Peer {
-    /// Restarts the peer in place, as a due restart does but for the patch: writes its snapshot,
-    /// tears down, takes `game` as the app built again, and restores into `cx`. Returns the ticks
-    /// it goes on from.
+    /// Restarts the peer in place, like a due restart does except the patch.
+    ///
+    /// It writes its snapshot, tears down, treats `game` as the app built again, and restores into
+    /// `cx`. Returns the ticks it goes on from.
     #[cfg(feature = "dev")]
     fn restart_in_place(&mut self, game: Game, mut cx: Context) -> u64 {
         let ours = &self.cx;
@@ -2869,7 +2977,7 @@ impl Peer {
         let mut built = Stack::default();
         built.push_layer(game);
         self.stack.take_layers(built);
-        // As a game's load registers what its world holds.
+        // Like a game's load registers what its world holds.
         cx.world_mut().register::<Score>().expect("described");
         self.cx = cx;
         let snapshot = crate::snapshot::Snapshot::parse(text, "a test".into(), "Tested");
@@ -2893,8 +3001,9 @@ impl Peer {
 #[derive(Reflect)]
 struct Paint(crate::Texture);
 
-/// Loads `assets/stone.png` under its context's root, attaches a sprite of it, and spawns a sprite
-/// of each texture its commands give.
+/// Loads `assets/stone.png` under its context's root and attaches a sprite of it.
+///
+/// It spawns a sprite of each texture its commands give.
 #[cfg(feature = "dev")]
 #[derive(Default)]
 struct Painter {
@@ -2931,10 +3040,16 @@ impl Layer for Painter {
     }
 }
 
-/// A joiner whose disk holds none of its host's ID files (another machine's checkout, files not yet
-/// committed) names its textures as its host does: those it loaded, as the host's world comes; one
-/// both add after it joined, as the host's line says before the command naming it; and one only the
-/// host loaded where text named it, which the joiner loads as it reads that command.
+/// A joiner names its textures like its host does.
+///
+/// It does so though its disk holds none of the host's ID files. The joiner's disk may be another
+/// machine's checkout, or the files not yet committed.
+///
+/// - Textures the joiner loaded are named as the host's world comes.
+/// - A texture both add after it joined is named as the host's line says, before the command
+///   naming it.
+/// - A texture only the host loaded, where text named it, is loaded by the joiner as it reads that
+///   command.
 #[cfg(feature = "dev")]
 #[test]
 fn a_joiner_names_textures_as_its_host_does() {
@@ -2978,7 +3093,7 @@ fn a_joiner_names_textures_as_its_host_does() {
     );
     host.turn();
     let address = host.net().listening.expect("listening").to_string();
-    // As a joiner's run starts: its textures by path until its host's world comes.
+    // Like a joiner's run starts: its textures are named by path until its host's world comes.
     let mut cx = Context::seeded(2).root(&theirs);
     cx.name_as([]);
     let mut joiner = peer(&Net::Join(crate::args::Toward::Address(address)), cx);
@@ -3013,8 +3128,8 @@ fn a_joiner_names_textures_as_its_host_does() {
     let at = sent(&mut host, &mut joiner) + 1;
     meet(&mut host, &mut joiner, at);
     assert_eq!(textured(&joiner, path).as_deref(), Some(late));
-    // One the host loaded where text named it, as through its tool API, which the joiner's layers
-    // never add, loads there as the command naming it is read.
+    // A texture the host loaded where text named it, like through its tool API. The joiner's layers
+    // never add it. It loads on the joiner as the command naming it is read.
     host.cx
         .load_named([crate::assets::Asset::Texture(named)], false);
     let texture = host.cx.world().assets().texture(named);
@@ -3034,10 +3149,12 @@ fn a_joiner_names_textures_as_its_host_does() {
     );
 }
 
-/// A scene file's save naming textures no layer added has its host load them before offering it, so
-/// their names go out first; the joiner, with none of the ID files, loads each by the path the
-/// host's name gives, or stands in for one it hasn't. A save naming a texture the host can't load
-/// isn't offered, as the joiner might stand in for it.
+/// A joiner loads the textures its host's scene saves name.
+///
+/// A scene file's save may name textures no layer added. The host loads them before offering the
+/// save, so their names go out first. The joiner has none of the ID files. It loads each texture by
+/// the path the host's name gives, or stands in for one it hasn't. A save naming a texture the host
+/// can't load isn't offered, because the joiner might stand in for it.
 #[cfg(feature = "dev")]
 #[test]
 fn a_joiner_loads_the_textures_its_hosts_scene_saves_name() {
@@ -3156,9 +3273,10 @@ fn a_joiner_loads_the_textures_its_hosts_scene_saves_name() {
     assert_eq!(stood_in.count(), 1, "{codes:?}");
 }
 
-/// A peer keeps the other's inputs within a second of ticks past the first it hasn't had whole. A
-/// packet holding inputs past that, as a hostile peer's may, or a tick no run reaches, is rejected
-/// and loses the other peer; the ticks before it stay taken.
+/// A peer keeps the other's inputs within a second of ticks past the first it hasn't had whole.
+///
+/// A packet holding inputs past that, like a hostile peer's may, is rejected and loses the other
+/// peer. So is a packet holding a tick no run reaches. The ticks before it stay taken.
 #[test]
 fn a_peer_keeps_the_other_s_inputs_to_a_second() {
     let _real_time = crate::testing::real_time();
@@ -3186,10 +3304,13 @@ fn a_peer_keeps_the_other_s_inputs_to_a_second() {
 #[derive(Reflect)]
 struct Show(crate::Texture);
 
-/// A tick's commands fill their layer's queue each alone: one that isn't a command, or that the
-/// layer refuses, is refused and logged with its player, and those after it are queued still. A
-/// server's client's name only assets the server has loaded, one naming another refused before
-/// anything loads it; a peer's loads what it names, standing in for what can't be.
+/// A tick's commands fill their layer's queue each on its own.
+///
+/// - A command that isn't one, or that the layer refuses, is refused and logged with its player.
+///   The commands after it are still queued.
+/// - A server's client's commands name only assets the server has loaded. One naming another asset
+///   is refused before anything loads that asset.
+/// - A peer's command loads what it names, and stands in for what can't be loaded.
 #[test]
 fn commands_fill_their_queue_each_alone_a_client_s_naming_only_what_s_loaded() {
     let (codes, logged) = mpsc::channel();
@@ -3229,17 +3350,18 @@ fn commands_fill_their_queue_each_alone_a_client_s_naming_only_what_s_loaded() {
     assert!(loaded(&cx), "a peer's command stands in for it");
 }
 
-/// A joiner and its host spawn entities into the same slots after it joins, as code that orders by
-/// [`Entity`] needs: the host's authors' logs go as it sends its world, warning how many edits
-/// went, and the slots they kept vacant for undos are freed, as the joiner's load frees them. No
-/// undo reaches past the joiner's starting world.
+/// A joiner and its host spawn entities into the same slots after it joins.
+///
+/// Code that orders by [`Entity`] needs this. The host's authors' logs go as it sends its world,
+/// with a warning of how many edits went. The slots the logs kept vacant for undos are freed, like
+/// the joiner's load frees them. No undo reaches past the joiner's starting world.
 #[test]
 fn a_joiner_and_its_host_spawn_into_the_same_slots() {
     let _real_time = crate::testing::real_time();
     let (codes, logged) = mpsc::channel();
     let subscriber = tracing_subscriber::registry().with(Codes(codes));
     let _logging = tracing::subscriber::set_default(subscriber);
-    // Entities made and deleted between ticks, behind the session's back, as a peer's edits do.
+    // Entities made and deleted between ticks, behind the session's back, like a peer's edits do.
     let edit = |peer: &mut Peer, operations: Vec<Operation>| {
         let edit = Edit::Apply {
             author: "editor".to_owned(),
@@ -3283,10 +3405,11 @@ fn a_joiner_and_its_host_spawn_into_the_same_slots() {
     assert_eq!(cleared.count(), 1);
 }
 
-/// A renewal, as a lockstep host's when it sends its joiner its world, refuses the entries of every
-/// earlier log, a layer's among them: its undo is refused, and its clear frees
-/// nothing the renewal freed, so no two entities take one slot. It's an edit, so a recording keeps
-/// it and a replay renews its world where the run did.
+/// A renewal refuses the entries of every earlier log, a layer's among them.
+///
+/// A lockstep host renews when it sends its joiner its world. An earlier log's undo is refused. Its clear
+/// frees nothing the renewal freed, so no two entities take one slot. A renewal is an edit, so a
+/// recording keeps it, and a replay renews its world where the run did.
 #[test]
 fn a_renewal_refuses_every_log_s_entries_from_before() {
     let mut cx = Context::seeded(1);

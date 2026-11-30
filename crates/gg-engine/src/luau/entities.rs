@@ -1,22 +1,23 @@
 //! `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.alive` (docs/LUAU.md; see also
-//! [`Scripts`](super::Scripts)). Changes apply at once, as Rust code's calls do.
+//! [`Scripts`](super::Scripts)). Changes apply at once, like Rust code's calls do.
 //!
 //! A script's tick runs over a list of entities made as its pass starts, not over a query holding
-//! the world, so changes made as scripts run are safe. An entity despawned, or without the
-//! component, by its turn is passed over, as [`run_scripts`](crate::run_scripts) does.
+//! the world. So changes made as scripts run are safe. An entity that is despawned, or without the
+//! component, by its turn is passed over, like [`run_scripts`](crate::run_scripts) does.
 //!
-//! Entities a VM's scripts spawn with, or give, a script's component (or one riding on a component
-//! so gained) tick first at that VM's next run, the next tick, whichever pass comes later, so
-//! their start doesn't depend on the order of the scripts' names. Another VM's scripts that run
-//! later in the tick (a mod's, after the game's or another mod's) tick it as their passes list it,
-//! in the order the layers run them, the same on every peer.
+//! An entity ticks first at a VM's next run, the next tick, whichever pass comes later, if that
+//! VM's scripts spawn it with, or give it, a script's component. The same holds for a component
+//! riding on a component so gained. So the entity's start doesn't depend on the order of the
+//! scripts' names. Another VM's scripts that run later in the tick tick it as their passes list
+//! it: a mod's, after the game's or another mod's. They run in the order the layers run them, the
+//! same on every peer.
 //!
-//! A chunk changes nothing of the world (entity, field, tween, clip, parameter): it runs again as a
-//! lockstep joiner or a run restored from a snapshot loads it (`script.loading`).
+//! A chunk changes nothing of the world: no entity, field, tween, clip or parameter. The chunk runs
+//! again as a lockstep joiner or a run restored from a snapshot loads it (`script.loading`).
 //!
-//! Each change allocates, so scripts spawn and despawn as Rust code does, not by the thousand per
-//! tick. Errors are the engine's, with their codes, naming the entity (by ID while alive, else by
-//! handle) and component.
+//! Each change allocates, so scripts spawn and despawn like Rust code does, not by the thousand per
+//! tick. Errors are the engine's, with their codes. They name the component and the entity: by ID
+//! while alive, else by handle.
 
 use gg_core::{Error, Result};
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
@@ -38,24 +39,27 @@ pub(super) fn register(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-/// Whether the VM's scripts gave `entity` component `id` in this run (the module doc's rule):
-/// spawned it, added it, or added one riding on a component gained so. At most two set lookups; the
-/// set is empty except where scripts change entities.
+/// Whether the VM's scripts gave `entity` component `id` in this run, by the module doc's rule.
+///
+/// They gave it if they spawned it, added it, or added one riding on a component gained so. It
+/// costs at most two set lookups. The set is empty except where scripts change entities.
 pub(super) fn fresh(shared: &Shared, entity: Entity, id: ComponentId) -> bool {
     let fresh = shared.fresh.borrow();
     !fresh.is_empty() && (fresh.contains(&(entity, None)) || fresh.contains(&(entity, Some(id))))
 }
 
-/// Notes that `entity` was given `rider`, riding on `on`, so it is fresh if `on` is.
+/// Notes that `entity` was given `rider`, riding on `on`. `rider` is fresh if `on` is.
 pub(super) fn rides(shared: &Shared, entity: Entity, on: ComponentId, rider: ComponentId) {
     if fresh(shared, entity, on) {
         shared.fresh.borrow_mut().insert((entity, Some(rider)));
     }
 }
 
-/// `gg.spawn(components, options)`. With a `prefab`, the components given replace the prefab's, and
-/// `Transform` is the identity if not given. A mod needs `write` of some type and of each type it
-/// gives; with no components, a `parent` or a `prefab`, `write` of the whole world.
+/// `gg.spawn(components, options)`.
+///
+/// With a `prefab`, the components given replace the prefab's, and `Transform` is the identity if
+/// not given. A mod needs `write` of some type and of each type it gives. With no components, a
+/// `parent` or a `prefab`, it needs `write` of the whole world.
 fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
     shared(|shared| {
         ticking(shared, "spawns")?;
@@ -147,8 +151,8 @@ fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
     })
 }
 
-/// `gg.despawn(entity)`, as [`World::despawn`]. A mod needs `write` of the whole world: it takes
-/// every component of each entity.
+/// `gg.despawn(entity)`, like [`World::despawn`]. A mod needs `write` of the whole world, because
+/// despawning takes every component of each entity.
 fn despawn(_: &Lua, entity: Lua_) -> mlua::Result<()> {
     shared(|shared| {
         ticking(shared, "despawns")?;
@@ -168,7 +172,7 @@ fn despawn(_: &Lua, entity: Lua_) -> mlua::Result<()> {
     })
 }
 
-/// `gg.add(entity, component, fields)`: fields not in `fields` take their defaults.
+/// `gg.add(entity, component, fields)`. Fields not in `fields` take their defaults.
 fn add(_: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         ticking(shared, "gives components")?;
@@ -213,8 +217,9 @@ fn remove(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
     })
 }
 
-/// `gg.alive(entity)`: false for `gg.entity`, nil, and a handle to a despawned entity, which no
-/// later entity in its slot equals.
+/// `gg.alive(entity)`: false for `gg.entity`, nil, and a handle to a despawned entity.
+///
+/// No later entity in a despawned entity's slot equals its handle.
 fn alive(_: &Lua, entity: Lua_) -> mlua::Result<bool> {
     shared(|shared| {
         let entity = match entity {
@@ -237,9 +242,9 @@ pub(super) fn argument(what: &str, expected: &str, got: &Lua_) -> mlua::Error {
     fail("script.bad_argument", message)
 }
 
-/// The entity argument `what`, `value`, is, as [`target`].
+/// The entity that argument `what`, `value`, is, like [`target`] reads it.
 ///
-/// Fails with `script.bad_argument` for a value that isn't light userdata, and as `target` does.
+/// Fails with `script.bad_argument` for a value that isn't light userdata, and like `target` does.
 fn entity_arg(what: &str, value: Lua_) -> mlua::Result<Entity> {
     match value {
         Lua_::LightUserData(data) => target(data),
@@ -269,8 +274,9 @@ fn name_arg(what: &str, value: &Lua_) -> mlua::Result<String> {
     name.ok_or_else(|| argument(what, "a component type's name", value))
 }
 
-/// Fails with `script.loading` if a chunk is running, where a call that `does` something is
-/// refused (the module doc says why), and refuses the script loading.
+/// Fails with `script.loading` if a chunk is running, and refuses the script loading.
+///
+/// A call that `does` something is refused while a chunk runs; the module doc says why.
 pub(super) fn ticking(shared: &Shared, does: &str) -> mlua::Result<()> {
     let mut loading = shared.loading.borrow_mut();
     let Some(loading) = loading.as_mut() else {
@@ -311,8 +317,9 @@ fn target(data: LightUserData) -> mlua::Result<Entity> {
     })
 }
 
-/// A spawn's `components`: each type's name and its fields ([`fields_in`], or [`bare`]), sorted by
-/// name so what a spawn refuses first doesn't depend on Luau's table order.
+/// A spawn's `components`: each type's name and its fields ([`fields_in`], or [`bare`]).
+///
+/// They are sorted by name, so what a spawn refuses first doesn't depend on Luau's table order.
 fn components_in(world: &World, components: Option<Table>) -> mlua::Result<Vec<(String, Fields)>> {
     let mut given = Vec::new();
     for pair in components.iter().flat_map(Table::pairs::<Lua_, Lua_>) {
@@ -345,8 +352,8 @@ fn components_in(world: &World, components: Option<Table>) -> mlua::Result<Vec<(
 /// A script's values for a component's fields, by name.
 type Fields = Vec<(String, Lua_)>;
 
-/// Whether component type `component` is a tuple struct of one field, which a script may give
-/// bare, as the tool API does.
+/// Whether component type `component` is a tuple struct of one field. A script may give such a
+/// component bare, like the tool API does.
 fn newtype(world: &World, component: &str) -> bool {
     let id = world.component_named(component);
     id.is_some_and(|id| matches!(world.fields_of(id), [field] if field.name == "0"))
@@ -357,7 +364,7 @@ fn bare(value: Lua_) -> Fields {
     vec![("0".to_owned(), value)]
 }
 
-/// `fields`' values for `component`'s fields, sorted by name (as [`components_in`]).
+/// `fields`' values for `component`'s fields, sorted by name, like [`components_in`].
 fn fields_in(component: &str, fields: Option<Table>) -> mlua::Result<Fields> {
     let mut given = Vec::new();
     for pair in fields.iter().flat_map(Table::pairs::<Lua_, Lua_>) {
@@ -375,16 +382,19 @@ fn fields_in(component: &str, fields: Option<Table>) -> mlua::Result<Fields> {
     Ok(given)
 }
 
-/// A `component` at its default ([`World::default_of`]), but with `fields` (name and script value)
-/// in place of the defaults. A type without a default, such as one with a non-option entity field,
-/// is made of the fields given and the others' defaults. Bounds are checked as it's built.
+/// A `component` at its default ([`World::default_of`]), with `fields` in place of the defaults.
+///
+/// Each of `fields` is a name and a script value. A type without a default, such as one with a
+/// non-option entity field, is made of the fields given and the others' defaults. Bounds are
+/// checked as it's built.
 ///
 /// Fails with:
+///
 /// - `reflect.unknown_type` for no such type, `reflect.read_only` for one the world keeps
 ///   ([`World::unlinked_type`]);
 /// - `reflect.no_field` for a field the type hasn't;
-/// - `reflect.wrong_kind` for a field scripts don't reach (a string, which a script gives but
-///   can't read, is reached), or a value of another kind ([`value_of`]);
+/// - `reflect.wrong_kind` for a field scripts don't reach, or a value of another kind
+///   ([`value_of`]). A string is reached: a script gives one but can't read it;
 /// - `reflect.no_default` for a field not given that has no default;
 /// - what `default_of` fails with, otherwise.
 fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Value> {
@@ -426,7 +436,7 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
     }
     let mut value = match world.default_of(component) {
         Ok(value) => value,
-        // A field of no default, which those given may give.
+        // A field has no default. The fields given may give it.
         Err(error) if error.code() == "reflect.no_default" && !described.is_empty() => {
             let mut own = Vec::with_capacity(described.len());
             for field in described {
@@ -512,8 +522,8 @@ mod tests {
         gap: f32,
     }
 
-    /// Spawns a `Kid` under its entity each tick, with a `Body` whose fields it sets, some at the
-    /// spawn and one after.
+    /// Spawns a `Kid` under its entity each tick, with a `Body`. It sets the `Body`'s fields, some
+    /// at the spawn and one after.
     const HATCH: &str = r#"
 local Body = gg.component("Body")
 local Hatch = gg.declare("Hatch", { laid = 0 })
@@ -551,7 +561,7 @@ return Kid
 "#;
 
     /// A context rooted at `dir` with `Body` and `Follow` registered, and a host that has loaded
-    /// `scripts` (path in `dir`, text), written there first.
+    /// `scripts`. Each script is a path in `dir` and a text, written there first.
     fn loaded(dir: &Scratch, scripts: &[(&str, &str)]) -> (Context, Scripts) {
         fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
         let mut cx = Context::seeded(1).root(&dir.0);
@@ -566,7 +576,7 @@ return Kid
         (cx, host)
     }
 
-    /// Runs `text` in `host`'s VM with `args` and `world` lent, as a tick does.
+    /// Runs `text` in `host`'s VM with `args` and `world` lent, like a tick does.
     fn call<R: FromLuaMulti>(
         host: &mut Host,
         world: &mut World,
@@ -607,9 +617,9 @@ return Kid
             .collect()
     }
 
-    /// Spawn (with fields, one set after), remove, add and despawn take effect at once. What a
-    /// script spawns or gives a script's component ticks first at the next tick, whichever pass
-    /// comes later.
+    /// Spawn, remove, add and despawn take effect at once. The spawn has fields, one set after.
+    /// What a script spawns or gives a script's component ticks first at the next tick, whichever
+    /// pass comes later.
     #[test]
     fn a_script_spawns_gives_takes_away_and_despawns() {
         let dir = Scratch::new("luau-entities");
@@ -673,9 +683,10 @@ return Kid
         assert_eq!(rode, Value::F64(1.0));
     }
 
-    /// Script spawns, adds, removes and despawns go alike on a world run again from a copy (as
-    /// rollback does) and on a copy run beside it (as a SyncTest does): same entities, slots, IDs
-    /// and hash.
+    /// Script spawns, adds, removes and despawns go alike on a world run again and on a copy.
+    ///
+    /// The world runs again from a copy, like rollback does. The copy runs beside it, like a
+    /// SyncTest does. Both have the same entities, slots, IDs and hash.
     #[test]
     fn what_scripts_spawn_and_despawn_goes_alike_when_ticks_run_again() {
         let dir = Scratch::new("luau-entities-again");
@@ -705,8 +716,10 @@ return Kid
         assert!(cx.world().difference(&copy).is_none());
     }
 
-    /// A spawn takes a prefab (its instance goes under the returned entity, which takes the given
-    /// `Transform`) and a parent (it's the last child). Despawning the parent despawns all, and a
+    /// A spawn takes a prefab and a parent.
+    ///
+    /// The prefab's instance goes under the returned entity, which takes the given `Transform`.
+    /// The returned entity is the parent's last child. Despawning the parent despawns all. Then a
     /// field read through a held handle fails with `ecs.no_entity`.
     #[test]
     fn a_spawn_takes_a_prefab_and_a_parent() {
@@ -745,8 +758,8 @@ return Kid
         assert_eq!(code(read), "ecs.no_entity");
     }
 
-    /// A `f64` translation reads as the nearest `f32` vector and a vector sets it as is: 1,000 km
-    /// out, to the nearest 6 cm (docs/LUAU.md).
+    /// A `f64` translation reads as the nearest `f32` vector, and a vector sets it as is. 1,000 km
+    /// out, that is to the nearest 6 cm (docs/LUAU.md).
     #[test]
     fn a_script_reads_and_sets_a_far_translation_as_a_vector() {
         let dir = Scratch::new("luau-entities-far");
@@ -865,8 +878,10 @@ return Kid
         assert!(error.to_string().contains(&gone.to_string()), "{error}");
     }
 
-    /// A tuple struct's fields go by `0`, `1`, and so on, wherever a named struct's do, and a
-    /// struct of one takes its value bare: made by a spawn or an add, read, set and tweened.
+    /// A tuple struct's fields go by `0`, `1`, and so on, wherever a named struct's do.
+    ///
+    /// A struct of one field takes its value bare. The test makes it by a spawn or an add, and
+    /// reads, sets and tweens it.
     #[test]
     fn a_script_makes_and_reaches_a_tuple_struct_s_field_by_its_index_or_bare() {
         use crate::{Name, Tint, step_animation};
@@ -911,7 +926,7 @@ return Kid
         assert_eq!(tint(c), Vec4::new(0.0, 0.0, 1.0, 1.0));
         assert_eq!(tint(d), Vec4::ONE, "its default");
         assert_eq!(made.4, 1.0, "read as the vector it holds");
-        // A string, which a script gives but doesn't read, has no handle.
+        // A string has no handle, because a script gives one but doesn't read it.
         let text = r#"return gg.component("Name")["0"]"#;
         let unreached: Lua_ = call(host, cx.world_mut(), text, ()).expect("ran");
         assert!(unreached.is_nil());
@@ -926,8 +941,8 @@ return Kid
         );
     }
 
-    /// A field a type lacks, or a value of another kind for a tuple struct's, is refused with the
-    /// fields the type has.
+    /// A field a type lacks is refused, naming the fields the type has. So is a value of another
+    /// kind for a tuple struct's field.
     #[test]
     fn what_a_script_gives_a_tuple_struct_wrongly_is_refused_naming_its_fields() {
         use crate::{Name, Tint};
@@ -970,8 +985,8 @@ return Kid
         );
     }
 
-    /// A type without a default (a non-option entity field) is made of the fields given and the
-    /// others' defaults.
+    /// A type without a default is made of the fields given and the others' defaults. Here the
+    /// type has a non-option entity field.
     #[test]
     fn a_component_without_a_default_is_made_of_the_fields_given() {
         let dir = Scratch::new("luau-entities-no-default");
@@ -993,8 +1008,8 @@ return Kid
         assert_eq!((follow.target, follow.gap), (follower, 0.0));
     }
 
-    /// A chunk that changes an entity is refused, `script.loading`: it runs again on a lockstep
-    /// joiner or restored run.
+    /// A chunk that changes an entity is refused with `script.loading`, because the chunk runs
+    /// again on a lockstep joiner or restored run.
     #[test]
     fn a_script_s_chunk_spawns_nothing() {
         let dir = Scratch::new("luau-entities-chunk");
@@ -1007,9 +1022,12 @@ return Kid
         assert_eq!(cx.world().entities(None).expect("listed").count(), 0);
     }
 
-    /// A mod spawns and despawns as its grant lets it: `write` of some type for an entity with
-    /// components it may write; `write` of the whole world for one without, under a parent or of a
-    /// prefab, and for a despawn.
+    /// A mod spawns and despawns as far as its grant lets it.
+    ///
+    /// - An entity with components it may write needs `write` of some type.
+    /// - An entity without components, under a parent, or of a prefab needs `write` of the whole
+    ///   world.
+    /// - A despawn needs `write` of the whole world.
     #[test]
     fn a_mod_s_scripts_change_entities_as_its_grant_lets_them() {
         let mut world = World::default();
@@ -1051,8 +1069,8 @@ return Kid
         }
     }
 
-    /// A chunk writes nothing: fields, tweens, clips, parameters, sounds, UIs and random draws are
-    /// refused too, `script.loading`, for the same reason as entities.
+    /// A chunk writes nothing. Fields, tweens, clips, parameters, sounds, UIs and random draws are
+    /// refused too with `script.loading`, for the same reason as entities.
     #[test]
     fn a_script_s_chunk_writes_no_field_tween_clip_or_parameter() {
         let dir = Scratch::new("luau-entities-chunk-writes");
@@ -1076,7 +1094,7 @@ return Kid
             let refused = host.load(&mut cx, &path).expect_err("refused");
             assert_eq!(refused.code(), "script.loading", "{write}: {refused}");
         }
-        // What a chunk may do, read, still loads.
+        // A chunk that only reads, which a chunk may do, still loads.
         let text = "local Body = gg.component(\"Body\")\n\
                     local _ = gg.quat.from_axis_angle(vector.create(0, 1, 0), 1)\n\
                     return gg.declare(\"Late\", {})";
@@ -1085,8 +1103,8 @@ return Kid
         host.load(&mut cx, &path).expect("loads");
     }
 
-    /// `gg.play` and `gg.set_param` errors keep their engine codes, which a tick's `script.error`
-    /// names as its `cause`.
+    /// `gg.play` and `gg.set_param` errors keep their engine codes. A tick's `script.error` names
+    /// that code as its `cause`.
     #[test]
     fn play_and_set_param_keep_the_codes_of_the_engine_s_errors() {
         let dir = Scratch::new("luau-entities-play-codes");

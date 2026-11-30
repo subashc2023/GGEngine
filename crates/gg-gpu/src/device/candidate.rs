@@ -30,8 +30,8 @@ pub(super) struct Candidate {
     pub(super) transfer: Option<u32>,
     /// A queue family for compute apart from graphics and `transfer`.
     pub(super) compute: Option<u32>,
-    /// The least a copy to or from an image moves on the graphics and transfer families'
-    /// queues (`minImageTransferGranularity`), in texels, or blocks of a compressed image.
+    /// The least a copy to or from an image moves on the graphics and transfer families' queues
+    /// (`minImageTransferGranularity`). It is in texels, or blocks of a compressed image.
     pub(super) graphics_granularity: vk::Extent3D,
     pub(super) transfer_granularity: vk::Extent3D,
     /// How many bits of the graphics and compute families' timestamps count
@@ -45,26 +45,28 @@ pub(super) struct Candidate {
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
     /// Whether the driver reports each heap's budget (`VK_EXT_memory_budget`).
     pub(super) memory_budget: bool,
-    /// Whether it draws through mesh shaders (`VK_EXT_mesh_shader`), with `geometryShader`.
+    /// Whether the GPU draws through mesh shaders (`VK_EXT_mesh_shader`), with `geometryShader`.
     pub(super) mesh_shaders: bool,
     /// Whether compute shaders trace rays: `VK_KHR_ray_query` and `VK_KHR_acceleration_structure`,
     /// with `shaderInt64` and packed vertices as builds' input.
     pub(super) ray_query: bool,
-    /// Whether it lists `VK_KHR_ray_tracing_pipeline`, which Slang before 2026.11 declares the
-    /// SPIR-V extension of beside ray queries.
+    /// Whether the GPU lists `VK_KHR_ray_tracing_pipeline`. Slang before 2026.11 declares that
+    /// extension's SPIR-V extension beside ray queries.
     pub(super) ray_tracing_pipeline: bool,
-    /// Whether its samplers filter anisotropically: every GPU but lavapipe (llvmpipe), Mesa's
-    /// CPU driver. Its anisotropic filter returns NaN where a texture coordinate's derivatives
-    /// are 0, as across triangles whose corners share their coordinates (flat-colored and
-    /// palette-textured models). Mesa 25.0's does, Debian 13's, which CI's GPU tests run on:
-    /// the skinned-mesh test's strips, whose coordinates are all 0, drew black. Remove once a
-    /// Mesa release filters them, Debian's among them.
+    /// Whether the GPU's samplers filter anisotropically: every GPU except lavapipe (llvmpipe),
+    /// Mesa's CPU driver.
+    ///
+    /// lavapipe's anisotropic filter returns NaN where a texture coordinate's derivatives are 0.
+    /// That happens across triangles whose corners share their coordinates, such as in
+    /// flat-colored and palette-textured models. Mesa 25.0, Debian 13's, does this, and CI's GPU
+    /// tests run on it: the skinned-mesh test's strips, whose coordinates are all 0, drew black.
+    /// Remove once a Mesa release filters them, Debian's among them.
     pub(super) anisotropy: bool,
     pub(super) problem: Option<String>,
 }
 
-/// Whether a GPU can write the engine's textures from the CPU (host image copy), and whether its
-/// driver says that slows the GPU's reads, as by turning compression off.
+/// Whether a GPU can write the engine's textures from the CPU (host image copy). If it can, also
+/// whether its driver says that slows the GPU's reads, such as by turning compression off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HostCopy {
     Unsupported,
@@ -102,7 +104,7 @@ impl Candidate {
         let vulkan12 = (properties.api_version >= vk::API_VERSION_1_2).then(|| {
             let mut vulkan12 = vk::PhysicalDeviceVulkan12Features::default();
             let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut vulkan12);
-            // SAFETY: as above; the 1.2 features are core in Vulkan 1.2.
+            // SAFETY: as above. The 1.2 features are core in Vulkan 1.2.
             unsafe { raw.get_physical_device_features2(physical, &mut features) };
             vulkan12
         });
@@ -114,7 +116,7 @@ impl Candidate {
         let (driver, driver_id) = if properties.api_version >= vk::API_VERSION_1_2 {
             let mut driver = vk::PhysicalDeviceDriverProperties::default();
             let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
-            // SAFETY: as above; the driver properties are core in Vulkan 1.2.
+            // SAFETY: as above. The driver properties are core in Vulkan 1.2.
             unsafe { raw.get_physical_device_properties2(physical, &mut properties2) };
             let name = driver.driver_name_as_c_str().map(CStr::to_string_lossy);
             let info = driver.driver_info_as_c_str().map(CStr::to_string_lossy);
@@ -165,7 +167,8 @@ impl Candidate {
                 })
         };
         let extensions = device_extensions(instance, physical);
-        // Host image copy's queries use Vulkan 1.3's, and a device without 1.4 is refused anyway.
+        // Host image copy's queries use Vulkan 1.3's queries. A device without 1.4 is refused
+        // anyway.
         let host_copy = if properties.api_version >= REQUIRED_VERSION {
             host_copy_support(instance, physical, &extensions)
         } else {
@@ -173,8 +176,8 @@ impl Candidate {
         };
         let problem = if properties.api_version < REQUIRED_VERSION {
             let version = Version(properties.api_version);
-            // RenderDoc reports Vulkan 1.2 for a GPU whose buffer addresses it can't capture,
-            // which 1.3 requires.
+            // RenderDoc reports Vulkan 1.2 for a GPU whose buffer addresses it can't capture.
+            // Vulkan 1.3 requires buffer addresses.
             let hidden = vulkan12
                 .is_some_and(|features| features.buffer_device_address_capture_replay != vk::TRUE)
                 && capture::renderdoc().is_some();
@@ -204,7 +207,7 @@ impl Candidate {
         } else if core.depth_clamp != vk::TRUE {
             Some("doesn't support depth clamp (depthClamp), which shadow maps need".to_owned())
         } else if core.texture_compression_bc != vk::TRUE {
-            // Cooked textures are BC7 and BC5. Unlike depth, no format query is needed: the feature
+            // Cooked textures are BC7 and BC5. Unlike depth, they need no format query. The feature
             // requires every BC format's images to support sampling, linear filtering and copies
             // into them (Features chapter's textureCompressionBC; Formats chapter's required
             // format support).
@@ -239,14 +242,14 @@ impl Candidate {
             memory,
             memory_budget: has_extension(&extensions, vk::EXT_MEMORY_BUDGET_NAME),
             // The extension requires its `meshShader` feature (vk.xml's `<feature>` among its
-            // requirements), so it isn't queried: under Vulkan SDK 1.4.335's validation layer the
-            // query crashed test runs that open dozens of devices, well after it.
+            // requirements), so the feature isn't queried. Under Vulkan SDK 1.4.335's validation
+            // layer, the query crashed test runs that open dozens of devices, well after it.
             // A fragment shader behind a mesh shader reads the primitive's ID through SPIR-V's
             // Geometry capability, which `geometryShader` gives.
             mesh_shaders: properties.api_version >= REQUIRED_VERSION
                 && has_extension(&extensions, vk::EXT_MESH_SHADER_NAME)
                 && core.geometry_shader == vk::TRUE,
-            // As with mesh shaders, the extensions require their features (`accelerationStructure`
+            // Like mesh shaders, the extensions require their features (`accelerationStructure`
             // and `rayQuery`), so those aren't queried. Shaders that take a TLAS by address declare
             // SPIR-V's Int64, which `shaderInt64` gives.
             ray_query: properties.api_version >= REQUIRED_VERSION
@@ -275,7 +278,7 @@ impl Candidate {
         }
     }
 
-    /// Whether the GPU draws through mesh shaders: as `wanted` says, else if it can.
+    /// Whether the GPU draws through mesh shaders: as `wanted` says if given, else if it can.
     ///
     /// Fails with `gpu.no_mesh_shaders` if they're wanted and the GPU has none.
     pub(super) fn mesh_shaders(&self, wanted: Option<bool>) -> Result<bool> {
@@ -293,7 +296,7 @@ impl Candidate {
         }
     }
 
-    /// Whether compute shaders trace rays: as `wanted` says, else if the GPU can.
+    /// Whether compute shaders trace rays: as `wanted` says if given, else if the GPU can.
     ///
     /// Fails with `gpu.no_ray_query` if they're wanted and the GPU can't.
     pub(super) fn ray_query(&self, wanted: Option<bool>) -> Result<bool> {
@@ -322,8 +325,10 @@ impl Candidate {
         }
     }
 
-    /// How the GPU uploads: by `wanted`; else through a transfer queue if it has one, else by host
-    /// image copy if that's free, else through the graphics queue.
+    /// How the GPU uploads.
+    ///
+    /// It uploads by `wanted` if given. Otherwise it uploads through a transfer queue if it has
+    /// one, else by host image copy if that's free, else through the graphics queue.
     pub(super) fn upload_path(&self, wanted: Option<UploadPath>) -> Result<UploadPath> {
         let Some(wanted) = wanted else {
             return Ok(if self.transfer.is_some() {
@@ -351,11 +356,13 @@ impl Candidate {
     }
 }
 
-/// Whether a device renders depth into D32_SFLOAT, the depth images' format, and samples it by
-/// comparison, as shadow maps do. Vulkan requires the first of D32_SFLOAT or
-/// X8_D24_UNORM_PACK32, and the second of no format, but nearly every device has both: AMD's
-/// have no 24-bit depth, and Apple's GPUs have 32-bit float depth everywhere. Called for Vulkan
-/// 1.3 or later, whose format properties tell the comparison.
+/// Whether a device renders depth into D32_SFLOAT and samples it by comparison, like shadow maps
+/// do.
+///
+/// D32_SFLOAT is the depth images' format. Vulkan requires rendering depth into D32_SFLOAT or
+/// X8_D24_UNORM_PACK32, and requires comparison sampling of no format. Nearly every device has
+/// both anyway: AMD's have no 24-bit depth, and Apple's GPUs have 32-bit float depth everywhere.
+/// Called for Vulkan 1.3 or later, whose format properties tell the comparison.
 fn has_depth(instance: &Instance, physical: vk::PhysicalDevice) -> bool {
     let mut features3 = vk::FormatProperties3::default();
     let mut properties = vk::FormatProperties2::default().push_next(&mut features3);
@@ -374,9 +381,10 @@ fn has_depth(instance: &Instance, physical: vk::PhysicalDevice) -> bool {
     features3.optimal_tiling_features.contains(needed)
 }
 
-/// Whether acceleration structures build from R16G16B16A16_UNORM vertices, as models pack their
-/// positions, which BLASes read in place. Called for Vulkan 1.3 or later, whose format properties
-/// tell it.
+/// Whether acceleration structures build from R16G16B16A16_UNORM vertices.
+///
+/// Models pack their positions so, and BLASes read them in place. Called for Vulkan 1.3 or later,
+/// whose format properties tell it.
 fn builds_from_packed_vertices(instance: &Instance, physical: vk::PhysicalDevice) -> bool {
     let mut features3 = vk::FormatProperties3::default();
     let mut properties = vk::FormatProperties2::default().push_next(&mut features3);
@@ -413,12 +421,16 @@ fn has_extension(extensions: &[vk::ExtensionProperties], name: &CStr) -> bool {
         .any(|extension| extension.extension_name_as_c_str() == Ok(name))
 }
 
-/// The queue family uploads go through apart from graphics: of those without graphics that can
-/// copy (compute families can without saying so), the one doing the fewest other kinds of work,
-/// then the first. A transfer-only family is the GPU's copy engine. Sparse binding and protected
-/// memory are features, not work, and don't count. A family whose least image transfer
-/// granularity is (0, 0, 0) copies images only whole, a level at a time, so it takes no uploads:
-/// textures stream by rows within a frame's budget (VUID-vkCmdCopyBufferToImage-imageOffset-07738).
+/// The queue family uploads go through apart from graphics.
+///
+/// It is chosen among the families without graphics that can copy. Compute families can copy
+/// without saying so. The one doing the fewest other kinds of work wins, then the first.
+///
+/// - A transfer-only family is the GPU's copy engine.
+/// - Sparse binding and protected memory are features, not work, and don't count.
+/// - A family whose least image transfer granularity is (0, 0, 0) copies images only whole, a
+///   level at a time. So it takes no uploads, because textures stream by rows within a frame's
+///   budget (VUID-vkCmdCopyBufferToImage-imageOffset-07738).
 fn transfer_family(families: &[vk::QueueFamilyProperties]) -> Option<u32> {
     let copies = vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE;
     let features = vk::QueueFlags::SPARSE_BINDING | vk::QueueFlags::PROTECTED;
@@ -448,9 +460,10 @@ fn transfer_family(families: &[vk::QueueFamilyProperties]) -> Option<u32> {
         .map(|(_, index)| index)
 }
 
-/// The queue family compute passes run on beside the graphics queue: of those with compute and
-/// without graphics, other than `transfer`'s, the one doing the fewest other kinds of work, then
-/// the first.
+/// The queue family compute passes run on beside the graphics queue.
+///
+/// It is chosen among the families with compute and without graphics, other than `transfer`'s.
+/// The one doing the fewest other kinds of work wins, then the first.
 fn compute_family(families: &[vk::QueueFamilyProperties], transfer: Option<u32>) -> Option<u32> {
     let features = vk::QueueFlags::SPARSE_BINDING | vk::QueueFlags::PROTECTED;
     families
@@ -470,20 +483,21 @@ fn compute_family(families: &[vk::QueueFamilyProperties], transfer: Option<u32>)
 }
 
 /// Whether the driver reads its clock in the device's own time domain through
-/// `VK_KHR_calibrated_timestamps`, which the device lists.
+/// `VK_KHR_calibrated_timestamps`. The device lists that extension.
 fn reads_clock(instance: &Instance, physical: vk::PhysicalDevice) -> bool {
     let functions =
         ash::khr::calibrated_timestamps::Instance::new(instance.entry(), instance.raw());
-    // SAFETY: the physical device came from this instance, and lists the extension, whose
-    // physical-device functions it may then be asked for.
+    // SAFETY: the physical device came from this instance and lists the extension. So the
+    // extension's physical-device functions may be called for it.
     let domains = unsafe { functions.get_physical_device_calibrateable_time_domains(physical) };
     domains.is_ok_and(|domains| domains.contains(&vk::TimeDomainKHR::DEVICE))
 }
 
-/// Whether the device can write the engine's textures from the CPU, and at what cost: host image
-/// copy for every texture format (BC7 and BC5 among them) at every texture size, into the
-/// shader-read-only layout the bindless set declares textures in. Nothing is queried past the
-/// extension's name unless the device lists it.
+/// Whether the device can write the engine's textures from the CPU, and at what cost.
+///
+/// Writing them takes host image copy for every texture format (BC7 and BC5 among them) at every
+/// texture size. It must copy into the shader-read-only layout the bindless set declares textures
+/// in. Nothing is queried past the extension's name unless the device lists the extension.
 fn host_copy_support(
     instance: &Instance,
     physical: vk::PhysicalDevice,
@@ -503,13 +517,13 @@ fn host_copy_support(
     }
     let mut counted = vk::PhysicalDeviceHostImageCopyPropertiesEXT::default();
     let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut counted);
-    // SAFETY: as above; given no arrays, the call counts the layouts.
+    // SAFETY: as above. Given no arrays, the call counts the layouts.
     unsafe { raw.get_physical_device_properties2(physical, &mut properties) };
     let mut layouts = vec![vk::ImageLayout::UNDEFINED; counted.copy_dst_layout_count as usize];
     let mut listed =
         vk::PhysicalDeviceHostImageCopyPropertiesEXT::default().copy_dst_layouts(&mut layouts);
     let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut listed);
-    // SAFETY: as above; the array has room for as many layouts as the device counted.
+    // SAFETY: as above. The array has room for as many layouts as the device counted.
     unsafe { raw.get_physical_device_properties2(physical, &mut properties) };
     if !layouts.contains(&vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL) {
         return HostCopy::Unsupported;
@@ -518,7 +532,7 @@ fn host_copy_support(
     for format in TextureFormat::ALL.map(TextureFormat::raw) {
         let mut format_features = vk::FormatProperties3::default();
         let mut properties = vk::FormatProperties2::default().push_next(&mut format_features);
-        // SAFETY: as above; the third format properties are core in Vulkan 1.3.
+        // SAFETY: as above. The third format properties are core in Vulkan 1.3.
         unsafe { raw.get_physical_device_format_properties2(physical, format, &mut properties) };
         let host_transfer = vk::FormatFeatureFlags2::HOST_IMAGE_TRANSFER_EXT;
         if !format_features
@@ -554,8 +568,8 @@ fn host_copy_support(
     }
 }
 
-/// Picks the GPU: of those without a problem whose names contain `gpu`, the best-ranked kind,
-/// then the most memory, then the first the loader listed.
+/// Picks the GPU among those without a problem whose names contain `gpu`. The best-ranked kind
+/// wins, then the most memory, then the first the loader listed.
 pub(super) fn pick<'a>(candidates: &'a [Candidate], gpu: Option<&str>) -> Result<&'a Candidate> {
     let wanted = gpu.map(str::to_lowercase);
     let named: Vec<&Candidate> = candidates
@@ -695,7 +709,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let all = Q::GRAPHICS | Q::COMPUTE | Q::TRANSFER | Q::SPARSE_BINDING;
-        // An RTX 4090's: transfers alone, then compute, then video and optical flow.
+        // An RTX 4090's: transfers only, then compute, then video and optical flow.
         let nvidia = families(&[
             all,
             Q::TRANSFER | Q::SPARSE_BINDING,
@@ -706,7 +720,7 @@ mod tests {
         ]);
         assert_eq!(transfer_family(&nvidia), Some(1));
         assert_eq!(compute_family(&nvidia, Some(1)), Some(2));
-        // An AMD iGPU's: compute before transfers alone, and video that can't copy.
+        // An AMD iGPU's: compute before transfers only, and video that can't copy.
         let amd = families(&[
             all,
             Q::COMPUTE | Q::TRANSFER | Q::SPARSE_BINDING,
@@ -719,20 +733,20 @@ mod tests {
         // lavapipe's one family has graphics, so compute passes run on the graphics queue there.
         assert_eq!(transfer_family(&families(&[all])), None);
         assert_eq!(compute_family(&families(&[all]), None), None);
-        // A compute family without the transfer bit it implies, as RADV may: it copies, but a
-        // transfer-only family after it does less else.
+        // A compute family without the transfer bit it implies, like RADV may have. It copies,
+        // but a transfer-only family after it does less other work.
         let compute = families(&[Q::GRAPHICS | Q::COMPUTE | Q::TRANSFER, Q::COMPUTE]);
         assert_eq!(transfer_family(&compute), Some(1));
-        // The one family apart from graphics takes the uploads, not compute passes too.
+        // The one family apart from graphics takes the uploads, and not compute passes too.
         assert_eq!(compute_family(&compute, Some(1)), None);
         let both = families(&[all, Q::COMPUTE, Q::TRANSFER]);
         assert_eq!(transfer_family(&both), Some(2));
         assert_eq!(compute_family(&both, Some(2)), Some(1));
-        // Video before transfers alone.
+        // Video before transfers only.
         let video = families(&[all, Q::TRANSFER | Q::VIDEO_DECODE_KHR, Q::TRANSFER]);
         assert_eq!(transfer_family(&video), Some(2));
-        // A whole-image-only family takes no uploads, which stream by rows: compute does, and no
-        // compute passes run beside the graphics queue.
+        // A whole-image-only family takes no uploads, because uploads stream by rows. The compute
+        // family takes them instead, and no compute passes run beside the graphics queue.
         let mut whole = families(&[all, Q::TRANSFER, Q::COMPUTE]);
         whole[1].min_image_transfer_granularity = vk::Extent3D::default();
         assert_eq!(transfer_family(&whole), Some(2));

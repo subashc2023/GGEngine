@@ -7,37 +7,41 @@ use super::Context;
 use crate::Cast;
 
 impl Context {
-    /// The ray from the view's camera through `pixel`, as a [`Cast`] for
-    /// [`World::cast_ray`](crate::World::cast_ray) or [`Cast::meets_plane`]: the cursor as a point
-    /// in the world. Unlimited, through every collider.
+    /// The ray from the view's camera through `pixel`: the cursor as a point in the world.
     ///
-    /// - `pixel` is in the main window's physical pixels from its top left, as
+    /// The ray is a [`Cast`] for [`World::cast_ray`](crate::World::cast_ray) or
+    /// [`Cast::meets_plane`]. It is unlimited and goes through every collider.
+    ///
+    /// - `pixel` is in the main window's physical pixels from its top left, like
     ///   [`Input::cursor`](crate::Input::cursor) and
     ///   [`Event::CursorMoved`](crate::Event::CursorMoved) give.
-    /// - It reads the viewpoint and [`view`](Self::view) the last frame handed off drew with, so a
-    ///   viewpoint set since, or a camera moved by a tick since, shows from the next frame. In a
-    ///   development build the view may be a panel of the editor's window, or seen from the look's
-    ///   viewpoint, as drawn.
-    /// - A perspective ray starts at the camera and goes through the pixel. An orthographic one
-    ///   starts at the pixel's point on the near plane, going the way the camera faces.
+    /// - It reads the viewpoint and [`view`](Self::view) that the last frame handed off drew with.
+    ///   So a viewpoint set since, or a camera moved by a tick since, shows from the next frame. In
+    ///   a development build the view may be a panel of the editor's window, or seen from the
+    ///   look's viewpoint, as drawn.
+    /// - A perspective ray starts at the camera and goes through the pixel. An orthographic ray
+    ///   starts at the pixel's point on the near plane and goes the way the camera faces.
     ///
-    /// `None` outside the view (`pixel` not a number among them), before a frame has drawn, and
-    /// in replays.
+    /// `None` outside the view (including a `pixel` that isn't a number), before a frame has
+    /// drawn, and in replays.
     pub fn ray(&self, pixel: [f64; 2]) -> Option<Cast> {
         through(&self.drawn?, self.view?, pixel)
     }
 
-    /// The window pixel where the view shows `point`, as [`ray`](Self::ray) reads one: where a
-    /// marker over an entity goes. Hidden or not, and maybe past the view's edges.
+    /// The window pixel where the view shows `point`: where a marker over an entity goes.
+    ///
+    /// The pixel is in the same terms [`ray`](Self::ray) reads. It's given whether the point is
+    /// hidden or not, and it may be past the view's edges.
     ///
     /// `None` for a point nearer than the near plane, behind the camera, or outside an
-    /// orthographic view's depth, and as `ray` has none.
+    /// orthographic view's depth. Also `None` wherever `ray` has none.
     pub fn pixel(&self, point: DVec3) -> Option<[f64; 2]> {
         onto(&self.drawn?, self.view?, point)
     }
 
-    /// Where the view shows `point`, as the tool API's `project` answers it: `None` as
-    /// [`ray`](Self::ray) has none.
+    /// Where the view shows `point`, as the tool API's `project` answers it.
+    ///
+    /// `None` wherever [`ray`](Self::ray) has none.
     #[cfg(feature = "dev")]
     pub(crate) fn sighting(&self, point: DVec3) -> Option<Sighting> {
         let (viewpoint, view) = (self.drawn?, self.view?);
@@ -59,9 +63,9 @@ impl Context {
 pub(crate) struct Sighting {
     /// Its pixel from the view's top left, inside the view.
     pub(crate) at: Option<[f64; 2]>,
-    /// How far the camera turns right and up to face it, in radians: none without perspective.
+    /// How far the camera turns right and up to face it, in radians. None without perspective.
     pub(crate) turn: Option<[f64; 2]>,
-    /// From the camera, in units.
+    /// Its distance from the camera, in units.
     pub(crate) distance: f64,
 }
 
@@ -70,8 +74,9 @@ fn seen(viewpoint: &Viewpoint, point: DVec3) -> DVec3 {
     viewpoint.rotation.as_dquat().inverse() * (point - viewpoint.position)
 }
 
-/// The window pixel where a view at `view`, from `viewpoint`, shows `point`: [`through`]'s
-/// inverse.
+/// The window pixel where a view at `view`, from `viewpoint`, shows `point`.
+///
+/// This is the inverse of [`through`].
 fn onto(viewpoint: &Viewpoint, view: Viewport, point: DVec3) -> Option<[f64; 2]> {
     if !viewpoint.projection.projects() || view.size.contains(&0) {
         return None;
@@ -121,7 +126,7 @@ fn through(viewpoint: &Viewpoint, view: Viewport, pixel: [f64; 2]) -> Option<Cas
     let [left, top] = view.origin.map(f64::from);
     let [width, height] = view.size.map(f64::from);
     let [x, y] = [pixel[0] - left, pixel[1] - top];
-    // Not a NaN, which no range contains.
+    // This also rejects a NaN, because no range contains one.
     let inside = (0.0..width).contains(&x) && (0.0..height).contains(&y);
     if !inside || !viewpoint.projection.projects() {
         return None;
@@ -176,8 +181,9 @@ mod tests {
         a.abs_diff_eq(b, 1e-5)
     }
 
-    /// The middle of a perspective view goes straight ahead from the camera; its edges go as far
-    /// aside as the field of view says, wider across by the aspect ratio.
+    /// The middle of a perspective view goes straight ahead from the camera.
+    ///
+    /// Its edges go as far aside as the field of view says, wider across by the aspect ratio.
     #[test]
     fn perspective_rays_start_at_the_camera_through_the_pixel() {
         let eye = DVec3::new(1.0, 2.0, 3.0);
@@ -234,8 +240,9 @@ mod tests {
         assert!(hit.abs_diff_eq(DVec3::new(10.0, 0.0, 28.0), 1e-4), "{hit}");
     }
 
-    /// A view offset from the window's corner, as a dock panel is, reads pixels from its own
-    /// corner; those outside it, or not numbers, have no ray.
+    /// A view offset from the window's corner, like a dock panel, reads pixels from its own corner.
+    ///
+    /// Pixels outside the view, or that aren't numbers, have no ray.
     #[test]
     fn a_view_offset_in_the_window_reads_its_own_pixels() {
         let seen = perspective(DVec3::ZERO, Quat::IDENTITY);
@@ -269,9 +276,10 @@ mod tests {
         assert_eq!(through(&seen, view([0, 0], [10, 10]), [5.0, 5.0]), None);
     }
 
-    /// A point projects onto the pixel whose ray goes through it, in either projection, in a view
-    /// offset in the window; one behind the camera or out of an orthographic view's depth onto
-    /// none.
+    /// A point projects onto the pixel whose ray goes through it.
+    ///
+    /// This holds in either projection, in a view offset in the window. A point behind the camera
+    /// or out of an orthographic view's depth projects onto no pixel.
     #[test]
     fn points_project_onto_the_pixels_whose_rays_meet_them() {
         let turned = Quat::from_rotation_y(0.4) * Quat::from_rotation_x(-0.3);
@@ -306,8 +314,10 @@ mod tests {
         assert!(aside.is_some_and(|[x, _]| x < 0.0), "{aside:?}");
     }
 
-    /// A camera turns right and up by the angles to a point, about its own axes; behind it, by
-    /// about a half turn. Without perspective it has no turn.
+    /// A camera turns right and up by the angles to a point, about its own axes.
+    ///
+    /// To a point behind it, the camera turns about a half turn. Without perspective it has no
+    /// turn.
     #[cfg(feature = "dev")]
     #[test]
     fn a_camera_turns_by_the_angles_to_a_point() {
@@ -352,8 +362,10 @@ mod tests {
         assert_eq!(cx.pixel(ahead), None);
     }
 
-    /// A context's sighting reads as its ray does: the pixel from the view's corner, inside the
-    /// view alone, with the turn and distance from the camera.
+    /// A context's sighting reads like its ray does.
+    ///
+    /// It gives the pixel from the view's corner, only inside the view, with the turn and distance
+    /// from the camera.
     #[cfg(feature = "dev")]
     #[test]
     fn a_context_sights_a_point_from_the_last_frame_drawn() {

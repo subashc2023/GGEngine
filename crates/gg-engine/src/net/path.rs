@@ -1,31 +1,35 @@
-//! Which way a link through a relay sends its packets: through the relay, direct to the other end,
-//! or both, as its packets show the ways work.
+//! Chooses which way a link through a relay sends its packets.
 //!
-//! Each end tells the other on the stream where its socket is (`at`): as the relay saw it, which
-//! is as its router maps it, and as it's bound, for two ends behind one router. Given the other's,
-//! a link sends each packet through the relay and to each of the other's addresses, for [`PUNCH`].
-//! Each end's sending opens its own router for the other's packets, as UDP hole punching does
-//! (Ford, Srisuresh and Kegel, "Peer-to-Peer Communication Across Network Address Translators",
-//! USENIX 2005: it got through 82% of the NATs they tested, TCP's 64%, which is why the stream
-//! stays on the relay).
+//! A link sends through the relay, direct to the other end, or both, depending on which ways its
+//! packets show work.
 //!
-//! Each packet says, in a byte sealed inside it, whether its link has taken a packet that came
-//! direct within [`QUIET`]. A link sends direct alone, to where the latest direct packet came
-//! from, while it has and the other's latest packet says it has too: a way that works one way
-//! alone is never taken, and the ends settle on the same way. A way direct that stops falls back
-//! to the relay within [`QUIET`] and probes again for [`PUNCH`]. Routers that map each destination
-//! their own way leave the packets on the relay.
+//! Each end tells the other on the stream where its socket is (`at`), in two forms. One is the
+//! address the relay saw, which is how the end's router maps it. The other is the address the
+//! socket is bound to, for two ends behind one router. Once given the other's addresses, a link
+//! sends each packet through the relay and to each of those addresses, for [`PUNCH`]. Each end's
+//! sending opens its own router for the other's packets, like UDP hole punching (Ford, Srisuresh
+//! and Kegel, "Peer-to-Peer Communication Across Network Address Translators", USENIX 2005). UDP
+//! hole punching got through 82% of the NATs they tested, and TCP's got through 64%. That is why
+//! the stream stays on the relay.
 //!
-//! A state machine without a clock or I/O: a link gives it each instant.
+//! Each packet carries a byte sealed inside it. The byte says whether its link has taken a packet
+//! that came direct within [`QUIET`]. A link sends only direct, to where the latest direct packet
+//! came from, while two things hold: it has taken such a packet, and the other's latest packet says
+//! the other has too. So a way that works only one way is never taken, and the ends settle on the
+//! same way. A direct way that stops falls back to the relay within [`QUIET`] and probes again for
+//! [`PUNCH`]. Routers that map each destination their own way leave the packets on the relay.
+//!
+//! The path is a state machine without a clock or I/O: a link gives it each instant.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-/// How long a link probes the other's addresses, sending both ways, once given them or after a way
-/// direct stops.
+/// How long a link probes the other's addresses, sending both ways.
+///
+/// A probe starts once the link is given the addresses, or after a direct way stops.
 pub(super) const PUNCH: Duration = Duration::from_secs(5);
 
-/// How long since a packet last came direct a link still counts the way direct as working.
+/// How long a link still counts the direct way as working after a packet last came direct.
 pub(super) const QUIET: Duration = Duration::from_millis(250);
 
 #[derive(Debug, PartialEq)]
@@ -37,9 +41,9 @@ pub(super) struct Ways {
 /// A change of way, which a link logs.
 #[derive(Debug, PartialEq)]
 pub(super) enum Change {
-    /// Packets go direct alone, to this address.
+    /// Packets go only direct, to this address.
     Direct(SocketAddr),
-    /// They go back to the relay: the way direct stopped.
+    /// Packets go back to the relay because the direct way stopped.
     Stopped,
     /// A probe's time passed without a way direct both ways.
     Unpunched,
@@ -58,9 +62,11 @@ pub(super) struct Path {
 }
 
 impl Path {
-    /// Takes the other's addresses `theirs` for a socket bound at `ours`, skipping those that could
-    /// reach another than the other end: another family's, unspecified, multicast, the loopback's
-    /// (unless `ours` is too). A probe starts as the next packet goes.
+    /// Takes the other's addresses `theirs` for a socket bound at `ours`.
+    ///
+    /// It skips addresses that could reach something other than the other end: another family's,
+    /// unspecified, multicast, and the loopback's (unless `ours` is a loopback address too). A
+    /// probe starts as the next packet goes.
     pub(super) fn at(&mut self, theirs: [SocketAddr; 2], ours: SocketAddr) {
         let reachable = |at: &SocketAddr| {
             let ip = at.ip();
@@ -80,8 +86,10 @@ impl Path {
         self.pending = !self.theirs.is_empty();
     }
 
-    /// Takes a packet come at `now`, direct from `from` or through the relay (`None`); `confirms`
-    /// whether it says the other has had one direct within [`QUIET`].
+    /// Takes a packet that came at `now`, direct from `from` or through the relay (`None`).
+    ///
+    /// `confirms` is whether the packet says the other end has had a packet direct within
+    /// [`QUIET`].
     pub(super) fn came(&mut self, from: Option<SocketAddr>, confirms: bool, now: Instant) {
         if let Some(from) = from {
             self.heard = Some((from, now));
@@ -89,7 +97,9 @@ impl Path {
         self.confirmed = confirms;
     }
 
-    /// Whether a packet came direct within [`QUIET`] of `now`: what this end's packets say.
+    /// Whether a packet came direct within [`QUIET`] of `now`.
+    ///
+    /// This end's packets say this value.
     pub(super) fn hears_direct(&self, now: Instant) -> bool {
         self.heard
             .is_some_and(|(_, came)| now.saturating_duration_since(came) < QUIET)
@@ -126,8 +136,8 @@ impl Path {
         let mut direct = Vec::new();
         if probing {
             direct.extend_from_slice(&self.theirs);
-            // Where the other's came from: a router mapping each destination its own way may make
-            // it another address than either given.
+            // Also sends to where the other's packet came from. A router that maps each destination
+            // its own way may make that an address other than either one given.
             if let Some((from, _)) = self.heard.filter(|_| hears)
                 && !direct.contains(&from)
             {
@@ -152,9 +162,11 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
-    /// Before the other's addresses come, packets go through the relay alone. Given them, each
-    /// also goes direct to each, for [`PUNCH`] from the first sent. Past it, with none come
-    /// direct, through the relay alone again, said once.
+    /// Before the other's addresses come, packets go only through the relay.
+    ///
+    /// Once the addresses are given, each packet also goes direct to each address, for [`PUNCH`]
+    /// from the first one sent. After that, if none came direct, packets go only through the
+    /// relay again, and the change is reported once.
     #[test]
     fn a_link_probes_the_other_s_addresses_for_a_while() {
         let start = Instant::now();
@@ -180,9 +192,13 @@ mod tests {
         assert_eq!(path.step(later + PUNCH + MS).1, None);
     }
 
-    /// A packet come direct, while the other's don't say it has had one: both ways still. Once
-    /// they do: direct alone, to where it came from, said once. Back to the relay, probing again,
-    /// once none has come direct for [`QUIET`] or the other's say it hasn't.
+    /// A link goes direct only once both ends say they hear each other direct.
+    ///
+    /// - A packet came direct, but the other's packets don't say it has had one: both ways still.
+    /// - Once the other's packets say so: only direct, to where the packet came from, reported
+    ///   once.
+    /// - Once none has come direct for [`QUIET`], or the other's packets say the other hasn't had
+    ///   one: back to the relay, probing again.
     #[test]
     fn a_link_goes_direct_once_both_ends_hear_each_other_so() {
         let start = Instant::now();
@@ -190,7 +206,7 @@ mod tests {
         let (mapped, bound) = (at("203.0.113.7:40000"), at("192.168.1.5:50123"));
         path.at([mapped, bound], at("10.0.0.2:50000"));
         path.step(start);
-        // From another port than given, as a router mapping each destination its own way does.
+        // From a port other than the one given, like a router mapping each destination its own way.
         let from = at("203.0.113.7:40001");
         path.came(Some(from), false, start + MS);
         assert!(path.hears_direct(start + MS));
@@ -220,8 +236,9 @@ mod tests {
         assert_eq!((ways.relay, change), (true, Some(Change::Stopped)));
     }
 
-    /// A way that works one way alone (this end hears the other direct, the other never says it
-    /// hears this end) is never taken alone.
+    /// A way that works only one way is never taken on its own.
+    ///
+    /// Here this end hears the other direct, and the other never says it hears this end.
     #[test]
     fn a_way_that_works_one_way_alone_is_never_taken() {
         let start = Instant::now();
@@ -237,7 +254,7 @@ mod tests {
         }
     }
 
-    /// Addresses that could reach another than the other end are skipped.
+    /// Addresses that could reach something other than the other end are skipped.
     #[test]
     fn addresses_that_could_reach_another_are_skipped() {
         let start = Instant::now();

@@ -1,14 +1,14 @@
 //! A layer whose load fails ends the run before any layer attaches, its error last in the log.
 //!
-//! It needs a GPU, as the headless renderer starts first, and runs in a process of its own, since a
-//! process starts the log once.
+//! It needs a GPU, because the headless renderer starts first. It runs in a process of its own,
+//! because a process starts the log once.
 
 use std::fs;
 use std::process::ExitCode;
 
 use gg_engine::{App, Context, Error, Layer};
 
-/// Fails to load; never attaches.
+/// Fails to load, so it never attaches.
 struct Unloadable;
 
 impl Layer for Unloadable {

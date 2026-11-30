@@ -1,6 +1,8 @@
-//! Frame-rate caps for windowed runs, as [`Context::set_max_fps`] says, and embedded ones, as a
-//! client's look says; in development builds, the frame rate limits among the title bar's
-//! settings, kept across runs, and above the render scale of a game ([`game_scale`]).
+//! Frame-rate caps for windowed runs and embedded ones.
+//!
+//! A windowed run is capped as [`Context::set_max_fps`] says, and an embedded one as a client's
+//! look says. In development builds, the title bar's settings hold the frame rate limits, kept
+//! across runs, above the render scale of a game ([`game_scale`]).
 
 use std::num::NonZeroU32;
 use std::thread;
@@ -20,13 +22,14 @@ use winit::monitor::MonitorHandle;
 #[cfg(feature = "dev")]
 use crate::{Context, Ui, game_scale};
 
-/// The file keeping the settings' limit on the app's own frames for later runs, in RON as
-/// [`Limit`] has it: `Rate(60)`, `Uncapped` or `Monitor`. Not `max_fps.ron`, which kept another
-/// format, and in the editor a cap from before it embedded games.
+/// The file keeping the settings' limit on the app's own frames for later runs.
+///
+/// It holds RON as [`Limit`] has it: `Rate(60)`, `Uncapped` or `Monitor`. It isn't `max_fps.ron`,
+/// which kept another format, and in the editor kept a cap from before it embedded games.
 #[cfg(feature = "dev")]
 const KEPT: &str = "frame_rate.ron";
 
-/// Likewise, in an app that embeds a game, the game's limit.
+/// The file keeping the game's limit, in an app that embeds a game.
 #[cfg(feature = "dev")]
 const KEPT_GAME: &str = "game_frame_rate.ron";
 
@@ -60,8 +63,10 @@ enum Limit {
     Rate(NonZeroU32),
     /// As fast as frames render.
     Uncapped,
-    /// The display's refresh rate: presenting at it, for the app's own frames; a cap at the
-    /// window's monitor's rate, for its game's.
+    /// The display's refresh rate.
+    ///
+    /// The app's own frames present at that rate. Its game's frames are capped at the window's
+    /// monitor's rate.
     Monitor,
 }
 
@@ -103,9 +108,11 @@ impl Limit {
     }
 }
 
-/// Holds frames to [`Context::set_max_fps`]'s rate by sleeping before each, as Unreal and Godot
-/// do. Winit's `ControlFlow::WaitUntil` doesn't wake while the user moves or resizes the window
-/// on Windows; a sleep paces those frames too. Input arriving mid-sleep waits one period at most.
+/// Holds frames to [`Context::set_max_fps`]'s rate by sleeping before each, like Unreal and Godot
+/// do.
+///
+/// Winit's `ControlFlow::WaitUntil` doesn't wake while the user moves or resizes the window on
+/// Windows. A sleep paces those frames too. Input arriving mid-sleep waits one period at most.
 #[derive(Default)]
 pub(crate) struct Limiter {
     /// When the next frame is due, while capped.
@@ -130,18 +137,22 @@ impl Limiter {
     }
 }
 
-/// When the frame after one due at `due`, started at `start`, is due. A period after `due`, so a
-/// late sleep doesn't slow the rate; after `start` once that's a period or more past `due` (a
-/// slow frame, a pause), so no burst follows to catch up.
+/// When the next frame is due, after a frame due at `due` that started at `start`.
+///
+/// It is a period after `due`, so a late sleep doesn't slow the rate. Once `start` is a period or
+/// more past `due` (a slow frame, a pause), it is a period after `start` instead. So no burst
+/// follows to catch up.
 fn next_due(due: Instant, start: Instant, period: Duration) -> Instant {
     let next = due + period;
     if start >= next { start + period } else { next }
 }
 
-/// Applies, as a windowed run starts, the limits the settings kept: in an app that embeds a game,
-/// the game's to `cx`. Returns whether the app's own frames present at the display's refresh
-/// rate, and their cap: as kept, else Match monitor in an app that embeds a game and Uncapped
-/// elsewhere. Call it once the window's refresh rate is noted ([`set_refresh_rate`]).
+/// Applies the limits the settings kept, as a windowed run starts.
+///
+/// In an app that embeds a game, it applies the game's limit to `cx`. Returns whether the app's
+/// own frames present at the display's refresh rate, and their cap. Both come from the kept limit,
+/// else from Match monitor in an app that embeds a game and Uncapped elsewhere. Call it once the
+/// window's refresh rate is noted ([`set_refresh_rate`]).
 #[cfg(feature = "dev")]
 pub(crate) fn start(cx: &mut Context) -> (bool, Option<NonZeroU32>) {
     let embeds = cx.dev.embeds_game;
@@ -164,8 +175,10 @@ pub(crate) fn refresh_rate(monitor: Option<&MonitorHandle>) -> Option<NonZeroU32
     NonZeroU32::new((millihertz + 500) / 1000)
 }
 
-/// Notes the window's monitor's refresh rate ([`refresh_rate`]), as it opens and moves to another.
-/// A game matching the monitor follows it.
+/// Notes the window's monitor's refresh rate ([`refresh_rate`]).
+///
+/// It's called as the window opens and as it moves to another monitor. A game matching the
+/// monitor follows the rate.
 #[cfg(feature = "dev")]
 pub(crate) fn set_refresh_rate(cx: &mut Context, rate: Option<NonZeroU32>) {
     cx.dev.refresh_rate = rate;
@@ -174,8 +187,10 @@ pub(crate) fn set_refresh_rate(cx: &mut Context, rate: Option<NonZeroU32>) {
     }
 }
 
-/// Caps the game `cx` shows by `limit`: Match monitor at the window's monitor's refresh rate, or
-/// uncapped while that's unknown.
+/// Caps the game `cx` shows by `limit`.
+///
+/// Match monitor caps it at the window's monitor's refresh rate, or leaves it uncapped while that
+/// rate is unknown.
 #[cfg(feature = "dev")]
 fn set_game(cx: &mut Context, limit: Limit) {
     let max = match limit {
@@ -187,11 +202,14 @@ fn set_game(cx: &mut Context, limit: Limit) {
     cx.dev.game_matches_monitor = limit == Limit::Monitor;
 }
 
-/// Adds the frame rate limits to the title bar's settings ([`Ui::settings`]), a line each: the
-/// app's own, called the editor's in an app that embeds a game, and there the game's
-/// ([`Context::game_max_fps`]), then the game's render scale ([`game_scale::settings`]). A pick
-/// applies from the next frame and is kept for the next runs ([`start`]). A cap set elsewhere,
-/// such as another client's 10, shows as it is.
+/// Adds the frame rate limits to the title bar's settings ([`Ui::settings`]), a line each.
+///
+/// - The app's own limit, called the editor's in an app that embeds a game.
+/// - In such an app, the game's limit ([`Context::game_max_fps`]).
+/// - In such an app, then the game's render scale ([`game_scale::settings`]).
+///
+/// A pick applies from the next frame and is kept for the next runs ([`start`]). A cap set
+/// elsewhere, such as another client's 10, shows as it is.
 #[cfg(feature = "dev")]
 pub(crate) fn settings(ui: &mut Ui<'_>, cx: &mut Context) {
     let embeds = cx.dev.embeds_game;
@@ -230,8 +248,9 @@ pub(crate) fn settings(ui: &mut Ui<'_>, cx: &mut Context) {
     }
 }
 
-/// A limit's line: `label`, then a dropdown of the limits offered, showing `shown`. Returns the
-/// limit picked, if another.
+/// A limit's line: `label`, then a dropdown of the limits offered, showing `shown`.
+///
+/// Returns the limit picked, if it's another.
 #[cfg(feature = "dev")]
 fn line(ui: &mut egui::Ui, label: &str, tip: &str, shown: Limit) -> Option<Limit> {
     let mut picked = shown;
@@ -257,8 +276,9 @@ fn keep(cx: &Context, file: &str, limit: Limit) {
     }
 }
 
-/// The limit kept in `file`: `None` if none, or, with an `engine.state` warning, if it can't be
-/// read.
+/// The limit kept in `file`.
+///
+/// `None` if none is kept. Also `None`, with an `engine.state` warning, if it can't be read.
 #[cfg(feature = "dev")]
 fn kept(cx: &Context, file: &str) -> Option<Limit> {
     let read = cx.read_state(file).and_then(|bytes| {
@@ -308,7 +328,7 @@ mod tests {
         let waited = limiter.wait(hundred);
         assert!(first.elapsed() >= Duration::from_millis(10));
         assert!(waited >= Duration::from_millis(9), "{waited:?}");
-        // Uncapped, no frame waits, nor the first after a cap comes back.
+        // Uncapped, no frame waits. Neither does the first frame after a cap comes back.
         assert_eq!(limiter.wait(None), Duration::ZERO);
         assert_eq!(limiter.wait(None), Duration::ZERO);
         assert!(limiter.wait(hundred) < Duration::from_millis(1));
@@ -354,10 +374,12 @@ mod tests {
     }
 
     /// The gear opens the settings, a line per limit: its label, and right of it a dropdown
-    /// showing it. A pick applies and is kept in that limit's own file: a rate caps, Uncapped
-    /// uncaps, and Match monitor presents at the display's rate, or caps the game at the monitor's.
-    /// In an app that embeds a game, the editor's line and the game's act apart, and the game's
-    /// render scale has a line of its own, kept in its own file.
+    /// showing it.
+    ///
+    /// A pick applies and is kept in that limit's own file. A rate caps, and Uncapped uncaps.
+    /// Match monitor presents at the display's rate, or caps the game at the monitor's. In an app
+    /// that embeds a game, the editor's line and the game's act apart. The game's render scale has
+    /// a line of its own, kept in its own file.
     #[cfg(feature = "dev")]
     #[test]
     fn the_settings_frame_rate_limits_apply_each_pick_and_keep_it() {
@@ -493,8 +515,10 @@ mod tests {
     }
 
     /// A run starts at the limits kept, else at Match monitor in an app that embeds a game and
-    /// Uncapped elsewhere. A game matching the monitor follows its refresh rate, through the
-    /// editor's sync of the same cap each frame, until another cap replaces it.
+    /// Uncapped elsewhere.
+    ///
+    /// A game matching the monitor follows its refresh rate until another cap replaces it. It
+    /// keeps following through the editor's sync of the same cap each frame.
     #[cfg(feature = "dev")]
     #[test]
     fn a_run_starts_at_the_kept_limits_and_a_game_matching_the_monitor_follows_it() {

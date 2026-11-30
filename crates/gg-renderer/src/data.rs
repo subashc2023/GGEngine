@@ -40,15 +40,17 @@ impl Viewport {
     }
 }
 
-/// What a frame drew in the game's view, as [`Renderer::drawn`] tells.
+/// What a frame drew in the game's view, reported by [`Renderer::drawn`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrawCounts {
     /// Instanced draws: one per run of consecutive draws of one mesh and shader with the same
-    /// faces. A mesh with levels of detail counts one per level its run drew at, or, if it blends
-    /// or is on the canvas, one per stretch in a row at a level. Plus one per emitter.
+    /// faces.
+    ///
+    /// A mesh with levels of detail counts one per level its run drew at. If it blends or is on
+    /// the canvas, it counts one per stretch in a row at a level instead. Each emitter adds one.
     pub draws: usize,
-    /// Meshes drawn: one per draw pushed to [`Draws`] that culling kept, and one per slot of an
-    /// emitter's ring, with a particle or not.
+    /// Meshes drawn: one per draw pushed to [`Draws`] that culling kept. Each slot of an emitter's
+    /// ring counts one too, with a particle or not.
     pub instances: usize,
     /// Their triangles at the levels drawn, culled ones included: the GPU's work.
     pub triangles: usize,
@@ -69,9 +71,9 @@ impl std::ops::AddAssign for DrawCounts {
 /// draws, a frame makes the shaders' pipelines, queues the meshes and textures to stream, writes
 /// the materials and the scene into their tables, and applies the removals.
 ///
-/// Taking moves the changes out of the registries, which go on handing out handles, so a renderer
-/// on another thread renders what they handed out before. It keeps its memory, so a frame that adds
-/// nothing allocates nothing.
+/// Taking moves the changes out of the registries. The registries go on handing out handles, so a
+/// renderer on another thread renders what they handed out before. `Uploads` keeps its memory, so
+/// a frame that adds nothing allocates nothing.
 #[derive(Default)]
 pub struct Uploads {
     pub(crate) meshes: Vec<mesh::Change>,
@@ -97,24 +99,28 @@ impl Uploads {
         self.materials.append(&mut materials.changes);
     }
 
-    /// Whether it adds or changes meshes or textures, whose uploads a frame writes before drawing.
+    /// Whether it adds or changes meshes or textures. A frame writes their uploads before drawing.
     pub fn uploads_assets(&self) -> bool {
         !self.meshes.is_empty() || !self.textures.is_empty()
     }
 
-    /// Takes what's changed in `scene` since last taken, after what it holds. A frame writes it to
-    /// the GPU before drawing the scene, so one that doesn't render leaves it for the next.
+    /// Takes what's changed in `scene` since last taken, after what it holds.
+    ///
+    /// A frame writes the changes to the GPU before drawing the scene. So a frame that doesn't
+    /// render leaves them for the next.
     pub fn take_scene(&mut self, scene: &mut Scene) {
         self.scene.append(&mut scene.changes);
     }
 }
 
-/// The default [`Settings::upload_budget`]: 16 MiB, about a millisecond over PCIe, and one staging
-/// allocation.
+/// The default [`Settings::upload_budget`]: 16 MiB. That's about a millisecond over PCIe, and one
+/// staging allocation.
 pub const DEFAULT_UPLOAD_BUDGET: u64 = 16 << 20;
 
-/// What's streaming to the GPU, as [`Renderer::streaming`] tells: `assets`, the meshes and textures
-/// queued, being copied, or copied but not yet drawable, and `bytes`, what's left to copy.
+/// What's streaming to the GPU, reported by [`Renderer::streaming`].
+///
+/// `assets` counts the meshes and textures queued, being copied, or copied but not yet drawable.
+/// `bytes` is what's left to copy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Streaming {
     pub assets: usize,
@@ -145,125 +151,155 @@ pub struct RenderData<'a> {
     /// What the view clears to, tonemapped with what it draws, and the frame around it, as it is.
     /// Linear RGBA.
     pub clear_color: [f32; 4],
-    /// How the view's HDR colors map into 0 to 1. [`Tonemapper::None`] clamps, showing that range
-    /// as drawn; the others dither against banding in the view's 8 bits.
+    /// How the view's HDR colors map into 0 to 1.
+    ///
+    /// [`Tonemapper::None`] clamps, showing that range as drawn. The others dither against banding
+    /// in the view's 8 bits.
     pub tonemapper: Tonemapper,
+    /// How the view is antialiased.
+    ///
     /// [`Antialiasing::Taa`] resolves each frame against the frames before if the last resolved the
-    /// view at its size, and from this frame alone otherwise. [`Antialiasing::Smaa`] works on each
-    /// frame alone. [`Antialiasing::None`] draws each pixel's center.
+    /// view at its size. Otherwise it resolves from only this frame. [`Antialiasing::Smaa`] works
+    /// on each frame by itself. [`Antialiasing::None`] draws each pixel's center.
     pub antialiasing: Antialiasing,
-    /// The view's pixels rendered per pixel it shows, across and down: 1 renders each; below,
-    /// fewer, down to [`MIN_RENDER_SCALE`]. Out of range clamps, and a non-finite scale is 1.
+    /// The view's pixels rendered per pixel it shows, across and down.
+    ///
+    /// 1 renders each pixel. Below 1 renders fewer, down to [`MIN_RENDER_SCALE`]. Out of range
+    /// clamps, and a non-finite scale is 1.
     ///
     /// - Everything before the canvas renders at the scaled size, then is upscaled to the view's.
     /// - The canvas, the outline, picks and the view read back keep the view's own pixels.
     /// - Antialiasing resolves at the scaled size, so its history starts afresh as the scale
     ///   changes.
     pub render_scale: f32,
-    /// What lit shading multiplies light by, unless `adaptation` adapts it. Light in physical
-    /// units, as lux and candela, times this is what the tonemapper maps. Unlit draws (sprites,
-    /// text, unlit materials) keep their colors. Shaders read it from the frame's data
-    /// ([`Shaders::add`]).
+    /// What lit shading multiplies light by, unless `adaptation` adapts it.
+    ///
+    /// Light in physical units, such as lux and candela, times this is what the tonemapper maps.
+    /// Unlit draws (sprites, text, unlit materials) keep their colors. Shaders read it from the
+    /// frame's data ([`Shaders::add`]).
     pub exposure: f32,
-    /// How the exposure adapts to what the view sees, as [`Adaptation`] says. `None` exposes every
+    /// How the exposure adapts to what the view sees: see [`Adaptation`]. `None` exposes every
     /// frame at `exposure`.
     ///
-    /// - Each frame that renders the view meters it. The frame two later reads that back as it
-    ///   begins, so none waits, and shades at the last frame's exposure moved toward the last
-    ///   metering, by how far `time` moved.
-    /// - Until a metering comes back, frames shade at `exposure`, within the bounds, then take the
-    ///   metering's at once.
-    /// - A change to the bounds, the compensation or the speeds applies in its frame. One to the
-    ///   percentiles drops earlier meterings until one made with them comes back, taken at once.
-    /// - Every reader takes the adapted exposure, shaders through the frame's data included.
+    /// - Each frame that renders the view meters it. The frame two later reads that metering back
+    ///   as it begins, so no frame waits. It shades at the last frame's exposure, moved toward the
+    ///   last metering by how far `time` moved.
+    /// - Until a metering comes back, frames shade at `exposure`, within the bounds. Then they take
+    ///   the metering's exposure at once.
+    /// - A change to the bounds, the compensation or the speeds applies in its frame. A change to
+    ///   the percentiles drops earlier meterings until one made with them comes back. That
+    ///   metering is taken at once.
+    /// - Every reader takes the adapted exposure, including shaders through the frame's data.
     ///   Antialiasing's history and the colors reflections trace against are scaled by its change.
     pub adaptation: Option<Adaptation>,
     /// Whether the view is seen from where a tool looks (the tool API's look) rather than the
-    /// game's camera. Exposure adapts apart for each, so a tool looking round a dark room doesn't
-    /// expose the game's view, or a capture of it, for the room. A frame of the game's view while a
-    /// tool looks, as a capture, takes the game's exposure as last adapted, moved toward its last
+    /// game's camera.
+    ///
+    /// Exposure adapts separately for each. So a tool looking round a dark room doesn't expose the
+    /// game's view, or a capture of it, for the room. A frame of the game's view while a tool
+    /// looks, such as a capture, takes the game's exposure as last adapted, moved toward its last
     /// metering.
     pub looked: bool,
     /// The view's time in seconds, which shaders read ([`Shaders::add`]).
     pub time: f32,
-    /// The view's lights, which shaders read ([`Shaders::add`]). Without lights or a sky, models'
-    /// materials draw unlit, by base color alone. The brightest directional light with a shadow
-    /// distance casts shadows ([`Light::shadow_distance`]). Under an image sky with a sun, its sun
-    /// lights in place of the directional lights, as [`Sky`] says.
+    /// The view's lights, which shaders read ([`Shaders::add`]).
+    ///
+    /// Without lights or a sky, models' materials draw unlit, only by base color. The brightest
+    /// directional light with a shadow distance casts shadows ([`Light::shadow_distance`]). Under
+    /// an image sky with a sun, the sky's sun lights in place of the directional lights: see
+    /// [`Sky`].
     pub lights: &'a [Light],
     /// What the view shows behind the world, in place of the clear color, and is lit by from all
-    /// around; shaders read it too. It applies from the first frame that renders the view once its
-    /// texture's slot shows its own image, which that frame prefilters, and again at each new
-    /// image. While the slot shows a stand-in, there's no sky and no sky light. A shining
-    /// directional light stands for the sky's sun, which the sky's light then leaves out ([`Sky`]).
+    /// around. Shaders read it too.
+    ///
+    /// It applies from the first frame that renders the view once its texture's slot shows its own
+    /// image, and that frame prefilters the image. It applies again at each new image. While the
+    /// slot shows a stand-in, there's no sky and no sky light. A shining directional light stands
+    /// for the sky's sun, and the sky's light then leaves the sun out ([`Sky`]).
     pub sky: Option<Sky>,
-    /// How much the view blooms, 0 (none) to 1: lerped toward a weighted mean of ever blurrier
-    /// copies, which spreads light round what's bright without adding any. A view under 32 pixels
-    /// on a side doesn't bloom.
+    /// How much the view blooms, from 0 (none) to 1.
+    ///
+    /// The view is lerped toward a weighted mean of ever blurrier copies. That spreads light round
+    /// what's bright without adding any. A view under 32 pixels on a side doesn't bloom.
     pub bloom: f32,
     /// How the view's light is graded ([`Grade`]). The identity costs nothing.
     pub grade: Grade,
     /// How ambient occlusion darkens the sky's light from all around ([`AmbientOcclusion`]).
-    /// Computed only in a frame whose view a sky lights, through a perspective, where something
-    /// opaque draws.
+    /// It's computed only in a frame where a sky lights the view through a perspective, and
+    /// something opaque draws.
     pub ambient_occlusion: Option<AmbientOcclusion>,
-    /// The view's height fog ([`Fog`]). A pass fogs what's opaque, the sky or clear color included,
-    /// from the view's depth. What blends fogs itself as it draws: models, particles, sprites,
-    /// circles and text, but not lines and grids, which are for seeing by, nor the canvas. `None`,
-    /// or fog of no density, fogs nothing.
+    /// The view's height fog ([`Fog`]).
+    ///
+    /// A pass fogs what's opaque, the sky or clear color included, from the view's depth. What
+    /// blends fogs itself as it draws: models, particles, sprites, circles and text. Lines and
+    /// grids don't, because they're for seeing by, and neither does the canvas. `None`, or fog of
+    /// no density, fogs nothing.
     pub fog: Option<Fog>,
     /// How the view reflects what it shows ([`Reflections`]), in place of the sky's specular light
-    /// on what's opaque. Traced through the view's depth against the colors the frame before kept,
-    /// antialiased. Only a frame whose view a sky lights, through a perspective, keeps colors; it
-    /// traces too if the frame before kept them at its size and something opaque draws.
+    /// on what's opaque.
+    ///
+    /// Reflections are traced through the view's depth against the colors the frame before kept,
+    /// antialiased. Only a frame where a sky lights the view through a perspective keeps colors.
+    /// Such a frame also traces if the frame before kept colors at its size and something opaque
+    /// draws.
     pub reflections: Option<Reflections>,
-    /// The atmosphere, shown behind the world in place of `sky` and lighting the view as an image
-    /// sky would, under its sun: the brightest shining directional light, the first of equals.
+    /// The atmosphere, shown behind the world in place of `sky`.
+    ///
+    /// It lights the view like an image sky would, under its sun: the brightest shining
+    /// directional light, the first of equals.
     ///
     /// - Its tables are made each frame that renders the view. Its light is prefiltered again as
-    ///   the sun turns, past a hundredth of a degree at the horizon to 1° high in the sky, or as
-    ///   the viewer rises or falls 100 m, not as the sun brightens.
+    ///   the sun turns: past a hundredth of a degree at the horizon, up to 1° high in the sky.
+    ///   It's also prefiltered again as the viewer rises or falls 100 m, but not as the sun
+    ///   brightens.
     /// - The sun's illuminance is taken outside the atmosphere. Lit shading gets it dimmed by the
-    ///   transmittance from the viewer toward the sun, and none once it's set, when it casts no
-    ///   shadows either.
+    ///   transmittance from the viewer toward the sun. Once the sun has set, lit shading gets none,
+    ///   and the sun casts no shadows either.
     /// - What it lights is hazed by its distance from the viewer, in world units, meters.
     pub atmosphere: Option<Atmosphere>,
     /// The view's depth of field ([`DepthOfField`]): blurred by circles of confusion from its
-    /// depth. Under a perspective alone, as without one there's no lens.
+    /// depth. Only under a perspective, because without one there's no lens.
     pub depth_of_field: Option<DepthOfField>,
     /// The view's motion blur ([`MotionBlur`]): blurred by how far what it shows moved since the
     /// frame before.
     pub motion_blur: Option<MotionBlur>,
     /// What a camera's lens and film do to the view ([`Lens`]). [`Lens::NONE`] costs nothing.
     pub lens: Lens,
-    /// Where the game's view shows in the frame. The meshes draw into the view's own image, at its
-    /// size, which the frame shows there under the UI, or where the main window's UI paints a
-    /// [`ViewCallback`].
+    /// Where the game's view shows in the frame.
+    ///
+    /// The meshes draw into the view's own image, at its size. The frame shows that image there
+    /// under the UI, or where the main window's UI paints a [`ViewCallback`].
     pub viewport: Viewport,
     /// What the view sees the world from.
     pub viewpoint: Viewpoint,
     /// What every position the frame draws is relative to, in `f32`, the viewpoint's included
-    /// ([`Viewpoint::relative_to`]). A point near the viewpoint keeps what's near it as precise far
-    /// from the world's origin as at it. Fog's height and the atmosphere's altitude are absolute.
+    /// ([`Viewpoint::relative_to`]).
+    ///
+    /// An origin near the viewpoint keeps what's near the viewpoint as precise far from the
+    /// world's origin as at it. Fog's height and the atmosphere's altitude are absolute.
     pub origin: DVec3,
-    /// Whether the view cut to `viewpoint` since the frame before, as a tool's look or a camera
-    /// switch does, rather than moved there. Motion blur then takes the camera as still. A game's
-    /// camera teleported isn't a cut: nothing tells the engine it jumped.
+    /// Whether the view cut to `viewpoint` since the frame before, rather than moved there.
+    ///
+    /// A tool's look or a camera switch cuts. Motion blur then treats the camera as still. A
+    /// game's camera teleported isn't a cut, because nothing tells the engine it jumped.
     pub cut: bool,
     /// The meshes, shaders and textures added, replaced or removed since a frame last took them.
     /// The frame takes them first.
     pub uploads: &'a mut Uploads,
     /// What to draw.
     pub draws: &'a Draws,
-    /// What draws after `draws` in the view's own space, as a game's UI does. Each transform takes
-    /// a draw's space to the view's pixels, from its bottom left, +Y up, at its near plane, so each
-    /// draw shows over everything before it.
+    /// What draws after `draws` in the view's own space, like a game's UI.
+    ///
+    /// Each transform takes a draw's space to the view's pixels, from its bottom left, +Y up, at
+    /// its near plane. So each draw shows over everything before it.
     pub canvas: &'a Draws,
     /// At most [`MAX_PICKS`], read and answered as [`Pick`] says.
     pub picks: &'a [Pick],
-    /// Whether the frame reads picks. One that doesn't, as one rendering another view than they
-    /// were asked of, leaves `picks` and those waiting for the next that does, and still answers
-    /// those the frame two before read.
+    /// Whether the frame reads picks.
+    ///
+    /// A frame that doesn't, such as one rendering another view than the picks were asked of,
+    /// leaves `picks` and those waiting for the next frame that does. It still answers those the
+    /// frame two before read.
     pub read_picks: bool,
     /// What the frame outlines in the view after reading the picks, if anything. It's drawn into
     /// the view's image, so the view read back shows it.
@@ -272,21 +308,24 @@ pub struct RenderData<'a> {
     pub read_view: bool,
     /// Whether the frame lists the images [`Show::Image`] finds, for [`Renderer::images`].
     pub list_images: bool,
-    /// What the view shows in place of its light, to see how it's made ([`Show`]). It's drawn
-    /// without antialiasing's jitter, and isn't metered: exposure adapts on as it did.
+    /// What the view shows in place of its light, to see how it's made ([`Show`]).
+    ///
+    /// It's drawn without antialiasing's jitter, and isn't metered: exposure goes on adapting as
+    /// it did.
     ///
     /// - A part of shading skips the passes after the view's draws (fog, depth of field, motion
-    ///   blur, bloom, grade and lens) and the sky, cleared to black. It's tonemapped only where
-    ///   it's light. The canvas draws over it.
-    /// - An image comes from a frame drawn as the game's is but for antialiasing, so those passes
-    ///   make their images. The canvas doesn't draw over it.
+    ///   blur, bloom, grade and lens). It also skips the sky, and is cleared to black. It's
+    ///   tonemapped only where it's light. The canvas draws over it.
+    /// - An image comes from a frame drawn like the game's except for antialiasing, so those
+    ///   passes make their images. The canvas doesn't draw over it.
     /// - The frames after antialias afresh, and reflect what the last frame showing the view's
     ///   light kept.
     pub show: Option<Show<'a>>,
-    /// Pixels the view shows in place of `draws`, as another process's game: each onto one of the
-    /// frame's from the top left, as far as they reach, the rest the clear color. The frame then
-    /// draws nothing in the view and answers its picks 0. Pixels to show again that no frame wrote
-    /// at their size show nothing.
+    /// Pixels the view shows in place of `draws`, such as another process's game.
+    ///
+    /// Each goes onto one of the frame's pixels from the top left, as far as they reach. The rest
+    /// is the clear color. The frame then draws nothing in the view and answers its picks 0.
+    /// Pixels to show again that no frame wrote at their size show nothing.
     pub pixels: Option<Pixels<'a>>,
 }
 
@@ -314,33 +353,39 @@ pub struct Settings<'a> {
     /// way the GPU lacks keeps the renderer from starting (`gpu.no_upload_path`).
     pub uploads: Option<UploadPath>,
     /// Draw meshlets through mesh shaders or not, rather than as the GPU can, to test or measure
-    /// each; `shaders/model.slang` says how. Mesh shaders the GPU lacks keep the renderer from
-    /// starting (`gpu.no_mesh_shaders`).
+    /// each.
+    ///
+    /// `shaders/model.slang` says how. Mesh shaders the GPU lacks keep the renderer from starting
+    /// (`gpu.no_mesh_shaders`).
     pub mesh_shaders: Option<bool>,
-    /// Trace rays through ray queries or not, rather than as the GPU can, to test each: what
-    /// [`Show::PathTraced`] needs. Ray queries the GPU lacks keep the renderer from starting
-    /// (`gpu.no_ray_query`).
+    /// Trace rays through ray queries or not, rather than as the GPU can, to test each.
+    ///
+    /// [`Show::PathTraced`] needs ray queries. Ray queries the GPU lacks keep the renderer from
+    /// starting (`gpu.no_ray_query`).
     pub ray_query: Option<bool>,
     /// Shade models' opaque and masked materials drawn by meshlets from a visibility buffer, as
-    /// `shaders/visibility.slang` says, or, to test or measure each, as everything else draws.
+    /// `shaders/visibility.slang` says. Otherwise they shade like everything else draws, to test
+    /// or measure each.
     pub visibility_buffer: bool,
-    /// Compute ambient occlusion at half the view's size or at its own, to test or measure each,
-    /// rather than by the view's size: half past 1920 by 1080 pixels, upsampled by depth.
+    /// Compute ambient occlusion at half the view's size or at its own, to test or measure each.
+    ///
+    /// Without it, the view's size decides: half past 1920 by 1080 pixels, upsampled by depth.
     pub half_size_occlusion: Option<bool>,
     /// The most bytes a frame copies to the GPU while streaming: [`DEFAULT_UPLOAD_BUDGET`] unless a
     /// test or measurement wants another.
     ///
-    /// - A frame copies parts of the queue in order while under budget, cutting the part that would
-    ///   cross it, but never below the smallest whole part (a row of a texture's level, or 16 bytes
-    ///   of a buffer), so each frame progresses.
+    /// - A frame copies parts of the queue in order while under budget. It cuts the part that would
+    ///   cross the budget, but never below the smallest whole part (a row of a texture's level, or
+    ///   16 bytes of a buffer), so each frame progresses.
     /// - Through a transfer queue, a frame that begins with two or more earlier frames' copies
-    ///   unfinished copies nothing. What's in flight stays within three frames' budgets however far
-    ///   the frames outpace the copy engine.
+    ///   unfinished copies nothing. So what's in flight stays within three frames' budgets, however
+    ///   far the frames outpace the copy engine.
     pub upload_budget: u64,
-    /// Make every pipeline through a pipeline cache holding this, if [`Renderer::pipeline_cache`]
-    /// gave it on the same GPU and driver: its pipelines are made in a fraction of the time. Other
-    /// data starts it empty, as `Device::load_pipeline_cache` says. `None` makes pipelines without
-    /// one.
+    /// Make every pipeline through a pipeline cache holding this.
+    ///
+    /// If [`Renderer::pipeline_cache`] gave it on the same GPU and driver, its pipelines are made
+    /// in a fraction of the time. Other data starts the cache empty, as
+    /// `Device::load_pipeline_cache` says. `None` makes pipelines without one.
     pub pipeline_cache: Option<&'a [u8]>,
     /// The file `pipeline_cache` was read from, which its warnings name.
     pub pipeline_cache_file: Option<&'a Path>,

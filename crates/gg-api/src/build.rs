@@ -1,8 +1,8 @@
 //! For a game's build script: the digest of the source its code is compiled from.
 //!
-//! A session's hello names the build by it and the package's digest, so that runs of one source
-//! join whatever built them, and others are refused (ARCHITECTURE.md's Networking). A game's
-//! `build.rs` is
+//! A session's hello names the build by this digest and the package's digest. Runs of one source
+//! then join each other, no matter what built them, and other runs are refused. See
+//! ARCHITECTURE.md's Networking. A game's `build.rs` is
 //!
 //! ```no_run
 //! fn main() -> Result<(), gg_api::Failure> {
@@ -10,37 +10,39 @@
 //! }
 //! ```
 //!
-//! and its `main` names the digest to its app, `.source(env!("GG_SOURCE"))`.
+//! and its `main` gives the digest to its app with `.source(env!("GG_SOURCE"))`.
 //!
 //! For a Windows target built by MSVC, it links in version info named by [`Project::name`], and the
-//! manifest's icon, if any, whose path `GG_ICON` gives `main`:
+//! manifest's icon, if any. `GG_ICON` gives `main` the icon's path:
 //! `.icon(include_bytes!(env!("GG_ICON")))`.
 //!
 //! # The digest
 //!
 //! Each file goes in by name and bytes, in name order. A name is the path from its workspace's
-//! root, `/` between parts, after `/<n>/` for the `n`th workspace outside the game's that a path
-//! dependency reaches: so an engine checkout beside a game digests alike wherever the two are. It
-//! reads:
+//! root, `/` between parts. For the `n`th workspace outside the game's that a path dependency
+//! reaches, that path comes after `/<n>/`. So an engine checkout beside a game digests the same
+//! wherever the two are. The digest reads:
 //!
-//! - of the game's package and each it reaches by a normal or build path dependency, on any target,
-//!   as `cargo metadata --no-deps` lists them: `src/` but files starting `.`, `build.rs` and
-//!   `Cargo.toml`;
+//! - `src/` except files starting `.`, then `build.rs` and `Cargo.toml`, of the game's package and
+//!   of each package it reaches by a normal or build path dependency, on any target, as
+//!   `cargo metadata --no-deps` lists them;
 //! - the game's workspace's `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and
 //!   `.cargo/config.toml`, where present, and each outside workspace's `Cargo.toml`, which its
 //!   packages inherit;
-//! - `rustc -vV` but its `host` line, the features and `CARGO_ENCODED_RUSTFLAGS`.
+//! - `rustc -vV` except its `host` line; the features; and `CARGO_ENCODED_RUSTFLAGS`.
 //!
-//! It leaves out what the simulation's bits don't depend on, as CI's reference hashes check on each
-//! platform: the workspaces' places, the target, the OS, the C and C++ compilers, and the profile's
-//! optimization and debug info (the hello's engine tells debug from release). Files outside `src/`
-//! only render, as shaders do, or are the package's assets, which the hello names apart. A crate
-//! whose simulation code comes from outside its `src/` would have to be read too. A git dependency
-//! is read through `Cargo.lock`'s commit; a `[patch]` to a path isn't, as
-//! `cargo metadata --no-deps` lists no patches.
+//! It leaves out what the simulation's bits don't depend on: the workspaces' places, the target,
+//! the OS, the C and C++ compilers, and the profile's optimization and debug info. CI's reference
+//! hashes check this on each platform. The hello's engine tells debug from release.
+//!
+//! - Files outside `src/` only render, like shaders, or are the package's assets. The hello names
+//!   the assets separately.
+//! - A crate whose simulation code comes from outside its `src/` would have to be read too.
+//! - A git dependency is read through `Cargo.lock`'s commit. A `[patch]` to a path isn't read,
+//!   because `cargo metadata --no-deps` lists no patches.
 //!
 //! For gg-engine's build script, [`check_cxx_contract`] refuses C++ flags that would let Luau's
-//! scripts give other bits on one platform than another.
+//! scripts give different bits on one platform than on another.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -57,9 +59,12 @@ mod resource;
 
 /// For a game's build script: tells cargo its source digest and, with an icon, the icon.
 ///
-/// It sets `GG_SOURCE`, the digest in 16 hex digits; reruns as any file it reads changes, the
-/// manifest and icon among them; with an icon, sets `GG_ICON`, its absolute path; and for a Windows
-/// target built by MSVC, links `gg.res`, the resource file it writes in `OUT_DIR`.
+/// It:
+///
+/// - sets `GG_SOURCE`, the digest in 16 hex digits;
+/// - reruns when any file it reads changes, the manifest and icon among them;
+/// - with an icon, sets `GG_ICON`, the icon's absolute path;
+/// - for a Windows target built by MSVC, links `gg.res`, the resource file it writes in `OUT_DIR`.
 ///
 /// # Errors
 ///
@@ -121,14 +126,15 @@ pub fn emit() -> Result<(), Failure> {
             let message = format!("can't write {}: {error}", path.display());
             Failure::new("build.write", message)
         })?;
-        // link.exe takes a resource file as it takes an object.
+        // link.exe takes a resource file the same way it takes an object.
         println!("cargo::rustc-link-arg-bins={}", path.display());
     }
     Ok(())
 }
 
-/// Checks that `png`, the icon at `path`, is a PNG of 256 by 256 pixels by its signature and header
-/// chunk, failing with `build.icon` if not.
+/// Checks that `png`, the icon at `path`, is a PNG of 256 by 256 pixels.
+///
+/// It reads only the signature and header chunk. Fails with `build.icon` if not.
 fn check_icon(path: &Path, png: &[u8]) -> Result<(), Failure> {
     const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
     let header = (png.starts_with(SIGNATURE) && png.get(12..16) == Some(b"IHDR"))
@@ -159,16 +165,20 @@ fn check_icon(path: &Path, png: &[u8]) -> Result<(), Failure> {
 /// For gg-engine's build script: checks that Luau's C++ compiles for `target` on `host` with
 /// `-ffp-contract=off`.
 ///
-/// The flag fuses no multiplication into an addition, so that scripts give the same bits
-/// everywhere. Luau's C++ is mlua's, through luau0-src and cc. `var` reads an environment variable.
+/// The flag fuses no multiplication into an addition, so scripts give the same bits everywhere.
+/// Luau's C++ is mlua's, built through luau0-src and cc. `var` reads an environment variable.
 ///
-/// The flag must come from `LUAU_CXXFLAGS`, the one variable luau0-src rebuilds Luau for; cc, its
-/// cargo metadata off, reports none of its own. cc 1.9 passes luau0-src's flags, then its own
-/// variables', a flag's last instance winning, so none of these may give another `-ffp-contract=`:
-/// `CXXFLAGS`, `HOST_CXXFLAGS` (`TARGET_CXXFLAGS` for a target other than the host), then
-/// `CXXFLAGS_` and the target, with its `-` and `.` as `_` and then as is. Each splits at
-/// whitespace, as cc does unless `CC_SHELL_ESCAPED_FLAGS` is set. A target built by MSVC passes: it
-/// takes no such flag, and fuses none by default.
+/// The flag must come from `LUAU_CXXFLAGS`, the one variable whose change makes luau0-src rebuild
+/// Luau. With its cargo metadata off, cc reports none of its own variables. cc 1.9 passes
+/// luau0-src's flags, then its own variables' flags, and a flag's last instance wins. So none of
+/// these variables, which cc passes in this order, may give another `-ffp-contract=`:
+///
+/// - `CXXFLAGS`;
+/// - `HOST_CXXFLAGS` (`TARGET_CXXFLAGS` for a target other than the host);
+/// - `CXXFLAGS_` and the target, first with its `-` and `.` as `_`, then as is.
+///
+/// Each variable splits at whitespace, as cc does unless `CC_SHELL_ESCAPED_FLAGS` is set. A target
+/// built by MSVC passes: it takes no such flag, and fuses none by default.
 ///
 /// Fails with `build.flags`, saying what to change.
 pub fn check_cxx_contract(
@@ -229,7 +239,7 @@ struct Given {
     rustc: OsString,
     dir: PathBuf,
     package: String,
-    /// As their variables name them, `CARGO_FEATURE_DEV`'s `DEV`, in order.
+    /// The features as their variables name them, such as `CARGO_FEATURE_DEV`'s `DEV`, in order.
     features: Vec<String>,
     /// `CARGO_ENCODED_RUSTFLAGS`.
     rustflags: String,
@@ -263,9 +273,9 @@ struct Dependency {
     path: Option<PathBuf>,
 }
 
-/// The digest of `given`'s package, as the module says.
+/// The digest of `given`'s package, as the module's docs describe it.
 fn source(given: &Given) -> Result<Source, Failure> {
-    // The game's workspace, then each a path dependency reaches, in that order, which numbers
+    // The game's workspace, then each workspace a path dependency reaches. This order numbers
     // their files' names.
     let mut workspaces = vec![metadata(&given.cargo, &given.dir)?];
     let mut files = BTreeMap::new();
@@ -276,7 +286,8 @@ fn source(given: &Given) -> Result<Source, Failure> {
         let message = format!("`cargo metadata` lists no package `{}`", given.package);
         return Err(Failure::new("build.metadata", message));
     };
-    // Each package to read, by its workspace's place in `workspaces` and its own in that.
+    // Each package to read, by its workspace's place in `workspaces` and its own place in that
+    // workspace.
     let mut packages = vec![(0, game)];
     while let Some((at, index)) = packages.pop() {
         let workspace = &workspaces[at];
@@ -318,7 +329,7 @@ fn source(given: &Given) -> Result<Source, Failure> {
         }
     }
     for (at, workspace) in workspaces.iter().enumerate() {
-        // The game builds with its own workspace's lock, toolchain and cargo config; an outside
+        // The game builds with its own workspace's lock, toolchain and cargo config. An outside
         // workspace adds only the `Cargo.toml` its packages inherit from.
         let names: &[&str] = if at == 0 {
             &[
@@ -357,7 +368,8 @@ fn source(given: &Given) -> Result<Source, Failure> {
     })
 }
 
-/// The place among `workspaces` of the workspace, and of its package, whose directory is `dir`.
+/// The places of the package whose directory is `dir`: its workspace's among `workspaces`, and its
+/// own in that workspace.
 fn find(workspaces: &[Metadata], dir: &Path) -> Option<(usize, usize)> {
     workspaces.iter().enumerate().find_map(|(at, workspace)| {
         let mut packages = workspace.packages.iter();
@@ -366,8 +378,9 @@ fn find(workspaces: &[Metadata], dir: &Path) -> Option<(usize, usize)> {
     })
 }
 
-/// What the `at`th workspace's file names start with: nothing for the game's, else `/<at>/`, as no
-/// path from a root starts with `/`.
+/// What the `at`th workspace's file names start with: nothing for the game's, else `/<at>/`.
+///
+/// The prefix starts with `/` because no path from a root does.
 fn prefix(at: usize) -> String {
     if at == 0 {
         String::new()
@@ -376,8 +389,9 @@ fn prefix(at: usize) -> String {
     }
 }
 
-/// The workspace of the package in `dir`, by `cargo metadata --no-deps`, which resolves no
-/// dependency, so it needs no network and takes no lock a build holds.
+/// The workspace of the package in `dir`, by `cargo metadata --no-deps`.
+///
+/// `--no-deps` resolves no dependency, so it needs no network and takes no lock a build holds.
 fn metadata(cargo: &OsStr, dir: &Path) -> Result<Metadata, Failure> {
     let failed = |why: String| {
         let message = format!("can't list the workspace's packages, `cargo metadata`: {why}");
@@ -403,8 +417,9 @@ fn metadata(cargo: &OsStr, dir: &Path) -> Result<Metadata, Failure> {
     serde_json::from_slice(&output.stdout).map_err(|error| failed(error.to_string()))
 }
 
-/// Adds each file under `dir` but those starting `.` to `files`, named by `prefix` and
-/// [`relative`].
+/// Adds each file under `dir` to `files`, except those starting `.`.
+///
+/// Each file is named by `prefix` and [`relative`].
 fn read_dir(
     root: &Path,
     prefix: &str,
@@ -443,7 +458,7 @@ fn relative(root: &Path, path: &Path) -> Result<String, Failure> {
     Ok(parts.join("/"))
 }
 
-/// `rustc -vV`'s answer (release, commit, LLVM's) but its `host` line, which names the OS.
+/// `rustc -vV`'s answer (release, commit, LLVM's) except its `host` line, which names the OS.
 fn toolchain(rustc: &OsStr) -> Result<String, Failure> {
     let failed = |why: String| {
         let message = format!("can't ask {} its version: {why}", rustc.display());
@@ -471,7 +486,7 @@ fn unreadable(path: &Path, error: &std::io::Error) -> Failure {
     )
 }
 
-/// FNV-1a's 64 bits: small, and the same on every platform, as the digest must be.
+/// FNV-1a's 64 bits: small, and the same on every platform, because the digest must be.
 struct Fnv(u64);
 
 impl Fnv {
@@ -479,7 +494,7 @@ impl Fnv {
         Self(0xcbf2_9ce4_8422_2325)
     }
 
-    /// `bytes`, after their length, so that the parts' boundaries are digested too.
+    /// Digests `bytes` after their length, so the parts' boundaries are digested too.
     fn part(&mut self, bytes: &[u8]) {
         let len = (bytes.len() as u64).to_le_bytes();
         for &byte in len.iter().chain(bytes) {
@@ -492,8 +507,10 @@ impl Fnv {
 mod tests {
     use super::*;
 
-    /// A workspace at `root`: `game`, built by a script, depends by path on `lib` and on
-    /// `../engine`'s `front`, which depends on `core`, and on `tested` in its tests alone.
+    /// A workspace at `root`, where `game` is built by a script.
+    ///
+    /// `game` depends by path on `lib` and on `../engine`'s `front`, and only in its tests on
+    /// `tested`. `front` depends on `core`.
     fn workspace(root: &Path) {
         let manifest = |name: &str, more: &str| {
             format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{more}")
@@ -612,7 +629,7 @@ mod tests {
             fs::write(there.join(path), text).unwrap();
             assert_eq!(ours.digest, digest(&there), "{path}");
         }
-        // What it is.
+        // What it is compiled from.
         let mut seen = vec![ours.digest];
         for (path, text) in [
             ("lib/src/deep/more.rs", "pub fn more() {}\n"),
@@ -637,7 +654,7 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
-    /// A PNG's signature and header, of `width` by `height` pixels, as far as an icon is checked.
+    /// A PNG's signature and header, of `width` by `height` pixels: all an icon check reads.
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
         png.extend(width.to_be_bytes());
@@ -689,17 +706,17 @@ mod tests {
         );
         assert!(on_linux(&[luau]));
         assert!(on_linux(&[luau, ("CXXFLAGS", "-O3 -march=native")]));
-        // Luau doesn't build again as cc's variables change.
+        // Luau doesn't build again when cc's variables change.
         assert!(!on_linux(&[(underscored, off)]));
         let undone = "-ffp-contract=off -ffp-contract=on";
         assert!(!on_linux(&[("LUAU_CXXFLAGS", undone)]));
-        // cc's variables, after Luau's, the last instance winning.
+        // cc's variables come after Luau's, and the last instance wins.
         for name in ["CXXFLAGS", "HOST_CXXFLAGS", underscored, dashed] {
             assert!(!on_linux(&[luau, (name, fast)]), "{name}");
         }
         assert!(on_linux(&[luau, ("CXXFLAGS", fast), (dashed, off)]));
         assert!(!on_linux(&[luau, ("CXXFLAGS", off), (dashed, fast)]));
-        // `TARGET_CXXFLAGS` for another target than the host's, `HOST_CXXFLAGS` for its own.
+        // `TARGET_CXXFLAGS` applies to a target other than the host, `HOST_CXXFLAGS` to the host.
         assert!(on_linux(&[luau, ("TARGET_CXXFLAGS", fast)]));
         let mac = "aarch64-apple-darwin";
         assert!(check(mac, linux, &[luau, ("TARGET_CXXFLAGS", fast)]).is_err());

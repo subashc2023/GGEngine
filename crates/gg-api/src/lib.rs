@@ -1,4 +1,4 @@
-//! The tool API's protocol, which a game's development build serves and tools speak
+//! The tool API's protocol: a game's development build serves it, and tools speak it
 //! (ARCHITECTURE.md's Agents and tools).
 //!
 //! Also here: the session file ([`Session`]), the view's shared memory ([`view`]), a [`Client`],
@@ -8,21 +8,31 @@
 //!
 //! # Wire
 //!
-//! Lines of JSON over TCP on the loopback, at most [`MAX_LINE`] bytes each. A request is
-//! `{"id":1,"method":"step","params":{"ticks":2}}`, `params` left out for none; its answer
-//! `{"id":1,"result":...}` or `{"id":1,"error":{"code":...,"message":...}}` ([`Failure`]; codes are
-//! stable dotted names, such as `ecs.no_entity`). The first request is [`Hello`]. The session file
-//! names the protocol's revision, [`PROTOCOL`]. A request given a `key` ([`Request::key`]) is done
-//! once: sent again with it, as after `api.timeout`, it gets the first one's answer, or fails with
-//! `api.forgotten` if the game no longer keeps it.
+//! Requests and answers are lines of JSON over TCP on the loopback, at most [`MAX_LINE`] bytes
+//! each.
+//!
+//! - A request is `{"id":1,"method":"step","params":{"ticks":2}}`. `params` is left out for none.
+//! - Its answer is `{"id":1,"result":...}` or `{"id":1,"error":{"code":...,"message":...}}`
+//!   ([`Failure`]). Codes are stable dotted names, such as `ecs.no_entity`.
+//! - The first request is [`Hello`].
+//! - The session file names the protocol's revision, [`PROTOCOL`].
+//! - A request given a `key` ([`Request::key`]) is done once. Sent again with that key, as after
+//!   `api.timeout`, it gets the first request's answer. It fails with `api.forgotten` if the game
+//!   no longer keeps that answer.
 //!
 //! # Entities
 //!
-//! Where a request takes an entity (`entity`, `get`, `save_prefab`, `pick`'s `within`, `cast`'s
-//! `exclude`, `project`'s `entity`, and the `id` and `parent` of [`Operation`]s), its value is an
-//! ID or a name. Text of 16 hex digits is an ID. Any other is the `Name` of the one entity that
-//! has it, else the request fails with `ecs.no_entity`, naming the text, for none, or
-//! `ecs.ambiguous_name`, listing their IDs, for several. The IDs a request makes (`create`'s `id`, `duplicate`'s `copies`) are IDs alone.
+//! Where a request takes an entity, its value is an ID or a name.
+//!
+//! These take an entity: `entity`, `get`, `save_prefab`, `pick`'s `within`, `cast`'s `exclude`,
+//! `project`'s `entity`, and the `id` and `parent` of [`Operation`]s.
+//!
+//! - Text of 16 hex digits is an ID.
+//! - Any other text is the `Name` of the one entity that has it. The request fails with
+//!   `ecs.no_entity`, naming the text, if no entity has it. It fails with `ecs.ambiguous_name`,
+//!   listing their IDs, if several have it.
+//!
+//! The IDs a request makes (`create`'s `id`, `duplicate`'s `copies`) are only IDs.
 //!
 //! # Methods
 //!
@@ -69,42 +79,48 @@
 //! ## Notes
 //!
 //! - `ping`: answers at once, even while the main thread is busy.
-//! - `play`, `stop`: nothing in the state already held.
+//! - `play`, `stop`: each does nothing in the state it already holds.
 //!
-//!   `stop` freezes the world as edited (frames run no ticks; only edits, scene files' saves and
-//!   `scene`'s `open` and `new` change it) until `play`, which plays a copy in its place, from its
-//!   ticks. Authors' edits and scene files' saves while the copy plays apply to both worlds, the
-//!   copy's IDs with them; its ticks change the copy alone. Stopping the copy restores the world as
-//!   edited at its ticks, with those edits, its scene files as last applied, and the authors' logs,
-//!   which `undo` steps back through again. What the copy's ticks made goes and the IDs they drew
-//!   are drawn again. The world as edited refuses edits of what those ticks made, and takes no edit
-//!   once they change scene; the game warns `play.not_kept` for each.
+//!   `stop` freezes the world as edited until `play`. While stopped, frames run no ticks. Only
+//!   edits, scene files' saves and `scene`'s `open` and `new` change the world as edited. `play`
+//!   plays a copy in its place, from its ticks.
 //!
-//!   A project's game that can stop starts playing a copy of the world its layers attached. Any
-//!   other plays from its start, with no world as edited: `stop` stops it where it is, and that
-//!   world is the world as edited from then on. Its ticks change the world `unsaved` compares, so
-//!   `unsaved` is true once physics moves a body; [`Status::edited`] is never set by ticks.
+//!   Authors' edits and scene files' saves while the copy plays apply to both worlds, the copy's
+//!   IDs with them. The copy's ticks change only the copy. Stopping the copy restores the world as
+//!   edited at its ticks. The world keeps those edits, its scene files as last applied, and the
+//!   authors' logs, and `undo` steps back through those logs again. What the copy's ticks made
+//!   goes, and the IDs those ticks drew are drawn again. The world as edited refuses edits of what
+//!   those ticks made. It takes no edit once those ticks change scene. The game warns
+//!   `play.not_kept` for each refusal.
 //!
-//!   `stop` fails waiting `step`s with `api.stopped`, and itself with `api.no_stop` in a recorded
-//!   run or a lockstep peer, which play from start to end.
-//! - `step`: runs ticks, pausing the simulation; answers after them. `api.stopped` while stopped.
-//! - `scene`: opens, saves or empties the open scene: the scene file the game started in or opened
-//!   since ([`Status::scene`]).
+//!   A project's game that can stop starts by playing a copy of the world its layers attached. Any
+//!   other game plays from its start, with no world as edited. `stop` stops that game where it is,
+//!   and that world is the world as edited from then on. Its ticks change the world `unsaved`
+//!   compares, so `unsaved` is true once physics moves a body. Ticks never set
+//!   [`Status::edited`].
 //!
-//!   It owns the entities its file held as last applied and clients' creates and duplicates since,
-//!   never the game's code's. `open` replaces them with a scene file's and watches the file; `new`
-//!   deletes them, leaving it untitled; `save` writes them to its file or to `path`, which becomes
-//!   its file (the watch applies nothing for that).
+//!   `stop` fails waiting `step`s with `api.stopped`. `stop` itself fails with `api.no_stop` in a
+//!   recorded run or a lockstep peer, because those play from start to end.
+//! - `step`: runs ticks, pausing the simulation, and answers after them. Fails with `api.stopped`
+//!   while stopped.
+//! - `scene`: opens, saves or empties the open scene. The open scene is the scene file the game
+//!   started in or opened since ([`Status::scene`]).
 //!
-//!   In a world of cells their entities are the scene's too: `save` writes each streamed root, with
-//!   what's under it, to its cell's file, each that would change, and the rest to the world's file;
-//!   `new` and `open` delete them and empty the cells. While stopped, cells come in around the
-//!   look's viewpoint, and an edited one stays in until saved. A cell's file saved on disk applies
-//!   to its cell as the scene's does.
+//!   The scene owns the entities its file held as last applied, and clients' creates and
+//!   duplicates since. It never owns the game's code's entities. `open` replaces them with a scene
+//!   file's entities and watches the file. `new` deletes them, leaving the scene untitled. `save`
+//!   writes them to its file or to `path`, which becomes its file. The watch applies nothing for
+//!   that write.
 //!
-//!   Each acts on the world as edited: `save` writes it while a copy plays; `open` and `new` stop
-//!   the copy first and play a copy of what they leave, and can't be undone: every author's edits
-//!   start afresh, as after a restore.
+//!   In a world of cells, the cells' entities are the scene's too. `save` writes each streamed
+//!   root, with what's under it, to its cell's file, for each file that would change. It writes the
+//!   rest to the world's file. `new` and `open` delete the cells' entities and empty the cells.
+//!   While stopped, cells come in around the look's viewpoint, and an edited cell stays in until
+//!   saved. A cell's file saved on disk applies to its cell, like the scene's file does.
+//!
+//!   Each acts on the world as edited. `save` writes it while a copy plays. `open` and `new` stop
+//!   the copy first, then play a copy of what they leave. They can't be undone: every author's
+//!   edits start afresh, as after a restore.
 //!
 //!   `path` is absolute or from the asset root ([`Status::scene`]), in a project scene folder,
 //!   ending `.ron`. Fails with:
@@ -116,54 +132,59 @@
 //!   - `scene.changed`: `save` while the file, or a cell's file it would write, differs from what
 //!     the game last applied (an edit to it isn't lost);
 //!   - `scene.cell_out`: `save` while a streamed root stands in a cell whose file hasn't come in,
-//!     as one refused or a root just moved there (its entities would be lost);
+//!     such as a refused cell or one a root just moved to. Its entities would be lost;
 //!   - `api.no_scene`: a lockstep peer, and `open` and `new` in a recorded run;
-//!   - and as loading or saving a scene fails, as `scene.file` or `scene.outside`.
-//! - `capture`: writes the view as a PNG once a frame renders it. `api.bad_params` for an image
-//!   name `look` refuses.
-//! - `frames`: captures frames of the view in a row, none skipped. One asked while another captures
-//!   waits, and so does a `capture` that shows otherwise. Fails with:
-//!   - `api.bad_params`: as `capture` and `look` would for its `show` and viewpoints; a `dir` that
-//!     isn't an absolute path to a directory; a `count` of 0 or past [`MOST_FRAMES`]; a `rect` of
-//!     no area; frames past [`MOST_FRAMES_BYTES`] of pixels;
-//!   - `api.no_view`: a frame without a view, with none of the `rect`, or that doesn't render, as
-//!     while a window resizes (which would break the row);
+//!   - and the codes loading or saving a scene fails with, such as `scene.file` or
+//!     `scene.outside`.
+//! - `capture`: writes the view as a PNG once a frame renders it. Fails with `api.bad_params` for
+//!   an image name that `look` refuses.
+//! - `frames`: captures frames of the view in a row, none skipped. A `frames` asked while another
+//!   captures waits. So does a `capture` that shows otherwise. Fails with:
+//!   - `api.bad_params`: what `capture` and `look` would refuse for its `show` and viewpoints; a
+//!     `dir` that isn't an absolute path to a directory; a `count` of 0 or past [`MOST_FRAMES`]; a
+//!     `rect` of no area; frames past [`MOST_FRAMES_BYTES`] of pixels;
+//!   - `api.no_view`: a frame without a view, without any of the `rect`, or that doesn't render,
+//!     as while a window resizes. Such a frame would break the row;
 //!   - `api.capture_file`: a PNG it can't write.
-//! - `view`: has the game publish each frame's view, from the next, into the memory a client made
-//!   with [`view::Reader`], in place of any before; `null` stops. `api.view` if the memory can't be
-//!   opened. A run `--embedded` renders at the memory's size and runs a frame once the client has
-//!   taken the last; another publishes at its own size, while it fits.
-//! - `input`: hands the game's layers the events in order, as its window would, as the frame
-//!   starts, after each [`InputEvent::Wait`]'s ticks. It fails with:
+//! - `view`: has the game publish each frame's view, from the next frame on, into the memory a
+//!   client made with [`view::Reader`]. That memory replaces any before it; `null` stops. Fails
+//!   with `api.view` if the memory can't be opened. A run `--embedded` renders at the memory's
+//!   size, and runs a frame once the client has taken the last. Another run publishes at its own
+//!   size, while it fits.
+//! - `input`: hands the game's layers the events in order, like its window would. It hands them as
+//!   the frame starts, after each [`InputEvent::Wait`]'s ticks. It fails with:
 //!   - `api.bad_params`: a key `code` doesn't name, a stick past 1 from rest, a trigger outside 0
-//!     to 1, or waits and `hold` past 10,000 ticks together; `api.stopped` for either while
+//!     to 1, or waits and `hold` past 10,000 ticks together. `api.stopped`: waits or `hold` while
 //!     stopped;
-//!   - `api.no_action`, naming the actions, for an [`InputEvent::Action`] no layer binds;
-//!     `api.bad_params` for its value of another kind than the action's, or that none of its
-//!     bindings gives. Every action is checked before any event is handed, and read again as
+//!   - `api.no_action`, naming the actions: an [`InputEvent::Action`] no layer binds.
+//!     `api.bad_params`: its value is of another kind than the action's, or none of its bindings
+//!     gives that value. Every action is checked before any event is handed, and read again as
 //!     it's handed;
-//!   - as `project` does for an [`InputEvent::Aim`]'s entity or point, and `api.unseen` where the
-//!     view doesn't show its point as it's handed. Events after it aren't handed, and a `hold` lets go
-//!     of what those before it left down.
-//! - `actions`: the actions the layers bind, by name, with their bindings and what each does, and
-//!   the controls they read apart from them, as each layer's `Layer::actions` gives them. A client
-//!   learns the game's controls without reading its code, and sets actions by name.
-//! - `press`: clicks a UI's button or widget at the middle of what shows of it, through `input`, as
-//!   a player would. A button presses, a toggle flips, a drop-down opens or closes its options, a
-//!   text field takes the focus and the caret, and a slider takes its middle value. Then it runs
-//!   `ticks` ticks, if given, as a held `input` does. It fails, clicking nothing, with:
+//!   - the codes `project` fails with for an [`InputEvent::Aim`]'s entity or point. `api.unseen`:
+//!     the view doesn't show its point as it's handed. Events after it aren't handed, and a `hold`
+//!     lets go of what the events before it left down.
+//! - `actions`: lists the actions the layers bind, by name, with their bindings and what each
+//!   does. It also lists the controls the layers read apart from actions. Each layer's
+//!   `Layer::actions` gives them. A client learns the game's controls without reading its code,
+//!   and sets actions by name.
+//! - `press`: clicks a UI's button or widget at the middle of its visible part, through `input`,
+//!   like a player would. A button presses, a toggle flips, a drop-down opens or closes its
+//!   options, a text field takes the focus and the caret, and a slider takes its middle value.
+//!   Then it runs `ticks` ticks, if given, like a held `input` does. It fails, clicking nothing,
+//!   with:
 //!   - `ui.no_ui`: no UI of the name `ui` gives;
 //!   - `ui.no_node`: no node of the name, in `ui` if given;
 //!   - `ui.ambiguous_node`: nodes of the name in several UIs, without `ui`;
 //!   - `ui.wrong_kind`: a node that's no button or widget;
 //!   - `ui.disabled`: a disabled node;
-//!   - `ui.hidden`: a node that doesn't show, it or a node above hidden, or that its lists, its
-//!     clipping containers or the view's edges hide;
+//!   - `ui.hidden`: a node that doesn't show. The node or a node above it is hidden, or its lists,
+//!     its clipping containers or the view's edges hide it;
 //!   - `ui.no_input`: a node of a UI that takes no input, or that the last frame didn't draw;
-//!   - `api.bad_params`: `ticks` of 0 or past 10,000; `api.stopped` for `ticks` while stopped.
-//! - `look`: sets parts of the look, the view settings clients share, until a client changes it or
-//!   the run ends; the last setter of a part wins. Set as a frame starts, which draws with it; `{}`
-//!   or no params answers the look as it is. `api.bad_params`, saying why, for:
+//!   - `api.bad_params`: `ticks` of 0 or past 10,000. `api.stopped`: `ticks` while stopped.
+//! - `look`: sets parts of the look, the view settings clients share. A part holds until a client
+//!   changes it or the run ends, and the last setter of a part wins. A part is set as a frame
+//!   starts, and that frame draws with it. `{}` or no params answers the look as it is. Fails with
+//!   `api.bad_params`, saying why, for:
 //!   - a viewpoint that isn't finite, whose rotation doesn't normalize, or whose projection can't
 //!     project ([`Projection`]);
 //!   - an outline with an ID that isn't 16 hex digits, a color that isn't finite, or a width that
@@ -171,102 +192,121 @@
 //!   - an image name that's empty or past [`MOST_IMAGE_NAME`] bytes.
 //!
 //!   Not refused: an outline that outlines nothing, an image name the frame doesn't make.
-//! - `pick`: the entity the view shows at a pixel as shown (the look among it), in the frame that
-//!   reads it, about four frames on. `api.bad_params` for a `within` that isn't 16 hex digits.
-//!   What the game draws over the world, as a crosshair on its canvas, shows on top: `null` there.
-//! - `cast`, `project`: answer at once, from the viewpoint and view the last frame drew, as the
-//!   game's `Context::ray` reads them; `cast` sees the colliders as the last tick left them. Both
-//!   fail with `api.no_view` before a frame has drawn the view, and in replays. `cast` sees 3D
-//!   colliders, and 2D ones in the plane z = 0. `project` fails with `api.bad_params` for neither
-//!   or both of `entity` and `point`, or a point that isn't finite.
-//! - `images`: the images [`Shown::Image`] names that the next frame that renders makes, by debug
-//!   name, with what each holds and its size, in the frame's order. They follow the look: with the
-//!   light drawn or an image shown, every pass's but antialiasing's, which a frame showing an image
-//!   doesn't make; with a part of shading, none after the view's passes.
-//! - `entities`: with `fields`, each entity's values of them, as `get` reads one. Fails with
-//!   `reflect.unknown_type` for a field's type that no component has, and as `get` does for a path
-//!   that a listed entity's component lacks.
-//! - `entity` answers an object of `id`, `name`, `parent`, `children`, `components`
-//!   (`{"Transform":{...},...}`), `space` (`{"matrix":[...],"rotation":[...]}`) and `touching`,
-//!   and `bounds`, `box` and `instance` where they apply:
-//!   - `name`, as [`Listed`] has it; `components`, in their types' registration order;
-//!   - `space`: where its `Transform`'s space sits in the world as the last tick left it, as its
-//!     parent's pose, 16 floats column by column, and a rotation, `[x, y, z, w]`, without the
-//!     parent's scales; the identity for a root. Floats are written as a value's are;
-//!   - `bounds`: a [`Sphere`], `{"center":[x,y,z],"radius":r}`, round what the entity and those
-//!     under it draw, as the last tick left them: meshes, sprites and circles, not text, particles,
-//!     lines or a mesh of unknown extent. Absent where nothing draws;
-//!   - `box`: a [`Box3`], `{"min":[x,y,z],"max":[x,y,z]}`, the box along the world's axes round
-//!     the same, closer than `bounds` round a long wall or a scaled sprite;
+//! - `pick`: answers the entity the view shows at a pixel as shown (the look among it). The answer
+//!   comes from the frame that reads the pixel, about four frames on. Fails with `api.bad_params`
+//!   for a `within` that isn't 16 hex digits. What the game draws over the world, such as a
+//!   crosshair on its canvas, shows on top: `pick` answers `null` there.
+//! - `cast`, `project`: answer at once, from the viewpoint and view the last frame drew, like the
+//!   game's `Context::ray` reads them. `cast` sees the colliders as the last tick left them. It
+//!   sees 3D colliders, and 2D ones in the plane z = 0. Both fail with `api.no_view` before a frame
+//!   has drawn the view, and in replays. `project` fails with `api.bad_params` for neither or both
+//!   of `entity` and `point`, or a point that isn't finite.
+//! - `images`: lists the images [`Shown::Image`] names that the next rendering frame makes. Each
+//!   comes by debug name, with what it holds and its size, in the frame's order. They follow the
+//!   look. With the light drawn or an image shown, they are every pass's images except
+//!   antialiasing's. A frame showing an image doesn't make antialiasing's. With a part of shading,
+//!   there are none after the view's passes.
+//! - `entities`: with `fields`, answers each entity's values of them, as `get` reads one. Fails
+//!   with `reflect.unknown_type` for a field's type that no component has. Fails as `get` does for
+//!   a path that a listed entity's component lacks.
+//! - `entity` answers an object with `id`, `name`, `parent`, `children`, `components`
+//!   (`{"Transform":{...},...}`), `space` (`{"matrix":[...],"rotation":[...]}`) and `touching`.
+//!   It also has `bounds`, `box` and `instance` where they apply:
+//!   - `name`: as [`Listed`] has it. `components`: in their types' registration order;
+//!   - `space`: where its `Transform`'s space sits in the world, as the last tick left it. That is
+//!     the parent's pose, as 16 floats column by column, and a rotation, `[x, y, z, w]`, without
+//!     the parent's scales. It's the identity for a root. Floats are written like a value's are;
+//!   - `bounds`: a [`Sphere`], `{"center":[x,y,z],"radius":r}`, around what the entity and those
+//!     under it draw, as the last tick left them. It covers meshes, sprites and circles. It doesn't
+//!     cover text, particles, lines or a mesh of unknown extent. Absent where nothing draws;
+//!   - `box`: a [`Box3`], `{"min":[x,y,z],"max":[x,y,z]}`, the box along the world's axes around
+//!     the same things. It's closer than `bounds` around a long wall or a scaled sprite;
 //!   - `touching` ([`Touching`]): the entities its colliders touched at the last step of physics,
-//!     as the game's `World::contacts` has them, and those a character hit as it moved (one
-//!     standing still hits nothing, not even its floor);
+//!     like the game's `World::contacts` has them. It also lists those a character hit as it
+//!     moved. A character standing still hits nothing, not even its floor;
 //!   - `instance` ([`Instanced`]), for an instance's entity: what differs from its prefab, as a
-//!     scene saves it. Reading it parses the prefab's text, changing nothing.
-//! - `types`: the component types and the descriptions of the types they hold, by which values are
-//!   read and written and a client draws and checks them, as the Inspector does. A description
-//!   changes as a script declaring it reloads with other fields, or a rebuilt game describes it
-//!   otherwise; the revision changes with each, so a client reads them again as `entities`'
-//!   revision moves on.
+//!     scene saves it. Reading it parses the prefab's text and changes nothing.
+//! - `types`: lists the component types and the descriptions of the types they hold. Values are
+//!   read and written by these descriptions, and a client draws and checks values by them, like
+//!   the Inspector does. A description changes when a script declaring it reloads with other
+//!   fields, or when a rebuilt game describes it otherwise. The revision changes with each, so a
+//!   client reads the types again when `entities`' revision moves on.
 //! - `cells`: in a world whose `Cells` cut it into scene files that come in around its viewers
-//!   (gg-engine's `cells` module): which are in, coming, kept, refused or filed; the viewers, the
-//!   look's viewpoint among them while stopped; and which `scene`'s `save` would write.
-//! - `assets`: a page of the textures, models, fonts, prefabs and UIs under the asset root, with
-//!   their ID files' IDs ([`asset::Meta`]). It answers once the game has looked at the root since
-//!   it asked, or at once from its last look while frames pause, so an asset added or renamed since
-//!   is listed. A run that writes ID files (a game alone or a lockstep host serving the API) has by
-//!   then written each missing one, moved beside its file each that a rename left behind, and
-//!   renamed each misnamed, as it does as it starts and watches the root. An asset's `problem` says what's wrong with its ID
-//!   file:
-//!   - `asset.no_id`: none, in a run that writes none, a lockstep joiner: its host writes it, as a
-//!     game alone does;
-//!   - `asset.bad_meta`: one that doesn't read; fix it, or remove it for a fresh one;
-//!   - `asset.meta_case`: one whose name differs from `<file>.meta` in case or Unicode form
-//!     alone, in a run that writes no ID files or couldn't rename it; rename it;
-//!   - `asset.duplicate_id`: one holding the ID another asset has this run, as a copy's does, or
-//!     none while another ID file holds its ID. From the next run the first asset by path whose ID
-//!     file holds the ID has it, as the message says; another goes without until its file is
-//!     removed, after which a run writes it a fresh one: remove a copy's ID file, not the
-//!     original's;
-//!   - `asset.id_changed`: one changed since the run read it; the run keeps its ID until it ends;
+//!   (gg-engine's `cells` module), it answers:
+//!   - which cells are in, coming, kept, refused or filed;
+//!   - the viewers, with the look's viewpoint among them while stopped;
+//!   - which cells `scene`'s `save` would write.
+//! - `assets`: answers a page of the textures, models, fonts, prefabs and UIs under the asset root,
+//!   with their ID files' IDs ([`asset::Meta`]).
+//!
+//!   It answers once the game has looked at the root since the request. While frames pause, it
+//!   answers at once from its last look. So an asset added or renamed since is listed. A run that
+//!   writes ID files (a game on its own, or a lockstep host serving the API) has by then written
+//!   each missing ID file. It has moved each ID file a rename left behind to beside its asset's
+//!   file, and renamed each misnamed one. The run does the same as it starts and as it watches the
+//!   root. An asset's `problem` says what's wrong with its ID file:
+//!   - `asset.no_id`: none, in a run that writes none, such as a lockstep joiner. Its host writes
+//!     it, like a game on its own does;
+//!   - `asset.bad_meta`: one that doesn't read. Fix it, or remove it for a fresh one;
+//!   - `asset.meta_case`: one whose name differs from `<file>.meta` only in case or Unicode form,
+//!     in a run that writes no ID files or couldn't rename it. Rename it;
+//!   - `asset.duplicate_id`: one holding the ID another asset has this run, as a copy's ID file
+//!     does. Or none, while another ID file holds its ID. From the next run, the first asset by
+//!     path whose ID file holds the ID has it, as the message says. Another asset goes without an
+//!     ID until its ID file is removed, and then a run writes it a fresh one. Remove a copy's ID
+//!     file, not the original's;
+//!   - `asset.id_changed`: one changed since the run read it. The run keeps its ID until it ends;
 //!   - `asset.unwritten`: one the run couldn't write, saying why.
 //!
 //!   An orphan is an ID file left behind, as by a rename the game couldn't pair with its file, as
-//!   one made with an edit: it goes beside its asset, named for it, or is deleted. `engine.no_root`
-//!   in a game with no asset root; `asset.unlisted` if the root can't be listed.
-//! - `ui`: each UI the layers added (ARCHITECTURE.md's Events and layers), its nodes laid out for
-//!   the view, so a client checks a layout as data. Changes nothing but a layout whose tree, texts
-//!   or view changed since a frame drew it, which it lays out again. `press` clicks a node by name.
-//! - `snapshot`: saves the whole world as a file a run given `--restore` starts from. A stopped
-//!   game's file records that it's stopped; one taken while a copy plays saves the world as edited
-//!   too, so a restored run goes on as it was, paused if it was. `api.not_ticked` before the first
-//!   tick of a game playing from its start, which applies what the layers queued as they started.
+//!   one made with an edit: it goes beside its asset, named for it, or is deleted. Fails with
+//!   `engine.no_root` in a game with no asset root, and with `asset.unlisted` if the root can't be
+//!   listed.
+//! - `ui`: lists each UI the layers added (ARCHITECTURE.md's Events and layers), with its nodes
+//!   laid out for the view, so a client checks a layout as data. It changes nothing, except that it
+//!   lays out again a layout whose tree, texts or view changed since a frame drew it. `press`
+//!   clicks a node by name.
+//! - `snapshot`: saves the whole world as a file that a run given `--restore` starts from. A
+//!   stopped game's file records that it's stopped. A snapshot taken while a copy plays saves the
+//!   world as edited too, so a restored run goes on as it was, paused if it was. Fails with
+//!   `api.not_ticked` before the first tick of a game playing from its start. That first tick
+//!   applies what the layers queued as they started.
 //! - `patch`: applies, between ticks, a patch of the game's code that `dx tools hotpatch` built for
-//!   its process. `api.bad_params` if the table's library, `lib`, isn't an absolute path.
-//!   `api.patch` if the build can't take patches ([`Session::aslr_reference`]), the table's
-//!   reference is past where `main` is (it isn't for this process), the library doesn't load, or it
-//!   isn't a patch of the build, as one exporting no `main` isn't. With `restart`, the game
-//!   restarts in place with the patch ([`Patch::restart`]), keeping its process, window and
-//!   connections. `api.restart`, changing nothing, if it can't: it doesn't name the function that
-//!   builds it, or it's recorded, sync-tested, embedded, a rollback peer, a server or a client
-//!   ([`Session::cold`]). A lockstep peer offers it as a patch: it restarts before the tick its
-//!   host picks, as its peer does, writing the snapshot then, and answers once restarted. Once its
-//!   layers have ended, a failure ends the game, answering `api.restart_failed`; the snapshot holds
-//!   its world. Requests waiting on frames or input as it restarts are answered `api.restarted`.
-//! - `apply`: applies an edit, [`Operation`]s that undo and redo together, as the frame starts,
-//!   between ticks. All or none: it fails with the code of the first refused, such as
-//!   `ecs.no_entity`, which names it.
-//! - `save_prefab`: saves an entity and its descendants as a new prefab and links the entity to it,
-//!   as the client's edit. The file is `path`, absolute or from the asset root, in a folder
-//!   [`asset::scan`] reaches, ending `.prefab`. Without one, it's in `prefabs/` under the root,
-//!   which it makes, named after the entity's `Name` in at most 64 lowercase letters, digits and
-//!   `_`, or `prefab`, then `-2`, `-3` and so on while a file of that name or its ID file is there.
-//!   It's written whole, over nothing, with its ID file, as the game writes an asset's. Each prefab
-//!   entity's ID is the one the instance rooted at the entity mixes to the entity's ID, so linking,
-//!   which `undo` unlinks, changes no entity's ID nor anything a scene saves but the link. The
-//!   prefab root's `Transform` is the identity, the instance's own being the entity's. `undo`
-//!   leaves the file. While a copy plays, it saves the entities as the world as edited has them,
-//!   where it has the entity, and the link passes through to it. Fails, writing nothing, with:
+//!   its process.
+//!
+//!   It fails with `api.bad_params` if the table's library, `lib`, isn't an absolute path. It fails
+//!   with `api.patch` if:
+//!   - the build can't take patches ([`Session::aslr_reference`]);
+//!   - the table's reference is past where `main` is (the table isn't for this process);
+//!   - the library doesn't load;
+//!   - the library isn't a patch of the build, as one exporting no `main` isn't.
+//!
+//!   With `restart`, the game restarts in place with the patch ([`Patch::restart`]), keeping its
+//!   process, window and connections. It fails with `api.restart`, changing nothing, if it can't
+//!   restart: the game doesn't name the function that builds it, or the run is recorded,
+//!   sync-tested, embedded, a rollback peer, a server or a client ([`Session::cold`]). A lockstep
+//!   peer offers the restart as a patch. It restarts before the tick its host picks, like its peer
+//!   does, writes the snapshot then, and answers once restarted. A failure once its layers have
+//!   ended ends the game and answers `api.restart_failed`; the snapshot holds its world. Requests
+//!   waiting on frames or input as it restarts are answered `api.restarted`.
+//! - `apply`: applies an edit as the frame starts, between ticks. An edit is [`Operation`]s that
+//!   undo and redo together. All or none: it fails with the code of the first operation refused,
+//!   such as `ecs.no_entity`, which names it.
+//! - `save_prefab`: saves an entity and its descendants as a new prefab, and links the entity to
+//!   it as the client's edit.
+//!
+//!   The file is `path`, absolute or from the asset root, in a folder [`asset::scan`] reaches,
+//!   ending `.prefab`. Without a path, the file goes in `prefabs/` under the root, which it makes.
+//!   It's named after the entity's `Name` in at most 64 lowercase letters, digits and `_`, or
+//!   `prefab`. Then `-2`, `-3` and so on follow while a file of that name or its ID file is there.
+//!   It's written whole, over nothing, with its ID file, like the game writes an asset's.
+//!
+//!   Each prefab entity's ID is the one the instance rooted at the entity mixes to the entity's
+//!   ID. So linking changes no entity's ID, and nothing a scene saves except the link. `undo`
+//!   unlinks, and leaves the file. The prefab root's `Transform` is the identity; the instance's
+//!   own `Transform` is the entity's. While a copy plays, it saves the entities as the world as
+//!   edited has them, where it has the entity, and the link passes through to it. Fails, writing
+//!   nothing, with:
 //!   - `engine.no_root`: no asset root;
 //!   - `api.no_scene`: a game run from its package or networked, as `scene`'s `save` does;
 //!   - `ecs.no_entity`: an ID or name no living entity has; `ecs.ambiguous_name`: a name several
@@ -274,85 +314,101 @@
 //!   - `ecs.prefab_entity`: an entity an instance's prefab gives; `scene.prefab_variant`: an
 //!     instance's root; `ecs.model_node`: a model's node;
 //!   - `asset.outside_root`: a path outside the asset root, whose folder isn't there, or that the
-//!     scan skips ([`asset::reached`]), as in a folder starting `.`, a `target` or a top-level
-//!     `tests`;
-//!   - `asset.exists`: a path where a file is, or the ID file of one deleted, whose ID scenes may
-//!     name;
+//!     scan skips ([`asset::reached`]), such as one in a folder starting `.`, a `target` or a
+//!     top-level `tests`;
+//!   - `asset.exists`: a path where a file is, or where the ID file of a deleted file is. Scenes
+//!     may name that ID;
 //!   - `engine.bad_prefab`: a prefab's text over 16 MiB, which no load reads;
-//!   - and as saving a scene of the entity fails, as `scene.outside` for one that refers outside
-//!     its subtree.
-//! - `undo`, `redo`: undo an author's last edit, the client's own by default or one its name gives:
-//!   a scene file's path, or `inspector` for the game's own Inspector; or redo the last it undid.
-//!   `null` for none. An edit the world refuses to undo or redo, as when an entity it changed is
-//!   gone, fails and is dropped. One that would change what another author set since fails and
-//!   stays (`ops.overwrites`): `force` puts its values back over the other's. What the game's
+//!   - and the codes saving a scene of the entity fails with, such as `scene.outside` for an
+//!     entity that refers outside its subtree.
+//! - `undo`, `redo`: `undo` undoes an author's last edit. The author is the client by default, or
+//!   the one its name gives: a scene file's path, or `inspector` for the game's own Inspector.
+//!   `redo` redoes the last edit it undid. Each answers `null` for none.
+//!
+//!   An edit the world refuses to undo or redo fails and is dropped, as when an entity it changed
+//!   is gone. An edit that would change what another author set since fails and stays
+//!   (`ops.overwrites`). `force` puts its values back over the other author's. What the game's
 //!   ticks changed refuses nothing.
-//! - `logs`: events of the game's JSON log, of the last it keeps, at most 10,000 and 8 MiB of
-//!   lines. A `from` given with another run's `run`, as a client following the logs across a
-//!   restart gives, reads from the oldest kept, so it misses nothing it can still have.
-//! - `note`: has the game log an event the client gives, so those following its logs learn what the
-//!   client knows, as `gg run` tells of a failed patch or rebuild. `api.bad_params` for a code that
-//!   isn't a stable code's shape, a dotted name such as `gg.patch_failed`, or is past
-//!   [`MOST_NOTE_CODE`] bytes; an empty message; a message or fields past [`MOST_NOTE`] bytes.
-//! - `quit`: the run ends cleanly, as when its window closes, without asking its layers, which may
-//!   keep a window open. Requests the main thread takes after a `quit`, or a `snapshot` with
-//!   `quit`, fail with `api.quitting`, applying nothing.
+//! - `logs`: answers events of the game's JSON log, of the last it keeps: at most 10,000 events and
+//!   8 MiB of lines. A `from` given with another run's `run` reads from the oldest kept, so it
+//!   misses nothing it can still have. A client following the logs across a restart gives such a
+//!   `from`.
+//! - `note`: has the game log an event the client gives. Those following its logs learn what the
+//!   client knows, as when `gg run` tells of a failed patch or rebuild. Fails with
+//!   `api.bad_params` for a code that isn't a stable code's shape (a dotted name such as
+//!   `gg.patch_failed`) or is past [`MOST_NOTE_CODE`] bytes; an empty message; or a message or
+//!   fields past [`MOST_NOTE`] bytes.
+//! - `quit`: ends the run cleanly, like when its window closes. It doesn't ask its layers, which
+//!   may keep a window open. Requests the main thread takes after a `quit`, or after a `snapshot`
+//!   with `quit`, fail with `api.quitting` and apply nothing.
 //! - `debug`: debugs the game's Luau scripts (ARCHITECTURE.md's Game code). A stopped script holds
-//!   the main thread inside its tick, and with it the frames and the requests the main thread
-//!   answers, until a `debug` has it go on. `script.not_stopped` for a continue or a step while
-//!   none has stopped; `api.bad_params` for an empty path, a line of 0, or a wait past 10,000.
+//!   the main thread inside its tick until a `debug` has it go on. So it holds the frames and the
+//!   requests the main thread answers too. Fails with `script.not_stopped` for a continue or a step
+//!   while no script has stopped. Fails with `api.bad_params` for an empty path, a line of 0, or a
+//!   wait past 10,000.
 //!
 //! # Threads
 //!
-//! The main thread answers all but `hello`, `ping`, `logs`, `note` and `debug` as a frame starts,
-//! those that came before it, the rest as the next starts. The run's first frame answers none: they
-//! wait for the second, after the layers' first update and UI. While the window is minimized and no
-//! frames run, it answers between frames, but `step`, `capture`, `frames`, `pick`, `images`, and
-//! an `input` or `press` that runs ticks, which need frames, fail with `api.paused`. While a file
-//! dialog or Windows' window menu holds the main thread, or a script has stopped, they wait.
+//! The main thread answers all requests except `hello`, `ping`, `logs`, `note` and `debug`.
+//!
+//! - It answers them as a frame starts: those that came before that frame then, and the rest as
+//!   the next frame starts.
+//! - The run's first frame answers none. They wait for the second, after the layers' first update
+//!   and UI.
+//! - While the window is minimized and no frames run, it answers between frames. Requests that need
+//!   frames fail with `api.paused` then: `step`, `capture`, `frames`, `pick`, `images`, and an
+//!   `input` or `press` that runs ticks.
+//! - Requests wait while a file dialog or Windows' window menu holds the main thread, or while a
+//!   script has stopped.
 //!
 //! The connection's own thread answers `hello`, `ping`, `logs`, `note` and `debug` as it reads
-//! them, so a `logs` or `debug` that waits holds up the connection's later requests: follow the
+//! them. So a `logs` or `debug` that waits holds up the connection's later requests. Follow the
 //! logs, or wait for a script, on a connection of its own. At most [`MOST_IN_FLIGHT`] requests are
-//! in flight, so a `ping` behind as many that wait for the main thread waits too.
+//! in flight, so a `ping` behind that many requests waiting for the main thread waits too.
 //!
 //! # Grants
 //!
-//! A connection is kept to what its `hello` grants ([`Hello::grant`]), every capability without
-//! one. A request beyond it fails with `api.ungranted`, naming the capability. Besides the table's
-//! `needs`:
+//! A connection is kept to what its `hello` grants ([`Hello::grant`]). A `hello` without a grant
+//! grants every capability. A request beyond the grant fails with `api.ungranted`, naming the
+//! capability. Besides the table's `needs`:
 //!
-//! - `get` needs `read` of its component's type; `apply`, `write` of the type each `set`, `add`,
-//!   `remove` and `revert` names, and of the whole world for any other operation;
-//! - `pick` and `cast` name their entity only with `read` of `Name` too; `project` of an entity
+//! - `get` needs `read` of its component's type. `apply` needs `write` of the type each `set`,
+//!   `add`, `remove` and `revert` names, and `write` of the whole world for any other operation;
+//! - `pick` and `cast` name their entity only with `read` of `Name` too. `project` of an entity
 //!   needs `read` too;
-//! - a `capture` or a `snapshot` given a path needs `files` too, and a `snapshot` with `quit`,
+//! - a `capture` or a `snapshot` given a path needs `files` too. A `snapshot` with `quit` needs
 //!   `quit` too.
 //!
 //! # Values
 //!
-//! JSON by kind:
+//! Values are JSON, by kind:
 //!
-//! - a number, a string, a `bool`;
-//! - a vector or a quaternion, an array of numbers, `[x, y, z, w]` for a quaternion;
-//! - a float that isn't finite, the string `inf`, `-inf` or `NaN`;
-//! - an entity, its ID, a string of 16 hex digits, or `null` if it isn't alive;
-//! - a texture, its asset ID where its file has one, such as `5f3c9a1e07b2d846`, a model's image
-//!   the model's and its place, such as `5f3c9a1e07b2d846#0`, or else its path, such as
-//!   `assets/logo.png`, or `null` for none; a model, a font or a prefab likewise;
-//! - an option, `null` or its value; a list, an array;
-//! - a struct, an object of its fields in order, a tuple struct's named `0`, `1` and so on;
-//! - an enum's variant, its name as a string, or for a variant with fields an object of one key,
-//!   its name, holding an object of the fields;
-//! - what reflection doesn't read, such as a `MeshDraw`, the string `(opaque)`.
+//! - a number, a string, a `bool`: as is;
+//! - a vector or a quaternion: an array of numbers, `[x, y, z, w]` for a quaternion;
+//! - a float that isn't finite: the string `inf`, `-inf` or `NaN`;
+//! - an entity: its ID, a string of 16 hex digits, or `null` if it isn't alive;
+//! - a texture: its asset ID where its file has one, such as `5f3c9a1e07b2d846`. A model's image
+//!   is the model's ID and its place, such as `5f3c9a1e07b2d846#0`. Otherwise it's its path, such
+//!   as `assets/logo.png`, or `null` for none. A model, a font or a prefab likewise;
+//! - an option: `null` or its value. A list: an array;
+//! - a struct: an object of its fields in order. A tuple struct's fields are named `0`, `1` and so
+//!   on;
+//! - an enum's variant: its name as a string. A variant with fields is an object of one key, its
+//!   name, holding an object of the fields;
+//! - what reflection doesn't read, such as a `MeshDraw`: the string `(opaque)`.
 //!
-//! A value given, as an operation's, is read alike, by the type of the field it goes in, as a
-//! component's description gives it. It also takes an integer where a float goes; a texture, a
-//! model, a font or a prefab by name or by a path to its file, which the game loads from under its
-//! asset root if it hasn't, a model's image with its model; an entity by a living one's ID, or
-//! `null` for none; and a struct or a variant's fields missing a field, which takes its default, as
-//! in a scene. A tuple struct or variant of one field also takes that field's value bare, as
-//! `"Name": "Hero"` for `{"0": "Hero"}`: an object given for one is its field's value, unless it's
+//! A value given, such as an operation's, is read the same way. It's read by the type of the field
+//! it goes in, as a component's description gives it. A given value also takes:
+//!
+//! - an integer where a float goes;
+//! - a texture, a model, a font or a prefab by name or by a path to its file. The game loads it
+//!   from under its asset root if it hasn't. A model's image loads with its model;
+//! - an entity by a living one's ID, or `null` for none;
+//! - a struct or a variant's fields missing a field. The missing field takes its default, as in a
+//!   scene.
+//!
+//! A tuple struct or variant of one field also takes that field's value bare, as
+//! `"Name": "Hero"` for `{"0": "Hero"}`. An object given for one is its field's value, unless it's
 //! empty or has the key `0`. What's opaque is kept as it is, or made as the type's own is, as an
 //! `(opaque)` that a create or an add gives says.
 
@@ -381,37 +437,46 @@ use serde_json::value::RawValue;
 pub use fetch::Fetch;
 pub use project::{Project, UNBUILT};
 
-/// The most bytes a line may have, its line break aside: past it the reader drops the connection.
+/// The most bytes a line may have, not counting its line break.
+///
+/// Past it, the reader drops the connection.
 pub const MAX_LINE: usize = 16 << 20;
 
 /// The most requests a connection has in flight, read and not yet answered.
 ///
-/// Past it the game reads no more until an answer is written: TCP holds back a client that outpaces
-/// the answers, instead of the game holding requests in memory. [`Client`] has one at a time.
+/// Past it, the game reads no more until an answer is written. TCP then holds back a client that
+/// outpaces the answers, instead of the game holding requests in memory. [`Client`] has one at a
+/// time.
 pub const MOST_IN_FLIGHT: usize = 16;
 
-/// The most bytes of a connection's first line, its `hello`, line break aside: past it the game
-/// closes the connection unanswered.
+/// The most bytes of a connection's first line, its `hello`, not counting the line break.
 ///
-/// The request's fields with the largest `id` take under 100, the token 32, a grant of every
-/// capability by name under 100: over 3.8 KiB is left for the client's name and the component types
-/// a grant names.
+/// Past it, the game closes the connection unanswered. The request's fields with the largest `id`
+/// take under 100, the token 32, and a grant of every capability by name under 100. Over 3.8 KiB is
+/// left for the client's name and the component types a grant names.
 pub const MAX_HELLO: usize = 4 << 10;
 
 /// The revision of what `gg` and a game's engine rely on of each other.
 ///
-/// The session file names it ([`Session::protocol`]); `gg` warns of a game whose isn't its own
-/// (`gg.protocol`). Bump it for a change after which an older `gg` would misread a game, a game it,
-/// or either be refused: a method, parameter, answer or session-file field, or error code, renamed,
-/// removed or changed in meaning; a required parameter added; a change to the flags `gg` starts a
-/// game with or the snapshot files it reads. Adding a method or an optional field needs none.
+/// The session file names it ([`Session::protocol`]). `gg` warns of a game whose revision isn't its
+/// own (`gg.protocol`).
+///
+/// Bump it for a change after which an older `gg` would misread a game, a game would misread it, or
+/// either would be refused:
+///
+/// - a method, parameter, answer or session-file field, or error code, renamed, removed or changed
+///   in meaning;
+/// - a required parameter added;
+/// - a change to the flags `gg` starts a game with, or to the snapshot files it reads.
+///
+/// Adding a method or an optional field needs no bump.
 pub const PROTOCOL: u32 = 1;
 
 /// A running game's session file: where it serves the API.
 ///
-/// Its development build writes it in `sessions` beside its executable as the API starts, and
-/// removes it as the run ends; one a crash or kill leaves names an address that refuses
-/// connections. Only the game's user can read it: mode 0600 on Unix, a DACL for its owner alone on
+/// The game's development build writes it in `sessions` beside its executable as the API starts,
+/// and removes it as the run ends. A file a crash or kill leaves names an address that refuses
+/// connections. Only the game's user can read it: mode 0600 on Unix, a DACL for only its owner on
 /// Windows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -420,37 +485,49 @@ pub struct Session {
     pub pid: u32,
     /// On the loopback.
     pub address: SocketAddr,
-    /// What `hello` gives, so that only processes that can read the file, the user's own, talk to
-    /// it.
+    /// What `hello` gives.
+    ///
+    /// Only processes that can read the file, the user's own, can then talk to the game.
     pub token: String,
     /// The run's JSON log, unless it couldn't be created.
     pub log: Option<PathBuf>,
     /// The engine's version and build, such as `0.1.0 debug`.
     pub engine: String,
-    /// Where `main` is in the process, which `dx tools hotpatch` builds a patch against
-    /// (`--aslr-reference`); the OS loads the executable elsewhere each run. 0 in a build that
-    /// can't take patches: one exporting no `main` (cargo's for Windows or Linux), or without debug
-    /// assertions, which subsecond needs to look a patch up. cargo's macOS debug build exports
-    /// `main`, but only patches of `dx build --fat-binary`'s build suit it.
+    /// Where `main` is in the process.
+    ///
+    /// `dx tools hotpatch` builds a patch against it (`--aslr-reference`), because the OS loads the
+    /// executable elsewhere each run. It's 0 in a build that can't take patches:
+    ///
+    /// - one exporting no `main` (cargo's for Windows or Linux);
+    /// - one without debug assertions, which subsecond needs to look a patch up.
+    ///
+    /// cargo's macOS debug build exports `main`, but only patches of `dx build --fat-binary`'s
+    /// build suit it.
     pub aslr_reference: u64,
-    /// Its player in a lockstep session, 0 for the host and 1 for the joiner; `None` for a game
-    /// alone, or from an engine older than lockstep.
+    /// Its player in a lockstep session: 0 for the host and 1 for the joiner.
+    ///
+    /// `None` for a game on its own, or from an engine older than lockstep.
     #[serde(default)]
     pub player: Option<u8>,
-    /// The project manifest's path, as the game named it, by which tools inside the project reach
-    /// it; `None` for an app that isn't a project, or from an engine older than projects.
+    /// The project manifest's path, as the game named it.
+    ///
+    /// Tools inside the project reach the manifest by it. `None` for an app that isn't a project,
+    /// or from an engine older than projects.
     #[serde(default)]
     pub project: Option<PathBuf>,
     /// The [`PROTOCOL`] the game's engine was built with; `None` from an engine older than it.
     #[serde(default)]
     pub protocol: Option<u32>,
-    /// Whether the game names the function that builds it (`App::hot`), so a `patch` can restart
-    /// it in place ([`Patch::restart`]), and its flags let it: a lockstep peer's do, with its
-    /// peer. False from an engine older than it.
+    /// Whether a `patch` can restart the game in place ([`Patch::restart`]).
+    ///
+    /// It can when the game names the function that builds it (`App::hot`) and its flags let it. A
+    /// lockstep peer's flags do, with its peer. False from an engine older than this field.
     #[serde(default)]
     pub hot: bool,
     /// Why a game that names that function can't restart in place, if it can't, as for a rollback
-    /// peer: what `gg run` tells as it rebuilds instead. `None` from an engine older than it.
+    /// peer.
+    ///
+    /// `gg run` tells it as it rebuilds instead. `None` from an engine older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cold: Option<String>,
 }
@@ -461,8 +538,10 @@ impl Session {
         exe_dir.join("sessions")
     }
 
-    /// The session file's name for app `app` in process `pid`, such as `sandbox-1234.json`: the
-    /// app's name in lower case, each character but ASCII letters and digits a `-`, as its log's.
+    /// The session file's name for app `app` in process `pid`, such as `sandbox-1234.json`.
+    ///
+    /// The app's name is in lower case, with each character except ASCII letters and digits made a
+    /// `-`, like its log's name.
     pub fn file_name(app: &str, pid: u32) -> String {
         let app: String = app
             .chars()
@@ -477,8 +556,10 @@ impl Session {
         format!("{app}-{pid}.json")
     }
 
-    /// The sessions whose files are in `dir`, with their paths, in name order; none if `dir` can't
-    /// be read. A file that isn't a session's is skipped, as one being written is.
+    /// The sessions whose files are in `dir`, with their paths, in name order.
+    ///
+    /// None if `dir` can't be read. A file that isn't a session's is skipped, as one being written
+    /// is.
     pub fn list(dir: &Path) -> Vec<(PathBuf, Self)> {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
@@ -506,14 +587,17 @@ pub struct Request {
     /// `null`, and left out, for a method that takes nothing.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
-    /// Makes sending it again safe: a request of the same method and key as one the game already
-    /// took, from any client, gets that one's answer, when it comes, and isn't done again. The game
-    /// keeps the last [`KEPT_KEYS`] answered, and every one under way, until it starts again
-    /// ([`Welcome::keys`]).
+    /// Makes sending the request again safe.
+    ///
+    /// A request of the same method and key as one the game already took, from any client, gets
+    /// that one's answer when it comes, and isn't done again. The game keeps the last
+    /// [`KEPT_KEYS`] answered, and every one under way, until it starts again ([`Welcome::keys`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// Whether it's sent again, with its `key`: then it's done only as an answer kept, and fails
-    /// with `api.forgotten`, doing nothing, for a key the game no longer keeps.
+    /// Whether the request is sent again, with its `key`.
+    ///
+    /// Then it's done only as an answer kept. It fails with `api.forgotten`, doing nothing, for a
+    /// key the game no longer keeps.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub again: bool,
 }
@@ -525,7 +609,7 @@ pub const KEPT_KEYS: usize = 64;
 #[derive(Debug, Deserialize)]
 pub struct Answer {
     pub id: u64,
-    /// The result's JSON, as the game wrote it, `null` too, as an `undo` with nothing to undo
+    /// The result's JSON, as the game wrote it, including `null`, as an `undo` with nothing to undo
     /// answers.
     #[serde(default, deserialize_with = "present")]
     pub result: Option<Box<RawValue>>,
@@ -533,7 +617,7 @@ pub struct Answer {
     pub error: Option<Failure>,
 }
 
-/// A field that's there, whatever its JSON, `null` too, which an `Option` would take for none.
+/// A field that's there, at any JSON, including `null`, which an `Option` would treat as none.
 fn present<'de, D, T>(json: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -553,8 +637,10 @@ pub fn answer_line(id: u64, answer: Result<&str, &Failure>) -> String {
     }
 }
 
-/// Reads a line without its `\n` or `\r\n`; `None` once the stream ends, even partway through a
-/// line, as a connection cut short does.
+/// Reads a line without its `\n` or `\r\n`.
+///
+/// Returns `None` once the stream ends, even partway through a line, as a connection cut short
+/// does.
 ///
 /// Fails with `InvalidData` for a line of more than [`MAX_LINE`] bytes, or one that isn't UTF-8.
 pub fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
@@ -609,15 +695,18 @@ impl std::error::Error for Failure {}
 #[serde(deny_unknown_fields)]
 pub struct Hello {
     pub token: String,
-    /// The client, author of the connection's edits, which its `undo` and `redo` step through;
-    /// `api` without one. Connections of one name share them: a client undoes its own edits across
-    /// connections, as each of `gg`'s commands does.
+    /// The client: the author of the connection's edits, which its `undo` and `redo` step through.
+    ///
+    /// It's `api` without one. Connections of one name share their edits, so a client undoes its
+    /// own edits across connections, as each of `gg`'s commands does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
-    /// The capabilities the connection is kept to ([Grants](crate#grants)): `read` and `write` of
-    /// the whole world or of one component type, as `read:Shard`, and `play`, `input`, `view`,
-    /// `scene`, `snapshot`, `debug`, `patch`, `files`, `note` and `quit`; every one without it. An
-    /// unknown capability fails the `hello` with `grant.unknown`, closing the connection.
+    /// The capabilities the connection is kept to ([Grants](crate#grants)).
+    ///
+    /// They are `read` and `write` of the whole world or of one component type, as `read:Shard`,
+    /// and `play`, `input`, `view`, `scene`, `snapshot`, `debug`, `patch`, `files`, `note` and
+    /// `quit`. Without the field, the connection has every one. An unknown capability fails the
+    /// `hello` with `grant.unknown`, closing the connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<Vec<String>>,
 }
@@ -631,96 +720,125 @@ pub struct Welcome {
     pub engine: String,
     /// As [`Session::log`].
     pub log: Option<PathBuf>,
-    /// Whether it does a request with a [`Request::key`] once; a game of an older engine, without
-    /// the field, ignores keys.
+    /// Whether the game does a request with a [`Request::key`] once.
+    ///
+    /// A game of an older engine, without the field, ignores keys.
     #[serde(default)]
     pub keys: bool,
 }
 
 /// What `ping` answers: frames run, and why frames are paused.
 ///
-/// `frames` stops counting if the main thread hangs. `waiting`: `minimized`, while the main window
-/// has no area; `dialog`, while a file dialog is open; `menu`, while Windows' window menu is;
-/// `loading`, while it loads a scene file or assets, or uploads new ones to the GPU, if nothing
-/// else holds; `breakpoint`, while a script has stopped (`debug`), which comes first as it holds
-/// the main thread whatever else frames wait for.
+/// `frames` stops counting if the main thread hangs. `waiting` is one of:
+///
+/// - `minimized`: while the main window has no area;
+/// - `dialog`: while a file dialog is open;
+/// - `menu`: while Windows' window menu is open;
+/// - `loading`: while the game loads a scene file or assets, or uploads new ones to the GPU, if
+///   nothing else holds;
+/// - `breakpoint`: while a script has stopped (`debug`). It comes first, because it holds the main
+///   thread no matter what else frames wait for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pulse {
     pub frames: u64,
     pub waiting: Option<String>,
 }
 
-/// What `status`, `pause`, `resume`, `play`, `stop`, `step` and a held `input` answer: the game as
-/// the answering frame starts.
+/// The game as the answering frame starts.
+///
+/// `status`, `pause`, `resume`, `play`, `stop`, `step` and a held `input` answer it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
-    /// The ticks run, which number the next. After a `stop` that brings back the world as edited,
-    /// that world's, so they may go back.
+    /// The ticks run, which number the next tick.
+    ///
+    /// After a `stop` that brings back the world as edited, they are that world's ticks, so they
+    /// may go back.
     pub ticks: u64,
     /// As `pause` and `step` leave it, across `stop` and `play`.
     pub paused: bool,
-    /// As `stop` and `--stopped` leave it: the world is the world as edited, which no tick
-    /// changes, until `play`. False from an engine older than `stop`.
+    /// As `stop` and `--stopped` leave it: the world is the world as edited until `play`.
+    ///
+    /// No tick changes the world as edited. False from an engine older than `stop`.
     #[serde(default)]
     pub stopped: bool,
     pub frames: u64,
     /// The world's living entities.
     pub entities: usize,
-    /// The view's width and height in pixels, as the last frame handed it to the renderer; `None`
-    /// while it had no area.
+    /// The view's width and height in pixels, as the last frame handed it to the renderer.
+    ///
+    /// `None` while the view had no area.
     pub view: Option<[u32; 2]>,
-    /// The open scene's file from the asset root, such as `scenes/arena.ron`: what `scene` acts
-    /// on, of the world as edited. `None` while untitled, as after `new`, in a game that isn't a
-    /// project's, and from an engine older than `scene`.
+    /// The open scene's file from the asset root, such as `scenes/arena.ron`.
+    ///
+    /// It's what `scene` acts on, of the world as edited. `None` while untitled, as after `new`, in
+    /// a game that isn't a project's, and from an engine older than `scene`.
     #[serde(default)]
     pub scene: Option<String>,
     /// Whether the open scene, in the world as edited, differs from its file as `save` would write
-    /// it, or, untitled, holds entities. False from an engine older than `scene`. For a game
-    /// playing from its start, without a copy, see `stop`.
+    /// it.
+    ///
+    /// An untitled scene is unsaved when it holds entities. False from an engine older than
+    /// `scene`. For a game playing from its start, without a copy, see `stop`.
     #[serde(default)]
     pub unsaved: bool,
-    /// Whether an author's edit (`apply`, `append`, `amend`, `undo` or `redo`, from a client or the
-    /// Inspector) has applied to the world as edited since the open scene was last saved, opened or
-    /// made new, or its own file's save applied. Ticks, scripts' reloads and other scene files'
-    /// saves don't set it. A playing copy's edit passes through to the world as edited, setting it
-    /// there; a snapshot keeps it, as across `gg run`'s restarts. An undo back to the saved state
-    /// leaves it true. False from an engine older than it.
+    /// Whether an author's edit has applied to the world as edited since the open scene was last
+    /// saved, opened or made new, or its own file's save applied.
+    ///
+    /// - An author's edit is `apply`, `append`, `amend`, `undo` or `redo`, from a client or the
+    ///   Inspector.
+    /// - Ticks, scripts' reloads and other scene files' saves don't set it.
+    /// - A playing copy's edit passes through to the world as edited, setting it there.
+    /// - A snapshot keeps it, as across `gg run`'s restarts.
+    /// - An undo back to the saved state leaves it true.
+    ///
+    /// False from an engine older than this field.
     #[serde(default)]
     pub edited: bool,
-    /// In a world of cells (`Cells` cuts it into scene files that come in around its viewers and go
-    /// out as they leave): how many are in, and how many out keep what they held. `None` where
-    /// cells never came in, and from an engine older than cells.
+    /// In a world of cells: how many cells are in, and how many out keep what they held.
+    ///
+    /// `Cells` cuts the world into scene files that come in around its viewers and go out as they
+    /// leave. `None` where cells never came in, and from an engine older than cells.
     #[serde(default)]
     pub cells: Option<CellCounts>,
     /// Whether the game's layers want the cursor grabbed, as for looking about with the mouse.
-    /// A grabbed cursor sends raw `motion`, not `cursor` moves. Headless runs, which have no
-    /// cursor, report what layers want. False from an engine older than it.
+    ///
+    /// A grabbed cursor sends raw `motion`, not `cursor` moves. Headless runs have no cursor, and
+    /// report what layers want. False from an engine older than this field.
     #[serde(default)]
     pub cursor_grabbed: bool,
-    /// When the game last looked at the scene, script and asset files it watches (UI files,
-    /// prefabs, textures, models...), in ms since the Unix epoch, as `gg run`'s file gives times.
-    /// Each saved before then has applied, or warned why not; a lockstep host's applies at a tick
-    /// it offers. `None` before a look, in a game that watches none, and from an engine older than
-    /// it.
+    /// When the game last looked at the scene, script and asset files it watches, in ms since the
+    /// Unix epoch.
+    ///
+    /// The files include UI files, prefabs, textures, models... Times are as `gg run`'s file gives
+    /// them. Each file saved before then has applied, or warned why not. A lockstep host's file
+    /// applies at a tick the host offers. `None` before a look, in a game that watches none, and
+    /// from an engine older than this field.
     #[serde(default)]
     pub files_looked: Option<u64>,
-    /// What the API's `input`s hold down, as [`Handed::held`] names it. Left out when nothing is,
-    /// and from an engine older than it.
+    /// What the API's `input`s hold down, as [`Handed::held`] names it.
+    ///
+    /// Left out when nothing is held, and from an engine older than this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
 }
 
 /// What `input` without a wait or `hold` answers: what the API's inputs hold down once its events
-/// are handed. Each list is left out when empty, so nothing held answers `{}`.
+/// are handed.
+///
+/// Each list is left out when empty, so nothing held answers `{}`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handed {
     /// Each key, button, stick and trigger the API's `input`s pressed or moved and left so, in
-    /// the order pressed: a key by its `code`, as `KeyR`; `mouse left`; `pad 0 south`;
+    /// the order pressed.
+    ///
+    /// Names are: a key by its `code`, as `KeyR`; `mouse left`; `pad 0 south`;
     /// `pad 0 left stick`; `pad 0 right trigger`. An action's press is its binding's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
-    /// The events' presses of what was down already, named alike, which changed nothing: a layer
-    /// sees no press without a release before it, as `{"action":{"name":"Jump","value":0}}` gives.
+    /// The events' presses of what was down already, named the same way. They changed nothing.
+    ///
+    /// A layer sees no press without a release before it, as
+    /// `{"action":{"name":"Jump","value":0}}` gives.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub already_down: Vec<String>,
 }
@@ -741,10 +859,12 @@ pub struct CellList {
 
 /// A world of cells, as `cells` reads it.
 ///
-/// `entity` is the one whose `Cells` it streams by; `folder`, from the asset root, and `size`, a
-/// cell's side; `viewers`, each entity's with a `Viewer` and, while the game is stopped, the look's
-/// viewpoint; and `cells`, each in, coming in, keeping what it held, refused, holding a streamed
-/// root or filed in the folder, ordered by x, then y, then z.
+/// - `entity`: the entity whose `Cells` the world streams by.
+/// - `folder`: from the asset root.
+/// - `size`: a cell's side.
+/// - `viewers`: each entity's with a `Viewer` and, while the game is stopped, the look's viewpoint.
+/// - `cells`: each cell in, coming in, keeping what it held, refused, holding a streamed root or
+///   filed in the folder. They're ordered by x, then y, then z.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorldCells {
     pub entity: String,
@@ -754,8 +874,9 @@ pub struct WorldCells {
     pub cells: Vec<CellAt>,
 }
 
-/// A viewer: its entity's ID, `None` for the look's viewpoint; where it is, as the last tick left
-/// it; and how far from it cells come in.
+/// A viewer: its entity's ID, where it is, and how far from it cells come in.
+///
+/// The ID is `None` for the look's viewpoint. Where it is, is as the last tick left it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewerAt {
     pub entity: Option<String>,
@@ -765,11 +886,12 @@ pub struct ViewerAt {
 
 /// A cell of a world's cells.
 ///
-/// `cell` is its place on the grid, as its file's name has it, `3_0_-2` for `[3, 0, -2]`; `file`,
-/// whether the folder holds its file, as last listed, else the game's code `made` it; `in`,
-/// `coming` in as the next tick starts, or `refused` while a viewer is near; `kept`, the scene
-/// texts it keeps, out, of what it held; `roots`, the streamed roots in it; and `unsaved`, whether
-/// `scene`'s `save` would write its file, or is refused it.
+/// - `cell`: its place on the grid, as its file's name has it, `3_0_-2` for `[3, 0, -2]`.
+/// - `file`: whether the folder holds its file, as last listed. Else the game's code `made` it.
+/// - `in`, `coming` in as the next tick starts, or `refused` while a viewer is near.
+/// - `kept`: the scene texts it keeps, while out, of what it held.
+/// - `roots`: the streamed roots in it.
+/// - `unsaved`: whether `scene`'s `save` would write its file, or is refused it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellAt {
     pub cell: [i32; 3],
@@ -784,8 +906,10 @@ pub struct CellAt {
     pub unsaved: bool,
 }
 
-/// What `scene` takes: the action; the file to open or save as, absolute or from the asset root;
-/// and, for `open` and `new`, whether to discard unsaved edits.
+/// What `scene` takes: the action, the file, and whether to discard unsaved edits.
+///
+/// The file is the one to open or save as, absolute or from the asset root. `discard` is for
+/// `open` and `new`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
@@ -804,11 +928,11 @@ pub enum SceneAction {
     New,
 }
 
-/// What `step` takes: the ticks to run, 1 by default and at most 10,000, a frame's worth each
-/// frame.
+/// What `step` takes: the ticks to run, 1 by default and at most 10,000.
 ///
-/// The simulation stays paused after. `resume` runs it again, dropping the steps not yet run and
-/// answering those waiting; `stop` drops them too, failing those waiting with `api.stopped`.
+/// It runs a frame's worth of ticks each frame. The simulation stays paused after. `resume` runs it
+/// again, dropping the steps not yet run and answering those waiting. `stop` drops them too, and
+/// fails those waiting with `api.stopped`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
@@ -823,37 +947,46 @@ fn one() -> u64 {
 /// What `capture` takes: the PNG's `path`, and more.
 ///
 /// `path` is an absolute path in a directory that exists. Without it, the PNG goes in `captures`
-/// beside the executable, named for the run, as `sandbox-4242-7.png`; the newest 32 there are kept,
-/// older ones removed as each is written, but those a client named stay. With `at` and no `path`,
-/// it writes nothing and answers the pixel alone ([`Captured::pixel`]).
+/// beside the executable, named for the run, as `sandbox-4242-7.png`. The newest 32 there are kept,
+/// and older ones are removed as each is written, except those a client named. With `at` and no
+/// `path`, it writes nothing and answers only the pixel ([`Captured::pixel`]).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capture {
     #[serde(default)]
     pub path: Option<PathBuf>,
-    /// A pixel of the view, `[x, y]` from its top left, as [`Pick::at`] is: the one the position
-    /// falls in. Negative or non-finite numbers are refused with `api.bad_params`.
+    /// A pixel of the view, `[x, y]` from its top left, like [`Pick::at`]: the one the position
+    /// falls in.
+    ///
+    /// Negative or non-finite numbers are refused with `api.bad_params`.
     #[serde(default)]
     pub at: Option<[f64; 2]>,
-    /// Whether to capture the view as the game alone shows it: through its own viewpoint, without
-    /// the look's outline, grid or colliders, in a frame not published to a view's memory. Without
-    /// it, the view as shown, the look among it.
+    /// Whether to capture the view as the game shows it on its own.
+    ///
+    /// That is through its own viewpoint, without the look's outline, grid or colliders, in a
+    /// frame not published to a view's memory. Without it, the capture is the view as shown, the
+    /// look among it.
     #[serde(default)]
     pub own: bool,
-    /// What to show in place of the view's light ([`Shown`]), over the look's, in a frame not
-    /// published to a view's memory; without it, the look's, unless `own`. Captures in a row while
-    /// paused show one world.
+    /// What to show in place of the view's light ([`Shown`]), over the look's.
+    ///
+    /// It shows in a frame not published to a view's memory. Without it, the capture shows the
+    /// look's, unless `own`. Captures in a row while paused show one world.
     #[serde(default)]
     pub show: Option<Shown>,
 }
 
 /// What `capture` answers: the PNG's `path`, its size, and the pixel asked for.
 ///
-/// `path` is `None` if not written; the size is the view's in pixels; `pixel`, the bytes of the
-/// pixel asked for, if any; and `ticks`, those the simulation had run in the frame it shows (while
-/// paused, as the last tick left the world). A capture waits up to 10 s for a frame in which every
-/// texture and mesh added before it is on the GPU, rather than their stand-ins; then it takes the
-/// next frame all the same, and `streaming` says so.
+/// - `path`: `None` if not written.
+/// - The size: the view's, in pixels.
+/// - `pixel`: the bytes of the pixel asked for, if any.
+/// - `ticks`: those the simulation had run in the frame it shows. While paused, that frame shows
+///   the world as the last tick left it.
+///
+/// A capture waits up to 10 s for a frame in which every texture and mesh added before it is on
+/// the GPU, rather than their stand-ins. Then it takes the next frame all the same, and
+/// `streaming` says so.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Captured {
     /// `None` exactly when [`Capture::at`] was given without a `path`.
@@ -861,14 +994,18 @@ pub struct Captured {
     pub path: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
-    /// The RGBA bytes of the pixel at [`Capture::at`], as the PNG has them (alpha, which the PNG
-    /// leaves out, as the view drew it), each read as [`Shown`] says; `None` outside the view, and
+    /// The RGBA bytes of the pixel at [`Capture::at`], as the PNG has them, each read as [`Shown`]
+    /// says.
+    ///
+    /// Alpha, which the PNG leaves out, is as the view drew it. `None` outside the view, and
     /// without `at`.
     #[serde(default)]
     pub pixel: Option<[u8; 4]>,
     pub ticks: u64,
     /// Whether textures or meshes were still decoding or streaming to the GPU in the frame it
-    /// shows, which shows a stand-in for a texture, or nothing for a mesh.
+    /// shows.
+    ///
+    /// That frame shows a stand-in for a texture, or nothing for a mesh.
     #[serde(default)]
     pub streaming: bool,
 }
@@ -876,32 +1013,37 @@ pub struct Captured {
 /// The most frames a `frames` captures.
 pub const MOST_FRAMES: u32 = 1_000;
 
-/// The most bytes of pixels a `frames` holds until its PNGs are written: `count` frames of its
-/// `rect`, or of the view as it is when asked, four bytes a pixel.
+/// The most bytes of pixels a `frames` holds until its PNGs are written.
+///
+/// The bytes are `count` frames of its `rect`, or of the view as it is when asked, at four bytes a
+/// pixel.
 pub const MOST_FRAMES_BYTES: u64 = 1 << 30;
 
 /// What `frames` takes: how many frames of the view to capture in a row, none skipped.
 ///
-/// They're PNGs in `dir`, an absolute path to a directory that exists, named `frame-0001.png`,
-/// `frame-0002.png` and on, over any of those names there. The first is the frame after one comes
-/// back with nothing on its way to the GPU, as `capture` waits for, or after 10 s all the same;
-/// each frame says whether it showed what was on its way. They show the view as shown, the look
-/// among it, or what `show` says in place of its light, from frames not published to a view's
-/// memory.
+/// They're PNGs in `dir`, an absolute path to a directory that exists. They're named
+/// `frame-0001.png`, `frame-0002.png` and on, over any files of those names there.
+///
+/// The first is the frame after one comes back with nothing on its way to the GPU, as `capture`
+/// waits for, or after 10 s all the same. Each frame says whether it showed what was on its way.
+/// They show the view as shown, the look among it, or what `show` says in place of its light. They
+/// come from frames not published to a view's memory.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Frames {
     pub dir: PathBuf,
     /// 1 to [`MOST_FRAMES`].
     pub count: u32,
-    /// Each frame's viewpoint in turn, drawn as the look's is, the last held for the frames after,
-    /// as a scripted move and a hold; frames while it waits for what's on its way are drawn from
-    /// the first. Empty: the view's own, the look's or the game's. Each is checked, its rotation
-    /// normalized, as `look` does.
+    /// Each frame's viewpoint in turn, drawn like the look's is.
+    ///
+    /// The last is held for the frames after, as a scripted move and a hold. Frames while it waits
+    /// for what's on its way are drawn from the first. Empty means the view's own: the look's or
+    /// the game's. Each is checked, and its rotation normalized, like `look` does.
     #[serde(default)]
     pub viewpoints: Vec<Viewpoint>,
-    /// The part of each frame to keep, `[x, y, width, height]` in pixels from the view's top left,
-    /// cropped to the view as each frame comes back; the whole view without.
+    /// The part of each frame to keep, `[x, y, width, height]` in pixels from the view's top left.
+    ///
+    /// It's cropped to the view as each frame comes back. Without it, the whole view.
     #[serde(default)]
     pub rect: Option<[u32; 4]>,
     /// As [`Capture::show`].
@@ -915,8 +1057,10 @@ pub struct Framed {
     pub frames: Vec<FrameShot>,
 }
 
-/// A frame `frames` captured: its PNG and size, the ticks run in it, whether textures or meshes
-/// were still on their way to the GPU ([`Captured::streaming`]), and its viewpoint.
+/// A frame `frames` captured.
+///
+/// It has its PNG and size, the ticks run in it, whether textures or meshes were still on their way
+/// to the GPU ([`Captured::streaming`]), and its viewpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameShot {
     pub path: PathBuf,
@@ -945,12 +1089,13 @@ pub struct Input {
     /// The ticks to hold the keys and buttons the events press and leave down, after the last
     /// event: 1 to 10,000, with the waits.
     ///
-    /// The engine releases them as the frame after the last of those ticks starts, then answers
-    /// with the [`Status`], as `step` does; until then, frames run no tick past it. The next tick
-    /// to run sees the release. Events that leave nothing down, such as a click's, just run the
-    /// ticks. Paused, the hold steps its ticks. Without it or a wait, `input` answers [`Handed`] at
-    /// once, before a tick sees the events. Without it, keys stay down until an event releases
-    /// them.
+    /// - The engine releases them as the frame after the last of those ticks starts. It then
+    ///   answers with the [`Status`], like `step` does. Until then, frames run no tick past it.
+    /// - The next tick to run sees the release.
+    /// - Events that leave nothing down, such as a click's, just run the ticks.
+    /// - While paused, the hold steps its ticks.
+    /// - Without it or a wait, `input` answers [`Handed`] at once, before a tick sees the events.
+    /// - Without it, keys stay down until an event releases them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<u64>,
 }
@@ -961,9 +1106,11 @@ pub struct Input {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputEvent {
-    /// A key went down or up, by position, as its W3C UI Events `code` names it, such as `KeyW`, or
-    /// winit, which names `MetaLeft` and `MetaRight` `SuperLeft` and `SuperRight`. `repeat` marks a
-    /// held key's repeats.
+    /// A key went down or up, by position.
+    ///
+    /// The key is named as its W3C UI Events `code` names it, such as `KeyW`, or as winit names it.
+    /// winit names `MetaLeft` and `MetaRight` `SuperLeft` and `SuperRight`. `repeat` marks a held
+    /// key's repeats.
     Key {
         key: String,
         pressed: bool,
@@ -978,8 +1125,9 @@ pub enum InputEvent {
     CursorEntered,
     /// The cursor left the view.
     CursorLeft,
-    /// The mouse's raw motion, `[x, y]` in its own units, moving no cursor: positive right and
-    /// down, for looking about with the cursor grabbed.
+    /// The mouse's raw motion, `[x, y]` in its own units, positive right and down.
+    ///
+    /// It moves no cursor. It's for looking about with the cursor grabbed.
     Motion([f64; 2]),
     /// A mouse button went down or up.
     Button { button: Button, pressed: bool },
@@ -987,13 +1135,16 @@ pub enum InputEvent {
     Scroll(Scroll),
     /// The view gained or lost the keys.
     Focused(bool),
-    /// Ticks to run before the events after it are handed: a key held across a jump, or a click
-    /// once a unit has walked. A wait of 0 waits for none. Paused, they're stepped; frames run no tick past them.
-    /// `input` then answers with the [`Status`] once the last event is handed, or its hold ends.
+    /// Ticks to run before the events after it are handed.
+    ///
+    /// It serves a key held across a jump, or a click once a unit has walked. A wait of 0 waits for
+    /// none. While paused, the ticks are stepped, and frames run no tick past them. `input` then
+    /// answers with the [`Status`] once the last event is handed, or its hold ends.
     Wait(u64),
-    /// The cursor moved to where the view shows an entity, by ID or name, or a point of the world:
-    /// the pixel `project` answers as `at`. It's read as the event is handed, so a moving target is
-    /// aimed at where it is then.
+    /// The cursor moved to where the view shows an entity, by ID or name, or a point of the world.
+    ///
+    /// The cursor goes to the pixel `project` answers as `at`. It's read as the event is handed, so
+    /// a moving target is aimed at where it is then.
     Aim(Aimed),
     /// A gamepad's button went down or up. `pad` numbers the gamepad, 0 if left out. A trigger's
     /// press as a button is `left_trigger` or `right_trigger`, apart from its travel.
@@ -1018,10 +1169,11 @@ pub enum InputEvent {
         trigger: Trigger,
         value: f32,
     },
-    /// An action a layer binds, by name as `actions` lists it, set to `value`. It's handed as the
-    /// events of the first binding that gives the value, as a player's keys or stick would, on pad
-    /// 0, and of the others let go of. Keys and buttons give -1, 0 and 1 alone; sticks and
-    /// triggers, values between.
+    /// An action a layer binds, by name as `actions` lists it, set to `value`.
+    ///
+    /// It's handed as the events of the first binding that gives the value, on pad 0, like a
+    /// player's keys or stick would be. It's also handed as the events of the other bindings let go
+    /// of. Keys and buttons give only -1, 0 and 1. Sticks and triggers give values between.
     Action {
         name: String,
         /// A button's 1, pressed, the default, or 0; an axis's -1 to 1; a pair of axes' `[x, y]`.
@@ -1045,7 +1197,7 @@ pub enum Aimed {
 /// An action's value, as [`InputEvent::Action`] sets it.
 ///
 /// A number for a button or an axis, `[x, y]` for a pair of axes, each from -1 to 1. A pair longer
-/// than 1 is as long as 1, as the game's `Actions` makes keys held diagonally.
+/// than 1 is treated as length 1, like the game's `Actions` makes keys held diagonally.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     untagged,
@@ -1122,7 +1274,7 @@ pub struct ActionList {
     pub controls: Vec<Control>,
 }
 
-/// An action as `actions` lists it, which `input`'s [`InputEvent::Action`] sets by name.
+/// An action as `actions` lists it. `input`'s [`InputEvent::Action`] sets it by name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Action {
     /// As the layer's code writes it in debug output, such as `Jump`.
@@ -1139,8 +1291,8 @@ pub struct Action {
     pub bindings: Vec<Vec<Source>>,
 }
 
-/// A control a layer reads apart from its actions, as `actions` lists it, which `input` hands as
-/// its events.
+/// A control a layer reads apart from its actions, as `actions` lists it. `input` hands it as its
+/// events.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Control {
     /// The layer's type's name, without its path.
@@ -1219,9 +1371,9 @@ pub enum Scroll {
 
 /// Where the view is seen from and how.
 ///
-/// From `position`, in `f64`s as the engine's positions are, turned by `rotation`, a unit
-/// quaternion, through `projection`. World space is right-handed with +Y up; a viewpoint without
-/// rotation looks down -Z, +X to its right and +Y up.
+/// The view is seen from `position`, in `f64`s like the engine's positions, turned by `rotation`, a
+/// unit quaternion, through `projection`. World space is right-handed with +Y up. A viewpoint
+/// without rotation looks down -Z, with +X to its right and +Y up.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Viewpoint {
@@ -1263,11 +1415,13 @@ pub enum Projection {
 
 /// An outline round what the view shows of some entities and every entity under each.
 ///
-/// `ids` are 16 hex digits; a model's nodes or a prefab's entities are among those under one. One
-/// shape where they touch, in one `color`, linear RGBA, alpha not multiplied in. `width` is the
-/// solid band reaching out from their pixels, in view pixels, past 8 drawing 8. A glow, at up to
-/// half the band's alpha, fades over as far again past it. No IDs, or IDs no entity has, outline
-/// nothing.
+/// - `ids` are 16 hex digits. A model's nodes or a prefab's entities are among those under one.
+/// - Where the entities touch, they make one shape, in one `color`: linear RGBA, alpha not
+///   multiplied in.
+/// - `width` is the solid band reaching out from their pixels, in view pixels. A width past 8
+///   draws 8. A glow, at up to half the band's alpha, fades over as far again past the band.
+///
+/// No IDs, or IDs no entity has, outline nothing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Outline {
@@ -1325,7 +1479,7 @@ pub struct Look {
         skip_serializing_if = "Option::is_none"
     )]
     pub show: Option<Option<Shown>>,
-    /// The passes left out ([`Pass`]), in any order, a pass named twice left out once; an empty
+    /// The passes left out ([`Pass`]), in any order. A pass named twice is left out once. An empty
     /// list, like `null`, gives the part back to the game.
     #[serde(
         default,
@@ -1333,8 +1487,8 @@ pub struct Look {
         skip_serializing_if = "Option::is_none"
     )]
     pub skip: Option<Option<Vec<Pass>>>,
-    /// The most frames a second an embedded run renders, 1 or more, as a window's frame rate
-    /// limit; it renders no more than its client takes either way.
+    /// The most frames a second an embedded run renders, 1 or more, like a window's frame rate
+    /// limit. The run renders no more than its client takes either way.
     #[serde(
         default,
         deserialize_with = "present",
@@ -1342,8 +1496,10 @@ pub struct Look {
     )]
     pub max_fps: Option<Option<NonZeroU32>>,
     /// The share of the view's pixels rendered across and down, from 0.25 to 1, in place of the
-    /// game's own, as a game's graphics settings set it. Any run takes it, headless ones too; a
-    /// scale outside that range, or not a number, is refused.
+    /// game's own.
+    ///
+    /// A game's graphics settings set it the same way. Any run takes it, headless ones too. A scale
+    /// outside that range, or not a number, is refused.
     #[serde(
         default,
         deserialize_with = "present",
@@ -1354,10 +1510,10 @@ pub struct Look {
 
 /// A pass of the view the look can leave out, to find which makes what the view shows.
 ///
-/// Named as the world `Environment`'s field that turns it on, or `shadows`, the lights'. The view
-/// draws as it would were the environment without it, every frame as valid, while the game, its
-/// environment and lights among it, is unchanged, and a capture of the game's own view shows it as
-/// it is. A pass the view doesn't run leaves nothing out.
+/// Each pass is named as the world `Environment`'s field that turns it on, or `shadows`, the
+/// lights' field. The view draws as it would if the environment were without the pass, with every
+/// frame as valid. The game, its environment and lights among it, is unchanged, and a capture of
+/// the game's own view shows it as it is. A pass the view doesn't run leaves nothing out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Pass {
@@ -1405,26 +1561,34 @@ impl Pass {
 
 /// What the view shows in place of its light, to see how it's made.
 ///
-/// A part of what lit shading takes or makes where models draw, by name, as `"roughness"`, or an
-/// image the frame makes, by the debug name RenderDoc and ARCHITECTURE.md's Rendering give it, as
-/// `{"image":"view depth"}`. It shows as drawn, without antialiasing's offset or the metered
-/// exposure. A part of shading shows nothing after it (no antialiasing, fog, depth of field, motion
-/// blur, bloom, grade, lens or sky, black behind what's drawn); what draws without lit shading, as
-/// sprites, text and particles, draws as usual. An unlit material shows its base color, and black
-/// for the rest, which it doesn't read. An image takes the whole view, alone, from a frame
-/// drawn as the game's but for antialiasing, so every pass's images but antialiasing's are there,
-/// as `images` lists them.
+/// It's one of:
 ///
-/// A capture PNG's pixel reads as each says; a value of 0 to 1 is its byte over 255 in red, green
-/// and blue alike.
+/// - a part of what lit shading takes or makes where models draw, by name, as `"roughness"`;
+/// - an image the frame makes, by the debug name RenderDoc and ARCHITECTURE.md's Rendering give it,
+///   as `{"image":"view depth"}`.
+///
+/// It shows as drawn, without antialiasing's offset or the metered exposure.
+///
+/// - A part of shading shows nothing after it: no antialiasing, fog, depth of field, motion blur,
+///   bloom, grade, lens or sky, and black behind what's drawn. What draws without lit shading,
+///   such as sprites, text and particles, draws as usual. An unlit material shows its base color,
+///   and black for the rest, because it doesn't read the rest.
+/// - An image takes the whole view on its own. It comes from a frame drawn like the game's except
+///   for antialiasing, so every pass's images except antialiasing's are there, as `images` lists
+///   them.
+///
+/// A capture PNG's pixel reads as each variant says. A value of 0 to 1 is its byte over 255, in
+/// red, green and blue alike.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Shown {
     /// The base color (texture, vertices and factor), stored as a texture's sRGB colors; a
     /// specular-glossiness material's diffuse color.
     BaseColor,
-    /// The normal in the world as shading turns it, normal map included: each axis from -1 to 1 as
-    /// its byte over 255, times 2, less 1, X in red, Y in green and Z in blue.
+    /// The normal in the world as shading turns it, normal map included.
+    ///
+    /// Each axis, from -1 to 1, is its byte over 255, times 2, less 1: X in red, Y in green and Z
+    /// in blue.
     Normal,
     /// The normal before its normal map, read as [`Shown::Normal`].
     SurfaceNormal,
@@ -1445,24 +1609,27 @@ pub enum Shown {
     /// The light the frame's lights shade it with, the sun's among them, shadows and all, exposed
     /// and tonemapped as the view's light is.
     DirectLight,
-    /// The sky's diffuse and specular light, darkened by occlusion. It and the next three read as
+    /// The sky's diffuse and specular light, darkened by occlusion. This and the next three read as
     /// [`Shown::DirectLight`].
     SkyLight,
-    /// The view's reflection, which takes the place of as much of the sky's specular light.
+    /// The view's reflection. It takes the place of as much of the sky's specular light.
     Reflection,
-    /// The light it diffuses, the frame's lights' and the sky's: with [`Shown::SpecularLight`], all
-    /// the light the view shows of it but its emission.
+    /// The light it diffuses, the frame's lights' and the sky's.
+    ///
+    /// With [`Shown::SpecularLight`], it's all the light the view shows of it except its emission.
     DiffuseLight,
     /// The light it reflects: the frame's lights' highlights, the sky's specular light and the
     /// view's reflection.
     SpecularLight,
-    /// The view's reflection as its ray found it, before the blur by roughness: the light found
-    /// times how far it's trusted, black where it found nothing. Every opaque surface's, whatever
-    /// its roughness. Read as [`Shown::DirectLight`].
+    /// The view's reflection as its ray found it, before the blur by roughness.
+    ///
+    /// It's the light found times how far it's trusted, black where it found nothing. It covers
+    /// every opaque surface, at any roughness. Read as [`Shown::DirectLight`].
     TracedReflection,
     /// Why each opaque surface's reflection ray found what it did, or nothing, by color:
     ///
-    /// - Red how far behind what's there it passed, green how far it's trusted: a trusted hit green.
+    /// - Red: how far behind what's there it passed. Green: how far it's trusted, so a trusted hit
+    ///   is green.
     /// - Orange: found where the frame before didn't show, whose light it reads.
     /// - Magenta: found from behind a surface no back face bounds.
     /// - Gray: found nothing opaque.
@@ -1472,19 +1639,25 @@ pub enum Shown {
     /// - Black: nothing opaque, or the view has no reflections.
     ReflectionRays,
     /// The view's light as paths traced through its opaque and masked models find it,
-    /// [`PATH_SAMPLES`] a pixel: a reference for the light the view shades, read as
-    /// [`Shown::DirectLight`]. It leaves out fog, haze, what blends, skinned meshes and games' own
-    /// shaders. The view's look grows less noisy frame by frame. A capture waits until every pixel
-    /// has taken them, at most 25 s, then fails with `api.path_traced`, saying how many each took.
-    /// Black where the GPU has no ray queries, as KosmicKrisp hasn't, warning
+    /// [`PATH_SAMPLES`] a pixel.
+    ///
+    /// It's a reference for the light the view shades, read as [`Shown::DirectLight`]. It leaves
+    /// out fog, haze, what blends, skinned meshes and games' own shaders. The view's look grows
+    /// less noisy frame by frame. A capture waits until every pixel has taken all its paths, at
+    /// most 25 s. After that, it fails with `api.path_traced`, saying how many each took. It's
+    /// black where the GPU has no ray queries, as KosmicKrisp hasn't, warning
     /// `renderer.no_ray_query`.
     PathTraced,
-    /// An image the frame makes, by debug name, read by its kind: colors as they are, high dynamic
-    /// range tonemapped as the view's light is; depth as `1 + log2(depth) / 24`, white at the near
-    /// plane and a 24th darker each time the distance doubles, black where nothing drew; IDs and a
-    /// visibility buffer a color per value, black for 0; motion, in world units, and normals read as
-    /// [`Shown::Normal`], -1 to 1; one float a pixel as its value. An image the frame doesn't make shows black, warning
-    /// `renderer.no_image`.
+    /// An image the frame makes, by debug name, read by its kind:
+    ///
+    /// - colors: as they are, high dynamic range tonemapped like the view's light is;
+    /// - depth: as `1 + log2(depth) / 24`, white at the near plane and a 24th darker each time the
+    ///   distance doubles, black where nothing drew;
+    /// - IDs and a visibility buffer: a color per value, black for 0;
+    /// - motion, in world units, and normals: read as [`Shown::Normal`], -1 to 1;
+    /// - one float a pixel: as its value.
+    ///
+    /// An image the frame doesn't make shows black, warning `renderer.no_image`.
     Image(String),
 }
 
@@ -1504,7 +1677,7 @@ pub struct Looked {
     /// `None` from an engine older than what the view shows.
     #[serde(default)]
     pub show: Option<Shown>,
-    /// The passes left out, in [`Pass::ALL`]'s order, each once, never empty; `None` from an engine
+    /// The passes left out, in [`Pass::ALL`]'s order, each once, never empty. `None` from an engine
     /// older than passes left out.
     #[serde(default)]
     pub skip: Option<Vec<Pass>>,
@@ -1515,16 +1688,19 @@ pub struct Looked {
     #[serde(default)]
     pub render_scale: Option<f32>,
     pub by: By,
-    /// How many times the look has changed in the run, which a shared frame gives as the revision
-    /// it drew with ([`view::Frame::look`]). A `look` that changes no part's value or setter
-    /// doesn't count.
+    /// How many times the look has changed in the run.
+    ///
+    /// A shared frame gives it as the revision it drew with ([`view::Frame::look`]). A `look` that
+    /// changes no part's value or setter doesn't count.
     pub revision: u64,
-    /// The run's number, as `logs` gives it, so that a client tells a restarted game, whose look
-    /// starts afresh, from an unchanged look.
+    /// The run's number, as `logs` gives it.
+    ///
+    /// By it, a client tells a restarted game, whose look starts afresh, from an unchanged look.
     pub run: u64,
-    /// The viewpoint the last frame handed to the renderer drew from, the look's or the game's;
-    /// `None` before the first, and while it has a number that isn't finite, which JSON can't
-    /// carry. A `look` setting a viewpoint answers before a frame draws with it.
+    /// The viewpoint the last frame handed to the renderer drew from, the look's or the game's.
+    ///
+    /// `None` before the first frame, and while the viewpoint has a number that isn't finite, which
+    /// JSON can't carry. A `look` setting a viewpoint answers before a frame draws with it.
     pub seen: Option<Viewpoint>,
 }
 
@@ -1546,12 +1722,12 @@ pub struct By {
     pub render_scale: Option<String>,
 }
 
-/// What `overlays` takes: the debug overlays a development build's game shows over its view, by
-/// name as [`Overlaid`] lists them, in any case, `_` and `-` matching a space.
+/// What `overlays` takes: the debug overlays a development build's game shows over its view.
 ///
-/// `only` turns every overlay off first, then `on` turns its own on and `off` its own off; a name
+/// Overlays are named as [`Overlaid`] lists them, in any case, with `_` and `-` matching a space.
+/// `only` turns every overlay off first. Then `on` turns its own on, and `off` its own off. A name
 /// in both is refused. A part left out keeps what it was. A name no overlay has yet waits for a
-/// game's of that name ([`Overlaid::waiting`]).
+/// game's overlay of that name ([`Overlaid::waiting`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Overlays {
@@ -1562,15 +1738,17 @@ pub struct Overlays {
     #[serde(default, skip_serializing_if = "is_false")]
     pub only: bool,
     /// The part of shading the view shows in place of its light, as the overlays' Render menu
-    /// picks it; `null` for the light. Parts of shading alone: the look's `show` takes images
-    /// and path tracing, and wins over this.
+    /// picks it; `null` for the light.
+    ///
+    /// It takes only parts of shading. The look's `show` takes images and path tracing, and wins
+    /// over this.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
     pub channel: Option<Option<Shown>>,
-    /// The passes the view leaves out, in place of those before; the look's `skip` adds its own.
+    /// The passes the view leaves out, in place of those before. The look's `skip` adds its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<Vec<Pass>>,
     /// Whether the overlays' bar shows, as the key below Esc opens and closes it.
@@ -1581,8 +1759,8 @@ pub struct Overlays {
 /// What `overlays` answers: each overlay and whether it's on, then the Render menu's choices.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Overlaid {
-    /// The engine's, in the bar's order, while the game has them (`App::debug_overlays`); then
-    /// the game's, in the order it first asked for each.
+    /// The engine's overlays, in the bar's order, while the game has them (`App::debug_overlays`).
+    /// Then the game's, in the order it first asked for each.
     pub overlays: Vec<Overlay>,
     /// Names turned on that no overlay has yet, as given.
     pub waiting: Vec<String>,
@@ -1598,8 +1776,9 @@ pub struct Overlay {
     pub name: String,
     pub group: OverlayGroup,
     pub on: bool,
-    /// For an engine's World overlay that's on, the lines and labels it drew in the last frame: 0
-    /// says it found nothing to show, such as velocities with nothing that moves.
+    /// For an engine's World overlay that's on, the lines and labels it drew in the last frame.
+    ///
+    /// 0 says it found nothing to show, such as velocities with nothing that moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drew: Option<u32>,
 }
@@ -1623,9 +1802,9 @@ pub enum OverlayGroup {
 /// What `pick` takes: the view's pixel `at`, `[x, y]` from its top left, as `input`'s cursor and a
 /// capture's PNG have it.
 ///
-/// `within`, an entity's ID or name, as an editor's pick: where it's the root of the model drawn at
-/// the pixel, or one of its nodes, the answer is the node drawn there rather than the root. A `within`
-/// of no living entity is as none.
+/// `within` is an entity's ID or name, as in an editor's pick. Where it's the root of the model
+/// drawn at the pixel, or one of its nodes, the answer is the node drawn there rather than the
+/// root. A `within` of no living entity is treated as none.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pick {
@@ -1634,14 +1813,17 @@ pub struct Pick {
     pub within: Option<String>,
 }
 
-/// What `pick` answers: the entity the view shows at the pixel, by ID, and its name as [`Listed`]
-/// has it when answered; then its parent's, as a unit's for its shape.
+/// What `pick` answers: the entity the view shows at the pixel, and its parent.
 ///
-/// For a model's node it's the model's root, which tools change in its place, unless
-/// [`Pick::within`] names that root or one of its nodes. All are `None` outside the view or where
-/// no entity draws. A name alone is `None` for an entity gone by the answer, whose ID is kept,
-/// and for a connection without `read` of `Name`, which `view` alone isn't. The parent's are `None`
-/// for a root.
+/// The entity comes by ID, with its name as [`Listed`] has it when answered. Its parent's ID and
+/// name follow, as a unit's for its shape.
+///
+/// - For a model's node, the entity is the model's root, because tools change the root in its
+///   place. That holds unless [`Pick::within`] names that root or one of its nodes.
+/// - All are `None` outside the view or where no entity draws.
+/// - Only the name is `None` for an entity gone by the answer, whose ID is kept. It's also `None`
+///   for a connection without `read` of `Name`, which `view` alone doesn't give.
+/// - The parent's are `None` for a root.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picked {
     pub id: Option<String>,
@@ -1656,9 +1838,9 @@ pub struct Picked {
 /// What `cast` takes: the view's pixel `at` to cast through, as [`Pick::at`], else the view's
 /// middle, where a crosshair is.
 ///
-/// `exclude`, an entity's ID or name, whose colliders the ray passes through: the player's, for a
-/// camera behind it. A shot in a game skips its shooter the same way. The ray passes through the
-/// colliders the camera is inside without it, as a first-person player's.
+/// `exclude` is an entity's ID or name, whose colliders the ray passes through, such as the
+/// player's for a camera behind it. A shot in a game skips its shooter the same way. Without it,
+/// the ray passes through the colliders the camera is inside, such as a first-person player's.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cast {
@@ -1670,13 +1852,17 @@ pub struct Cast {
 
 /// What `cast` answers: the entity whose collider the ray hits first, as [`Picked`] names it.
 ///
-/// Both are `None` where it hits nothing, and the rest are absent. `point` is where it hits in the
-/// world, `normal` the unit vector out of the surface there, and `distance` how far from the view's
-/// camera, in units. A ray starting inside a collider hits it at 0, with a zero normal.
+/// Both are `None` where it hits nothing, and the rest are absent then.
 ///
-/// A 2D collider is hit where the ray meets the plane z = 0, which 2D physics lies in, if it holds
-/// that point: its normal is along Z, toward the camera. Of several holding it, the one of the
-/// lowest ID.
+/// - `point`: where it hits in the world.
+/// - `normal`: the unit vector out of the surface there.
+/// - `distance`: how far from the view's camera, in units.
+///
+/// A ray starting inside a collider hits it at 0, with a zero normal.
+///
+/// A 2D collider is hit where the ray meets the plane z = 0, which 2D physics lies in, if the
+/// collider holds that point. Its normal is along Z, toward the camera. Of several colliders
+/// holding the point, the hit is the one of the lowest ID.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hit {
     pub id: Option<String>,
@@ -1706,13 +1892,16 @@ pub struct ProjectPoint {
 pub struct Projected {
     /// The world point projected.
     pub point: [f64; 3],
-    /// The view's pixel there, `[x, y]` from its top left, as [`Pick::at`]: `None` outside the
-    /// view, behind the camera, or nearer than its near plane. Hidden or not: a `pick` there says
-    /// what shows.
+    /// The view's pixel there, `[x, y]` from its top left, as [`Pick::at`].
+    ///
+    /// `None` outside the view, behind the camera, or nearer than its near plane. It's given
+    /// whether the point is hidden or not: a `pick` there says what shows.
     pub at: Option<[f64; 2]>,
     /// How far the view's camera turns to face the point, in radians right and up of the view's
-    /// middle, about its own axes: `None` without perspective. A game turning its camera by mouse
-    /// motion turns it by the motion times its sensitivity.
+    /// middle, about its own axes.
+    ///
+    /// `None` without perspective. A game turning its camera by mouse motion turns it by the motion
+    /// times its sensitivity.
     pub turn: Option<[f64; 2]>,
     /// How far it is from the view's camera, in units.
     pub distance: f64,
@@ -1751,8 +1940,10 @@ pub enum ImageKind {
     Normals,
 }
 
-/// What `entities` takes: those with component `with`, or all, in the order queries find them,
-/// skipping `skip` and taking at most `take`, 100 by default; and the `fields` to read of each.
+/// What `entities` takes: which entities to list, and the `fields` to read of each.
+///
+/// It lists those with component `with`, or all, in the order queries find them. It skips `skip`
+/// and takes at most `take`, 100 by default.
 ///
 /// A field is a component's type, for the whole component, or its type, `.` and a path as `get`
 /// takes it: `Transform`, `Transform.translation`, `Sprite.rect[1]`.
@@ -1787,9 +1978,11 @@ pub struct EntityList {
 
 /// An entity as `entities` lists it.
 ///
-/// Its ID; its name, its `Name`'s, or else for a model's node the node's name in the model's file;
-/// its parent's ID; its children's, in order; its components' types, in registration order; and
-/// the values of the [`Entities::fields`] asked, by field.
+/// - Its ID.
+/// - Its name: its `Name`'s, or else for a model's node the node's name in the model's file.
+/// - Its parent's ID, and its children's, in order.
+/// - Its components' types, in registration order.
+/// - The values of the [`Entities::fields`] asked, by field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub id: String,
@@ -1799,7 +1992,8 @@ pub struct Listed {
     #[serde(default)]
     pub children: Vec<String>,
     pub components: Vec<String>,
-    /// A field of a component it lacks is left out, and the whole map unless fields were asked.
+    /// A field of a component it lacks is left out. The whole map is left out unless fields were
+    /// asked.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub fields: serde_json::Map<String, Value>,
 }
@@ -1828,8 +2022,10 @@ pub struct Box3 {
     pub max: [f64; 3],
 }
 
-/// An entity another touched, as `entity` answers `touching`: by ID, its name, and whether either's
-/// collider is a sensor, so they overlap rather than push.
+/// An entity another touched, as `entity` answers `touching`.
+///
+/// It has the entity's ID, its name, and whether either's collider is a sensor, so they overlap
+/// rather than push.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Touching {
     pub id: String,
@@ -1837,18 +2033,18 @@ pub struct Touching {
     pub sensor: bool,
 }
 
-/// What `entity` answers under `instance`, for an instance's entity, its root or one its prefab
-/// gives:
+/// What `entity` answers under `instance`, for an instance's entity: its root or one its prefab
+/// gives.
 ///
-/// - `root`, `prefab`: the root of the outermost instance whose prefab gives it, or its own if none
-///   does, and that instance's prefab by path from the asset root;
-/// - `link`: likewise its own prefab, if it's an instance's root, nested or not; only an outermost
+/// - `root`, `prefab`: the root of the outermost instance whose prefab gives it, or its own root if
+///   none does. Then that instance's prefab, by path from the asset root;
+/// - `link`: likewise its own prefab, if it's an instance's root, nested or not. Only an outermost
 ///   instance's root unlinks;
 /// - `overrides`: each component the prefab gives it that differs, by type name, with the differing
-///   fields (a struct of named fields' by name, as a scene saves them, else `""` for the whole
-///   component), each a path `revert` takes;
-/// - `added`: the components the prefab doesn't give it, which a scene saves whole, but the
-///   instance's own: a root's `Transform` and `PrefabRoot`, and a `Parent`.
+///   fields. A struct of named fields lists them by name, as a scene saves them; else `""` stands
+///   for the whole component. Each is a path `revert` takes;
+/// - `added`: the components the prefab doesn't give it, which a scene saves whole. The instance's
+///   own components aren't listed: a root's `Transform` and `PrefabRoot`, and a `Parent`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instanced {
     pub root: String,
@@ -1871,9 +2067,10 @@ pub struct SavePrefab {
     pub path: Option<PathBuf>,
 }
 
-/// What `save_prefab` answers: the prefab's path from the asset root, as [`Status::scene`] names
-/// files; its name, its asset ID or else its path, as values name it; and the ticks run as the link
-/// applied.
+/// What `save_prefab` answers: the prefab's path, its name, and the ticks run as the link applied.
+///
+/// The path is from the asset root, as [`Status::scene`] names files. The name is its asset ID or
+/// else its path, as values name it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPrefab {
     pub path: String,
@@ -1884,9 +2081,9 @@ pub struct SavedPrefab {
 /// What `get` takes: an entity's ID or name, a component type, and a field's path, such as
 /// `translation.x` or `rect[1]`, empty for the whole component.
 ///
-/// A path may instead follow the type and `.`, as `Transform.translation`, as `entities` takes
-/// fields; one in `path` too goes after it. `Operation::Set` and `Operation::Revert` take paths so
-/// too.
+/// A path may instead follow the type and `.`, as `Transform.translation`, like `entities` takes
+/// fields. A path in `path` too goes after that one. `Operation::Set` and `Operation::Revert` take
+/// paths the same way.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
@@ -1898,9 +2095,10 @@ pub struct Field {
 
 /// What `types` answers: the component types, the named types they hold, and their revision.
 ///
-/// `components` are in registration order; `types`, the named types, structs and enums, that they
-/// are and hold, in description order, each name unique; `revision`, which each change to them
-/// changes.
+/// - `components`: in registration order.
+/// - `types`: the named types, structs and enums, that the components are and hold, in description
+///   order, each name unique.
+/// - `revision`: changes with each change to them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Types {
     pub components: Vec<ComponentInfo>,
@@ -1910,8 +2108,10 @@ pub struct Types {
     pub revision: u64,
 }
 
-/// A component type: its name, as its description has it, and the value an `add` without one gives
-/// it, or why there's none, as when it holds an entity, which has no default.
+/// A component type: its name, as its description has it, and its default.
+///
+/// The default is the value an `add` without a value gives it. Else `refused` says why there's
+/// none, as when it holds an entity, because an entity has no default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ComponentInfo {
     pub name: String,
@@ -1933,7 +2133,7 @@ pub struct TypeInfo {
 }
 
 /// What a named type holds: a struct's fields, a tuple struct's named `0`, `1` and so on; an enum's
-/// variants; or, `"opaque"`, nothing values give or take but `(opaque)`.
+/// variants; or, `"opaque"`, nothing values give or take except `(opaque)`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shape {
@@ -1944,10 +2144,13 @@ pub enum Shape {
 
 /// A struct's or variant's field.
 ///
-/// Its name, which paths use; its type; the least and most its numbers, vectors' components and
-/// elements may be; how the Inspector shows it; its doc comment; and its own default, if its
-/// description gives one, which may be `null`, as an option's. Without one, its type's applies, as
-/// gg-engine's `Types::field_default` makes it.
+/// - `name`: its name, which paths use.
+/// - `type`: its type.
+/// - `min`, `max`: the least and most its numbers, vectors' components and elements may be.
+/// - `show`: how the Inspector shows it.
+/// - `doc`: its doc comment.
+/// - `default`: its own default, if its description gives one. It may be `null`, as an option's.
+///   Without one, its type's default applies, as gg-engine's `Types::field_default` makes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FieldInfo {
     pub name: String,
@@ -2066,10 +2269,12 @@ pub struct AssetList {
 
 /// An asset as `assets` lists it.
 ///
-/// Its ID, 16 hex digits, or `None` while it has none; its path from the asset root, as
-/// [`Status::scene`] names files, spelled as on disk; its kind; whether a layer has added it, by
-/// any path; and its `problem`, what's wrong with its ID file: why it has no ID, or why its ID
-/// isn't the one its file holds.
+/// - `id`: 16 hex digits, or `None` while it has none.
+/// - `path`: from the asset root, as [`Status::scene`] names files, spelled as on disk.
+/// - `kind`.
+/// - `loaded`: whether a layer has added it, by any path.
+/// - `problem`: what's wrong with its ID file. It says why the asset has no ID, or why its ID isn't
+///   the one its file holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedAsset {
     pub id: Option<String>,
@@ -2080,8 +2285,10 @@ pub struct ListedAsset {
     pub problem: Option<Failure>,
 }
 
-/// An ID file whose asset isn't there, as after a rename that left it behind: its path from the
-/// asset root, its asset's kind, and the ID it holds, `None` if it doesn't read.
+/// An ID file whose asset isn't there, as after a rename that left it behind.
+///
+/// It has its path from the asset root, its asset's kind, and the ID it holds, `None` if it doesn't
+/// read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedOrphan {
     pub path: String,
@@ -2089,8 +2296,10 @@ pub struct ListedOrphan {
     pub id: Option<String>,
 }
 
-/// What `ui` answers: the view's size in pixels, which nodes' `pixels` are in, as the last frame
-/// handed it off, or 1,920 by 1,080 before one has; and each UI the layers added, in that order.
+/// What `ui` answers: the view's size in pixels, and each UI the layers added, in that order.
+///
+/// Nodes' `pixels` are in the view's pixels. The size is as the last frame handed it off, or 1,920
+/// by 1,080 before one has.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiList {
     pub view: [u32; 2],
@@ -2099,9 +2308,13 @@ pub struct UiList {
 
 /// A UI as `ui` lists it.
 ///
-/// The name its layer gave it; its file's name, as values name a texture; its file's path from the
-/// asset root, as [`Status::scene`] names files; whether the last frame handed off drew it; whether
-/// it takes input; the focused button's name; and its nodes, in file order, each after its parent.
+/// - `name`: the name its layer gave it.
+/// - `asset`: its file's name, as values name a texture.
+/// - `path`: its file's path from the asset root, as [`Status::scene`] names files.
+/// - `drawn`: whether the last frame handed off drew it.
+/// - `input`: whether it takes input.
+/// - `focus`: the focused button's name.
+/// - `nodes`: in file order, each after its parent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ListedUi {
     pub name: String,
@@ -2117,16 +2330,17 @@ pub struct ListedUi {
 ///
 /// - `name`, if its file gives one; its `kind`; its `parent`'s place among the nodes, `None` at
 ///   the top;
-/// - its rectangle, `[x, y, width, height]` from the view's top left, +Y down: `rect` in canvas
-///   units, 1,080 to the view's height, and `pixels` in view pixels as a capture's PNG has them, a
-///   scrolled list's children where it scrolled them;
-/// - `visible`, it and each node above it, a hidden one's rectangle of no size;
-/// - `text`, what a text, a button or a toggle says, what's typed in a text field, or a drop-down's
-///   choice; `value`, what a slider, a toggle or a drop-down holds;
-/// - for a button or a widget, whether it's `disabled`, `focused`, or held `pressed`, a drop-down
-///   while its options are open;
+/// - its rectangle, `[x, y, width, height]` from the view's top left, +Y down. `rect` is in canvas
+///   units, 1,080 to the view's height. `pixels` is in view pixels as a capture's PNG has them. A
+///   scrolled list's children are where it scrolled them;
+/// - `visible`: the node and each node above it are visible. A hidden node's rectangle has no
+///   size;
+/// - `text`: what a text, a button or a toggle says, what's typed in a text field, or a
+///   drop-down's choice. `value`: what a slider, a toggle or a drop-down holds;
+/// - for a button or a widget, whether it's `disabled`, `focused`, or held `pressed`. A drop-down
+///   is `pressed` while its options are open;
 /// - its `offset`, `[x, y]` in canvas units, when code moved it and what's under it from where
-///   layout put them, as `rect` and `pixels` show them; left out while zero.
+///   layout put them. `rect` and `pixels` show the moved place. Left out while zero.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiNode {
     pub name: Option<String>,
@@ -2159,9 +2373,11 @@ fn is_zero(offset: &[f32; 2]) -> bool {
 
 /// A UI node's kind, as its file names it.
 ///
-/// A panel, a background behind the children it stacks; a text; an image; a button; a widget
-/// (slider, toggle, drop-down or text field); or a container laying its children out in a row, a
-/// column, a stack, or a list, a column that clips and scrolls them.
+/// - a panel: a background behind the children it stacks;
+/// - a text, an image or a button;
+/// - a widget: slider, toggle, drop-down or text field;
+/// - a container laying its children out in a row, a column, a stack, or a list. A list is a
+///   column that clips and scrolls them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UiKind {
@@ -2179,8 +2395,10 @@ pub enum UiKind {
     List,
 }
 
-/// What a UI widget holds: a slider's number, whether a toggle is on, or a drop-down's choice by
-/// its place among the options, from 0; as `{"number": 0.5}`.
+/// What a UI widget holds, as `{"number": 0.5}`.
+///
+/// It's a slider's number, whether a toggle is on, or a drop-down's choice by its place among the
+/// options, from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UiValue {
@@ -2203,9 +2421,12 @@ pub struct Press {
     pub ticks: Option<u64>,
 }
 
-/// What `press` answers: the UI and node clicked; the view pixel clicked, from its top left; what
-/// the UIs gave their layers of the click, in order; and the ticks run as it answered, as
-/// [`Status::ticks`].
+/// What `press` answers.
+///
+/// - `ui`, `node`: the UI and node clicked.
+/// - `at`: the view pixel clicked, from its top left.
+/// - `events`: what the UIs gave their layers of the click, in order.
+/// - `ticks`: the ticks run as it answered, as [`Status::ticks`].
 ///
 /// An empty `events` means no UI took the click, as when another UI's node covers the node.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2219,8 +2440,8 @@ pub struct Pressed {
 
 /// What a UI gave its layer of input: the UI's name, what happened, its node and value.
 ///
-/// Every kind but `back` has a node. `changed` has the value a slider, toggle or drop-down took. A
-/// text field's text is its node's, which `ui` lists.
+/// Every kind except `back` has a node. `changed` has the value a slider, toggle or drop-down took.
+/// A text field's text is its node's text, which `ui` lists.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiEvent {
     pub ui: String,
@@ -2242,8 +2463,9 @@ pub enum UiEventKind {
     Back,
 }
 
-/// The methods that change nothing, which a client may send again whether or not the first was
-/// taken.
+/// The methods that change nothing.
+///
+/// A client may send one again whether or not the first was taken.
 const READS: [&str; 16] = [
     "hello", "ping", "status", "entities", "entity", "get", "types", "hash", "assets", "ui",
     "edits", "logs", "pick", "cast", "project", "cells",
@@ -2251,8 +2473,8 @@ const READS: [&str; 16] = [
 
 /// Whether `method` may change the game, its world, run or files.
 ///
-/// All but the reads may, an unknown one too. An unanswered request of it may have applied, so it's
-/// sent again only once a read says it hasn't.
+/// Every method except the reads may, an unknown one too. An unanswered request of such a method
+/// may have applied, so it's sent again only once a read says it hasn't.
 pub fn changes(method: &str) -> bool {
     !READS.contains(&method)
 }
@@ -2271,11 +2493,13 @@ pub fn unanswered(method: &str) -> &'static str {
 /// What `snapshot` takes: a `path`, and whether to `quit`.
 ///
 /// `path` is an absolute path in a directory that exists. Without it, the file goes in `snapshots`
-/// beside the executable, named for the run, as `sandbox-4242-7.snapshot`; the newest 8 there are
-/// kept, older ones removed as each is written, but those a client named stay, as `gg run`'s, in a
-/// directory of its own. With `quit`, the run ends cleanly, as `quit` ends it, once the snapshot is
-/// written and answered, nothing applying between, so that a run started again from it loses no
-/// edit answered before.
+/// beside the executable, named for the run, as `sandbox-4242-7.snapshot`. The newest 8 there are
+/// kept, and older ones are removed as each is written. Those a client named stay, such as
+/// `gg run`'s, in a directory of its own.
+///
+/// With `quit`, the run ends cleanly, like `quit` ends it, once the snapshot is written and
+/// answered. Nothing applies between, so a run started again from the snapshot loses no edit
+/// answered before.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
@@ -2285,8 +2509,10 @@ pub struct Snapshot {
     pub quit: bool,
 }
 
-/// What `snapshot` answers: its path, the ticks run as it was taken, which a restored run goes on
-/// from, its entities, and its size in bytes.
+/// What `snapshot` answers: its path, the ticks run as it was taken, its entities, and its size in
+/// bytes.
+///
+/// A restored run goes on from those ticks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshotted {
     pub path: PathBuf,
@@ -2295,24 +2521,32 @@ pub struct Snapshotted {
     pub bytes: u64,
 }
 
-/// What `patch` takes: the jump table `dx tools hotpatch` printed, as printed, which names the
-/// patch's library and maps each function it replaces to its new address.
+/// What `patch` takes: the jump table `dx tools hotpatch` printed, as printed.
+///
+/// The table names the patch's library, and maps each function it replaces to its new address.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patch {
     pub table: Value,
-    /// Where to write a snapshot, if the game is to restart in place with the patch: for a patch
-    /// whose types are laid out unlike the code the game runs. The game snapshots its world here
-    /// with the code it runs, ends its layers, applies the patch, builds itself again with the
-    /// patch's code (`App::hot`), and restores the snapshot. Only for a game whose session says it
-    /// can ([`Session::hot`]). Lockstep peers each get their own path, and both restart before the
-    /// same tick.
+    /// Where to write a snapshot, if the game is to restart in place with the patch.
+    ///
+    /// It's for a patch whose types are laid out unlike the code the game runs. The game:
+    ///
+    /// - snapshots its world here with the code it runs;
+    /// - ends its layers;
+    /// - applies the patch;
+    /// - builds itself again with the patch's code (`App::hot`);
+    /// - restores the snapshot.
+    ///
+    /// Only for a game whose session says it can ([`Session::hot`]). Lockstep peers each get their
+    /// own path, and both restart before the same tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<PathBuf>,
 }
 
-/// What `patch` answers: the ticks run as the patch applied; the next is the first to run the
-/// patched code.
+/// What `patch` answers: the ticks run as the patch applied.
+///
+/// The next tick is the first to run the patched code.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Patched {
     pub ticks: u64,
@@ -2335,23 +2569,27 @@ pub struct Restarted {
     /// Starting a renderer, loading the layers and restoring the snapshot.
     pub restore_ms: u64,
     /// How far the process loaded the patch's library from the addresses its link gave, modulo
-    /// 2^64: added to an address in the library's symbols, it gives the process's. The layers the
-    /// restart built call `HotFn` with those, which `gg run` maps in later patches by symbol name.
-    /// `None` from an engine older than it.
+    /// 2^64.
+    ///
+    /// Added to an address in the library's symbols, it gives the process's address. The layers
+    /// the restart built call `HotFn` with those addresses. `gg run` maps them in later patches by
+    /// symbol name. `None` from an engine older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loaded: Option<u64>,
 }
 
 /// An authoring change to the world, as `apply` takes it.
 ///
-/// Written `{"set":{"id":...,"component":...,"path":...,"value":...}}`, a key naming it, holding an
+/// Written `{"set":{"id":...,"component":...,"path":...,"value":...}}`: a key naming it, holding an
 /// object of what it takes. It names entities by ID or name ([Entities](crate#entities)), and
 /// carries values as [Values](crate#values) say.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
-    /// Spawns an entity with `components`, by type name, each its whole value, as the last of
-    /// `parent`'s children, or a root. Its ID is `id`, or one drawn, which [`Applied`] gives.
+    /// Spawns an entity with `components`, by type name, each its whole value.
+    ///
+    /// The entity is the last of `parent`'s children, or a root. Its ID is `id`, or one drawn,
+    /// which [`Applied`] gives.
     Create {
         #[serde(default)]
         id: Option<String>,
@@ -2361,9 +2599,11 @@ pub enum Operation {
         components: serde_json::Map<String, Value>,
     },
     /// Spawns a copy of entity `id` and its descendants, the copy the last of its parent's
-    /// children: components as they are, references among them pointing to the copies, each
-    /// exclusive field (as a camera's `primary`) false. IDs are `copies`, `id`'s copy's first, each
-    /// parent's before its children's, or drawn ones, which [`Applied`] gives.
+    /// children.
+    ///
+    /// Components are copied as they are, with references among them pointing to the copies. Each
+    /// exclusive field (as a camera's `primary`) is false. IDs are `copies`, `id`'s copy's first,
+    /// each parent's before its children's. Otherwise they're drawn ones, which [`Applied`] gives.
     Duplicate {
         id: String,
         #[serde(default)]
@@ -2380,8 +2620,9 @@ pub enum Operation {
     },
     /// Takes entity `id`'s `component` away.
     Remove { id: String, component: String },
-    /// Sets the field at `path`, such as `translation.x`, of entity `id`'s `component` to `value`;
-    /// the whole component for an empty path. An exclusive field set true is made false on every
+    /// Sets the field at `path`, such as `translation.x`, of entity `id`'s `component` to `value`.
+    ///
+    /// An empty path sets the whole component. An exclusive field set true is made false on every
     /// other entity with the component.
     Set {
         id: String,
@@ -2390,24 +2631,29 @@ pub enum Operation {
         path: String,
         value: Value,
     },
-    /// Makes entity `id` the last of `parent`'s children, or a root for `null`, keeping its
-    /// `Transform`, so it moves with its new parent. With `in_place` it keeps its place in the
-    /// world, as an editor's reparent does: the same edit sets its transform to its place in the
-    /// new parent's space as the request finds the two, losing any shear between them.
+    /// Makes entity `id` the last of `parent`'s children, or a root for `null`.
+    ///
+    /// It keeps its `Transform`, so it moves with its new parent. With `in_place`, it keeps its
+    /// place in the world, like an editor's reparent does. The same edit then sets its transform
+    /// to its place in the new parent's space, as the request finds the two. Any shear between
+    /// them is lost.
     Reparent {
         id: String,
-        /// Required, `null` for a root, so that one left out isn't taken for a root.
+        /// Required, `null` for a root, so that one left out isn't treated as a root.
         #[serde(deserialize_with = "Option::deserialize")]
         parent: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         in_place: bool,
     },
-    /// Unlinks the prefab instance rooted at entity `id`, taking its `PrefabRoot` away; its
-    /// entities stay as they are, under their IDs, its own from then on.
+    /// Unlinks the prefab instance rooted at entity `id`, taking its `PrefabRoot` away.
+    ///
+    /// Its entities stay as they are, under their IDs, and are its own from then on.
     Unlink { id: String },
-    /// Sets the field at `path` of entity `id`'s `component`, or the whole component for an empty
-    /// path, to what the instance's prefab has there: for an instance's root, all but its own
-    /// `Transform`; or for an entity an instance's prefab gives.
+    /// Sets the field at `path` of entity `id`'s `component` to what the instance's prefab has
+    /// there.
+    ///
+    /// An empty path sets the whole component. It works for an instance's root, on all except its
+    /// own `Transform`, or for an entity an instance's prefab gives.
     Revert {
         id: String,
         component: String,
@@ -2418,18 +2664,22 @@ pub enum Operation {
 
 /// What `apply` takes: an edit's operations, applied in order, and a `gesture`.
 ///
-/// `gesture` numbers a client's gesture, such as a drag or a number typed, the same for all its
-/// sets. A set of the field the client's last edit set, in the same gesture, joins that edit,
-/// taking its value and keeping what undoes it, so the gesture undoes whole, of one entity or
-/// several. Any other edit of the client's that reaches the world ends the gesture, refused there
-/// or not; one refused as it's read (a bad ID, an unknown type, a value of another kind) doesn't. A
-/// client's edits are those of every connection of its name, so a gesture's number must be unique
-/// across them, as one counted from a random start is. With a gesture an apply is only sets, each
-/// of one component's field, no two of one entity, or it's refused with `api.bad_params`.
+/// `gesture` numbers a client's gesture, such as a drag or a number typed. It's the same for all
+/// the gesture's sets.
 ///
-/// `play` changes the copy a project's game plays alone, as its ticks do, so a test's setup
-/// stays out of the world as edited: `stop` drops it, and a scene save leaves it out.
-/// - Undoing or redoing it steps the copy alone too.
+/// - A set of the field the client's last edit set, in the same gesture, joins that edit. It takes
+///   its value and keeps what undoes it, so the gesture undoes whole, of one entity or several.
+/// - Any other edit of the client's that reaches the world ends the gesture, refused there or not.
+///   An edit refused as it's read (a bad ID, an unknown type, a value of another kind) doesn't.
+/// - A client's edits are those of every connection of its name. So a gesture's number must be
+///   unique across them, as one counted from a random start is.
+/// - With a gesture, an apply is only sets, each of one component's field, no two of one entity.
+///   Otherwise it's refused with `api.bad_params`.
+///
+/// `play` changes only the copy a project's game plays, like its ticks do. So a test's setup stays
+/// out of the world as edited: `stop` drops it, and a scene save leaves it out.
+///
+/// - Undoing or redoing it steps only the copy too.
 /// - Where no copy plays, as in a game that isn't a project's, it's any edit.
 /// - It's refused while the game is stopped (`api.stopped`), as no copy plays.
 /// - It's refused with a gesture (`api.bad_params`).
@@ -2443,16 +2693,20 @@ pub struct Apply {
     pub play: bool,
 }
 
-/// What `apply` answers: the ticks run as the edit applied, the next the first after it, and the
-/// IDs its creates and duplicates spawned, in order.
+/// What `apply` answers: the ticks run as the edit applied, and the IDs its creates and duplicates
+/// spawned, in order.
+///
+/// The next tick is the first after the edit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
     pub ticks: u64,
     pub entities: Vec<String>,
 }
 
-/// What `undo` and `redo` take: whose last edit, by author name, the client's own without one;
-/// and whether to force it over other authors' later sets of what it changes.
+/// What `undo` and `redo` take: whose last edit, and whether to force it.
+///
+/// `author` names whose edit, and is the client's own without one. `force` forces it over other
+/// authors' later sets of what it changes.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Undo {
@@ -2470,7 +2724,7 @@ pub struct Edit {
     pub operations: Vec<String>,
 }
 
-/// What `edits` takes: whose edits, by author name; every author's without one.
+/// What `edits` takes: whose edits, by author name. Without one, every author's.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edits {
@@ -2480,17 +2734,19 @@ pub struct Edits {
 
 /// What `edits` answers: each author's log.
 ///
-/// In the order the authors first edited, of the world the game runs since a world last took its
-/// place, as a restore does. `play` gives the copy copies of the logs, and `stop` brings back the
-/// world as edited's.
+/// The logs are in the order the authors first edited. They're of the world the game runs, since a
+/// world last took its place, as a restore does. `play` gives the copy copies of the logs, and
+/// `stop` brings back the world as edited's logs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
     pub authors: Vec<Authored>,
 }
 
-/// An author's log: the operations in words of each edit `undo` steps back through, the first
-/// applied first, so `undo` undoes the last; and of each `redo` steps through, the last undone
-/// last.
+/// An author's log: the operations, in words, of each edit `undo` and `redo` step through.
+///
+/// - `done`: each edit `undo` steps back through, the first applied first, so `undo` undoes the
+///   last.
+/// - `undone`: each edit `redo` steps through, the last undone last.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authored {
     pub author: String,
@@ -2503,10 +2759,12 @@ pub const LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
 /// What `logs` takes: where to read from, how many, how severe, and how long to wait.
 ///
-/// `from` is the event to read from, an earlier answer's `next`, with its `run`; without it, the
-/// `last` events, or else all, from the oldest kept. `level` is the least severe to read, one of
-/// [`LEVELS`], or all the game's filter let through; `wait_ms`, how long to wait for an event if
-/// none is there, in milliseconds, 0 by default and at most 10,000.
+/// - `from`: the event to read from, an earlier answer's `next`, with its `run`. Without it, the
+///   `last` events, or else all, from the oldest kept.
+/// - `level`: the least severe to read, one of [`LEVELS`]. Without it, all the game's filter let
+///   through.
+/// - `wait_ms`: how long to wait for an event if none is there, in milliseconds, 0 by default and
+///   at most 10,000.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Logs {
@@ -2524,11 +2782,12 @@ pub struct Logs {
 
 /// What `logs` answers: the events read, and where to read on.
 ///
-/// `run`, drawn at random as the API started, for the next `logs` to give with `next`, the event to
-/// read from then; `end`, the next event's number; `missed`, how many events of any level it
-/// skipped between where it read and `next`, dropped for newer ones or too long to keep, as a line
-/// over 1 MiB is; and `events`, in order, each the JSON log's line as written, without its line
-/// break.
+/// - `run`: drawn at random as the API started, for the next `logs` to give with `next`.
+/// - `next`: the event to read from then.
+/// - `end`: the next event's number.
+/// - `missed`: how many events of any level it skipped between where it read and `next`. They were
+///   dropped for newer ones, or too long to keep, as a line over 1 MiB is.
+/// - `events`: in order, each the JSON log's line as written, without its line break.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LogEvents {
     pub run: u64,
@@ -2541,16 +2800,20 @@ pub struct LogEvents {
 /// The most bytes a [`Note`]'s code may have.
 pub const MOST_NOTE_CODE: usize = 64;
 
-/// The most bytes a [`Note`]'s message may have, and its fields as JSON: enough for a build's
-/// errors as rustc renders them, in a log line the game keeps, which may have 1 MiB.
+/// The most bytes a [`Note`]'s message may have, and its fields as JSON.
+///
+/// It's enough for a build's errors as rustc renders them, in a log line the game keeps. Such a
+/// line may have 1 MiB.
 pub const MOST_NOTE: usize = 64 << 10;
 
 /// What `note` takes: an event's code, level, message and fields.
 ///
-/// The code is a stable code, as the API's errors have, such as `gg.patch_failed`; the message says
-/// what happened, naming what it's about; the fields, if any, are a JSON object, which the game
-/// logs as one field, `fields`, its JSON as a string. The game logs it with the `hello`'s client
-/// name as `client`.
+/// - The code is a stable code, as the API's errors have, such as `gg.patch_failed`.
+/// - The message says what happened, naming what it's about.
+/// - The fields, if any, are a JSON object. The game logs them as one field, `fields`, with their
+///   JSON as a string.
+///
+/// The game logs the event with the `hello`'s client name as `client`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Note {
@@ -2561,8 +2824,9 @@ pub struct Note {
     pub fields: Option<serde_json::Map<String, Value>>,
 }
 
-/// A note's level: `"info"` or `"warn"`, never an error, as a headless run's status counts the
-/// run's own errors.
+/// A note's level: `"info"` or `"warn"`.
+///
+/// It's never an error, because a headless run's status counts the run's own errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NoteLevel {
@@ -2572,12 +2836,15 @@ pub enum NoteLevel {
 
 /// What `debug` takes, each part optional, done in this order.
 ///
-/// The breakpoints to set in a script, in place of its own; an `action`; and `wait_ms`, how long to
-/// wait for a script to stop if none has, in milliseconds, 0 by default and at most 10,000. `{}`
-/// answers the debugger as it is.
+/// - `breakpoints`: the breakpoints to set in a script, in place of its own.
+/// - `action`.
+/// - `wait_ms`: how long to wait for a script to stop if none has, in milliseconds, 0 by default
+///   and at most 10,000.
 ///
-/// A stop no `debug` asks about for 2 minutes goes on, every breakpoint cleared, as its client may
-/// have ended: the game warns `script.unattended`.
+/// `{}` answers the debugger as it is.
+///
+/// A stop no `debug` asks about for 2 minutes goes on, with every breakpoint cleared, because its
+/// client may have ended. The game warns `script.unattended`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Debug {
@@ -2590,8 +2857,9 @@ pub struct Debug {
 }
 
 /// A script's breakpoints: its path from the project's root, as [`Debugging::scripts`] names it,
-/// and their lines, from 1; none clears them. A script no layer has loaded keeps them until one
-/// does.
+/// and their lines, from 1.
+///
+/// No lines clears them. A script no layer has loaded keeps them until one does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Breakpoints {
@@ -2602,15 +2870,15 @@ pub struct Breakpoints {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DebugAction {
-    /// Stops at the next line a script runs, breaking into a running one, such as an endless loop;
-    /// nothing while one has stopped.
+    /// Stops at the next line a script runs, breaking into a running one, such as an endless loop.
+    /// Does nothing while one has stopped.
     Pause,
     /// From a stop, goes on to the next.
     Continue,
     /// From a stop, stops at the next line that runs, in a function it calls too.
     StepInto,
-    /// From a stop, stops at the stopped function's next line, past its calls but for a breakpoint
-    /// in one, or once it returns, at its caller's.
+    /// From a stop, stops at the stopped function's next line, past its calls except for a
+    /// breakpoint in one. Once the function returns, it stops at its caller's next line.
     StepOver,
     /// From a stop, stops at the caller's next line once the stopped function returns.
     StepOut,
@@ -2618,15 +2886,17 @@ pub enum DebugAction {
 
 /// What `debug` answers: where a script has stopped, and the debugger's state.
 ///
-/// `stopped` is where one has, while one has; `asked`, the pause or step under way that a stop to
-/// come answers; `stops`, the run's stops so far, which number them; `breakpoints`, in order of
-/// script path, then line asked; and `scripts`, those the layers have loaded, by path from the
-/// project's root, in order.
+/// - `stopped`: where a script has stopped, while one has.
+/// - `asked`: the pause or step under way, which a stop to come answers.
+/// - `stops`: the run's stops so far, which number them.
+/// - `breakpoints`: in order of script path, then line asked.
+/// - `scripts`: those the layers have loaded, by path from the project's root, in order.
 ///
-/// A step out of a call into a script, from a tick or a chunk loading, or over its last line, stops
-/// at the next line a script runs, such as the next entity's tick. A call steps only if it started
-/// while the debugger was armed, by a breakpoint placed or a pause or step asked: a step from where
-/// a pause broke into another call stops at the next line a script runs after it.
+/// A step out of a call into a script, from a tick or a chunk loading, or a step over its last
+/// line, stops at the next line a script runs, such as the next entity's tick. A call steps only
+/// if it started while the debugger was armed, by a breakpoint placed or a pause or step asked. So
+/// a step from where a pause broke into another call stops at the next line a script runs after
+/// it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Debugging {
     pub stopped: Option<Stop>,
@@ -2638,9 +2908,9 @@ pub struct Debugging {
 
 /// A breakpoint: its script, the line asked, and the line Luau placed it at.
 ///
-/// That is the next with code from the line asked; `None` while its script hasn't loaded, or has no
-/// code there or after. It's placed once its script's chunk has run, so none stops the chunk as it
-/// loads.
+/// Luau places it at the next line with code, from the line asked. `placed` is `None` while its
+/// script hasn't loaded, or has no code there or after. A breakpoint is placed once its script's
+/// chunk has run, so none stops the chunk as it loads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Breakpoint {
     pub script: String,
@@ -2648,8 +2918,10 @@ pub struct Breakpoint {
     pub placed: Option<u32>,
 }
 
-/// Where a script has stopped: the stop's number, from 1; why; and the stack, the stopped function
-/// first, then its caller, and so on to the call into the script.
+/// Where a script has stopped: the stop's number, from 1; why; and the stack.
+///
+/// The stack lists the stopped function first, then its caller, and so on to the call into the
+/// script.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stop {
     pub number: u64,
@@ -2665,8 +2937,10 @@ pub enum StopReason {
     Pause,
 }
 
-/// A function on a stopped script's stack: its name, `(chunk)` for a chunk's top level and
-/// `(anonymous)` for one without; its script's path; its line; and its locals and upvalues there.
+/// A function on a stopped script's stack: its name, its script's path, its line, and its locals
+/// and upvalues there.
+///
+/// The name is `(chunk)` for a chunk's top level, and `(anonymous)` for a function without one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StackFrame {
     pub function: String,
@@ -2678,10 +2952,14 @@ pub struct StackFrame {
 
 /// A local or an upvalue, its value as JSON.
 ///
-/// `null` for `nil`; a number or a string as its kind is, the string cut to [`MOST_SHOWN`] bytes; a
-/// vector `[x, y, z, w]`; an entity its ID, or `null` for `gg.entity` and one not alive; anything
-/// else its kind in parentheses, such as `(table)`, `(function)`, or `(handle)` for a field's
-/// handle. A float that isn't finite is `inf`, `-inf` or `NaN`, as a value's is.
+/// - `nil`: `null`.
+/// - A number or a string: as its kind is, the string cut to [`MOST_SHOWN`] bytes.
+/// - A vector: `[x, y, z, w]`.
+/// - An entity: its ID, or `null` for `gg.entity` and one not alive.
+/// - Anything else: its kind in parentheses, such as `(table)`, `(function)`, or `(handle)` for a
+///   field's handle.
+///
+/// A float that isn't finite is `inf`, `-inf` or `NaN`, as a value's is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Variable {
     pub name: String,
@@ -2699,7 +2977,7 @@ pub struct Client {
     /// The next request's ID.
     next: u64,
     welcome: Welcome,
-    /// Set once an answer was late or the connection broke, after which a line may be cut short:
+    /// Set once an answer was late or the connection broke. A line may be cut short after that, so
     /// every call fails then.
     broken: bool,
 }
@@ -2708,15 +2986,17 @@ impl Client {
     /// Connects to the game `session` names and says hello as client `name`, the author of its
     /// edits, waiting at most `timeout` to connect and for each answer.
     ///
-    /// Fails with `api.connect` if nothing listens there, as once the game has ended;
-    /// `api.unauthorized` if the session's token isn't the game's; and as [`call`](Self::call)
-    /// does.
+    /// Fails with:
+    ///
+    /// - `api.connect` if nothing listens there, as once the game has ended;
+    /// - `api.unauthorized` if the session's token isn't the game's;
+    /// - and the codes [`call`](Self::call) fails with.
     pub fn connect(session: &Session, name: &str, timeout: Duration) -> Result<Self, Failure> {
         Self::connect_granted(session, name, None, timeout)
     }
 
-    /// As [`connect`](Self::connect), kept to the capabilities `grant` names ([`Hello::grant`]), or
-    /// every one for `None`.
+    /// Like [`connect`](Self::connect), kept to the capabilities `grant` names ([`Hello::grant`]),
+    /// or every one for `None`.
     ///
     /// Fails as `connect` does, and with `grant.unknown` for an unknown capability.
     pub fn connect_granted(
@@ -2776,17 +3056,24 @@ impl Client {
     /// Sends request `method` with `params`, `null` for a method that takes nothing, and returns
     /// its result's JSON as the game wrote it.
     ///
-    /// Fails with the game's error; `api.timeout` if its answer is late; `api.closed` if the
-    /// connection closes first, as when the game ends; and `api.protocol` for an answer that isn't
-    /// one. After `api.timeout` or `api.closed`, every call fails with `api.closed`. An unanswered
-    /// or late request the game took may still apply: either's message says so of a method that
+    /// Fails with:
+    ///
+    /// - the game's error;
+    /// - `api.timeout` if its answer is late;
+    /// - `api.closed` if the connection closes first, as when the game ends;
+    /// - `api.protocol` for an answer that isn't one.
+    ///
+    /// After `api.timeout` or `api.closed`, every call fails with `api.closed`. An unanswered or
+    /// late request the game took may still apply. Either error's message says so for a method that
     /// [`changes`] the game.
     pub fn call(&mut self, method: &str, params: Value) -> Result<Box<RawValue>, Failure> {
         self.send(method, params, None, false)
     }
 
-    /// Like [`call`](Self::call), the request given `key` ([`Request::key`]), so that sending it
-    /// again with the same key, as after `api.timeout`, gets its answer rather than doing it again.
+    /// Like [`call`](Self::call), with the request given `key` ([`Request::key`]).
+    ///
+    /// Sending it again with the same key, as after `api.timeout`, gets its answer rather than
+    /// doing it again.
     ///
     /// Fails as `call` does.
     pub fn call_keyed(
@@ -2799,7 +3086,9 @@ impl Client {
     }
 
     /// Sends request `method` again with `params` and `key`, as [`call_keyed`](Self::call_keyed)
-    /// sent it: it gets the answer the game kept for it, and nothing is done again.
+    /// sent it.
+    ///
+    /// It gets the answer the game kept for it, and nothing is done again.
     ///
     /// Fails as `call` does, and with `api.forgotten` if the game no longer keeps the key.
     pub fn call_again(
@@ -2883,7 +3172,7 @@ impl Client {
         }
     }
 
-    /// As [`call`](Self::call), with `params` as JSON and the result read as a `T`.
+    /// Like [`call`](Self::call), with `params` as JSON and the result read as a `T`.
     ///
     /// Fails as `call` does, and with `api.protocol` for a result that isn't a `T`.
     pub fn call_as<T: DeserializeOwned>(
@@ -2900,10 +3189,12 @@ impl Client {
     }
 }
 
-/// Runs `body` with `call` on one world: `status` first, then `pause` if the game plays, neither
-/// paused nor stopped, then `body`, and `resume` if and only if it paused it.
+/// Runs `body` with `call` on one world.
 ///
-/// Fails as `body` does, over a failed `resume`.
+/// It calls `status` first, then `pause` if the game plays, neither paused nor stopped. Then it
+/// runs `body`, and calls `resume` if and only if it paused the game.
+///
+/// Fails as `body` does, in preference to a failed `resume`.
 pub fn while_paused<T>(
     mut call: impl FnMut(&str, Value) -> Result<Box<RawValue>, Failure>,
     body: impl FnOnce(
@@ -2983,8 +3274,8 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Operations are one-key objects, defaults left out; a reparent names its parent, `null` for a
-    /// root.
+    /// Operations are one-key objects, with defaults left out. A reparent names its parent, `null`
+    /// for a root.
     #[test]
     fn operations_read_as_their_docs_say() {
         let read = |json: &str| serde_json::from_str::<Operation>(json);
@@ -3036,7 +3327,7 @@ mod tests {
         }
     }
 
-    /// A `null` default is a default, unlike none; bounds keep integers apart from floats, a
+    /// A `null` default is a default, unlike none. Bounds keep integers apart from floats, a
     /// `u64`'s widest too.
     #[test]
     fn types_read_as_their_docs_say() {
@@ -3063,7 +3354,7 @@ mod tests {
         assert_eq!(back, info);
     }
 
-    /// `logs` takes only what its docs say, defaulting the rest; its answer keeps each event as the
+    /// `logs` takes only what its docs say, defaulting the rest. Its answer keeps each event as the
     /// log wrote it.
     #[test]
     fn logs_read_as_their_docs_say_and_answer_events_as_written() {
@@ -3199,8 +3490,8 @@ mod tests {
         );
     }
 
-    /// A part left out is kept, `null` gives it back to the game, a value sets it; a projection is
-    /// written as reflection writes a camera's.
+    /// A part left out is kept, `null` gives it back to the game, and a value sets it. A projection
+    /// is written like reflection writes a camera's.
     #[test]
     fn looks_read_as_their_docs_say() {
         let json = r#"{"viewpoint": {"position": [1000000.3, 1, 2.5], "rotation": [0, 0, 0, 1],
@@ -3382,7 +3673,7 @@ mod tests {
         assert_eq!(names, want.map(|name| serde_json::json!(name)));
     }
 
-    /// Each part of the look `null` where it's the game's own, beside who set the others.
+    /// Each part of the look is `null` where it's the game's own, beside who set the others.
     #[test]
     fn looked_reads_as_its_docs_say() {
         let json = r#"{"viewpoint": null, "grid": "xy", "colliders": null,
@@ -3409,8 +3700,8 @@ mod tests {
             }),
             grid: Some(Plane::Xy),
             colliders: None,
-            // From an engine older than what the view shows, the passes it leaves out and the cap,
-            // which names none of them.
+            // An engine older than what the view shows, the passes it leaves out and the cap names
+            // none of them.
             show: None,
             skip: None,
             max_fps: None,
@@ -3463,7 +3754,7 @@ mod tests {
         assert!(serde_json::from_str::<Sphere>(extra).is_err());
     }
 
-    /// A pick names a pixel and answers an entity or none; a capture is of the view as shown unless
+    /// A pick names a pixel and answers an entity or none. A capture is of the view as shown unless
     /// it asks for the game's own.
     #[test]
     fn picks_and_captures_read_as_their_docs_say() {
@@ -3501,8 +3792,8 @@ mod tests {
         assert!(serde_json::from_str::<Capture>(r#"{"at": [3]}"#).is_err());
     }
 
-    /// A capture's answer has a path unless it asked for a pixel alone, and the pixel's bytes when
-    /// asked; an older engine's has a path, no pixel.
+    /// A capture's answer has a path unless it asked for only a pixel, and the pixel's bytes when
+    /// asked. An older engine's answer has a path and no pixel.
     #[test]
     fn captured_reads_with_or_without_its_path_and_pixel() {
         let old = r#"{"path": "/c/a.png", "width": 4, "height": 2, "ticks": 7}"#;
@@ -3520,7 +3811,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Captured>(bare).unwrap().path, None);
     }
 
-    /// Frames need a directory and a count, and take viewpoints, a rect and a show; each answered
+    /// Frames need a directory and a count, and take viewpoints, a rect and a show. Each answered
     /// frame names its PNG and viewpoint.
     #[test]
     fn frames_read_as_their_docs_say() {
@@ -3563,7 +3854,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Framed>(&text).unwrap(), framed);
     }
 
-    /// A scene request names the action, with a path and `discard` when given; an older engine's
+    /// A scene request names the action, with a path and `discard` when given. An older engine's
     /// status names no scene and has nothing unsaved.
     #[test]
     fn scenes_read_as_their_docs_say() {
@@ -3604,8 +3895,8 @@ mod tests {
         assert_eq!(written, serde_json::json!({"in": 4, "kept": 2}));
     }
 
-    /// A world's cells read as `cells` writes them: `in` for a cell in, the look's viewpoint a
-    /// viewer of no entity; no cells as `null`.
+    /// A world's cells read as `cells` writes them: `in` for a cell in, and the look's viewpoint as
+    /// a viewer of no entity. No cells read as `null`.
     #[test]
     fn cell_lists_read_as_their_docs_say() {
         let json = r#"{"world": {"entity": "00000000000000a0", "folder": "scenes/cells",
@@ -3636,8 +3927,8 @@ mod tests {
         assert_eq!(none, CellList::default());
     }
 
-    /// `assets` takes a kind or none and a page, defaulting each; its answer gives kinds in
-    /// lowercase and a `problem` only where there is one.
+    /// `assets` takes a kind or none and a page, defaulting each. Its answer gives kinds in
+    /// lowercase, and a `problem` only where there is one.
     #[test]
     fn asset_lists_read_as_their_docs_say() {
         let read =

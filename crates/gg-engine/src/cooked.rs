@@ -1,14 +1,19 @@
-//! Cooked models: a model as the cooker writes it into a game's package. A run from the package
-//! reads it in place of the glTF file and the files that names. It holds what [`gltf::read`] makes
-//! of them, with each primitive's mesh as the cooker made it: triangles optimized, with levels of
-//! detail, vertices packed and levels cut into meshlets, as [`ModelMesh`] holds them. Its images
-//! are compressed in KTX2 by what each holds: BC7 of colors or of values, or BC5 or BC7 of a normal
-//! map, as a DDS image holds it, with mip levels, as [`read_ktx2`] reads them. A run so neither
-//! decodes PNGs and JPEGs nor makes levels for them, but takes the levels' blocks out of zstd, as
-//! the loader does.
+//! Cooked models: a model as the cooker writes it into a game's package.
 //!
-//! The format, every number little-endian, every count and length 32 bits, a string its length
-//! then its UTF-8:
+//! A run from the package reads a cooked model instead of the glTF file and the files the glTF file
+//! names. A cooked model holds what [`gltf::read`] makes of those files.
+//!
+//! - Each primitive's mesh is as the cooker made it, like [`ModelMesh`] holds it: triangles
+//!   optimized, with levels of detail, vertices packed and levels cut into meshlets.
+//! - Its images are compressed in KTX2 with mip levels, like [`read_ktx2`] reads them. The codec
+//!   depends on what each image holds: BC7 of colors or of values, or BC5 or BC7 of a normal map,
+//!   like a DDS image holds it.
+//!
+//! So a run neither decodes PNGs and JPEGs nor makes levels for them. Like the loader, it only
+//! takes the levels' blocks out of zstd.
+//!
+//! In the format, every number is little-endian and every count and length is 32 bits. A string is
+//! its length, then its UTF-8:
 //!
 //! ```text
 //! ignored     a count, then each thing the model has that the engine ignores, as a string
@@ -46,8 +51,8 @@
 //! images      a count, then each one's KTX2, as its length and its bytes
 //! ```
 //!
-//! Its floats are the bits the reader made, so a model's nodes, which reach the world hash, are the
-//! same from a package as from the model's files.
+//! Its floats are the bits the reader made. So a model's nodes are the same from a package as from
+//! the model's files, and the nodes reach the world hash.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -66,16 +71,18 @@ use crate::model;
 use crate::package::{Files, Kind};
 use crate::{Light, LightKind, Transform};
 
-/// What stands for none, where the format holds an index.
+/// The sentinel for none where the format holds an index.
 const NONE: u32 = u32::MAX;
 
-/// Model `imported` as the cooker writes it into a game's package, with `images` (KTX2, in its
-/// images' order) in place of its own, and each primitive's mesh as the cooker made it.
+/// Encodes model `imported` as the cooker writes it into a game's package.
+///
+/// `images` (KTX2, in the model's images' order) replace the model's own images. Each primitive's
+/// mesh is the one the cooker made.
 ///
 /// # Panics
 ///
-/// - `images` aren't as many as `imported`'s.
-/// - A primitive hasn't its mesh.
+/// - `images` don't number as many as `imported`'s images.
+/// - A primitive has no mesh.
 /// - A count or length is past 32 bits.
 pub(crate) fn encode(imported: &Imported, images: &[Vec<u8>]) -> Vec<u8> {
     assert_eq!(
@@ -323,12 +330,13 @@ fn words(bytes: &mut Vec<u8>, words: &[u32]) {
     }
 }
 
-/// Reads model `name`'s file at `path` as the game's package holds it, cooked, through `files`,
-/// with [`decode`].
+/// Reads model `name`'s cooked file at `path` from the game's package, through `files`.
+///
+/// It decodes the file with [`decode`].
 ///
 /// # Errors
 ///
-/// - `engine.bad_model`: the package hasn't it as a cooked model.
+/// - `engine.bad_model`: the package doesn't hold the file as a cooked model.
 /// - Like [`decode`].
 pub(crate) fn read(name: &str, path: &Path, files: &Files) -> Result<Imported> {
     let zone = gg_core::zone!();
@@ -340,15 +348,16 @@ pub(crate) fn read(name: &str, path: &Path, files: &Files) -> Result<Imported> {
     decode(name, path, &bytes)
 }
 
-/// Reads model `name`, as the cooker writes it, from `bytes`, its file at `path`, checking that it
-/// holds what [`gltf::read`] would give:
+/// Reads model `name` from `bytes`, its cooked file at `path`.
+///
+/// It checks that the model holds what [`gltf::read`] would give:
 ///
 /// - each part after its parent, with a transform and light that [`gltf::takes`] and
 ///   [`gltf::allowed`] take;
 /// - primitives whose materials' numbers are finite and whose meshes hold together, as
 ///   [`ModelMesh::check`] checks;
 /// - images that read, each the KTX2 of BC7 that [`read_ktx2`] takes, read as far as its header;
-/// - no more memory than [`gltf::MAX_MEMORY`], what its images decode to among it.
+/// - no more memory than [`gltf::MAX_MEMORY`], counting what its images decode to.
 ///
 /// # Errors
 ///
@@ -446,7 +455,8 @@ impl<'a> Reader<'a> {
         {
             return Err(format!("a part is skinned by skin {skin}, which it hasn't"));
         }
-        // Each skinned part's vertices moved by its skin's joints alone, as glTF's reader checks.
+        // Each skinned part's vertices are moved only by its skin's joints, like glTF's reader
+        // checks.
         for part in &parts {
             let (Some(skin), Some(primitive)) = (part.skin, part.primitive) else {
                 continue;
@@ -491,8 +501,8 @@ impl<'a> Reader<'a> {
         if let Some(i) = samples.find(|&i| i >= images.len()) {
             return Err(format!("a material samples image {i}, which it hasn't"));
         }
-        // Each image is compressed as what its materials sample it as: colors, values or a normal
-        // map, which reading the model left one of.
+        // Each image is compressed for how its materials sample it: as colors, values or a normal
+        // map. Reading the model left each image as one of these.
         for (i, image) in images.iter().enumerate() {
             let texels = model::texels(&primitives, i);
             if !image.compressed().is_some_and(|held| held.holds(texels)) {
@@ -512,8 +522,10 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// A skin of a model of `parts` parts: joints each of one of them, and finite inverse bind
-    /// matrices. The error says what's wrong.
+    /// Reads a skin of a model of `parts` parts.
+    ///
+    /// Each joint is one of the parts, and the inverse bind matrices are finite. The error says
+    /// what's wrong.
     fn skin(&mut self, parts: usize) -> Result<Skin, String> {
         // A joint's part and its matrix.
         let count = self.count(68)?;
@@ -538,9 +550,11 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// A clip of a model of `parts` parts: channels each of one of them, with times from 0 up, each
-    /// after the last, and as many values as the interpolation takes, all finite. The error says
-    /// what's wrong.
+    /// Reads a clip of a model of `parts` parts.
+    ///
+    /// Each channel is of one of the parts. Its times are from 0 up, and each comes after the last.
+    /// It has as many values as the interpolation takes, and all are finite. The error says what's
+    /// wrong.
     fn clip(&mut self, parts: usize) -> Result<Clip, String> {
         let name = self.string()?;
         let [duration] = self.floats()?;
@@ -598,7 +612,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// A count of floats, then the floats, the count checked against the bytes left.
+    /// Reads a count of floats, then the floats. The count is checked against the bytes left.
     fn f32s(&mut self) -> Result<Vec<f32>, String> {
         let count = self.count(4)?;
         let bytes = self.take(count * 4)?;
@@ -625,7 +639,7 @@ impl<'a> Reader<'a> {
             range: (range > 0.0).then_some(range),
             inner_cone,
             outer_cone,
-            // As glTF's, which says nothing of shadows.
+            // The rest is the default, like glTF's light: glTF says nothing of shadows.
             ..Light::default()
         };
         if !gltf::allowed(&light) {
@@ -722,8 +736,8 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// A primitive's mesh, which holds together per [`ModelMesh::check`]. The error says what's
-    /// wrong.
+    /// Reads a primitive's mesh and checks that it holds together per [`ModelMesh::check`]. The
+    /// error says what's wrong.
     fn mesh(&mut self) -> Result<ModelMesh, String> {
         let [x, y, z, step, u, v, u_scale, v_scale] = self.floats()?;
         let packing = Packing {
@@ -814,7 +828,7 @@ impl<'a> Reader<'a> {
             },
             skin,
         };
-        // What's wrong with it, which follows the primitive's own name in the error.
+        // What's wrong with the mesh. The error puts it after the primitive's own name.
         mesh.check("its").map_err(|error| {
             let message = error.to_string();
             let problem = message.strip_prefix("mesh \"its\" ").unwrap_or(&message);
@@ -823,7 +837,8 @@ impl<'a> Reader<'a> {
         Ok(mesh)
     }
 
-    /// A count of words of `each` bytes, then the words, the count checked against the bytes left.
+    /// Reads a count of words of `each` bytes, then the words. The count is checked against the
+    /// bytes left.
     fn words(&mut self, each: usize) -> Result<Vec<u32>, String> {
         (0..self.count(each)?).map(|_| self.u32()).collect()
     }
@@ -842,8 +857,10 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes(bytes))
     }
 
-    /// A count of what follows, each taking at least `each` bytes: no more than the bytes left
-    /// hold, so nothing is allocated for more than the file has.
+    /// Reads a count of what follows, each item taking at least `each` bytes.
+    ///
+    /// The count is no more than the bytes left hold, so nothing is allocated for more than the
+    /// file has.
     fn count(&mut self, each: usize) -> Result<usize, String> {
         let count = self.u32()? as usize;
         if count.saturating_mul(each) > self.bytes.len() {

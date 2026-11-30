@@ -1,8 +1,8 @@
-//! What a build without `dev` has of the Inspector: the items games name.
+//! The Inspector's items that games name, in a build without `dev`.
 //!
 //! A game's code compiles unchanged in both builds. The Inspector is a layer with [`Layer`]'s
-//! defaults, its link a handle whose calls change nothing. [`Placed`] is a development build's,
-//! which the link never gives.
+//! defaults. Its link is a handle whose calls change nothing. [`Placed`] is a development build's
+//! type, and the link never gives one.
 
 use crate::reflect::{Ident, Value};
 use crate::{EntityId, Layer};
@@ -12,10 +12,10 @@ mod placed;
 
 pub use placed::Placed;
 
-/// The Entities and Inspector panels in a development build; here, a layer that does nothing.
+/// A layer that does nothing here, and the Entities and Inspector panels in a development build.
 ///
-/// Added as an overlay with `.overlay(gg_engine::Inspector::default())`. A game makes one through
-/// `default` alone, as in a development build.
+/// A game adds it as an overlay with `.overlay(gg_engine::Inspector::default())`. A game makes one
+/// only through `default`, like in a development build.
 #[derive(Default)]
 #[non_exhaustive]
 pub struct Inspector;
@@ -29,11 +29,13 @@ impl Inspector {
     }
 }
 
-/// A link to an [`Inspector`], through which another layer picks and edits as its panels do.
+/// A link to an [`Inspector`], for another layer to pick and edit like its panels do.
 ///
-/// Here, a handle whose calls change nothing: nothing is picked, placed or framed (`None`, or no
-/// picks), nothing waits (`waiting` is false, `idle` true), nothing is stepped through (0) or
-/// pending.
+/// Here, the link is a handle whose calls change nothing:
+///
+/// - Nothing is picked, placed or framed (`None`, or no picks).
+/// - Nothing waits (`waiting` is false, `idle` true).
+/// - Nothing is stepped through (0) or pending.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct InspectorLink;

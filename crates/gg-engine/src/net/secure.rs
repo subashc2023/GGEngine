@@ -1,13 +1,18 @@
 //! What keeps a session to the runs given its code
-//! ([Networking](../../../../ARCHITECTURE.md#networking)): the code; the Noise `NNpsk0`
-//! handshake, through `snow`, which opens each connection, is keyed by the code and makes the
-//! link's keys; and the stream's frames and the packets, sealed under those keys. Stream nonces
-//! count from 0 each way and packets' from [`PACKETS`], so no two share one under a key.
+//! ([Networking](../../../../ARCHITECTURE.md#networking)):
 //!
-//! A frame is its length, 2 bytes big-endian, and its sealed text, at most 65,535 bytes together,
-//! as a Noise message. A packet is its nonce, 8 bytes big-endian, and its sealed text, [`SEALED`]
-//! bytes more than the text. A packet that doesn't open, or whose nonce came before, is dropped
-//! ([`Replays`]); a frame that doesn't open ends its stream.
+//! - The code.
+//! - The Noise `NNpsk0` handshake, through `snow`. The handshake opens each connection, is keyed
+//!   by the code, and makes the link's keys.
+//! - The stream's frames and the packets, sealed under those keys.
+//!
+//! Stream nonces count from 0 each way, and packets' nonces count from [`PACKETS`]. So no two
+//! messages share a nonce under a key.
+//!
+//! A frame is its length, 2 bytes big-endian, then its sealed text. Together they are at most
+//! 65,535 bytes, like a Noise message. A packet is its nonce, 8 bytes big-endian, then its sealed
+//! text. A packet is [`SEALED`] bytes more than its text. A packet that doesn't open, or whose
+//! nonce came before, is dropped ([`Replays`]). A frame that doesn't open ends its stream.
 
 use std::fmt::{self, Write as _};
 use std::io::{self, BufRead, ErrorKind, Read, Write};
@@ -19,17 +24,23 @@ use snow::params::HashChoice;
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use snow::{Builder, StatelessTransportState};
 
-/// Noise's NN, each end's key made for the connection alone, the code's key mixed in before the
-/// first message (`psk0`): the end that took the connection refuses a run without the code at the
-/// first message, before any work of its own. X25519, ChaCha20-Poly1305 and BLAKE2s are fast
+/// The handshake's Noise pattern: NN, with the code's key mixed in before the first message.
+///
+/// In NN, each end's key is made only for the connection. Mixing the code's key in before the
+/// first message (`psk0`) lets the end that took the connection refuse a run without the code at
+/// the first message, before any work of its own. X25519, ChaCha20-Poly1305 and BLAKE2s are fast
 /// without the CPU's AES instructions.
 const PATTERN: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
 
-/// What both ends' handshakes are bound to, so a later version of these formats changes it.
+/// The prologue both ends' handshakes are bound to.
+///
+/// A later version of these formats changes it.
 const PROLOGUE: &[u8] = b"gg-engine session 1";
 
-/// The keys of the code's HMACs: its own (Noise's pre-shared key) and its room's at a relay. They
-/// differ, so the code's key isn't found from the room.
+/// The keys of the code's two HMACs: the code's own key (Noise's pre-shared key) and its room's at
+/// a relay.
+///
+/// The keys differ, so the code's key can't be found from the room.
 const CODE_KEY: &[u8] = b"gg-engine session code";
 const ROOM_KEY: &[u8] = b"gg-engine relay room";
 
@@ -37,8 +48,10 @@ const ROOM_KEY: &[u8] = b"gg-engine relay room";
 const TAG: usize = 16;
 const MOST: usize = 65535;
 
-/// The first nonce of a link's packets each way: apart from the stream's, which counts from 0 and
-/// never reaches it.
+/// The first nonce of a link's packets each way.
+///
+/// It keeps packets' nonces apart from the stream's. The stream's nonces count from 0 and never
+/// reach it.
 pub(super) const PACKETS: u64 = 1 << 63;
 
 /// The bytes sealing adds to a packet's text: nonce and tag.
@@ -56,23 +69,24 @@ pub(crate) fn random(bytes: &mut [u8]) -> io::Result<()> {
         .map_err(|error| io::Error::other(format!("the OS gave no random numbers: {error}")))
 }
 
-/// Crockford's base 32: the digits and the letters but I, L, O and U, which read as others or
-/// spell words.
+/// Crockford's base 32: the digits and the letters except I, L, O and U.
+///
+/// Those four letters read as other symbols or spell words.
 const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/// A session's code, given to each of its runs, which keys its links: 80 random bits, written as
-/// 16 of [`SYMBOLS`] in fours, as `7KQ2-9XMB-4TZD-P0WH`. Its `Debug` writes none of it, as it's the
-/// session's key.
+/// A session's code, given to each of its runs, that keys its links.
 ///
-/// 80 bits suffice: a first message recorded on the path lets one test codes against it
-/// offline, a microsecond each, so 2⁸⁰ of them take some 10¹⁴ s at 10¹⁰ a second. Each
-/// handshake's keys also come from both ends' keys made for it, so a code found later opens no
-/// earlier link.
+/// A code is 80 random bits, written as 16 of [`SYMBOLS`] in fours, as `7KQ2-9XMB-4TZD-P0WH`. Its
+/// `Debug` writes none of it, because the code is the session's key.
+///
+/// 80 bits suffice. A first message recorded on the path lets someone test codes against it
+/// offline, a microsecond each. At 10¹⁰ a second, 2⁸⁰ codes take some 10¹⁴ s. Each handshake's
+/// keys also come from both ends' keys made for it, so a code found later opens no earlier link.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Code([u8; 10]);
 
 impl Code {
-    /// A code from the OS's randomness, as Noise's own keys are.
+    /// Makes a code from the OS's randomness, like Noise's own keys.
     ///
     /// Fails if the OS gives none.
     pub(crate) fn make() -> io::Result<Self> {
@@ -85,9 +99,11 @@ impl Code {
         self.hmac(CODE_KEY)
     }
 
-    /// The session's room at a relay, where its runs find each other: the first 16 bytes of the
-    /// code's HMAC-BLAKE2s under [`ROOM_KEY`]. A relay, and anyone on the path to it, sees the
-    /// room and can't find the code or its key (an HMAC under another key) from it.
+    /// The session's room at a relay, where its runs find each other.
+    ///
+    /// The room is the first 16 bytes of the code's HMAC-BLAKE2s under [`ROOM_KEY`]. A relay, and
+    /// anyone on the path to it, sees the room. From the room, they can't find the code or its key
+    /// (an HMAC under another key).
     pub(crate) fn room(&self) -> Room {
         let hmac = self.hmac(ROOM_KEY);
         Room(hmac[..16].try_into().expect("32 bytes"))
@@ -103,7 +119,8 @@ impl Code {
     }
 }
 
-/// 16 symbols, any case; `I` and `L` read as `1`, `O` as `0`; hyphens and spaces skipped.
+/// Reads 16 symbols in any case. `I` and `L` read as `1`, `O` as `0`, and hyphens and spaces are
+/// skipped.
 impl FromStr for Code {
     type Err = String;
 
@@ -153,19 +170,22 @@ impl fmt::Debug for Code {
     }
 }
 
-/// A link's keys, one per direction, made by its handshake. Usable from any thread, each message
-/// under the nonce it's given.
+/// A link's keys, one per direction, made by its handshake.
+///
+/// They are usable from any thread. Each message is sealed under the nonce it's given.
 pub(super) type Keys = StatelessTransportState;
 
-/// Runs the handshake on `stream` keyed by `code`, as the end that made the connection or, if
-/// `accepted`, took it; returns the link's keys. The maker writes the first message, which the
-/// other can't read without the code; the other answers. Each message is a frame. Reads wait as
-/// long as the stream's timeout.
+/// Runs the handshake on `stream` keyed by `code`, and returns the link's keys.
+///
+/// This end is the one that made the connection, or, if `accepted`, the one that took it. The
+/// maker writes the first message, and the other end can't read it without the code. The other end
+/// answers. Each message is a frame. Reads wait as long as the stream's timeout.
 ///
 /// Fails with:
-/// - `InvalidData` at a first message that doesn't open, from a run of another session or what
-///   isn't a run, or an answer that doesn't;
-/// - `UnexpectedEof` where the other end closed the connection, as one that refuses this end does;
+///
+/// - `InvalidData` at a first message that doesn't open, from a run of another session or from
+///   something that isn't a run, or at an answer that doesn't open;
+/// - `UnexpectedEof` where the other end closed the connection, like an end that refuses this one;
 /// - the stream's errors.
 pub(super) fn handshake<S: Read + Write>(
     stream: &mut S,
@@ -183,7 +203,7 @@ pub(super) fn handshake<S: Read + Write>(
         builder.build_initiator()
     };
     let mut state = made.map_err(io::Error::other)?;
-    // Each message, a key and an empty payload's tag, 48 bytes.
+    // Each message is 48 bytes: a key and an empty payload's tag.
     let (mut message, mut payload) = ([0; 64], [0; 64]);
     let closed = |why: &str| io::Error::new(ErrorKind::UnexpectedEof, why.to_owned());
     if accepted {
@@ -215,10 +235,10 @@ pub(super) fn handshake<S: Read + Write>(
         .map_err(io::Error::other)
 }
 
-/// Reads a frame into `frame`, returning its length; `None` once the stream ends between frames.
+/// Reads a frame into `frame` and returns its length, or `None` if the stream ends between frames.
 ///
-/// Fails with `UnexpectedEof` where it ends within one, and `InvalidData` for one longer than
-/// `frame`.
+/// Fails with `UnexpectedEof` where the stream ends within a frame, and `InvalidData` for a frame
+/// longer than `frame`.
 fn read_frame(reader: &mut impl Read, frame: &mut [u8]) -> io::Result<Option<usize>> {
     let mut length = [0; 2];
     loop {
@@ -241,14 +261,15 @@ fn read_frame(reader: &mut impl Read, frame: &mut [u8]) -> io::Result<Option<usi
     Ok(Some(size))
 }
 
-/// Writes `message` as a frame in one write, so Nagle's algorithm doesn't hold it until the length
-/// is acknowledged.
+/// Writes `message` as a frame in one write.
+///
+/// One write keeps Nagle's algorithm from holding the message until the length is acknowledged.
 fn write_frame(writer: &mut impl Write, message: &[u8]) -> io::Result<()> {
     let length = u16::try_from(message.len()).expect("a message is at most 65,535 bytes");
     writer.write_all(&[&length.to_be_bytes()[..], message].concat())
 }
 
-/// Writes texts to a stream in sealed frames, nonces from 0, for the other's [`Opened`].
+/// Writes texts to a stream in sealed frames, with nonces from 0, for the other end's [`Opened`].
 pub(super) struct Sealer {
     keys: Arc<Keys>,
     nonce: u64,
@@ -279,12 +300,14 @@ impl Sealer {
     }
 }
 
-/// A `BufRead` of the texts the other end's [`Sealer`] wrote on `R`, frames opened as they come.
+/// A `BufRead` of the texts the other end's [`Sealer`] wrote on `R`.
+///
+/// It opens frames as they come.
 pub(super) struct Opened<R> {
     stream: R,
     keys: Arc<Keys>,
     nonce: u64,
-    /// The frame last read, and its text up to `size`, of which `at` on is unread.
+    /// The frame last read, and its text up to `size`. The text from `at` on is unread.
     frame: Vec<u8>,
     text: Vec<u8>,
     at: usize,
@@ -315,7 +338,8 @@ impl<R: Read> Read for Opened<R> {
     }
 }
 
-/// Fails with `InvalidData` at a frame that doesn't open, forged or changed on the way.
+/// Fails with `InvalidData` at a frame that doesn't open because it was forged or changed on the
+/// way.
 impl<R: Read> BufRead for Opened<R> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         while self.at == self.size {
@@ -339,8 +363,9 @@ impl<R: Read> BufRead for Opened<R> {
     }
 }
 
-/// Seals `text`, at most `MOST - TAG` bytes, under `keys` with `nonce` into `packet`: the nonce,
-/// then the sealed text.
+/// Seals `text` under `keys` with `nonce` into `packet`.
+///
+/// `text` is at most `MOST - TAG` bytes. `packet` holds the nonce, then the sealed text.
 pub(super) fn seal_packet(keys: &Keys, nonce: u64, text: &[u8], packet: &mut Vec<u8>) {
     packet.clear();
     packet.extend_from_slice(&nonce.to_be_bytes());
@@ -349,8 +374,10 @@ pub(super) fn seal_packet(keys: &Keys, nonce: u64, text: &[u8], packet: &mut Vec
     sealed.expect("a packet's text is fewer bytes than a message's");
 }
 
-/// Opens `packet` ([`seal_packet`]): its nonce and text. `None` if it doesn't open, as one forged,
-/// changed on the way or sealed under other keys doesn't.
+/// Opens `packet` ([`seal_packet`]) and returns its nonce and text.
+///
+/// Returns `None` if the packet doesn't open, like one forged, changed on the way or sealed under
+/// other keys.
 pub(super) fn open_packet(keys: &Keys, packet: &[u8]) -> Option<(u64, Vec<u8>)> {
     let (nonce, sealed) = packet.split_first_chunk::<8>()?;
     let nonce = u64::from_be_bytes(*nonce);
@@ -360,10 +387,14 @@ pub(super) fn open_packet(keys: &Keys, packet: &[u8]) -> Option<(u64, Vec<u8>)> 
     Some((nonce, text))
 }
 
-/// The nonces of the packets a link has taken, in a window as IPsec and WireGuard keep them (RFC
-/// 6479): the newest, and which of the 127 before it were taken. A replayed packet is dropped; one
-/// out of order within the window is taken; one further behind is dropped too, as a later packet
-/// carries what it did.
+/// The nonces of the packets a link has taken, kept in a window like IPsec and WireGuard (RFC
+/// 6479).
+///
+/// The window holds the newest nonce, and which of the 127 before it were taken.
+///
+/// - A replayed packet is dropped.
+/// - A packet out of order within the window is taken.
+/// - A packet further behind is dropped too, because a later packet carries what it did.
 #[derive(Default)]
 pub(super) struct Replays {
     newest: Option<u64>,
@@ -372,8 +403,10 @@ pub(super) struct Replays {
 }
 
 impl Replays {
-    /// Whether `nonce`, of a packet that opened, is to be taken, which it then is: [`PACKETS`] or
-    /// past, not taken before, and less than 128 behind the newest.
+    /// Whether to take `nonce`, of a packet that opened, and takes it if so.
+    ///
+    /// A nonce is taken if it is [`PACKETS`] or past, wasn't taken before, and is less than 128
+    /// behind the newest.
     pub(super) fn fresh(&mut self, nonce: u64) -> bool {
         if nonce < PACKETS {
             return false;
@@ -403,7 +436,9 @@ pub(super) fn linked() -> [(std::net::TcpStream, Keys); 2] {
     linked_by(&TESTED, &TESTED).map(|end| end.expect("a handshake"))
 }
 
-/// As [`linked`], the maker given `making` and the taker `taking`; each end may fail instead.
+/// Like [`linked`], with the maker given `making` and the taker `taking`.
+///
+/// Each end may fail instead.
 #[cfg(test)]
 pub(super) fn linked_by(
     making: &Code,
@@ -419,7 +454,8 @@ pub(super) fn linked_by(
             handshake(&mut stream, making, false).map(|keys| (stream, keys))
         });
         let (mut stream, _) = listener.accept().expect("accepted");
-        // Its end drops at a refusal before the other's is awaited, which then reads the close.
+        // At a refusal, this end drops before the other end is awaited. The other end then reads
+        // the close.
         let took = handshake(&mut stream, taking, true).map(|keys| (stream, keys));
         [made.join().expect("made"), took]
     })
@@ -432,8 +468,10 @@ pub(crate) const TESTED: Code = Code(*b"tested run");
 mod tests {
     use super::*;
 
-    /// A code is written in fours and read back whatever its case, with `I`, `L` and `O` for `1`,
-    /// `1` and `0` and spaces for hyphens; 15 or 17 symbols, or a `U`, isn't one.
+    /// A code is written in fours and read back in any case.
+    ///
+    /// Reading treats `I`, `L` and `O` as `1`, `1` and `0`, and spaces as hyphens. 15 or 17
+    /// symbols, or a `U`, isn't a code.
     #[test]
     fn a_code_reads_back_as_it_s_written() {
         let code = Code([0x39, 0xe8, 0x51, 0x37, 0x4b, 0x1f, 0xa6, 0x9b, 0x5d, 0x42]);
@@ -461,8 +499,9 @@ mod tests {
         assert_ne!(Code::make().expect("a code"), Code::make().expect("a code"));
     }
 
-    /// A code's room at a relay is its own, the same each time, and another code's another. It's
-    /// none of the code's key, which the relay, seeing the room, mustn't learn.
+    /// A code's room at a relay is its own and the same each time; another code has another room.
+    ///
+    /// The room holds none of the code's key. The relay sees the room and mustn't learn the key.
     #[test]
     fn a_code_s_room_is_its_own_and_not_its_key() {
         let code = Code([0x39, 0xe8, 0x51, 0x37, 0x4b, 0x1f, 0xa6, 0x9b, 0x5d, 0x42]);
@@ -473,8 +512,10 @@ mod tests {
         assert!(key.windows(16).all(|part| part != code.room().0), "{key:?}");
     }
 
-    /// Each nonce is taken once, from [`PACKETS`] on: one 127 behind the newest is taken, not one
-    /// 128 behind, and after a jump ahead the window moves with it.
+    /// Each nonce from [`PACKETS`] on is taken once.
+    ///
+    /// A nonce 127 behind the newest is taken, and one 128 behind isn't. After a jump ahead, the
+    /// window moves with it.
     #[test]
     fn replays_take_each_packet_s_nonce_once() {
         let mut replays = Replays::default();
@@ -486,7 +527,7 @@ mod tests {
         assert!(!replays.fresh(PACKETS + 200 - 128));
         assert!(replays.fresh(PACKETS + 201));
         assert!(replays.fresh(PACKETS + 199));
-        // The window moves with a jump, those within it kept.
+        // The window moves with a jump, and keeps the nonces still within it.
         assert!(replays.fresh(PACKETS + 300));
         assert!(!replays.fresh(PACKETS + 201));
         assert!(replays.fresh(PACKETS + 250));
@@ -495,9 +536,10 @@ mod tests {
         assert!(!replays.fresh(PACKETS + 300));
     }
 
-    /// Ends given the same code make keys that open what the other seals, frames and packets. Given
-    /// another, the end that took the connection refuses the first message and the end that made it
-    /// finds it closed.
+    /// Ends given the same code make keys that open the frames and packets the other end seals.
+    ///
+    /// Given different codes, the end that took the connection refuses the first message. The end
+    /// that made the connection finds it closed.
     #[test]
     fn a_handshake_keys_its_link_by_the_code() {
         let [(_, making), (_, taking)] = linked();

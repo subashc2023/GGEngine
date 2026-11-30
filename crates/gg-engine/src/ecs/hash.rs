@@ -1,5 +1,5 @@
-//! The world's hash, which two runs compare at each tick to find where they part: its content
-//! (components keyed by entity ID) and its layout (how the world holds them).
+//! The world's hash. Two runs compare it at each tick to find where they part. It has two parts:
+//! the content (components keyed by entity ID) and the layout (how the world holds them).
 
 use std::fmt;
 
@@ -9,53 +9,56 @@ use crate::cells::{Cell, CellState, Seen};
 use crate::reflect::Reflect;
 use crate::{Font, Model, Prefab, Texture};
 
-// Starting states of a type's key, a content term and the layout: 64-bit words of π's fraction
-// after the ID stream's (id.rs). None is the zero that `mix64` keeps.
+// Starting states of a type's key, a content term and the layout. They are 64-bit words of π's
+// fraction after the ID stream's words (id.rs). None is the zero that `mix64` keeps.
 const TYPE: u64 = 0xa409_3822_299f_31d0;
 const LAYOUT: u64 = 0x082e_fa98_ec4e_6c89;
 const TERM: u64 = 0x4528_21e6_38d0_1377;
 const CELLS: u64 = 0xbe54_66cf_34e9_0c6c;
 const TEXT: u64 = 0xc0ac_29b7_c97c_50dd;
 
-// What every NaN hashes as: arithmetic leaves a NaN's sign and payload to the platform, and x86's
-// and ARM's differ. Literals, as std doesn't promise `f32::NAN`'s bits.
+// What every NaN hashes as. Arithmetic leaves a NaN's sign and payload to the platform, and x86's
+// and ARM's differ. They are literals, because std doesn't promise `f32::NAN`'s bits.
 const NAN32: u32 = 0x7fc0_0000;
 const NAN64: u64 = 0x7ff8_0000_0000_0000;
 
 /// A world's hash: equal at every tick for two runs of a simulation that go the same way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorldHash {
-    /// The components, each under its entity's ID and type name, summed, so where the world
-    /// holds them doesn't count. Reads what reflection reads, minus opaque fields; an entity a
-    /// field holds counts as its ID, or 0 if dead. Undoing a log restores it. Leaves out
-    /// componentless entities, slots, handles and type registration order.
+    /// The components, each under its entity's ID and type name, summed.
+    ///
+    /// The sum means where the world holds them doesn't count. It reads what reflection reads,
+    /// minus opaque fields. An entity a field holds counts as its ID, or 0 if dead. Undoing a log
+    /// restores it. It leaves out componentless entities, slots, handles and type registration
+    /// order.
     pub content: u64,
-    /// How the world holds its entities, which decides query order:
+    /// How the world holds its entities. The layout decides query order. It reads:
+    ///
     /// - tables in creation order, each with its types and its rows' IDs in order;
     /// - each parent's children's IDs, in order;
     /// - the ID stream's state;
-    /// - in a world of [cells](crate::Cells): those in, those refused, and each cell out's kept
-    ///   entity text (omitted while the cells never came in).
+    /// - in a world of [cells](crate::Cells): the cells in, the cells refused, and each cell out's
+    ///   kept entity text (omitted while the cells never came in).
     ///
-    /// Leaves out slots, handles and type registration order. An undo can change it and needn't
-    /// restore it: undone rows go last in their table and drawn IDs stay drawn.
+    /// It leaves out slots, handles and type registration order. An undo can change it and needn't
+    /// restore it, because undone rows go last in their table and drawn IDs stay drawn.
     pub layout: u64,
 }
 
-/// As recordings and the sandbox's `hashes.txt` write it: content, then layout, 16 hex digits
-/// each, such as `8c35cd01914c7df5 fb695ce29daa8479`.
+/// Writes the hash like recordings and the sandbox's `hashes.txt` do: content, then layout, 16 hex
+/// digits each, such as `8c35cd01914c7df5 fb695ce29daa8479`.
 impl fmt::Display for WorldHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:016x} {:016x}", self.content, self.layout)
     }
 }
 
-/// What [`Reflect::digest`] writes a value into, word by word, each mixed into the state.
+/// What [`Reflect::digest`] writes a value into, word by word. Each word is mixed into the state.
 pub struct Digest<'w> {
     state: u64,
     /// Supplies the IDs of entities a value holds.
     world: &'w World,
-    /// Slots whose entities read as dead, as a client's view leaves them out.
+    /// Slots whose entities read as dead, because a client's view leaves them out.
     hidden: &'w [bool],
 }
 
@@ -72,23 +75,24 @@ impl Digest<'_> {
         self.word(u64::from(b));
     }
 
-    /// By its bits: every NaN as one, -0.0 apart from 0.0.
+    /// Writes `x` by its bits. Every NaN writes as one NaN, and -0.0 apart from 0.0.
     pub(crate) fn f32(&mut self, x: f32) {
         let bits = if x.is_nan() { NAN32 } else { x.to_bits() };
         self.word(u64::from(bits));
     }
 
-    /// As [`f32`](Self::f32).
+    /// Writes `x` like [`f32`](Self::f32).
     pub(crate) fn f64(&mut self, x: f64) {
         self.word(if x.is_nan() { NAN64 } else { x.to_bits() });
     }
 
-    /// Their number, then each 8 of them, little-endian.
+    /// Writes the number of bytes, then each 8 bytes, little-endian.
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
         self.state = absorb_bytes(self.state, bytes);
     }
 
-    /// By its ID; 0 if dead or hidden (a client's load of a view without it finds it dead).
+    /// Writes `entity` by its ID; 0 if dead or hidden. A client's load of a view without the
+    /// entity finds it dead.
     pub(crate) fn entity(&mut self, entity: Entity) {
         let id = self
             .world
@@ -97,8 +101,8 @@ impl Digest<'_> {
         self.word(id.map_or(0, EntityId::get));
     }
 
-    /// By its name (ID, else path); 0 if none, so a texture file renamed with its ID file hashes
-    /// as before.
+    /// Writes `texture` by its name (ID, else path); 0 if none. So a texture file renamed with its
+    /// ID file hashes as before.
     pub(crate) fn texture(&mut self, texture: Texture) {
         match self.world.assets().name(texture) {
             Some(name) => self.bytes(name.as_bytes()),
@@ -106,19 +110,19 @@ impl Digest<'_> {
         }
     }
 
-    /// By its name, as a texture is.
+    /// Writes `model` by its name, like a texture.
     pub(crate) fn model(&mut self, model: Model) {
         let world = self.world;
         self.bytes(world.assets().model_name(model).as_bytes());
     }
 
-    /// By its name, as a texture is.
+    /// Writes `font` by its name, like a texture.
     pub(crate) fn font(&mut self, font: Font) {
         let world = self.world;
         self.bytes(world.assets().font_name(font).as_bytes());
     }
 
-    /// By its name, as a texture is.
+    /// Writes `prefab` by its name, like a texture.
     pub(crate) fn prefab(&mut self, prefab: Prefab) {
         let world = self.world;
         self.bytes(world.assets().prefab_name(prefab).as_bytes());
@@ -139,27 +143,34 @@ fn absorb_bytes(mut state: u64, bytes: &[u8]) -> u64 {
     state
 }
 
-/// The key a component type is hashed under: from its name, so it's the same in every build and
-/// world, whatever order types registered in.
+/// The key a component type is hashed under. It comes from the type's name, so it's the same in
+/// every build and world, at any type registration order.
 pub(super) fn type_key(name: &str) -> u64 {
     absorb_bytes(TYPE, name.as_bytes())
 }
 
-/// The digest of a cell's kept scene text, which the hash reads in its place (see
-/// [`WorldHash::layout`]); platform-independent.
+/// The digest of a cell's kept scene text; platform-independent. The hash reads the digest in the
+/// text's place (see [`WorldHash::layout`]).
 pub(crate) fn text_digest(text: &str) -> u64 {
     bytes_digest(text.as_bytes())
 }
 
 /// The digest of `bytes`, like [`text_digest`]. A session's hello carries the executable's or
-/// package's, so peers of other builds don't join.
+/// package's digest, so peers of other builds don't join.
 pub(crate) fn bytes_digest(bytes: &[u8]) -> u64 {
     absorb_bytes(TEXT, bytes)
 }
 
-/// A [`CellState`], absorbed; each list in order after its count: cells in, coming, with files
-/// (plus file digest), came as their files have them (plus digest of what they came as), out and
-/// keeping something (plus texts' digests), refused.
+/// A [`CellState`], absorbed.
+///
+/// Each list is absorbed in order after its count:
+///
+/// - cells in;
+/// - cells coming;
+/// - cells with files (plus file digest);
+/// - cells that came as their files have them (plus digest of what they came as);
+/// - cells out and keeping something (plus texts' digests);
+/// - cells refused.
 fn cells(cells: &CellState) -> u64 {
     let cell = |state: u64, cell: &Cell| {
         let [x, y, z] = cell.0.to_array().map(|axis| u64::from(axis as u32));
@@ -188,13 +199,16 @@ fn cells(cells: &CellState) -> u64 {
     cells.refused.iter().fold(state, cell)
 }
 
-/// Whether `hidden`, by slot (a client's view's [`Seen::hidden`]), has `entity`; none past its end.
+/// Whether `hidden` has `entity`. `hidden` is by slot (a client's view's [`Seen::hidden`]), and
+/// hides none past its end.
 pub(super) fn hidden(hidden: &[bool], entity: Entity) -> bool {
     hidden.get(entity.slot()).copied().unwrap_or(false)
 }
 
-/// The sum of `values`' terms (components of the type keyed `key` on `rows`), skipping `hidden`
-/// ones ([`hidden()`]); each from the entity's ID, the key and what the value writes.
+/// The sum of `values`' terms, skipping `hidden` ones ([`hidden()`]).
+///
+/// `values` are components of the type keyed `key` on `rows`. Each term comes from the entity's ID,
+/// the key and what the value writes.
 pub(super) fn terms<T: Reflect>(
     values: &[T],
     rows: &[Entity],
@@ -210,7 +224,7 @@ pub(super) fn terms<T: Reflect>(
     })
 }
 
-/// The term of `entity`'s component of the type keyed `key`, whose value `digest` writes;
+/// The term of `entity`'s component of the type keyed `key`. `digest` writes the component's value.
 /// `hidden` entities read as dead.
 pub(super) fn term(
     entity: Entity,
@@ -237,9 +251,15 @@ impl World {
         self.hash_seen(None)
     }
 
-    /// The hash of what [`save_seen`](Self::save_seen) writes for `seen`, as loaded. Doesn't
-    /// allocate. Like [`hash`](Self::hash), but hidden entities' rows are skipped, values naming
-    /// them read as dead, and `seen`'s cell state replaces the world's. `None` sees everything.
+    /// The hash of what [`save_seen`](Self::save_seen) writes for `seen`, as loaded.
+    ///
+    /// Doesn't allocate. Like [`hash`](Self::hash), except:
+    ///
+    /// - hidden entities' rows are skipped;
+    /// - values naming hidden entities read as dead;
+    /// - `seen`'s cell state replaces the world's.
+    ///
+    /// `None` sees everything.
     pub(crate) fn hash_seen(&self, seen: Option<&Seen>) -> WorldHash {
         let _zone = gg_core::zone!();
         let hidden = seen.map_or(&[][..], |seen| &seen.hidden[..]);
@@ -248,8 +268,8 @@ impl World {
         let mut content = 0u64;
         let mut layout = absorb(LAYOUT, self.tables.len() as u64);
         for table in &self.tables {
-            // Its types as a set, by key: the registration order that sorts its columns doesn't
-            // change it.
+            // The table's types as a set, by key. So the registration order that sorts its
+            // columns doesn't change the set.
             let mut types = 0u64;
             for (&component, column) in table.components().iter().zip(table.columns()) {
                 let key = self.components.key(component);
@@ -343,8 +363,8 @@ mod tests {
         other: u32,
     }
 
-    /// Fields marked `hashed_when_set` leave a component's hash as it was before they were added
-    /// while they hold their defaults, and change it once set, each apart from the others.
+    /// Fields marked `hashed_when_set` leave a component's hash as it was before they were added,
+    /// while they hold their defaults. Each changes the hash once set, apart from the others.
     #[test]
     fn fields_hashed_when_set_leave_the_hash_as_it_was_until_set() {
         let hashed = |spawn: &dyn Fn(&mut World)| {
@@ -379,11 +399,16 @@ mod tests {
         }
     }
 
-    /// Where entities are held changes the layout, not the content. A scene loaded into other
-    /// worlds keeps its content and has one layout whatever the type registration order. In the
-    /// source world, each of a row moved to its table's end, a table made in passing, a child
-    /// made its parent's last, an ID drawn and empty tables of other types changes only the
-    /// layout.
+    /// Where entities are held changes the layout, not the content.
+    ///
+    /// A scene loaded into other worlds keeps its content and has one layout at any type
+    /// registration order. In the source world, each of these changes only the layout:
+    ///
+    /// - a row moved to its table's end;
+    /// - a table made in passing;
+    /// - a child made its parent's last;
+    /// - an ID drawn;
+    /// - empty tables of other types.
     #[test]
     fn content_ignores_where_entities_are_and_layout_follows_it() {
         let Fixture {
@@ -454,7 +479,7 @@ mod tests {
         world.despawn(spare).expect("alive");
         held_otherwise(&world, "an ID drawn");
 
-        // Tables told apart by type alone, left empty by a spawn and despawn: queries search
+        // Tables told apart only by type, left empty by a spawn and despawn. Queries search
         // them in another order.
         let emptied = |spawn: fn(&mut World) -> Entity| {
             let mut world = World::seeded(2);
@@ -481,10 +506,16 @@ mod tests {
         content
     }
 
-    /// Every field reflection reads changes the content hash (and setting it back restores it);
-    /// opaque ones don't. Covers each value kind, variants with opaque fields, values moved
-    /// between fields, same words of another type, NaNs of any sign and payload (one hash), -0.0
-    /// (not 0.0), and an entity held after its slot was reused (hashes as dead).
+    /// Every field reflection reads changes the content hash, and setting it back restores it.
+    /// Opaque fields don't change it. Covers:
+    ///
+    /// - each value kind;
+    /// - variants with opaque fields;
+    /// - values moved between fields;
+    /// - same words of another type;
+    /// - NaNs of any sign and payload (one hash);
+    /// - -0.0 (not 0.0);
+    /// - an entity held after its slot was reused (hashes as dead).
     #[test]
     fn every_field_reflection_reads_changes_the_content_hash() {
         let mut world = World::seeded(7);

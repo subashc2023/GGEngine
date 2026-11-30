@@ -1,7 +1,9 @@
-//! Reflection of field types: `bool`, fixed-size integers, `f32`, `f64`, `String`; glam's vectors
-//! and quaternion; entities, textures, models, fonts; options, lists and arrays of reflected
-//! types. Not `usize` and `isize`: their size varies by platform, and saved or sent values must
-//! mean the same everywhere.
+//! Reflection of field types.
+//!
+//! The types are `bool`, fixed-size integers, `f32`, `f64` and `String`; glam's vectors and
+//! quaternion; entities, textures, models and fonts; and options, lists and arrays of reflected
+//! types. `usize` and `isize` are left out: their size varies by platform, and saved or sent
+//! values must mean the same everywhere.
 
 use std::any::Any;
 
@@ -12,7 +14,7 @@ use super::{
 };
 use crate::{Entity, Font, Model, Prefab, Texture};
 
-/// `set_value` as all have it, and no parts.
+/// The `set_value` every such type shares, and no parts.
 macro_rules! whole {
     () => {
         fn set_value(&mut self, value: &Value) -> Result<()> {
@@ -82,7 +84,7 @@ integers! {
     u8 false UInt word, u16 false UInt word, u32 false UInt word, u64 false UInt word,
 }
 
-/// Types that are one [`Value`] variant as they are: `bool` is `Value::Bool`, `Type::Bool`.
+/// Types that each map directly to one [`Value`] variant: `bool` is `Value::Bool`, `Type::Bool`.
 macro_rules! plain {
     ($($T:ty => $Variant:ident $digest:ident,)*) => {$(
         impl Reflect for $T {
@@ -166,7 +168,7 @@ impl Ranged for f32 {}
 impl Ranged for f64 {}
 impl Angle for f32 {}
 
-/// Vectors: their `$S` components are their parts, digested as `$S`s are.
+/// Vectors. Their `$S` components are their parts, and are digested the way `$S`s are.
 macro_rules! vectors {
     ($($T:ident: $S:ident,)*) => {$(
         impl Reflect for $T {
@@ -228,7 +230,7 @@ vectors! {
 impl Color for Vec3 {}
 impl Color for Vec4 {}
 
-/// Set whole, and never to a non-unit, so it has no parts.
+/// Set only whole, and never to a non-unit quaternion, so it has no parts.
 impl Reflect for Quat {
     fn describe(_: &mut Types) -> Result<Type> {
         Ok(Type::Quat)
@@ -327,18 +329,21 @@ fn index(i: usize) -> String {
     format!("[{i}]")
 }
 
-/// Which of `current`'s elements each of `items` (a list set in its place) is: the index whose
-/// opaque state it keeps, or `None` if new.
+/// Which of `current`'s elements each of `items` is, where `items` is a list set in its place.
 ///
-/// - Same length: each keeps its place's.
+/// For each item it gives the index of the element whose opaque state the item keeps, or `None`
+/// if the item is new.
+///
+/// - Same length: each item keeps the state of the element in its place.
 /// - Otherwise an element taken out, put in or replaced leaves the rest as they were. Elements
-///   alike at the start, by value (opaque state reads as [`Value::Opaque`]), are the same ones,
-///   and so are those alike at the end. Those between keep their places from the first of them,
-///   as a set of one changed in place does; those past them are new.
-/// - So a taken-out element takes its state with it. Of elements alike, the first keep theirs.
+///   alike by value at the start are the same ones, and so are those alike at the end. Opaque
+///   state reads as [`Value::Opaque`] in that comparison. The items between keep their places
+///   from the first of them, like a set of one element changed in place. Items past them are new.
+/// - So a taken-out element takes its state with it. Among elements alike, the first ones keep
+///   their state.
 ///
-/// The Inspector sets an element in its place and the tool API sets values whole, so neither
-/// knows more of which element a set took out: [`Reflect::with_value`]'s limits hold.
+/// The Inspector sets an element in its place, and the tool API sets values whole. So neither
+/// knows more about which element a set took out: [`Reflect::with_value`]'s limits hold.
 fn kept_from<T: Reflect>(current: &[T], items: &[Value]) -> impl Fn(usize) -> Option<usize> {
     let (old, new) = (current.len(), items.len());
     let (mut start, mut end) = (old.min(new), 0);
@@ -379,7 +384,7 @@ impl<T: Reflect> Reflect for Vec<T> {
         made.collect()
     }
 
-    // Each keeps the opaque state of the element `kept_from` finds.
+    // Each item keeps the opaque state of the element `kept_from` finds.
     fn with_value(&self, value: &Value) -> Result<Self> {
         let items = elements(value)?;
         let from = kept_from(self, items);
@@ -467,7 +472,7 @@ impl<T: Reflect, const N: usize> Reflect for [T; N] {
         Some(self.get_mut(index as usize)?)
     }
 
-    /// Its elements, without their number: its type says it.
+    /// Its elements, without their number, because its type gives the number.
     fn digest(&self, to: &mut Digest<'_>) {
         for item in self {
             item.digest(to);

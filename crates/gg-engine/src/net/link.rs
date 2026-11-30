@@ -25,8 +25,10 @@ use crate::Tick;
 use crate::args::Conditions;
 
 /// How long a link through a relay waits for the relay to answer its socket's bind before binding
-/// again; once answered, how long before it binds anyway: the router's mapping may change, and
-/// binding keeps it alive while the link sends nothing else.
+/// again.
+///
+/// `BOUND` is how long, once answered, before it binds anyway. The router's mapping may change,
+/// and binding keeps the mapping alive while the link sends nothing else.
 const BIND: Duration = Duration::from_millis(250);
 const BOUND: Duration = Duration::from_secs(1);
 
@@ -34,31 +36,42 @@ const BOUND: Duration = Duration::from_secs(1);
 /// only that this end is there.
 pub(super) const KEEP: Duration = Duration::from_secs(1);
 
-/// A connection to the other peer: a thread each to write and read its stream, so a slow link never
-/// holds the main thread, and the socket its packets come and go by.
+/// A connection to the other peer.
+///
+/// It has a thread each to write and read its stream, so a slow link never holds the main thread.
+/// It also has the socket its packets come and go by.
 pub(super) struct Link {
-    /// What the writing thread writes; and why it stopped, if it did.
+    /// What the writing thread writes, and why it stopped, if it did.
     to: Sender<String>,
     unwritten: Receiver<io::Error>,
     from: Receiver<String>,
     peer: Option<SocketAddr>,
-    /// When a line or packet last came: past [`Link::silence`] the link is lost. `unhello` is, on
-    /// an accepted link whose hello hasn't come, when it was made: past [`HELLO`] it's lost.
+    /// When a line or packet last came. Past [`Link::silence`], the link is lost.
+    ///
+    /// `unhello` is when the link was made, on an accepted link whose hello hasn't come. Past
+    /// [`HELLO`], the link is lost.
     heard: Instant,
     pub(super) unhello: Option<Instant>,
     pub(super) silence: Duration,
-    /// Set once the link counts: for the host, once the joiner has said it joined (what it sends
-    /// before was sent against a world it no longer has); for the joiner, once it has the host's
-    /// world.
+    /// Set once the link counts.
+    ///
+    /// - For the host: once the joiner has said it joined. What the joiner sends before was sent
+    ///   against a world it no longer has.
+    /// - For the joiner: once it has the host's world.
     pub(super) joined: bool,
-    /// The socket, at the connection's local IP and a port the OS picks, and the other peer's,
-    /// once its hello or world has said (the relay's from the start): the only address packets
-    /// are taken from.
+    /// The socket, at the connection's local IP and a port the OS picks.
+    ///
+    /// `other` is the other peer's socket, once its hello or world has said, or the relay's from
+    /// the start. It is the only address packets are taken from.
     pub(super) udp: UdpSocket,
     pub(super) other: Option<SocketAddr>,
-    /// Through a relay: the relay and the socket's bind token; where the relay last said the bind
-    /// came from (the socket as its router maps it); where this end last told the other its socket
-    /// is (`at`, on the stream); when it last sent a bind; the bind's buffer.
+    /// Through a relay: the relay and the socket's bind token.
+    ///
+    /// - `reflexive`: where the relay last said the bind came from (the socket as its router maps
+    ///   it).
+    /// - `said`: where this end last told the other its socket is (`at`, on the stream).
+    /// - `bind_sent`: when it last sent a bind.
+    /// - `bind`: the bind's buffer.
     pub(super) relayed: Option<Relayed>,
     pub(super) reflexive: Option<SocketAddr>,
     said: Option<SocketAddr>,
@@ -67,11 +80,14 @@ pub(super) struct Link {
     /// Through a relay: which way packets go ([`Path`]).
     path: Path,
     pub(super) traffic: Traffic,
-    /// The handshake's keys, for the threads' stream frames and the main thread's packets; the
-    /// nonce of this end's next packet, from [`PACKETS`](secure::PACKETS); the nonces taken; a
-    /// packet's text after its byte saying whether this end hears the other direct, and its
-    /// sealed form; whether a packet from the other end's address was dropped as forged or
-    /// replayed, warned once a link.
+    /// The handshake's keys, for the threads' stream frames and the main thread's packets.
+    ///
+    /// - `nonce`: the nonce of this end's next packet, from [`PACKETS`](secure::PACKETS).
+    /// - `replays`: the nonces taken.
+    /// - `plain`: a packet's text after its byte saying whether this end hears the other direct.
+    /// - `sealed`: that packet's sealed form.
+    /// - `forged`: whether a packet from the other end's address was dropped as forged or
+    ///   replayed. It is warned once a link.
     pub(super) keys: Arc<Keys>,
     pub(super) nonce: u64,
     replays: Replays,
@@ -85,33 +101,42 @@ pub(super) struct Link {
     pub(super) sent: Option<Instant>,
     /// Whether a packet couldn't be sent, warned once a link.
     unsent: bool,
-    /// When the link was made, the epoch of this end's packet clock; the other end's clock from
-    /// its latest packet, and when that came, which this end's packets echo so the other times the
-    /// round trip; and the round trip, timed by the echoes of this end's clock.
+    /// When the link was made: the epoch of this end's packet clock.
+    ///
+    /// `echo` is the other end's clock from its latest packet, and when that came. This end's
+    /// packets echo it, so the other end times the round trip. `trip` is the round trip, timed by
+    /// the echoes of this end's clock.
     made: Instant,
     echo: Option<(u64, Instant)>,
-    /// What it reads the time from, its session's.
+    /// What it reads the time from: its session's clock.
     clock: Clock,
     pub(super) trip: Trip,
-    /// The shortest time the packets taken this turn timed: packets that waited while this end's
-    /// frames stopped timed the wait too.
+    /// The shortest time the packets taken this turn timed.
+    ///
+    /// Packets that waited while this end's frames stopped timed the wait too.
     fastest: Option<Duration>,
     /// A peer's: how many ticks this one was past the other's next as the other's latest packet
-    /// came, which its packets tell the other; and how far ahead of the other it is: its count
-    /// less the other's, halved as in GGPO's time sync so the way's length cancels, smoothed. See
-    /// [`Lockstep::pace`].
+    /// came.
+    ///
+    /// This peer's packets tell the other `past`. `ahead` is how far ahead of the other this peer
+    /// is: its count less the other's, halved like GGPO's time sync so the way's length cancels,
+    /// then smoothed. See [`Lockstep::pace`].
     pub(super) past: Option<i64>,
     pub(super) ahead: f64,
 }
 
 impl Link {
-    /// Starts a thread reading `stream`'s lines, in frames the handshake's `keys` open. It ends at
-    /// an invalid line (such as one past [`MAX_LINE`]), a frame that doesn't open, the
-    /// connection's end, and twice [`LOST`] with nothing come. Starts [`write_from`] on another;
-    /// binds the socket, which the main thread reads each frame without waiting. An `accepted`
-    /// link is lost unless the other end's hello comes within [`HELLO`]
+    /// Starts a link on `stream`, with its threads and socket.
+    ///
+    /// - One thread reads `stream`'s lines, in frames the handshake's `keys` open. It ends at an
+    ///   invalid line (such as one past [`MAX_LINE`]), a frame that doesn't open, the connection's
+    ///   end, and twice [`LOST`] with nothing come.
+    /// - Another thread runs [`write_from`].
+    /// - It binds the socket. The main thread reads the socket each frame without waiting.
+    ///
+    /// An `accepted` link is lost unless the other end's hello comes within [`HELLO`]
     /// ([`hello_came`](Self::hello_came)). A `relayed` link sends its packets through the relay.
-    /// It reads the time from `clock`.
+    /// The link reads the time from `clock`.
     pub(super) fn new(
         stream: TcpStream,
         keys: Keys,
@@ -123,8 +148,8 @@ impl Link {
         udp.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(LOST))?;
-        // Past the link's silence, so the link is lost for that first; and so a dropped link's
-        // reading thread, which reads until the other end closes, ends though it never does.
+        // Past the link's silence, so the link is lost for silence first. A dropped link's reading
+        // thread reads until the other end closes. The timeout ends it even if that never happens.
         stream.set_read_timeout(Some(LOST * 2))?;
         let peer = stream.peer_addr().ok();
         let keys = Arc::new(keys);
@@ -208,8 +233,9 @@ impl Link {
             .map_err(|_| io::Error::new(ErrorKind::BrokenPipe, "the link no longer writes to it"))
     }
 
-    /// Takes the other peer's packets from `port` at the connection's address. Through a relay,
-    /// they're already taken from the relay's.
+    /// Takes the other peer's packets from `port` at the connection's address.
+    ///
+    /// Through a relay, they're already taken from the relay's address.
     pub(super) fn packets_from(&mut self, port: u16) {
         if self.relayed.is_none() {
             self.other = self.peer.map(|at| SocketAddr::new(at.ip(), port));
@@ -243,9 +269,11 @@ impl Link {
         }
     }
 
-    /// Through a relay: tells the other end where the socket is, `at <reflexive> <local>` (as the
-    /// relay saw it, and as bound), whenever the relay's answer changes, for direct packets
-    /// ([`Path`]).
+    /// Through a relay: tells the other end where the socket is, whenever the relay's answer
+    /// changes.
+    ///
+    /// The line is `at <reflexive> <local>`: as the relay saw the socket, and as bound. The other
+    /// end uses it for direct packets ([`Path`]).
     fn say_where(&mut self) {
         let Some(reflexive) = self.reflexive.filter(|&at| self.said != Some(at)) else {
             return;
@@ -254,12 +282,13 @@ impl Link {
             return;
         };
         self.said = Some(reflexive);
-        // A failure loses the link at its next take, as the writing thread has stopped.
+        // A failure loses the link at its next take, because the writing thread has stopped.
         let _ = self.send(format!("at {reflexive} {local}\n"));
     }
 
-    /// Takes the other end's `at` line's words, `rest`: where its socket is, which a relayed link
-    /// then probes ([`Path::at`]).
+    /// Takes the other end's `at` line's words, `rest`: where its socket is.
+    ///
+    /// A relayed link then probes that socket ([`Path::at`]).
     ///
     /// Fails, saying why, if it isn't one.
     pub(super) fn at(&mut self, rest: &str) -> std::result::Result<(), String> {
@@ -281,7 +310,7 @@ impl Link {
         Ok(())
     }
 
-    /// Logs a change of way ([`Path::step`]) with the packets sent and taken each way and the
+    /// Logs a change of way ([`Path::step`]), with the packets sent and taken each way, and the
     /// round trip if timed.
     fn log_way(&self, change: &Change) {
         let [relayed_sent, direct_sent] = self.traffic.sent.map(|count| count.packets);
@@ -337,8 +366,10 @@ impl Link {
         now.saturating_duration_since(self.made).as_millis() as u64
     }
 
-    /// Writes the times a packet sent at `now` carries: this end's clock, the other end's latest
-    /// and the milliseconds since it came, or `-` for both while none has.
+    /// Writes the times a packet sent at `now` carries.
+    ///
+    /// They are this end's clock, then the other end's latest clock and the milliseconds since it
+    /// came. The last two are `-` while no packet has come.
     pub(super) fn write_times(&self, out: &mut String, now: Instant) {
         let clock = self.clock(now);
         let written = "a string takes any text";
@@ -363,10 +394,11 @@ impl Link {
         self.traffic.bytes()
     }
 
-    /// Takes the times ([`write_times`](Self::write_times)) of a packet that came at `now`: its
-    /// `clock`, which this end's packets echo unless a later one has come; and `echoed`, if it
-    /// echoes this end's: that clock and the milliseconds the other held it. The time since, less
-    /// the hold, is the round trip ([`took`](Self::took)).
+    /// Takes the times ([`write_times`](Self::write_times)) of a packet that came at `now`.
+    ///
+    /// - `clock`: this end's packets echo it, unless a later one has come.
+    /// - `echoed`: if the packet echoes this end's clock, that clock and the milliseconds the other
+    ///   held it. The time since, less the hold, is the round trip ([`took`](Self::took)).
     pub(super) fn timed(&mut self, clock: u64, echoed: Option<(u64, u64)>, now: Instant) {
         if self.echo.is_none_or(|(latest, _)| clock >= latest) {
             self.echo = Some((clock, now));
@@ -378,16 +410,18 @@ impl Link {
         }
     }
 
-    /// After a turn's packets: samples the round trip at the shortest time they timed.
+    /// Samples the round trip at the shortest time a turn's packets timed, after they're taken.
     pub(super) fn took(&mut self) {
         if let Some(fastest) = self.fastest.take() {
             self.trip.sample(fastest);
         }
     }
 
-    /// Takes the lines (`k`s among them) and packets come since the last take, once due under
-    /// `conditions` ([`receive`](Self::receive)). Also why the link is lost, if it is, once what
-    /// came before is taken:
+    /// Takes the lines (`k`s among them) and packets come since the last take.
+    ///
+    /// Each is taken once due under `conditions` ([`receive`](Self::receive)). Also returns why
+    /// the link is lost, if it is, once what came before is taken:
+    ///
     /// - its connection closed, or a write failed;
     /// - nothing came for [`Link::silence`];
     /// - an accepted link's hello hasn't come within [`HELLO`].
@@ -445,11 +479,13 @@ impl Link {
         (lines, packets, lost)
     }
 
-    /// Takes the packets from the other peer's socket, read through `buffer`: each's text, once it
-    /// opens and its nonce is fresh ([`Replays`]), held or lost under `conditions`, drawing on
-    /// `random`. Through a relay, also the relay's answers to binds and the other's packets that
-    /// came direct, from wherever: only the other end seals them so, and those that don't open are
-    /// dropped unsaid, as anyone can send the socket anything. The [`Path`] takes each.
+    /// Takes the packets from the other peer's socket, read through `buffer`.
+    ///
+    /// It keeps each packet's text once it opens and its nonce is fresh ([`Replays`]). The text is
+    /// held or lost under `conditions`, drawing on `random`. Through a relay, it also takes the
+    /// relay's answers to binds, and the other's packets that came direct, from any address. Only
+    /// the other end seals packets so. Those that don't open are dropped unsaid, because anyone can
+    /// send the socket anything. The [`Path`] takes each.
     fn receive(
         &mut self,
         buffer: &mut [u8],
@@ -516,10 +552,12 @@ impl Link {
         }
     }
 
-    /// Seals `packet`, its text of at most [`MAX_PACKET_TEXT`] bytes after a byte saying whether
-    /// this end hears the other direct, and sends it to the other peer's socket. One that can't be
-    /// sent is lost, as a packet may be, and warned of once a link. Through a relay it goes the
-    /// ways [`Path::step`] gives, each copy under its own nonce, a change of way logged.
+    /// Seals `packet` and sends it to the other peer's socket.
+    ///
+    /// The packet is its text of at most [`MAX_PACKET_TEXT`] bytes, after a byte saying whether
+    /// this end hears the other direct. A packet that can't be sent is lost, like any packet may
+    /// be, and warned of once a link. Through a relay, it goes the ways [`Path::step`] gives, each
+    /// copy under its own nonce. A change of way is logged.
     pub(super) fn send_packet(&mut self, packet: &[u8]) {
         let Some(other) = self.other else { return };
         let now = self.clock.now();
@@ -543,8 +581,10 @@ impl Link {
         }
     }
 
-    /// Seals what [`send_packet`](Self::send_packet) wrote under the next nonce and sends it to
-    /// `to`, counted as gone `way`. A failure warns once a link if `warned`.
+    /// Seals what [`send_packet`](Self::send_packet) wrote under the next nonce, and sends it to
+    /// `to`.
+    ///
+    /// It's counted as gone `way`. A failure warns once a link if `warned`.
     fn send_sealed(&mut self, to: SocketAddr, way: usize, warned: bool) {
         secure::seal_packet(&self.keys, self.nonce, &self.plain, &mut self.sealed);
         self.nonce += 1;
@@ -558,15 +598,18 @@ impl Link {
         }
     }
 
-    /// Logs, as the link `whose` ends, what it sent and took (`net.traffic`): each way the bytes,
-    /// their mean a second and the most in one; the stream's and packets' bytes, the packets'
-    /// count and how many went through the relay; the smoothed round trip and its deviation, if
-    /// timed. IP and UDP headers aren't counted: some 28 bytes a packet over IPv4.
+    /// Logs what the link `whose` sent and took, as it ends (`net.traffic`).
+    ///
+    /// - Each way: the bytes, their mean a second, and the most in one second.
+    /// - The stream's and packets' bytes, the packets' count, and how many went through the relay.
+    /// - The smoothed round trip and its deviation, if timed.
+    ///
+    /// IP and UDP headers aren't counted: some 28 bytes a packet over IPv4.
     pub(super) fn ended(&self, whose: &str) {
         let seconds = (self.clock.now()).saturating_duration_since(self.made);
         let seconds = seconds.as_secs_f64();
         let traffic = &self.traffic;
-        // Each counter read once: the threads count on meanwhile.
+        // Each counter is read once, because the threads count on meanwhile.
         let [stream_sent, stream_taken] =
             [&traffic.written, &traffic.read].map(|bytes| bytes.load(Ordering::Relaxed));
         let [packet_bytes_sent, packet_bytes_taken] =
@@ -620,18 +663,19 @@ impl Link {
     }
 }
 
-/// Starts the thread that writes to `stream` what's sent through the returned channel, each text
-/// whole and in order, sealed under `keys` ([`Sealer`]), adding the bytes to `written`. It writes
-/// `k` after [`KEEP`] with nothing else, so the other end hears from this one while the main
-/// thread is busy (restoring a world, stopped at a breakpoint). Also returns where the error that
-/// stopped it comes.
+/// Starts the thread that writes to `stream` what's sent through the returned channel.
+///
+/// Each text is written whole and in order, sealed under `keys` ([`Sealer`]), and its bytes are
+/// added to `written`. The thread writes `k` after [`KEEP`] with nothing else. So the other end
+/// hears from this one while the main thread is busy (restoring a world, stopped at a breakpoint).
+/// Also returns where the error that stopped the thread comes.
 ///
 /// Once the channel closes (the link dropped) and what was sent is written, it shuts the
-/// connection's sending side: the other end reads what was sent, such as a refusal's why, then the
-/// end, and closes its side, which ends the thread reading this one. Shutting the receiving side
+/// connection's sending side. The other end reads what was sent, such as a refusal's why, then the
+/// end. It closes its side, and that ends the thread reading this one. Shutting the receiving side
 /// too would have Windows reset the connection at what came unread, such as a joiner's hello the
-/// host refuses, and the other end lose what was sent. At a failed write, such as one that can't go
-/// on for [`LOST`], it shuts both sides.
+/// host refuses. The other end would then lose what was sent. At a failed write, such as one that
+/// can't go on for [`LOST`], it shuts both sides.
 fn write_from(
     stream: TcpStream,
     keys: Arc<Keys>,
@@ -692,17 +736,19 @@ impl<S: io::Write> io::Write for Counted<S> {
     }
 }
 
-/// Indices into [`Traffic`]'s counts: through the relay, or direct (every packet of a link not
-/// through a relay).
+/// Indices into [`Traffic`]'s counts: through the relay, or direct.
+///
+/// Every packet of a link not through a relay counts as direct.
 const RELAYED: usize = 0;
 pub(super) const DIRECT: usize = 1;
 
-/// What a link sent and took, which `net.traffic` logs at its end:
-/// - the stream's bytes, sealed in frames, `k`s among them, counted by its threads;
-/// - the packets and their bytes, sealed, each way, by path, counted by the main thread: binds and
-///   the relay's answers count as relayed, packets `--link` loses aren't taken;
-/// - the most bytes in a second of the link, each way, counted a frame at a time as the main
-///   thread takes what came, so a second its frames stopped for counts toward the next.
+/// What a link sent and took. `net.traffic` logs it at the link's end.
+///
+/// - The stream's bytes, sealed in frames, `k`s among them, counted by its threads.
+/// - The packets and their bytes, sealed, each way, by path, counted by the main thread. Binds and
+///   the relay's answers count as relayed. Packets `--link` loses aren't taken.
+/// - The most bytes in a second of the link, each way. They're counted a frame at a time as the
+///   main thread takes what came, so a second its frames stopped for counts toward the next.
 #[derive(Default)]
 pub(super) struct Traffic {
     pub(super) written: Arc<AtomicU64>,
@@ -712,8 +758,8 @@ pub(super) struct Traffic {
     pub(super) taken: [Count; 2],
     /// Packets `--link` lost as they came, which `taken` leaves out.
     pub(super) lost: u64,
-    /// The second counted toward, the bytes each way when it started, and the most in one before
-    /// it, each way.
+    /// The second counted toward, the bytes each way when it started, and the most bytes in one
+    /// second before it, each way.
     second: u64,
     at_second: [u64; 2],
     most: [u64; 2],
@@ -741,7 +787,7 @@ impl Traffic {
         ]
     }
 
-    /// At a new link `second`: closes the one counted toward and starts the new.
+    /// Closes the second counted toward and starts a new one, at a new link `second`.
     fn count(&mut self, second: u64) {
         if second != self.second {
             let bytes = self.bytes();
@@ -751,15 +797,17 @@ impl Traffic {
         }
     }
 
-    /// The most bytes in a second of the link, each way, the current one included, `bytes` having
-    /// gone ([`bytes`](Self::bytes)).
+    /// The most bytes in a second of the link, each way, the current second included.
+    ///
+    /// `bytes` is what has gone so far ([`bytes`](Self::bytes)).
     fn busiest(&self, bytes: [u64; 2]) -> [u64; 2] {
         [0, 1].map(|way| self.most[way].max(bytes[way] - self.at_second[way]))
     }
 }
 
-/// A link's round trip, smoothed as TCP does (RFC 6298's SRTT and RTTVAR): mean and mean
-/// deviation, in seconds; none before the first sample.
+/// A link's round trip, smoothed like TCP does (RFC 6298's SRTT and RTTVAR).
+///
+/// It holds the mean and mean deviation, in seconds. The mean is none before the first sample.
 #[derive(Default)]
 pub(super) struct Trip {
     pub(super) mean: Option<f64>,
@@ -778,8 +826,9 @@ impl Trip {
         }
     }
 
-    /// The ticks one way takes: half the round trip and [`MARGIN`] deviations, rounded up. What's
-    /// sent comes within them, all but seldom. None before the first sample.
+    /// The ticks one way takes: half the round trip plus [`MARGIN`] deviations, rounded up.
+    ///
+    /// What's sent seldom fails to come within them. None before the first sample.
     pub(super) fn ticks(&self) -> Option<u64> {
         let way = self.mean? / 2.0 + MARGIN * self.deviation;
         Some((way / Tick::DT.as_secs_f64()).ceil() as u64)
@@ -792,14 +841,18 @@ impl Trip {
     }
 }
 
-/// How many deviations past one way a link's delay allows: two, where TCP allows four for its
-/// retransmissions. The deviation is the round trip's, some 1.4 times one way's where each way's
-/// jitter is its own, so two allow nearly three of one way's. Inputs that come late cost a stall
-/// (`net.delay` counts them); four would have the delay most of the round trip.
+/// How many deviations past one way a link's delay allows: two.
+///
+/// TCP allows four for its retransmissions. The deviation is the round trip's. Where each way's
+/// jitter is its own, that is some 1.4 times one way's, so two allow nearly three of one way's.
+/// Inputs that come late cost a stall (`net.delay` counts them). Four would make the delay most of
+/// the round trip.
 const MARGIN: f64 = 2.0;
 
-/// Reads a line without its `\n` or `\r\n`: `None` once the stream ends, even partway through a
-/// line. Like `gg_api::read_line`, which builds without `dev` lack.
+/// Reads a line without its `\n` or `\r\n`. `None` once the stream ends, even partway through a
+/// line.
+///
+/// It's like `gg_api::read_line`, which builds without `dev` lack.
 ///
 /// Fails with `InvalidData` for a line of more than [`MAX_LINE`] bytes, or one that isn't UTF-8.
 pub(super) fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
@@ -821,8 +874,9 @@ pub(super) fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>>
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
 }
 
-/// The next of `random`'s SplitMix64 numbers, from 0 up to 1 in steps of 2⁻⁵³: for `--link`'s
-/// conditions, which nothing replays.
+/// The next of `random`'s SplitMix64 numbers, from 0 up to 1 in steps of 2⁻⁵³.
+///
+/// It's for `--link`'s conditions, which nothing replays.
 fn unit(random: &mut u64) -> f64 {
     *random = random.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *random;

@@ -1,6 +1,9 @@
-//! What tests share: the shapes an egui pass paints (development builds, which have the UI), the
-//! codes of logged events, the lock that keeps core-hungry tests from running beside clock-paced
-//! ones, and model draws.
+//! What tests share.
+//!
+//! - The shapes an egui pass paints, in development builds, which have the UI.
+//! - The codes of logged events.
+//! - The lock that keeps core-hungry tests from running beside clock-paced ones.
+//! - Model draws.
 
 use std::fmt;
 use std::sync::mpsc::Sender;
@@ -38,20 +41,25 @@ pub(crate) fn painted(shapes: &[ClippedShape]) -> Vec<&Shape> {
     painted
 }
 
-/// Keeps core-hungry tests from running beside clock-paced ones (peers, a server and its clients,
-/// a link), which tolerate a busy machine only so far. [`real_time`] holds it shared, [`alone`]
-/// exclusive. It guards no data, so a panic while holding it leaves it usable.
+/// Keeps core-hungry tests from running beside clock-paced ones.
+///
+/// Clock-paced tests (peers, a server and its clients, a link) tolerate a busy machine only so far.
+/// [`real_time`] holds the lock shared, and [`alone`] holds it exclusive. It guards no data, so a
+/// panic while holding it leaves it usable.
 static REAL_TIME: RwLock<()> = RwLock::new(());
 
-/// Held for a whole test of peers, a server and its clients, or a link. These run beside each
-/// other and the rest, never beside [`alone`]. Take it once, at the start: a second take, while
-/// another test waits for [`alone`], may wait for good.
+/// Held for a whole test of peers, a server and its clients, or a link.
+///
+/// These tests run beside each other and the rest, never beside [`alone`]. Take it once, at the
+/// start. A second take, while another test waits for [`alone`], may wait for good.
 pub(crate) fn real_time() -> RwLockReadGuard<'static, ()> {
     REAL_TIME.read().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Held for a whole test that loads cores for seconds (a 3D world's physics and animation in a
-/// debug build). It runs beside no [`real_time`] test: on a runner of few cores it would starve
+/// Held for a whole test that loads cores for seconds, like a 3D world's physics and animation in
+/// a debug build.
+///
+/// Such a test runs beside no [`real_time`] test, because on a runner of few cores it would starve
 /// their threads.
 pub(crate) fn alone() -> RwLockWriteGuard<'static, ()> {
     REAL_TIME.write().unwrap_or_else(PoisonError::into_inner)
@@ -82,19 +90,22 @@ impl Visit for Code {
     fn record_debug(&mut self, _: &Field, _: &dyn fmt::Debug) {}
 }
 
-/// The codes of events logged on a thread while it's held, from [`logged`]. The receiver is first
-/// so the guards drop after it, the later set first.
+/// The codes of events logged on a thread while it's held, from [`logged`].
+///
+/// The receiver comes first, so the guards drop after it. The guard set later drops first.
 pub(crate) struct Logged {
     pub(crate) codes: std::sync::mpsc::Receiver<String>,
     _codes: tracing::subscriber::DefaultGuard,
     _other: tracing::subscriber::DefaultGuard,
 }
 
-/// Sends the code of each event logged on this thread to the returned [`Logged`] while it's held,
-/// whatever other tests log from their threads. Two dispatchers stay registered so tracing-core
-/// combines every live one's interest in a callsite another thread registers first. With one it
-/// would ask that thread's dispatcher alone, which has none, and keep the callsite off for good
-/// (tracing-core 0.1.36's `has_just_one`).
+/// Sends the code of each event logged on this thread to the returned [`Logged`] while it's held.
+///
+/// Other tests' logs from their threads don't reach it. Two dispatchers stay registered, so
+/// tracing-core combines every live dispatcher's interest in a callsite that another thread
+/// registers first. With one dispatcher, tracing-core would ask only that thread's dispatcher. That
+/// dispatcher has no interest, so the callsite would stay off for good (tracing-core 0.1.36's
+/// `has_just_one`).
 pub(crate) fn logged() -> Logged {
     use tracing_subscriber::layer::SubscriberExt;
 
@@ -109,8 +120,9 @@ pub(crate) fn logged() -> Logged {
     }
 }
 
-/// A draw of a model's triangle, of a material of alpha mode `alpha`, through `shaders`' model
-/// shader for it: untinted.
+/// An untinted draw of a model's triangle, with a material of alpha mode `alpha`.
+///
+/// It draws through `shaders`' model shader for that material.
 pub(crate) fn model_draw(shaders: &mut Shaders, alpha: AlphaMode) -> MeshDraw {
     let corner = ModelVertex {
         position: Vec3::ZERO,

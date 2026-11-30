@@ -6,34 +6,38 @@ use crate::{Entity, Tick, World};
 /// A component that acts: a layer's tick runs it for each entity that has one, with
 /// [`run_scripts`].
 ///
-/// It runs among the layer's systems and after its commands, so its input arrives as the rest of
-/// the simulation's does, in the components those commands set. Its fields are its state, held by
-/// the world: scenes save it, the Inspector and operations edit it, the hash reads it, snapshots
-/// copy it. A script keeps nothing elsewhere. It starts from the value code, a scene or an
-/// operation gave it; setup needing the world runs in [`tick`](Self::tick), behind a field of its
-/// own.
+/// It runs among the layer's systems and after its commands. So its input arrives like the rest of
+/// the simulation's input, in the components those commands set.
 ///
-/// Scripts run one entity at a time on the tick's thread, since each gets the whole world. A kind
-/// of entity a game has thousands of is faster as a system over a query, which
-/// [`par_for_each`](crate::ecs::QueryIterMut::par_for_each) splits across the job system's
-/// threads.
+/// Its fields are its state, and the world holds that state. Scenes save it, the Inspector and
+/// operations edit it, the hash reads it, and snapshots copy it. A script keeps nothing elsewhere.
+/// It starts from the value that code, a scene or an operation gave it. Setup that needs the world
+/// runs in [`tick`](Self::tick), behind a field of its own.
+///
+/// Scripts run one entity at a time on the tick's thread, because each gets the whole world. A kind
+/// of entity that a game has thousands of is faster as a system over a query.
+/// [`par_for_each`](crate::ecs::QueryIterMut::par_for_each) splits that query across the job
+/// system's threads.
 pub trait Script: Writable {
-    /// Runs the script for `entity` at `tick`. It reads and sets its own state through `world`'s
-    /// typed calls on `entity`, and can change anything a system can: spawn and despawn entities,
-    /// its own and its script included.
+    /// Runs the script for `entity` at `tick`.
+    ///
+    /// It reads and sets its own state through `world`'s typed calls on `entity`. It can change
+    /// anything a system can: spawn and despawn entities, including its own entity and its script.
     fn tick(entity: Entity, world: &mut World, tick: Tick);
 }
 
 /// Runs `S` at `tick`, once for each entity that has one as the pass starts, in query order.
 ///
-/// An entity despawned, or stripped of `S`, by a script before its turn is skipped. One given an
-/// `S` during the pass starts at the next tick. A script that replaces the world, or restores it
-/// from a copy, ends the pass, since the listed entities are another world's: that world's scripts
-/// start at the next tick. The list lives in memory the world keeps, so a pass, and one nested in a
-/// script's tick, allocates nothing once the world has listed as many.
+/// - An entity that a script despawns, or strips of `S`, before its turn is skipped.
+/// - An entity given an `S` during the pass starts at the next tick.
+/// - A script that replaces the world, or restores it from a copy, ends the pass. The listed
+///   entities then belong to another world, and that world's scripts start at the next tick.
+///
+/// The list lives in memory the world keeps. So a pass, and a pass nested in a script's tick,
+/// allocates nothing once the world has listed as many entities.
 pub fn run_scripts<S: Script>(world: &mut World, tick: Tick) {
     let zone = gg_core::zone!();
-    // A zone made in a generic function is one for every `S`, which its text tells apart.
+    // A zone made in a generic function is shared by every `S`, so its text tells them apart.
     zone.text(std::any::type_name::<S>());
     let mut scripted = world.take_list();
     scripted.extend(world.query::<(Entity, &S)>().map(|(entity, _)| entity));
@@ -58,9 +62,11 @@ mod tests {
     #[derive(Clone, Component)]
     struct Ran(Vec<u32>);
 
-    /// Notes its number in the world's `Ran`, then, the first time, may despawn another entity,
-    /// strip another's script, give one to an entity without, spawn a scripted entity and despawn
-    /// its own; or replace the world with one of `Ran` and `REPLACED`'s numbers.
+    /// A test script that notes its number in the world's `Ran`, then acts the first time.
+    ///
+    /// The first time, it may despawn another entity, strip another's script, give a script to an
+    /// entity without one, spawn a scripted entity and despawn its own. Or it may replace the world
+    /// with one of `Ran` and `REPLACED`'s numbers.
     #[derive(Clone, Default, Component)]
     struct Noted {
         number: u32,
@@ -152,8 +158,8 @@ mod tests {
         assert_eq!(tick(&mut world, 1), order);
     }
 
-    /// Entities despawned or stripped before their turn are skipped; ones given the script or
-    /// spawned with it start next tick; a script despawning its own entity doesn't stop others.
+    /// Entities despawned or stripped before their turn are skipped. Ones given the script or
+    /// spawned with it start next tick. A script despawning its own entity doesn't stop others.
     #[test]
     fn what_scripts_change_during_a_pass_runs_from_the_next_tick() {
         let mut world = World::seeded(2);
@@ -182,8 +188,8 @@ mod tests {
         assert!(world.contains(fifth));
     }
 
-    /// A script that replaces the world ends the pass, though the new world has slots for the
-    /// entities left to run: its scripts start at the next tick.
+    /// A script that replaces the world ends the pass, even though the new world has slots for the
+    /// entities left to run. The new world's scripts start at the next tick.
     #[test]
     fn a_script_that_replaces_the_world_ends_the_pass() {
         let mut world = World::seeded(4);

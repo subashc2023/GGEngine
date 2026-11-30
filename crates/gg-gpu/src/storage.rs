@@ -1,6 +1,8 @@
-//! Storage images: images compute passes write a mip level at a time through storage slots in the
-//! bindless sets, and shaders then sample whole, as a 2D image or a cube, through a texture slot.
-//! Frames take them as targets, and they keep the layout frames leave them in.
+//! Storage images: images that compute passes write and shaders then sample.
+//!
+//! Compute passes write them a mip level at a time, through storage slots in the bindless sets.
+//! Shaders then sample them whole, as a 2D image or a cube, through a texture slot. Frames take
+//! them as targets, and they keep the layout frames leave them in.
 
 use std::sync::Arc;
 
@@ -22,8 +24,8 @@ pub struct StorageImage {
     raw: vk::Image,
     /// What shaders sample: every level, as a 2D image or a cube.
     view: vk::ImageView,
-    /// Each level's view of every layer, which compute shaders write and read, and its storage
-    /// slot.
+    /// Each level's view of every layer, with its storage slot. Compute shaders write and read
+    /// these views.
     levels: Vec<(vk::ImageView, u32)>,
     /// Taken when the image is dropped.
     allocation: Option<Allocation>,
@@ -37,18 +39,23 @@ pub struct StorageImage {
 }
 
 impl StorageImage {
-    /// The format of every storage image: 16-bit floats in linear RGBA, which Vulkan requires
-    /// every device to store to from shaders, and to sample and filter.
+    /// The format of every storage image: 16-bit floats in linear RGBA.
+    ///
+    /// Vulkan requires every device to store to this format from shaders, and to sample and filter
+    /// it.
     pub const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 
-    /// An image of `size` pixels with the first `levels` of the chain [`mip_sizes`] gives: a cube
-    /// of six faces that size if `cube`, else a 2D image. It takes a free texture slot in the
-    /// bindless sets past the placed ones, and a storage slot per level. `name` is its debug name.
+    /// An image of `size` pixels with the first `levels` of the chain [`mip_sizes`] gives.
+    ///
+    /// It is a cube of six faces that size if `cube`, else a 2D image. It takes a free texture
+    /// slot in the bindless sets past the placed ones, and a storage slot per level. `name` is its
+    /// debug name.
     ///
     /// # Panics
     ///
-    /// If a side is 0 or more than [`MAX_TEXTURE_SIZE`](crate::MAX_TEXTURE_SIZE), `levels` is 0 or
-    /// more than its chain has, or a cube's sides differ.
+    /// - A side is 0 or more than [`MAX_TEXTURE_SIZE`](crate::MAX_TEXTURE_SIZE).
+    /// - `levels` is 0 or more than its chain has.
+    /// - A cube's sides differ.
     pub fn new(
         device: &Arc<Device>,
         size: [u32; 2],
@@ -106,7 +113,7 @@ impl StorageImage {
                 return Err(error);
             }
         };
-        // SAFETY: the view is of a live sampled image of the device, which shaders sample only
+        // SAFETY: the view is of a live sampled image of the device. Shaders sample the image only
         // once a frame has left it in the shader-read-only layout, as `sampled` says.
         let index = match unsafe { device.bindless().add(device.raw(), view, None, name) } {
             Ok(index) => index,
@@ -137,8 +144,9 @@ impl StorageImage {
             let name = format!("{name} level {level}");
             let level_view =
                 make_view(device, raw, vk::ImageViewType::TYPE_2D_ARRAY, range, &name)?;
-            // SAFETY: the view is of one level of a live storage image of the device, which shaders
-            // write only in a pass that declares it, which puts it in the general layout.
+            // SAFETY: the view is of one level of a live storage image of the device. Shaders write
+            // the image only in a pass that declares it, and that pass puts it in the general
+            // layout.
             let slot = unsafe {
                 device
                     .bindless()
@@ -147,7 +155,7 @@ impl StorageImage {
             match slot {
                 Ok(slot) => image.levels.push((level_view, slot)),
                 Err(error) => {
-                    // SAFETY: nothing has used the view, which no slot holds.
+                    // SAFETY: nothing has used the view, and no slot holds it.
                     unsafe { device.raw().destroy_image_view(level_view, None) };
                     return Err(error);
                 }
@@ -166,10 +174,12 @@ impl StorageImage {
         self.levels.len() as u32
     }
 
-    /// Its slot in the bindless sets, for fragment shaders in any pass to sample as a `Texture2D`
-    /// or, for a cube, a `TextureCube`. `Some` once the frames submitted have left it in the
-    /// shader-read-only layout, as a last use that sampled it does; `None` until then, as while
-    /// its last use wrote it. A pass that declares it gets its slot from the pass.
+    /// Its slot in the bindless sets, for fragment shaders in any pass to sample.
+    ///
+    /// Shaders sample it as a `Texture2D`, or as a `TextureCube` for a cube. It is `Some` once the
+    /// frames submitted have left it in the shader-read-only layout, as a last use that sampled it
+    /// does. It is `None` until then, for example while its last use wrote it. A pass that
+    /// declares it gets its slot from the pass.
     pub fn sampled(&self) -> Option<u32> {
         (self.layout == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL).then_some(self.index)
     }
@@ -185,8 +195,10 @@ impl StorageImage {
         range(if self.cube { 6 } else { 1 })
     }
 
-    /// Its texture slot: shaders may sample it only in a pass that samples it, or once a frame has
-    /// left it in the shader-read-only layout.
+    /// Its texture slot.
+    ///
+    /// Shaders may sample it only in a pass that samples it, or once a frame has left it in the
+    /// shader-read-only layout.
     pub(crate) fn index(&self) -> u32 {
         self.index
     }
@@ -223,7 +235,7 @@ impl StorageImage {
 
 impl Drop for StorageImage {
     fn drop(&mut self) {
-        // The levels' views before the image they're of.
+        // The levels' views retire before the image they're of.
         for &(view, slot) in &self.levels {
             self.device.retire(Retired::StorageView(view, slot));
         }

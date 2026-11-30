@@ -1,6 +1,7 @@
-//! Characters: entities that rapier's kinematic character controller moves each step at their
-//! games' velocity, sliding along what they hit, climbing slopes and steps, kept on the ground
-//! going down.
+//! Characters: entities that rapier's kinematic character controller moves each step.
+//!
+//! A character goes at its game's velocity, slides along what it hits, climbs slopes and steps,
+//! and keeps to the ground going down.
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
@@ -24,49 +25,53 @@ use super::{
 use crate::physics::{Link, kept, unfinite};
 use crate::{Component, Entity, Tick, Transform, World};
 
-/// A character that 3D physics moves, through rapier's kinematic character controller, in the
-/// ticks a layer runs [`step_physics`](crate::step_physics) in.
+/// A character that 3D physics moves through rapier's kinematic character controller.
 ///
-/// It goes at `velocity`, slides along what it hits, climbs slopes up to `max_slope` and steps up
-/// to `step_height`, and keeps to the ground going down as far as `snap`.
+/// It moves in the ticks a layer runs [`step_physics`](crate::step_physics) in. It goes at
+/// `velocity`, slides along what it hits, climbs slopes up to `max_slope` and steps up to
+/// `step_height`, and keeps to the ground going down as far as `snap`.
 ///
 /// - It moves as its entity's [`CapsuleCollider3D`], its body kinematic. It pushes what's dynamic
-///   and stops for the rest, characters among them. It passes through what a
-///   [`Joint3D`](super::Joint3D) joins it to without colliding, sensors, and what its capsule's
-///   groups don't meet. A sensor capsule pushes nothing, as nothing pushes it.
-/// - A kinematic [`RigidBody3D`] it stands on (a platform, lift or carousel) carries it as it goes
-///   and turns; one moving into it pushes it before it.
-/// - Its entity needs no [`RigidBody3D`]: with one, it's moved as a body and the controller does
-///   nothing, as without a `CapsuleCollider3D`. Both are warned of once (`physics.not_character`).
-///   One under a parent isn't moved (`physics.child_body`).
+///   and stops for everything else, characters included. It passes through sensors, through what
+///   a [`Joint3D`](super::Joint3D) joins it to without colliding, and through what its capsule's
+///   groups don't meet. A sensor capsule pushes nothing, and nothing pushes it.
+/// - A kinematic [`RigidBody3D`] it stands on (a platform, lift or carousel) carries it as the
+///   body goes and turns. A kinematic body moving into it pushes it ahead.
+/// - Its entity needs no [`RigidBody3D`]. With one, it's moved as a body and the controller does
+///   nothing. Without a `CapsuleCollider3D`, the controller does nothing too. Both cases are
+///   warned of once (`physics.not_character`). A character under a parent isn't moved
+///   (`physics.child_body`).
 ///
-/// Its state is the world's, so replays and peers move it alike: `velocity`, which gravity pulls
-/// down off the ground, and `grounded`. Its entity's rotation is the game's to set, as which way
-/// it faces; physics moves its translation, and turns it only as a body it stands on turns about
-/// up.
+/// Its state is the world's, so replays and peers move it alike. The state is `velocity`, which
+/// gravity pulls down off the ground, and `grounded`. Its entity's rotation is the game's to set,
+/// as the way it faces. Physics moves its translation. Physics turns it only as far as a body it
+/// stands on turns about up.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct CharacterController3D {
-    /// How fast it means to go, in units a second, set by its game, as from player input: across
-    /// to walk, up to jump. Each step pulls it down by the world's gravity times `gravity`, stops
-    /// its fall as it lands and its rise at a ceiling; what's across stays as set. Walking, it goes
-    /// a hundredth or so slower, as rapier's controller slides it along the ground.
+    /// How fast it means to go, in units a second, set by its game, such as from player input.
+    ///
+    /// Across is to walk, up is to jump. Each step pulls it down by the world's gravity times
+    /// `gravity`. Its fall stops as it lands, and its rise stops at a ceiling. The across part
+    /// stays as set. Walking, it goes a hundredth or so slower, because rapier's controller
+    /// slides it along the ground.
     pub velocity: Vec3,
-    /// How much of the world's gravity, [`Physics3D::gravity`], pulls it down: 1 all of it, 0 none,
-    /// as for something that flies.
+    /// How much of the world's gravity, [`Physics3D::gravity`], pulls it down: 1 is all of it, and
+    /// 0 is none, such as for something that flies.
     #[reflect(default = 1.0)]
     pub gravity: f32,
-    /// How steep a slope it climbs, from level, up to a quarter turn. Steeper ones are walls: it
-    /// slides along them, and down if it stands on one. Values past a quarter turn count as one.
+    /// The steepest slope it climbs, from level, up to a quarter turn. Steeper slopes are walls: it
+    /// slides along them, and down one it stands on. Values past a quarter turn count as one.
     #[reflect(degrees, min = 0.0, default = FRAC_PI_4)]
     pub max_slope: f32,
     /// How high a step it climbs onto as it walks into one, in units: none at 0.
     #[reflect(min = 0.0, default = 0.3)]
     pub step_height: f32,
-    /// How far below it the ground may fall away as it walks, in units, as down a slope or step,
-    /// and it still keeps to it rather than leave it: none at 0.
+    /// How far the ground below it may fall away as it walks while it still keeps to the ground,
+    /// in units: none at 0. The ground falls away such as down a slope or step.
     #[reflect(min = 0.0, default = 0.2)]
     pub snap: f32,
-    /// Whether it stood on something after it last moved. A game reads it, as to allow a jump.
+    /// Whether it stood on something after it last moved. A game reads it, such as to allow a
+    /// jump.
     pub grounded: bool,
 }
 
@@ -94,8 +99,8 @@ impl CharacterController3D {
         let slope = if slope > 0.0 { slope } else { 0.0 };
         let autostep = (self.step_height > 0.0).then_some(CharacterAutostep {
             max_height: CharacterLength::Absolute(self.step_height.into()),
-            // Room needed past a step's edge: rapier's default, half the width, rules out stairs
-            // as narrow as a person's.
+            // The room needed past a step's edge. rapier's default, half the width, rules out
+            // stairs as narrow as a person's.
             min_width: CharacterLength::Absolute(0.1),
             // It pushes what's dynamic rather than climb it.
             include_dynamic_bodies: false,
@@ -129,7 +134,7 @@ impl Link for Character {
     }
 }
 
-/// Why `entity`, which has a [`CharacterController3D`], isn't a character, if it isn't.
+/// Why `entity` isn't a character, if it isn't. `entity` has a [`CharacterController3D`].
 fn unmoved(world: &World, entity: Entity) -> Option<&'static str> {
     if world.get::<RigidBody3D>(entity).is_some() {
         Some("it has a RigidBody3D, which moves it as a body")
@@ -158,9 +163,10 @@ impl Physics3D {
         });
     }
 
-    /// Makes a character for each entity that has come to be one, in query order, and takes in
-    /// what changed of each that was, as bodies are found. Warns once of each entity whose
-    /// controller doesn't make one.
+    /// Makes a character for each entity that has become one, in query order.
+    ///
+    /// Takes in what changed of each existing character, the same way bodies are found. Warns once
+    /// of each entity whose controller doesn't make one.
     pub(super) fn find_characters(&mut self, world: &World) {
         let rapier = &mut self.rapier;
         let warned = &mut self.unmoved;
@@ -198,16 +204,18 @@ impl Physics3D {
         );
     }
 
-    /// Moves each character, in order, as far as its controller lets it go toward where its
-    /// velocity takes it this step, against the colliders as the last step left them, minus those
-    /// of bodies joined to it without colliding ([`Joint3D`](super::Joint3D) `bodies_collide`).
-    /// Its body goes there as rapier steps, pushing what's dynamic that it hit.
+    /// Moves each character, in order, as far as its controller lets it go this step.
     ///
-    /// - One on a kinematic body goes on as far as the body carries it, against the rest.
-    /// - A kinematic body moving into one pushes it as far as it would go into it, against the
-    ///   rest, so a rising platform lifts it rather than passing through.
+    /// A character goes toward where its velocity takes it, against the colliders as the last
+    /// step left them. It skips the colliders of bodies joined to it without colliding
+    /// ([`Joint3D`](super::Joint3D) `bodies_collide`). Its body goes there as rapier steps,
+    /// pushing what's dynamic that it hit.
     ///
-    /// Writes its velocity and `grounded` into its entity's controller, as they changed.
+    /// - A character on a kinematic body goes on as far as the body carries it, against the rest.
+    /// - A kinematic body moving into a character pushes it as far as the body would go into it,
+    ///   against the rest. So a rising platform lifts it rather than passing through.
+    ///
+    /// Writes its velocity and `grounded` into its entity's controller, if they changed.
     pub(super) fn move_characters(&mut self, world: &mut World) {
         self.hold_moving();
         self.touched.clear();
@@ -226,7 +234,7 @@ impl Physics3D {
                 (character.entity, other, hit.hit.witness1, hit.hit.normal1)
             });
             self.touched.extend(touched);
-            // Unless its move hit it already.
+            // Adds its ground unless its move hit the ground already.
             #[cfg(feature = "dev")]
             if let Some((other, at, normal)) = ground(&self.rapier, character)
                 && !(self.touched.iter()).any(|t| t.0 == character.entity && t.1 == other)
@@ -237,16 +245,17 @@ impl Physics3D {
         self.release_moving();
     }
 
-    /// Holds still the velocity-driven kinematic bodies, saving them in `moving`, while there are
-    /// characters.
+    /// Holds the velocity-driven kinematic bodies still while there are characters, saving them in
+    /// `moving`.
     fn hold_moving(&mut self) {
         let step = Tick::DT.as_secs_f64();
-        // Held still while characters move, so each moves against them as they are and is
-        // carried and pushed after, alike walking or standing: rapier's controller takes a
-        // kinematic body's motion into a move that hits it, not into one that stands still. It
-        // then sets what's left of the move along the body's normal to the body's motion there.
-        // At none, that loses the nudge off the surface that a slide along anything else gives,
-        // holding it at the surface, walking nowhere. So the bodies go up by that nudge meanwhile.
+        // The bodies are held still while characters move. Each character then moves against them
+        // as they are, and is carried and pushed after, alike walking or standing. This is because
+        // rapier's controller takes a kinematic body's motion into a move that hits the body, not
+        // into one that stands still. The controller then sets what's left of the move along the
+        // body's normal to the body's motion there. At no motion, that loses the nudge off the
+        // surface that a slide along anything else gives. That holds the character at the
+        // surface, walking nowhere. So the bodies go up by that nudge meanwhile.
         let held = &mut self.moving;
         held.clear();
         if !self.characters.linked.is_empty() {
@@ -285,7 +294,7 @@ impl Physics3D {
     }
 }
 
-/// Moves `character` as [`Physics3D::move_characters`] does, `held` the bodies held still.
+/// Moves `character` like [`Physics3D::move_characters`] says. `held` is the bodies held still.
 fn move_character(
     rapier: &mut Rapier,
     character: &mut Character,
@@ -305,10 +314,10 @@ fn move_character(
         ..
     } = rapier;
     let mut controller = character.controller;
-    // Gravity pulls it walking too, which keeps the controller's gap from the ground (it
-    // slides a hundredth or so slower). Without, a character on a large box sinks some
-    // centimeters as the snaps miss. Standing still, it moves by nothing, which the controller
-    // snaps to the ground and leaves unchanged; gravity would leave it a little higher or
+    // Gravity pulls it while walking too. That keeps the controller's gap from the ground (it
+    // slides a hundredth or so slower). Without gravity, a character on a large box sinks some
+    // centimeters as the snaps miss. Standing still, it moves by nothing: the controller snaps
+    // that to the ground and leaves it unchanged. Gravity would leave it a little higher or
     // lower each step.
     let still = controller.velocity == Vec3::ZERO;
     let mut velocity = controller.velocity;
@@ -316,7 +325,7 @@ fn move_character(
         velocity += gravity * controller.gravity * dt;
     }
     let mut way = velocity * dt;
-    // A non-finite way, from a velocity a game left so, goes nowhere.
+    // A non-finite way goes nowhere. It comes from a velocity a game left non-finite.
     if !way.is_finite() {
         way = Vec3::ZERO;
     }
@@ -324,13 +333,14 @@ fn move_character(
     let collider = &colliders[character.collider];
     let shape = collider.shared_shape().clone();
     let on_body = collider.position_wrt_parent().copied();
-    // Its body's pose, which a move this tick changed, not where the last step left the collider.
+    // Uses its body's pose, which a move this tick changed, not where the last step left the
+    // collider.
     let at = *body.position() * on_body.unwrap_or(Pose::IDENTITY);
     let mass = collider.mass();
     let moving = controller.controller();
     let own = character.body;
-    // What a joint keeps it from colliding with: rapier's contacts leave it out but its queries
-    // don't. Asked only of a character joined to something, so the rest sweep as before.
+    // Leaves out what a joint keeps it from colliding with. rapier's contacts leave that out, but
+    // its queries don't. Only a character joined to something asks, so the rest sweep as before.
     let joined = impulse_joints.attached_joints(own).next().is_some();
     let apart = |_: ColliderHandle, other: &Collider| {
         let joined = other
@@ -363,18 +373,18 @@ fn move_character(
     let moved = moving.move_shape(step, &queries, &*shape, &at, vector(way), |hit| {
         hits.push(hit);
     });
-    // Carried and pushed by what moves it, swept against the rest, without the stepping or
-    // snapping its own move did.
+    // The controller for being carried and pushed by what moves it. It sweeps against the rest,
+    // without the stepping or snapping its own move did.
     let carried = KinematicCharacterController {
         autostep: None,
         snap_to_ground: None,
         ..moving
     };
     let mut total = moved.translation;
-    // Carried as the body it stands on goes this step, from its pose to the one its velocities
-    // reach, as rapier moves it: its middle goes where that takes the body's point under it, so
-    // a turning body carries it round at the same distance from its axis, and turns its facing
-    // as far about up as the body turns.
+    // Carries it as the body it stands on goes this step, from the body's pose to the one its
+    // velocities reach, like rapier moves the body. Its middle goes where that takes the body's
+    // point under it. So a turning body carries it round at the same distance from its axis, and
+    // turns its facing about up as far as the body turns.
     let mut turned = None;
     if let Some(&(under, linvel, angvel)) = ground {
         let body = &bodies[under];
@@ -495,10 +505,11 @@ fn move_character(
 /// A velocity-driven kinematic body: handle, linear and angular velocity.
 pub(super) type Moving = (RigidBodyHandle, Vector, Vector);
 
-/// What a grounded `character` stands on, within its controller's reach for the ground: the
-/// entity, where it touches and the normal there, in the world's space. A character standing still
-/// moves by nothing, so hits nothing: the tool API's `touching` and the Contacts overlay take it
-/// from here.
+/// What a grounded `character` stands on, within its controller's reach for the ground.
+///
+/// Returns the entity, where it touches and the normal there, in the world's space. A character
+/// standing still moves by nothing, so it hits nothing. The tool API's `touching` and the Contacts
+/// overlay take its ground from here.
 #[cfg(feature = "dev")]
 fn ground(rapier: &Rapier, character: &Character) -> Option<(Option<Entity>, Vector, Vector)> {
     if !character.controller.grounded {
@@ -514,12 +525,12 @@ fn ground(rapier: &Rapier, character: &Character) -> Option<(Option<Entity>, Vec
     } = rapier;
     let collider = colliders.get(character.collider)?;
     let on_body = collider.position_wrt_parent().copied();
-    // Where its move put it, which the step goes to.
+    // Where its move put it. The step goes there.
     let own = character.body;
     let at = *bodies.get(own)?.next_position() * on_body.unwrap_or(Pose::IDENTITY);
     let shape = collider.shared_shape();
     let met = groups(character.capsule.membership, character.capsule.filter);
-    // As its move leaves out what a joint keeps it from colliding with.
+    // Leaves out what a joint keeps it from colliding with, like its move does.
     let apart = |_: ColliderHandle, other: &Collider| {
         let joined = other
             .parent()
@@ -545,9 +556,10 @@ fn ground(rapier: &Rapier, character: &Character) -> Option<(Option<Entity>, Vec
     Some((super::body_entity(rapier, under), hit.witness1, hit.normal1))
 }
 
-/// The velocity-driven kinematic body that `shape`, at `at`, stands on, if any: what a cast of the
-/// shape straight down meets within `gap`, the controller's gap from the ground, plus its ground
-/// prediction.
+/// The velocity-driven kinematic body that `shape`, at `at`, stands on, if any.
+///
+/// That is what a cast of the shape straight down meets within `gap`, the controller's gap from
+/// the ground, plus its ground prediction.
 fn platform(
     queries: &QueryPipeline<'_>,
     shape: &dyn Shape,
@@ -604,7 +616,7 @@ impl Character {
             .get::<CharacterController3D>(entity)
             .expect("found with one");
         let transform = *world.get::<Transform>(entity).expect("found with one");
-        // A non-finite value is refused, as `Links` warns, and kept as it was.
+        // A non-finite value is refused and kept as it was. `Links` warns of it.
         let transform = kept(transform, self.transform);
         let capsule = *world.get::<CapsuleCollider3D>(entity).expect("not unmoved");
         let capsule = kept(capsule, self.capsule);
@@ -686,7 +698,7 @@ pub(super) mod tests {
         controller.velocity = velocity;
     }
 
-    /// Where a character's middle rests on the floor's top, at y 0.5: its half height above, and
+    /// Where a character's middle rests on the floor's top, at y 0.5: its half height above, plus
     /// the controller's gap, a hundredth of its height.
     const ON_FLOOR: f32 = 0.5 + 1.0 + 0.02;
 
@@ -743,8 +755,10 @@ pub(super) mod tests {
         }
     }
 
-    /// A character standing still on the floor touches it, as the tool API's `touching` tells,
-    /// and the floor it, though it moves by nothing and so hits nothing; one in the air, nothing.
+    /// A character standing still on the floor touches it, and the floor touches the character.
+    ///
+    /// The tool API's `touching` tells so, though the character moves by nothing and so hits
+    /// nothing. A character in the air touches nothing.
     #[cfg(feature = "dev")]
     #[test]
     fn a_character_standing_still_touches_its_ground() {
@@ -784,9 +798,9 @@ pub(super) mod tests {
         assert!(at.z > 0.0, "slid along: {at}");
     }
 
-    /// A character walks through a sensor, which finds it (overlap starting, stopping), and
-    /// through a wall in a group its capsule's filter leaves out, though casts pass through only
-    /// the sensor. It stops at a wall it meets.
+    /// A character walks through a sensor and through a wall in a group its capsule's filter
+    /// leaves out. It stops at a wall it meets. The sensor finds it (overlap starting, stopping).
+    /// Casts pass through only the sensor.
     #[test]
     fn a_character_walks_through_sensors_and_what_its_groups_dont_meet() {
         let mut world = World::default();
@@ -837,8 +851,8 @@ pub(super) mod tests {
         );
     }
 
-    /// A character climbs a slope gentler than its `max_slope`, and not one steeper, which it
-    /// slides along at its foot.
+    /// A character climbs a slope gentler than its `max_slope`. It doesn't climb a steeper one,
+    /// and slides along it at its foot.
     #[test]
     fn a_character_climbs_slopes_up_to_its_limit() {
         let mut world = World::default();
@@ -1136,9 +1150,10 @@ pub(super) mod tests {
         }
     }
 
-    /// A character a rising platform carries into a ceiling is crushed between them: finite, and
-    /// neither carried through the ceiling nor left below the lift's top, while the lift goes on
-    /// and once it stops.
+    /// A character that a rising platform carries into a ceiling is crushed between them.
+    ///
+    /// It stays finite, neither carried through the ceiling nor left below the lift's top. This
+    /// holds while the lift goes on and once it stops.
     #[test]
     fn a_character_a_lift_carries_into_a_ceiling_stops_under_it() {
         let mut world = World::default();
@@ -1153,7 +1168,8 @@ pub(super) mod tests {
         let rider = character(&mut world, Vec3::new(0.0, ON_FLOOR - 0.25, 0.0));
         step(&mut world, 8);
         set_platform_velocity(&mut world, lift, Vec3::new(0.0, 2.0, 0.0));
-        // Up 1.5, its top at 1.75, the rider's head, 2 above it, past the ceiling.
+        // The lift goes up 1.5, its top to 1.75. The rider's head, 2 above that, is past the
+        // ceiling.
         step(&mut world, 48);
         let between = |world: &World| {
             let at = transform(world, rider).translation;
@@ -1244,8 +1260,8 @@ pub(super) mod tests {
     }
 
     /// An entity with a controller and a `RigidBody3D`, or without a `CapsuleCollider3D`, isn't a
-    /// character, warned of once: the first moves as a body, the second not at all. One given a
-    /// capsule is a character from the next step.
+    /// character, and is warned of once. The first moves as a body, the second not at all. An
+    /// entity given a capsule is a character from the next step.
     #[test]
     fn controllers_move_only_characters() {
         let mut world = World::default();
@@ -1274,8 +1290,8 @@ pub(super) mod tests {
         assert!(controller(&world, shapeless).grounded);
     }
 
-    /// Characters walking among crates over a floor with a ramp and a step, turning as they go:
-    /// what the exactness tests and the reference hash step.
+    /// Characters walking among crates over a floor with a ramp and a step, turning as they go.
+    /// The exactness tests and the reference hash step this course.
     pub(in super::super) fn course(world: &mut World) -> Vec<Entity> {
         floor(world);
         let angle = to_radians(20.0);
@@ -1313,8 +1329,10 @@ pub(super) mod tests {
         walkers
     }
 
-    /// Each of `ticks` steps, turns each walker's velocity a little about Y and has the first jump
-    /// whenever it stands, as a game's input would.
+    /// Steps `ticks` times, steering the walkers like a game's input would.
+    ///
+    /// Each step turns each walker's velocity a little about Y, and has the first walker jump
+    /// whenever it stands.
     pub(in super::super) fn walk(world: &mut World, walkers: &[Entity], ticks: u32) {
         let turn = Quat::from_rotation_y(0.05);
         for _ in 0..ticks {
@@ -1332,8 +1350,8 @@ pub(super) mod tests {
         }
     }
 
-    /// A snapshot of a world of walking characters and crates, restored, steps bit for bit as the
-    /// world it came from did, as does a copy.
+    /// A snapshot of a world of walking characters and crates steps bit for bit like the world it
+    /// came from. This holds for the snapshot restored and for a copy of it.
     #[test]
     fn a_snapshot_with_characters_steps_as_its_world_did() {
         let mut world = World::seeded(7);
@@ -1388,7 +1406,8 @@ pub(super) mod tests {
     }
 
     /// The world's hash after characters walk the course for four seconds. CI checks it on every
-    /// platform: a difference on some alone is a determinism bug, not a value to change here.
+    /// platform: a difference on only some platforms is a determinism bug, not a value to change
+    /// here.
     #[test]
     fn a_course_hashes_as_its_reference_says() {
         let mut world = World::seeded(7);

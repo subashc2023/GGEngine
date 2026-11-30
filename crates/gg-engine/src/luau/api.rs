@@ -21,13 +21,16 @@ use crate::{
     Cast, Curve, Ease, Hit3D, ParamValue, Place, Playback, Shape3D, Tween, TweenValue, World,
 };
 
-/// The most bytes of a printed line, past which it's cut, saying so. Without it a mod's lines,
-/// each up to its VM's memory, could fill the log.
+/// The most bytes of a printed line. A longer line is cut, saying so.
+///
+/// Without the cut, a mod's lines could fill the log, because each could be as long as its VM's
+/// memory.
 pub(super) const PRINTED: usize = 4096;
 
-/// `print(...)`: logs its arguments as `tostring` writes each, between tabs, cut by [`printed`]. A
-/// mod's lines name it and stop once it has printed its share of a second of ticks ([`Mods`]).
-/// `luau` is Luau's own `tostring`.
+/// `print(...)`: logs its arguments like `tostring` writes each, between tabs, cut by [`printed`].
+///
+/// A mod's lines name the mod. They stop once the mod has printed its share of a second of ticks
+/// ([`Mods`]). `luau` is Luau's own `tostring`.
 pub(super) fn print(lua: &Lua, luau: &Function, values: &[Lua_]) -> mlua::Result<()> {
     shared(|shared| {
         if shared.held.as_ref().is_some_and(|held| !held.prints()) {
@@ -42,9 +45,10 @@ pub(super) fn print(lua: &Lua, luau: &Function, values: &[Lua_]) -> mlua::Result
     })
 }
 
-/// The line `print` logs of `values`: each as [`written`] writes it, between tabs, cut at
-/// [`PRINTED`] bytes at a character's start, saying so and how many bytes the line had. Of a
-/// string past them, only the bytes that fit are read.
+/// The line `print` logs of `values`: each like [`written`] writes it, between tabs.
+///
+/// The line is cut at [`PRINTED`] bytes, at a character's start. The cut says so and how many
+/// bytes the line had. Of a string past the limit, only the bytes that fit are read.
 pub(super) fn printed(lua: &Lua, luau: &Function, values: &[Lua_]) -> mlua::Result<String> {
     let mut line = String::new();
     let mut bytes = 0;
@@ -73,12 +77,18 @@ pub(super) fn printed(lua: &Lua, luau: &Function, values: &[Lua_]) -> mlua::Resu
     Ok(line)
 }
 
-/// `tostring(value)`: as `luau`, Luau's own, writes it, with two differences. A table, function,
-/// thread, buffer or userdata without a `__tostring` is written as its type's name (a userdata's
-/// metatable `__type`, if a string), not Luau's address, which differs between runs and peers and
-/// would desync a script whose state took it. Not a count of objects in creation order either: a
-/// lockstep joiner's VM or a run restored from a snapshot starts afresh, and a tick run again, as
-/// rollback does, creates them again. Nil, booleans, numbers and strings are Luau's own.
+/// `tostring(value)`: writes `value` like `luau`, Luau's own, does, with two differences.
+///
+/// A table, function, thread, buffer or userdata without a `__tostring` is written as its type's
+/// name. A userdata's type name is its metatable's `__type`, if a string.
+///
+/// - It isn't Luau's address, because the address differs between runs and peers. A script whose
+///   state took the address would desync.
+/// - It isn't a count of objects in creation order either. A lockstep joiner's VM or a run
+///   restored from a snapshot starts afresh. A tick run again, like rollback does, creates the
+///   objects again.
+///
+/// Nil, booleans, numbers and strings are written like Luau's own.
 pub(super) fn written(lua: &Lua, luau: &Function, value: Lua_) -> mlua::Result<LuaString> {
     let has = |field: &Lua_| !field.is_nil();
     let name = match &value {
@@ -106,8 +116,10 @@ pub(super) fn written(lua: &Lua, luau: &Function, value: Lua_) -> mlua::Result<L
     }
 }
 
-/// The tail of each cast's arguments: from, toward, distance (none: no end) and the entity whose
-/// colliders it passes through (`gg.entity` or none: no one).
+/// The tail of each cast's arguments: from, toward, distance and the entity whose colliders the
+/// cast passes through.
+///
+/// No distance means no end. `gg.entity` or no entity means no one.
 type CastArgs = (Vector, Vector, Option<f64>, Option<LightUserData>);
 
 /// What a cast gives a script: the entity hit, the point, the surface normal and the distance, or
@@ -158,8 +170,10 @@ pub(super) fn cast_capsule(
     })
 }
 
-/// What `run` hits with the cast `args` give. A mod needs `read` of the whole world: where each
-/// collider is tells of every entity with one.
+/// What `run` hits with the cast `args` give.
+///
+/// A mod needs `read` of the whole world, because where each collider is tells of every entity
+/// with one.
 fn cast(
     (from, toward, distance, exclude): CastArgs,
     run: impl FnOnce(&World, Cast) -> Option<Hit3D>,
@@ -189,15 +203,18 @@ fn cast(
     })
 }
 
-/// The most names a VM keeps for the calls that take one ([`Shared`]'s `names`). Far more than a
-/// game's scripts name, few enough that a linear search is cheap and that names a script gives
-/// without end hold little.
+/// The most names a VM keeps for the calls that take one ([`Shared`]'s `names`).
+///
+/// It is far more than a game's scripts name. It is few enough that a linear search is cheap, and
+/// that a script giving names without end holds little.
 pub(super) const NAMES: usize = 64;
 
-/// The text of `name`, which a call was given: kept among the first [`NAMES`] names, which a call
-/// naming one again finds by the interned string's address without allocating.
+/// The text of `name`, which a call was given.
 ///
-/// Fails as mlua does for a string that isn't UTF-8.
+/// The text is kept if `name` is among the first [`NAMES`] names. A call naming a kept name again
+/// finds it by the interned string's address, without allocating.
+///
+/// Fails like mlua does for a string that isn't UTF-8.
 pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str>> {
     let mut names = shared.names.borrow_mut();
     let at = name.to_pointer();
@@ -211,8 +228,10 @@ pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str
     Ok(text)
 }
 
-/// `gg.find_path(from, to)`: [`World::find_path`]'s corners as an array of vectors, or nil. A mod
-/// needs `read` of the whole world: the navmesh tells where every static collider is.
+/// `gg.find_path(from, to)`: [`World::find_path`]'s corners as an array of vectors, or nil.
+///
+/// A mod needs `read` of the whole world, because the navmesh tells where every static collider
+/// is.
 pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result<Lua_> {
     shared(|shared| {
         shared.needs(
@@ -396,8 +415,10 @@ pub(super) fn set_param(
     })
 }
 
-/// `gg.play_sound(name, at)`: [`World::play_named`] from `at`, an entity, a point or nowhere (nil
-/// or `gg.entity`). What plays never feeds the world, so a mod needs nothing to play a sound.
+/// `gg.play_sound(name, at)`: [`World::play_named`] from `at`.
+///
+/// `at` is an entity, a point, or nowhere (nil or `gg.entity`). What plays never feeds the world,
+/// so a mod needs nothing to play a sound.
 pub(super) fn play_sound(_: &Lua, (name, at): (Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         entities::ticking(shared, "plays sounds")?;
@@ -428,16 +449,20 @@ pub(super) fn play_sound(_: &Lua, (name, at): (Lua_, Lua_)) -> mlua::Result<()> 
     })
 }
 
-/// The least absolute component an axis needs: below it, a rotation's axis is no direction.
+/// The least absolute component an axis needs. Below it, a rotation's axis is no direction.
 const AXIS_LEAST: f32 = 1e-6;
 
-/// `axis` of `gg.quat.from_axis_angle`'s rotation by `angle` radians, as a unit vector. It's scaled
-/// by its largest component first, so huge components don't overflow as its length is found.
+/// `axis` of `gg.quat.from_axis_angle`'s rotation by `angle` radians, as a unit vector.
+///
+/// The axis is scaled by its largest component first, so huge components don't overflow as its
+/// length is found.
 ///
 /// # Errors
 ///
-/// `script.bad_argument` for an axis with a non-finite component or none past [`AXIS_LEAST`], and
-/// for a non-finite angle.
+/// `script.bad_argument` for:
+///
+/// - an axis with a non-finite component, or with none past [`AXIS_LEAST`],
+/// - a non-finite angle.
 pub(super) fn unit_axis(axis: Vec3, angle: f64) -> mlua::Result<Vec3> {
     let refuse =
         |message: String| mlua::Error::external(Error::new("script.bad_argument", message));

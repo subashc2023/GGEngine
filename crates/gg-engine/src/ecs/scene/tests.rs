@@ -30,15 +30,15 @@ struct Patrol {
     mode: Mode,
 }
 
-/// Held to an entity, which can't be none: a save leaves it out once that's despawned.
+/// Held to an entity, which can't be none. A save leaves it out once the entity is despawned.
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Leash(Entity);
 
-/// A list of entities, which a save leaves despawned ones out of.
+/// A list of entities. A save leaves the despawned ones out of it.
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Herd(Vec<Entity>);
 
-/// Two entities, which a save can't leave one out of, so it leaves the whole out.
+/// Two entities. A save can't leave one of them out, so it leaves the whole out.
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Yoke([Entity; 2]);
 
@@ -210,9 +210,11 @@ fn a_scene_loads_and_saves_as_its_canonical_text() {
 }
 
 /// A scene parsed in a scratch world on another thread, then committed, leaves the world as a
-/// load leaves a twin: entities in the load's slots, with references, parents, children and a
-/// prefab instance's entities retargeted. Committed again, an ID the world has refuses it,
-/// spawning nothing.
+/// load leaves a twin.
+///
+/// The entities are in the load's slots, with references, parents, children and a prefab
+/// instance's entities retargeted. Committed again, an ID the world has refuses it, spawning
+/// nothing.
 #[test]
 fn a_scene_parsed_apart_commits_as_it_loads() {
     let (prefab, _) = prefab();
@@ -362,10 +364,10 @@ fn text_written_by_hand_loads_and_saves_canonically() {
     check_links(&world);
 }
 
-/// - Exactly the given entities save: an entity whose parent isn't given is a root; one
+/// - Exactly the given entities save. An entity whose parent isn't given is a root. One
 ///   referring to an ungiven entity is refused.
 /// - A hand-written text is the engine's own in canonical form.
-/// - A text's IDs read from its syntax alone, whatever types it names.
+/// - A text's IDs read only from its syntax, at any types it names.
 #[cfg(feature = "dev")]
 #[test]
 fn exactly_the_entities_given_save_and_a_texts_ids_read_from_its_syntax() {
@@ -405,7 +407,7 @@ fn exactly_the_entities_given_save_and_a_texts_ids_read_from_its_syntax() {
     }
 }
 
-/// A scene's worlds' cells' folders read from its syntax alone, in ID order, whatever types it
+/// A scene's worlds' cells' folders read only from its syntax, in ID order, at any types it
 /// names. A `Cells` without its folder gives none.
 #[cfg(feature = "dev")]
 #[test]
@@ -630,7 +632,7 @@ fn a_refused_scene_changes_nothing_and_says_where() {
     unchanged(&mut world, &mut twin, "an ID taken");
 }
 
-/// - A scene replaces the world's entities as a load into a cleared world does, byte for byte.
+/// - A scene replaces the world's entities like a load into a cleared world, byte for byte.
 /// - A refused scene changes nothing, the world's serial included.
 /// - The scene the world was saved to, refused by a load for its IDs, replaces it under them.
 #[test]
@@ -688,7 +690,7 @@ fn a_scene_replaces_the_worlds_entities_all_or_nothing() {
     check_links(&world);
 }
 
-/// Holds opaque state in a list and an option; a load can't make it unless its base has it.
+/// Holds opaque state in a list and an option. A load can't make it unless its base has it.
 #[derive(Clone, Debug, PartialEq, crate::Reflect)]
 struct Kept {
     sealed: Vec<Sealed>,
@@ -736,8 +738,10 @@ struct Node {
     leaf: Option<u8>,
 }
 
-/// `nodes` nodes, each the only kid of the previous, the last with `leaf`. A node's value and
-/// its kids are each a level: `2 * nodes` deep, plus one with a leaf.
+/// `nodes` nodes, each the only kid of the previous, the last with `leaf`.
+///
+/// A node's value and its kids are each a level, so the chain is `2 * nodes` deep, plus one with a
+/// leaf.
 fn chain(nodes: usize, leaf: Option<u8>) -> Node {
     let mut node = Node {
         kids: Vec::new(),
@@ -864,7 +868,7 @@ fn a_save_refuses_what_a_load_would_and_says_where() {
     let none = world.spawn(Herd(vec![dead]));
     let text = world.save_scene(&[none]).expect("saved");
     assert!(text.contains("Herd: ([]),"), "{text}");
-    // Elsewhere, as in a bare field or an array, the component is left out, noted once.
+    // Elsewhere, such as in a bare field or an array, the component is left out, noted once.
     let leashed = world.spawn((Leash(dead), Transform::IDENTITY));
     let yoked = world.spawn(Yoke([dead, dead]));
     let (text, gone) = world.save_scene_noting(&[leashed, yoked]).expect("saved");
@@ -942,8 +946,8 @@ fn every_kind_of_value_comes_back_bit_for_bit() {
     assert!(text.contains(pair), "{text}");
 }
 
-/// A translation far from the origin saves as the shortest numbers that read back to its `f64`s
-/// and loads to their bits; `f32` would round 1,000,000.1 to 1,000,000.125.
+/// A translation far from the origin saves as the shortest numbers that read back to its `f64`s,
+/// and loads to their bits. `f32` would round 1,000,000.1 to 1,000,000.125.
 #[test]
 fn a_far_translation_comes_back_bit_for_bit() {
     let mut world = World::seeded(11);
@@ -1404,7 +1408,7 @@ fn a_copy_that_would_have_a_living_or_kept_entitys_id_is_another() {
 
 /// - A sprite's texture saves as its name, plus its ID where it has one.
 /// - A load finds the texture by that ID in a world that has it, or by a file path (a
-///   hand-written scene may name one); it saves again by name.
+///   hand-written scene may name one). It saves again by name.
 /// - An unknown name refuses the scene; a nameless texture refuses the save.
 #[test]
 fn a_sprite_saves_its_texture_by_its_name() {
@@ -1442,8 +1446,8 @@ fn a_sprite_saves_its_texture_by_its_name() {
     assert_eq!(refused.code(), "asset.unnamed", "{refused}");
 }
 
-/// A field a scene leaves out (as one saved before the field existed) takes its default; the
-/// scene saves again with it.
+/// A field a scene leaves out takes its default, such as in a scene saved before the field
+/// existed. The scene saves again with the field.
 #[test]
 fn a_field_a_scene_leaves_out_takes_its_default() {
     let older = GOLDEN

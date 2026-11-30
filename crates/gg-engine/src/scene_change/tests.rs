@@ -54,9 +54,13 @@ fn scene(textures: &[&str]) -> String {
     text + "    },\n)\n"
 }
 
-/// A project's asset root in `dir`: textures; the menu (a stone sprite); the level (moss and stone
-/// sprites); a scene of a component no world registers; one of a missing model beside a sprite of
-/// a texture loaded nowhere else.
+/// A project's asset root in `dir`.
+///
+/// - Textures.
+/// - The menu: a stone sprite.
+/// - The level: moss and stone sprites.
+/// - A scene of a component no world registers.
+/// - A scene of a missing model beside a sprite of a texture loaded nowhere else.
 fn project(dir: &Path) -> PathBuf {
     let root = dir.join("game");
     for folder in ["textures", "scenes"] {
@@ -106,10 +110,12 @@ fn authors(files: &[crate::scene_files::SceneFile]) -> Vec<&str> {
     files.iter().map(|file| file.author.as_str()).collect()
 }
 
-/// A scene asked for in a tick goes in as the tick returns, replacing every entity (the layer's
-/// too) and loading the textures no layer had; the world keeps its serial. A missing one leaves
-/// the world as it was and logs `scene.not_found`. Asking again restarts the level. The run's
-/// recording replays to every hash, loading what the scene names at the tick its run did.
+/// A scene asked for in a tick goes in as the tick returns.
+///
+/// It replaces every entity (the layer's too) and loads the textures no layer had. The world keeps
+/// its serial. A missing scene leaves the world as it was and logs `scene.not_found`. Asking again
+/// restarts the level. The run's recording replays to every hash, loading what the scene names at
+/// the tick its run did.
 #[test]
 fn a_scene_asked_for_in_a_tick_goes_in_as_it_returns_and_replays_to_its_hashes() {
     let logged = crate::testing::logged();
@@ -165,10 +171,14 @@ fn a_scene_asked_for_in_a_tick_goes_in_as_it_returns_and_replays_to_its_hashes()
     assert_eq!((ran, replay.world().hash()), (5, ended));
 }
 
-/// Each refusal leaves the world as it was and logs its code: a missing scene, naming it; a name
-/// that isn't a path inside the asset root; a name in another case than its file's; a scene that
-/// doesn't load, its name starting the message; one naming a model that doesn't load, which leaves
-/// no stand-in for the model or the texture beside it.
+/// Each refusal leaves the world as it was and logs its code.
+///
+/// - A missing scene, naming it.
+/// - A name that isn't a path inside the asset root.
+/// - A name in another case than its file's.
+/// - A scene that doesn't load, its name starting the message.
+/// - A scene naming a model that doesn't load. It leaves no stand-in for the model or the texture
+///   beside it.
 #[test]
 fn a_scene_that_isn_t_there_or_doesn_t_load_changes_nothing() {
     let logged = crate::testing::logged();
@@ -219,8 +229,10 @@ fn a_scene_that_isn_t_there_or_doesn_t_load_changes_nothing() {
     stack.detach(&mut cx);
 }
 
-/// A run without an asset root has no scene to change to; a link under the root to a file outside
-/// it is refused, as a package wouldn't hold it.
+/// A run without an asset root has no scene to change to.
+///
+/// A link under the root to a file outside it is refused, because a package wouldn't hold that
+/// file.
 #[test]
 fn a_scene_outside_the_asset_root_is_refused() {
     let mut cx = Context::seeded(1);
@@ -239,8 +251,9 @@ fn a_scene_outside_the_asset_root_is_refused() {
     }
 }
 
-/// A request made outside a tick (a layer's attach) is dropped as the next tick starts, warning
-/// `scene.not_in_tick`; the world stays as it was.
+/// A request made outside a tick (a layer's attach) is dropped as the next tick starts.
+///
+/// It warns `scene.not_in_tick`, and the world stays as it was.
 #[test]
 fn a_scene_asked_for_outside_a_tick_is_dropped() {
     struct Eager;
@@ -270,8 +283,10 @@ fn a_scene_asked_for_outside_a_tick_is_dropped() {
     stack.detach(&mut cx);
 }
 
-/// A server's session loads nothing as it plays: a scene naming a texture no layer loaded is
-/// refused with `net.no_scene_change`, and goes in once a layer has loaded it.
+/// A server's session loads nothing as it plays.
+///
+/// A scene naming a texture no layer loaded is refused with `net.no_scene_change`. The scene goes
+/// in once a layer has loaded the texture.
 #[test]
 fn a_server_s_session_changes_only_to_a_scene_of_what_is_loaded() {
     let dir = Scratch::new("scene-change-served");
@@ -306,8 +321,10 @@ fn a_texture_a_scene_names_that_doesn_t_load_stands_in() {
     );
 }
 
-/// A scene's text is read once a run: a change after its file changes on disk puts in the text
-/// read first, as a tick run again, a replay and a lockstep peer would.
+/// A scene's text is read once a run.
+///
+/// A change after its file changes on disk puts in the text read first, like a tick run again, a
+/// replay and a lockstep peer would.
 #[test]
 fn a_scene_is_read_once_a_run() {
     let dir = Scratch::new("scene-change-once");
@@ -361,8 +378,9 @@ fn a_run_restored_from_a_snapshot_comes_back_in_the_scene() {
     stack.detach(&mut cx);
 }
 
-/// Under a SyncTest, a tick asking for a scene runs again on a copy of the world, the scene going
-/// in there too, and leaves the copy as it left the world.
+/// Under a SyncTest, a tick asking for a scene runs again on a copy of the world.
+///
+/// The scene goes in there too, and the tick leaves the copy as it left the world.
 #[test]
 fn a_scene_change_runs_again_alike_under_a_sync_test() {
     let dir = Scratch::new("scene-change-sync-test");
@@ -381,11 +399,13 @@ fn a_scene_change_runs_again_alike_under_a_sync_test() {
     assert!(!stack.failed());
 }
 
-/// Authors' edits stay in their logs as a scene goes in, but one applied before refuses to undo
-/// (`ops.scene_changed`): a restarted level put another entity under its ID, which stays as the
-/// scene gave it, and the edit stays logged. One applied after undoes. The scene's file becomes
-/// the world's scene file and the project's open scene. A save of a scene file kept for changes
-/// puts its text in at the next change, though the file isn't in the world.
+/// Authors' edits stay in their logs as a scene goes in, but one applied before refuses to undo.
+///
+/// The refusal is `ops.scene_changed`, because a restarted level put another entity under the
+/// edit's ID. That entity stays as the scene gave it, and the edit stays logged. An edit applied
+/// after the change undoes. The scene's file becomes the world's scene file and the project's open
+/// scene. A save of a scene file kept for changes puts its text in at the next change, though the
+/// file isn't in the world.
 #[cfg(feature = "dev")]
 #[test]
 fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change() {
@@ -445,7 +465,7 @@ fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change(
     let replaced = codes.iter().filter(|code| *code == "scene.replaced");
     assert_eq!(replaced.count(), 2, "{codes:?}");
 
-    // The menu's file saved, not in the world now: the save keeps only its text.
+    // The menu's file is saved while it's not in the world, so the save keeps only its text.
     let saved = scene(&[MOSS, MOSS, STONE]);
     let apply = &mut |cx: &mut Context, edit| stack.edit(cx, edit);
     let done = crate::scene_files::apply_save(&mut cx, apply, "scenes/menu.ron", saved);
@@ -456,9 +476,10 @@ fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change(
     stack.detach(&mut cx);
 }
 
-/// A run from a game's package (a build without `dev`) reads the scene from it though no file is
-/// on disk, and loads the texture it names by ID from there. A name in another case than the
-/// package's is refused.
+/// A run from a game's package (a build without `dev`) reads the scene from the package.
+///
+/// No file is on disk. The run loads the texture the scene names by ID from the package too. A name
+/// in another case than the package's is refused.
 #[test]
 fn a_run_from_a_package_changes_to_a_scene_it_holds() {
     use crate::image::tests::ktx2;
@@ -504,7 +525,7 @@ fn a_run_from_a_package_changes_to_a_scene_it_holds() {
     stack.detach(&mut cx);
 }
 
-/// A level put in again hashes as the first time, whatever the world held between.
+/// A level put in again hashes as the first time, no matter what the world held between.
 #[test]
 fn a_level_restarted_hashes_as_it_started() {
     let dir = Scratch::new("scene-change-restart");

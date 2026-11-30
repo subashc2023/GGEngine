@@ -1,9 +1,12 @@
-//! Skinned models in the frame. Each entity of a model's skinned part draws its own copy of the
-//! model's skinned mesh, so instances pose apart. Each frame gives the renderer the joints'
-//! matrices, from where they draw, and its skin pass moves the copy's vertices by them
-//! ([`Draws::skin`]). The pass writes into the frame's own buffer, leaving the copy as it was, so
-//! a copy whose entity went is kept a while: the next entity of that mesh draws it at once,
-//! streaming nothing and adding no mesh.
+//! Skinned models in the frame.
+//!
+//! Each entity of a model's skinned part draws its own copy of the model's skinned mesh, so
+//! instances pose apart. Each frame gives the renderer the joints' matrices, from where the joints
+//! draw. The renderer's skin pass moves the copy's vertices by those matrices ([`Draws::skin`]).
+//!
+//! The pass writes into the frame's own buffer and leaves the copy as it was. So a copy whose
+//! entity went is kept a while. The next entity of that mesh draws it at once, streaming nothing
+//! and adding no mesh.
 
 use std::sync::Arc;
 
@@ -15,26 +18,30 @@ use crate::model::Made;
 use crate::placed::Placed;
 use crate::{Entity, ModelRoot, World};
 
-/// The skinned entities' own meshes, kept from frame to frame so a frame allocates nothing once
-/// each has one. A model's mesh is copied only for an entity with none, when no copy is spare.
+/// The skinned entities' own meshes, kept from frame to frame.
+///
+/// Keeping them means a frame allocates nothing once each entity has one. A model's mesh is copied
+/// only for an entity with none, when no copy is spare.
 #[derive(Default)]
 pub(crate) struct Skins {
-    /// By slot: the entity with a mesh of its own there, if any.
+    /// Indexed by slot: the entity in that slot with a mesh of its own, if any.
     own: Vec<Option<Own>>,
     /// The slots `own` holds a mesh in.
     held: Vec<u32>,
-    /// Copies whose entities went, with the frame they went in; kept for [`SPARE_FRAMES`] while
-    /// they copy their model's current mesh.
+    /// Copies whose entities went, with the frame they went in.
+    ///
+    /// A copy is kept for [`SPARE_FRAMES`] while it copies its model's current mesh.
     spare: Vec<(Copied, u64)>,
-    /// The entities given a mesh of their own this frame, which the scene sets again.
+    /// The entities given a mesh of their own this frame. The scene sets their draws again.
     fresh: Vec<Entity>,
     /// Frames found so far.
     frame: u64,
 }
 
-/// How long a copy is kept spare: some ten seconds at 60 a second. Long enough that an entity
-/// spawned as another goes (as a respawn is) takes its copy, short enough that a departed crowd's
-/// copies and memory soon go.
+/// How long a copy is kept spare, in frames: some ten seconds at 60 a second.
+///
+/// It is long enough that an entity spawned as another goes, like a respawn, takes the copy. It is
+/// short enough that a departed crowd's copies and memory soon go.
 pub(crate) const SPARE_FRAMES: u64 = 600;
 
 /// An entity's own mesh, and the frame it was last found in.
@@ -52,8 +59,9 @@ struct Copied {
 }
 
 impl Copied {
-    /// Whether it still copies model `from`'s primitive's mesh as `made` has it: a model read
-    /// again, or another in its place, leaves it not.
+    /// Whether it still copies model `from`'s primitive's mesh as `made` has it.
+    ///
+    /// A model read again, or another model in its place, makes it no longer current.
     fn current(&self, made: &[Made]) -> bool {
         let (model, primitive) = self.from;
         let of = made.get(model).and_then(|made| made.skinned.get(primitive));
@@ -63,16 +71,19 @@ impl Copied {
 }
 
 impl Skins {
-    /// Finds `world`'s skinned entities (parts of a model, as `made` has it, whose node has a skin
-    /// and draws a skinned mesh).
+    /// Finds `world`'s skinned entities and skins them.
     ///
-    /// - One with no mesh of its own gets a spare copy of its model's, else a copy `meshes` adds.
-    /// - `draws` skins each by its joints where `placed` has them draw. A joint's matrix takes the
-    ///   mesh's space as bound to the entity's as the joint draws now; a despawned joint stays as
-    ///   bound.
+    /// A skinned entity is a part of a model, as `made` has it, whose node has a skin and draws a
+    /// skinned mesh.
+    ///
+    /// - An entity with no mesh of its own gets a spare copy of its model's mesh. Otherwise it gets
+    ///   a copy that `meshes` adds.
+    /// - `draws` skins each entity by its joints, where `placed` has the joints draw. A joint's
+    ///   matrix takes the mesh's space as bound to the entity's space as the joint draws now. A
+    ///   despawned joint stays as bound.
     /// - A mesh whose entity went is spare for [`SPARE_FRAMES`].
-    /// - A mesh whose entity is alive but no longer skinned (the scene may still draw it) is
-    ///   removed from `meshes`, as is a spare one past its time or whose model's mesh changed.
+    /// - A mesh whose entity is alive but no longer skinned is removed from `meshes`. The scene may
+    ///   still draw it. A spare mesh past its time, or whose model's mesh changed, is removed too.
     ///
     /// Called once a frame, after `placed` has drawn the world.
     pub(crate) fn find(
@@ -117,7 +128,7 @@ impl Skins {
                 let joints =
                     (skin.joints.iter().zip(&skin.inverse_binds)).map(|(&joint, &bind)| {
                         let joint = node_id(id, joint as usize).and_then(|node| world.entity(node));
-                        // In `f64` up to the mesh's space, near the mesh, where `f32` holds.
+                        // In `f64` up to the mesh's space. Near the mesh, `f32` holds.
                         match joint.and_then(|joint| placed.drawn(world, joint)) {
                             Some(joint) => {
                                 Mat4::from((into_mesh * joint.matrix).as_affine3a()) * bind
@@ -134,7 +145,8 @@ impl Skins {
                 .as_ref()
                 .is_some_and(|own| own.found == frame);
             if !found && let Some(gone) = own[slot as usize].take() {
-                // An entity alive draws its copy until the scene sets it again, so no other may.
+                // A living entity draws its copy until the scene sets its draw again, so no other
+                // entity may take the copy.
                 if world.contains(gone.entity) {
                     meshes.remove(gone.copy.mesh);
                 } else {
@@ -152,8 +164,9 @@ impl Skins {
         });
     }
 
-    /// `entity`'s own copy of `of`, marked found this frame: a spare one or one `meshes` adds, if
-    /// it has none.
+    /// `entity`'s own copy of `of`, marked found this frame.
+    ///
+    /// If `entity` has no copy, it gets a spare one, or one that `meshes` adds.
     fn own(
         &mut self,
         entity: Entity,
@@ -171,7 +184,7 @@ impl Skins {
                 own.copy.mesh
             }
             held => {
-                // Another entity's copy in the slot goes spare; this entity's own copy of its
+                // Another entity's copy in the slot goes spare. This entity's own copy of its
                 // model's earlier mesh is removed.
                 match held.take() {
                     Some(gone) if gone.entity != entity => self.spare.push((gone.copy, self.frame)),
@@ -204,7 +217,7 @@ impl Skins {
         }
     }
 
-    /// `draw`, `entity`'s, with its own mesh in place of its model's, if it has one.
+    /// `entity`'s `draw`, with the entity's own mesh in place of its model's, if it has one.
     pub(crate) fn draw_of(&self, entity: Entity, draw: &MeshDraw) -> MeshDraw {
         match self.own.get(entity.slot()) {
             Some(Some(own)) if own.entity == entity => draw.with_mesh(own.copy.mesh),

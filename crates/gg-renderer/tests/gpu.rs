@@ -1,8 +1,9 @@
 //! GPU tests against reference images, on the loader's GPU (lavapipe in Linux CI).
 //!
-//! Their main turns off the loader's implicit layers before any thread exists, then runs the
-//! tests whose names contain a non-flag argument, or all. Renderers share an instance, except in
-//! tests of how one is made. `GG_UPDATE_REFERENCES=1` writes each output as its new reference.
+//! The tests' main turns off the loader's implicit layers before any thread exists. It then runs
+//! the tests whose names contain a non-flag argument, or all of them if there is none. Renderers
+//! share an instance, except in tests of how one is made. `GG_UPDATE_REFERENCES=1` writes each
+//! output as its new reference.
 
 // For setting the environment; see the SAFETY comment.
 #![allow(unsafe_code)]
@@ -31,7 +32,8 @@ use gg_renderer::{
     Workflow, Wrap,
 };
 
-/// Runs each test by name; `uploading by` passes and names the upload path.
+/// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
+/// the path in the test's name.
 macro_rules! run {
     ($tests:ident $(, $test:ident)+ $(,)?) => {
         $($tests.run(stringify!($test), $test);)+
@@ -245,8 +247,8 @@ fn main() -> ExitCode {
         let name = format!("meshlets_draw_as_their_indices_do through {through} shaders");
         tests.run(&name, || meshlets_draw_as_their_indices_do(mesh_shaders));
     }
-    // By the GPU's own upload path alone: the renderer streams through the same calls on every
-    // path, and gg-gpu's tests make them on each.
+    // Only by the GPU's own upload path: the renderer streams through the same calls on every
+    // path, and gg-gpu's tests make those calls on each path.
     let path = renderer(1, 1).upload_path();
     run!(
         tests uploading by path,
@@ -266,10 +268,10 @@ fn main() -> ExitCode {
 /// The tests' clear color, linear RGBA.
 const CLEAR: [f32; 4] = [0.02, 0.03, 0.05, 1.0];
 
-/// Bytes a frame: a test's larger assets take several frames.
+/// A small upload budget, in bytes a frame, so a test's larger assets take several frames.
 const SMALL_BUDGET: u64 = 64 << 10;
 
-/// Validating, uploading by `uploads` if given, else the GPU's best way.
+/// Settings that validate and upload by `uploads` if given, else by the GPU's best way.
 fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
     Settings {
         app_name: "renderer gpu tests",
@@ -330,7 +332,9 @@ fn shader(file: &str) -> PathBuf {
         .join(file)
 }
 
-/// A test's assets, their uploads, what its frames shade with, and no draws, for the canvas.
+/// A test's assets, their uploads, and what its frames shade with.
+///
+/// It also holds no draws, which serve as the canvas.
 #[derive(Default)]
 struct Stores {
     meshes: Meshes,
@@ -349,7 +353,8 @@ struct Stores {
 
 impl Stores {
     /// A frame cleared to [`CLEAR`], with the stores' lighting and the uploads since the last.
-    /// No canvas, picks, outline or post-processing; time 0, a fixed exposure of 1.
+    /// It has no canvas, picks, outline or post-processing. Its time is 0, and its exposure a
+    /// fixed 1.
     fn data<'a>(
         &'a mut self,
         viewport: Viewport,
@@ -410,8 +415,9 @@ impl Stores {
     }
 }
 
-/// Renders until every mesh and texture added is drawable, which through a transfer queue takes
-/// more than a frame.
+/// Renders until every mesh and texture added is drawable.
+///
+/// Through a transfer queue, that takes more than a frame.
 fn settle(
     renderer: &mut Renderer,
     stores: &mut Stores,
@@ -443,7 +449,7 @@ fn pixel_at(frame: &[u8], width: u32, [x, y]: [u32; 2]) -> [u8; 4] {
     <[u8; 4]>::try_from(&frame[at..at + 4]).expect("a pixel")
 }
 
-/// Within 1 a channel, as sRGB encoding may round.
+/// Whether two pixels are within 1 a channel, because sRGB encoding may round.
 fn close(pixel: [u8; 4], color: [u8; 4]) -> bool {
     pixel.iter().zip(color).all(|(&a, b)| a.abs_diff(b) <= 1)
 }
@@ -496,8 +502,9 @@ fn add_model(
     meshes.add_model(name, &packed).expect("a mesh")
 }
 
-/// Whether [`add_model`] cuts meshlets, for `main`'s second run of the shading tests. A global, as
-/// the tests run in turn.
+/// Whether [`add_model`] cuts meshlets, for `main`'s second run of the shading tests.
+///
+/// It can be a global because the tests run in turn.
 static CUT_MESHLETS: AtomicBool = AtomicBool::new(false);
 
 /// A model's unit square facing +Z, counterclockwise, its texture upright, its tangent +X.
@@ -564,8 +571,10 @@ fn ui_matches_its_reference() {
     check(renderer, "ui", WIDTH, HEIGHT);
 }
 
-/// Two squares and a vertex-colored triangle, each of its own vertex type, shader and transform,
-/// in part of the image, against its reference. Pixels that differ:
+/// Two squares and a vertex-colored triangle, in part of the image, against its reference.
+///
+/// Each has its own vertex type, shader and transform. Pixels that differ:
+///
 /// - matrices transposed or misordered, or meshes out of order: thousands (the first square,
 ///   turned and scaled, under the triangle);
 /// - a draw given another's parameters: a thousand (the second, a `MeshDraw` joining the first's
@@ -644,9 +653,12 @@ struct Sampling {
     sampler: u32,
 }
 
-/// A checkerboard tiled on a square, then a texture with alpha over it and the clear color, each
-/// draw naming its texture and sampler, against its reference. What shows a fault:
-/// - sharp tiles, twice each way: a sampler ignored clamps and blurs;
+/// Two textured squares against their reference.
+///
+/// A checkerboard is tiled on a square, then a texture with alpha is drawn over it and over the
+/// clear color. Each draw names its texture and sampler. What shows a fault:
+///
+/// - sharp tiles, twice each way: a sampler that is ignored clamps and blurs;
 /// - a third color at the top left: a flip moves it;
 /// - the white texture in slot 0, never drawn: wrong slots show it or each other;
 /// - texels opaque, half, a quarter and wholly transparent: blending as opaque or premultiplied
@@ -740,8 +752,11 @@ fn textures_match_their_reference(path: UploadPath) {
     check(renderer, "textures", WIDTH, HEIGHT);
 }
 
-/// Sprites of a 4 by 4 sheet against their reference: whole, a quarter, flipped, tiled 3 by 2,
-/// tinted half transparent, and one of a color alone. What shows a fault:
+/// Sprites of a 4 by 4 sheet against their reference.
+///
+/// The sprites show the sheet whole, a quarter, flipped, tiled 3 by 2 and tinted half
+/// transparent. One sprite has only a color. What shows a fault:
+///
 /// - a color per texel: coordinates flipped, turned or misplaced change hundreds of pixels;
 /// - a half transparent quarter: alpha dropped changes hundreds more;
 /// - the color-only sprite, the white texture tinted: a tint dropped, or another default, shows.
@@ -825,9 +840,16 @@ fn sprites_match_their_reference() {
     check(renderer, "sprites", WIDTH, HEIGHT);
 }
 
-/// Circles against their reference: a disc, a ring a fifth of its radius thick, a disc faded over
-/// half its radius, an ellipse, a half transparent disc over a sprite's corner, and discs 8 and 3
-/// pixels across, as smooth. Drawing the whole quad, or dropping alpha, changes hundreds of pixels.
+/// Circles against their reference.
+///
+/// - a disc;
+/// - a ring a fifth of its radius thick;
+/// - a disc faded over half its radius;
+/// - an ellipse;
+/// - a half transparent disc over a sprite's corner;
+/// - discs 8 and 3 pixels across, just as smooth.
+///
+/// Drawing the whole quad, or dropping alpha, changes hundreds of pixels.
 fn circles_match_their_reference() {
     const WIDTH: u32 = 240;
     const HEIGHT: u32 = 160;
@@ -891,10 +913,15 @@ fn circles_match_their_reference() {
     check(renderer, "circles", WIDTH, HEIGHT);
 }
 
-/// Glyphs of a distance field this test computes, a ring and a square, against their reference:
-/// rings 8 to 120 pixels across, a quarter of a pixel a texel to nearly four, each smoothed over a
-/// pixel; and squares with square corners, turned, half transparent and small. Drawing the whole
-/// quad would change hundreds of pixels.
+/// Glyphs of a ring and a square against their reference.
+///
+/// This test computes the glyphs' distance field.
+///
+/// - Rings are 8 to 120 pixels across, from a quarter of a pixel a texel to nearly four. Each is
+///   smoothed over a pixel.
+/// - Squares keep square corners: one plain, one turned, one half transparent and one small.
+///
+/// Drawing the whole quad would change hundreds of pixels.
 fn text_matches_its_reference() {
     const WIDTH: u32 = 320;
     const HEIGHT: u32 = 160;
@@ -1006,9 +1033,11 @@ fn text_matches_its_reference() {
     check(renderer, "text", WIDTH, HEIGHT);
 }
 
-/// A view's canvas over its world, against its reference: squares in its corners, a half
-/// transparent bar and a disc, over a near opaque square and a nearer sprite. Canvas drawn at the
-/// far plane, under the square, makes 3,360 pixels differ.
+/// A view's canvas over its world, against its reference.
+///
+/// The canvas holds squares in its corners, a half transparent bar and a disc. The world holds a
+/// near opaque square and a nearer sprite. A canvas drawn at the far plane, under the square, makes
+/// 3,360 pixels differ.
 fn the_canvas_matches_its_reference() {
     const WIDTH: u32 = 240;
     const HEIGHT: u32 = 160;
@@ -1095,9 +1124,15 @@ fn the_canvas_matches_its_reference() {
     check(renderer, "canvas", WIDTH, HEIGHT);
 }
 
-/// Outlines of IDs 3 and 7, 3 pixels wide, against their reference: round a disc and a square of
-/// 7; round 7's corner and a square of 3 over it as one shape; stopping at the view's edge; and
-/// not round squares of no entity and of 5. The band and glow are read off the disc's row.
+/// Outlines of IDs 3 and 7, 3 pixels wide, against their reference.
+///
+/// - An outline goes round a disc and a square of 7.
+/// - One shape's outline goes round 7's corner and a square of 3 over it.
+/// - An outline stops at the view's edge.
+/// - No outline goes round squares of no entity and of 5.
+///
+/// The band and glow are read off the disc's row.
+///
 /// - Outlines of no IDs, or 0, NaN and negative widths, change no pixel.
 /// - Picks are read back first: synchronization validation sees the outline's ID reads wait.
 /// - The view read back shows the outline as the frame does.
@@ -1202,9 +1237,9 @@ fn outlines_match_their_reference() {
     let read = view_read(&renderer);
     let pixels = frame_pixels(&mut renderer);
     assert_eq!(read, Some(([WIDTH, HEIGHT], pixels.clone())));
-    // Left of the disc (first pixel x = 30) along its middle row, red blended as light from 39 to
-    // 255 by alpha: the band solid to 3 pixels, smoothed over the next; then the glow, half the
-    // band's alpha at its inner edge, falling by the square to 0 at twice the width.
+    // Left of the disc (first pixel x = 30) along its middle row, red blends as light from 39 to
+    // 255 by alpha. The band is solid to 3 pixels and smoothed over the next. The glow follows:
+    // half the band's alpha at its inner edge, falling by the square to 0 at twice the width.
     let linear = |c: f32| {
         let c = c / 255.0;
         if c <= 0.04045 {
@@ -1242,9 +1277,11 @@ fn outlines_match_their_reference() {
     compare("outlines", WIDTH, HEIGHT, &pixels);
 }
 
-/// Grids against their references, set up as the engine's grid sets them for its camera. On the
-/// ground in perspective: antialiased, each power of ten fading into the next, all toward the
-/// horizon. In XY, orthographic: crisp, a pixel wide, the line at x = 10 brighter.
+/// Grids against their references, set up like the engine's grid sets them for its camera.
+///
+/// - On the ground in perspective: antialiased, each power of ten fading into the next, and all
+///   fading toward the horizon.
+/// - In XY, orthographic: crisp and a pixel wide, with the line at x = 10 brighter.
 fn grids_match_their_reference() {
     const WIDTH: u32 = 240;
     const HEIGHT: u32 = 160;
@@ -1327,11 +1364,16 @@ fn grids_match_their_reference() {
     shut_down(renderer);
 }
 
-/// Lines in perspective against their reference: 1, 2, 4 and 8 pixels wide, and half a pixel,
-/// drawn a pixel wide at half brightness; a turned square's outline, meeting at its corners; one
-/// receding, as wide all along; one to behind the camera, cut at the near plane, else mirrored
-/// through the view's middle; one behind an opaque square and one in front; and a wide half
-/// transparent one over a sprite.
+/// Lines in perspective against their reference.
+///
+/// - Lines 1, 2, 4 and 8 pixels wide, and one half a pixel wide, drawn a pixel wide at half
+///   brightness.
+/// - A turned square's outline, whose lines meet at its corners.
+/// - A receding line, as wide all along.
+/// - A line to behind the camera, cut at the near plane. Uncut, it would be mirrored through the
+///   view's middle.
+/// - A line behind an opaque square and one in front of it.
+/// - A wide half transparent line over a sprite.
 fn lines_match_their_reference() {
     const WIDTH: u32 = 240;
     const HEIGHT: u32 = 160;
@@ -1439,13 +1481,16 @@ fn lines_match_their_reference() {
     check(renderer, "lines", WIDTH, HEIGHT);
 }
 
-/// Three runs, each one instanced draw, against their reference: sprites, a mesh band, and sprites
-/// in reverse over it, so one run read as another shows.
-/// - Each sprite's texture, tint, scale and turn differ from its neighbors': one drawn with a
-///   neighbor's transform or parameters, or not at all, fails the comparison.
-/// - The last run has 20,000 sprites, all but six out of view, drawn by the last frame alone, in
-///   the first's slot. An arena merges what it grew into once its slot comes round, so the big
-///   run's megabyte lands in a buffer grown mid-frame.
+/// Three runs, each one instanced draw, against their reference.
+///
+/// The runs are sprites, a mesh band, and sprites in reverse over the band, so one run read as
+/// another shows.
+///
+/// - Each sprite's texture, tint, scale and turn differ from its neighbors'. A sprite drawn with a
+///   neighbor's transform or parameters, or not drawn at all, fails the comparison.
+/// - The last run has 20,000 sprites, all but six out of view. Only the last frame draws it, in
+///   the first frame's slot. An arena merges what it grew into once its slot comes round, so the
+///   big run's megabyte lands in a buffer grown mid-frame.
 fn batches_match_their_reference() {
     const WIDTH: u32 = 240;
     const HEIGHT: u32 = 160;
@@ -1564,15 +1609,20 @@ fn batches_match_their_reference() {
     check(renderer, "batches", WIDTH, HEIGHT);
 }
 
-/// A sprite sheet's cells, packed edge to edge, magnified, against their reference. Each cell's
-/// hue differs from its neighbors', so sampling past a cell's edge shows. Linear and nearest:
-/// cells, turned or flipped, side by side, a rectangle across cells, and one cutting texels 0.3
-/// in. Linear: a cell of a sheet whose edges' coordinates round to just past them; the sheet tiled
-/// past its edge, its edge texels not blending with those they'd wrap to; a rectangle of no width.
+/// A sprite sheet's cells, packed edge to edge and magnified, against their reference.
 ///
-/// Every edge falls between pixels: on a pixel's center, a nearest sampler takes the neighbor or
-/// not as the GPU rounds. So the linear sprites check the shader's bounds, the same for both. The
-/// odd sizes, 8 by 4 and 46 by 2, check that each upload path copies rows whole.
+/// Each cell's hue differs from its neighbors', so sampling past a cell's edge shows.
+///
+/// - Linear and nearest: cells side by side, turned or flipped; a rectangle across cells; and a
+///   rectangle cutting texels 0.3 in.
+/// - Only linear: a cell of a sheet whose edges' coordinates round to just past them; the sheet
+///   tiled past its edge, its edge texels not blending with those they'd wrap to; and a rectangle
+///   of no width.
+///
+/// Every edge falls between pixels. On a pixel's center, a nearest sampler takes the neighbor or
+/// not, depending on how the GPU rounds. So the linear sprites check the shader's bounds, which are
+/// the same for both samplers. The odd sizes, 8 by 4 and 46 by 2, check that each upload path
+/// copies rows whole.
 fn sheets_match_their_reference(path: UploadPath) {
     const WIDTH: u32 = 240;
     const HEIGHT: u32 = 200;
@@ -1611,8 +1661,8 @@ fn sheets_match_their_reference(path: UploadPath) {
         size: [8, 4],
         cell: [2, 2],
     };
-    // 23 cells, yellow and blue by turns. Cell 14's edges, texels 28 and 30, have coordinates
-    // that times 46 come to 27.999998 and 30.000002.
+    // 23 cells, yellow and blue by turns. Cell 14's edges are texels 28 and 30. Their coordinates,
+    // multiplied by 46, come to 27.999998 and 30.000002.
     let strip: Vec<u8> = (0..92_usize)
         .flat_map(|i| {
             if i % 46 / 2 % 2 == 0 {
@@ -1717,17 +1767,20 @@ fn sheets_match_their_reference(path: UploadPath) {
     check(renderer, "sheets", WIDTH, HEIGHT);
 }
 
-/// The `meshes` scene and a band of a texel a pixel, in a view resized each frame: whole, shut
-/// (the clear color alone), then sizes where each side changes alone. The 160 by 160 frame is the
-/// reference, and the same size again must match it. Pixels that differ:
+/// The `meshes` scene and a band of a texel a pixel, in a view resized each frame.
+///
+/// The view is whole, then shut (only the clear color), then sizes where only one side changes at
+/// a time. The 160 by 160 frame is the reference, and the same size again must match it. Pixels
+/// that differ:
+///
 /// - the image left its first size: 15,217;
 /// - the aspect ratio from the whole image: 8,917;
 /// - the view at the image's corner: 22,662; past its place: 38,400;
-/// - the image remade a frame late, or for a new width alone: 8,523;
+/// - the image remade a frame late, or only for a new width: 8,523;
 /// - shown a pixel off: the band's 3,200.
 ///
-/// The fourth frame remakes the image the third may still use: validation sees it destroyed only
-/// once the GPU is done.
+/// The fourth frame remakes the image the third may still use. Validation sees the image destroyed
+/// only once the GPU is done.
 fn views_match_their_reference() {
     const WIDTH: u32 = 320;
     const HEIGHT: u32 = 200;
@@ -1849,11 +1902,18 @@ fn views_match_their_reference() {
     check(renderer, "views", WIDTH, HEIGHT);
 }
 
-/// Depth against its reference: opaque squares crossing, hiding one drawn later, and stacking in
-/// draw order at one z as in 2D; a sprite hidden by an opaque square in front; and translucent
-/// sprites, which test depth without writing it. The first frame's near square covers most; later
-/// frames, their depth cleared, don't remember it. Pixels that differ if opaque squares don't write
-/// depth: 2,957; if sprites write it: 1,118; if they don't test it: 1,444.
+/// Depth against its reference.
+///
+/// - Opaque squares cross, hide one drawn later, and stack in draw order at one z, like in 2D.
+/// - An opaque square in front hides a sprite.
+/// - Translucent sprites test depth without writing it.
+///
+/// The first frame's near square covers most of the view. Later frames clear their depth, so they
+/// don't remember that square. Pixels that differ:
+///
+/// - if opaque squares don't write depth: 2,957;
+/// - if sprites write it: 1,118;
+/// - if sprites don't test it: 1,444.
 fn depth_matches_its_reference() {
     const WIDTH: u32 = 240;
     const HEIGHT: u32 = 160;
@@ -1926,13 +1986,16 @@ fn depth_matches_its_reference() {
     check(renderer, "depth", WIDTH, HEIGHT);
 }
 
-/// Ten instances of a square with two levels of detail, against their reference: level 0 its two
-/// triangles; level 1 another, its lower left half, whose error spans a pixel 6.4 from the camera.
-/// Near ones show whole squares, far ones halves; picks read each one's ID back.
-/// - Five opaque, near and far mixed: drawn by level, two draws, not four.
+/// Ten instances of a square with two levels of detail, against their reference.
+///
+/// Level 0 is the square's two triangles. Level 1 is another triangle, the square's lower left
+/// half, whose error spans a pixel 6.4 from the camera. Near instances show whole squares, and far
+/// ones halves. Picks read each instance's ID back.
+///
+/// - Five opaque, near and far mixed: drawn by level, in two draws, not four.
 /// - Five blended, drawn in order: four draws.
-/// - Counted: 6 draws, 10 instances, 15 triangles; level 0 alone would make 20 triangles, level 1
-///   10, in 2 draws each.
+/// - Counted: 6 draws, 10 instances, 15 triangles. All at level 0 would make 20 triangles, and all
+///   at level 1 would make 10, in 2 draws each.
 fn levels_of_detail_match_their_reference() {
     const WIDTH: u32 = 320;
     const HEIGHT: u32 = 200;
@@ -2080,8 +2143,9 @@ fn levels_of_detail_match_their_reference() {
     compare("levels", WIDTH, HEIGHT, &frame);
 }
 
-/// A 64 MiB texture of one color, streamed over four frames: once drawable, every pixel shows it,
-/// so each part copied whole rows.
+/// A 64 MiB texture of one color, streamed over four frames, shows in every pixel once drawable.
+///
+/// So each part copied whole rows.
 fn a_large_texture_draws_once_streamed(path: UploadPath) {
     const SIDE: u32 = 32;
     const TEXELS: u32 = 4096;
@@ -2146,8 +2210,10 @@ fn a_large_texture_draws_once_streamed(path: UploadPath) {
     }
 }
 
-/// A pixel of [`large_assets_stream_over_frames_within_the_budget`]: the clear color while its
-/// mesh isn't drawable, the stand-in while its texture isn't, then its own.
+/// What a pixel of [`large_assets_stream_over_frames_within_the_budget`] shows.
+///
+/// It shows the clear color while its mesh isn't drawable, the stand-in while its texture isn't,
+/// then its own color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shows {
     Clear,
@@ -2155,11 +2221,14 @@ enum Shows {
     Own,
 }
 
-/// Streams a texture of colors, 256 KiB, one of data, 96 KiB, and a mesh, 324 KiB, at 64 KiB a
-/// frame, reading back a pixel of each every frame. In order:
+/// Streams three assets at 64 KiB a frame, reading back a pixel of each every frame.
+///
+/// The assets are a texture of colors (256 KiB), a texture of data (96 KiB) and a mesh (324 KiB).
+/// Each pixel shows, in order:
+///
 /// - colors: the clear color while its mesh isn't drawable, the stand-in's white, then its own;
-/// - data: the clear color until its own, as its stand-in's zeros are transparent, which shaders
-///   discard, as text does;
+/// - data: the clear color until its own. Its stand-in's zeros are transparent, and shaders
+///   discard transparent texels, like text's does;
 /// - the mesh: the clear color, then its own.
 ///
 /// What's streaming counts down, and nothing undrawable is counted drawn.
@@ -2255,7 +2324,7 @@ fn large_assets_stream_over_frames_within_the_budget(path: UploadPath) {
         instances.push(renderer.drawn().instances);
         let frame = frame_pixels(&mut renderer);
         let zeros = [0, 0, 0, 0];
-        // Alpha isn't read: where the zeros draw, it's the view pass's.
+        // Alpha isn't read: where the zeros draw, alpha is the view pass's.
         let rgb = |pixel: [u8; 4]| [pixel[0], pixel[1], pixel[2], 255];
         let shows = |at: [u32; 2], own: [u8; 4], stand_in: [u8; 4]| {
             let pixel = rgb(pixel_at(&frame, SIDE, at));
@@ -2290,7 +2359,8 @@ fn large_assets_stream_over_frames_within_the_budget(path: UploadPath) {
         frames >= (total / SMALL_BUDGET) as usize && frames < 200,
         "by {path}: {frames} frames for {total} bytes"
     );
-    // Each pixel's phases in order, the white stand-in's for at least a frame.
+    // Each pixel shows its phases in order, and the texture shows the white stand-in for at least
+    // a frame.
     for (i, shown) in shown.iter().enumerate() {
         let phases: Vec<Shows> = shown.chunk_by(|a, b| a == b).map(|run| run[0]).collect();
         let expected: &[Shows] = match (i, phases.first()) {
@@ -2320,8 +2390,10 @@ fn large_assets_stream_over_frames_within_the_budget(path: UploadPath) {
     assert!(instances[0] < 3, "by {path}: {instances:?}");
 }
 
-/// Replaces a texture and a mesh with larger ones, streamed over frames: each frame draws the old,
-/// never the stand-in, until the new is drawable. The new mesh covers the left half alone.
+/// Replaces a texture and a mesh with larger ones, streamed over frames.
+///
+/// Each frame draws the old asset, never the stand-in, until the new one is drawable. The new mesh
+/// covers only the left half.
 fn a_reload_draws_the_old_until_the_new_is_drawable(path: UploadPath) {
     const SIDE: u32 = 16;
     const GRID: u32 = 96;
@@ -2437,9 +2509,15 @@ fn a_reload_draws_the_old_until_the_new_is_drawable(path: UploadPath) {
     shut_down(renderer);
 }
 
-/// A BC7 block of one sRGB `color` of odd channels: mode 6, both endpoints `color` (7 bits a
-/// channel plus a shared low bit), every index 0. Bits from the least: the mode, bit 6 set; each
-/// channel's two endpoints, RGBA; the shared bits; the indices.
+/// A BC7 block of one sRGB `color`, whose channels are all odd.
+///
+/// The block is mode 6, with both endpoints `color` (7 bits a channel plus a shared low bit) and
+/// every index 0. Its bits, from the least:
+///
+/// - the mode, bit 6 set;
+/// - each channel's two endpoints, RGBA;
+/// - the shared bits;
+/// - the indices.
 fn bc7_block(color: [u8; 4]) -> [u8; 16] {
     assert!(color.iter().all(|channel| channel % 2 == 1), "{color:?}");
     let mut bits = 1u128 << 6;
@@ -2452,9 +2530,11 @@ fn bc7_block(color: [u8; 4]) -> [u8; 16] {
     bits.to_le_bytes()
 }
 
-/// BC7 textures sample as their blocks decode: one level of 13 by 5 texels, whose blocks cover
-/// its edges; a chain, sampled trilinearly at its third level; then RGBA8 in place of the first,
-/// and BC7 in place of that.
+/// BC7 textures sample as their blocks decode.
+///
+/// - One level of 13 by 5 texels, whose blocks cover its edges.
+/// - A chain, sampled trilinearly at its third level.
+/// - RGBA8 in place of the first texture, then BC7 in place of that.
 fn bc7_textures_sample_as_their_blocks(path: UploadPath) {
     const SIDE: u32 = 16;
     const COLORS: [[u8; 4]; 4] = [
@@ -2558,8 +2638,10 @@ fn bc7_textures_sample_as_their_blocks(path: UploadPath) {
     shut_down(renderer);
 }
 
-/// A mesh and texture replaced while earlier frames may still draw them: the new draw once there,
-/// and validation, synchronization's too, sees the old go only once the GPU is done.
+/// A mesh and texture replaced while earlier frames may still draw them.
+///
+/// The new ones draw once they are there. Validation, including synchronization validation, sees
+/// the old ones go only once the GPU is done.
 fn replaced_meshes_and_textures_draw_once_they_are_there(path: UploadPath) {
     const SIZE: u32 = 16;
     let mut renderer = renderer_uploading(SIZE, SIZE, Some(path));
@@ -2621,7 +2703,7 @@ fn replaced_meshes_and_textures_draw_once_they_are_there(path: UploadPath) {
         }
         let data = stores.data(filling([SIZE, SIZE]), viewpoint, &draws);
         render_without_ui(&mut renderer, data);
-        // Reading back waits for the GPU, so not just before the replacements.
+        // Reading back waits for the GPU, so no frame reads back just before the replacements.
         match frame {
             0 => {
                 settle(
@@ -2651,9 +2733,13 @@ fn replaced_meshes_and_textures_draw_once_they_are_there(path: UploadPath) {
     shut_down(renderer);
 }
 
-/// Removed, a texture shows its stand-in, and a mesh or shader draws nothing and counts no draw.
-/// Removing again does nothing; an image or vertices for one removed are dropped. Removed while it
-/// streams, a texture shows the stand-in at once; replaced, the replacement streams from the start.
+/// Removed assets draw nothing or their stand-in.
+///
+/// - A removed texture shows its stand-in. A removed mesh or shader draws nothing and counts no
+///   draw.
+/// - Removing again does nothing. An image or vertices for a removed asset are dropped.
+/// - A texture removed while it streams shows the stand-in at once. A texture replaced while it
+///   streams streams the replacement from the start.
 fn removed_assets_draw_nothing_or_their_stand_in() {
     const SIDE: u32 = 64;
     let mut renderer = renderer_within(SIDE, SIDE, None, SMALL_BUDGET);
@@ -2907,10 +2993,15 @@ fn removed_assets_draw_nothing_or_their_stand_in() {
     shut_down(renderer);
 }
 
-/// Models with materials against their reference: squares wound as glTF's fronts, facing the
-/// camera, turned away, mirrored (so clockwise), both, and double-sided, each culled or drawn as
-/// that says; a masked square, mirrored, after the mirrored ones on another pipeline that keeps
-/// their faces; a blended square over an opaque one; and corner colors times the material's.
+/// Models with materials against their reference.
+///
+/// - Squares wound like glTF's fronts: facing the camera, turned away, mirrored (so clockwise),
+///   both, and double-sided. Each is culled or drawn as its facing and sides say.
+/// - A masked square, mirrored, drawn after the mirrored ones on another pipeline that keeps their
+///   faces.
+/// - A blended square over an opaque one.
+/// - Corner colors multiplied by the material's.
+///
 /// Each run of one mesh and shader drawing the same faces is one draw.
 fn models_match_their_reference() {
     const WIDTH: u32 = 240;
@@ -2925,7 +3016,7 @@ fn models_match_their_reference() {
         },
         ..Viewpoint::default()
     };
-    // As `model_square`, `colors` counterclockwise from its bottom left.
+    // Like `model_square`, with `colors` counterclockwise from its bottom left.
     let mut square = |name, colors: [Vec4; 4]| {
         let corner = |[x, y]: [f32; 2], uv: [f32; 2], color| ModelVertex {
             position: Vec3::new(x, y, 0.0),
@@ -3024,7 +3115,7 @@ fn models_match_their_reference() {
         viewpoint,
         &draws,
     );
-    // Cut into meshlets, the two turned away single-sided squares are culled by their cones.
+    // The two turned away single-sided squares, cut into meshlets, are culled by their cones.
     let turned_away = if CUT_MESHLETS.load(Ordering::Relaxed) {
         4
     } else {
@@ -3036,17 +3127,22 @@ fn models_match_their_reference() {
         triangles: 18 - turned_away,
     };
     let viewport = filling([WIDTH, HEIGHT]);
-    // Past the frame they became drawable in, which drew meshlets by their indices.
+    // Counted past the frame they became drawable in, because that frame drew meshlets by their
+    // indices.
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
     let drew = drawn_again(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     assert_eq!(drew, drawn);
     check(renderer, "models", WIDTH, HEIGHT);
 }
 
-/// Tinted plates of white materials over a white floor, against their reference, held by the scene
-/// or pushed, under a light down 2 for each 1 along +X that shadows them a unit along +X. At X -2,
-/// opaque: untinted, red and green. At X 1: masked blue, masked at a quarter alpha (below its
-/// cutoff, so neither it nor its shadow shows), and blended yellow at half alpha.
+/// Tinted plates of white materials over a white floor, against their reference.
+///
+/// The scene holds some plates, and the others are pushed. A light points down 2 for each 1 along
+/// +X, so it shadows the plates a unit along +X.
+///
+/// - At X -2, opaque: untinted, red and green.
+/// - At X 1: masked blue; masked at a quarter alpha, below its cutoff, so neither it nor its shadow
+///   shows; and blended yellow at half alpha.
 fn tinted_models_match_their_reference() {
     const SIZE: u32 = 128;
     let mut renderer = renderer(SIZE, SIZE);
@@ -3110,16 +3206,17 @@ fn tinted_models_match_their_reference() {
     assert!(green[1] > 100 && green[0] < green[1] / 2, "green {green:?}");
     let blue = at(1.0, -2.5);
     assert!(blue[2] > 100 && blue[0] < blue[2] / 2, "blue {blue:?}");
-    // The faded masked plate shows the floor, unshadowed, as farther along +X.
+    // The faded masked plate shows the floor unshadowed, like the floor farther along +X.
     let floor = at(3.0, 0.0);
     assert!(close(at(1.0, 0.0), floor), "the faded plate");
     assert!(close(at(2.0, 0.0), floor), "the faded plate's shadow");
     check(renderer, "tinted models", SIZE, SIZE);
 }
 
-/// Unlit white squares, tinted or not, held by the scene or pushed, under no light or sky: each
-/// shows its tint, and a masked one tinted below its cutoff shows what's behind it, drawn and, on a
-/// GPU with ray queries, traced.
+/// Unlit white squares, tinted or not, show their tints when drawn and when traced.
+///
+/// The squares are held by the scene or pushed, under no light or sky. A masked square tinted below
+/// its cutoff shows what's behind it. They are traced only on a GPU with ray queries.
 fn path_traced_tints_show_as_the_rasters() {
     const SIZE: u32 = 64;
     let tracing = tracing_renderer(SIZE, SIZE);
@@ -3197,9 +3294,10 @@ fn path_traced_tints_show_as_the_rasters() {
     shut_down(renderer);
 }
 
-/// A skinned strip of two joints, at its foot and middle, against its reference: its top turned,
-/// slid, and given no skin this frame, straight up as bound. Each copy is its own mesh, posed
-/// apart, as each skinned model's instance is.
+/// A skinned strip of two joints, at its foot and middle, against its reference.
+///
+/// Copies of the strip show its top turned, slid, and, given no skin this frame, straight up as
+/// bound. Each copy is its own mesh, posed apart, like each skinned model's instance is.
 fn skinned_meshes_move_with_their_joints() {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
@@ -3214,7 +3312,8 @@ fn skinned_meshes_move_with_their_joints() {
         },
         ..Viewpoint::default()
     };
-    // The lowest two rows by joint 0, the middle half by each, the rest by joint 1.
+    // Joint 0 moves the lowest two rows, each joint moves the middle one by half, and joint 1 moves
+    // the rest.
     let rows = [-1.0, -0.5, 0.0, 0.5, 1.0];
     let mut vertices = Vec::new();
     let mut skin = Vec::new();
@@ -3278,10 +3377,15 @@ fn skinned_meshes_move_with_their_joints() {
     check(renderer, "skinned", WIDTH, HEIGHT);
 }
 
-/// Particles against their reference, between squares: a fountain blended by alpha, a fire adding
-/// light past 1 against drag, and a burst of spinning sparks of a texture's cells. The second
-/// frame's births lie along the fountain's move; the first's are carried on by their ages alone.
-/// A third frame at the same time without births, as a paused world's, draws the same.
+/// Particles between squares against their reference.
+///
+/// - a fountain blended by alpha;
+/// - a fire adding light past 1 against drag;
+/// - a burst of spinning sparks of a texture's cells.
+///
+/// The second frame's births lie along the fountain's move. The first frame's births are carried on
+/// only by their ages. A third frame at the same time without births, like a paused world's, draws
+/// the same.
 fn particles_match_their_reference() {
     const WIDTH: u32 = 160;
     const HEIGHT: u32 = 96;
@@ -3435,9 +3539,11 @@ fn particles_match_their_reference() {
     check(renderer, "particles", WIDTH, HEIGHT);
 }
 
-/// A run of sprites and a run of model squares, 4 pixels each, alternating two textures and
-/// samplers, against their reference. An instance is half a subgroup of 32, so subgroups mix
-/// textures: indexing without `NonUniformResourceIndex` makes 3,844 pixels differ on AMD's driver.
+/// A run of sprites and a run of model squares, against their reference.
+///
+/// Each sprite and square is 4 pixels, and they alternate two textures and samplers. An instance is
+/// half a subgroup of 32, so subgroups mix textures. Indexing without `NonUniformResourceIndex`
+/// makes 3,844 pixels differ on AMD's driver.
 fn mixed_textures_match_their_reference() {
     const WIDTH: u32 = 128;
     const HEIGHT: u32 = 64;
@@ -3539,10 +3645,12 @@ fn mixed_textures_match_their_reference() {
     check(renderer, "mixed_textures", WIDTH, HEIGHT);
 }
 
-/// Picks answer, two frames on, what drew on top in their own frame: IDs hold a kind and the
-/// frame, and two overlapping sprites swap each frame. Through transparent texels, past a circle's
-/// edge, on a layer's sprite of no entity and on the clear, they answer what's behind, or 0.
-/// Picks outside the view are answered 0 at once; two frames after one without picks, none are.
+/// Picks answer, two frames on, what drew on top in their own frame.
+///
+/// IDs hold a kind and the frame, and two overlapping sprites swap each frame. Picks through
+/// transparent texels, past a circle's edge, on a layer's sprite of no entity and on the clear
+/// answer what's behind, or 0. Picks outside the view are answered 0 at once. Two frames after a
+/// frame without picks, no picks are answered.
 fn picks_answer_what_their_frame_drew() {
     const WIDTH: u32 = 96;
     const HEIGHT: u32 = 64;
@@ -3723,7 +3831,8 @@ fn picks_answer_what_their_frame_drew() {
     shut_down(renderer);
 }
 
-/// A view rendered at half its size, upscaled, against the same view at its own:
+/// A view rendered at half its size and upscaled, against the same view at its own size.
+///
 /// - Within flat squares, it shows the same colors, without antialiasing and with TAA.
 /// - The canvas draws at the view's own pixels: a sprite 5 pixels wide at an odd pixel keeps its
 ///   edges.
@@ -3841,9 +3950,10 @@ fn a_scaled_view_upscales_under_its_canvas() {
     shut_down(renderer);
 }
 
-/// A frame that reads no picks still answers earlier ones. Picks it asks wait for a frame that
-/// reads them, which answers the one outside the view at once, and the other two frames later
-/// with what it drew.
+/// A frame that reads no picks still answers earlier ones.
+///
+/// Picks that frame asks wait for a frame that reads them. That frame answers the pick outside the
+/// view at once. It answers the other pick two frames later, with what it drew.
 fn picks_wait_through_frames_that_read_none() {
     let mut renderer = renderer(8, 8);
     let mut stores = Stores::default();
@@ -3892,8 +4002,9 @@ fn picks_wait_through_frames_that_read_none() {
     shut_down(renderer);
 }
 
-/// Picks along the grid's X axis, drawn over a square at its depth, answer the square: the grid,
-/// for seeing by, leaves the IDs under it.
+/// Picks along the grid's X axis answer the square the grid is drawn over, at the square's depth.
+///
+/// The grid is only for seeing by, so it leaves the IDs under it.
 fn picks_see_through_the_grid() {
     const SIZE: u32 = 32;
     const SQUARE: u64 = 7;
@@ -3974,11 +4085,15 @@ struct Level {
     level: f32,
 }
 
-/// Every mip level of two textures against their reference. The first, alpha-weighted, has
-/// quadrants checkered at 1, 2, 4 and 8 texels, each level evening out one more; its green and
-/// clear quadrant blends to half-transparent green, none of the clear's color. The second, 5 by 3,
-/// has odd sides, so its levels take parts of three texels. Validation can't see a level unfilled,
-/// as the bindless set samples unchecked, or filled from the wrong bytes; both show here.
+/// Every mip level of two textures against their reference.
+///
+/// - The first texture is alpha-weighted. Its quadrants are checkered at 1, 2, 4 and 8 texels, and
+///   each level evens out one more. Its green and clear quadrant blends to half-transparent green,
+///   with none of the clear's color.
+/// - The second texture, 5 by 3, has odd sides, so its levels take parts of three texels.
+///
+/// Validation can't see a level left unfilled, because the bindless set samples unchecked.
+/// Validation can't see a level filled from the wrong bytes either. Both faults show here.
 fn mipmaps_match_their_reference(path: UploadPath) {
     const WIDTH: u32 = 640;
     const HEIGHT: u32 = 64;
@@ -4055,9 +4170,11 @@ fn mipmaps_match_their_reference(path: UploadPath) {
     check(renderer, "mipmaps", WIDTH, HEIGHT);
 }
 
-/// A view painted by a `ViewCallback` between two of the UI's rects, against its reference. Its
-/// clip cuts the view and its outline. Shown at `data.viewport`'s origin too, unclipped, or over
-/// the later rect, thousands of pixels change. A view of no area draws the UI alone.
+/// A view painted by a `ViewCallback` between two of the UI's rects, against its reference.
+///
+/// The callback's clip cuts the view and its outline. Thousands of pixels change if the view also
+/// shows at `data.viewport`'s origin, shows unclipped, or shows over the later rect. A view of no
+/// area draws only the UI.
 fn a_view_in_the_ui_matches_its_reference() {
     const WIDTH: u32 = 320;
     const HEIGHT: u32 = 200;
@@ -4126,7 +4243,7 @@ fn a_view_in_the_ui_matches_its_reference() {
         painter.rect_filled(rect([120.0, 80.0], [180.0, 120.0]), 4.0, green);
     });
     let primitives = egui.tessellate(output.shapes, output.pixels_per_point);
-    // Without the UI, whose texture changes come once.
+    // Settled without the UI, because the UI's texture changes come only once.
     settle(
         &mut renderer,
         &mut stores,
@@ -4170,7 +4287,7 @@ fn a_view_in_the_ui_matches_its_reference() {
 }
 
 /// Gray and orange from 0.05 to 16 times white through each tonemapper, against their reference.
-/// Gray at 0.5 and 2 maps as each formula says; AgX's is left to the reference.
+/// Gray at 0.5 and 2 maps as each tonemapper's formula says. Only the reference checks AgX's gray.
 fn tonemappers_match_their_reference() {
     const WIDTH: u32 = 256;
     const HEIGHT: u32 = 64;
@@ -4239,11 +4356,13 @@ fn tonemappers_match_their_reference() {
     compare("tonemappers", WIDTH, HEIGHT * 4, &rows);
 }
 
-/// Colors past a half float's most (red, which may round to infinite; infinite red and white) show
-/// as white through PBR Neutral, and NaN as black, under each antialiasing, frame after frame. No
-/// pixel but at the NaN square is darker than the clear color in a channel and brighter in none,
-/// as one blended with NaN would be. Beside the red, TAA's filter spreads some of its light:
-/// redder, and darker in green and blue, which PBR Neutral takes more off.
+/// Colors past a half float's most show as white through PBR Neutral, and NaN shows as black.
+///
+/// The colors are red, which may round to infinite, infinite red and infinite white. They show so
+/// under each antialiasing, frame after frame. Except at the NaN square, no pixel is darker than
+/// the clear color in a channel and brighter in none, like a pixel blended with NaN would be.
+/// Beside the red, TAA's filter spreads some of the red's light. Those pixels are redder, and
+/// darker in green and blue, which PBR Neutral takes more off.
 fn colors_past_a_half_float_show_as_its_brightest() {
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 16;
@@ -4291,7 +4410,8 @@ fn colors_past_a_half_float_show_as_its_brightest() {
                     "{antialiasing:?}, frame {frame}: {got:?} at {middle:?}, not {color:?}"
                 );
             }
-            // Left of the NaN square and its neighbor, against the corner's clear color.
+            // Pixels left of the NaN square and its neighbor, checked against the corner's clear
+            // color.
             let clear = pixel_at(&pixels, WIDTH, [0, 0]);
             let dark = (0..HEIGHT)
                 .flat_map(|y| (0..51).map(move |x| [x, y]))
@@ -4309,11 +4429,14 @@ fn colors_past_a_half_float_show_as_its_brightest() {
     }
     shut_down(renderer);
 }
-/// A bright square in the world blooms evenly, fading, and one on the canvas, after the bloom, not
-/// at all, with or without TAA; without bloom, nothing spreads. No light passes the three levels'
-/// reach: each downsample into level k adds 2^(k + 1) pixels (13 taps, 2 texels out), each
-/// upsample from level i + 1 and the final blend 3.5 × 2^i (a bilinear tent 2 texels out), 52.5
-/// in all.
+/// A bright square in the world blooms evenly and fades, and one on the canvas doesn't bloom.
+///
+/// The canvas draws after the bloom. Both hold with or without TAA. Without bloom, nothing spreads.
+/// No light passes the three levels' reach, 52.5 pixels in all:
+///
+/// - each downsample into level k adds 2^(k + 1) pixels (13 taps, 2 texels out);
+/// - each upsample from level i + 1, and the final blend, adds 3.5 × 2^i (a bilinear tent 2 texels
+///   out).
 fn bloom_spreads_light_round_what_is_bright_and_no_further() {
     const WIDTH: u32 = 256;
     const HEIGHT: u32 = 128;
@@ -4439,9 +4562,10 @@ fn bloom_spreads_light_round_what_is_bright_and_no_further() {
     compare("bloom", WIDTH, HEIGHT, &bloomed);
 }
 
-/// A lone pixel of 65,504 blooms under half as much, 6 to 24 pixels out, as a 4 by 4 square of the
-/// same light: Karis's average weighs the first downsample's boxes by 1 / (1 + luminance), so a
-/// firefly doesn't bloom into a blot.
+/// A lone pixel of 65,504 blooms under half as much as a 4 by 4 square of the same light.
+///
+/// The bloom is measured 6 to 24 pixels out. Karis's average weighs the first downsample's boxes by
+/// 1 / (1 + luminance), so a firefly doesn't bloom into a blot.
 fn a_lone_bright_pixel_blooms_less_than_a_square_of_its_light() {
     const SIZE: u32 = 128;
     let mut renderer = renderer(SIZE, SIZE);
@@ -4493,7 +4617,7 @@ fn a_lone_bright_pixel_blooms_less_than_a_square_of_its_light() {
         }
         light
     };
-    // Pixel (64, 64) alone, and pixels 62 to 65 each way.
+    // Only pixel (64, 64), then pixels 62 to 65 each way.
     let lone = spread(&lit(1.0, Vec2::new(0.5, -0.5)));
     let patch = spread(&lit(4.0, Vec2::ZERO));
     shut_down(renderer);
@@ -4504,9 +4628,10 @@ fn a_lone_bright_pixel_blooms_less_than_a_square_of_its_light() {
     );
 }
 
-/// Grades without a tonemapper, each channel within a step of `Grade::graded`, which `grade.rs`
-/// checks. The identity and a grade a hair off change nothing; the canvas isn't graded. Against
-/// their reference.
+/// Grades without a tonemapper, against their reference.
+///
+/// Each channel is within a step of `Grade::graded`, which `grade.rs` checks. The identity and a
+/// grade a hair off change nothing. The canvas isn't graded.
 fn grades_transform_as_they_say() {
     const WIDTH: u32 = 128;
     const HEIGHT: u32 = 8;
@@ -4710,9 +4835,10 @@ fn grades_transform_as_they_say() {
     compare("grades", WIDTH, HEIGHT * rows.len() as u32, &rows.concat());
 }
 
-/// PBR Neutral's dither breaks a gradient of 2.3 steps of 8 bits into many changes a row, not
-/// rounding's 2 band edges, and keeps each 16 columns' mean within a tenth of a step. Black and
-/// white stay exact.
+/// PBR Neutral's dither breaks a gradient's bands and keeps its mean.
+///
+/// The gradient spans 2.3 steps of 8 bits. The dither makes many changes a row, not rounding's 2
+/// band edges. It keeps each 16 columns' mean within a tenth of a step. Black and white stay exact.
 fn dithering_keeps_a_gradients_mean_and_breaks_its_bands() {
     const WIDTH: u32 = 256;
     const HEIGHT: u32 = 64;
@@ -4732,7 +4858,7 @@ fn dithering_keeps_a_gradients_mean_and_breaks_its_bands() {
         ..Viewpoint::default()
     };
     let shade = |x: u32| 0.2 + 0.01 * (x as f32 + 0.5) / WIDTH as f32;
-    // The gradient, or, 0.04 less, what PBR Neutral makes of it.
+    // The gradient, or what PBR Neutral makes of it: the gradient 0.04 less.
     let gradient = |less: f32| {
         let mut draws = Draws::default();
         for x in 0..WIDTH {
@@ -4786,7 +4912,8 @@ fn dithering_keeps_a_gradients_mean_and_breaks_its_bands() {
         let row = |y| (1..WIDTH).filter(|&x| gray(x, y) != gray(x - 1, y)).count();
         (0..HEIGHT).map(row).collect()
     };
-    // At its bands' 2 edges, where the GPU's rounding may waver between pixels.
+    // Rounded, a row changes only at its bands' 2 edges, where the GPU's rounding may waver
+    // between pixels.
     let banded = changes(&rounded).into_iter().max().expect("rows");
     assert!(banded <= 6, "rounded, a row changes {banded} times");
     let least = changes(&dithered).into_iter().min().expect("rows");
@@ -4820,10 +4947,15 @@ fn dithering_keeps_a_gradients_mean_and_breaks_its_bands() {
     );
 }
 
-/// A uniform sky's exposure adapting, frames 0.1 s apart: the exposure given until the first
-/// metering returns in frame 3, 3 stops past the luminance's log2; down 2 stops a second, up 4;
-/// compensation in its own frame; off, the exposure given. Each frame's sky shows its luminance
-/// times the exposure.
+/// A uniform sky's exposure adapts frame by frame, with frames 0.1 s apart.
+///
+/// - The exposure is the one given until the first metering returns in frame 3. The metering puts
+///   the exposure value 3 stops past the luminance's log2.
+/// - The exposure value moves down 2 stops a second and up 4.
+/// - Compensation takes effect in its own frame.
+/// - With adaptation off, the exposure is the one given.
+///
+/// Each frame's sky shows its luminance times the exposure.
 fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
     const SIZE: u32 = 32;
     const DT: f32 = 0.1;
@@ -4925,9 +5057,16 @@ fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
     shut_down(renderer);
 }
 
-/// A sky 8 stops brighter above the horizon than below, adapting at once, meters the halves' mean,
-/// the bright or the dark as its percentiles say. A white canvas, drawn after the meter, and TAA
-/// and SMAA, whose colors it reads, change nothing. What's darker than the bins isn't metered.
+/// Exposure meters a sky between its percentiles.
+///
+/// The sky is 8 stops brighter above the horizon than below, and adapts at once. The meter takes
+/// the halves' mean, the bright half or the dark half, as its percentiles say. These change
+/// nothing:
+///
+/// - a white canvas, drawn after the meter;
+/// - TAA and SMAA, whose colors the meter reads.
+///
+/// What's darker than the bins isn't metered.
 fn exposure_meters_between_its_percentiles() {
     const SIZE: u32 = 32;
     // The middles of two of the meter's bins, 8 stops apart.
@@ -5049,9 +5188,11 @@ fn exposure_meters_between_its_percentiles() {
     shut_down(renderer);
 }
 
-/// The game's view of a bright sky and a tool's look at a dark one, adapting at once: each settles
-/// at its own sky's. A frame of the game's view during the look, as a capture is, takes the game's
-/// exposure; its metering, two frames later, leaves the look's alone.
+/// A look's exposure adapts apart from the game's own.
+///
+/// The game's view sees a bright sky and a tool's look sees a dark one, both adapting at once. Each
+/// settles at its own sky's exposure. A frame of the game's view during the look, like a capture,
+/// takes the game's exposure. That frame's metering, two frames later, leaves the look's alone.
 fn a_looks_exposure_adapts_apart_from_the_games_own() {
     const SIZE: u32 = 32;
     // The middles of two of the meter's bins, 8 stops apart.
@@ -5134,10 +5275,12 @@ fn a_looks_exposure_adapts_apart_from_the_games_own() {
     shut_down(renderer);
 }
 
-/// Fine sky checkers a hundredfold apart under TAA, whose clip passes much history at such
-/// contrast. Held at a quarter of its settled exposure, then adapting, the third frame jumps 4
-/// times brighter, yet lands as near the settled view as settled frames do: the resolve scales its
-/// history by the change, or it ghosts.
+/// An exposure jump under TAA leaves no ghost.
+///
+/// The sky is fine checkers a hundredfold apart. At such contrast, TAA's clip passes much history.
+/// The exposure is held at a quarter of its settled value, then adapts. The third frame jumps 4
+/// times brighter, yet lands as near the settled view as settled frames do. The resolve must scale
+/// its history by the change, or it ghosts.
 fn an_exposure_jump_under_antialiasing_leaves_no_ghost() {
     const SIZE: u32 = 32;
     let mut renderer = renderer(SIZE, SIZE);
@@ -5205,10 +5348,16 @@ fn an_exposure_jump_under_antialiasing_leaves_no_ghost() {
     shut_down(renderer);
 }
 
-/// A lit scene and an unlit square, adapting as the lights drop 8 stops, against a reference of
-/// four frames: settled; the drop; a second later, at 4 stops a second; settled again, within a
-/// step of 8 bits of the first. The unlit square never changes; a frame at the settled exposure,
-/// not adapting, matches.
+/// A lit scene and an unlit square adapt as the lights drop 8 stops, against a reference.
+///
+/// The reference holds four frames:
+///
+/// - settled;
+/// - the drop;
+/// - a second later, at 4 stops a second;
+/// - settled again, within a step of 8 bits of the first.
+///
+/// The unlit square never changes. A frame at the settled exposure, not adapting, matches.
 fn adapted_frames_match_their_reference() {
     const SIZE: u32 = 64;
     const DT: f32 = 0.1;
@@ -5341,8 +5490,10 @@ fn adapted_frames_match_their_reference() {
     compare("adapted", SIZE * 4, SIZE, &frames);
 }
 
-/// What `frame` renders once its exposure moves under a ten-thousandth of a stop over three frames,
-/// as a settled one does, its meterings two frames late. Panics past 100 frames.
+/// Renders `frame` until its exposure settles, and returns that frame.
+///
+/// Settled means the exposure moves under a ten-thousandth of a stop over three frames, with its
+/// meterings two frames late. Panics past 100 frames.
 fn settled(
     stores: &mut Stores,
     frame: &mut impl FnMut(&mut Stores) -> (Vec<u8>, f32),
@@ -5364,16 +5515,21 @@ fn settled(
     panic!("the exposure still moves after 100 frames: {last}");
 }
 
-/// The depth of field tests' scene: squares at 2, 4 and 8 over stripes at 12, through 20°
-/// vertically (a 68 mm lens on full frame); and each square's middle.
+/// The depth of field tests' scene, and each square's middle.
+///
+/// Squares sit at 2, 4 and 8 over stripes at 12, seen through 20° vertically (a 68 mm lens on
+/// full frame).
 struct FocusScene {
     draws: Draws,
     viewpoint: Viewpoint,
     near: Vec3,
     focused: Vec3,
     far: Vec3,
-    /// The same view: a red square at 2, and beside it a yellow one at `past`, just past the focus
-    /// (a 2.5-pixel circle), within the tiles the red one's circle reaches, over white at 200.
+    /// A second scene in the same view: a red square at 2 and beside it a yellow one at `past`,
+    /// over white.
+    ///
+    /// The yellow square sits just past the focus (a 2.5-pixel circle), within the tiles the red
+    /// square's circle reaches. The white is at 200.
     beside: Draws,
     past: Vec3,
 }
@@ -5453,10 +5609,17 @@ fn focus_scene(stores: &mut Stores) -> FocusScene {
     }
 }
 
-/// [`focus_scene`] focused at 4 through f/1.4, circles up to 7.2 pixels (6.3 at infinity): in
-/// focus stays sharp, nearer spreads and fades in from its edge, farther blurs, and a larger circle
-/// behind never spreads past a nearer one's. Alike under TAA and SMAA, TAA's edges shimmering no
-/// more than docs/DEFECTS.md says. f/1000, an orthographic projection and the canvas blur nothing.
+/// Depth of field blurs [`focus_scene`] where it is off the focus.
+///
+/// The focus is at 4 through f/1.4, with circles up to 7.2 pixels (6.3 at infinity).
+///
+/// - What is in focus stays sharp.
+/// - What is nearer spreads and fades in from its edge.
+/// - What is farther blurs.
+/// - A larger circle behind never spreads past a nearer one's.
+///
+/// TAA and SMAA blur alike. TAA's edges shimmer no more than docs/DEFECTS.md says. f/1000, an
+/// orthographic projection and the canvas blur nothing.
 fn depth_of_field_blurs_what_is_off_its_focus() {
     const WIDTH: u32 = 640;
     const HEIGHT: u32 = 360;
@@ -5539,8 +5702,9 @@ fn depth_of_field_blurs_what_is_off_its_focus() {
     render_without_ui(&mut renderer, data);
     let beside = frame_pixels(&mut renderer);
     shut_down(renderer);
-    // 5 pixels into the yellow square, twice its circle, no blue: the white behind (a 6.2-pixel
-    // circle) stops at its own, though the red's widens the gather there to 3.6 texels.
+    // 5 pixels into the yellow square, twice its circle, there's no blue. The white behind (a
+    // 6.2-pixel circle) stops at its own, even though the red's widens the gather
+    // there to 3.6 texels.
     let [x, y] = pixel_of(viewpoint, size, scene.past + Vec3::new(0.065, 0.0, 0.0));
     let inside = pixel_at(&beside, WIDTH, [x - 5, y]);
     assert!(
@@ -5579,8 +5743,8 @@ fn depth_of_field_blurs_what_is_off_its_focus() {
     let at = |pixels: &[u8], [x, y]: [u32; 2]| pixel_at(pixels, WIDTH, [x, y]);
     let differs =
         |a: [u8; 4], b: [u8; 4], by: u8| a.iter().zip(b).any(|(&a, b)| a.abs_diff(b) > by);
-    // The green square, 128 pixels round its middle, as sharp as without depth of field but where
-    // the red's blur reaches.
+    // The green square, 128 pixels round its middle, is as sharp as without depth of field, except
+    // where the red's blur reaches.
     let [gx, gy] = pixel_of(viewpoint, size, scene.focused);
     for y in gy - 62..gy + 62 {
         for x in gx - 34..gx + 63 {
@@ -5601,8 +5765,8 @@ fn depth_of_field_blurs_what_is_off_its_focus() {
             );
         }
     }
-    // The red square, 102 pixels round its middle: its light 2 pixels out from its left and top
-    // edges, less 2 in, and 4 pixels into the green.
+    // The red square, 102 pixels round its middle: its light reaches 2 pixels out from its left
+    // and top edges, is less 2 in, and reaches 4 pixels into the green.
     let [rx, ry] = pixel_of(viewpoint, size, scene.near);
     let redness = |pixels: &[u8], p| {
         let [r, g, ..] = at(pixels, p);
@@ -5646,8 +5810,8 @@ fn depth_of_field_blurs_what_is_off_its_focus() {
             at(&blurred, p)
         );
     }
-    // 4 pixels in from its right edge, past its own circle, it stays blue: the stripes' larger
-    // circle doesn't spread over it.
+    // 4 pixels in from its right edge, past its own circle, the blue square stays blue. The
+    // stripes' larger circle doesn't spread over it.
     let inside = [bx + 47, by];
     assert!(
         !differs(at(&blurred, inside), at(&sharp, inside), 8),
@@ -5671,10 +5835,17 @@ fn depth_of_field_blurs_what_is_off_its_focus() {
     compare("depth_of_field", WIDTH, HEIGHT, &blurred);
 }
 
-/// An unlit plate over stripes, the shutter open half the frame, tiles of 6 pixels capping the
-/// blur. A moving plate blurs at its side edges alone; a turning camera blurs all but its top edge;
-/// a cut, as from a tool's look, blurs only the plate's own motion. The canvas never blurs; TAA and
-/// SMAA blur alike. The moving and turning frames, against their reference.
+/// Motion blur smears a moving plate and a turning camera's view.
+///
+/// An unlit plate sits over stripes. The shutter is open half the frame, and tiles of 6 pixels cap
+/// the blur.
+///
+/// - A moving plate blurs only at its side edges.
+/// - A turning camera blurs all but the plate's top edge.
+/// - A cut, like one from a tool's look, blurs only the plate's own motion.
+///
+/// The canvas never blurs, and TAA and SMAA blur alike. The moving and turning frames are compared
+/// with their reference.
 fn motion_blur_smears_what_moves_and_the_turning_camera() {
     const WIDTH: u32 = 384;
     const HEIGHT: u32 = 216;
@@ -5750,7 +5921,7 @@ fn motion_blur_smears_what_moves_and_the_turning_camera() {
     let turned_sharp = render(&still, &turning, None, none, false);
     let turned = render(&still, &turning, Some(blur), none, false);
     let unturned = render(&still, &facing, Some(blur), none, false);
-    // Cut to, the turn is a jump and blurs nothing; the plate's own motion still blurs it.
+    // In a frame cut to, the turn is a jump and blurs nothing. The plate's own motion still blurs.
     let jumped = render(&still, &turning, Some(blur), none, true);
     let moved_jumped = render(&moving, &turning, Some(blur), none, true);
     let moved_turned_sharp = render(&moving, &turning, None, none, false);
@@ -5767,8 +5938,8 @@ fn motion_blur_smears_what_moves_and_the_turning_camera() {
     let differs =
         |a: [u8; 4], b: [u8; 4], by: u8| a.iter().zip(b).any(|(&a, b)| a.abs_diff(b) > by);
     // The plate, 0.45 right of the middle at the last frame, spans 65 pixels each way. A pixel past
-    // its side edges, over 40 rows, it differs from sharp by a tenth on average in linear light,
-    // past the filter's jitter.
+    // its side edges, over 40 rows, the blurred frame differs from sharp by a tenth on average in
+    // linear light. That is past the filter's jitter.
     let [px, py] = pixel_of(seen(0.0), size, Vec3::new(0.45, 0.0, -4.0));
     let apart = |a: &[u8], b: &[u8], x: u32| {
         let rows = py - 20..py + 20;
@@ -5811,12 +5982,13 @@ fn motion_blur_smears_what_moves_and_the_turning_camera() {
         corner(&blurred) == corner(&sharp),
         "what stands still far from the moving plate blurs"
     );
-    // By SMAA, which draws no offset, so too.
+    // The same holds by SMAA, which draws no offset.
     assert!(
         corner(&smaa) == corner(&smaa_sharp),
         "by SMAA, what stands still far from the moving plate blurs"
     );
-    // Cut to while turning, the moving plate still blurs by its own motion; the far stripes don't.
+    // In a frame cut to while turning, the moving plate still blurs by its own motion. The far
+    // stripes don't blur.
     let edge = |x: f32| pixel_of(seen(6.0), size, Vec3::new(x, 0.0, -4.0))[0];
     for x in [edge(-0.05) - 1, edge(0.95) + 1] {
         let blurs = apart(&moved_jumped, &moved_turned_sharp, x);
@@ -5850,7 +6022,7 @@ fn motion_blur_smears_what_moves_and_the_turning_camera() {
         contrast(&unturned) == contrast(&turned_sharp),
         "the stripes blur where the camera stands still"
     );
-    // 3 pixels inside the plate's top edge, unchanged; 3 above, none of its red.
+    // 3 pixels inside the plate's top edge, nothing changes. 3 pixels above, none of its red shows.
     let top = pixel_of(seen(6.0), size, Vec3::new(0.45, 0.5, -4.0));
     let (inside, above) = ([top[0], top[1] + 3], [top[0], top[1] - 3]);
     assert!(
@@ -5870,10 +6042,14 @@ fn motion_blur_smears_what_moves_and_the_turning_camera() {
     );
 }
 
-/// A lens without a tonemapper: the vignette by the cos⁴ law, `(1 + (r / R)²)⁻²`, R the corners'
-/// distance; chromatic aberration, red out and blue in by 4% of the distance from the middle;
-/// grain of at most a fifth, its deviation within a tenth of the triangular law's, each frame's own
-/// and alike across renderers. The canvas shows as drawn, also over grain 1 on light of 65,504.
+/// A lens vignettes, fringes and grains the view, without a tonemapper.
+///
+/// - The vignette follows the cos⁴ law, `(1 + (r / R)²)⁻²`, where R is the corners' distance.
+/// - Chromatic aberration moves red out and blue in by 4% of the distance from the middle.
+/// - Grain is at most a fifth, its deviation within a tenth of the triangular law's. Each frame
+///   has its own grain, and the grain is alike across renderers.
+///
+/// The canvas shows as drawn, also over grain 1 on light of 65,504.
 fn lenses_vignette_fringe_and_grain_the_view() {
     const WIDTH: u32 = 256;
     const HEIGHT: u32 = 144;
@@ -5904,8 +6080,8 @@ fn lenses_vignette_fringe_and_grain_the_view() {
     let placed = Mat4::from_translation(Vec3::new(16.0, 16.0, 0.0))
         * Mat4::from_scale(Vec3::new(16.0, 16.0, 1.0));
     canvas.push_sprite(placed, Sprite::default());
-    // `frames` frames from a renderer of its own, uploading through the graphics queue, whose
-    // copies are drawable at once: frame numbers, and so the grain, match each run.
+    // Renders `frames` frames from a renderer of its own, uploading through the graphics queue.
+    // That queue's copies are drawable at once, so frame numbers, and so the grain, match each run.
     let render_as =
         |draw: &dyn Fn(&mut Stores) -> Draws, clear: f32, lens, frames: usize, antialiasing| {
             let mut renderer = renderer_uploading(WIDTH, HEIGHT, Some(UploadPath::GraphicsQueue));
@@ -5944,8 +6120,8 @@ fn lenses_vignette_fringe_and_grain_the_view() {
         ..Lens::NONE
     };
     let vignette = render(&nothing, 0.5, vignetted, 1).remove(0);
-    // Antialiased too, the lens reading what the resolve writes for the frame after, or what SMAA
-    // blends.
+    // The same holds antialiased. The lens then reads what the resolve writes for the frame after,
+    // or what SMAA blends.
     let antialiased = render_as(&nothing, 0.5, vignetted, 4, Antialiasing::Taa).remove(3);
     let smaa = render_as(&nothing, 0.5, vignetted, 1, Antialiasing::Smaa).remove(0);
     for [x, y] in [
@@ -6024,7 +6200,7 @@ fn lenses_vignette_fringe_and_grain_the_view() {
         .collect();
     let mean = light.iter().sum::<f32>() / light.len() as f32;
     assert!((mean - 0.5).abs() < 0.005, "the grain's mean is {mean}");
-    // But the canvas's, which keeps its white.
+    // Only the canvas's pixels stray, because the canvas keeps its white.
     let canvas_pixels = 16 * 16;
     let strays = light
         .iter()
@@ -6034,9 +6210,9 @@ fn lenses_vignette_fringe_and_grain_the_view() {
         strays <= canvas_pixels,
         "{strays} pixels stray past a fifth of the gray's light"
     );
-    // Off the canvas: the triangular law's deviation, √(1/6), times the grain's most, 0.5 × 0.2.
-    // Rounding to 8 bits, about a hundredth of it, can't cross the bound; half or twice the grain
-    // would.
+    // Off the canvas, the deviation is the triangular law's, √(1/6), times the grain's most,
+    // 0.5 × 0.2. Rounding to 8 bits, about a hundredth of it, can't cross the bound. Half or twice
+    // the grain would.
     let gray: Vec<f32> = (light.iter().enumerate())
         .filter(|&(i, _)| {
             let (x, y) = (i as u32 % WIDTH, i as u32 / WIDTH);
@@ -6057,8 +6233,8 @@ fn lenses_vignette_fringe_and_grain_the_view() {
         on_canvas(&grain[1]) == canvas_white,
         "the canvas is grained"
     );
-    // Over light of a half float's most, grain keeps it there: the canvas would otherwise blend
-    // over infinities into NaN, which shows black.
+    // Grain keeps light of a half float's most at that most. Otherwise the canvas would blend over
+    // infinities into NaN, and NaN shows black.
     let brightest = Lens {
         grain: 1.0,
         ..Lens::NONE
@@ -6091,7 +6267,7 @@ fn lenses_vignette_fringe_and_grain_the_view() {
     compare("lens", WIDTH, HEIGHT, &together);
 }
 
-/// `frames`, each `width` by `height`, side by side in a row, as a reference holds them.
+/// Lays `frames`, each `width` by `height`, side by side in a row, like a reference holds them.
 fn side_by_side_of(frames: &[&[u8]], width: u32, height: u32) -> Vec<u8> {
     let row = (width * 4) as usize;
     (0..height as usize)
@@ -6104,8 +6280,9 @@ fn side_by_side_of(frames: &[&[u8]], width: u32, height: u32) -> Vec<u8> {
         .collect()
 }
 
-/// A shader shows the frame's data: the camera's position left, time and exposure right. Adapting,
-/// the exposure is the first frame's metering, two frames later.
+/// A shader shows the frame's data: the camera's position left, time and exposure right.
+///
+/// While adapting, the exposure is the first frame's metering, two frames later.
 fn shaders_read_the_frames_data() {
     const SIZE: u32 = 16;
     let mut renderer = renderer(SIZE, SIZE);
@@ -6160,13 +6337,17 @@ fn shaders_read_the_frames_data() {
     shut_down(renderer);
 }
 
-/// Model squares lit head-on, each middle against glTF's BRDF by hand: under `E` = π lux and
-/// roughness 1 (GGX lobe 1/π, visibility 1/(4 cos)), a surface of diffuse color `c` shows
-/// `0.96 c cos + f0 / 4`, plus what its microsurface scatters more than once: 0.154 for the metal,
-/// by trace.slang's walk run offline, and under a byte for the dielectric. They cover unlit,
-/// emission, normal and surface maps in each format, and maps never filled. A point of 4π candela 2
-/// above lights the first as the sun did, also with a range, by KHR_lights_punctual's window; a
-/// spot, alike inside its inner cone, not at all outside its outer.
+/// Lights shade model squares lit head-on as glTF's BRDF defines, checked by hand at each middle.
+///
+/// Under `E` = π lux and roughness 1 (GGX lobe 1/π, visibility 1/(4 cos)), a surface of diffuse
+/// color `c` shows `0.96 c cos + f0 / 4`. To that adds what its microsurface scatters more than
+/// once: 0.154 for the metal, by trace.slang's walk run offline, and under a byte for the
+/// dielectric. The squares cover unlit, emission, normal and surface maps in each format, and maps
+/// never filled.
+///
+/// - A point of 4π candela 2 above lights the first square as the sun did.
+/// - With a range, the point does so by KHR_lights_punctual's window.
+/// - A spot lights it alike inside its inner cone, and not at all outside its outer.
 fn lights_shade_as_gltf_defines() {
     const SIDE: u32 = 16;
     const SQUARES: u32 = 10;
@@ -6204,7 +6385,7 @@ fn lights_shade_as_gltf_defines() {
     };
     let compressed_normals = textures.add("bc5 normals", [4, 4], &bc5[..], normal_map);
     let compressed_normals = Sampled::of(compressed_normals.expect("a BC5 map"));
-    // BC7's mode 6 holds odd channels exactly; nearly `tilted`. The shader ignores Z.
+    // Nearly `tilted`, because BC7's mode 6 holds only odd channels exactly. The shader ignores Z.
     let bc7_tilted: [u8; 4] = [239, 129, 255, 255];
     let bc7_normal_map = Texels::CompressedMap {
         map: Map::Normal,
@@ -6301,7 +6482,7 @@ fn lights_shade_as_gltf_defines() {
     for _ in 0..4 {
         render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
     }
-    // The shaded value of gray of 0.5, dielectric, whose normal is `cos` from the light's way.
+    // The shaded value of a dielectric gray of 0.5 whose normal is `cos` from the light's way.
     let lit = |cos: f32| 0.96 * 0.5 * cos + 0.01;
     // A tilted normal as the shader makes it from the map's X and Y.
     let cos_of = |tilted: [u8; 4]| {
@@ -6390,9 +6571,11 @@ fn lights_shade_as_gltf_defines() {
     shut_down(renderer);
 }
 
-/// Normal-mapped squares lit from above and in front. A back face whose map tilts toward +Y shows
-/// as a front tilted toward -Y, as glTF flips a back face's whole tangent space, bitangent too. A
-/// front mirrored across X, winding the other way, shows as unmirrored, double-sided or not.
+/// Back faces flip their normal maps, on squares lit from above and in front.
+///
+/// A back face whose map tilts toward +Y shows like a front tilted toward -Y. glTF flips a back
+/// face's whole tangent space, bitangent too. A front mirrored across X winds the other way, yet
+/// shows like the unmirrored one, double-sided or not.
 fn back_faces_flip_their_normal_maps() {
     const SIDE: u32 = 16;
     const WIDTH: u32 = 5 * SIDE;
@@ -6450,7 +6633,8 @@ fn back_faces_flip_their_normal_maps() {
     }];
     let viewport = filling([WIDTH, SIDE]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    // Past the frame the mesh became drawable in, which drew it by its indices.
+    // Renders past the frame the mesh became drawable in, because that frame drew it by its
+    // indices.
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
     let frame = frame_pixels(&mut renderer);
     let [down, back, up, mirrored, mirrored_one_side] =
@@ -6472,8 +6656,9 @@ fn back_faces_flip_their_normal_maps() {
     shut_down(renderer);
 }
 
-/// A model's sphere of `radius` about the origin, `rings` from pole to pole and `segments` around;
-/// normals out, tangents eastward along latitude.
+/// A model's sphere of `radius` about the origin, `rings` from pole to pole and `segments` around.
+///
+/// Normals point out, and tangents point eastward along latitude.
 fn sphere(meshes: &mut Meshes, radius: f32, rings: u32, segments: u32) -> Mesh<PackedVertex> {
     let (vertices, indices) = sphere_of(radius, rings, segments);
     add_model(meshes, "sphere", &vertices, &indices)
@@ -6513,8 +6698,10 @@ fn sphere_of(radius: f32, rings: u32, segments: u32) -> (Vec<ModelVertex>, Vec<u
     (vertices, indices)
 }
 
-/// Opaque spheres of one color, rough 0 to 1 left to right and metallic 0 to 1 top to bottom, lit
-/// from the upper left front, in perspective, through PBR Neutral, against their reference.
+/// Lit spheres of one color match their reference.
+///
+/// The spheres are opaque, rough 0 to 1 left to right and metallic 0 to 1 top to bottom. They are
+/// lit from the upper left front, seen in perspective, through PBR Neutral.
 fn lit_spheres_match_their_reference() {
     const SIZE: u32 = 200;
     const STEPS: u32 = 5;
@@ -6564,9 +6751,11 @@ fn lit_spheres_match_their_reference() {
     check(renderer, "lit_spheres", SIZE, SIZE);
 }
 
-/// A floor and spheres under 81 points in a grid past the views' edges (some shine in from
-/// outside), four spots, a far point without a range and a shadowing sun. In perspective and
-/// orthographically, against references drawn with every light shading every fragment.
+/// A floor and spheres under many lights match their references.
+///
+/// The lights are 81 points in a grid past the views' edges (some shine in from outside), four
+/// spots, a far point without a range and a shadowing sun. The scene is drawn in perspective and
+/// orthographically. The references are drawn with every light shading every fragment.
 fn many_lights_match_their_reference() {
     const WIDTH: u32 = 256;
     const HEIGHT: u32 = 144;
@@ -6620,7 +6809,7 @@ fn many_lights_match_their_reference() {
                 shadow_distance: None,
             });
         }
-        // The sun among them, rather than first, as a world's lights come in any order.
+        // The sun goes among them, not first, because a world's lights come in any order.
         if row == 4 {
             lights.push(sun(Vec3::new(0.4, -1.0, -0.3), Some(40.0)));
         }
@@ -6664,7 +6853,7 @@ fn many_lights_match_their_reference() {
     check(renderer, "many_lights_orthographic", WIDTH, HEIGHT);
 }
 
-/// A sky's texture of `size` texels, each `texel(x, y)`'s linear RGB, as [`sky_pixels`] makes them.
+/// A sky's texture of `size` texels, each `texel(x, y)`'s linear RGB, made by [`sky_pixels`].
 fn sky_texture(
     textures: &mut Textures,
     size: [u32; 2],
@@ -6675,8 +6864,9 @@ fn sky_texture(
         .expect("a sky")
 }
 
-/// The pixels of a sky's image of `size` texels, each `texel(x, y)`'s linear RGB, as
-/// [`Texels::Hdr`] takes them, alpha 1.
+/// The pixels of a sky's image of `size` texels, each `texel(x, y)`'s linear RGB with alpha 1.
+///
+/// The pixels are laid out the way [`Texels::Hdr`] takes them.
 fn sky_pixels(size: [u32; 2], texel: impl Fn(u32, u32) -> [f32; 3]) -> Vec<u8> {
     let mut pixels = Vec::new();
     for y in 0..size[1] {
@@ -6690,10 +6880,15 @@ fn sky_pixels(size: [u32; 2], texel: impl Fn(u32, u32) -> [f32; 3]) -> Vec<u8> {
     pixels
 }
 
-/// Squares under a uniform sky of 0.5, no lights. Multiple scattering keeps a white metal's
-/// reflection whole, so it shows 0.5; a white dielectric, what glTF's BRDF does (0.5 smooth, less
-/// rough); a smooth colored metal, its color of it; a half occlusion map, half; unlit, its color. A
-/// new sky image prefilters again once it shows.
+/// A uniform sky of 0.5 lights white as itself, on squares with no lights.
+///
+/// - A white metal shows 0.5, because multiple scattering keeps its reflection whole.
+/// - A white dielectric shows what glTF's BRDF gives: 0.5 smooth, less rough.
+/// - A smooth colored metal shows its color of the 0.5.
+/// - A half occlusion map shows half.
+/// - Unlit shows its color.
+///
+/// A new sky image prefilters again once it shows.
 fn a_uniform_sky_lights_white_as_itself() {
     const SIDE: u32 = 16;
     const SQUARES: u32 = 7;
@@ -6709,7 +6904,7 @@ fn a_uniform_sky_lights_white_as_itself() {
         },
         ..Viewpoint::default()
     };
-    // 2 times its luminance, 0.25: 0.5, below where brighter values clamp.
+    // 2 times the luminance of 0.25 gives 0.5, below where brighter values clamp.
     let sky = sky_texture(&mut stores.textures, [128, 64], |_, _| [2.0; 3]);
     stores.sky = Some(Sky {
         texture: sky,
@@ -6772,7 +6967,7 @@ fn a_uniform_sky_lights_white_as_itself() {
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
     let frame = frame_pixels(&mut renderer);
     // A white dielectric of roughness 1, head-on, by glTF's BRDF: diffuse 1 - F0, 0.96, and
-    // specular 0.0139, the walk's albedo for F0 0.04 run offline. The rest its microsurface masks.
+    // specular 0.0139, the walk's albedo for F0 0.04 run offline. Its microsurface masks the rest.
     const ROUGH_WHITE: f32 = 0.9738;
     let occluded = 0.5 * 128.0 / 255.0;
     let expected = [
@@ -6797,7 +6992,7 @@ fn a_uniform_sky_lights_white_as_itself() {
             .all(|(&a, b)| a.abs_diff(b) <= 2);
         assert!(near, "square {i} shows {got:?}, not {rgb:?} encoded");
     }
-    // Its texture given another image, of half the light, it's prefiltered again once that shows.
+    // The sky is prefiltered again once its texture's new image, of half the light, shows.
     let dimmer = [[1.0_f32, 1.0, 1.0, 1.0].map(|value| half::f16::from_f32(value).to_ne_bytes())];
     let dimmer = dimmer.as_flattened().as_flattened().repeat(128 * 64);
     let replaced = stores
@@ -6818,9 +7013,15 @@ fn a_uniform_sky_lights_white_as_itself() {
     shut_down(renderer);
 }
 
-/// A sky of a color each way, through a narrow view: each diagonal round the horizon shows its
-/// middle-row column (the center faces +X, a quarter across -Z); up and down, the top and bottom
-/// rows; at luminance times exposure. A BC6H block of one color shows as the GPU decodes it.
+/// The sky shows each way behind the world, seen through a narrow view.
+///
+/// The sky has a color each way, shown at luminance times exposure.
+///
+/// - Each diagonal round the horizon shows its middle-row column. The center faces +X, and a
+///   quarter across faces -Z.
+/// - Up and down show the top and bottom rows.
+///
+/// A BC6H block of one color shows as the GPU decodes it.
 fn the_sky_shows_each_way_behind_the_world() {
     const SIZE: u32 = 3;
     let mut renderer = renderer(SIZE, SIZE);
@@ -6844,7 +7045,7 @@ fn the_sky_shows_each_way_behind_the_world() {
     });
     let draws = Draws::default();
     let viewport = filling([SIZE, SIZE]);
-    // Facing `way`, from anywhere: the sky is as far as can be.
+    // Faces `way`. The position doesn't matter, because the sky is as far as can be.
     let looking = |way: Vec3| Viewpoint {
         position: DVec3::new(5.0, -3.0, 2.0),
         rotation: Quat::from_rotation_arc(Vec3::NEG_Z, way),
@@ -6875,7 +7076,7 @@ fn the_sky_shows_each_way_behind_the_world() {
         };
         render_without_ui(&mut renderer, data);
         let frame = frame_pixels(&mut renderer);
-        // Of 8 times the exposure's 0.5.
+        // 4 is a luminance of 8 times the exposure of 0.5.
         let [r, g, b] = color.map(|channel: f32| encoded(channel * 4.0));
         let got = pixel_at(&frame, SIZE, [1, 1]);
         assert!(
@@ -6883,9 +7084,10 @@ fn the_sky_shows_each_way_behind_the_world() {
             "looking {way}, {got:?}, not {color:?} times 4 encoded"
         );
     }
-    // BC6H mode 11, bits from the lowest: the mode, 3, in 5 bits; two equal endpoints, red, green
-    // and blue in 10 bits each; every index 0. Unsigned, a 10-bit endpoint other than 0 and 1023
-    // decodes to the half float of bits 31 times it plus 15: about 0.125, 0.0625 and 0.03125.
+    // A BC6H mode 11 block. Its bits, from the lowest: the mode, 3, in 5 bits; two equal endpoints,
+    // red, green and blue in 10 bits each; every index 0. Unsigned, a 10-bit endpoint other than 0
+    // and 1023 decodes to the half float of bits 31 times it plus 15. Here that's about 0.125,
+    // 0.0625 and 0.03125.
     let [r, g, b] = [396_u128, 363, 330];
     let block = (3 | r << 5 | g << 15 | b << 25 | r << 35 | g << 45 | b << 55).to_le_bytes();
     let replaced = (stores.textures).replace("sky", sky, [4, 4], &block[..], Texels::Bc6h);
@@ -6913,9 +7115,10 @@ fn the_sky_shows_each_way_behind_the_world() {
     shut_down(renderer);
 }
 
-/// `lit_spheres_match_their_reference`'s spheres lit by a sky alone, which shows behind them: a
-/// blue zenith to a pale horizon over dark ground, a bright sun patch high to the upper left.
-/// Through PBR Neutral, against their reference.
+/// `lit_spheres_match_their_reference`'s spheres, lit only by a sky, match their reference.
+///
+/// The sky shows behind them: a blue zenith to a pale horizon over dark ground, and a bright sun
+/// patch high to the upper left. They're seen through PBR Neutral.
 fn sky_lit_spheres_match_their_reference() {
     const SIZE: u32 = 200;
     const STEPS: u32 = 5;
@@ -6931,7 +7134,7 @@ fn sky_lit_spheres_match_their_reference() {
     };
     let [width, height] = [128, 64];
     let sky = sky_texture(&mut stores.textures, [width, height], |x, y| {
-        // How far up, from -1 straight down to 1 straight up, and round, from 0 at +X.
+        // How far up, from -1 straight down to 1 straight up, and round, from 0 at -X.
         let up = 1.0 - 2.0 * (y as f32 + 0.5) / height as f32;
         let round = (x as f32 + 0.5) / width as f32;
         let sun = (round - 0.15).abs() < 0.04 && (up - 0.6).abs() < 0.08;
@@ -6977,8 +7180,9 @@ fn sky_lit_spheres_match_their_reference() {
     check(renderer, "sky_lit_spheres", SIZE, SIZE);
 }
 
-/// A renderer of `width` by `height` pixels tracing rays through ray queries, or `None`, printed,
-/// on a GPU without them.
+/// A renderer of `width` by `height` pixels that traces rays through ray queries.
+///
+/// Returns `None` on a GPU without ray queries, and prints that.
 fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
     let settings = Settings {
         ray_query: Some(true),
@@ -7033,11 +7237,15 @@ fn linear_mean(frame: &[u8], width: u32, center: [u32; 2], half: u32) -> Vec3 {
     sum / ((2 * half + 1) * (2 * half + 1)) as f32
 }
 
-/// A furnace of metal: white metal spheres, so Fresnel 1 at every angle, at roughness 0.1 to 1,
-/// under a sky of one color and no lights. GGX scattering as often as it does reflects all the
-/// light reaching it, so each sphere shows the sky's light, within 2%. A rough black dielectric
-/// beside them shows far less, so the rays found the spheres. It fails on GGX sampled wrongly,
-/// biased roulette, or walks that lose light, whose loss grows with roughness.
+/// Path-traced metal reflects all of a furnace's light.
+///
+/// White metal spheres, so Fresnel 1 at every angle, sit at roughness 0.1 to 1 under a sky of one
+/// color and no lights. GGX scattering as often as it does reflects all the light reaching it. So
+/// each sphere shows the sky's light, within 2%. A rough black dielectric beside them shows far
+/// less, so the rays found the spheres.
+///
+/// The test fails on GGX sampled wrongly, on biased roulette, or on walks that lose light. Such a
+/// walk's loss grows with roughness.
 fn path_traced_metal_reflects_all_of_a_furnace() {
     const WIDTH: u32 = 240;
     const HEIGHT: u32 = 40;
@@ -7103,10 +7311,12 @@ fn path_traced_metal_reflects_all_of_a_furnace() {
     );
 }
 
-/// Open ground of rough colored metal, seen at 45 degrees, traced under a sky of one color, then
-/// under the sun alone, against Heitz et al.'s random walk on its microsurface run offline: uniform
-/// heights, Schlick's Fresnel at each scattering, four million paths in double precision, each
-/// mean to 0.03%. Within 2% each channel.
+/// Path-traced rough metal scatters like its microsurface, within 2% each channel.
+///
+/// Open ground of rough colored metal is seen at 45 degrees. It's traced under a sky of one color,
+/// then under only the sun. The reference is Heitz et al.'s random walk on its microsurface, run
+/// offline: uniform heights, Schlick's Fresnel at each scattering, four million paths in double
+/// precision, each mean to 0.03%.
 /// It fails on Turquin's compensation, 6% and 10% off in the sky's green and blue and 15% and 11%
 /// in the sun's red and green.
 fn path_traced_rough_metal_scatters_as_its_microsurface() {
@@ -7145,7 +7355,7 @@ fn path_traced_rough_metal_scatters_as_its_microsurface() {
     });
     // The directional albedo at 45 degrees.
     let albedo = Vec3::new(0.8176, 0.6610, 0.4117);
-    // The sun, across the view's way, 63 degrees up; the BRDF times the cosine toward it.
+    // The sun, across the view's way, 63 degrees up, and the BRDF times the cosine toward it.
     const SUN: f32 = 2.0;
     let toward_sun = Vec3::new(0.2345, 0.1858, 0.1110);
     let mut check = |stores: &mut Stores, what: &str, expected: Vec3| {
@@ -7167,12 +7377,17 @@ fn path_traced_rough_metal_scatters_as_its_microsurface() {
     check(&mut stores, "the sun", toward_sun * SUN);
 }
 
-/// Open ground of base 0.8, metallic 0.5 and roughness 0.5, seen as
+/// Path-traced half metal shades the way glTF mixes it, within 2% each channel.
+///
+/// Open ground of base 0.8, metallic 0.5 and roughness 0.5 is seen like
 /// [`path_traced_rough_metal_scatters_as_its_microsurface`] sees it, under its sky and then its
-/// sun, against glTF's BRDF integrated offline: a metal and a dielectric mixed by how metallic it
-/// is, the dielectric's diffuse less Fresnel's share at its own F0 of 0.04, plus the walk past the
-/// first scattering. Within 2% each channel. Diffuse less the share at the mixed F0 of 0.42 is 19%
-/// dark under the sky and 28% under the sun.
+/// sun. The reference is glTF's BRDF integrated offline:
+///
+/// - a metal and a dielectric mixed by how metallic the ground is;
+/// - the dielectric's diffuse less Fresnel's share at its own F0 of 0.04;
+/// - plus the walk past the first scattering.
+///
+/// Diffuse less the share at the mixed F0 of 0.42 is 19% dark under the sky and 28% under the sun.
 fn path_traced_half_metal_shades_as_gltf_mixes_it() {
     const SIZE: u32 = 32;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -7229,9 +7444,11 @@ fn path_traced_half_metal_shades_as_gltf_mixes_it() {
     check(&mut stores, "the sun", toward_sun * SUN);
 }
 
-/// A box of white metal at roughness 1, open toward the camera, under a sky of one color. Its walls
-/// lose no light, so the sky's light shows however many bounces a path takes to leave. The back
-/// wall shows the sky within 2%. Paths cut at 8 bounces show it 22% dark.
+/// Path-traced light bounces until it leaves a box of white metal.
+///
+/// The box is at roughness 1, open toward the camera, under a sky of one color. Its walls lose no
+/// light, so the sky's light shows at any number of bounces a path takes to leave. The back wall
+/// shows the sky within 2%. Paths cut at 8 bounces show it 22% dark.
 fn path_traced_light_bounces_until_it_leaves_a_box_of_white_metal() {
     const SIZE: u32 = 32;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -7265,7 +7482,7 @@ fn path_traced_light_bounces_until_it_leaves_a_box_of_white_metal() {
         let placed = Mat4::from_scale_rotation_translation(Vec3::new(2.0, 2.0, 1.0), turned, at);
         draws.push_draw(placed, &wall, 0);
     }
-    // From the open side's middle, seeing the back wall alone.
+    // From the open side's middle, seeing only the back wall.
     let viewpoint = Viewpoint {
         position: DVec3::new(0.0, 0.0, 1.0),
         projection: Projection::Perspective {
@@ -7285,9 +7502,10 @@ fn path_traced_light_bounces_until_it_leaves_a_box_of_white_metal() {
     );
 }
 
-/// The sun alone on a plane, rough gray: no sky, so the plane sees nothing else, and no shadows,
-/// so the raster's light is its BRDF times the sun's. The paths traced, through the same BRDF,
-/// agree with it within 1%.
+/// Path-traced sunlight on a rough gray plane matches the raster's within 1%.
+///
+/// Only the sun lights the plane. With no sky, the plane sees nothing else. With no shadows, the
+/// raster's light is its BRDF times the sun's. The paths are traced through the same BRDF.
 fn path_traced_sunlight_matches_the_rasters() {
     const SIZE: u32 = 64;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -7332,12 +7550,13 @@ fn path_traced_sunlight_matches_the_rasters() {
     }
 }
 
-/// The raster's sky light checked against the path tracer's: open ground under a graded image sky,
-/// in strips of roughness 0 to 1, near ones metal and far ones a gray dielectric, seen from above
-/// at 45 degrees. Nothing but the sky lights it, so the raster's split sum and its irradiance stand
-/// against paths that sample the sky itself. Each strip's mean light is within
-/// [`SKY_LIGHT_ERROR`] of the paths' at 256 a pixel, the rough metals' within their miss, which
-/// docs/DEFECTS.md keeps.
+/// The raster's sky light matches the path tracer's.
+///
+/// Open ground lies under a graded image sky, in strips of roughness 0 to 1, seen from above at 45
+/// degrees. Near strips are metal and far ones a gray dielectric. Only the sky lights the ground.
+/// So the raster's split sum and its irradiance stand against paths that sample the sky itself.
+/// Each strip's mean light is within [`SKY_LIGHT_ERROR`] of the paths' at 256 a pixel. The rough
+/// metals' is within their miss, which docs/DEFECTS.md keeps.
 fn the_rasters_sky_light_matches_paths_traced() {
     const WIDTH: u32 = 200;
     const HEIGHT: u32 = 80;
@@ -7441,10 +7660,12 @@ fn graded_sky(textures: &mut Textures) -> Sky {
     }
 }
 
-/// [`the_rasters_sky_light_matches_paths_traced`]'s dielectric strips seen near grazing, at a
-/// cosine of 0.2, where the sky's diffuse gives way most to its specular. Each strip's mean light
-/// is within [`GRAZING_SKY_LIGHT_ERROR`] of the paths' at 256 a pixel. Diffuse weighted by 1 less
-/// the reflectance, as Fdez-Agüera has it, is 18% dark at roughness 0.
+/// The raster's sky light matches the paths' near grazing.
+///
+/// [`the_rasters_sky_light_matches_paths_traced`]'s dielectric strips are seen at a cosine of 0.2.
+/// There the sky's diffuse gives way most to its specular. Each strip's mean light is within
+/// [`GRAZING_SKY_LIGHT_ERROR`] of the paths' at 256 a pixel. Diffuse weighted by 1 less the
+/// reflectance, like Fdez-Agüera has it, is 18% dark at roughness 0.
 fn the_rasters_sky_light_matches_paths_traced_at_grazing() {
     const WIDTH: u32 = 200;
     const HEIGHT: u32 = 80;
@@ -7508,21 +7729,24 @@ fn the_rasters_sky_light_matches_paths_traced_at_grazing() {
     );
 }
 
-/// [`the_rasters_sky_light_matches_paths_traced_at_grazing`]'s bounds, by roughness: 0.25's misses
-/// by 7.3%, 0.5's by 5.6%, as docs/DEFECTS.md keeps.
+/// [`the_rasters_sky_light_matches_paths_traced_at_grazing`]'s bounds, by roughness.
+///
+/// Roughness 0.25 misses by 7.3% and 0.5 by 5.6%, as docs/DEFECTS.md keeps.
 const GRAZING_SKY_LIGHT_ERROR: [f32; 5] = [0.05, 0.09, 0.08, 0.06, 0.05];
 
 /// How far the raster's sky light may stray from the paths', as a share of their luminance.
 const SKY_LIGHT_ERROR: f32 = 0.05;
-/// The same for the metal strips, by roughness: 0.75's misses by 5.4%, as docs/DEFECTS.md keeps.
+/// The same for the metal strips, by roughness. Roughness 0.75 misses by 5.4%, as docs/DEFECTS.md
+/// keeps.
 const METAL_SKY_LIGHT_ERROR: [f32; 5] = [0.05, 0.05, 0.05, 0.07, 0.05];
 
-/// The raster's lights checked against the path tracer's on rough colored metal: open ground in
-/// strips of roughness 0.5, 0.75 and 1, seen from above at 45 degrees, lit by one sun at a time, in
-/// the view's mirror way and then across it. Paths walk the microsurface, so they hold the raster's
-/// light scattered more than once (shading.slang's `lobe`) to it. Each strip's mean light is within
-/// [`LIGHTS_ERROR`] of the paths' at 64 a pixel. Without the lobe, the roughest strips are 55% and
-/// 58% dark.
+/// The raster's lights match the path tracer's on rough colored metal.
+///
+/// Open ground lies in strips of roughness 0.5, 0.75 and 1, seen from above at 45 degrees. One sun
+/// at a time lights it, in the view's mirror way and then across it. Paths walk the microsurface,
+/// so they check the raster's light scattered more than once (shading.slang's `lobe`).
+/// Each strip's mean light is within [`LIGHTS_ERROR`] of the paths' at 64 a pixel. Without the
+/// lobe, the roughest strips are 55% and 58% dark.
 fn the_rasters_lights_match_paths_traced() {
     const WIDTH: u32 = 96;
     const HEIGHT: u32 = 64;
@@ -7602,9 +7826,10 @@ fn the_rasters_lights_match_paths_traced() {
     );
 }
 
-/// How far the raster's lights may stray from the paths', as a share of their luminance: by sun,
-/// then roughness. The side sun on roughness 0.5 is 13.4% over, as docs/DEFECTS.md keeps; the rest
-/// are within 4%. Paths at 64 a pixel are within 1% of 256.
+/// How far the raster's lights may stray from the paths', as a share of their luminance.
+///
+/// The bounds are by sun, then roughness. The side sun on roughness 0.5 is 13.4% over, as
+/// docs/DEFECTS.md keeps. The rest are within 4%. Paths at 64 a pixel are within 1% of 256.
 const LIGHTS_ERROR: [[f32; 3]; 2] = [[0.05, 0.05, 0.05], [0.16, 0.05, 0.05]];
 
 /// Rec. 709's luminance of linear `color`.
@@ -7612,8 +7837,10 @@ fn luminance(color: Vec3) -> f32 {
     color.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
-/// Paths traced read nothing the view's raster passes make: a sunlit floor under an atmosphere
-/// traces the same with the sun's shadow maps, ambient occlusion and reflections as without them.
+/// Paths traced read nothing the view's raster passes make.
+///
+/// A sunlit floor under an atmosphere traces the same with the sun's shadow maps, ambient occlusion
+/// and reflections as without them.
 fn path_traced_light_leaves_the_rasters_passes_alone() {
     const SIZE: u32 = 32;
     let traced_floor = |passes: bool| {
@@ -7668,10 +7895,12 @@ fn path_traced_light_leaves_the_rasters_passes_alone() {
     );
 }
 
-/// Paths accumulate: a white diffuse floor, seen straight down, under a sky bright over half its
-/// azimuths and black over the rest, so every path brings the bright half's light or none and every
-/// pixel expects the same. Its pixels vary about 4 times less at 256 paths a pixel than at 64. A
-/// moved viewpoint starts the count over.
+/// Paths traced accumulate until the view moves.
+///
+/// A white diffuse floor is seen straight down, under a sky bright over half its azimuths and black
+/// over the rest. So every path brings the bright half's light or none, and every pixel expects the
+/// same. The floor's pixels vary about 4 times less at 256 paths a pixel than at 64. A moved
+/// viewpoint starts the count over.
 fn path_traced_light_accumulates_until_the_view_moves() {
     const SIZE: u32 = 64;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -7687,7 +7916,7 @@ fn path_traced_light_accumulates_until_the_view_moves() {
         rotation: 0.0,
     });
     let square = model_square(&mut stores.meshes);
-    // Diffuse alone: a specular color of 0 reflects nothing.
+    // Only diffuse: a specular color of 0 reflects nothing.
     let white = Material {
         color: Vec4::ONE,
         workflow: Workflow::SpecularGlossiness {
@@ -7728,10 +7957,12 @@ fn path_traced_light_accumulates_until_the_view_moves() {
     );
 }
 
-/// A fence of bars, a masked unlit black square whose texture's alpha is 0 between its bars, up close
-/// under a sky of one color: the share of the view it covers, traced, is within 0.05 of the
-/// raster's, which draws each pixel's center. Its holes show the sky, and its bars hide it, so rays
-/// test a masked material's candidates by its cutoff.
+/// Path-traced masks cover the view like the raster draws them.
+///
+/// A fence of bars is a masked unlit black square whose texture's alpha is 0 between its bars. It's
+/// seen up close under a sky of one color. The share of the view it covers, traced, is within 0.05
+/// of the raster's, which draws each pixel's center. Its holes show the sky, and its bars hide it.
+/// So rays test a masked material's candidates by its cutoff.
 fn path_traced_masks_cover_as_the_raster_draws_them() {
     const SIZE: u32 = 64;
     const BARS: u32 = 8;
@@ -7746,7 +7977,8 @@ fn path_traced_masks_cover_as_the_raster_draws_them() {
         luminance: 1.0,
         rotation: 0.0,
     });
-    // Each bar a texel of alpha 1, a texel of 0 between them; nearest, so the edges are sharp.
+    // Each bar is a texel of alpha 1, with a texel of 0 between bars. Sampled nearest, so the
+    // edges are sharp.
     let texels: Vec<u8> = (0..2 * BARS)
         .flat_map(|x| [0, 0, 0, if x % 2 == 0 { 255 } else { 0 }])
         .collect();
@@ -7765,7 +7997,7 @@ fn path_traced_masks_cover_as_the_raster_draws_them() {
     let square = model_square(&mut stores.meshes);
     let fence = MeshDraw::with_material(square, fence, &stores.materials, &mut stores.shaders);
     let mut draws = Draws::default();
-    // Filling the view, a little turned, so bars' edges fall between pixels' centers.
+    // The fence fills the view, a little turned, so bars' edges fall between pixels' centers.
     let turned = Quat::from_rotation_z(0.1);
     draws.push_draw(
         Mat4::from_rotation_translation(turned, Vec3::ZERO) * Mat4::from_scale(Vec3::splat(2.0)),
@@ -7806,10 +8038,12 @@ fn path_traced_masks_cover_as_the_raster_draws_them() {
     );
 }
 
-/// A white diffuse floor, seen straight down, with a mirror on it and a glowing square over it,
-/// under a glowing ceiling behind the view, no lights and no sky. Traced, the square shows its
-/// emission and the mirror the ceiling's, but the floor stays black, as the raster lights nothing
-/// by emission.
+/// Path-traced emission shows but lights nothing.
+///
+/// A white diffuse floor is seen straight down, with a mirror on it and a glowing square over it.
+/// A glowing ceiling is behind the view, with no lights and no sky. Traced, the square shows its
+/// emission and the mirror shows the ceiling's. The floor stays black, because the raster lights
+/// nothing by emission.
 fn path_traced_emission_shows_but_lights_nothing() {
     const SIZE: u32 = 64;
     const GLOW: f32 = 0.5;
@@ -7819,7 +8053,7 @@ fn path_traced_emission_shows_but_lights_nothing() {
     let mut stores = Stores::default();
     let square = model_square(&mut stores.meshes);
     let materials = [
-        // A black metal reflects nothing, so it shows its emission alone.
+        // A black metal reflects nothing, so it shows only its emission.
         Material {
             color: Vec4::new(0.0, 0.0, 0.0, 1.0),
             workflow: metallic(1.0, 1.0),
@@ -7827,7 +8061,7 @@ fn path_traced_emission_shows_but_lights_nothing() {
             double_sided: true,
             ..Material::default()
         },
-        // Diffuse alone: a specular color of 0 reflects nothing.
+        // Only diffuse: a specular color of 0 reflects nothing.
         Material {
             color: Vec4::ONE,
             workflow: Workflow::SpecularGlossiness {
@@ -7846,7 +8080,7 @@ fn path_traced_emission_shows_but_lights_nothing() {
         MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
     });
     let mut draws = Draws::default();
-    // 16 pixels a unit; the view's primary rays start at 1 and the ceiling is above them.
+    // 16 pixels a unit. The view's primary rays start at 1, and the ceiling is above them.
     draws.push_draw(facing_up(40.0, Vec3::new(0.0, 3.0, 0.0)), &glowing, 0);
     draws.push_draw(facing_up(1.0, Vec3::new(-1.0, 0.5, 0.0)), &glowing, 0);
     draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
@@ -7868,11 +8102,13 @@ fn path_traced_emission_shows_but_lights_nothing() {
     assert!(floor.max_element() < 0.01, "the floor shows {floor}");
 }
 
-/// A white floor whose normal map tilts its normal 64 degrees away from the view, seen from above at
-/// 45 degrees under a sky of one color: every pixel expects the same light, and none of them traced
-/// is 3 times their median (1.7 here). Picking the diffuse lobe by the reflectance toward the view,
-/// nearly 1 there, takes it once in thousands of paths and weighs it thousands of times: specks on
-/// a floor whose median is nearly black.
+/// Path-traced light is even where a normal map turns the normal from the view.
+///
+/// A white floor's normal map tilts its normal 64 degrees away from the view. The floor is seen
+/// from above at 45 degrees under a sky of one color. Every pixel expects the same light, and no
+/// traced pixel is 3 times their median (1.7 here). Picking the diffuse lobe by the reflectance
+/// toward the view, nearly 1 there, would fail. It takes the lobe once in thousands of paths and
+/// weighs it thousands of times, so specks show on a floor whose median is nearly black.
 fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view() {
     const SIZE: u32 = 32;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
@@ -7885,7 +8121,8 @@ fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view() {
         luminance: 1.0,
         rotation: 0.0,
     });
-    // A Y of 242/255, as a normal map holds it, about 0.9: toward the square's +Y, the world's -Z.
+    // A Y of 242/255 as a normal map holds it, about 0.9. It tilts toward the square's +Y, the
+    // world's -Z.
     let pixels = [[128, 242, 255, 255]; 16];
     let texels = Texels::Map(Map::Normal);
     let added = (stores.textures).add("tilted", [4, 4], pixels.as_flattened(), texels);
@@ -7925,13 +8162,17 @@ fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view() {
     );
 }
 
-/// A floor under a white mirror of roughness 0.05, tilted to face down and toward a level sun,
-/// which it reflects straight down. The sun, from just under the floor's horizon, lights the floor
-/// nothing directly: its light is the mirror's, the same under all of the mirror. Paths bouncing
-/// off the floor find it in the mirror's sunlit peak: unless the mirror turns rougher then, a few
-/// in thousands bring all of it. Traced, no pixel is 3 times the floor's median, on a white diffuse
-/// floor and on a white metal one of roughness 0.5. The mirror sends the diffuse floor at least the
-/// sun's over π: its median is over 90% of that.
+/// Path-traced light is even off a mirror after a rough bounce.
+///
+/// A white mirror of roughness 0.05 hangs over a floor. It's tilted to face down and toward a level
+/// sun, and reflects the sun straight down. The sun comes from just under the floor's horizon, so
+/// it lights the floor nothing directly. The floor's light is the mirror's, the same under all of
+/// the mirror. Paths bouncing off the floor find that light in the mirror's sunlit peak. Unless the
+/// mirror turns rougher after such a bounce, a few paths in thousands bring all of it.
+///
+/// Traced, no pixel is 3 times the floor's median, on a white diffuse floor and on a white metal
+/// one of roughness 0.5. The mirror sends the diffuse floor at least the sun's light over π, and
+/// the floor's median is over 90% of that.
 fn path_traced_light_is_even_off_a_mirror_after_a_rough_bounce() {
     const SIZE: u32 = 32;
     let traced_floor = |workflow: Workflow| {
@@ -7968,7 +8209,7 @@ fn path_traced_light_is_even_off_a_mirror_after_a_rough_bounce() {
         lights.sort_by(f32::total_cmp);
         Some((lights[lights.len() / 2], lights[lights.len() - 1]))
     };
-    // Diffuse alone: a specular color of 0 reflects nothing.
+    // Only diffuse: a specular color of 0 reflects nothing.
     let diffuse = Workflow::SpecularGlossiness {
         specular: Vec3::ZERO,
         glossiness: 0.0,
@@ -7984,8 +8225,10 @@ fn path_traced_light_is_even_off_a_mirror_after_a_rough_bounce() {
     }
 }
 
-/// Without ray queries, a view showing paths traced shows black, warning `renderer.no_ray_query`
-/// once however many frames ask, and says no path was traced.
+/// Without ray queries, a view showing paths traced shows black.
+///
+/// It warns `renderer.no_ray_query` once at any number of frames asking, and says no path was
+/// traced.
 fn path_traced_without_ray_queries_shows_black(log: &Path) {
     const SIZE: u32 = 8;
     let settings = Settings {
@@ -8019,9 +8262,11 @@ fn path_traced_without_ray_queries_shows_black(log: &Path) {
     assert_eq!(warned() - before, 1, "warned once");
 }
 
-/// The ambient occlusion tests' scene: a floor, walls, spheres ([`BALL`] the large one), a masked
-/// panel and a skinned strip, posed a unit along -Z from where it was bound. A view beside a
-/// visibility buffer draws the back wall, a game's shader's, and the strip otherwise.
+/// The ambient occlusion tests' scene.
+///
+/// It holds a floor, walls, spheres ([`BALL`] the large one), a masked panel and a skinned strip.
+/// The strip is posed a unit along -Z from where it was bound. A view beside a visibility buffer
+/// draws the back wall, which uses a game's shader, and the strip otherwise.
 struct OcclusionScene {
     draws: Draws,
     viewpoint: Viewpoint,
@@ -8046,7 +8291,7 @@ fn occlusion_scene(stores: &mut Stores) -> OcclusionScene {
         .expect("a shader");
     let model = model_square(&mut stores.meshes);
     let ball = sphere(&mut stores.meshes, 1.0, 24, 48);
-    // Opaque, but for its middle half each way.
+    // Opaque except its middle half each way.
     let holed: Vec<[u8; 4]> = (0..16)
         .map(|i: u32| {
             let inside = |at: u32| (1..3).contains(&at);
@@ -8164,11 +8409,12 @@ fn pixel_of(viewpoint: Viewpoint, size: [u32; 2], at: Vec3) -> [u32; 2] {
     [pixel.x as u32, pixel.y as u32]
 }
 
-/// [`occlusion_scene`] with ambient occlusion and without: it darkens the sky's light near what
-/// hides it, the back wall's, the posed strip's and the panel's cut-out depths included, and
-/// hardly elsewhere; the back wall reads none. Against its reference, with and without TAA.
-/// Settled in a still view, each frame matches the one 8 before, as TAA's resolve asks of a still
-/// pixel it keeps unclipped.
+/// Ambient occlusion darkens the sky's light near what hides it, in [`occlusion_scene`].
+///
+/// It darkens near the back wall's, the posed strip's and the panel's cut-out depths too, and
+/// hardly darkens elsewhere. The back wall reads no occlusion. The frame is compared with its
+/// reference, with and without TAA. Settled in a still view, each frame matches the one 8 before.
+/// TAA's resolve asks that of a still pixel it keeps unclipped.
 fn ambient_occlusion_darkens_the_skys_light_near_what_hides_it() {
     darkens_the_skys_light_near_what_hides_it(false, "ambient_occlusion");
 }
@@ -8194,7 +8440,8 @@ fn darkens_the_skys_light_near_what_hides_it(half: bool, reference: &str) {
     let (viewpoint, draws) = (scene.viewpoint, &scene.draws);
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
-    // Past the frame the meshes became drawable in, which drew them by their indices.
+    // Renders past the frame the meshes became drawable in, because that frame drew them by their
+    // indices.
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, draws));
     let without = frame_pixels(&mut renderer);
     let on = Some(AmbientOcclusion::default());
@@ -8253,8 +8500,8 @@ fn darkens_the_skys_light_near_what_hides_it(half: bool, reference: &str) {
         };
         render_without_ui(renderer, data);
     };
-    // Settled, the frame 8 on draws it again, as noise off an 8-frame cycle, or an unsettled
-    // history, wouldn't.
+    // Settled, the frame 8 on draws the same frame again. Noise off an 8-frame cycle, or an
+    // unsettled history, wouldn't.
     for _ in 0..128 {
         frame(&mut renderer, &mut stores, Antialiasing::None);
     }
@@ -8274,9 +8521,12 @@ fn darkens_the_skys_light_near_what_hides_it(half: bool, reference: &str) {
     check(renderer, reference, WIDTH, HEIGHT);
 }
 
-/// [`occlusion_scene`] seen first looking up, so culling finds most of it outside the view, then as
-/// the other tests see it: that frame draws them in the second pass, depth too, and darkens where
-/// the floor meets the large sphere. A pick of the sphere in that frame finds it.
+/// Ambient occlusion darkens what comes into view in the second pass.
+///
+/// [`occlusion_scene`] is seen first looking up, so culling finds most of it outside the view. Then
+/// it's seen like the other tests see it. That frame draws what came into view in the second pass,
+/// depth too, and darkens where the floor meets the large sphere. A pick of the sphere in that
+/// frame finds it.
 fn ambient_occlusion_darkens_what_comes_into_view_in_the_second_pass() {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
@@ -8309,7 +8559,7 @@ fn ambient_occlusion_darkens_what_comes_into_view_in_the_second_pass() {
     };
     render_without_ui(&mut renderer, data);
     let entered = frame_pixels(&mut renderer);
-    // The pick, answered as the frame two after it begins.
+    // The pick is answered as the frame two after it begins.
     drawn_again(&mut renderer, &mut stores, viewport, viewpoint, draws);
     assert_eq!(renderer.picked(), [(1, BALL)], "the pick of the sphere");
     stores.ambient_occlusion = None;
@@ -8325,11 +8575,14 @@ fn ambient_occlusion_darkens_what_comes_into_view_in_the_second_pass() {
     shut_down(renderer);
 }
 
-/// [`occlusion_scene`] in a still view: the occlusion's history averages each frame's noise, with
-/// TAA or without, rather than fixing grain on the screen. Settled, a frame keeps at most 0.8 of
-/// the first frame's grain, at least 0.4 of which is the first frame's alone. On an RTX 4090,
-/// without TAA and with: kept 0.68 and 0.61, left 0.56 and 0.61; a fixed noise, 1 and 0.69, 0 and
-/// 0.63.
+/// Ambient occlusion averages its noise away in a still view of [`occlusion_scene`].
+///
+/// The occlusion's history averages each frame's noise, with TAA or without, instead of fixing
+/// grain on the screen. Settled, a frame keeps at most 0.8 of the first frame's grain. At least
+/// 0.4 of the first frame's grain is only its own. On an RTX 4090, without TAA and with:
+///
+/// - kept 0.68 and 0.61, left 0.56 and 0.61;
+/// - with a fixed noise, kept 1 and 0.69, left 0 and 0.63.
 fn ambient_occlusion_averages_its_noise_away() {
     const WIDTH: u32 = 768;
     const HEIGHT: u32 = 512;
@@ -8346,7 +8599,8 @@ fn ambient_occlusion_averages_its_noise_away() {
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
     let on = Some(AmbientOcclusion::default());
-    // The last of `frames` frames, the first of which resolves nothing as antialiasing changes.
+    // Returns the last of `frames` frames. The first frame resolves nothing when antialiasing
+    // changes.
     let mut render = |ambient_occlusion, antialiasing, frames| {
         for _ in 0..frames {
             let data = RenderData {
@@ -8359,10 +8613,10 @@ fn ambient_occlusion_averages_its_noise_away() {
         frame_pixels(&mut renderer)
     };
     let lit = render(None, Antialiasing::None, 2);
-    // The first frame since frames without ambient occlusion, whose history holds nothing.
+    // The first frame since frames without ambient occlusion, so its history holds nothing.
     let still = render(on, Antialiasing::None, 1);
     let settled = render(on, Antialiasing::None, 64);
-    // Enough for the resolve to settle on the offsets' mean: 400 frames settle no further.
+    // Enough frames for the resolve to settle on the offsets' mean. 400 frames settle no further.
     let antialiased = render(on, Antialiasing::Taa, 128);
     let [width, height] = [WIDTH as usize, HEIGHT as usize];
     let greens = |frame: &[u8]| -> Vec<f64> {
@@ -8392,8 +8646,8 @@ fn ambient_occlusion_averages_its_noise_away() {
             + sums[top * row + left])
             / (side * side)
     };
-    // Grain: the 3 by 3 mean less the 9 by 9's. The small box averages away rounding to a byte;
-    // both follow the occlusion's falloff.
+    // Grain is the 3 by 3 mean less the 9 by 9's. The small box averages away rounding to a byte.
+    // Both boxes follow the occlusion's falloff.
     const NEAR: usize = 1;
     const FAR: usize = 4;
     let lit = greens(&lit);
@@ -8404,8 +8658,8 @@ fn ambient_occlusion_averages_its_noise_away() {
         .collect();
     let off_floor = summed(&off_floor);
     let (still, settled, antialiased) = (greens(&still), greens(&settled), greens(&antialiased));
-    // Darkened floor pixels whose 9 by 9, widened by 2, is all floor, as the resolve blends in
-    // what's beside an edge.
+    // Darkened floor pixels whose 9 by 9, widened by 2, is all floor. The widening is there
+    // because the resolve blends in what's beside an edge.
     let margin = FAR + 2;
     let darkened: Vec<[usize; 2]> = (margin..height - margin)
         .flat_map(|y| (margin..width - margin).map(move |x| [x, y]))
@@ -8455,10 +8709,15 @@ fn ambient_occlusion_averages_its_noise_away() {
     shut_down(renderer);
 }
 
-/// [`floor_and_ball`]'s sphere rolling 1 and 3 pixels a frame, against it settled where it ends:
-/// at most 400 floor pixels behind it differ by over 2 levels, as the history is bounded by each
-/// frame's own range round each pixel. On an RTX 4090: 1,843 and 2,791 unbounded, 265 and 289
-/// bounded; ahead, where the occlusion comes a few frames late, 448 and 546, by at most 8 levels.
+/// Ambient occlusion leaves no trail behind what moves.
+///
+/// [`floor_and_ball`]'s sphere rolls 1 and 3 pixels a frame, and is compared with it settled where
+/// it ends. At most 400 floor pixels behind it differ by over 2 levels. That holds because each
+/// frame's own range round each pixel bounds the history. On an RTX 4090:
+///
+/// - unbounded, 1,843 and 2,791;
+/// - bounded, 265 and 289;
+/// - ahead, where the occlusion comes a few frames late, 448 and 546, by at most 8 levels.
 fn ambient_occlusion_leaves_no_trail_behind_what_moves() {
     const WIDTH: u32 = 384;
     const HEIGHT: u32 = 256;
@@ -8504,7 +8763,8 @@ fn ambient_occlusion_leaves_no_trail_behind_what_moves() {
     let rested = run(1.0, FRAMES, FRAMES + 64);
     for speed in [1.0, 3.0] {
         let rolled = run(speed, 0, FRAMES);
-        // Floor pixels behind the sphere, 4 or more off it, differing by more than 2 levels.
+        // Counts floor pixels behind the sphere, 4 or more off it, that differ by more than 2
+        // levels.
         let ball = floor_balls_shown(viewpoint, SIZE, [at(speed, FRAMES)].into_iter(), 4);
         let behind = (0..height)
             .flat_map(|y| (0..width / 2).map(move |x| y * width + x))
@@ -8526,8 +8786,9 @@ const FLOOR_FOV: f32 = PI / 3.0;
 const FLOOR_BALL: f32 = 0.25;
 const FLOOR_BALLS_APART: f32 = 0.8;
 
-/// What draws a floor of gray 0.8 and a sphere of [`FLOOR_BALL`] of it, under a sky of 0.5 every
-/// way, set in the stores.
+/// What draws a floor of gray 0.8 and a sphere of it, sized by [`FLOOR_BALL`].
+///
+/// It also sets a sky of 0.5 every way in the stores.
 fn floor_and_ball(stores: &mut Stores) -> (MeshDraw, MeshDraw) {
     let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [0.5; 3]);
     stores.sky = Some(Sky {
@@ -8549,7 +8810,8 @@ fn floor_and_ball(stores: &mut Stores) -> (MeshDraw, MeshDraw) {
     (floor, round)
 }
 
-/// [`floor_and_ball`]'s floor, `floor`, and its sphere, `round`, standing on it centered at `at`.
+/// Draws [`floor_and_ball`]'s floor, `floor`, and its sphere, `round`, standing on it centered at
+/// each of `at`.
 fn floor_with_balls(
     floor: &MeshDraw,
     round: &MeshDraw,
@@ -8574,14 +8836,16 @@ fn floor_balls() -> impl Iterator<Item = Vec3> + Clone {
     })
 }
 
-/// [`floor_and_ball`]'s floor, its spheres in rows [`FLOOR_BALLS_APART`] apart.
+/// [`floor_and_ball`]'s floor, with its spheres in rows [`FLOOR_BALLS_APART`] apart.
 fn occlusion_floor(stores: &mut Stores) -> Draws {
     let (floor, round) = floor_and_ball(stores);
     floor_with_balls(&floor, &round, floor_balls())
 }
 
-/// Where frame `frame` sees [`occlusion_floor`] from: [`FLOOR_ABOVE`], straight down, panning along
-/// X so the floor moves a pixel left every `over` frames in a view of `size`.
+/// Where frame `frame` sees [`occlusion_floor`] from.
+///
+/// The view looks straight down from [`FLOOR_ABOVE`]. It pans along X so the floor moves a pixel
+/// left every `over` frames in a view of `size`.
 fn floor_seen(frame: usize, over: usize, size: [u32; 2]) -> Viewpoint {
     let unit = size[1] as f32 / (2.0 * FLOOR_ABOVE * math::libm::tanf(FLOOR_FOV / 2.0));
     Viewpoint {
@@ -8594,8 +8858,10 @@ fn floor_seen(frame: usize, over: usize, size: [u32; 2]) -> Viewpoint {
     }
 }
 
-/// Which pixels, row after row, of a view of `size` from `viewpoint`, a [`floor_seen`], show a
-/// sphere of [`FLOOR_BALL`] at one of `centers`, or come within `margin` pixels of one.
+/// Which pixels of a view show a sphere of [`FLOOR_BALL`] at one of `centers`, or come near one.
+///
+/// The view is `size` pixels, from `viewpoint`, a [`floor_seen`]. Pixels go row after row. A pixel
+/// comes near a sphere within `margin` pixels.
 fn floor_balls_shown(
     viewpoint: Viewpoint,
     size: [u32; 2],
@@ -8629,7 +8895,8 @@ fn floor_balls_shown(
                     (x as f32 + 0.5) / width * 2.0 - 1.0,
                     (y as f32 + 0.5) / height * 2.0 - 1.0,
                 );
-                // Looking down -Y, the view's up along -Z: its pixels' rows run down along +Z.
+                // The view looks down -Y with its up along -Z, so its pixels' rows run down along
+                // +Z.
                 let way = Vec3::new(ndc.x * tan * width / height, -1.0, ndc.y * tan).normalize();
                 let along = to.dot(way);
                 if (to - way * along).length_squared() <= r * r {
@@ -8650,17 +8917,20 @@ fn floor_balls_shown(
         .collect()
 }
 
-/// [`occlusion_floor`] panning a pixel a frame and every 8, with TAA and without: between frames 8
-/// pixels apart, at the same TAA offset, darkened floor points change by 0.35 of a level at most on
-/// average.
-/// On an RTX 4090, noise fixed on the screen gave 1.11 and 1.07 without TAA, 0.50 and 0.55 with;
-/// the history, 0.24 and 0.27, and 0.21 and 0.24.
+/// Ambient occlusion holds to the world as the view pans over [`occlusion_floor`].
+///
+/// The view pans a pixel a frame and a pixel every 8 frames, with TAA and without. Between frames
+/// 8 pixels apart, at the same TAA offset, darkened floor points change by at most 0.35 of a level
+/// on average.
+/// On an RTX 4090, noise fixed on the screen gave 1.11 and 1.07 without TAA, and 0.50 and 0.55
+/// with. The history gave 0.24 and 0.27, and 0.21 and 0.24.
 fn ambient_occlusion_holds_to_the_world_as_the_view_pans() {
     holds_to_the_world_as_the_view_pans(false);
 }
 
-/// [`ambient_occlusion_holds_to_the_world_as_the_view_pans`] at half the view's size, whose
-/// history moves by half its pixels a frame.
+/// [`ambient_occlusion_holds_to_the_world_as_the_view_pans`] at half the view's size.
+///
+/// At half size, the history moves by half its pixels a frame.
 fn ambient_occlusion_at_half_size_holds_to_the_world_as_the_view_pans() {
     holds_to_the_world_as_the_view_pans(true);
 }
@@ -8672,8 +8942,8 @@ fn holds_to_the_world_as_the_view_pans(half: bool) {
     // The pixels a point moves between the frames compared.
     const MOVED: usize = 8;
     // The occlusion's reach, 54 pixels here: its default radius times XeGTAO's 1.457. XeGTAO
-    // repeats the view's edge pixels past it, so points within reach of an edge change as it pans,
-    // by 4 to 10 levels on average.
+    // repeats the view's edge pixels past the edge. So points within reach of an edge change as
+    // the view pans, by 4 to 10 levels on average.
     const REACH: usize = 56;
     let [width, height] = [WIDTH as usize, HEIGHT as usize];
     let greens = |frame: &[u8]| -> Vec<f64> {
@@ -8684,8 +8954,8 @@ fn holds_to_the_world_as_the_view_pans(half: bool) {
     for antialiasing in [Antialiasing::None, Antialiasing::Taa] {
         for over in [1, 8] {
             let apart = MOVED * over;
-            // From frame 96, so that every history has settled, four pairs a cycle of the offsets
-            // apart.
+            // Four pairs, a cycle of the offsets apart. They start at frame 96, so every history
+            // has settled.
             let firsts = [96, 104, 112, 120];
             let compared: Vec<usize> = (firsts.iter())
                 .flat_map(|&first| [first, first + apart])
@@ -8723,8 +8993,9 @@ fn holds_to_the_world_as_the_view_pans(half: bool) {
             shut_down(renderer);
             let (mut points, mut changed, mut lit_changed) = (0usize, 0.0, 0usize);
             for &first in &firsts {
-                // Darkened, 6 pixels clear of the spheres' edges, out of reach of the view's in
-                // both frames, and shown for 48 frames, entering from the right.
+                // Points count when darkened, 6 pixels clear of the spheres' edges, and out of
+                // reach of the view's edges in both frames. They must also have shown for 48
+                // frames, entering from the right.
                 let viewpoint = floor_seen(first, over, SIZE);
                 let ball = floor_balls_shown(viewpoint, SIZE, floor_balls(), 6);
                 let right = (width - REACH).min(width - 2 - 48 / over);
@@ -8764,10 +9035,11 @@ fn holds_to_the_world_as_the_view_pans(half: bool) {
     }
 }
 
+/// Ambient occlusion darkens only the sky's light, never the lights'.
+///
 /// [`occlusion_scene`] under a black sky and a shadowing sun renders alike with ambient occlusion
-/// and without: it darkens the sky's light alone, never the lights'. Its passes neither run nor
-/// take memory without a sky, under an orthographic projection, or at strength 0; with a sky,
-/// under perspective, they do.
+/// and without. Its passes neither run nor take memory without a sky, under an orthographic
+/// projection, or at strength 0. With a sky, under perspective, they do.
 fn ambient_occlusion_leaves_the_lights_alone() {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
@@ -8788,10 +9060,11 @@ fn ambient_occlusion_leaves_the_lights_alone() {
     let (viewpoint, draws) = (scene.viewpoint, &scene.draws);
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
-    // Past the frame that prefilters the sky, whose sun's buffer is the graph's.
+    // Renders past the frame that prefilters the sky, because that frame's sun's buffer is the
+    // graph's.
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, draws));
     let on = Some(AmbientOcclusion::default());
-    // A frame's, and what the graph's own images and buffers take.
+    // Renders a frame and returns what the graph's own images and buffers take.
     let frame = |renderer: &mut Renderer,
                  stores: &mut Stores,
                  ambient_occlusion: Option<AmbientOcclusion>,
@@ -8837,9 +9110,11 @@ fn ambient_occlusion_leaves_the_lights_alone() {
     shut_down(renderer);
 }
 
-/// The reflection tests' scene: three metal floor strips, rough as `roughness` says, normal-mapped
-/// by `normals` if given, under a red sphere, a green one and a blue panel. `mirrored` is the red
-/// sphere's middle in the floor's mirror; `open`, a point whose mirror sees sky alone.
+/// The reflection tests' scene.
+///
+/// Three metal floor strips, rough as `roughness` says and normal-mapped by `normals` if given, lie
+/// under a red sphere, a green one and a blue panel. `mirrored` is the red sphere's middle in the
+/// floor's mirror. `open` is a point whose mirror sees only sky.
 struct ReflectionScene {
     draws: Draws,
     viewpoint: Viewpoint,
@@ -8927,10 +9202,12 @@ fn reflection_scene(
     }
 }
 
-/// [`reflection_scene`] with reflections: the first frame, with no colors kept, renders as without;
-/// the next mirrors the red sphere, and the sky where the mirror sees sky alone. Against its
-/// reference. TAA and SMAA, whose blended colors are kept, still mirror the sphere, also after the
-/// camera moves past what SMAA's last frame kept.
+/// Reflections mirror what the view shows in [`reflection_scene`], against its reference.
+///
+/// The first frame, with no colors kept, renders as without reflections. The next mirrors the red
+/// sphere, and the sky where the mirror sees only sky. TAA and SMAA keep their blended colors, and
+/// still mirror the sphere. They do so also after the camera moves past what SMAA's last frame
+/// kept.
 fn reflections_mirror_what_the_view_shows() {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
@@ -8996,8 +9273,8 @@ fn reflections_mirror_what_the_view_shows() {
         r > g + 40 && r > b + 40,
         "antialiased by SMAA, the mirrored sphere shows [{r}, {g}, {b}], not red"
     );
-    // The camera moved farther than the sphere is wide: what a ray finds comes from where it
-    // showed the frame before.
+    // The camera moved farther than the sphere is wide. What a ray finds comes from where that
+    // point showed the frame before.
     let moved = Viewpoint {
         position: viewpoint.position + DVec3::new(0.6, 0.0, 0.0),
         ..viewpoint
@@ -9014,8 +9291,8 @@ fn reflections_mirror_what_the_view_shows() {
         r > g + 40 && r > b + 40,
         "the camera moved, the mirrored sphere shows [{r}, {g}, {b}], not red"
     );
-    // The sky twice as bright, the exposure an eighth: the mirrored sphere too a quarter as
-    // bright, as reflections take the kept colors, exposed, as they are.
+    // With the sky twice as bright and the exposure an eighth, the mirrored sphere is a quarter as
+    // bright too. Reflections take the kept colors as they are, exposed.
     let sky = stores.sky.expect("the scene's sky");
     stores.sky = Some(Sky {
         luminance: 2.0,
@@ -9046,9 +9323,11 @@ fn reflections_mirror_what_the_view_shows() {
     shut_down(renderer);
 }
 
-/// [`reflection_scene`] adapting at once from the exposure its kept colors were drawn at: the third
-/// frame, about 2 stops darker, mirrors the sphere as the settled frames do, the kept colors scaled
-/// by the exposure's change.
+/// Reflections follow an exposure's jump in [`reflection_scene`].
+///
+/// The exposure adapts at once from the one the kept colors were drawn at. The third frame, about 2
+/// stops darker, mirrors the sphere like the settled frames do. The kept colors are scaled by the
+/// exposure's change.
 fn reflections_follow_an_exposures_jump() {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
@@ -9097,9 +9376,11 @@ fn reflections_follow_an_exposures_jump() {
     shut_down(renderer);
 }
 
-/// [`reflection_scene`] under a sky of luminance 0, as an atmosphere's after sunset, lit by a sun
-/// alone, exposed at a half. The mirror shows the lit red sphere, though the sky's specular light
-/// that reflections replace is none; without reflections, next to nothing.
+/// Reflections mirror what lights light under a dark sky.
+///
+/// [`reflection_scene`] lies under a sky of luminance 0, like an atmosphere's after sunset. Only a
+/// sun lights it, exposed at a half. The mirror shows the lit red sphere, even though the sky's
+/// specular light that reflections replace is none. Without reflections, it shows next to nothing.
 fn reflections_mirror_what_lights_light_under_a_dark_sky() {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
@@ -9146,11 +9427,12 @@ fn reflections_mirror_what_lights_light_under_a_dark_sky() {
     shut_down(renderer);
 }
 
-/// [`reflection_scene`] renders alike with reflections and without:
-/// - every surface rougher than their roughness (strips 0.8, shapes 0.4 and 0.5, against 0.3),
-///   which take the sky's light alone;
-/// - under an orthographic projection, which they don't take;
-/// - without a sky, whose specular light they'd replace.
+/// [`reflection_scene`] renders alike with reflections and without in three cases.
+///
+/// - Every surface is rougher than their roughness (strips 0.8, shapes 0.4 and 0.5, against 0.3).
+///   Such surfaces take only the sky's light.
+/// - Under an orthographic projection, which reflections don't take.
+/// - Without a sky, whose specular light they'd replace.
 fn reflections_leave_what_they_dont_take_as_it_is() {
     const WIDTH: u32 = 96;
     const HEIGHT: u32 = 64;
@@ -9193,10 +9475,12 @@ fn reflections_leave_what_they_dont_take_as_it_is() {
     shut_down(renderer);
 }
 
-/// [`reflection_scene`]'s smooth strips, normal-mapped about 12° toward the camera, drawn each way
-/// the view draws: by meshlets into the visibility buffer, and by indices, alone and beside a ball
-/// cut into meshlets. The floor mirrors the red sphere where the mapped normal says, not where a
-/// flat mirror would: rays trace about the shading normal, not the depth's.
+/// Reflections mirror about the shading normal, not the depth's.
+///
+/// [`reflection_scene`]'s smooth strips are normal-mapped about 12° toward the camera. They're
+/// drawn each way the view draws: by meshlets into the visibility buffer, and by indices, alone and
+/// beside a ball cut into meshlets. The floor mirrors the red sphere where the mapped normal says,
+/// not where a flat mirror would.
 fn reflections_mirror_about_the_shading_normal() {
     mirror_about_the_shading_normal(false);
     if !CUT_MESHLETS.load(Ordering::Relaxed) {
@@ -9204,14 +9488,16 @@ fn reflections_mirror_about_the_shading_normal() {
     }
 }
 
-/// [`reflections_mirror_about_the_shading_normal`]'s check, its models cut as [`add_model`] cuts
-/// them, and, `beside_cut`, a ball cut into meshlets, high and to the right of what it checks.
+/// [`reflections_mirror_about_the_shading_normal`]'s check, with its models cut as [`add_model`]
+/// cuts them.
+///
+/// With `beside_cut`, a ball cut into meshlets is added high and to the right of what it checks.
 fn mirror_about_the_shading_normal(beside_cut: bool) {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 128;
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    // A Y of 100/255, as a normal map holds it, about -0.22: toward the square's -Y.
+    // A Y of 100/255 as a normal map holds it, about -0.22. It tilts toward the square's -Y.
     let pixels = [[128, 100, 255, 255]; 16];
     let texels = Texels::Map(Map::Normal);
     let added = (stores.textures).add("tilted", [4, 4], pixels.as_flattened(), texels);
@@ -9246,8 +9532,8 @@ fn mirror_about_the_shading_normal(beside_cut: bool) {
     // The first frame keeps the colors the second traces against.
     frame(Some(Reflections::default()));
     let with = frame(Some(Reflections::default()));
-    // The map's normal in the world, as shading.slang's `shading_normal` bends the floor's (+Y)
-    // along its tangent (+X) and bitangent (the square's +Y, -Z).
+    // The map's normal in the world. shading.slang's `shading_normal` bends the floor's normal
+    // (+Y) along its tangent (+X) and bitangent (the square's +Y, -Z).
     let mapped = Vec2::new(128.0, 100.0) / 255.0 * 2.0 - 1.0;
     let up = (1.0 - mapped.length_squared()).sqrt();
     let tilted = (Vec3::X * mapped.x - Vec3::Z * mapped.y + Vec3::Y * up).normalize();
@@ -9289,11 +9575,13 @@ fn mirror_about_the_shading_normal(beside_cut: bool) {
     shut_down(renderer);
 }
 
-/// [`reflection_scene`]'s blue panel in a rough strip's mirror, the reflection alone, 380 pixels
-/// across and 384: halvings of the first drop a column from 95, of the second none. The narrower
-/// view shows all 2 pixels further left, the mirror's middle too. Sampled as if levels that dropped
-/// columns still spanned the view, the blur would shift the narrower's right, more the farther
-/// right: 25 pixels here.
+/// Reflections blur in place at any view size.
+///
+/// The test shows only the reflection: [`reflection_scene`]'s blue panel in a rough strip's mirror,
+/// in views 380 and 384 pixels across. Halvings of 380 drop a column from 95, and halvings of 384
+/// drop none. The narrower view shows everything 2 pixels further left, the mirror's middle too.
+/// Sampled as if levels that dropped columns still spanned the view, the blur would shift the
+/// narrower view's mirror right, more the farther right: 25 pixels here.
 fn reflections_blur_in_place_at_any_view_size() {
     const HEIGHT: u32 = 256;
     // Where the panel's mirror centers across in the view's right half, weighed by how much bluer
@@ -9335,9 +9623,13 @@ fn reflections_blur_in_place_at_any_view_size() {
     );
 }
 
-/// The blur tests' scene, for a view 380 by 256: a metal floor, rough as `roughness` says, before
-/// an unlit wall of `wall` 9 units ahead, and an unlit square of `color` facing the camera, `size`
-/// across and up from `at`, which looks on from 1.2 up, as over [`reflection_scene`]'s.
+/// The blur tests' scene, for a view 380 by 256.
+///
+/// - A metal floor, rough as `roughness` says.
+/// - An unlit wall of `wall`, 9 units ahead.
+/// - An unlit square of `color` facing the camera, `size` across and up from `at`.
+///
+/// The camera looks on from 1.2 up, like over [`reflection_scene`]'s.
 fn backdrop_scene(
     stores: &mut Stores,
     roughness: f32,
@@ -9392,8 +9684,10 @@ fn backdrop_scene(
     (draws, viewpoint)
 }
 
-/// Renders a frame of `draws` from `viewpoint` keeping the view's colors, and then the reflection
-/// alone, traced against them, as linear light: as shading takes it, or as traced (`channel`).
+/// Renders only the reflection of `draws` from `viewpoint`, as linear light.
+///
+/// A first frame keeps the view's colors, and the reflection is traced against them. `channel`
+/// picks the reflection as shading takes it, or as traced.
 fn reflection_alone(
     renderer: &mut Renderer,
     stores: &mut Stores,
@@ -9417,12 +9711,16 @@ fn reflection_alone(
         .collect()
 }
 
-/// [`backdrop_scene`]'s white bar, 0.1 wide and 1.5 up, before a black wall, in the floor's mirror
-/// as the camera steps right 2 pixels at a time over 16: on a rough floor, the reflection alone, the
-/// mirror's middle moves each step as a smooth floor's does. Levels of 2 by 2 means would hold it at
-/// a coarse texel's middle, then jump it to the next: a grid the reflection steps across as the view
-/// moves. A blur as wide as each pixel's own lobe, which varies, can hold it a pixel off a smooth
-/// floor's, as it does here, where it blurs about 14 pixels.
+/// A rough reflection slides with the view.
+///
+/// [`backdrop_scene`]'s white bar, 0.1 wide and 1.5 up, stands before a black wall. The camera
+/// steps right 2 pixels at a time over 16. In only the reflection on a rough floor, the mirror's
+/// middle moves each step like a smooth floor's does.
+///
+/// Levels of 2 by 2 means would hold the middle at a coarse texel's middle, then jump it to the
+/// next. That makes a grid the reflection steps across as the view moves. A blur as wide as each
+/// pixel's own lobe, which varies, can hold the middle a pixel off a smooth floor's. It does here,
+/// where it blurs about 14 pixels.
 fn a_rough_reflection_slides_with_the_view() {
     const WIDTH: u32 = 380;
     const HEIGHT: u32 = 256;
@@ -9453,8 +9751,8 @@ fn a_rough_reflection_slides_with_the_view() {
         }
         sum / weight
     };
-    // Two pixels at the bar's mirror, about 7.8 units off, where a unit a unit away is 128 /
-    // tan(30°) pixels.
+    // Two pixels at the bar's mirror, about 7.8 units off. A unit a unit away is 128 / tan(30°)
+    // pixels.
     let step = 2.0 * 7.8 / (128.0 / math::libm::tanf(PI / 6.0));
     let centers: Vec<_> = (0..8)
         .map(|k| {
@@ -9482,12 +9780,16 @@ fn a_rough_reflection_slides_with_the_view() {
     shut_down(renderer);
 }
 
-/// A metal ball 0.5 rough, 86 pixels across, beside a white unlit ball 0.5 off, over
-/// [`backdrop_scene`]'s floor, too rough to reflect, and black wall, as the view turns right 2
-/// pixels at a time over 64: the reflection alone, the white ball's light on the metal one neither
-/// brightens and dims nor wanders over it, past a steady drift as perspective stretches the view's
-/// sides. A flat mirror's blur, 3 times as wide on this ball, read levels whose texels span a
-/// third of it, and swam as it moved under them.
+/// A rough ball's reflection holds still as the view turns.
+///
+/// A metal ball 0.5 rough, 86 pixels across, sits beside a white unlit ball 0.5 off. Both are over
+/// [`backdrop_scene`]'s floor, too rough to reflect, and black wall. The view turns right 2 pixels
+/// at a time over 64. In only the reflection, the white ball's light on the metal one neither
+/// brightens and dims nor wanders over it. A steady drift, as perspective stretches the view's
+/// sides, is allowed.
+///
+/// A flat mirror's blur, 3 times as wide on this ball, read levels whose texels span a third of
+/// the ball. The blur swam as the ball moved under them.
 fn a_rough_balls_reflection_holds_still_as_the_view_turns() {
     const WIDTH: u32 = 380;
     const HEIGHT: u32 = 256;
@@ -9499,7 +9801,7 @@ fn a_rough_balls_reflection_holds_still_as_the_view_turns() {
     // The backdrop's square, small and as black as the wall.
     let (at, size) = (Vec3::new(0.0, 0.0, -4.0), Vec2::splat(0.1));
     let (mut draws, viewpoint) = backdrop_scene(&mut stores, 0.7, black, at, size, black);
-    // A dark sky: the white ball's light alone, not the floor's too.
+    // A dark sky, so only the white ball's light shows, not the floor's too.
     let sky = stores.sky.expect("the scene's sky");
     stores.sky = Some(Sky {
         luminance: 0.0,
@@ -9523,7 +9825,7 @@ fn a_rough_balls_reflection_holds_still_as_the_view_turns() {
         draws.push_draw(Mat4::from_translation(center + Vec3::X * x), &draw, 0);
     }
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    // Two pixels at the view's middle, where a unit a unit away is 128 / tan(30°) pixels.
+    // Two pixels at the view's middle. There a unit a unit away is 128 / tan(30°) pixels.
     let step = 2.0 * math::libm::tanf(PI / 6.0) / 128.0;
     let seen: Vec<_> = (0..STEPS)
         .map(|k| {
@@ -9550,14 +9852,14 @@ fn a_rough_balls_reflection_holds_still_as_the_view_turns() {
             (light, across / light - middle)
         })
         .collect();
-    // How far the values stray, at most, from the parabola that fits them best over the steps: a
-    // swim's cycles, which a steady drift doesn't have.
+    // How far the values stray, at most, from the parabola that fits them best over the steps.
+    // That measures a swim's cycles, which a steady drift doesn't have.
     let stray = |values: &[f32]| {
         let middle = (STEPS - 1) as f32 / 2.0;
         let xs = || (0..STEPS).map(|k| k as f32 - middle);
         let mean_square = xs().map(|x| x * x).sum::<f32>() / STEPS as f32;
-        // 1, x and x² less its mean are orthogonal over steps even about the middle: each fits
-        // apart.
+        // 1, x and x² less its mean are orthogonal over steps even about the middle, so each one
+        // fits apart.
         let basis = |x: f32| [1.0, x, x * x - mean_square];
         let fit: [f32; 3] = std::array::from_fn(|i| {
             let (along, squares) = xs()
@@ -9588,10 +9890,13 @@ fn a_rough_balls_reflection_holds_still_as_the_view_turns() {
     shut_down(renderer);
 }
 
-/// [`backdrop_scene`]'s rough floor mirroring the wall beside a post 0.6 wide, as blue as the wall,
-/// whose own rays turn back toward the view and find nothing: the reflection alone shows the wall's
-/// mirror as bright 3 pixels beside the post as 60 pixels further off. Blurring in the post's
-/// pixels, of another surface, would dim it beside the post by their trust of 0.
+/// A rough reflection takes in only its own surface.
+///
+/// [`backdrop_scene`]'s rough floor mirrors the wall beside a post 0.6 wide, as blue as the wall.
+/// The post's own rays turn back toward the view and find nothing. Only the reflection is shown.
+/// It shows the wall's mirror as bright 3 pixels beside the post as 60 pixels further off.
+/// Blurring in the post's pixels, of another surface, would dim the mirror beside the post by
+/// their trust of 0.
 fn a_rough_reflection_takes_in_its_own_surface_alone() {
     const WIDTH: u32 = 380;
     const HEIGHT: u32 = 256;
@@ -9621,9 +9926,11 @@ fn a_rough_reflection_takes_in_its_own_surface_alone() {
     shut_down(renderer);
 }
 
-/// [`backdrop_scene`]'s floor and wall in the normals reflections trace from, the visibility
-/// buffer's or the model shaders', shown as [`Channel::Normal`] shows a normal: up, and toward the
-/// view. Shown as light, the axes of 0 would be black.
+/// Normals images show like normals.
+///
+/// [`backdrop_scene`]'s floor and wall show in the normals reflections trace from, the visibility
+/// buffer's or the model shaders'. They show like [`Channel::Normal`] shows a normal: up, and
+/// toward the view. Shown as light, the axes of 0 would be black.
 fn normals_images_show_as_normals() {
     const WIDTH: u32 = 96;
     const HEIGHT: u32 = 64;
@@ -9639,7 +9946,7 @@ fn normals_images_show_as_normals() {
     } else {
         "opaque normals"
     };
-    // The first frame keeps the colors the second traces against, which makes the normals.
+    // The first frame keeps the colors the second traces against. The tracing makes the normals.
     for show in [None, Some(Show::Image(name))] {
         let data = RenderData {
             reflections: Some(Reflections::default()),
@@ -9662,10 +9969,12 @@ fn normals_images_show_as_normals() {
     shut_down(renderer);
 }
 
-/// [`backdrop_scene`]'s floor and wall under two balls 0.5 in radius, the right one drawn mirrored,
-/// in the depth of what's opaque and of its back faces, as [`Show::Image`] shows depth: at each
-/// ball's middle, as far as its front and its back. The floor and wall hide nothing facing away, so
-/// they have no back depth.
+/// The back depth holds closed meshes' far sides.
+///
+/// [`backdrop_scene`]'s floor and wall lie under two balls 0.5 in radius, the right one drawn
+/// mirrored. They show in the depth of what's opaque and of its back faces, like [`Show::Image`]
+/// shows depth. At each ball's middle, the depths are as far as its front and its back. The floor
+/// and wall hide nothing facing away, so they have no back depth.
 fn the_back_depth_holds_closed_meshes_far_sides() {
     const WIDTH: u32 = 96;
     const HEIGHT: u32 = 64;
@@ -9690,7 +9999,8 @@ fn the_back_depth_holds_closed_meshes_far_sides() {
         draws.push_draw(transform, &draw, 0);
     }
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    // The first frame keeps the colors the second traces against, which draws the back faces.
+    // The first frame keeps the colors the second traces against. The tracing frame draws the back
+    // faces.
     let mut shown = |name| {
         for show in [None, Some(Show::Image(name))] {
             let data = RenderData {
@@ -9741,9 +10051,12 @@ fn the_back_depth_holds_closed_meshes_far_sides() {
     shut_down(renderer);
 }
 
-/// [`a_rough_reflection_slides_with_the_view`]'s white bar, in a floor of roughness 0.4's mirror:
-/// as traced, about as wide as the bar shows (3 pixels); as shading blurs it, several times wider.
-/// Counted along the row through the mirror's middle, the pixels over a tenth of its brightest.
+/// The traced reflection is unblurred.
+///
+/// [`a_rough_reflection_slides_with_the_view`]'s white bar shows in the mirror of a floor of
+/// roughness 0.4. As traced, its mirror is about as wide as the bar shows (3 pixels). As shading
+/// blurs it, the mirror is several times wider. Width counts the pixels over a tenth of the
+/// brightest, along the row through the mirror's middle.
 fn the_traced_reflection_is_unblurred() {
     const WIDTH: u32 = 380;
     const HEIGHT: u32 = 256;
@@ -9785,10 +10098,12 @@ const BALL_VIEW: [u32; 2] = [380, 256];
 /// The ball tests' red ball's color.
 const BALL_RED: Vec4 = Vec4::new(0.8, 0.1, 0.1, 1.0);
 
-/// [`backdrop_scene`]'s floor, 0.05 rough, and gray wall, under unlit balls, each of a radius,
-/// resting on the floor at a point, and of a color; double-sided if `double_sided`. Rendered
-/// settled, then the frame keeping the colors the trace reads: returns, as 8-bit frames, the traced
-/// reflection and the rays' outcomes ([`Channel::ReflectionRays`]), and the view.
+/// Renders unlit balls on [`backdrop_scene`]'s floor, 0.05 rough, before its gray wall.
+///
+/// Each ball has a radius, a point it rests on the floor at, and a color. The balls are
+/// double-sided if `double_sided`. The scene is rendered settled, then the frame keeping the colors
+/// the trace reads. Returns, as 8-bit frames, the traced reflection and the rays' outcomes
+/// ([`Channel::ReflectionRays`]), and the view.
 fn ball_on_mirror(balls: &[(f32, Vec3, Vec4)], double_sided: bool) -> ([Vec<u8>; 2], Viewpoint) {
     let mut renderer = renderer(BALL_VIEW[0], BALL_VIEW[1]);
     let mut stores = Stores::default();
@@ -9824,13 +10139,18 @@ fn ball_on_mirror(balls: &[(f32, Vec3, Vec4)], double_sided: bool) -> ([Vec<u8>;
     (shown, viewpoint)
 }
 
-/// [`ball_on_mirror`]'s ball, 1 in radius: below where it touches the floor, the floor mirrors its
-/// underside, which the view doesn't show, as a whole disc. Down the column through its middle, 20
-/// pixels from the first whose ray leaves its own surface are trusted over 0.9 and red. Across 60
-/// columns, the row where the red starts steps at most 2 pixels. Rays passing more than the
-/// thickness behind its front were dropped, in rings and spikes stepping 6. Fewer than 1 in 1,000
-/// of the floor's rays take their last step; 64 steps left 8. A double-sided ball, which may be
-/// open, is taken to be that thick, and drops some.
+/// A ball's hidden side shows in the floor.
+///
+/// Below where [`ball_on_mirror`]'s ball, 1 in radius, touches the floor, the floor mirrors its
+/// underside as a whole disc. The view doesn't show that underside.
+///
+/// - Down the column through its middle, 20 pixels from the first whose ray leaves its own surface
+///   are trusted over 0.9 and red.
+/// - Across 60 columns, the row where the red starts steps at most 2 pixels. Rays passing more than
+///   the thickness behind its front were dropped, in rings and spikes stepping 6.
+/// - Fewer than 1 in 1,000 of the floor's rays take their last step. 64 steps left 8.
+///
+/// A double-sided ball may be open. It is taken to be that thick, and drops some.
 fn a_balls_hidden_side_shows_in_the_floor() {
     let [width, height] = BALL_VIEW;
     for double_sided in [false, true] {
@@ -9838,7 +10158,7 @@ fn a_balls_hidden_side_shows_in_the_floor() {
             ball_on_mirror(&[(1.0, Vec3::ZERO, BALL_RED)], double_sided);
         let at = |image: &[u8], x, y| pixel_at(image, width, [x, y]);
         let [middle, center] = pixel_of(viewpoint, BALL_VIEW, Vec3::Y);
-        // The first row below the ball in column `x`: unlit, it shows no rays.
+        // The first row below the ball in column `x`. The ball is unlit, so it shows no rays.
         let below = |x| (center..height).find(|&y| at(&rays, x, y)[..3] != [0; 3]);
         let below = |x| below(x).expect("the floor below the ball");
         let own = [255, 255, 0];
@@ -9893,10 +10213,13 @@ fn rays_go_on_past_what_they_pass_behind() {
     );
 }
 
-/// [`ball_on_mirror`]'s red ball, 0.5 in radius, before a green one it partly hides. Floor rays
-/// passing behind the red ball come into the green one at the red one's outline, and take the green
-/// one's colors: 16 pixels mix the two, a pixel a row where their mirrors meet, as a filtered edge
-/// does. They took the outline's colors, about half red, in bands up to 4 wide: 289 pixels.
+/// A ray into a ball's outline takes that ball's colors.
+///
+/// [`ball_on_mirror`]'s red ball, 0.5 in radius, partly hides a green one behind it. Floor rays
+/// passing behind the red ball come into the green one at the red one's outline. They take the
+/// green one's colors. 16 pixels mix the two, a pixel a row where their mirrors meet, like a
+/// filtered edge does. Such rays used to take the outline's colors, about half red, in bands up to
+/// 4 wide: 289 pixels.
 fn a_ray_into_a_balls_outline_takes_its_colors() {
     let green = Vec4::new(0.1, 0.8, 0.1, 1.0);
     let balls = [
@@ -9914,11 +10237,16 @@ fn a_ray_into_a_balls_outline_takes_its_colors() {
     assert!(mixed < 50, "{mixed} pixels mix the balls' colors");
 }
 
-/// [`backdrop_scene`]'s smooth floor's rays, as [`Channel::ReflectionRays`] colors them. Green: one
-/// to the wall, found and trusted. Navy: one passing under a square standing over the floor, then
-/// behind it, which no back face bounds, past its thickness: it goes on, and the wall where it
-/// lands is behind the square, so it passes its reach. Blue: one from near the camera, over the
-/// wall, out of the view.
+/// Reflection rays tell why a ray misses.
+///
+/// [`backdrop_scene`]'s smooth floor's rays are colored like [`Channel::ReflectionRays`] colors
+/// them.
+///
+/// - Green: a ray to the wall, found and trusted.
+/// - Navy: a ray passing under a square standing over the floor, then behind it, past its
+///   thickness. No back face bounds the square. The ray goes on. The wall where it lands is behind
+///   the square, so the ray passes its reach.
+/// - Blue: a ray from near the camera, over the wall, out of the view.
 fn reflection_rays_tell_why_a_ray_misses() {
     const WIDTH: u32 = 380;
     const HEIGHT: u32 = 256;
@@ -9939,7 +10267,8 @@ fn reflection_rays_tell_why_a_ray_misses() {
         render_without_ui(&mut renderer, data);
     }
     let shown = frame_pixels(&mut renderer);
-    // The floor where it mirrors the wall 2 up, and the point under the square; and near the camera.
+    // The floor where it mirrors the wall 2 up, the point under the square, and a point near the
+    // camera.
     let pixel = |at| pixel_at(&shown, WIDTH, pixel_of(viewpoint, [WIDTH, HEIGHT], at));
     let wall = pixel(Vec3::new(-3.0, -2.0, -5.0));
     let behind = pixel(Vec3::new(0.0, -0.6, -1.0));
@@ -9952,10 +10281,16 @@ fn reflection_rays_tell_why_a_ray_misses() {
     shut_down(renderer);
 }
 
-/// Squares under a sky of 0.5, occlusion maps of a half: diffuse darkened by the half, specular by
-/// Lagarde and de Rousiers' specular occlusion, of the way to the eye and the roughness. A rough
-/// dielectric darkens by a half; a smooth metal head-on, less; grazing, more. A smooth dielectric
-/// mixes the two by its reflected share, `f`, which a black one without a map shows.
+/// Specular occlusion dims the sky's reflection by the way to the eye.
+///
+/// Squares lie under a sky of 0.5, with occlusion maps of a half. Diffuse darkens by the half.
+/// Specular darkens by Lagarde and de Rousiers' specular occlusion, of the way to the eye and the
+/// roughness.
+///
+/// - A rough dielectric darkens by a half.
+/// - A smooth metal head-on darkens less, and grazing darkens more.
+/// - A smooth dielectric mixes the two by its reflected share, `f`. A black one without a map
+///   shows `f`.
 fn specular_occlusion_dims_the_skys_reflection_by_the_way_to_the_eye() {
     const SIDE: u32 = 16;
     const SQUARES: u32 = 5;
@@ -9991,7 +10326,8 @@ fn specular_occlusion_dims_the_skys_reflection_by_the_way_to_the_eye() {
         occlusion_texture: half,
         ..Material::default()
     };
-    // Turned about X to face the view at a cosine of a quarter, its height on screen a quarter.
+    // Turned about X to face the view at a cosine of a quarter, so its height on screen is a
+    // quarter.
     let grazing = 0.25_f32;
     let turned = Quat::from_rotation_x(math::libm::acosf(grazing));
     let black = Material {
@@ -10018,7 +10354,8 @@ fn specular_occlusion_dims_the_skys_reflection_by_the_way_to_the_eye() {
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
     let frame = frame_pixels(&mut renderer);
-    // The shader's, in f64: a smooth surface is as rough as the least roughness shading takes.
+    // The shader's specular occlusion, in f64. A smooth surface is as rough as the least roughness
+    // shading takes.
     let occlusion = 128.0 / 255.0;
     let specular = |n_dot_v: f64, roughness: f64| {
         let alpha = roughness * roughness;
@@ -10057,10 +10394,12 @@ fn specular_occlusion_dims_the_skys_reflection_by_the_way_to_the_eye() {
     shut_down(renderer);
 }
 
-/// Squares through a frame that would otherwise antialias, bloom and vignette, each showing a part
-/// of shading, as bytes over 255, or an image the frame makes, black where nothing drew and for an
-/// image it doesn't make. A frame of light after matches one before within 1: it's at TAA's next
-/// offset, as showing frames resolve none, and lavapipe rounds some meshlet pixels otherwise there.
+/// Squares show a part of shading or an image the frame makes, in place of light.
+///
+/// The frame would otherwise antialias, bloom and vignette. A part of shading shows as bytes
+/// over 255. A shown image is black where nothing drew, and black for an image the frame doesn't
+/// make. A frame of light after matches one before within 1. That frame is at TAA's next offset,
+/// because showing frames resolve none, and lavapipe rounds some meshlet pixels otherwise there.
 fn views_show_parts_of_shading_and_images_in_place_of_light() {
     const SIDE: u32 = 16;
     const SQUARES: u32 = 3;
@@ -10149,7 +10488,7 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
     let value = |value: f32| (value * 255.0).round() as u8;
     let encoded_color = [encoded(0.5), encoded(0.25), encoded(1.0)];
     let up = [128, 128, 255];
-    // The unlit square, the second, shows its base color alone.
+    // The second square, the unlit one, shows only its base color.
     let parts = [
         (
             Channel::BaseColor,
@@ -10205,8 +10544,8 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
         "the IDs show as {colors:?}"
     );
     assert_eq!(above(&ids), [0, 0, 0, 255], "where no ID drew");
-    // Images of the passes after the view's, drawn without antialiasing, at the middle square,
-    // which the vignette leaves bright.
+    // Images of the passes after the view's, drawn without antialiasing, at the middle square.
+    // The vignette leaves the middle square bright.
     for name in ["bloom 1", "view lensed"] {
         let shown = frame(Some(Show::Image(name)));
         let got = square(&shown, 1);
@@ -10237,8 +10576,9 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
             "the light shows again at {at:?} as {got:?}, not {was:?}"
         );
     }
-    // The images a show finds, each name once: showing an image, the game's frame's but the show's
-    // own; showing shading, none after the view's passes; antialiased, none of antialiasing's.
+    // The images a show finds, each name once. Showing an image finds the game's frame's images
+    // except the show's own. Showing shading finds none after the view's passes. An antialiased
+    // frame finds none of antialiasing's.
     let mut listed = |show, antialiasing| {
         let data = RenderData {
             show,
@@ -10415,10 +10755,12 @@ fn the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect() {
     shut_down(renderer);
 }
 
-/// A mirror-smooth ball 8 pixels across, lit from the view, reflects about the same light wherever
-/// it falls within a pixel: its roughness widens by how far its normal turns across each pixel, so
-/// its highlight, unwidened far narrower than a pixel, spreads over pixels rather than lighting
-/// one only where its center hits the highlight.
+/// A mirror-smooth ball reflects about the same light wherever it falls within a pixel.
+///
+/// The ball is 8 pixels across and lit from the view. Its roughness widens by how far its normal
+/// turns across each pixel. Unwidened, its highlight is far narrower than a pixel. Widened, the
+/// highlight spreads over pixels, rather than lighting one pixel only where the pixel's center hits
+/// the highlight.
 fn a_small_smooth_balls_highlight_holds_as_it_moves_within_a_pixel() {
     const SIZE: u32 = 32;
     let mut renderer = renderer(SIZE, SIZE);
@@ -10478,8 +10820,10 @@ fn a_small_smooth_balls_highlight_holds_as_it_moves_within_a_pixel() {
 }
 
 /// A masked texture of scattered leaves covers about the same share of its square at 8 pixels
-/// across as at 64, its texels': its levels' alpha is scaled to keep the share at the cutoff,
-/// where averaged alpha would fall under it and draw almost nothing.
+/// across as at 64, its size in texels.
+///
+/// Its levels' alpha is scaled to keep the share at the cutoff. Averaged alpha would fall under the
+/// cutoff and draw almost nothing.
 fn a_masked_textures_coverage_holds_as_it_shrinks() {
     const SIZE: u32 = 64;
     let mut renderer = renderer(SIZE, SIZE);
@@ -10541,11 +10885,12 @@ fn a_masked_textures_coverage_holds_as_it_shrinks() {
     shut_down(renderer);
 }
 
-/// A bumpy plane's highlight, lit and seen head on, keeps its brightness at 16 pixels across, its
-/// normal map's fifth level, as at 256, its first: the surface map's levels are widened by the
-/// normals' spread under each texel ([`gg_renderer::widen_by_normals`]). Unwidened, the averaged
-/// normals are flat and the small plane's highlight several times brighter. Seen orthographically,
-/// only the levels differ.
+/// A bumpy plane's highlight keeps its brightness at 16 pixels across as at 256.
+///
+/// The plane is lit and seen head on. 16 pixels is its normal map's fifth level, and 256 its first.
+/// The surface map's levels are widened by the normals' spread under each texel
+/// ([`gg_renderer::widen_by_normals`]). Unwidened, the averaged normals are flat, and the small
+/// plane's highlight is several times brighter. Seen orthographically, only the levels differ.
 fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
     const SIZE: u32 = 256;
     let mut renderer = renderer(SIZE, SIZE);
@@ -10630,9 +10975,11 @@ fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
     shut_down(renderer);
 }
 
-/// KHR_materials_pbrSpecularGlossiness shades as its metallic-roughness equal: diffuse times 1 less
-/// the specular's strongest channel, roughness 1 less glossiness, a map's sRGB specular and alpha
-/// glossiness as factors.
+/// KHR_materials_pbrSpecularGlossiness shades like its metallic-roughness equal.
+///
+/// - Diffuse is multiplied by 1 less the specular's strongest channel.
+/// - Roughness is 1 less glossiness.
+/// - A map's sRGB specular and alpha glossiness act as factors.
 fn specular_glossiness_shades_as_its_metallic_roughness_equal() {
     const SIDE: u32 = 40;
     const SPHERES: u32 = 5;
@@ -10757,10 +11104,15 @@ fn specular_glossiness_shades_as_its_metallic_roughness_equal() {
     shut_down(renderer);
 }
 
-/// A sky's sun lights once, as a light of what it adds over the sky round it: a floor under a
-/// plate shows as under the sunless sky lit by that light, the plate's shadow falling away from the
-/// sun. A directional light shining another way gives way to it; without one, the sun casts no
-/// shadow. Alike for a sun past 10⁷ cd/m² and one a thousandth as bright, found by contrast alone.
+/// A sky's sun lights once, as a light of what it adds over the sky round it.
+///
+/// - A floor under a plate shows as under the sunless sky lit by that light. The plate's shadow
+///   falls away from the sun.
+/// - A directional light shining another way gives way to the sun.
+/// - Without a directional light, the sun casts no shadow.
+///
+/// This holds alike for a sun past 10⁷ cd/m² and one a thousandth as bright. Both are found only
+/// by contrast.
 fn a_skys_sun_lights_once() {
     const SIZE: u32 = 64;
     const SKY: [u32; 2] = [512, 256];
@@ -10771,8 +11123,8 @@ fn a_skys_sun_lights_once() {
     let viewport = filling([SIZE, SIZE]);
     // The floor's pixel at `x`, `z` from the origin, the view's center.
     let at = |x: f32, z: f32| [(32.0 + 8.0 * x) as u32, (32.0 + 8.0 * z) as u32];
-    // The texel's 6,260, over about 7.2 × 10⁻⁵ sr, lights the floor more than the sky's 0.1; the
-    // sky's light keeps it to that 0.1.
+    // The texel's 6,260, over about 7.2 × 10⁻⁵ sr, lights the floor more than the sky's 0.1. The
+    // sky's light keeps the texel to that 0.1.
     let texel = |sun: bool| {
         move |x, y| {
             if sun && [x, y] == SUN {
@@ -10783,15 +11135,15 @@ fn a_skys_sun_lights_once() {
         }
     };
     let sky = sky_texture(&mut stores.textures, SKY, texel(true));
-    // Toward the sun's texel's center, as the image maps ways, 61° up and along +X; and the solid
-    // angle the texel covers.
+    // The way toward the sun's texel's center, as the image maps ways: 61° up and along +X. Then
+    // the solid angle the texel covers.
     let across = ((SUN[0] as f32 + 0.5) / SKY[0] as f32 - 0.5) * 2.0 * PI;
     let down = (SUN[1] as f32 + 0.5) / SKY[1] as f32 * PI;
     let (sin, cos) = (math::libm::sinf, math::libm::cosf);
     let to_sun = Vec3::new(cos(across) * sin(down), cos(down), sin(across) * sin(down));
     let solid_angle = 2.0 * PI * PI / (SKY[0] * SKY[1]) as f32 * sin(down);
-    // A floor, and a unit plate 2 above its middle: the sun shadows the floor about a unit along
-    // -X, the other light a unit along -Z.
+    // A floor, and a unit plate 2 above its middle. The sun shadows the floor about a unit along
+    // -X, and the other light a unit along -Z.
     let square = model_square(&mut stores.meshes);
     let white = Material {
         color: Vec4::ONE,
@@ -10873,17 +11225,19 @@ fn a_skys_sun_lights_once() {
     shut_down(renderer);
 }
 
-/// A cloud's lit edge, 20 times the sky round it, isn't a sun: the sky's light keeps it whole, and
-/// a directional light lights as given, the cloud adding to it.
+/// A cloud's lit edge, 20 times the sky round it, isn't a sun.
+///
+/// The sky's light keeps the cloud whole. A directional light lights as given, and the cloud adds
+/// to it.
 fn a_skys_bright_cloud_isnt_its_sun() {
     const SIZE: u32 = 8;
     const SKY: [u32; 2] = [512, 256];
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
     let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 1.0, 10.0);
-    // 16 texels square round (256, 64), 45° up: its middle 20 times the sky, the rest 19, so the
-    // middle is the brightest texel and the 4° round it, which a sun would take, most of the cloud.
-    // It adds about a tenth to the sky's light on the floor.
+    // A cloud 16 texels square round (256, 64), 45° up. Its middle is 20 times the sky and the rest
+    // 19, so the middle is the brightest texel. The 4° round it, which a sun would take, is most of
+    // the cloud. The cloud adds about a tenth to the sky's light on the floor.
     let texel = |cloud: bool| {
         move |x: u32, y: u32| {
             if cloud && (248..264).contains(&x) && (56..72).contains(&y) {
@@ -10944,17 +11298,18 @@ fn a_skys_bright_cloud_isnt_its_sun() {
     shut_down(renderer);
 }
 
-/// An image sky turned a quarter turn shows and lights as one whose image is turned in its texels:
-/// behind the world, by the light from all around, and by its sun, which shadows. A turn relights
-/// in the frame it's made, the sun held while it's searched for again.
+/// An image sky turned a quarter turn shows and lights like a sky whose texels are turned.
+///
+/// That holds behind the world, in the light from all around, and in its sun's light, which
+/// shadows. A turn relights in the frame it's made. The sun is held while it's searched for again.
 fn a_turned_sky_shows_and_lights_as_its_image_turned() {
     const SIZE: u32 = 64;
     const SKY: [u32; 2] = [512, 256];
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
-    // A sun 61° up toward +X, as `a_skys_sun_lights_once`'s, and a brighter quarter from +Z to -X,
-    // not a sun. Each texel shows the one `shift` along: at 128, a quarter turn counterclockwise
-    // seen from above, the sun toward -Z.
+    // A sun 61° up toward +X, like `a_skys_sun_lights_once`'s, and a brighter quarter from +Z to
+    // -X that isn't a sun. Each texel shows the one `shift` along. A shift of 128 is a quarter turn
+    // counterclockwise seen from above, with the sun toward -Z.
     let texel = |shift: u32| {
         move |x: u32, y: u32| {
             let x = (x + shift) % SKY[0];
@@ -10967,8 +11322,8 @@ fn a_turned_sky_shows_and_lights_as_its_image_turned() {
             }
         }
     };
-    // A floor, a unit plate 2 above its middle, and a ball to its left, lit by the sky alone: a
-    // directional light gives way to the sun, which shadows as far as it would.
+    // A floor, a unit plate 2 above its middle, and a ball to its left, lit only by the sky. A
+    // directional light gives way to the sun, and the sun shadows as far as it would.
     let square = model_square(&mut stores.meshes);
     let ball = sphere(&mut stores.meshes, 0.5, 24, 48);
     let white = Material {
@@ -11049,9 +11404,10 @@ fn a_turned_sky_shows_and_lights_as_its_image_turned() {
     shut_down(renderer);
 }
 
-/// The share of light `fog` lets through from `distance` along `way` (`None`: infinitely far), by
-/// 100,000 midpoints in doubles: an unbounded way up ends at e^-40 of the start's density, one down
-/// never. At least what its opacity leaves.
+/// The share of light `fog` lets through from `distance` along `way` (`None`: infinitely far).
+///
+/// It sums 100,000 midpoints in doubles. An unbounded way up ends at e^-40 of the start's density,
+/// and an unbounded way down never ends. The share is at least what the fog's opacity leaves.
 fn fog_through(fog: &Fog, origin: Vec3, way: Vec3, distance: Option<f32>) -> f32 {
     let (falloff, start) = (f64::from(fog.falloff), f64::from(fog.start));
     let least = 1.0 - fog.opacity;
@@ -11120,9 +11476,11 @@ impl Patch {
     }
 }
 
-/// Asserts each of `pixels` shows the `patches` its way meets over the clear color, fogged by
-/// [`fog_through`] and lit by the fog's luminance and `sun`'s Henyey-Greenstein lobe, within 2 a
-/// channel. `sun`: illuminance and the way toward it.
+/// Asserts each of `pixels` shows the `patches` its way meets over the clear color, within 2 a
+/// channel.
+///
+/// The patches are fogged by [`fog_through`] and lit by the fog's luminance and `sun`'s
+/// Henyey-Greenstein lobe. `sun` holds the illuminance and the way toward the sun.
 fn assert_fogged(
     frame: &[u8],
     size: [u32; 2],
@@ -11206,10 +11564,17 @@ fn fogged_frame(
     frame_pixels(renderer)
 }
 
-/// Height fog, lit by its luminance and a sun's lobe, dims and lights each pixel as a numeric
-/// integral says: quads before and past a black wall; fog starting past it; looking up and down;
-/// orthographic; nothing opaque, the canvas unfogged; antialiased; and from 100 units above, at
-/// e^-100 of the floor's density.
+/// Height fog dims and lights each pixel as a numeric integral says.
+///
+/// The fog is lit by its luminance and a sun's lobe. The cases:
+///
+/// - quads before and past a black wall;
+/// - fog starting past the wall;
+/// - looking up and down;
+/// - orthographic;
+/// - nothing opaque, with the canvas unfogged;
+/// - antialiased;
+/// - from 100 units above, at e^-100 of the floor's density.
 fn fog_dims_and_lights_as_its_integral_says() {
     const SIZE: [u32; 2] = [64, 48];
     /// What's drawn on the engine's quad, across.
@@ -11265,8 +11630,8 @@ fn fog_dims_and_lights_as_its_integral_says() {
     let patches: Vec<Patch> = (quads.iter().zip(colors))
         .map(|(&at, color)| Patch::facing(at, SIDE, color))
         .collect();
-    // `models`, the quads and, if `particle`, a particle born alike each frame, so it draws after a
-    // frame without it.
+    // Draws `models`, the quads and, if `particle`, a particle. The particle is born alike each
+    // frame, so it draws after a frame without it.
     let drawn = |stores: &mut Stores, models: &[Mat4], particle: bool| {
         let mut draws = Draws::default();
         for &placed in models {
@@ -11403,7 +11768,8 @@ fn fog_dims_and_lights_as_its_integral_says() {
     }
     let frame = frame_pixels(&mut renderer);
     assert_fogged(&frame, SIZE, &looking, &sunlit, sunlight, &walled, &flat);
-    // Orthographic, looking a little up out of the fog; no particle, which faces the view.
+    // Orthographic, looking a little up out of the fog. No particle, because a particle faces the
+    // view.
     let orthographic = Viewpoint {
         rotation: Quat::from_rotation_x(0.3),
         projection: Projection::Orthographic {
@@ -11435,7 +11801,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
         flat_walled,
         &pixels,
     );
-    // Nothing opaque, so the fog's pass fogs the clear color alone; the canvas is unfogged.
+    // Nothing opaque, so the fog's pass fogs only the clear color. The canvas is unfogged.
     let draws = drawn(&mut stores, &[], true);
     let mut canvas = Draws::default();
     let cornered =
@@ -11499,8 +11865,10 @@ fn fog_dims_and_lights_as_its_integral_says() {
     shut_down(renderer);
 }
 
-/// Every kind of draw fog fogs, under a sky and a shadowing sun. Its particles are born in
-/// [`FoggedScene::settle`]'s last frame, so later frames at the same time draw alike.
+/// Every kind of draw that fog fogs, under a sky and a shadowing sun.
+///
+/// Its particles are born in [`FoggedScene::settle`]'s last frame, so later frames at the same time
+/// draw alike.
 struct FoggedScene {
     renderer: Renderer,
     stores: Stores,
@@ -11697,9 +12065,11 @@ impl FoggedScene {
     }
 }
 
-/// Fog of no density or opacity draws [`FoggedScene`] as no fog, though no opacity runs the fog's
-/// pass; fog that takes light changes it. Likewise with ambient occlusion, the sky fogged alike, 8
-/// frames apart as a still view cycles 8 frames' noise.
+/// Fog of no density or opacity draws [`FoggedScene`] as no fog.
+///
+/// Fog of no opacity still runs the fog's pass. Fog that takes light changes the scene. The same
+/// holds with ambient occlusion, with the sky fogged alike. Frames are compared 8 apart, because a
+/// still view cycles 8 frames' noise.
 fn fog_of_no_density_or_opacity_changes_nothing() {
     const SIZE: [u32; 2] = [96, 64];
     let mut scene = FoggedScene::new(SIZE[0], SIZE[1]);
@@ -11791,9 +12161,11 @@ fn toward_sun(elevation: f32, azimuth: f32) -> Vec3 {
     )
 }
 
-/// Earth's atmosphere at noon and sunset against their references, from 2 m up under 120,000 lux
-/// outside the air: a blue noon sky, paler low; an orange sunset glow, red dim light, bluer ambient
-/// light. Ambient occlusion darkens it, as an image sky's.
+/// Earth's atmosphere at noon and sunset, against their references.
+///
+/// The view is from 2 m up, under 120,000 lux outside the air. Noon shows a blue sky, paler low.
+/// Sunset shows an orange glow, red dim light and bluer ambient light. Ambient occlusion darkens
+/// the atmosphere's light, like an image sky's.
 fn atmospheres_match_their_references() {
     const WIDTH: u32 = 192;
     const HEIGHT: u32 = 108;
@@ -11916,8 +12288,10 @@ fn optical_depth(height: f32, mu: f32) -> Vec3 {
     Vec3::new(depth[0] as f32, depth[1] as f32, depth[2] as f32)
 }
 
-/// The sun's disk from 1 km up, 0°, 60° and 85° from the zenith, of luminance 1 outside the air,
-/// shows the paper's transmittance, which the GPU's table holds.
+/// The sun's disk shows the paper's transmittance, which the GPU's table holds.
+///
+/// The sun has luminance 1 outside the air. It is seen from 1 km up, 0°, 60° and 85° from the
+/// zenith.
 fn the_suns_disk_shows_the_transmittance() {
     const SIZE: u32 = 4;
     let mut renderer = renderer(SIZE, SIZE);
@@ -11960,9 +12334,13 @@ fn the_suns_disk_shows_the_transmittance() {
     shut_down(renderer);
 }
 
-/// Along a level way from 2 m up, `far` m through the paper's atmosphere, 20,000 midpoints in
-/// doubles: the mean transmittance; single scattering from a zenith sun of 1; and the ground's, of
-/// its albedo, from half of every way round, whatever the phase.
+/// Integrates a level way from 2 m up, `far` m through the paper's atmosphere.
+///
+/// It sums 20,000 midpoints in doubles, and returns:
+///
+/// - the mean transmittance;
+/// - single scattering from a zenith sun of 1;
+/// - the ground's light, of its albedo, from half of every way round, at any phase.
 fn level_way(far: f32) -> (f32, Vec3, Vec3) {
     let (ground, earth) = (6_360_000.0_f64, Atmosphere::EARTH);
     let from = ground + 2.0;
@@ -12011,10 +12389,12 @@ fn level_way(far: f32) -> (f32, Vec3, Vec3) {
     (mean as f32, light(from_sun), light(from_ground))
 }
 
-/// Walls 5 and 20 km off from 2 m up: an emissive one under a set sun shows the paper's mean
-/// transmittance within 8%; a black one under a zenith sun shows bluer, brighter in-scattering
-/// farther, above single scattering but within a tenth past it plus the ground's, as the paper's
-/// multiple scattering holds it.
+/// The haze dims and lights walls 5 and 20 km off, seen from 2 m up.
+///
+/// - An emissive wall under a set sun shows the paper's mean transmittance within 8%.
+/// - A black wall under a zenith sun shows in-scattering that is bluer and brighter farther. The
+///   in-scattering is above single scattering, but within a tenth past single scattering plus the
+///   ground's light, as the paper's multiple scattering holds it.
 fn the_haze_dims_and_lights_what_is_far() {
     const SIZE: u32 = 4;
     const SUN: f32 = 120_000.0;
@@ -12105,10 +12485,11 @@ fn the_haze_dims_and_lights_what_is_far() {
     shut_down(renderer);
 }
 
-/// A floor lit by the sky alone as the sun sinks 0.5° to 4.5° below the horizon, 0.05° a frame
-/// (`atmosphere.ron`'s at 60 fps): each frame's fall within 6% of the last's, allowing for 8-bit
-/// steps and the multiple scattering table's texels. Prefiltering too seldom stepped tens of
-/// percent.
+/// A floor lit only by the sky dims evenly as the sun sinks below the horizon.
+///
+/// The sun sinks 0.5° to 4.5° below the horizon, 0.05° a frame (`atmosphere.ron`'s at 60 fps).
+/// Each frame's fall is within 6% of the last's, allowing for 8-bit steps and the multiple
+/// scattering table's texels. Prefiltering too seldom stepped tens of percent.
 fn the_skys_light_falls_smoothly_through_dusk() {
     const SIZE: u32 = 4;
     const STEPS: u32 = 80;
@@ -12190,8 +12571,9 @@ fn the_skys_light_falls_smoothly_through_dusk() {
     shut_down(renderer);
 }
 
-/// An image sky draws byte for byte as before an atmosphere took its place and left: its light
-/// prefiltered again, the sun undimmed.
+/// An image sky draws byte for byte as before an atmosphere took its place and left.
+///
+/// Its light is prefiltered again, and the sun is undimmed.
 fn an_image_sky_renders_as_it_did_before_an_atmosphere() {
     const SIZE: u32 = 32;
     let mut renderer = renderer(SIZE, SIZE);
@@ -12291,8 +12673,10 @@ fn looking_down(at: Vec3, across: f32, far: f32) -> Viewpoint {
     }
 }
 
-/// A white floor and the first `plates` of three unit plates 2 above it, facing up: opaque, masked
-/// opaque, and masked transparent, which draws nothing.
+/// A white floor and the first `plates` of three unit plates 2 above it, facing up.
+///
+/// The plates are opaque, masked opaque, and masked transparent. The masked transparent plate draws
+/// nothing.
 fn floor_and_plates(stores: &mut Stores, plates: usize) -> Draws {
     let square = model_square(&mut stores.meshes);
     let white = Material {
@@ -12329,9 +12713,11 @@ fn floor_and_plates(stores: &mut Stores, plates: usize) -> Draws {
     draws
 }
 
-/// [`floor_and_plates`] under a light down 2 for each 1 along +X: the opaque plates shadow the
-/// floor a unit along +X, the transparent one none. Shadow maps take memory only when cast;
-/// synchronization validation sees each drawn before and after the view samples it.
+/// [`floor_and_plates`] under a light down 2 for each 1 along +X.
+///
+/// The opaque plates shadow the floor a unit along +X, and the transparent one shadows none. Shadow
+/// maps take memory only when cast. Synchronization validation sees each shadow map drawn before
+/// and after the view samples it.
 fn shadows_fall_where_their_casters_put_them() {
     const SIZE: u32 = 128;
     let mut renderer = renderer(SIZE, SIZE);
@@ -12387,9 +12773,14 @@ fn shadows_fall_where_their_casters_put_them() {
     shut_down(renderer);
 }
 
-/// Plates lit as in [`shadows_fall_where_their_casters_put_them`]: one in view; one past the side,
-/// kept by the cascades for its shadow; one 200 units off, culled by both; one across the other
-/// side. A square whose sphere is 10 units off its origin draws. GPU counts leave out the culled.
+/// Plates lit as in [`shadows_fall_where_their_casters_put_them`], each culled or kept by view.
+///
+/// - One plate is in view.
+/// - One is past the side, kept by the cascades for its shadow.
+/// - One is 200 units off, culled by both.
+/// - One is across the other side.
+///
+/// A square whose sphere is 10 units off its origin draws. GPU counts leave out the culled.
 fn culling_keeps_what_each_view_sees() {
     const SIZE: u32 = 128;
     let mut renderer = renderer(SIZE, SIZE);
@@ -12486,11 +12877,13 @@ fn culling_keeps_what_each_view_sees() {
     }
 }
 
-/// [`culling_keeps_what_each_view_sees`]'s draws held by the renderer's scene, over two frames
-/// that move, remove and add a plate, draw, cull and count bit for bit as pushed.
+/// [`culling_keeps_what_each_view_sees`]'s draws, held by the renderer's scene, draw, cull and
+/// count bit for bit as pushed.
+///
+/// Over two frames, they move, remove and add a plate.
 fn the_scene_draws_as_draws_do() {
     const SIZE: u32 = 128;
-    // Each frame's instances: slot (its ID less 1), x and z; the floor's slot is 9.
+    // Each frame's instances: slot (its ID less 1), x and z. The floor's slot is 9.
     let frames: [&[(u32, f32, f32)]; 2] = [
         &[
             (0, -2.0, -2.0),
@@ -12576,9 +12969,11 @@ fn the_scene_draws_as_draws_do() {
     }
 }
 
-/// A never-culled wall hides a plate behind it from the depth pyramid; plates beside, half behind
-/// and in front draw. The frame the wall goes draws it as a renderer that never saw the wall; once
-/// back, it's hidden and uncounted again.
+/// A never-culled wall hides a plate behind it from the depth pyramid.
+///
+/// Plates beside the wall, half behind it and in front of it draw. The frame the wall goes draws
+/// like a renderer that never saw the wall. Once the wall is back, the plate is hidden and
+/// uncounted again.
 fn occlusion_culling_draws_what_shows() {
     occlusion_culled(false);
 }
@@ -12594,8 +12989,8 @@ fn occlusion_culling_draws_what_shows_with_ambient_occlusion() {
 fn occlusion_culled(occluded: bool) {
     const SIZE: u32 = 128;
     let viewport = filling([SIZE, SIZE]);
-    // 5 in front of the origin, seeing a sixth of a turn across: 22 pixels a unit at z = 0, the
-    // wall's, and 14 at z = -3, the plates'.
+    // 5 in front of the origin, seeing a sixth of a turn across. That gives 22 pixels a unit at
+    // z = 0, the wall's, and 14 at z = -3, the plates'.
     let viewpoint = Viewpoint {
         position: DVec3::new(0.0, 0.0, 5.0),
         projection: Projection::Perspective {
@@ -12672,12 +13067,12 @@ fn occlusion_culled(occluded: bool) {
     };
     let (mut fresh, mut renderer) = (renderer(SIZE, SIZE), renderer(SIZE, SIZE));
     let (mut stores, walled, open) = made();
-    // The first frame finds nothing shown before, so its second pass draws all; the next frame's
-    // second pass finds red hidden; the one after draws it in neither.
+    // The first frame finds nothing shown before, so its second pass draws all. The next frame's
+    // second pass finds red hidden. The frame after that draws red in neither pass.
     settle(&mut renderer, &mut stores, viewport, viewpoint, &walled);
     drawn_again(&mut renderer, &mut stores, viewport, viewpoint, &walled);
     let drawn = drawn_again(&mut renderer, &mut stores, viewport, viewpoint, &walled);
-    // The wall, and of one run the plates but the red.
+    // The wall, and the plates of one run except the red.
     let kept = DrawCounts {
         draws: 2,
         instances: 4,
@@ -12723,8 +13118,9 @@ fn occlusion_culled(occluded: bool) {
     shut_down(renderer);
 }
 
-/// Blending squares pushed before opaque ones: opaque draws go first, so one in front blends over
-/// its square and one behind is hidden.
+/// Opaque draws go first, even when blending squares are pushed before them.
+///
+/// So a blending square in front blends over its opaque square, and one behind is hidden.
 fn what_blends_goes_over_what_is_opaque_behind_it_in_any_order() {
     const SIZE: u32 = 64;
     let mut renderer = renderer(SIZE, SIZE);
@@ -12770,9 +13166,10 @@ fn what_blends_goes_over_what_is_opaque_behind_it_in_any_order() {
     assert!(close(found, opaque), "the square behind is {found:?}");
 }
 
-/// [`floor_and_plates`]'s plate from above, its cascade's texels 2 pixels across: moved a pixel
-/// along X, the view shows every pixel a pixel over, shadow edges too, as the texels stay put in
-/// the world.
+/// [`floor_and_plates`]'s plate seen from above, with its cascade's texels 2 pixels across.
+///
+/// Moved a pixel along X, the view shows every pixel a pixel over, shadow edges too, because the
+/// texels stay put in the world.
 fn shadows_hold_still_as_the_view_moves() {
     const SIZE: u32 = 128;
     let mut renderer = renderer(SIZE, SIZE);
@@ -12805,7 +13202,7 @@ fn shadows_hold_still_as_the_view_moves() {
 }
 
 /// A floor under lights 0°, 40°, 70° and 80° from straight down draws as without shadows, in and
-/// past every cascade: no shadow acne.
+/// past every cascade. It shows no shadow acne.
 fn surfaces_cast_no_shadows_on_themselves() {
     const SIZE: u32 = 160;
     let mut renderer = renderer(SIZE, SIZE);
@@ -12849,8 +13246,9 @@ fn surfaces_cast_no_shadows_on_themselves() {
     shut_down(renderer);
 }
 
-/// [`model_square`] with vertex alpha from opaque at its left edge to transparent at its right:
-/// masked, it draws its left half.
+/// [`model_square`] with vertex alpha from opaque at its left edge to transparent at its right.
+///
+/// Masked, it draws its left half.
 fn half_square(meshes: &mut Meshes) -> Mesh<PackedVertex> {
     let corner = |[x, y]: [f32; 2], uv: [f32; 2]| ModelVertex {
         position: Vec3::new(x, y, 0.0),
@@ -12868,8 +13266,10 @@ fn half_square(meshes: &mut Meshes) -> Mesh<PackedVertex> {
     add_model(meshes, "half square", &corners, &[0, 1, 2, 2, 3, 0])
 }
 
-/// Cuts `mesh`'s levels into meshlets as the cooker does, more simply, each with the sphere round
-/// its vertices' box and a cone as `meshopt_computeClusterBounds` makes it, widened for rounding.
+/// Cuts `mesh`'s levels into meshlets like the cooker does, more simply.
+///
+/// Each meshlet has the sphere round its vertices' box, and a cone as
+/// `meshopt_computeClusterBounds` makes it, widened for rounding.
 fn cut_meshlets(mesh: &mut ModelMesh) {
     let positions = mesh.positions();
     let mut meshlets = Meshlets::default();
@@ -12945,10 +13345,12 @@ fn cut_meshlets(mesh: &mut ModelMesh) {
     mesh.meshlets = meshlets;
 }
 
-/// Meshlets of two-level spheres, opaque and masked, mirrored, stretched (which their cones don't
-/// turn with) and partly outside, through mesh or vertex shaders: as by indices, each channel
-/// within 1, fewer triangles counted, and as their reference, via the visibility buffer too.
-/// Lavapipe's mesh shaders round a few pixels otherwise, where the normal's change widens roughness.
+/// Meshlets of two-level spheres draw as by indices, through mesh or vertex shaders.
+///
+/// The spheres are opaque and masked, mirrored, stretched (which their cones don't turn with) and
+/// partly outside. Each channel is within 1 of drawing by indices, with fewer triangles counted.
+/// The frames match their reference, via the visibility buffer too. Lavapipe's mesh shaders round
+/// a few pixels otherwise, where the normal's change widens roughness.
 fn meshlets_draw_as_their_indices_do(mesh_shaders: bool) {
     const WIDTH: u32 = 200;
     const HEIGHT: u32 = 128;
@@ -13045,8 +13447,8 @@ fn meshlets_draw_as_their_indices_do(mesh_shaders: bool) {
         };
         let viewport = filling([WIDTH, HEIGHT]);
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-        // Past the frame the mesh became drawable in, which drew it by its indices, with no room
-        // planned for its meshlets.
+        // Past the frame the mesh became drawable in. That frame drew it by its indices, with no
+        // room planned for its meshlets.
         render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
         let counts = drawn_again(&mut renderer, &mut stores, viewport, viewpoint, &draws);
         let pixels = frame_pixels(&mut renderer);
@@ -13077,9 +13479,10 @@ fn meshlets_draw_as_their_indices_do(mesh_shaders: bool) {
     compare("meshlets", WIDTH, HEIGHT, &seen);
 }
 
-/// Shadowed models against their reference: a sphere, a post and a plate masked to its left half,
-/// shadowed toward the view, a dim unshadowed front light showing the shade; the sphere shades its
-/// own far side.
+/// Shadowed models against their reference.
+///
+/// A sphere, a post and a plate masked to its left half are shadowed toward the view. A dim
+/// unshadowed front light shows the shade. The sphere shades its own far side.
 fn shadowed_models_match_their_reference() {
     const WIDTH: u32 = 240;
     const HEIGHT: u32 = 160;
@@ -13247,8 +13650,10 @@ fn side_by_side(frames: &[&[u8]], size: u32) -> Vec<u8> {
 /// The side of the view [`edges_seen`] draws, at its own size.
 const EDGES_SIZE: u32 = 64;
 
-/// `frames` frames, [`EDGES_SIZE`] times `scale` a side: a lit sphere and a turned square, edges at
-/// every angle, under a canvas square 12 pixels a side, 8 from the bottom left at scale 1.
+/// `frames` frames of a lit sphere and a turned square, [`EDGES_SIZE`] times `scale` a side.
+///
+/// Their edges are at every angle, under a canvas square 12 pixels a side, 8 from the bottom left
+/// at scale 1.
 fn edges_seen(scale: u32, antialiasing: Antialiasing, frames: usize) -> Vec<Vec<u8>> {
     let size = EDGES_SIZE * scale;
     let mut renderer = renderer(size, size);
@@ -13298,8 +13703,10 @@ fn edges_seen(scale: u32, antialiasing: Antialiasing, frames: usize) -> Vec<Vec<
     drawn
 }
 
-/// [`edges_seen`] by TAA against its reference of frames 1, 2, 4 and 16: by the 16th, nearer the
-/// 4-times view averaged down than the unaliased view; the canvas unaliased.
+/// [`edges_seen`] by TAA against its reference of frames 1, 2, 4 and 16.
+///
+/// By the 16th frame, the view is nearer the 4-times view averaged down than the unaliased view.
+/// The canvas is unaliased.
 fn antialiasing_smooths_edges_frame_by_frame() {
     const SIZE: u32 = EDGES_SIZE;
     const LARGER: u32 = 4;
@@ -13383,8 +13790,10 @@ impl Moved {
     }
 }
 
-/// A scene instance moving with the camera resolves as though both stood still: within 0.0015 of
-/// the still view on average, where taken as still in the world it's 0.004 off. For each [`Moved`].
+/// A scene instance moving with the camera resolves as though both stood still.
+///
+/// It is within 0.0015 of the still view on average. Taken as still in the world, it's 0.004 off.
+/// This holds for each [`Moved`].
 fn antialiasing_follows_what_moves() {
     const SIZE: u32 = 64;
     const FRAMES: u32 = 20;
@@ -13430,9 +13839,10 @@ fn antialiasing_follows_what_moves() {
     }
 }
 
-/// A scene 1,000 km out, drawn from a near origin with fog, ambient occlusion, TAA, motion blur and
-/// particles, the view and a sphere moving, draws each frame as at the world's origin within
-/// rounding, through the origin's move halfway.
+/// A scene 1,000 km out draws each frame as at the world's origin, within rounding.
+///
+/// It is drawn from a near origin with fog, ambient occlusion, TAA, motion blur and particles. The
+/// view and a sphere move. This holds through the origin's move halfway.
 fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
     const SIZE: u32 = 96;
     const FRAMES: u32 = 12;
@@ -13500,7 +13910,7 @@ fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
             ..Fog::default()
         };
         let fire_at = |frame| Mat4::from_translation(from_origin(frame, Vec3::new(-0.9, 0.2, 0.0)));
-        // The scene, and a wall of pushed stripes behind, which the camera's motion alone blurs.
+        // The scene, and a wall of pushed stripes behind. Only the camera's motion blurs the wall.
         let stripes = |frame: u32| {
             let mut draws = Draws::default();
             draws.draw_scene();
@@ -13556,8 +13966,8 @@ fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
                 stores.scene.set(1, at, &floor, 2);
             }
             if frame == 0 {
-                // Frames until the meshes are drawable, a count that differs between renders, so
-                // they keep nothing for the next frame: the frames compared follow from none.
+                // Frames until the meshes are drawable. The count differs between renders, so
+                // they keep nothing for the next frame, and the frames compared follow from none.
                 let settling = stripes(0);
                 let settled = (0..200).any(|_| {
                     let data = RenderData {
@@ -13604,8 +14014,10 @@ fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
     }
 }
 
-/// A plate crossing a still view, antialiased, against its reference: no trail 2 pixels from it,
-/// and no pixel outside the clear color's and the plate's range, as a filter's undershoot is.
+/// A plate crossing a still view, antialiased, against its reference.
+///
+/// It leaves no trail 2 pixels from it. No pixel is outside the range of the clear color and the
+/// plate, as a filter's undershoot would be.
 fn antialiasing_leaves_no_trail() {
     const SIZE: u32 = 64;
     const FRAMES: usize = 16;
@@ -13714,8 +14126,11 @@ fn bright_plate(draws: &mut Draws, square: Mesh<[f32; 3]>, flat: Shader<[f32; 3]
 /// [`bright_plate`], sRGB-encoded, as a frame reads back.
 const PLATE: [u8; 4] = [231, 231, 231, 255];
 
-/// Sub-pixel detail from [`seeing_from`], added to `stores`: dark bars a third of a pixel wide,
-/// aslant across [`bright_plate`], which each of the 8 offsets draws over pixels the others don't.
+/// Sub-pixel detail from [`seeing_from`], added to `stores`: dark bars aslant across
+/// [`bright_plate`].
+///
+/// The bars are a third of a pixel wide. Each of the 8 offsets draws them over pixels the others
+/// don't.
 fn thin_bars(stores: &mut Stores) -> Draws {
     let flat = (stores.shaders)
         .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
@@ -13736,7 +14151,9 @@ fn thin_bars(stores: &mut Stores) -> Draws {
 }
 
 /// [`thin_bars`] still, antialiased: settled, no channel moves more than 2 levels over 16 frames.
-/// Clipping to the pixels round it, which hold the bars at some offsets only, moved 24.
+///
+/// Clipping to the pixels round each pixel moved 24. Those pixels hold the bars only at some
+/// offsets.
 fn antialiasing_steadies_what_is_thinner_than_a_pixel() {
     const SIZE: u32 = 64;
     const SETTLE: usize = 160;
@@ -13778,9 +14195,10 @@ fn antialiasing_steadies_what_is_thinner_than_a_pixel() {
     );
 }
 
-/// [`thin_bars`] as the view pans and stops: each pixel settles on the offsets' mean gradually,
-/// under 1% of pixels landing at once from 12 levels off to within 2 (the clip's flicker lands 11
-/// by chance). Settling at once jumped 350.
+/// [`thin_bars`] as the view pans and stops: each pixel settles on the offsets' mean gradually.
+///
+/// Under 1% of pixels land at once from 12 levels off to within 2. The clip's flicker lands 11 by
+/// chance. Settling at once jumped 350.
 fn antialiasing_settles_without_a_jump_once_the_view_stops() {
     const SIZE: u32 = 64;
     const MOVES: usize = 16;
@@ -13833,9 +14251,10 @@ fn antialiasing_settles_without_a_jump_once_the_view_stops() {
     );
 }
 
-/// Still dark squares, a thousandth to a fiftieth in linear light, where an sRGB level spans the
-/// least light: antialiased, their insides show as unaliased within a level. Keeping the offsets'
-/// draws in thousandths was off by 2.
+/// Still dark squares, antialiased, show their insides as unaliased within a level.
+///
+/// The squares are a thousandth to a fiftieth in linear light, where an sRGB level spans the least
+/// light. Keeping the offsets' draws in thousandths was off by 2.
 fn antialiasing_keeps_still_dark_colors_as_drawn() {
     const SIZE: u32 = 64;
     const SETTLE: usize = 64;
@@ -13901,9 +14320,10 @@ fn antialiasing_keeps_still_dark_colors_as_drawn() {
     );
 }
 
-/// A dark speck crossing a bright plate before a still camera at 0.25, 1 and 3 pixels a frame,
-/// antialiased, leaves no trail 3 pixels past its edge, drawn with its motion (`moving.slang`) and
-/// without (`flat_color.slang`, as a shadow crossing what's still).
+/// A dark speck crossing a bright plate, antialiased, leaves no trail 3 pixels past its edge.
+///
+/// The camera is still, and the speck crosses at 0.25, 1 and 3 pixels a frame. It is drawn with its
+/// motion (`moving.slang`) and without (`flat_color.slang`, as a shadow crossing what's still).
 fn antialiasing_leaves_no_trail_behind_dark_specks() {
     const SIZE: u32 = 64;
     const STILL: usize = 48;
@@ -14011,8 +14431,10 @@ impl Pan {
     }
 }
 
-/// [`slats_seen`]'s slats, as a slatted table's sides from 9 m: height, spacing and rise per pixel,
-/// so one sample a pixel shows dashes 5 long every 14; their light; the plate's.
+/// [`slats_seen`]'s slats, like a slatted table's sides from 9 m.
+///
+/// The constants are the slats' height, spacing and rise per pixel, then their light, then the
+/// plate's. With these, one sample a pixel shows dashes 5 long every 14.
 const SLAT_TALL: f32 = 0.36;
 const SLATS_APART: f32 = 2.5;
 const SLAT_RISE: f32 = 1.0 / 14.0;
@@ -14038,7 +14460,7 @@ impl Speck {
 }
 
 /// Frames `frames` of a `size` view, antialiased, panning by `pan` past dark sub-pixel slats right
-/// before a bright plate, `speck` crossing them.
+/// before a bright plate, with `speck` crossing them.
 fn slats_seen(
     size: u32,
     pan: Pan,
@@ -14134,9 +14556,11 @@ fn aged(pan: Pan, size: u32, [x, y]: [i32; 2]) -> bool {
     inside.contains(&x) && inside.contains(&y) && old(x, pan.across) && old(y, pan.down)
 }
 
-/// How points change as the view pans, over `samples` of `frames` `pan.over` apart, each [`aged`]
-/// pixel of the first against where its point shows later: the points, those whose most-changing
-/// channel ranges over 8 levels, and the mean range.
+/// How points change as the view pans.
+///
+/// It takes `samples` of `frames` `pan.over` apart, and compares each [`aged`] pixel of the first
+/// with where its point shows later. Returns the points, those whose most-changing channel ranges
+/// over 8 levels, and the mean range.
 fn wander(frames: &[Vec<u8>], size: u32, pan: Pan, samples: usize) -> (usize, usize, f32) {
     let seen = |x: i32, y: i32, i: usize| [x + i as i32 * pan.across, y + i as i32 * pan.down];
     let (mut points, mut over, mut sum) = (0, 0, 0.0);
@@ -14163,10 +14587,14 @@ fn wander(frames: &[Vec<u8>], size: u32, pan: Pan, samples: usize) -> (usize, us
     (points, over, sum / points as f32)
 }
 
-/// [`slats_seen`] panning by two [`Pan`]s: [`aged`] points hold, a mean range under 5 levels and
-/// under 1 in 20 over 8, the frame at least the slats' cover darker than the plate (1.5 times
-/// still, as the resolve weighs by luminance). Clipping to neighbors alone gave mean ranges of 8.4
-/// and 12, 46% and 63% over 8, and 0.19 and 0.36 of that darkness.
+/// [`slats_seen`] panning by two [`Pan`]s: [`aged`] points hold.
+///
+/// - The mean range is under 5 levels, and under 1 in 20 points range over 8.
+/// - The frame is at least the slats' cover darker than the plate (1.5 times still, as the resolve
+///   weighs by luminance).
+///
+/// Clipping only to neighbors gave mean ranges of 8.4 and 12, 46% and 63% over 8, and 0.19 and
+/// 0.36 of that darkness.
 fn antialiasing_steadies_what_is_thinner_than_a_pixel_as_the_view_moves() {
     const WARM: usize = 96;
     let pans = [
@@ -14216,9 +14644,11 @@ fn antialiasing_steadies_what_is_thinner_than_a_pixel_as_the_view_moves() {
     }
 }
 
-/// A [`Speck`] crossing [`slats_seen`]'s flickering slats leaves no trail: under 10 pixels a frame,
-/// 3 past its edge, over 2 levels darker, as a change ends the flicker evidence (keeping it left
-/// 100). With its motion, its middle is at most 90; without, 102 and 193.
+/// A [`Speck`] crossing [`slats_seen`]'s flickering slats leaves no trail.
+///
+/// Under 10 pixels a frame, 3 past its edge, show over 2 levels darker. That holds because a change
+/// ends the flicker evidence. Keeping the evidence left 100. With its motion, the speck's middle is
+/// at most 90. Without its motion, the middle is 102 and 193.
 fn antialiasing_leaves_no_trail_behind_what_crosses_flickering_pixels() {
     const SIZE: u32 = 64;
     const WARM: usize = 64;
@@ -14274,9 +14704,11 @@ fn antialiasing_leaves_no_trail_behind_what_crosses_flickering_pixels() {
     }
 }
 
-/// A 4-pixel square blinking every 5 frames over a dark plate in a still view leaves no ghost: each
-/// last frame off shows the plate within a level. Its edge looks like flicker, but stood still and
-/// changed at an offset, which offsets alone don't; taking it for flicker kept 135.
+/// A 4-pixel square blinking every 5 frames over a dark plate in a still view leaves no ghost.
+///
+/// Each last frame off shows the plate within a level. The square's edge looks like flicker. But
+/// the edge stood still and changed at an offset, which offsets alone don't do. Taking the edge for
+/// flicker kept 135.
 fn antialiasing_keeps_no_ghost_of_what_blinks_in_a_still_view() {
     const SIZE: u32 = 64;
     const SHOWS: usize = 5;
@@ -14324,8 +14756,10 @@ fn antialiasing_keeps_no_ghost_of_what_blinks_in_a_still_view() {
     shut_down(renderer);
 }
 
-/// [`edges_seen`] by SMAA against its reference beside the unaliased view: as near the averaged
-/// 4-times view as TAA's 16th frame, alike each frame, the canvas unaliased.
+/// [`edges_seen`] by SMAA against its reference beside the unaliased view.
+///
+/// It is as near the averaged 4-times view as TAA's 16th frame, and alike each frame. The canvas is
+/// unaliased.
 fn smaa_smooths_edges_in_a_frame() {
     const SIZE: u32 = EDGES_SIZE;
     const LARGER: u32 = 4;
@@ -14359,7 +14793,7 @@ fn smaa_smooths_edges_in_a_frame() {
     );
 }
 
-/// A unit disk of `segments` triangles in the XY plane facing +Z, of positions alone, for
+/// A unit disk of `segments` triangles in the XY plane facing +Z, of only positions, for
 /// `flat_color.slang`.
 fn disk(meshes: &mut Meshes, segments: u32) -> Mesh<[f32; 3]> {
     use math::libm::{cosf, sinf};
@@ -14374,16 +14808,21 @@ fn disk(meshes: &mut Meshes, segments: u32) -> Mesh<[f32; 3]> {
     meshes.add("disk", &corners, &indices).expect("a mesh")
 }
 
-/// A disk by SMAA against the view 8 times larger averaged down: edge pixels show its light times
-/// their coverage within bounds, per eighth and each pixel (unaliased: 0.2 off), alike every way.
-/// Disks of 0.25; 0.02, which only a display-encoded luma finds; 1, which PBR Neutral's shoulder
-/// would darken; 16 under PBR Neutral, which linear blending would brighten; and 2 under PBR
-/// Neutral graded by 0.5 after SMAA.
+/// A disk by SMAA against the view 8 times larger averaged down.
+///
+/// Edge pixels show the disk's light times their coverage within bounds, per eighth and each pixel
+/// (unaliased: 0.2 off). They show it alike every way. The disks are:
+///
+/// - 0.25;
+/// - 0.02, which only a display-encoded luma finds;
+/// - 1, which PBR Neutral's shoulder would darken;
+/// - 16 under PBR Neutral, which linear blending would brighten;
+/// - 2 under PBR Neutral graded by 0.5 after SMAA.
 fn smaa_blends_by_how_much_of_each_pixel_the_edge_covers() {
     const SIZE: u32 = 96;
     const LARGER: u32 = 8;
-    // Each frame's green in linear light, a frame per `antialiasing` from one renderer, as SMAA
-    // keeps nothing between frames.
+    // Each frame's green in linear light, a frame per `antialiasing` from one renderer, because
+    // SMAA keeps nothing between frames.
     let render = |light: f32, tonemapper, slope: f32, scale: u32, antialiasing: &[Antialiasing]| {
         let size = SIZE * scale;
         let mut renderer = renderer(size, size);
@@ -14516,9 +14955,11 @@ fn smaa_blends_by_how_much_of_each_pixel_the_edge_covers() {
     }
 }
 
-/// A gray square turned 40°, by SMAA, against the view 8 times larger averaged down: its stepped
-/// diagonal edges, which SMAA's diagonal patterns take, show their coverage within 0.08 on average
-/// (0.11 without those patterns), and within 0.3 away from the corners.
+/// A gray square turned 40°, by SMAA, against the view 8 times larger averaged down.
+///
+/// SMAA's diagonal patterns take the square's stepped diagonal edges. Those edges show their
+/// coverage within 0.08 on average (0.11 without those patterns), and within 0.3 away from the
+/// corners.
 fn smaa_blends_along_diagonals_by_how_much_they_cover() {
     const SIZE: u32 = 96;
     const LARGER: u32 = 8;
@@ -14607,8 +15048,10 @@ fn smaa_blends_along_diagonals_by_how_much_they_cover() {
 }
 
 /// A turned square of red 65,504 over white as bright, graded so only a half float's two brightest
-/// values show as 1: under SMAA all red still shows as 1, as blends reach the brightest within a
-/// write's rounding; its green edges blend.
+/// values show as 1.
+///
+/// Under SMAA all red still shows as 1, because blends reach the brightest within a write's
+/// rounding. The square's green edges blend.
 fn smaa_blends_light_up_to_a_half_floats_brightest() {
     const SIZE: u32 = 64;
     const BRIGHTEST: f32 = 65504.0;
@@ -14662,8 +15105,9 @@ fn smaa_blends_light_up_to_a_half_floats_brightest() {
     assert!(blended > 20, "SMAA blended {blended} pixels' green");
 }
 
-/// What the view drew of `draws`, which comes back as the frame two later begins: renders them
-/// twice more, as they were.
+/// What the view drew of `draws`, which comes back as the frame two later begins.
+///
+/// Renders the draws twice more, as they were.
 fn drawn_again(
     renderer: &mut Renderer,
     stores: &mut Stores,
@@ -14772,8 +15216,10 @@ fn views_read_back_as_they_render() {
     shut_down(renderer);
 }
 
-/// Pixels show in the view as far as they reach, the rest clear: new, again, larger than the view,
-/// and again at a size no frame wrote, which shows nothing; draws don't.
+/// Pixels show in the view as far as they reach, and the rest is clear.
+///
+/// This holds for pixels new, again, larger than the view, and again at a size no frame wrote. The
+/// last shows nothing. Draws don't show.
 fn pixels_show_in_the_view() {
     let mut renderer = renderer(48, 32);
     let mut stores = Stores::default();
@@ -14867,9 +15313,10 @@ Targets fragment_main() {
 }
 "#;
 
-/// A shader rewritten from red to green replaces its pipeline while earlier frames may still use
-/// the old: the next frame draws green, and validation sees the old destroyed only once the GPU is
-/// done.
+/// A shader rewritten from red to green replaces its pipeline.
+///
+/// Earlier frames may still use the old pipeline. The next frame draws green, and validation sees
+/// the old pipeline destroyed only once the GPU is done.
 fn replaced_shaders_draw_from_the_next_frame() {
     const SIZE: u32 = 16;
     let mut renderer = renderer(SIZE, SIZE);
@@ -14926,9 +15373,10 @@ fn replaced_shaders_draw_from_the_next_frame() {
     shut_down(renderer);
 }
 
-/// A frame fills a pipeline cache; a renderer started from it renders alike, validation silent.
-/// lavapipe's cache is a stub that holds nothing (Mesa's lvp_pipeline_cache.c), so there it isn't
-/// seen to fill.
+/// A frame fills a pipeline cache, and a renderer started from the cache renders alike.
+///
+/// Validation stays silent. lavapipe's cache is a stub that holds nothing (Mesa's
+/// lvp_pipeline_cache.c), so there the cache isn't seen to fill.
 fn pipelines_go_through_the_cache() {
     const SIZE: u32 = 16;
     let cached = |data: &[u8]| {
@@ -14979,8 +15427,9 @@ fn pipelines_go_through_the_cache() {
     shut_down(second);
 }
 
-/// A renderer asked to capture doesn't start without RenderDoc's layer, which the tests turn off
-/// with every implicit layer.
+/// A renderer asked to capture doesn't start without RenderDoc's layer.
+///
+/// The tests turn that layer off with every implicit layer.
 fn capturing_needs_renderdoc() {
     let settings = Settings {
         capture: NonZeroU64::new(1),
@@ -15009,9 +15458,10 @@ fn shut_down(renderer: Renderer) {
     harness::check(&validation);
 }
 
-/// Compares RGBA8 `pixels` with reference image `name`, allowing for GPUs: a pixel matches within
-/// 16 a channel, and 1 in 100 may not. A mismatch writes `<name>.actual.png` in
-/// `CARGO_TARGET_TMPDIR`.
+/// Compares RGBA8 `pixels` with reference image `name`, allowing for GPUs.
+///
+/// A pixel matches within 16 a channel, and 1 in 100 may not match. A mismatch writes
+/// `<name>.actual.png` in `CARGO_TARGET_TMPDIR`.
 fn compare(name: &str, width: u32, height: u32, pixels: &[u8]) {
     let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/references")

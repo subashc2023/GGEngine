@@ -1,5 +1,7 @@
-//! Drawing a UI's nodes, each within its clip, and its widgets apart from their input
-//! ([`State::event`]): what each fits to, holds and draws, and where a text field's caret goes.
+//! Draws a UI's nodes, each within its clip, and handles its widgets apart from their input.
+//!
+//! Input is in [`State::event`]. This module says what each widget fits to, holds and draws, and
+//! where a text field's caret goes.
 
 use gg_core::math::libm::atan2f;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
@@ -15,7 +17,7 @@ use crate::font::Fonts;
 /// How wide a text field's caret is, in the canvas's units.
 pub(super) const CARET: f32 = 3.0;
 
-/// A line of text's height in ems: about Inter's ascent less descent. Sizes a field's caret and
+/// A line of text's height in ems: about Inter's ascent less descent. It sizes a field's caret and
 /// selection.
 const LINE: f32 = 1.2;
 
@@ -41,9 +43,12 @@ pub(super) fn holds(kind: Kind) -> bool {
     )
 }
 
-/// The size widget `node` fits to, padding included: a slider, 240 by 48; a toggle, its text
-/// beside its switch; a drop-down, its widest option beside its arrow; a text field, ten ems by a
-/// line.
+/// The size widget `node` fits to, padding included.
+///
+/// - A slider: 240 by 48.
+/// - A toggle: its text beside its switch.
+/// - A drop-down: its widest option beside its arrow.
+/// - A text field: ten ems by a line.
 pub(super) fn fit(node: &Node, fonts: &mut Fonts) -> Vec2 {
     let style = node.style(Vec4::ONE);
     let em = node.text_size;
@@ -67,8 +72,10 @@ pub(super) fn fit(node: &Node, fonts: &mut Fonts) -> Vec2 {
     content + node.padding * 2.0
 }
 
-/// Where slider `node`, laid at `rect`, puts its thumb's middle: a zero-height rectangle along its
-/// middle, from `min` at its left less padding to `max` at its right less padding.
+/// Where slider `node`, laid at `rect`, puts its thumb's middle.
+///
+/// It is a zero-height rectangle along the slider's middle. It runs from `min` at its left less
+/// padding to `max` at its right less padding.
 pub(super) fn track(node: &Node, rect: Rect) -> Rect {
     let room = rect.inside(node.padding);
     Rect {
@@ -77,7 +84,7 @@ pub(super) fn track(node: &Node, rect: Rect) -> Rect {
     }
 }
 
-/// What `node` holds; `None` for a non-widget.
+/// What `node` holds. `None` for a non-widget.
 pub(super) fn value_of(node: &Node) -> Option<UiValue> {
     Some(match &node.widget {
         Widget::Slider { value, .. } => UiValue::Number(*value),
@@ -88,8 +95,11 @@ pub(super) fn value_of(node: &Node) -> Option<UiValue> {
     })
 }
 
-/// After a reload, has `widget` keep what `old`, the same name's widget, held: if it's of the same
-/// kind and takes it (a slider's value clamped to its new bounds). Whether it did.
+/// After a reload, has `widget` keep what `old`, the same name's widget, held. Returns whether it
+/// did.
+///
+/// It keeps the value only if `widget` is of the same kind and takes the value. A slider's value
+/// is clamped to its new bounds.
 #[cfg(any(feature = "dev", test))]
 pub(super) fn keep_value(widget: &mut Widget, old: &Widget) -> bool {
     match (widget, old) {
@@ -119,8 +129,9 @@ pub(super) fn keep_value(widget: &mut Widget, old: &Widget) -> bool {
     }
 }
 
-/// Sets `node`'s text; a text field takes the first line, cut to its `most` characters. Whether it
-/// changed.
+/// Sets `node`'s text. Returns whether the text changed.
+///
+/// A text field takes the first line, cut to its `most` characters.
 pub(super) fn put_text(node: &mut Node, text: &str) -> bool {
     let text = match node.widget {
         Widget::Field { most, .. } => {
@@ -141,8 +152,9 @@ pub(super) fn put_text(node: &mut Node, text: &str) -> bool {
     true
 }
 
-/// Has slider, toggle or drop-down `node` of UI `ui` hold `value`, a slider's clamped to its
-/// bounds. See [`GameUi::set_value`](super::GameUi::set_value).
+/// Has slider, toggle or drop-down `node` of UI `ui` hold `value`.
+///
+/// A slider's value is clamped to its bounds. See [`GameUi::set_value`](super::GameUi::set_value).
 ///
 /// Fails with `ui.bad_value` for another widget's kind of value, a non-finite number or a choice
 /// past its options.
@@ -222,9 +234,10 @@ fn faded(color: Vec4, by: f32) -> Vec4 {
 }
 
 impl State {
-    /// Draws node `i` on `canvas` within its clip, nothing if clipped out whole. `origin` is the
-    /// point its top node is anchored to, in canvas units from the view's top left. Rounded corners
-    /// are cut from `disc`.
+    /// Draws node `i` on `canvas` within its clip. Draws nothing if the node is clipped out whole.
+    ///
+    /// `origin` is the point its top node is anchored to, in canvas units from the view's top left.
+    /// Rounded corners are cut from `disc`.
     pub(super) fn draw_node(
         &self,
         i: usize,
@@ -274,14 +287,16 @@ impl State {
                 boxed(canvas);
                 self.draw_typed(i, canvas, origin, look);
             }
-            // Its scroll bar comes over its children: `draw_bars`.
+            // Its scroll bar comes over its children, in `draw_bars`.
             Kind::List => paint(canvas, rect, origin, look, node.radius, None, disc),
             Kind::Row | Kind::Column | Kind::Stack => {}
         }
     }
 
-    /// Draws slider `i`'s track, in its accent up to its value, and its thumb there in the look's
-    /// text color.
+    /// Draws slider `i`'s track and thumb.
+    ///
+    /// The track is in its accent up to its value. The thumb sits at the value, in the look's text
+    /// color.
     fn draw_slider(
         &self,
         i: usize,
@@ -341,8 +356,10 @@ impl State {
         );
     }
 
-    /// Draws toggle `i`'s switch at the end of its room: accent with the knob right when on,
-    /// faded with the knob left when off.
+    /// Draws toggle `i`'s switch at the end of its room.
+    ///
+    /// When on, the switch is in its accent with the knob right. When off, it's faded with the knob
+    /// left.
     fn draw_switch(
         &self,
         i: usize,
@@ -414,9 +431,10 @@ impl State {
         }
     }
 
-    /// Draws text field `i`'s text, or its faded hint while empty, within its padded room and
-    /// clip. Focused, the text is scrolled to show the caret, and the selection (behind the text)
-    /// and caret are drawn in its accent.
+    /// Draws text field `i`'s text, or its faded hint while empty, within its padded room and clip.
+    ///
+    /// While focused, the text is scrolled to show the caret. The selection, behind the text, and
+    /// the caret are drawn in its accent.
     fn draw_typed(&self, i: usize, canvas: &mut Canvas<'_>, origin: Vec2, look: &Look) {
         let node = &self.nodes[i];
         let Widget::Field { hint, .. } = &node.widget else {
@@ -466,9 +484,10 @@ impl State {
         }
     }
 
-    /// Draws, innermost first, the [scroll bar](Self::draw_bar) of each shown list whose nodes end
-    /// with node `i`, within the list's clip. Called after the list's last node, so bars come
-    /// over what the lists hold.
+    /// Draws the [scroll bar](Self::draw_bar) of each shown list whose nodes end with node `i`.
+    ///
+    /// It draws innermost first, each within the list's clip. It's called after the list's last
+    /// node, so bars come over what the lists hold.
     pub(super) fn draw_bars(
         &self,
         i: usize,
@@ -487,9 +506,10 @@ impl State {
         }
     }
 
-    /// Draws list `i`'s scroll bar inside its right edge, in its accent; nothing if there's nothing
-    /// to scroll. The thumb's length is the room's share of what the children reach, and it sits as
-    /// far down as the list is scrolled.
+    /// Draws list `i`'s scroll bar inside its right edge, in its accent.
+    ///
+    /// It draws nothing if there's nothing to scroll. The thumb's length is the room's share of
+    /// what the children reach. The thumb sits as far down as the list is scrolled.
     fn draw_bar(&self, i: usize, canvas: &mut Canvas<'_>, origin: Vec2, disc: Option<Texture>) {
         let node = &self.nodes[i];
         let most = self.laid.most_scroll(&self.nodes, i);
@@ -517,9 +537,10 @@ impl State {
         );
     }
 
-    /// Draws open drop-down `open`'s options over the rest, unclipped: its backing, then each
-    /// option in its text look, the lit one over its accent, the chosen one in the focused look's
-    /// text.
+    /// Draws open drop-down `open`'s options over the rest, unclipped.
+    ///
+    /// It draws the backing, then each option in its text look. The lit option is over the accent.
+    /// The chosen option is in the focused look's text color.
     pub(super) fn draw_options(
         &self,
         open: Open,

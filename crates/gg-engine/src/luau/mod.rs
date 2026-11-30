@@ -1,5 +1,7 @@
-//! Luau scripts: components that scripts declare, which act for the entity they're on at their
-//! layer's ticks ([`Scripts`]); and mods, scripts a player installs ([`Mods`]).
+//! Luau scripts and mods.
+//!
+//! Scripts declare components that act for the entity they're on at their layer's ticks
+//! ([`Scripts`]). Mods are scripts a player installs ([`Mods`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -35,8 +37,8 @@ mod debugger;
 mod entities;
 mod fields;
 mod finding;
-// Luau's interrupt and debugger hooks, which mlua reaches only through its raw API: this module
-// alone may use unsafe code.
+// Only this module may use unsafe code. It holds Luau's interrupt and debugger hooks, which mlua
+// reaches only through its raw API.
 #[allow(unsafe_code)]
 mod hooks;
 mod host;
@@ -65,29 +67,34 @@ scoped_tls::scoped_thread_local! {
     static SHARED: Shared
 }
 
-/// The most Luau interrupts (one per call and loop turn) a call into a script takes before it
-/// fails, as [`Scripts`] says. Far above a tick's work, yet a loop that never ends fails soon, even
-/// in a debug build.
+/// The most Luau interrupts a call into a script takes before it fails, as [`Scripts`] says.
+///
+/// Luau interrupts once per call and loop turn. The budget is far above a tick's work, yet a loop
+/// that never ends fails soon, even in a debug build.
 const BUDGET: u32 = 1_000_000;
 
-/// A layer's Luau scripts, loaded from files in the layer's `load`. docs/LUAU.md is the reference
-/// for what scripts can do; this says what the Rust side guarantees.
+/// A layer's Luau scripts, loaded from files in the layer's `load`.
 ///
-/// A script declares a component type. Where the layer's tick chooses, [`run`](Self::run) runs
-/// each script's `tick` once per entity with its component, in query order, the scripts in the
-/// order of their components' names. The VM stays on the thread that made it, which runs the ticks.
+/// docs/LUAU.md is the reference for what scripts can do. This doc says what the Rust side
+/// guarantees.
 ///
-/// In a development build, a saved file reloads between ticks, through an edit that a recording
-/// keeps and a replay applies there, and that both peers of a lockstep session apply at one tick.
-/// A reload may change fields, not the name: each component keeps the fields whose name and kind it
-/// had, the rest taking their defaults. A restored world and components an undo puts back migrate
-/// alike. A changed default reaches only components added after. An undo doesn't take a reload
-/// back; saving the file as it was does, dropped fields returning at their defaults.
+/// A script declares a component type. [`run`](Self::run) runs each script's `tick` once per entity
+/// with its component, where the layer's tick chooses. Entities go in query order, and scripts in
+/// the order of their components' names. The VM stays on the thread that made it, and that thread
+/// runs the ticks.
 ///
-/// A script keeps state in its components: no snapshot, reload or joining peer keeps a chunk's
-/// locals. Once the chunk has run, every table it keeps, globals included, is frozen.
+/// In a development build, a saved file reloads between ticks. The reload goes through an edit
+/// that a recording keeps and a replay applies at the same point. Both peers of a lockstep session
+/// apply the edit at one tick. A reload may change fields, not the name. Each component keeps the
+/// fields whose name and kind it had, and the rest take their defaults. A restored world and
+/// components an undo puts back migrate the same way. A changed default reaches only components
+/// added after the reload. An undo doesn't take a reload back. Saving the file as it was does, and
+/// dropped fields return at their defaults.
+///
+/// A script keeps state in its components, because no snapshot, reload or joining peer keeps a
+/// chunk's locals. Once the chunk has run, every table it keeps is frozen, globals included.
 /// `script.state` refuses a script whose functions assign a local of its chunk, as its bytecode
-/// shows, or whose chunk keeps a coroutine or a buffer.
+/// shows. It also refuses a script whose chunk keeps a coroutine or a buffer.
 ///
 /// ```lua
 /// local Shard = gg.component("Shard")
@@ -100,55 +107,57 @@ const BUDGET: u32 = 1_000_000;
 /// return Spin
 /// ```
 ///
-/// `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.alive` change the world at once. What
-/// they give an entity, or spawn, starts this VM's scripts on it at the next tick; another VM's
-/// scripts that run later in the tick, a mod's, run them as they come. A chunk calls none of them,
-/// nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.ui`'s or `math.random`, and
-/// writes no field (`script.loading`): it runs again as a lockstep joiner loads it. Failures keep
-/// the engine's codes, such as `ecs.no_entity` for a despawned entity and `script.bad_argument`
-/// for an argument of another kind.
+/// `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.alive` change the world at once. This
+/// VM's scripts start on what these calls spawn or give an entity at the next tick. Another VM's
+/// scripts that run later in the tick, such as a mod's, start on it as it comes. A chunk calls none
+/// of these functions, nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.ui`'s or
+/// `math.random`, and writes no field (`script.loading`). The reason is that a chunk runs again as
+/// a lockstep joiner loads it. Failures keep the engine's codes, such as `ecs.no_entity` for a
+/// despawned entity and `script.bad_argument` for an argument of another kind.
 ///
-/// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` do as
+/// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` work like
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
-/// [`World::play`] and [`World::set_param`] do. `gg.each`, `gg.has` and `gg.find` find entities by
+/// [`World::play`] and [`World::set_param`]. `gg.each`, `gg.has` and `gg.find` find entities by
 /// component and by [`Name`](crate::Name), ordered by ID. `gg.play_sound` queues a sound by the
-/// name a layer added it as, as [`World::play_sound`] queues one by handle. `gg.ui`'s calls queue
-/// what they set of the UIs a layer added, by name, applied once the tick has run; a mod sets
-/// none. Calls that take a name allocate nothing once their VM has been given it, among the first
-/// 64 names it's given.
+/// name a layer added it as, like [`World::play_sound`] queues one by handle. `gg.ui`'s calls
+/// queue what they set of the UIs a layer added, by name. They apply once the tick has run. A mod
+/// sets no UI. A call that takes a name allocates nothing once its VM has been given that name, if
+/// the name is among the first 64 names the VM is given.
 ///
-/// Scripts run alike on every platform, as the simulation must (docs/LUAU.md's sandbox lists what
-/// is gone or checked):
+/// Scripts run alike on every platform, because the simulation must. docs/LUAU.md's sandbox lists
+/// what is gone or checked.
 ///
 /// - Luau's C++ is built, by `.cargo/config.toml`, to fuse no multiplication into an addition.
-/// - The `math` functions whose precision is the platform's are libm's. The compiler is told they
-///   aren't builtins, or it would call the C library's.
-/// - `^` calls the platform's `pow` past any hook, so it's refused, as are `--!optimize` and
-///   `--!native`.
-/// - Library functions that cast a number to an integer in C, undefined past its range where
-///   platforms differ, fail as an error before they run at a number past it or not finite. So does
-///   `string.format` at a number its conversion would cast so, or write as a non-finite float,
-///   which C libraries write each their own way. Not checked: the iterators `ipairs` and
-///   `utf8.codes` return, if a script calls one itself.
-/// - `math.random` draws from a stream the world holds, which its snapshots carry, not Luau's,
-///   which is seeded from the clock; `math.randomseed` is gone.
-/// - An entity is light userdata of its 64 bits, which tables hash and compare by, not an address.
-/// - The VM collects garbage at set points, not by Luau's clock: after a chunk runs, and after
-///   ticks once the scripts have allocated as much as the VM holds alive. So weak tables hold
-///   alike everywhere.
+/// - libm provides the `math` functions whose precision would be the platform's. The compiler is
+///   told they aren't builtins, or it would call the C library's.
+/// - `^` is refused, because it calls the platform's `pow` past any hook. `--!optimize` and
+///   `--!native` are refused too.
+/// - Library functions that cast a number to an integer in C fail as an error before they run, at
+///   a number past the integer's range or not finite. C leaves such a cast undefined, and
+///   platforms differ. `string.format` fails the same way at a number its conversion would cast
+///   so, or would write as a non-finite float, because C libraries each write those their own
+///   way. The iterators `ipairs` and `utf8.codes` return aren't checked, if a script calls one
+///   itself.
+/// - `math.random` draws from a stream the world holds and its snapshots carry. It doesn't draw
+///   from Luau's stream, which is seeded from the clock. `math.randomseed` is gone.
+/// - An entity is light userdata of its 64 bits. Tables hash and compare it by those bits, not by
+///   an address.
+/// - The VM collects garbage at set points, not by Luau's clock. It collects after a chunk runs,
+///   and after ticks once the scripts have allocated as much as the VM holds alive. So weak tables
+///   hold alike everywhere.
 ///
-/// Each call into a script (a tick, or a chunk as it loads) takes at most a million of Luau's
-/// interrupts, alike on every platform, so a loop that never ends doesn't hang the game. No script
-/// code runs outside such a call: the engine checks what a chunk returns and keeps without calling
-/// its metamethods.
+/// Each call into a script takes at most a million of Luau's interrupts, alike on every platform.
+/// A call is a tick, or a chunk as it loads. So a loop that never ends doesn't hang the game. No
+/// script code runs outside such a call: the engine checks what a chunk returns and keeps without
+/// calling its metamethods.
 ///
-/// A development build that serves the tool API debugs scripts through it, as gg-api's `debug`
-/// says. A script stops inside its tick, the main thread waiting until a client resumes it. It runs
-/// slower while the debugger is armed (a breakpoint placed, a pause or a step asked), and is
+/// A development build that serves the tool API debugs scripts through it (see gg-api's `debug`).
+/// A script stops inside its tick, and the main thread waits until a client resumes it. A script
+/// runs slower while the debugger is armed (a breakpoint placed, a pause or a step asked). It is
 /// untouched otherwise.
 pub struct Scripts {
-    /// Shared with the run's context, which reloads and migrates through it between ticks, when
-    /// only the layer's tick reaches the world.
+    /// Shared with the run's context. The context reloads and migrates through it between ticks,
+    /// when only the layer's tick reaches the world.
     host: Rc<RefCell<Host>>,
 }
 
@@ -158,17 +167,19 @@ struct Host {
     shared: Shared,
     /// In the order of their components' names.
     scripts: Vec<Loaded>,
-    /// The world (its serial) whose component types the handles name, and their revision, which
-    /// another VM's reload moves on by declaring its type again.
+    /// The serial of the world whose component types the handles name, and the types' revision.
+    /// Another VM's reload moves the revision on by declaring its type again.
     resolved: Option<(u64, u64)>,
-    /// The VM's memory limit, a mod's.
+    /// The VM's memory limit, only for a mod's.
     limit: Option<usize>,
     /// What the VM may hold before the next set point collects garbage.
     goal: usize,
 }
 
-/// What a mod's scripts are held to ([`Mods`]). `own`: the component types its scripts declared.
-/// `prints` is what's left this second of ticks, `unprinted` what it went without.
+/// What a mod's scripts are held to ([`Mods`]).
+///
+/// `own` holds the component types its scripts declared. `prints` counts the prints left this
+/// second of ticks, and `unprinted` the prints it went without.
 struct Held {
     name: String,
     grant: Grant,
@@ -206,8 +217,8 @@ impl Held {
         left > 0
     }
 
-    /// Counts a tick. As a second of them ends, prints start again and a warning,
-    /// `mod.unprinted`, counts those that went unprinted.
+    /// Counts a tick. As a second of ticks ends, prints start again, and a `mod.unprinted`
+    /// warning counts those that went unprinted.
     fn ticked(&self) {
         let ticks = self.ticks.get() + 1;
         self.ticks.set(ticks % TICKS_A_SECOND);
@@ -228,9 +239,10 @@ impl Held {
     }
 }
 
-/// The layers' script hosts, which a context reloads scripts and migrates a restored world
-/// through, as [`Scripts`] says; and the run's debugger, given to each, if the run serves the tool
-/// API.
+/// The layers' script hosts, and the run's debugger.
+///
+/// A context reloads scripts and migrates a restored world through the hosts, as [`Scripts`] says.
+/// Each host gets the debugger if the run serves the tool API.
 #[derive(Default)]
 pub(crate) struct Hosts {
     hosts: Vec<Weak<RefCell<Host>>>,
@@ -238,36 +250,43 @@ pub(crate) struct Hosts {
     debugger: Option<Arc<Debugger>>,
 }
 
-/// What the functions Luau calls and its hooks reach. `world` is lent in place of the one kept
-/// here as scripts run or load.
+/// What the functions Luau calls and its hooks reach.
+///
+/// As scripts run or load, `world` holds the world lent to them, in place of the one kept here.
 struct Shared {
     world: RefCell<World>,
     /// In the order of their handles' bits.
     fields: RefCell<Vec<FieldRef>>,
     loading: RefCell<Option<Loading>>,
-    /// The interrupts left of the running call's [`BUDGET`], or, a mod's, of its calls this tick.
+    /// The interrupts left of the running call's [`BUDGET`]. For a mod, the interrupts left of its
+    /// calls this tick.
     budget: Cell<u32>,
     /// `None` for a game's own scripts, which reach everything.
     held: Option<Held>,
     /// The first [`NAMES`] names scripts gave calls that take one (`gg.set_param`, `gg.each`,
-    /// `gg.play_sound`…): the Luau string (held so its address stays its own) and its text. A call
-    /// naming one again finds the text by the interned string's address; reading a Luau string's
-    /// text through mlua allocates.
+    /// `gg.play_sound`…).
+    ///
+    /// Each entry is the Luau string and its text. The string is held so its address stays its
+    /// own. A call naming one again finds the text by the interned string's address, because
+    /// reading a Luau string's text through mlua allocates.
     names: RefCell<Vec<(LuaString, Arc<str>)>>,
     /// The entities `gg.each` lists, kept for its memory.
     found: RefCell<Vec<Entity>>,
-    /// What the scripts gave entities this run, which no tick runs for until they run again
-    /// ([`entities`]): each spawned entity with `None`, each given component with its type and
-    /// those riding on it. Never iterated, so its order counts for nothing; cleared in place, so it
-    /// allocates only as it outgrows its past.
+    /// What the scripts gave entities this run ([`entities`]).
+    ///
+    /// No tick runs for these until the scripts run again. It holds each spawned entity with
+    /// `None`, and each given component with its type and those riding on it. It's never iterated,
+    /// so its order counts for nothing. It's cleared in place, so it allocates only as it outgrows
+    /// its past.
     fresh: RefCell<HashSet<(Entity, Option<ComponentId>)>>,
     #[cfg(feature = "dev")]
     hooked: debugger::Hooked,
 }
 
 impl Shared {
-    /// Whether the scripts may read, and may write, components of type `component`: a mod's may
-    /// those its grant names and its own.
+    /// Whether the scripts may read, and may write, components of type `component`.
+    ///
+    /// A mod's scripts may reach those its grant names and its own.
     fn may(&self, component: &str) -> (bool, bool) {
         match &self.held {
             None => (true, true),
@@ -276,8 +295,10 @@ impl Shared {
         }
     }
 
-    /// Fails with `mod.ungranted` unless the scripts are a game's or their mod has `capability`,
-    /// which `what` needs. Both are made for a mod's alone, so a game's calls allocate nothing.
+    /// Fails with `mod.ungranted` unless the scripts are a game's or their mod has `capability`.
+    ///
+    /// `what` needs the capability. Both are made only for a mod's scripts, so a game's calls
+    /// allocate nothing.
     fn needs(
         &self,
         capability: impl FnOnce() -> Capability,
@@ -296,15 +317,16 @@ impl Shared {
 
 enum Interrupt {
     Go,
-    /// Fails the call, past its budget.
+    /// Fails the call, which ran past its budget.
     Over,
     #[cfg(feature = "dev")]
     Pause,
 }
 
-/// Counts an interrupt against the running call's budget, which fails past it, and, in a
-/// development build, stops there if a pause is asked. Script code outside any call into a script,
-/// with no budget, fails at once.
+/// Counts an interrupt against the running call's budget.
+///
+/// The call fails past its budget. In a development build, it stops there if a pause is asked.
+/// Script code outside any call into a script has no budget, so it fails at once.
 fn interrupted() -> Interrupt {
     if !SHARED.is_set() {
         return Interrupt::Over;
@@ -323,8 +345,10 @@ fn interrupted() -> Interrupt {
     })
 }
 
-/// The error of a call that ran past its budget (a mod's: its mod's for the tick) at `line` of
-/// `script`, or of script code that ran there outside any call into a script.
+/// The error of a call that ran past its budget at `line` of `script`.
+///
+/// A mod's call runs past its mod's budget for the tick. The error also covers script code that
+/// ran there outside any call into a script.
 fn over_budget(script: &str, line: u32) -> String {
     if !SHARED.is_set() {
         return format!(
@@ -401,7 +425,7 @@ enum Field {
     Quat,
     Entity,
     MaybeEntity,
-    /// A vector or nil, as a [`NavAgent`](crate::NavAgent)'s destination.
+    /// A vector or nil, such as a [`NavAgent`](crate::NavAgent)'s destination.
     MaybeVec3,
 }
 
@@ -427,7 +451,7 @@ impl Field {
 }
 
 struct Loaded {
-    /// Its path from the project's root, which a reload names it by.
+    /// Its path from the project's root. A reload names it by this path.
     path: String,
     text: String,
     /// The component type it declared, its fields, and its id in the world it last ran in.
@@ -441,7 +465,7 @@ struct Loaded {
     /// Its [`Chunk`]'s function, which a development build's debugger keeps instead.
     #[cfg(not(feature = "dev"))]
     chunk: Function,
-    /// Whether it has failed since it last loaded, which warns once.
+    /// Whether it has failed since it last loaded. A failure warns only once.
     failed: bool,
 }
 
@@ -454,8 +478,10 @@ struct Loading {
     refused: Option<Error>,
 }
 
-/// The component type a loading script declared. `changed`: its fields differ from the world's
-/// type of that name, which takes them once the script has loaded.
+/// The component type a loading script declared.
+///
+/// `changed` says its fields differ from the world's type of that name. The world's type takes the
+/// fields once the script has loaded.
 struct Declaring {
     id: ComponentId,
     component: String,
@@ -465,8 +491,10 @@ struct Declaring {
     on: Option<String>,
 }
 
-/// A script's chunk, run. Its function lives as long as the script in every build, so the VM holds
-/// as much in all: a development build's debugger keeps it to place breakpoints.
+/// A script's chunk, after it has run.
+///
+/// Its function lives as long as the script in every build, so the VM holds as much in all
+/// builds. A development build's debugger keeps the function to place breakpoints.
 struct Chunk {
     component: String,
     fields: Vec<(Ident, Kind, Value)>,
@@ -486,12 +514,13 @@ impl Scripts {
         })
     }
 
-    /// Loads the script at `path`, declaring its component type in `cx`'s world, and returns the
-    /// type's name, which [`World::add_default`] takes to give an entity the script. A development
-    /// build reloads the file as it's saved ([`Scripts`]), unless the run reads its game's package
-    /// ([`App::project`](crate::App::project)), which holds it. Loading the same path again takes
-    /// the script's own place. Register the Rust component types a script names first: its chunk
-    /// finds only those already registered.
+    /// Loads the script at `path` and declares its component type in `cx`'s world.
+    ///
+    /// Returns the type's name. [`World::add_default`] takes the name to give an entity the
+    /// script. A development build reloads the file as it's saved ([`Scripts`]), unless the run
+    /// reads its game's package ([`App::project`](crate::App::project)), which holds it. Loading
+    /// the same path again takes the script's own place. Register the Rust component types a
+    /// script names first, because its chunk finds only those already registered.
     ///
     /// # Errors
     ///
@@ -535,7 +564,7 @@ impl Scripts {
 }
 
 impl Hosts {
-    /// Keeps `host` unless kept already, giving it the run's debugger if any.
+    /// Keeps `host` unless it's kept already, and gives it the run's debugger if any.
     fn add(&mut self, host: &Rc<RefCell<Host>>) {
         self.hosts.retain(|kept| kept.strong_count() > 0);
         if !self
@@ -555,7 +584,7 @@ impl Hosts {
         self.hosts.iter().filter_map(Weak::upgrade)
     }
 
-    /// Has `debugger` debug every host's scripts, those loaded already included.
+    /// Has `debugger` debug every host's scripts, including those loaded already.
     #[cfg(feature = "dev")]
     pub(crate) fn debug(&mut self, debugger: Arc<Debugger>) {
         for host in self.hosts() {
@@ -581,15 +610,17 @@ impl Hosts {
             .is_some_and(|debugger| debugger.took_stop())
     }
 
-    /// Never: a build without `dev` stops no script.
+    /// Always false, because a build without `dev` stops no script.
     #[cfg(not(feature = "dev"))]
     pub(crate) fn took_stop(&self) -> bool {
         false
     }
 
-    /// Reloads the script at `path` with `text` in `world`, through the host that loaded it,
-    /// between ticks, as an edit asks. It runs from the next tick; fields change as [`Scripts`]
-    /// says. Logs `Script reloaded`, or why it's refused, the script running as it did.
+    /// Reloads the script at `path` with `text` in `world`, between ticks, as an edit asks.
+    ///
+    /// The host that loaded the script reloads it. The script runs from the next tick, and fields
+    /// change as [`Scripts`] says. Logs `Script reloaded`, or why it's refused. A refused script
+    /// runs as it did.
     ///
     /// # Errors
     ///
@@ -617,8 +648,8 @@ impl Hosts {
         reloaded
     }
 
-    /// Has the types the scripts declare in `world`, restored or brought back, hold their fields
-    /// as the scripts declare them now ([`Scripts`]).
+    /// Has the types the scripts declare in a restored or brought-back `world` hold their fields as
+    /// the scripts declare them now ([`Scripts`]).
     pub(crate) fn migrate(&self, world: &mut World) {
         for host in self.hosts() {
             host.borrow_mut().migrate(world);
@@ -637,9 +668,10 @@ impl Hosts {
         applied
     }
 
-    /// Reloads each of `scripts` (path, text) as [`reload`](Self::reload) does; those whose text
-    /// is unchanged stay. A lockstep joiner runs its host's, which come with the host's world, in
-    /// place of its own files'.
+    /// Reloads each of `scripts` (path, text) like [`reload`](Self::reload) does.
+    ///
+    /// Scripts whose text is unchanged stay. A lockstep joiner runs its host's scripts in place of
+    /// its own files'. The host's scripts come with the host's world.
     pub(crate) fn take(&self, world: &mut World, scripts: &[(String, String)]) {
         for (path, text) in scripts {
             let _ = self.reload(world, path, text.clone());
@@ -652,8 +684,9 @@ fn ungranted(capability: &str, what: &str) -> String {
     format!("the mod isn't granted `{capability}`, which {what} needs")
 }
 
-/// [`ungranted`] as the `mod.ungranted` error a script's call fails with, which a tick's
-/// `script.error` names as its `cause`.
+/// [`ungranted`] as the `mod.ungranted` error a script's call fails with.
+///
+/// A tick's `script.error` names this error as its `cause`.
 fn denied(capability: &str, what: &str) -> mlua::Error {
     let message = ungranted(capability, what);
     mlua::Error::external(Error::new("mod.ungranted", message))

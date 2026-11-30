@@ -1,14 +1,16 @@
 //! A graph's own images and buffers, for a frame.
 //!
-//! Images are made from the kinds and sizes the passes declare, each at the start of a block of
-//! memory shared by images whose uses in a frame don't overlap. They're kept for later frames that
-//! declare them alike, while uses within a block still don't overlap. A block remembers what the
-//! last use of any image in it left, which the first use of another, in the frame or the next,
-//! waits for. Each image also remembers what its own last use left, which its next waits for too.
+//! Images are made from the kinds and sizes the passes declare. Each image sits at the start of a
+//! block of memory, shared by images whose uses in a frame don't overlap. Images are kept for later
+//! frames that declare them alike, while uses within a block still don't overlap. A block
+//! remembers what the last use of any image in it left. The first use of another image, in the
+//! frame or the next, waits for that. Each image also remembers what its own last use left, and
+//! its next use waits for that too.
 //!
-//! Buffers each have memory of their own, kept for later frames that declare one of their name no
-//! larger, and filled with zeros before their first use. Each remembers what its last use on each
-//! queue left, and its uses across the two, which frames plan their batches by.
+//! Each buffer has memory of its own. A buffer is kept for later frames that declare one of its
+//! name no larger, and is filled with zeros before its first use. Each buffer remembers what its
+//! last use on each queue left, and its uses across the two queues. Frames plan their batches by
+//! those uses.
 
 use std::sync::Arc;
 
@@ -46,19 +48,22 @@ pub(crate) struct Transients {
 struct MadeBuffer {
     name: &'static str,
     buffer: Buffer,
-    /// What its last use on each queue left, by [`Queue::index`], in the frame or one before.
-    /// The queue's next use waits for it by a barrier, a frame's first across to the frame
-    /// before's last. A write on one queue leaves nothing on the other for a barrier to wait for:
-    /// a semaphore orders what comes before it there and what comes after.
+    /// What the buffer's last use on each queue left, by [`Queue::index`].
+    ///
+    /// The last use is in the frame or one before. The queue's next use waits for it by a barrier.
+    /// A frame's first use waits across to the last use of the frame before. A write on one queue
+    /// leaves nothing on the other queue for a barrier to wait for. A semaphore orders what comes
+    /// before it there and what comes after.
     hazards: [Hazard; 2],
-    /// Its uses on the two queues, which a use on one waits for on the other by a semaphore.
+    /// The buffer's uses on the two queues. A use on one queue waits for the uses on the other by
+    /// a semaphore.
     crossing: Crossing,
-    /// Whether a frame has recorded its fill with zeros, which [`Transients::fill`] leaves to its
-    /// first use.
+    /// Whether a frame has recorded the buffer's fill with zeros. [`Transients::fill`] leaves the
+    /// fill to the buffer's first use.
     filled: bool,
 }
 
-/// What filling a buffer with zeros does: a transfer, as `vkCmdFillBuffer`'s barriers take it.
+/// What filling a buffer with zeros does: a transfer, as `vkCmdFillBuffer`'s barriers treat it.
 const FILL: Access = Access {
     stages: vk::PipelineStageFlags2::ALL_TRANSFER,
     reads: vk::AccessFlags2::NONE,
@@ -76,23 +81,25 @@ pub(crate) struct Made {
     pub(crate) view: vk::ImageView,
     /// Its slot in the bindless set, if shaders sample its kind.
     pub(crate) index: Option<u32>,
-    /// Its view as a storage image (a 2D array of its one layer, as shaders declare them) and that
-    /// view's storage slot in the bindless set, if compute shaders write its kind.
+    /// The image's view as a storage image, and that view's storage slot in the bindless set, if
+    /// compute shaders write its kind. The view is a 2D array of the image's one layer, as shaders
+    /// declare them.
     pub(crate) storage: Option<(vk::ImageView, u32)>,
     /// The block it's in, in `Transients::blocks`.
     block: usize,
     /// The layout the frame's commands so far leave it in: undefined as each frame begins.
     pub(crate) layout: vk::ImageLayout,
-    /// What its own last use left, which its next waits for as well as for its block's. A barrier
-    /// on another image that used the block since is that image's, and leaves this one's own
-    /// writes (a depth image's at the fragment tests) unwaited for, as synchronization validation
-    /// finds.
+    /// What the image's own last use left.
+    ///
+    /// The image's next use waits for this as well as for its block's. A barrier on another image
+    /// that used the block since is only that image's barrier. It leaves this image's own writes (a
+    /// depth image's at the fragment tests) unwaited for, as synchronization validation finds.
     hazard: Hazard,
 }
 
 /// Memory that images are made in.
 struct Block {
-    /// Taken as it's retired.
+    /// Taken when the block is retired.
     allocation: Option<Allocation>,
     /// Its bytes.
     size: u64,
@@ -114,10 +121,12 @@ impl Transients {
         }
     }
 
-    /// Readies the images for `graph`'s own. Those made for an earlier frame are kept if each was
-    /// made by name, kind and size, and the uses of those sharing a block don't overlap. Otherwise
-    /// new ones are made in new blocks, the old retiring until the frames using them have
-    /// finished. Each is undefined until a pass of the frame writes it.
+    /// Readies the images for `graph`'s own.
+    ///
+    /// Images made for an earlier frame are kept if each was made by name, kind and size, and the
+    /// uses of images sharing a block don't overlap. Otherwise new images are made in new blocks.
+    /// The old ones retire until the frames using them have finished. Each image is undefined
+    /// until a pass of the frame writes it.
     pub(crate) fn prepare(&mut self, graph: &Graph) -> Result<()> {
         let _zone = gg_core::zone!();
         self.lifetimes.clear();
@@ -149,10 +158,12 @@ impl Transients {
         self.prepare_buffers(graph)
     }
 
-    /// Readies the buffers for `graph`'s own: the one made earlier of the same name if it holds
-    /// enough bytes, else a new one of the next power of two bytes, at least 4 for its fill, so
-    /// that a buffer declared a little larger than last frame's isn't remade every frame. Old
-    /// buffers no buffer of the graph's takes retire until the frames using them have finished.
+    /// Readies the buffers for `graph`'s own.
+    ///
+    /// Each takes the buffer made earlier of the same name if that buffer holds enough bytes.
+    /// Otherwise it gets a new one of the next power of two bytes, at least 4 for its fill. So a
+    /// buffer declared a little larger than last frame's isn't remade every frame. Old buffers
+    /// that no buffer of the graph's takes retire until the frames using them have finished.
     fn prepare_buffers(&mut self, graph: &Graph) -> Result<()> {
         let wanted = |made: &MadeBuffer| {
             (graph.buffers.iter())
@@ -170,7 +181,7 @@ impl Transients {
                         | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
                         | vk::BufferUsageFlags::TRANSFER_SRC
                         | vk::BufferUsageFlags::TRANSFER_DST;
-                    // `vkCmdFillBuffer` fills whole words alone.
+                    // `vkCmdFillBuffer` fills only whole words.
                     let size = decl.size.next_power_of_two().max(4);
                     let buffer = Buffer::new(&self.device, size, usage, Memory::Gpu, decl.name)?;
                     trace!(name = decl.name, bytes = size, "Transient buffer made");
@@ -204,7 +215,8 @@ impl Transients {
 
     /// Makes the images for `graph`'s own and their blocks, retiring those made before.
     fn make(&mut self, graph: &Graph) -> Result<()> {
-        // Before anything retires, so that a refused graph leaves the images made before.
+        // Sizes are checked before anything retires, so a refused graph leaves the images made
+        // before.
         for decl in &graph.images {
             if let &ImageDecl::Transient { name, size, .. } = decl {
                 check_size(&self.device, size, name)?;
@@ -319,7 +331,7 @@ impl Transients {
     /// Retires every image and block until the frames using them have finished.
     fn retire(&mut self) {
         for made in self.made.drain(..) {
-            // Its storage view before the image it's of.
+            // The storage view retires before the image it views.
             if let Some((view, slot)) = made.storage {
                 self.device.retire(Retired::StorageView(view, slot));
             }
@@ -352,8 +364,8 @@ impl Transients {
     pub(crate) fn follow(&mut self, image: ImageId, access: Access) -> Option<Barrier> {
         let made = &mut self.made[self.of[image.0 as usize].expect("one of the graph's own")];
         let block = &mut self.blocks[made.block].hazard;
-        // Within a frame they're the same once the image's first use has left them: no other
-        // image uses the block between its uses.
+        // Within a frame, the image's hazard and its block's are the same once the image's first
+        // use has left them. No other image uses the block between the image's uses.
         let mut hazard = made.hazard.and(*block);
         let barrier = hazard.follow(&mut made.layout, access);
         (made.hazard, *block) = (hazard, hazard);
@@ -365,9 +377,10 @@ impl Transients {
         &self.buffers[self.buffer_of[buffer.0 as usize]].buffer
     }
 
-    /// The buffer made for the graph's `buffer` if no frame has filled it with zeros yet, as the
-    /// caller then does on `queue` before using it there. Later uses wait for the fill as for a
-    /// write.
+    /// The buffer made for the graph's `buffer`, if no frame has filled it with zeros yet.
+    ///
+    /// The caller then fills it on `queue` before using it there. Later uses wait for the fill as
+    /// for a write.
     pub(crate) fn fill(&mut self, buffer: BufferId, queue: Queue) -> Option<vk::Buffer> {
         let made = &mut self.buffers[self.buffer_of[buffer.0 as usize]];
         if made.filled {
@@ -380,9 +393,11 @@ impl Transients {
         Some(raw)
     }
 
-    /// The barrier, if needed, on `queue` that lets `access`, a use there of the graph's `buffer`,
-    /// follow what the buffer's uses so far on that queue left. The use then leaves its own. A
-    /// write to a buffer nothing has used on the queue since the other queue wrote it needs none.
+    /// The barrier, if needed, on `queue` that lets `access` follow the graph's `buffer`'s uses.
+    ///
+    /// `access` is a use of the buffer on `queue`. It follows what the buffer's uses so far on that
+    /// queue left, and then leaves its own. A write needs no barrier if nothing has used the
+    /// buffer on the queue since the other queue wrote it.
     pub(crate) fn follow_buffer(
         &mut self,
         buffer: BufferId,
@@ -439,13 +454,15 @@ impl Drop for Transients {
     }
 }
 
-/// The blocks of memory that images of these requirements (each used by the passes from its first
-/// to its last, if any) go in, and the block each goes in. Each is at its block's start, and never
-/// shares a block with an image whose uses overlap its own or whose memory types share none with
-/// its own.
+/// The blocks of memory that images of these requirements go in, and the block each image goes in.
 ///
-/// Images are placed in the order of their first uses, each in the smallest block free by then
-/// that holds it, else the largest, which grows, else a block of its own.
+/// Each image is used by the passes from its first to its last, if any. Each image sits at its
+/// block's start. It never shares a block with an image whose uses overlap its own, or whose
+/// memory types share none with its own.
+///
+/// Images are placed in the order of their first uses. Each goes in the smallest block free by
+/// then that holds it. Failing that, it goes in the largest free block, which grows. Failing that,
+/// it gets a block of its own.
 fn assign(
     images: &[(vk::MemoryRequirements, Option<(usize, usize)>)],
 ) -> (Vec<vk::MemoryRequirements>, Vec<usize>) {
@@ -512,9 +529,10 @@ mod tests {
 
     #[test]
     fn images_used_apart_share_blocks_and_those_used_together_dont() {
-        // A view's colors, IDs and depth are used by the first pass, the depth by it alone, so
-        // that a larger color image drawn from the second pass on takes the depth's block, which
-        // grows; and an image no pass uses, placed first, whose block the next takes.
+        // A view's colors, IDs and depth are used by the first pass, and the depth only by that
+        // pass. So a larger color image drawn from the second pass on takes the depth's block, and
+        // the block grows. An image no pass uses is placed first, and the next image takes its
+        // block.
         let (blocks, block_of) = assign(&[
             (need(400, 0b11), Some((0, 3))),
             (need(800, 0b11), Some((0, 2))),

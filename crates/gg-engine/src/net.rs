@@ -1,10 +1,12 @@
-//! Lockstep between two peers, per [Networking](../../../ARCHITECTURE.md#networking): a host
-//! (player 0) listens, a joiner (player 1) connects and starts from the host's world and scripts.
-//! A tick's inputs are every layer's commands and the edits that apply before it. Inputs go
-//! [`DELAY`] ticks ahead ([`ROLLBACK_DELAY`] with `--rollback`, running up to [`PREDICTED`] ticks
-//! on the other's inputs predicted empty); [`Lockstep::follow_link`] and [`Lockstep::pace`] tune
-//! both. Handshakes ([`secure`]), relays ([`listen`], [`connect`]) and direct packets ([`path`])
-//! are in their modules.
+//! Lockstep between two peers, per [Networking](../../../ARCHITECTURE.md#networking).
+//!
+//! A host (player 0) listens. A joiner (player 1) connects and starts from the host's world and
+//! scripts. A tick's inputs are every layer's commands and the edits that apply before it.
+//!
+//! Inputs go [`DELAY`] ticks ahead. With `--rollback` they go [`ROLLBACK_DELAY`] ticks ahead, and a
+//! peer runs up to [`PREDICTED`] ticks on the other's inputs predicted empty.
+//! [`Lockstep::follow_link`] and [`Lockstep::pace`] tune both. Handshakes ([`secure`]), relays
+//! ([`listen`], [`connect`]) and direct packets ([`path`]) are in their own modules.
 //!
 //! The stream is lines of text over TCP without Nagle's delay, sealed in frames. One thread reads
 //! and another writes, so a slow link never holds the main thread:
@@ -40,13 +42,16 @@
 //!                                                      and its path
 //! ```
 //!
-//! A tick's inputs come whole one way. On the stream, if they hold an edit or a patch, name a
-//! texture the host has just named, or are too big for a packet. Otherwise in packets: UDP, each
-//! sealed, sent each tick and again a tick's time after the last. A packet carries this peer's
-//! inputs for each tick from the first the other hasn't said it has, as many as fit
-//! [`MAX_PACKET_TEXT`], so a lost packet loses none. It holds the ticks' lines as text
-//! ([`read_batches`]), after a byte, 1 or 0, saying whether the peer has lately had a packet direct
-//! from the other, on a relay link ([`path`]):
+//! A tick's inputs come whole by one of two ways.
+//!
+//! - On the stream, if they hold an edit or a patch, name a texture the host has just named, or
+//!   are too big for a packet.
+//! - Otherwise in packets: UDP, each sealed, sent each tick and again a tick's time after the last.
+//!
+//! A packet carries this peer's inputs for each tick from the first one the other hasn't said it
+//! has. It carries as many as fit [`MAX_PACKET_TEXT`], so a lost packet loses no inputs. It holds
+//! the ticks' lines as text ([`read_batches`]). Before them comes a byte, 1 or 0, saying whether
+//! the peer has lately had a packet direct from the other, on a relay link ([`path`]):
 //!
 //! ```text
 //! a 1234 1236 1235 3 51234 50987 4                   the tick of the host's world that last made
@@ -63,8 +68,8 @@
 //! t 1239
 //! ```
 //!
-//! Inputs for a tick that come again (from the world, or from packets sent before) are the same;
-//! the first whole is kept. The other is lost on:
+//! Inputs for a tick that come again (from the world, or from packets sent before) are the same.
+//! The first whole copy is kept. The other end is lost on:
 //!
 //! - a line or packet naming a tick no run reaches, [`TICKS`] or past;
 //! - the other's inputs for a tick [`AHEAD`] or more past the first it hasn't had whole;
@@ -74,14 +79,18 @@
 //! A hello of another protocol, app, engine, build or layers is refused, and so is a command
 //! naming another player than the one whose inputs carry it ([`steers_its_own`]).
 //!
-//! Values are written as recordings write them, entities by ID and textures by name, and read
-//! only at their tick, against the world then. The joiner names textures as its host does,
-//! whatever ID files its disk holds: as the host's world gives them, and as its `n` lines name
-//! those it adds after, before the inputs that may name them. A peer's ticks allocate, for inputs
-//! and hash lines, as recorded ticks do; its packets reuse their text.
+//! Values are written like recordings write them: entities by ID and textures by name. They are
+//! read only at their tick, against the world then.
 //!
-//! [`server`] and [`client`] hold a server that owns the world and its clients, over links like a
-//! peer's, each a [`Session`].
+//! The joiner names textures like its host does, regardless of the ID files its disk holds. It
+//! takes the names the host's world gives. The host's `n` lines name the textures it adds after,
+//! before the inputs that may name them.
+//!
+//! A peer's ticks allocate for inputs and hash lines, like recorded ticks do. Its packets reuse
+//! their text.
+//!
+//! [`server`] and [`client`] hold a server that owns the world, and its clients. They use links
+//! like a peer's, each a [`Session`].
 
 mod client;
 mod desync;
@@ -130,8 +139,10 @@ use crate::{Context, Sound, World};
 use handshake::{Accepted, Handshaken, Looking, connect, engine, hello, listen, port_of};
 use link::Link;
 
-/// The clock a lockstep peer and its link read: the OS's, or in a test one the test drives, so a
-/// busy machine's late frames don't change what the session measures and paces by.
+/// The clock a lockstep peer and its link read.
+///
+/// It is the OS's clock, or in a test a clock the test drives. A driven clock keeps a busy
+/// machine's late frames from changing what the session measures and paces by.
 #[derive(Clone, Default)]
 pub(crate) struct Clock {
     /// The time it started at, and the nanoseconds a test has moved it since.
@@ -173,9 +184,11 @@ impl Clock {
     }
 }
 
-/// Ticks ahead a lockstep peer sends its inputs until its round trip is measured: 62.5 ms, enough
-/// across a LAN, and as long from press to effect. Then the delay follows the link
-/// ([`Lockstep::follow_link`]), from [`LEAST_DELAY`] to [`MOST_DELAY`]: 31.25 ms to 250 ms.
+/// Ticks ahead a lockstep peer sends its inputs until its round trip is measured.
+///
+/// That is 62.5 ms, enough across a LAN, and as long from press to effect. Then the delay follows
+/// the link ([`Lockstep::follow_link`]), from [`LEAST_DELAY`] to [`MOST_DELAY`]: 31.25 ms to
+/// 250 ms.
 pub(crate) const DELAY: u64 = 4;
 const LEAST_DELAY: u64 = 2;
 const MOST_DELAY: u64 = 16;
@@ -184,75 +197,97 @@ const MOST_DELAY: u64 = 16;
 /// predicts them for as long as they take past that.
 pub(crate) const ROLLBACK_DELAY: u64 = 2;
 
-/// The most ticks a rollback peer runs on the other's inputs predicted, its window; then it waits,
-/// as a lockstep peer does. So also the most it reruns at once: 125 ms until its round trip is
-/// measured, then as many as the link needs ([`Lockstep::follow_link`]), up to [`MOST_PREDICTED`],
-/// 250 ms.
+/// The most ticks a rollback peer runs on the other's inputs predicted: its window.
+///
+/// Past the window the peer waits, like a lockstep peer. So the window is also the most it reruns
+/// at once. It is 125 ms until the round trip is measured. Then it is as many ticks as the link
+/// needs ([`Lockstep::follow_link`]), up to [`MOST_PREDICTED`], 250 ms.
 pub(crate) const PREDICTED: u64 = 8;
 const MOST_PREDICTED: u64 = 16;
 
-/// A delay or window falls to the most the link needed in the last 2 s, so jitter doesn't move it
-/// up and down. It rises at once.
+/// A delay or window falls only to the most the link needed in the last 2 s.
+///
+/// So jitter doesn't move it up and down. It rises at once.
 const FALLS: Duration = Duration::from_secs(2);
 
-/// How much slower than real time a peer's ticks run per tick it's ahead of the other past the
-/// first, and a client's slower or faster per tick its inputs come earlier or later than
-/// [`LEAD`](client::LEAD) ticks before the server runs them. At most [`MOST_PACE`], a tenth: it
-/// takes them back within seconds without overshooting much.
+/// How much a peer's or client's ticks run off real time, per tick.
+///
+/// - A peer's ticks run this much slower per tick it's ahead of the other, past the first.
+/// - A client's run this much slower or faster per tick its inputs come earlier or later than
+///   [`LEAD`](client::LEAD) ticks before the server runs them.
+///
+/// The pace is at most [`MOST_PACE`], a tenth. That takes them back within seconds without
+/// overshooting much.
 const PACE: f64 = 0.02;
 const MOST_PACE: f64 = 0.1;
 
-/// The most bytes a packet may have: what a path of the internet's least MTU carries whole, as
-/// QUIC keeps its packets. Its sealed text ([`secure`]) may have this less the byte saying whether
-/// its link hears the other end direct ([`Link::send_packet`]). A tick's inputs that don't fit go
-/// on the stream.
+/// The most bytes a packet may have.
+///
+/// A path of the internet's least MTU carries this whole, and QUIC keeps its packets to it. The
+/// packet's sealed text ([`secure`]) may have this less one byte. That byte says whether the link
+/// hears the other end direct ([`Link::send_packet`]). A tick's inputs that don't fit go on the
+/// stream.
 const MAX_PACKET: usize = 1200;
 const MAX_PACKET_TEXT: usize = MAX_PACKET - secure::SEALED - 1;
 
-/// The most bytes a line may have, its line break aside; the reader drops the connection past it.
-/// A scene file's save is one line, as the tool API's lines are kept to the same.
+/// The most bytes a line may have, not counting its line break.
+///
+/// The reader drops the connection past it. A scene file's save is one line, and the tool API's
+/// lines are kept to the same limit.
 const MAX_LINE: usize = 16 << 20;
 
-/// The most bytes of the host's world, its lines together; the joiner drops the connection past
-/// it.
+/// The most bytes of the host's world, its lines together.
+///
+/// The joiner drops the connection past it.
 const MAX_WORLD: usize = 1 << 30;
 
-/// A tick a line or packet names is below this: some 70,000 years of ticks, past any run, and far
-/// enough from `u64::MAX` that ticks counted on from one can't overflow.
+/// The bound below every tick a line or packet names.
+///
+/// It is some 70,000 years of ticks, past any run. It is far enough from `u64::MAX` that ticks
+/// counted on from one can't overflow.
 const TICKS: u64 = 1 << 47;
 
-/// The most ticks past the first whose inputs a peer or server hasn't had whole that the other's
-/// inputs may be for, a second's; past it the other is lost. It keeps the inputs held for later
-/// few: a peer runs at most [`MOST_DELAY`] or [`MOST_PREDICTED`] ticks past the other, a client at
-/// most half a second past its server's latest state.
+/// How far ahead the other end's inputs may be: a second's ticks.
+///
+/// The bound counts from the first tick whose inputs a peer or server hasn't had whole. Past it,
+/// the other end is lost. It keeps few inputs held for later. A peer runs at most [`MOST_DELAY`]
+/// or [`MOST_PREDICTED`] ticks past the other. A client runs at most half a second past its
+/// server's latest state.
 const AHEAD: u64 = 64;
 
-/// How long a refused joiner waits before trying again: a host of another build refuses until one
-/// is rebuilt.
+/// How long a refused joiner waits before trying again.
+///
+/// A host of another build refuses until one of the two is rebuilt.
 const REFUSED: Duration = Duration::from_secs(5);
 
-/// A link that receives nothing, line or packet, for this long is lost: the other end went without
-/// closing it. Also the longest a write may wait, as on an end that stopped reading.
+/// How long a link may receive nothing, line or packet, before it's lost.
+///
+/// Silence this long means the other end went without closing the link. It is also the longest a
+/// write may wait, such as on an end that stopped reading.
 const LOST: Duration = Duration::from_secs(10);
 
-/// How long a link accepted by a host or server waits for the other's hello before it's lost, so a
-/// connection that never says one doesn't hold a joiner's place.
+/// How long a link accepted by a host or server waits for the other's hello before it's lost.
+///
+/// So a connection that never says hello doesn't hold a joiner's place.
 const HELLO: Duration = Duration::from_secs(5);
 
-/// A ticket for an offered edit or patch; its result comes back with it ([`Lockstep::done`]).
+/// A ticket for an offered edit or patch. Its result comes back with it ([`Lockstep::done`]).
 pub(crate) type Ticket = u64;
 
-/// What applies before a tick beside the layers' commands: an edit, or in a development build a
-/// scene file's save (author and text), which each peer turns into the operations taking its world
-/// from the file's text as last applied.
+/// What applies before a tick besides the layers' commands.
+///
+/// It is an edit, or in a development build a scene file's save (author and text). Each peer turns
+/// a save into the operations that take its world from the file's text as last applied.
 pub(crate) enum Outside {
     Edit(Edit),
     Scene { author: String, text: String },
 }
 
-/// One peer's inputs for a tick, each value as [`text::write`] writes it: commands by layer index;
-/// what applies before the tick, with the ticket of each this peer offered; and the host's patches
-/// by number.
+/// One peer's inputs for a tick, each value as [`text::write`] writes it.
+///
+/// - Commands, by layer index.
+/// - What applies before the tick, with the ticket of each one this peer offered.
+/// - The host's patches, by number.
 #[derive(Default)]
 struct Inputs {
     commands: Vec<(usize, String)>,
@@ -261,15 +296,16 @@ struct Inputs {
     patches: Vec<usize>,
     /// The other peer's: whether they've come whole.
     whole: bool,
-    /// This peer's: whether they hold an edit (from outside the layers, or of a layer whose
-    /// commands edit) or a patch, which apply only at a tick run on both peers' inputs; and whether
-    /// they went on the stream, not in packets.
+    /// This peer's: whether they hold an edit or a patch, and whether they went on the stream.
+    ///
+    /// An edit comes from outside the layers, or from a layer whose commands edit. Edits and
+    /// patches apply only at a tick run on both peers' inputs. `streamed` means not in packets.
     authored: bool,
     streamed: bool,
 }
 
 impl Inputs {
-    /// Whether they hold anything: the other peer's, predicted empty, are missed if so.
+    /// Whether they hold anything. If the other peer's do, predicting them empty missed them.
     fn any(&self) -> bool {
         !(self.commands.is_empty()
             && self.edits.is_empty()
@@ -278,8 +314,10 @@ impl Inputs {
     }
 }
 
-/// What a tick runs on, both peers' inputs merged, the host's first: what applies before it, each
-/// with its ticket if this peer offered it, and each layer's commands as text.
+/// What a tick runs on: both peers' inputs merged, the host's first.
+///
+/// It holds what applies before the tick, each with its ticket if this peer offered it. It also
+/// holds each layer's commands as text.
 #[derive(Default)]
 pub(crate) struct Merged {
     pub(crate) inputs: Vec<(Option<Ticket>, Outside)>,
@@ -294,10 +332,12 @@ struct Queued {
     layer: usize,
     /// The player whose command it is; `None` for a server's own.
     player: Option<u8>,
-    /// Whether it's a server's client's, taken by the server or predicted by the client: its text
-    /// may name only loaded assets ([`unloaded`]), so a client predicts as refused what its server
-    /// refuses. A lockstep peer's and a server's own commands load what they name, as each peer
-    /// loads what both peers' inputs name and a replay what its recording's name.
+    /// Whether it's a server's client's command, taken by the server or predicted by the client.
+    ///
+    /// A remote command's text may name only loaded assets ([`unloaded`]). So a client predicts as
+    /// refused what its server refuses. A lockstep peer's and a server's own commands load what
+    /// they name. Likewise each peer loads what both peers' inputs name, and a replay loads what
+    /// its recording's inputs name.
     remote: bool,
     text: String,
 }
@@ -318,14 +358,15 @@ impl Queued {
 }
 
 impl Merged {
-    /// Empties `queue`, layer `layer`'s, of type `name`, and fills it with the layer's commands for
-    /// the tick, read against `cx`'s world. A server's client's commands name assets alone: those
-    /// the server hasn't loaded are refused, the rest loaded as a run that follows another loads
-    /// them.
+    /// Empties `queue` and fills it with the layer's commands for the tick.
+    ///
+    /// `queue` is layer `layer`'s, of type `name`. Commands are read against `cx`'s world. A
+    /// server's client's command that names an asset the server hasn't loaded is refused. Other
+    /// commands' assets are loaded, like a run that follows another loads them.
     ///
     /// A command the layer refuses, or that isn't one, is refused alone; the rest go on. Refusals
-    /// are logged once per layer and tick as `net.bad_command`, with the count and the first's
-    /// player and why, as a client may send thousands a packet.
+    /// are logged once per layer and tick as `net.bad_command`, with the count, the first's player
+    /// and why. They are logged once because a client may send thousands a packet.
     pub(crate) fn fill(
         &self,
         layer: usize,
@@ -371,10 +412,11 @@ impl Merged {
     }
 }
 
-/// Fails with `net.bad_command` if `command`, from player `player`'s inputs, names another player:
-/// a variant or struct whose field `player` holds an integer, as Shards' commands name the player
-/// they steer. Layers queue commands for their own player alone, and peers refuse alike. A server's
-/// own commands, which steer any player, aren't checked.
+/// Fails with `net.bad_command` if `command`, from player `player`'s inputs, names another player.
+///
+/// A command names a player as a variant or struct whose field `player` holds an integer, like
+/// Shards' commands name the player they steer. Layers queue commands only for their own player,
+/// and peers refuse alike. A server's own commands steer any player, so they aren't checked.
 fn steers_its_own(command: &Value, player: u8) -> Result<()> {
     let (Value::Variant(_, fields) | Value::Struct(fields)) = command else {
         return Ok(());
@@ -395,11 +437,14 @@ fn steers_its_own(command: &Value, player: u8) -> Result<()> {
     Err(Error::new("net.bad_command", message))
 }
 
-/// Fails with `net.bad_command` if `text`, a command from a server's client or its own as it
-/// predicts it, names a texture, model, font or prefab `world` hasn't loaded. A client names only
-/// what its server has, as its state does, so it can't make the server load or stand in for what
-/// it names. A name the server would find in the game but hasn't loaded is refused too: once
-/// loaded, the server's states would name it, and a client that hasn't can't read them.
+/// Fails with `net.bad_command` if `text` names a texture, model, font or prefab `world` hasn't
+/// loaded.
+///
+/// `text` is a command from a server's client, or the client's own as it predicts it. A client
+/// names only what its server has, like its state does. So a client can't make the server load
+/// what it names, or stand in for it. A name the server would find in the game but hasn't loaded
+/// is refused too. Once loaded, the server's states would name it, and a client that hasn't loaded
+/// it can't read them.
 fn unloaded(text: &Text, world: &World) -> Result<()> {
     let mut names = Vec::new();
     text.assets(&mut names);
@@ -421,10 +466,11 @@ fn unloaded(text: &Text, world: &World) -> Result<()> {
     Err(Error::new("net.bad_command", message))
 }
 
-/// A run's stalls: runs of frames that waited, ticks owed, for what the next tick needs from the
-/// link's other end (a lockstep peer's inputs, a client's server states past its window): how many,
-/// their total and longest time, which `net.delay` and `net.corrected` log; and when the current
-/// one started.
+/// A run's stalls: how many, their total and longest time, and when the current one started.
+///
+/// A stall is a run of frames that waited, with ticks owed, for what the next tick needs from the
+/// link's other end. That is a lockstep peer's inputs, or a client's server states past its window.
+/// `net.delay` and `net.corrected` log the count and times.
 #[derive(Default)]
 struct Stalls {
     count: u64,
@@ -434,7 +480,7 @@ struct Stalls {
 }
 
 impl Stalls {
-    /// Notes a tick waited at `now`; starts a stall unless one has.
+    /// Notes a tick waited at `now`. Starts a stall unless one has started.
     fn waited(&mut self, now: Instant) {
         self.since.get_or_insert(now);
     }
@@ -484,9 +530,10 @@ impl SessionStatus {
         }
     }
 
-    /// The session's code in fours, as `7KQ2-9XMB-4TZD-P0WH`: for the host's UI to show, for the
-    /// player to give the joiner. It's the session's key: the engine logs it nowhere, nor writes
-    /// it in this type's `Debug`.
+    /// The session's code in fours, as `7KQ2-9XMB-4TZD-P0WH`.
+    ///
+    /// The host's UI shows it, for the player to give the joiner. It's the session's key, so the
+    /// engine logs it nowhere and doesn't write it in this type's `Debug`.
     pub fn code(&self) -> &str {
         &self.code
     }
@@ -522,19 +569,24 @@ pub enum SessionPhase {
     Joining,
     /// Both runs play.
     Playing,
-    /// The joiner's, refused by its host, as a run of another build is, saying why: it retries in
-    /// 5 s.
+    /// The joiner's, refused by its host, saying why. It retries in 5 s.
+    ///
+    /// A run of another build is refused like this.
     Refused { why: Arc<str> },
-    /// The relay can't be reached, or refused or lost the session's room, saying why: the run
-    /// retries, the host every 5 s and the joiner every second.
+    /// The relay can't be reached, or refused or lost the session's room, saying why.
+    ///
+    /// The run retries: the host every 5 s, the joiner every second.
     Unreachable { why: Arc<str> },
-    /// The joiner's, whose host is lost: frozen, it reconnects, and the host's world takes its
-    /// place again once it does.
+    /// The joiner's, whose host is lost.
+    ///
+    /// The joiner freezes and reconnects. Once it does, the host's world takes its place again.
     Lost,
 }
 
-/// The networked session a run takes part in, as `--host`, `--join`, `--serve` or `--connect` sets
-/// it: a lockstep peer, a server that owns the world, or a client. Boxed, as their sizes differ.
+/// The networked session a run takes part in: a lockstep peer, a server that owns the world, or a
+/// client.
+///
+/// `--host`, `--join`, `--serve` or `--connect` sets it. Each is boxed because their sizes differ.
 pub(crate) enum Session {
     Peer(Box<Lockstep>),
     Server(Box<Server>),
@@ -546,17 +598,20 @@ pub(crate) enum Session {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NetStats {
     pub(crate) role: NetRole,
-    /// The round trip's mean in seconds, and its deviation where timed on, as the lockstep
-    /// link's is; none before one is timed. A client's is its hello's to its world; a server's
-    /// links time none.
+    /// The round trip's mean in seconds, and its deviation where it's timed, like the lockstep
+    /// link's.
+    ///
+    /// Both are none before a trip is timed. A client's trip is from its hello to its world. A
+    /// server's links time none.
     pub(crate) trip: Option<f64>,
     pub(crate) deviation: Option<f64>,
     /// The ticks a peer's inputs go ahead; none for a server or client.
     pub(crate) delay: Option<u64>,
     /// The most ticks a rollback peer runs on predictions; 0 for lockstep, which predicts none.
     pub(crate) window: u64,
-    /// Ticks that waited for the other's inputs (a client's: its stalls), and rollbacks, the ticks
-    /// they reran and the most at once.
+    /// Ticks that waited for the other's inputs (for a client, its stalls).
+    ///
+    /// `rolled` holds the rollbacks, the ticks they reran, and the most reran at once.
     pub(crate) waits: u64,
     pub(crate) rolled: [u64; 3],
     /// Bytes sent and taken on every link so far.
@@ -576,15 +631,17 @@ pub(crate) enum NetRole {
 }
 
 impl Session {
-    /// Starts the session `net` says, keyed by `code`, for app `app` of build `build` with `layers`
-    /// bottom up ([`Lockstep::start`], [`Server::start`], [`Client::start`]). A host or server
-    /// given no code makes one and prints it to stdout, `code 7KQ2-9XMB-4TZD-P0WH`, for the
-    /// joining runs. The log says only that it made one (`net.code`), as it's the session's key.
+    /// Starts the session `net` says, keyed by `code`.
     ///
-    /// Fails with `net.build` if the run's build can't be read ([`Build::name`]), and with
+    /// The session is for app `app` of build `build` with `layers` bottom up ([`Lockstep::start`],
+    /// [`Server::start`], [`Client::start`]). A host or server given no code makes one. It prints
+    /// the code to stdout, `code 7KQ2-9XMB-4TZD-P0WH`, for the joining runs. The log says only that
+    /// it made one (`net.code`), because the code is the session's key.
+    ///
+    /// Fails with `net.build` if the run's build can't be read ([`Build::name`]). Fails with
     /// `net.start` if a host or server can't listen at its address or make or print its code, or
-    /// a joiner or client is given none. An unreachable relay isn't a failure: a host or server
-    /// registers once it can, a joiner or client comes for its room once it can ([`listen`],
+    /// if a joiner or client is given none. An unreachable relay isn't a failure. A host or server
+    /// registers once it can, and a joiner or client comes for its room once it can ([`listen`],
     /// [`connect`]).
     pub(crate) fn start(
         net: &Net,
@@ -626,11 +683,12 @@ impl Session {
         })
     }
 
-    /// Starts the session as [`start`](Self::start), its peers predicting if `rollback`
-    /// ([`predict`](Self::predict)) and its links conditioned by `link`
-    /// ([`condition`](Self::condition)).
+    /// Starts the session like [`start`](Self::start), then sets prediction and link conditions.
     ///
-    /// Fails as `start` does.
+    /// Its peers predict if `rollback` ([`predict`](Self::predict)). Its links are conditioned by
+    /// `link` ([`condition`](Self::condition)).
+    ///
+    /// Fails like `start`.
     pub(crate) fn begin(
         net: &Net,
         code: Option<Code>,
@@ -665,8 +723,9 @@ impl Session {
         }
     }
 
-    /// The session as a game's UI shows it: a peer's; `None` for a server or client, which a
-    /// game's UI doesn't start.
+    /// The session as a game's UI shows it, for a peer.
+    ///
+    /// `None` for a server or client, because a game's UI doesn't start those.
     pub(crate) fn status(&self) -> Option<SessionStatus> {
         match self {
             Self::Peer(net) => Some(SessionStatus {
@@ -704,7 +763,8 @@ impl Session {
         }
     }
 
-    /// Whether the run follows another's world (a joiner's, a client's): it takes its own's place.
+    /// Whether the run follows another's world, like a joiner or client: that world takes its own's
+    /// place.
     pub(crate) fn follows(&self) -> bool {
         match self {
             Self::Peer(net) => !net.hosts(),
@@ -729,7 +789,7 @@ impl Session {
         }
     }
 
-    /// The time a frame `dt` after the last owes the run's ticks; a server's is `dt`.
+    /// The time a frame `dt` after the last owes the run's ticks. A server's is `dt`.
     pub(crate) fn pace(&mut self, dt: Duration) -> Duration {
         match self {
             Self::Peer(net) => net.pace(dt),
@@ -751,8 +811,9 @@ impl Session {
         }
     }
 
-    /// What tick `tick` runs on. A peer keeps a world copy ([`Lockstep::keep`]) as a tick on
-    /// predicted inputs starts.
+    /// What tick `tick` runs on.
+    ///
+    /// A peer keeps a world copy ([`Lockstep::keep`]) when a tick on predicted inputs starts.
     pub(crate) fn inputs(&mut self, tick: u64, cx: &mut Context) -> Merged {
         match self {
             Self::Peer(net) => {
@@ -774,8 +835,10 @@ impl Session {
         }
     }
 
-    /// The sounds the runs of tick `tick` played, if it may run again: a rollback peer's tick on
-    /// predicted inputs, or a client's, which a server's state may correct.
+    /// The sounds the runs of tick `tick` played, if the tick may run again.
+    ///
+    /// A tick may run again on a rollback peer if it ran on predicted inputs. On a client it may,
+    /// because a server's state may correct it.
     pub(crate) fn played(&mut self, tick: u64) -> Option<&mut Vec<Sound>> {
         match self {
             Self::Peer(net) => net.played(tick),
@@ -784,7 +847,7 @@ impl Session {
         }
     }
 
-    /// Once tick `tick` has run: a peer ends it only if it ran on both peers' inputs.
+    /// Ends tick `tick` once it has run. A peer ends it only if it ran on both peers' inputs.
     pub(crate) fn ran(&mut self, tick: u64, world: &mut World) {
         match self {
             Self::Peer(net) if net.settled(tick) => net.end_tick(tick, world),
@@ -802,9 +865,10 @@ impl Session {
         }
     }
 
-    /// Sends `world` at tick `next` to the joiner or clients owed it, as `write` writes it, a
-    /// snapshot file's text: whole for a joiner, of what each sees for a client. `write` gives
-    /// nothing for a world that can't be written, which stays owed.
+    /// Sends `world` at tick `next` to the joiner or clients owed it.
+    ///
+    /// `write` writes it as a snapshot file's text: whole for a joiner, and only what each sees for
+    /// a client. `write` gives nothing for a world that can't be written. That world stays owed.
     pub(crate) fn send_world(
         &mut self,
         world: &World,
@@ -822,7 +886,7 @@ impl Session {
         }
     }
 
-    /// Says the world of a joiner's host or a client's server is in place; returns the tick to go
+    /// Says the world of a joiner's host or a client's server is in place. Returns the tick to go
     /// on from.
     pub(crate) fn restored(&mut self, tick: u64, world: &World) -> u64 {
         match self {
@@ -877,12 +941,12 @@ impl Session {
     }
 }
 
-/// The tick `text` names; `None` unless it's a number below [`TICKS`].
+/// The tick `text` names. `None` unless it's a number below [`TICKS`].
 fn tick_of(text: &str) -> Option<u64> {
     text.parse().ok().filter(|&tick| tick < TICKS)
 }
 
-/// The number `text` is, or none if `-` (a packet's header number not yet had); `None` if neither.
+/// The number `text` is, or none if `-`, a packet's header number not yet had. `None` if neither.
 fn optional<T: std::str::FromStr>(text: &str) -> Option<Option<T>> {
     if text == "-" {
         Some(None)
@@ -891,9 +955,10 @@ fn optional<T: std::str::FromStr>(text: &str) -> Option<Option<T>> {
     }
 }
 
-/// Reads a packet's inputs, `lines`: each tick's `c` lines then the `t` saying they're whole, which
-/// gives the tick and its commands, with their layers' indices, to `each`. `None` at a line that
-/// isn't one, those before given.
+/// Reads a packet's inputs, `lines`: each tick's `c` lines, then the `t` saying they're whole.
+///
+/// Each `t` line gives the tick and its commands, with their layers' indices, to `each`. Returns
+/// `None` at a line that isn't one of these, after giving the ticks before it.
 fn read_batches(
     lines: std::str::Lines<'_>,
     mut each: impl FnMut(u64, Vec<(usize, String)>),

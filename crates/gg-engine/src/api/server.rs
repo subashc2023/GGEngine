@@ -1,23 +1,26 @@
-//! The API's server. It listens on the loopback at a port the OS picks; the session file in the
-//! `sessions` directory beside the executable gives the port and a token.
+//! The API's server.
 //!
-//! A thread accepts connections. Each has a thread that reads its requests, at most
-//! [`gg_api::MOST_IN_FLIGHT`] ahead of the answers written, and answers `hello`, `ping`, `logs` and
-//! `note` itself; once its `hello` is granted, a second thread writes its answers. The rest go to
-//! the main loop.
+//! The server listens on the loopback at a port the OS picks. The session file in the `sessions`
+//! directory beside the executable gives the port and a token.
 //!
-//! The main loop answers the requests that came before a frame started as it starts, before its
-//! ticks, so a `patch` applies between ticks, a `play`, `stop` or `scene` holds from the frame's
-//! ticks, and a `look` reaches the frame. Later:
+//! A thread accepts connections. Each connection has a thread that reads its requests, at most
+//! [`gg_api::MOST_IN_FLIGHT`] ahead of the answers written. That thread answers `hello`, `ping`,
+//! `logs` and `note` itself. Once the connection's `hello` is granted, a second thread writes its
+//! answers. The other requests go to the main loop.
+//!
+//! As a frame starts, before its ticks, the main loop answers the requests that came before the
+//! frame started. So a `patch` applies between ticks, a `play`, `stop` or `scene` holds from the
+//! frame's ticks, and a `look` reaches the frame. Some requests are answered later:
 //!
 //! - `step`: once its ticks have run.
 //! - `capture`: once a frame that rendered brings its view back; a thread writes the PNG.
 //! - `pick`: once the frame that read it brings its answer back.
 //! - `snapshot`: once a thread has written the copy of the world the main thread took.
 //!
-//! A capture of the game's own view rides with a bare frame: drawn without the look, not published
-//! to a view's memory, and leaving the picks to the next non-bare frame, so no pick reads a view a
-//! client isn't shown. A windowed game shows bare frames in its window for a frame or two.
+//! A capture of the game's own view rides with a bare frame. A bare frame is drawn without the
+//! look, is not published to a view's memory, and leaves the picks to the next non-bare frame. So
+//! no pick reads a view a client isn't shown. A windowed game shows bare frames in its window for a
+//! frame or two.
 
 mod actions;
 mod connection;
@@ -70,12 +73,14 @@ use view::{Capturing, Filming, Picking, input_event};
 use world::{Listing, Subject, assets, entity, field, list};
 
 /// An `input` with waits or a hold, or a `press` given ticks, waiting for the simulation to reach
-/// `until`, the number of the tick after its next run's wait. Then it hands that run's events, and
-/// once none is left, lets go of what `handed` left down if `lets_go`, and answers: the status, or
-/// the press's answer with the ticks run.
+/// `until`.
+///
+/// `until` is the number of the tick after its next run's wait. At `until`, it hands that run's
+/// events. Once no run is left, it lets go of what `handed` left down if `lets_go`, and answers:
+/// the status, or the press's answer with the ticks run.
 struct Holding {
     until: u64,
-    /// Each run still to hand, with the ticks it waits; a hold's, of no events.
+    /// Each run still to hand, with the ticks it waits. A hold's run has no events.
     runs: VecDeque<(u64, Vec<InputEvent>)>,
     handed: Vec<InputEvent>,
     lets_go: bool,
@@ -95,14 +100,21 @@ impl Holding {
     }
 }
 
-/// Hands `events` to egui's next pass and the layers, as their window would, each added to
-/// `handed`: the layers get what egui doesn't keep ([`Handed::hand`](crate::api::Handed::hand)). An
-/// aim is a move of the cursor to where the view shows its entity or point, as `project` answers it; an
-/// action, the events of the binding that gives its value ([`actions::events`]), read as it's
-/// handed.
+/// Hands `events` to egui's next pass and the layers, like their window would.
 ///
-/// Fails, handing none after it, at an aim as `project` does, or with `api.unseen` where the view
-/// doesn't show its entity's point; at an action, as `actions::events` does.
+/// Each event is added to `handed`. The layers get what egui doesn't keep
+/// ([`Handed::hand`](crate::api::Handed::hand)).
+///
+/// - An aim is a move of the cursor to where the view shows its entity or point, like `project`
+///   answers it.
+/// - An action is the events of the binding that gives its value ([`actions::events`]), read as
+///   the action is handed.
+///
+/// At a failure, no event after the failing one is handed. Fails:
+///
+/// - at an aim, like `project` does, or with `api.unseen` where the view doesn't show its
+///   entity's point;
+/// - at an action, like `actions::events` does.
 fn hand(
     cx: &mut Context,
     stack: &mut Stack,
@@ -148,15 +160,16 @@ fn hand(
     Ok(())
 }
 
-/// The most of the clients' picks a frame asks: half what a frame reads back, leaving the game's
-/// layers the rest.
+/// The most of the clients' picks a frame asks.
+///
+/// It is half what a frame reads back. The game's layers get the rest.
 const MOST_PICKS: usize = MAX_PICKS / 2;
 
 /// The longest a run that ends after answering a `snapshot` with `quit` waits for the answer to be
 /// written to its connection. A client that doesn't read holds it that long.
 const ANSWERING: Duration = Duration::from_secs(5);
 
-/// The tool API, from its start until the run ends; dropping it removes the session file.
+/// The tool API, from its start until the run ends. Dropping it removes the session file.
 pub(crate) struct Api {
     session: PathBuf,
     /// Where captures without a path go, and how their names start.
@@ -170,61 +183,70 @@ pub(crate) struct Api {
     shared: Arc<Shared>,
     /// `step`s waiting for the simulation to have run their ticks.
     steps: Vec<(Reply, u64)>,
-    /// Held `input`s waiting to let go as the simulation reaches their ticks; frames run no tick
+    /// Held `input`s waiting to let go as the simulation reaches their ticks. Frames run no tick
     /// past the soonest.
     holds: Vec<Holding>,
-    /// What the API's `input`s hold down, as [`parse::releases`] gives it: each key, button, stick
-    /// or trigger their events pressed or moved and left so, in the order pressed. A press of a key
-    /// already down changes nothing, which `input` says, as a client may take one for a press.
+    /// What the API's `input`s hold down, in the form [`parse::releases`] gives.
+    ///
+    /// It lists each key, button, stick or trigger that their events pressed or moved and left so,
+    /// in the order pressed. A press of a key already down changes nothing. `input` says so,
+    /// because a client may take such a press for one that changed something.
     down: Vec<InputEvent>,
     /// `assets` waiting for the asset root's watcher thread to have looked since each came.
     listing: Vec<Listing>,
     /// `capture`s waiting for a frame handed off of their kind, bare or not, in order of arrival.
     asked: Vec<Capturing>,
-    /// `capture`s riding with the frame handed off last, all of its kind, which shows the world
-    /// after `riding_ticks` ticks, until a frame that rendered brings its view back.
+    /// `capture`s riding with the frame handed off last, until a frame that rendered brings its
+    /// view back.
+    ///
+    /// All are of that frame's kind. The frame shows the world after `riding_ticks` ticks.
     riding: Vec<Capturing>,
     riding_ticks: u64,
     /// Whether `api.capture_waiting` warned of the captures waiting now.
     capture_warned: bool,
-    /// `frames` in order of arrival: the first captures, the rest wait. `film_frame`: the frame
-    /// being made is the first's, drawn from its viewpoint if it gives them. `film_viewpoint`: the
-    /// last frame drew from a film's viewpoint, not the look's.
+    /// `frames` in order of arrival. The first captures, and the rest wait.
+    ///
+    /// - `film_frame`: the frame being made is the first's, drawn from its viewpoint if it gives
+    ///   them.
+    /// - `film_viewpoint`: the last frame drew from a film's viewpoint, not the look's.
     films: Vec<Filming>,
     film_frame: bool,
     film_viewpoint: bool,
-    /// Whether the frame being made is bare, and what it shows in place of the view's light, from
-    /// the film capturing, else the oldest capture waiting, decided as the frame started. Such a
-    /// frame is apart, not published.
+    /// Whether the frame being made is bare, and what it shows in place of the view's light.
+    ///
+    /// Both are decided as the frame started, from the film capturing, else from the oldest
+    /// capture waiting. A bare frame is apart, not published.
     bare: bool,
     shown: Option<Shown>,
-    /// The look as clients set it, each part `None` where it's the game's own; `seen` is filled in
-    /// as it's answered.
+    /// The look as clients set it. Each part is `None` where it's the game's own. `seen` is filled
+    /// in as the look is answered.
     look: Looked,
     picks: Vec<Picking>,
-    /// `images` waiting for a frame handed off, and those riding with frames handed off since,
-    /// until one that rendered brings its images back.
+    /// `images` waiting for a frame handed off, and `images` riding with frames handed off since.
+    /// They wait until a frame that rendered brings its images back.
     images_asked: Vec<Reply>,
     images_riding: Vec<Reply>,
-    /// The captures written without a path, which number their files.
+    /// The count of captures written without a path. The count numbers their files.
     numbered: u64,
-    /// The memory a `view` asked to publish to, or `None` to stop, until the next frame back takes
-    /// it to the render thread.
+    /// The memory a `view` asked to publish to, or `None` to stop.
+    ///
+    /// It is kept until the next frame back takes it to the render thread.
     viewing: Option<Option<Writer>>,
-    /// The memory published to or asked for; a `view` naming it again changes nothing.
+    /// The memory published to or asked for. A `view` naming it again changes nothing.
     memory: Option<String>,
     /// Paces frames by the client's taking them, while the view is published.
     pacer: Option<Pacer>,
     /// Whether an unpublished frame has been warned of since the view was asked for.
     view_warned: bool,
     pngs: Sender<Writing>,
-    /// Where snapshots without a path go, and how many have, which number their files.
+    /// Where snapshots without a path go, and how many have gone there. The count numbers their
+    /// files.
     snapshots: PathBuf,
     snapshotted: u64,
     taken: Sender<Taken>,
     /// Edits and patches offered to a lockstep session, waiting for the tick they apply before.
     offered: Vec<(Reply, Ticket, Offer)>,
-    /// The session file as written; rewritten as the run's player changes.
+    /// The session file as written. It is rewritten as the run's player changes.
     written: Session,
     /// The restart in place asked for, its snapshot written, until the main loop takes it.
     restarting: Option<Restart>,
@@ -241,8 +263,8 @@ struct Shared {
     passed: AtomicU64,
     /// Wakes the main loop as a request comes, so it answers while frames pause.
     waker: Mutex<Option<Box<dyn Fn() + Send>>>,
-    /// The log's events that `logs` reads, and a random number telling its cursors from another
-    /// run's.
+    /// The log's events that `logs` reads, and a random number that tells this run's cursors from
+    /// another run's.
     events: &'static Events,
     run: u64,
     debugger: Arc<Debugger>,
@@ -250,8 +272,10 @@ struct Shared {
     keyed: Arc<Mutex<connection::Keyed>>,
 }
 
-/// A request for the main loop: its client, whether that client may `read` `Name` (which a `pick`
-/// answers), and where the answer goes.
+/// A request for the main loop.
+///
+/// It holds the request's client, whether that client may `read` `Name`, and where the answer
+/// goes. A `pick` answers `Name`.
 struct Incoming {
     call: Call,
     client: Arc<str>,
@@ -263,14 +287,15 @@ impl Api {
     /// Starts serving `app`'s run: listens on the loopback, starts its threads and writes the
     /// session file.
     ///
-    /// `hot` if the run can restart in place ([`gg_api::Session::hot`]), else `cold` says why, if
-    /// its app names its function ([`gg_api::Session::cold`]); `log` is the JSON log, if any;
-    /// `player` is the run's player in a lockstep session, if a peer; `project` is the project's
-    /// manifest, if a project's game.
+    /// - `hot`: the run can restart in place ([`gg_api::Session::hot`]). Otherwise `cold` says
+    ///   why, if its app names its function ([`gg_api::Session::cold`]).
+    /// - `log`: the JSON log, if any.
+    /// - `player`: the run's player in a lockstep session, if a peer.
+    /// - `project`: the project's manifest, if a project's game.
     ///
     /// The file is readable only by the game's user, from before it holds the token (see
-    /// `dirs::write_private`). The token alone keeps another process from `patch`, which loads a
-    /// library into the game, and from the writes of `capture` and `snapshot`.
+    /// `dirs::write_private`). Only the token keeps another process from `patch` and from the
+    /// writes of `capture` and `snapshot`. `patch` loads a library into the game.
     ///
     /// Fails with `api.start` if it can't.
     pub(crate) fn start(
@@ -295,8 +320,8 @@ impl Api {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        // Under 2^53, so JSON readers that take every number for a double (JavaScript's, which MCP
-        // clients may use) read it whole.
+        // Under 2^53, so JSON readers that treat every number as a double read it whole. MCP
+        // clients may use such a reader: JavaScript's.
         let run = u64::from_le_bytes(random[16..].try_into().expect("8 bytes")) & ((1 << 53) - 1);
         let session = Session {
             app: app.to_owned(),
@@ -421,9 +446,11 @@ impl Api {
         })
     }
 
-    /// Writes the session file again if `player` differs from the one it names, as a session the
-    /// game hosts or joins starts or ends, so tools reach its peers as they do flag-started ones.
-    /// Warns where it can't (`api.session`).
+    /// Writes the session file again if `player` differs from the one the file names.
+    ///
+    /// The player changes as a session the game hosts or joins starts or ends. Rewriting the file
+    /// lets tools reach the session's peers like they reach flag-started ones. Warns where it
+    /// can't (`api.session`).
     fn follow_player(&mut self, player: Option<u8>) {
         if self.written.player == player {
             return;
@@ -451,19 +478,23 @@ impl Api {
         self.shared.debugger.clone()
     }
 
-    /// As a frame starts, before its ticks, answers the requests that had come by then, so clients
-    /// that keep sending can't hold the frame back: first the `step`s whose ticks have run, then
-    /// the rest in order of arrival. `look`s set the look the frame draws with; `capture`s and
-    /// `pick`s wait for a frame that rendered the view ([`frame_back`](Self::frame_back));
-    /// `snapshot`s wait for their files, and are refused before the first tick of a run playing
-    /// from its start.
+    /// Answers the requests that had come by the time a frame starts, before its ticks.
     ///
-    /// Then makes the frame of the kind of the oldest capture riding (its frame may not render),
-    /// else of the film with frames to capture, else of the oldest capture asked. A frame of the
-    /// game's own view is bare. A film's frame draws from its viewpoint, if it gives them
-    /// ([`Filming::viewpoint`]); the next frame not a film's gets the look back. Unless the frame
-    /// is bare, which reads no picks, it asks the waiting picks, at most [`MOST_PICKS`]; the rest
-    /// wait.
+    /// Only those requests are answered, so clients that keep sending can't hold the frame back.
+    /// The `step`s whose ticks have run go first, then the rest in order of arrival.
+    ///
+    /// - `look`s set the look the frame draws with.
+    /// - `capture`s and `pick`s wait for a frame that rendered the view
+    ///   ([`frame_back`](Self::frame_back)).
+    /// - `snapshot`s wait for their files. They are refused before the first tick of a run playing
+    ///   from its start.
+    ///
+    /// Then it makes the frame of the kind of the oldest capture riding, because that capture's
+    /// frame may not render. Else the frame is of the film with frames to capture, else of the
+    /// oldest capture asked. A frame of the game's own view is bare. A film's frame draws from the
+    /// film's viewpoint, if it gives them ([`Filming::viewpoint`]). The next frame that isn't a
+    /// film's gets the look back. A bare frame reads no picks. Any other frame asks the waiting
+    /// picks, at most [`MOST_PICKS`], and the rest wait.
     ///
     /// Returns whether a request asked the run to end.
     pub(crate) fn serve(
@@ -514,18 +545,21 @@ impl Api {
         self.shared.frames.load(Ordering::Relaxed) > 0
     }
 
-    /// As the run's first frame starts, before any layer's update or UI: counts the frame and
-    /// answers nothing, as a read then would show the run before them. A restored world's HUD would
-    /// show its file's texts, and `status` no view. Requests wait for the next frame's
-    /// [`serve`](Self::serve).
+    /// Counts the run's first frame as it starts, before any layer's update or UI, and answers
+    /// nothing.
+    ///
+    /// A read then would show the run before the layers' update and UI. A restored world's HUD
+    /// would show its file's texts, and `status` would show no view. Requests wait for the next
+    /// frame's [`serve`](Self::serve).
     pub(crate) fn serve_first(&mut self, cx: &Context) {
         self.shared.frames.fetch_add(1, Ordering::Relaxed);
         self.follow_player(cx.player());
     }
 
-    /// Like [`serve`](Self::serve), between frames while a minimized window pauses them, counting
-    /// no frame. `capture`, `frames`, `pick`, `images`, `step` and a held `input` need frames and
-    /// fail with `api.paused`.
+    /// Like [`serve`](Self::serve), but between frames while a minimized window pauses them.
+    ///
+    /// It counts no frame. `capture`, `frames`, `pick`, `images`, `step` and a held `input` need
+    /// frames, so they fail with `api.paused`.
     pub(crate) fn serve_paused(
         &mut self,
         cx: &mut Context,
@@ -535,7 +569,7 @@ impl Api {
         self.answer(cx, stack, stepper, true)
     }
 
-    /// As frames pause, answers each `assets` waiting for a look from `cx`'s database as it is.
+    /// Answers each `assets` waiting for a look from `cx`'s database as it is, as frames pause.
     pub(crate) fn frames_paused(&mut self, cx: &Context) {
         for listing in self.listing.drain(..) {
             let Listing {
@@ -557,9 +591,9 @@ impl Api {
         paused: bool,
     ) -> bool {
         self.restart_due(cx, stack, stepper);
-        // A restart in place due answers the holds instead, as `api.restarted`
-        // ([`take_restart`](Self::take_restart)): what they'd hand would go to a world it tears
-        // down.
+        // A restart in place due answers the holds instead, with `api.restarted`
+        // ([`take_restart`](Self::take_restart)). What the holds would hand would go to a world
+        // the restart tears down.
         let restarting = self.restarting.is_some();
         let ran = self
             .steps
@@ -617,8 +651,8 @@ impl Api {
         }
         let mut quit = false;
         let came = self.shared.passed.load(Ordering::Acquire);
-        // Those after a restart in place wait for the restarted run, whether or not a request
-        // waits for its answer.
+        // Requests after a restart in place wait for the restarted run, whether or not a request
+        // waits for the restart's answer.
         while self.restart_reply.is_none()
             && self.restarting.is_none()
             && let Some(Incoming {
@@ -629,8 +663,8 @@ impl Api {
             }) = self.next(came)
         {
             match call {
-                // What a quit leaves would go with the run, and a snapshot that quits is what a
-                // restarted run continues from: nothing past either applies.
+                // Nothing past a quit or a snapshot that quits applies. What a quit leaves would go
+                // with the run, and a restarted run continues from a snapshot that quits.
                 _ if quit => {
                     let message = "the game is quitting, as a request before this one asked, and \
                                    took nothing of it; a run `gg run` starts again takes requests \
@@ -698,7 +732,7 @@ impl Api {
         quit
     }
 
-    /// Answers `call`, a control of the run; returns whether it asked the run to end.
+    /// Answers `call`, a control of the run. Returns whether it asked the run to end.
     fn answer_control(
         &mut self,
         cx: &mut Context,
@@ -757,7 +791,8 @@ impl Api {
                 self.steps.push((reply, until));
             }
             Call::Input(events, Some(Hold { runs, lets_go })) => {
-                // A misnamed action hands nothing, though its bindings are read again as handed.
+                // A misnamed action hands nothing, even though its bindings are read again as
+                // handed.
                 let after = runs.iter().flat_map(|(_, run)| run);
                 if let Err(failure) = actions::check(stack, events.iter().chain(after)) {
                     reply.send(Err(failure));
@@ -1019,8 +1054,8 @@ impl Api {
                 });
             }
             Call::Assets { kind, skip, take } => {
-                // While frames pause, a look the thread takes would wait for the next request,
-                // so the database as the thread last sent it answers. A run with no thread
+                // While frames pause, the database as the thread last sent it answers, because a
+                // look the thread takes would wait for the next request. A run with no thread
                 // watching the root scans here.
                 let look = if paused { None } else { cx.ask_assets() };
                 match look {
@@ -1057,8 +1092,8 @@ impl Api {
         }
     }
 
-    /// Answers `call`, a `snapshot`; returns whether the run ends, as one that quits does once
-    /// written.
+    /// Answers `call`, a `snapshot`. Returns whether the run ends, which it does once a snapshot
+    /// that quits is written.
     fn answer_snapshot(
         &mut self,
         cx: &Context,
@@ -1088,19 +1123,19 @@ impl Api {
             let _ = self.taken.send(taken);
             return false;
         }
-        // Written before the run ends, which ends the thread too: the main thread waits, and the
-        // snapshots asked earlier are written first. A failed one leaves the run going, as an
-        // untaken one does.
+        // The snapshot is written before the run ends, because the run's end ends the thread too.
+        // The main thread waits, and the snapshots asked earlier are written first. A failed
+        // snapshot leaves the run going, like an untaken one does.
         let quit = self.write_now(taken).is_none();
-        // The answer goes out before the run ends the thread that writes it, or a client would
-        // take the snapshot for a failure.
+        // The answer goes out before the run ends the thread that writes it. Otherwise a client
+        // would treat the snapshot as a failure.
         if quit && let Some(landing) = landing {
             let _ = landing.recv_timeout(ANSWERING);
         }
         quit
     }
 
-    /// Has the thread write `taken`, after those asked earlier, and waits for it; returns why it
+    /// Has the thread write `taken`, after those asked earlier, and waits for it. Returns why it
     /// wasn't written, if it wasn't.
     fn write_now(&self, taken: Taken) -> Option<Failure> {
         let (written, done) = mpsc::channel();
@@ -1115,16 +1150,20 @@ impl Api {
         done.recv().unwrap_or_else(|_| Some(gone()))
     }
 
-    /// Answers a `patch` with `restart`: refused with `api.restart` if the run can't restart in
-    /// place, as [`restart_refusal`](Self::restart_refusal) says, and as a patch is
-    /// ([`patch::refusal`]) if the process refuses the table. Otherwise writes the snapshot at
-    /// `path` with the code the run runs, answering its failure if it fails, then holds the restart
-    /// for the main loop, which answers once done ([`take_restart`](Self::take_restart)). Requests
-    /// after it wait for the restarted run.
+    /// Answers a `patch` with `restart`.
     ///
-    /// A lockstep peer offers it instead, as a patch ([`Stack::offer_restart`]): it falls due
-    /// before the tick the host picks, on both peers, and the snapshot is written then
-    /// ([`restart_due`](Self::restart_due)).
+    /// - It is refused with `api.restart` if the run can't restart in place, as
+    ///   [`restart_refusal`](Self::restart_refusal) says.
+    /// - It is refused like a patch ([`patch::refusal`]) if the process refuses the table.
+    /// - Otherwise it writes the snapshot at `path` with the code the run runs, and answers the
+    ///   write's failure if it fails. Then it holds the restart for the main loop. The main loop
+    ///   answers once done ([`take_restart`](Self::take_restart)).
+    ///
+    /// Requests after it wait for the restarted run.
+    ///
+    /// A lockstep peer offers the restart instead, like a patch ([`Stack::offer_restart`]). The
+    /// restart falls due before the tick the host picks, on both peers, and the snapshot is
+    /// written then ([`restart_due`](Self::restart_due)).
     fn restart(
         &mut self,
         cx: &Context,
@@ -1143,7 +1182,7 @@ impl Api {
             reply.send(Err(failure));
             return;
         }
-        // Refused before the layers end, rather than after, ending the game.
+        // Refused before the layers end. A refusal after they end would end the game.
         if let Some(refused) = patch::refusal(patch::aslr_reference(), &table) {
             reply.send(Err(failure(&refused)));
             return;
@@ -1170,10 +1209,13 @@ impl Api {
         self.restart_reply = Some(reply);
     }
 
-    /// Why the run can't restart in place, if it can't: it doesn't name its app's function, or its
-    /// flags have it recorded, sync-tested, embedded, a rollback peer, a server or a client, as the
-    /// session file says ([`gg_api::Session::hot`]), or it's recorded or networked so otherwise, as
-    /// a session a layer started is ([`Stack::restart_refusal`]).
+    /// Why the run can't restart in place, if it can't.
+    ///
+    /// - It doesn't name its app's function.
+    /// - Its flags have it recorded, sync-tested, embedded, a rollback peer, a server or a client,
+    ///   as the session file says ([`gg_api::Session::hot`]).
+    /// - It's recorded or networked so otherwise, like a session a layer started
+    ///   ([`Stack::restart_refusal`]).
     fn restart_refusal(&self, stack: &Stack) -> Option<String> {
         if !self.written.hot {
             Some(self.written.cold.clone().unwrap_or_else(|| {
@@ -1185,12 +1227,16 @@ impl Api {
     }
 
     /// Takes the restart in place a lockstep peer found due before its next tick, if one is
-    /// ([`Stack::take_due_restart`]): writes its snapshot, of the world as the tick before left
-    /// it, and holds it for the main loop, which answers the `patch` that offered it once done.
-    /// The other peer restarts before the same tick. A snapshot that can't be written ends the
-    /// run, failing it with `api.restart_failed`, the write's failure in its message, as its code
-    /// would part from the other's: `gg run` rebuilds both. Requests after a due restart wait for
-    /// the restarted run, and holds are answered `api.restarted`, as a lone game's are.
+    /// ([`Stack::take_due_restart`]).
+    ///
+    /// It writes the restart's snapshot, of the world as the tick before left it. Then it holds
+    /// the restart for the main loop. The main loop answers the `patch` that offered it once done.
+    /// The other peer restarts before the same tick.
+    ///
+    /// A snapshot that can't be written ends the run. It fails the run with `api.restart_failed`,
+    /// with the write's failure in its message, because this peer's code would part from the
+    /// other's. `gg run` rebuilds both. Requests after a due restart wait for the restarted run.
+    /// Holds are answered `api.restarted`, like a lone game's are.
     fn restart_due(&mut self, cx: &mut Context, stack: &mut Stack, stepper: &Stepper) {
         let Some(due) = stack.take_due_restart() else {
             return;
@@ -1227,8 +1273,10 @@ impl Api {
     }
 
     /// The restart in place a `patch` asked for, its snapshot written, for the main loop to do.
-    /// Requests waiting on frames or input are answered `api.restarted`, as what they wait for
-    /// goes with the run's state: captures, films, picks, images, held inputs and listings.
+    ///
+    /// Requests waiting on frames or input are answered `api.restarted`, because what they wait
+    /// for goes with the run's state. They are captures, films, picks, images, held inputs and
+    /// listings.
     pub(crate) fn take_restart(&mut self) -> Option<Restart> {
         let restart = self.restarting.take()?;
         let message = "the game restarted in place, with a patch whose types are laid out anew, \
@@ -1260,9 +1308,10 @@ impl Api {
         Some(restart)
     }
 
-    /// Answers the `patch` of the restart in place [`take_restart`](Self::take_restart) gave: with
-    /// how it went, and the ticks the restored run goes on from, or with why it failed. A failure
-    /// waits for the answer to be written: the run ends after it.
+    /// Answers the `patch` of the restart in place [`take_restart`](Self::take_restart) gave.
+    ///
+    /// The answer is how the restart went and the ticks the restored run goes on from, or why it
+    /// failed. A failure waits for the answer to be written, because the run ends after it.
     pub(crate) fn restarted(&mut self, done: Result<gg_api::Restarted>, ticks: u64) {
         let Some(mut reply) = self.restart_reply.take() else {
             return;
@@ -1305,7 +1354,7 @@ impl Api {
                 reply.send(Err(Failure::new("api.stopped", message)));
             }
             Call::Apply(given, gesture, play) => {
-                // Assets its values name are loaded first, as a scene's are.
+                // Assets the edit's values name are loaded first, like a scene's are.
                 let named = assets_named(cx.world(), &given);
                 cx.load_named(named, false);
                 match operations(cx.world(), cx.world(), given) {
@@ -1331,7 +1380,8 @@ impl Api {
             {
                 Ok((id, saved)) => {
                     let name = cx.world().assets().prefab_name(saved.prefab).to_owned();
-                    // Checked as the save wrote the file, against this world: it applies.
+                    // The link applies: the save checked it against this world as it wrote the
+                    // file.
                     let link = Operation::Link {
                         entity: id,
                         prefab: saved.prefab,
@@ -1371,9 +1421,11 @@ impl Api {
         }
     }
 
-    /// Stops the playing game, as `stop` asks of a run that can stop: brings back the world as
-    /// edited, if a copy plays, at its ticks ([`Stack::stop`]); runs no ticks from then on; fails
-    /// the waiting `step`s with `api.stopped`.
+    /// Stops the playing game, as `stop` asks of a run that can stop.
+    ///
+    /// - Brings back the world as edited, if a copy plays, at its ticks ([`Stack::stop`]).
+    /// - Runs no ticks from then on.
+    /// - Fails the waiting `step`s with `api.stopped`.
     pub(super) fn stop(&mut self, cx: &mut Context, stack: &mut Stack, stepper: &mut Stepper) {
         if let Some(ticks) = stack.stop(cx) {
             stepper.jump_to(ticks);
@@ -1392,21 +1444,23 @@ impl Api {
         stepper.stop_before(None);
     }
 
-    /// Does to the open scene what `scene` asks, as gg-api's docs say, in a project's game, with
-    /// its path resolved ([`scene_files::resolve`]): saves the world as edited
-    /// ([`scene_files::save`]); or, once [`scene_files::check_open`] or
-    /// [`scene_files::check_unsaved`] passes, stops a copy that plays, as `stop` does, opens a
-    /// scene file ([`scene_files::open`]) or empties the scene ([`scene_files::new`]), and plays a
-    /// copy of what that leaves.
+    /// Does to the open scene what `scene` asks, as gg-api's docs say, in a project's game.
+    ///
+    /// The path is resolved first ([`scene_files::resolve`]). Then it either:
+    ///
+    /// - saves the world as edited ([`scene_files::save`]); or
+    /// - once [`scene_files::check_open`] or [`scene_files::check_unsaved`] passes, stops a copy
+    ///   that plays, like `stop` does. Then it opens a scene file ([`scene_files::open`]) or
+    ///   empties the scene ([`scene_files::new`]), and plays a copy of what that leaves.
     ///
     /// # Errors
     ///
     /// - `engine.no_project`: the game isn't a project's.
-    /// - `api.no_scene`: the game runs from its package, which has no scene files; a save in a
-    ///   lockstep joiner, a server or a client, whose scene files must match the others'
-    ///   ([`Stack::save_refusal`]); an open or new in a run that
-    ///   can't stop ([`Stack::refuses_stop`]), since neither the history they restart nor a copy's
-    ///   stopping is recorded or sent to a peer.
+    /// - `api.no_scene`: the game runs from its package, which has no scene files.
+    /// - `api.no_scene`: a save in a lockstep joiner, a server or a client, whose scene files must
+    ///   match the others' ([`Stack::save_refusal`]).
+    /// - `api.no_scene`: an open or new in a run that can't stop ([`Stack::refuses_stop`]).
+    ///   Neither the history they restart nor a copy's stopping is recorded or sent to a peer.
     /// - Those of the calls above.
     fn scene(
         &mut self,
@@ -1496,15 +1550,18 @@ impl Api {
         }
     }
 
-    /// What the API's `input`s hold down, named as `held` answers it ([`parse::held_name`]), but
-    /// what the layers' input no longer holds ([`still_down`]).
+    /// What the API's `input`s hold down, named like `held` answers it ([`parse::held_name`]).
+    ///
+    /// It leaves out what the layers' input no longer holds ([`still_down`]).
     fn held(&self, cx: &Context) -> Vec<String> {
         let held = self.down.iter().filter(|release| still_down(cx, release));
         held.map(parse::held_name).collect()
     }
 
-    /// Whether the simulation is paused or stopped and nothing asks for frames: no ticks to step,
-    /// no capture, `frames`, pick or `images` waiting, no request held.
+    /// Whether the simulation is paused or stopped and nothing asks for frames.
+    ///
+    /// Nothing asks for frames when there are no ticks to step, no capture, `frames`, pick or
+    /// `images` waiting, and no request held.
     pub(crate) fn is_idle(&self, stepper: &Stepper) -> bool {
         (stepper.paused() || stepper.stopped())
             && stepper.steps() == 0
@@ -1525,13 +1582,15 @@ impl Api {
         }
     }
 
-    /// The next request to answer: the one held, then those of the first `came` passed on that
-    /// aren't yet received; `None` once all are.
+    /// The next request to answer, or `None` once all are received.
+    ///
+    /// The held request comes first. Then come those of the first `came` passed on that aren't
+    /// yet received.
     fn next(&mut self, came: u64) -> Option<Incoming> {
         if let Some(held) = self.held.take() {
             return Some(held);
         }
-        // Each is sent before it's counted, so it's there to receive.
+        // Each request is sent before it's counted, so it's there to receive.
         if self.received >= came {
             return None;
         }
@@ -1542,15 +1601,17 @@ impl Api {
 }
 
 impl Drop for Api {
-    /// Removes the session file, so tools don't find an ended run. A crash or kill leaves it,
-    /// naming an address that refuses connections.
+    /// Removes the session file, so tools don't find an ended run. A crash or kill leaves the
+    /// file, naming an address that refuses connections.
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.session);
     }
 }
 
 /// When the game last looked at every scene, script and asset file it watches, as [`Status`] gives
-/// it: the oldest look of the three kinds, of those that have looked.
+/// it.
+///
+/// It is the oldest look of the three kinds, among the kinds that have looked.
 fn files_looked(cx: &Context) -> Option<u64> {
     let looks = cx
         .scenes
@@ -1563,8 +1624,10 @@ fn files_looked(cx: &Context) -> Option<u64> {
     looks.min().and_then(since).map(ms)
 }
 
-/// Whether the layers' input holds down the key or button `release` lets go of: a focus loss lets
-/// go of them all, as may a window's own release. Sticks and triggers, which it doesn't keep, are.
+/// Whether the layers' input holds down the key or button `release` lets go of.
+///
+/// A focus loss lets go of them all, and a window's own release may too. Sticks and triggers are
+/// always held down, because the layers' input doesn't keep them.
 fn still_down(cx: &Context, release: &InputEvent) -> bool {
     let input = cx.input();
     match view::input_event(release, [0, 0]) {
@@ -1574,13 +1637,14 @@ fn still_down(cx: &Context, release: &InputEvent) -> bool {
     }
 }
 
-/// `error` as the API answers it.
-/// Why a snapshot can't be taken yet, if it can't: `api.not_ticked` before the first tick of a run
-/// playing the world its layers attached, or a copy of it, as that tick applies what they queued.
-/// A run stopped is snapshotted before its first tick too, with the world as edited and what the
-/// layers queued for its next tick, which a restart keeps for the next `play`. So is one restored
-/// from a snapshot (its layers attached nothing), which may not tick for a while if restored
-/// paused.
+/// Why a snapshot can't be taken yet, if it can't.
+///
+/// It fails with `api.not_ticked` before the first tick of a run playing the world its layers
+/// attached, or a copy of it, because that tick applies what they queued. A stopped run is
+/// snapshotted before its first tick too. Its snapshot holds the world as edited and what the
+/// layers queued for its next tick, and a restart keeps that for the next `play`. A run restored
+/// from a snapshot is snapshotted before its first tick too, because its layers attached nothing.
+/// Such a run may not tick for a while if restored paused.
 fn unticked(cx: &Context, stepper: &Stepper) -> Option<Failure> {
     let unticked = stepper.fresh()
         && !stepper.stopped()
@@ -1590,8 +1654,9 @@ fn unticked(cx: &Context, stepper: &Stepper) -> Option<Failure> {
     unticked.then(|| Failure::new("api.not_ticked", message))
 }
 
-/// A snapshot of `cx`'s run, with `stack`'s layers' names, for the writing thread: to `path`,
-/// which the engine `named` if no path was given, answering `reply` if any.
+/// A snapshot of `cx`'s run, with `stack`'s layers' names, for the writing thread.
+///
+/// It goes to `path`, which the engine `named` if no path was given, and answers `reply` if any.
 fn taken(
     cx: &Context,
     stack: &mut Stack,
@@ -1600,7 +1665,8 @@ fn taken(
     named: bool,
     reply: Option<Reply>,
 ) -> Taken {
-    // What the layers queued for the world as edited's next tick: a stopped run's are theirs.
+    // What the layers queued for the world as edited's next tick. For a stopped run, that is the
+    // layers' own queue.
     let (run, queued) = match &cx.dev.edited {
         Some(edited) => {
             let run = Run::Held {
@@ -1636,6 +1702,7 @@ fn taken(
     }
 }
 
+/// `error` as the API answers it.
 fn failure(error: &Error) -> Failure {
     Failure::new(error.code(), format!("{error:#}"))
 }

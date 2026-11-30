@@ -1,7 +1,8 @@
-//! The OS's per-user directories for an app's files, never beside the executable: state it keeps
-//! across runs (the dock's layout) and a cache it can remake. Also whole-file I/O: reading
-//! regular files, writing (a scene), creating (an asset's ID file), and writing private files
-//! (the tool API's session file).
+//! The OS's per-user directories for an app's files, never beside the executable.
+//!
+//! They hold state the app keeps across runs (the dock's layout) and a cache it can remake. The
+//! module also does whole-file I/O: reading regular files, writing (a scene), creating (an asset's
+//! ID file), and writing private files (the tool API's session file).
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -59,7 +60,7 @@ pub(crate) fn dir(
 /// Reads the first `most` bytes of the file at `path`. Regular files only, so a FIFO or device
 /// such as /dev/zero can neither hang the read nor fill memory.
 pub(crate) fn read_file(path: &Path, most: u64) -> io::Result<Vec<u8>> {
-    // Before opening, since opening a FIFO waits for a writer.
+    // Checked before opening, because opening a FIFO waits for a writer.
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() {
         let not_regular = "it isn't a regular file";
@@ -80,16 +81,18 @@ pub(crate) fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     write_whole(path, data)
 }
 
-/// Writes `data` to `path` whole or not at all: a crash or power loss mid-write leaves the last
-/// file whole. It writes a file beside the one `path` names (through any link), flushes it and
-/// renames it over that one, keeping its permissions.
+/// Writes `data` to `path` whole or not at all.
 ///
-/// Refuses a read-only file on every OS, as Windows' rename would. Replaces a file with other hard
-/// links rather than writing through it, so they keep what it held. Makes no directories; removes
-/// what it wrote on failure.
+/// A crash or power loss mid-write leaves the last file whole. It writes a file beside the one
+/// `path` names (through any link), flushes it and renames it over that one, keeping its
+/// permissions.
+///
+/// It refuses a read-only file on every OS, like Windows' rename would. It replaces a file with
+/// other hard links instead of writing through it, so the other links keep what it held. It makes
+/// no directories, and removes what it wrote on failure.
 pub(crate) fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
-    // The file a link names, so the link stays one; and its permissions, which the renamed file
-    // takes instead of the umask's.
+    // The file a link names, so the link stays a link. Also the file's permissions, which the
+    // renamed file takes instead of the umask's.
     let (target, permissions) = match fs::canonicalize(path) {
         Ok(target) => {
             let permissions = fs::metadata(&target)?.permissions();
@@ -110,11 +113,14 @@ pub(crate) fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Like [`write()`], but only the user the process runs as can read the file. It's written beside
-/// `path`, the user's alone from creation, and renamed over whatever is at `path` (a link too),
-/// taking none of its permissions. Unix: file mode 0600, new directories 0700. Windows: the
-/// file's DACL allows its owner alone, as `windows_private` says. For the tool API's session
-/// file, whose token unlocks the game.
+/// Like [`write()`], but only the user the process runs as can read the file.
+///
+/// It's for the tool API's session file, whose token unlocks the game. The file is written beside
+/// `path`, readable only by the user from creation. Then it's renamed over whatever is at `path`
+/// (a link too), and takes none of that file's permissions.
+///
+/// - Unix: file mode 0600, new directories 0700.
+/// - Windows: the file's DACL allows only its owner, like `windows_private` says.
 #[cfg(feature = "dev")]
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -144,11 +150,12 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Writes `data` as a new file at `path`, whole or not at all; `AlreadyExists` if anything is
-/// there. It's written beside `path`, flushed, hard-linked at `path` and removed either way, so
-/// two processes never both write one and none reads one half-written. Where links fail, as on
-/// FAT and exFAT, it's written at `path` as a new file, which a reader may find part written.
-/// Makes no directories.
+/// Writes `data` as a new file at `path`, whole or not at all.
+///
+/// It fails with `AlreadyExists` if anything is there. The data is written beside `path`, flushed,
+/// hard-linked at `path`, and removed either way. So two processes never both write one, and none
+/// reads one half-written. Where links fail, as on FAT and exFAT, it's written at `path` as a new
+/// file, and a reader may find it part written. Makes no directories.
 #[cfg(feature = "dev")]
 pub(crate) fn create(path: &Path, data: &[u8]) -> io::Result<()> {
     let (temporary, file) = create_beside(path, open_new)?;
@@ -157,10 +164,12 @@ pub(crate) fn create(path: &Path, data: &[u8]) -> io::Result<()> {
     created
 }
 
-/// Moves the file `from` to `to`, never over a file there, and once: of processes moving it at
-/// once, one does and the others fail. It's renamed to a name of this process's beside `from`
-/// first, which one rename alone can do, then placed at `to` as [`create`] places a file, and
-/// removed. Fails if `from` is gone or `to` taken, leaving it at `from`.
+/// Moves the file `from` to `to` once, never over a file there.
+///
+/// Of processes moving it at the same time, one does and the others fail. It's first renamed to a
+/// name of this process's beside `from`, which only one rename can do. Then it's placed at `to`
+/// like [`create`] places a file, and removed. Fails if `from` is gone or `to` is taken, leaving
+/// the file at `from`.
 #[cfg(feature = "dev")]
 pub(crate) fn move_once(from: &Path, to: &Path) -> io::Result<()> {
     move_once_with(from, to, link)
@@ -180,8 +189,8 @@ fn move_once_with(
     let claimed = PathBuf::from(claimed);
     fs::rename(from, &claimed)?;
     let placed = place(&claimed, to, &link);
-    // Put back as it was placed, never over a file someone wrote at `from` meanwhile; if that
-    // fails, it stays under the claimed name, which says what it was.
+    // Put the file back as it was placed, never over a file someone wrote at `from` meanwhile. If
+    // that fails, it stays under the claimed name, which says what it was.
     let back = match &placed {
         Ok(()) => Ok(()),
         Err(_) => place(&claimed, from, &link),
@@ -192,10 +201,12 @@ fn move_once_with(
     placed
 }
 
-/// Renames the file `from` to `to`, whose name differs in case or Unicode form alone, which the
-/// file system may take for the same name, never over another file. It's linked at `to` and
-/// removed where the names name two files, as on Linux. Where the link is refused, as `to` names
-/// `from` itself or links fail, it's renamed if `to`'s folder lists no entry spelled as `to` is.
+/// Renames the file `from` to `to`, never over another file.
+///
+/// The names differ only in case or Unicode form, so the file system may treat them as the same
+/// name. Where the names name two files, as on Linux, the file is linked at `to` and removed. The
+/// link may be refused, because `to` names `from` itself or links fail. Then the file is renamed if
+/// `to`'s folder lists no entry spelled like `to`.
 #[cfg(feature = "dev")]
 pub(crate) fn respell(from: &Path, to: &Path) -> io::Result<()> {
     match fs::hard_link(from, to) {
@@ -220,9 +231,10 @@ fn link(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)
 }
 
-/// Places the file `temporary` at `path` by `link`, failing with `AlreadyExists` if anything is
-/// there. Where linking fails otherwise, as on FAT and exFAT, writes its bytes there as a new
-/// file, removed if the write fails.
+/// Places the file `temporary` at `path` by `link`.
+///
+/// It fails with `AlreadyExists` if anything is there. Where linking fails otherwise, as on FAT and
+/// exFAT, it writes the file's bytes there as a new file, removed if the write fails.
 #[cfg(feature = "dev")]
 fn place(
     temporary: &Path,
@@ -242,9 +254,10 @@ fn place(
     }
 }
 
-/// A new file beside `target`, made by `open`, which must fail with `AlreadyExists` if the name
-/// is taken. The name is `target`'s plus process ID, count and `.new`, so no existing file is
-/// emptied or replaced, even a user's.
+/// A new file beside `target`, made by `open`.
+///
+/// `open` must fail with `AlreadyExists` if the name is taken. The name is `target`'s plus process
+/// ID, count and `.new`, so no existing file is emptied or replaced, even a user's.
 fn create_beside(
     target: &Path,
     open: impl Fn(&Path) -> io::Result<File>,
@@ -402,8 +415,8 @@ pub(crate) mod tests {
         names
     }
 
-    /// Where links fail, as on FAT and exFAT, a file is written new in place of a link: never over
-    /// one there, and a move still moves once.
+    /// Where links fail, as on FAT and exFAT, a file is written new instead of linked. It's never
+    /// written over a file there, and a move still moves once.
     #[cfg(feature = "dev")]
     #[test]
     fn a_file_is_written_new_where_links_fail() {
@@ -446,8 +459,8 @@ pub(crate) mod tests {
         assert_eq!(fs::read(&c).expect("kept"), b"other");
     }
 
-    /// A rename in case or Unicode form alone takes, whether the file system tells the names apart
-    /// or not, but never over another file.
+    /// A rename only in case or Unicode form takes, whether or not the file system tells the names
+    /// apart. It never goes over another file.
     #[cfg(feature = "dev")]
     #[test]
     fn a_file_is_respelled_in_case_or_unicode_form_alone() {

@@ -1,12 +1,13 @@
-//! Operations: authoring changes by people and agents, naming entities by ID. Applying one gives
-//! its inverse: another operation or, for a delete and a remove, what they took out, typed, so
-//! opaque parts come back too.
+//! Operations: authoring changes by people and agents, naming entities by ID.
+//!
+//! Applying an operation gives its inverse. The inverse is another operation, or, for a delete and
+//! a remove, what they took out. What they took out is typed, so opaque parts come back too.
 //!
 //! - A delete's inverse keeps its entities' slots and IDs, so undoing it restores each handle
 //!   and every reference.
-//! - A create's takes out only the entity it made, keeping it the same way.
-//! - A set's keeps the whole typed component, so rolling back a partly refused edit restores
-//!   exactly what the world held, even what a set of the old value would refuse.
+//! - A create's inverse takes out only the entity it made, and keeps it the same way.
+//! - A set's inverse keeps the whole typed component. Rolling back a partly refused edit then
+//!   restores exactly what the world held, even what a set of the old value would refuse.
 //!
 //! Only the [`Log`](super::Log) holds inverses, and it releases what they keep.
 
@@ -25,13 +26,14 @@ use super::{Entity, EntityId, Parent, World};
 use crate::reflect::{self, Ident, Reflect, Value};
 use crate::{ModelNode, ModelRoot, Prefab, PrefabRoot};
 
-/// An authoring change to a world, by a person or an agent, which a [`Log`](super::Log) applies and
-/// undoes.
+/// An authoring change to a world by a person or an agent; a [`Log`](super::Log) applies and
+/// undoes it.
 ///
-/// It names entities by ID and carries reflection's values, whose entities are handles, as
-/// [`World::set_field`] takes one.
+/// It names entities by ID. It carries reflection's values, whose entities are handles, like the
+/// value [`World::set_field`] takes.
 ///
 /// Applying one checks everything first, so a refusal changes nothing. Refusals:
+///
 /// - `ecs.no_entity`: an entity it changes, or a parent it gives, isn't alive.
 /// - Create, add, remove: `reflect.unknown_type` for an unregistered component type;
 ///   `reflect.read_only` for [`Parent`] (a create's parent and a reparent give it).
@@ -39,25 +41,30 @@ use crate::{ModelNode, ModelRoot, Prefab, PrefabRoot};
 ///   a living entity has.
 /// - Add: `reflect.has_component` for one the entity has.
 /// - Create and add also fail like `set_field` on a value, and like building the component on
-///   its type's [`base`](crate::Component::base), such as `reflect.opaque` for a type opaque as a
-///   whole ([`MeshDraw`](crate::MeshDraw)).
-/// - Duplicate: `ecs.id_taken` for a copy's ID a living entity has or a delete keeps for its
-///   undo; `ops.bad_copies` for copies' IDs not given one each.
+///   its type's [`base`](crate::Component::base). An example is `reflect.opaque` for a type
+///   opaque as a whole ([`MeshDraw`](crate::MeshDraw)).
+/// - Duplicate: `ecs.id_taken` for a copy's ID that a living entity has or that a delete keeps
+///   for its undo; `ops.bad_copies` for copies' IDs not given one each.
 /// - Remove: `reflect.missing_component`.
 /// - Set: like `set_field`, except for a `PrefabRoot` (below).
 /// - Reparent: like [`World::set_parent`].
 ///
-/// An instance of a prefab ([`PrefabRoot`]) is one edit with its root. Creating a root with a
-/// `PrefabRoot`, or adding or setting one, spawns the prefab's entities; undo takes them out.
-/// A remove or a set takes out those it had and the components its prefab gave the root; undo
-/// puts them back as they were, each instance taking its prefab file's changes since in a
-/// development build. Further refusals:
-/// - `ecs.prefab_entity`: an entity an instance's prefab gives that the operation would delete,
-///   move, unlink, or give, change or remove a `PrefabRoot` of; or a component a prefab gives
-///   that a remove would take away.
+/// An instance of a prefab ([`PrefabRoot`]) is one edit with its root.
+///
+/// - Creating a root with a `PrefabRoot`, or adding or setting one, spawns the prefab's entities.
+///   Undo takes them out.
+/// - A remove or a set takes out the entities the instance had and the components its prefab gave
+///   the root. Undo puts them back as they were. In a development build, each instance takes its
+///   prefab file's changes made since.
+///
+/// Further refusals:
+///
+/// - `ecs.prefab_entity`: the operation would delete, move or unlink an entity an instance's
+///   prefab gives, or give, change or remove that entity's `PrefabRoot`. Also a component a
+///   prefab gives that a remove would take away.
 /// - The prefab's template won't load, as for a scene naming it, such as `scene.prefab_cycle`.
-/// - `ecs.id_taken`: an ID of the instance's entities that a living entity has or, for a
-///   duplicate's copy, a delete keeps.
+/// - `ecs.id_taken`: a living entity has an ID of the instance's entities. For a duplicate's
+///   copy, also an ID a delete keeps.
 /// - Duplicate: `ops.bad_copies` for a given ID that an instance's copy gives one of its
 ///   entities, mixed from its root copy's ID.
 /// - Unlink: `ecs.no_prefab` for an entity without a `PrefabRoot`.
@@ -68,33 +75,39 @@ use crate::{ModelNode, ModelRoot, Prefab, PrefabRoot};
 ///   `ecs.prefab_parent` for one under another parent than the prefab's; `ecs.prefab_entity` for
 ///   one with a `PrefabRoot` the prefab doesn't give it.
 ///
-/// A create, add or set that makes a component's [exclusive](crate::Component::exclusive) field
-/// true makes it false on every other entity with the component; the inverse restores theirs.
-/// A duplicate's copies have it false.
+/// A create, add or set can make a component's [exclusive](crate::Component::exclusive) field
+/// true. It then makes the field false on every other entity with the component, and the inverse
+/// restores theirs. A duplicate's copies have it false.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operation {
-    /// Spawns an entity with `components` (type name and whole value each, built as a scene's
-    /// are, opaque parts as [`Value::Opaque`]), last of `parent`'s children or a root. Its ID is
-    /// `entity`, or drawn if `None` (applying writes it in).
+    /// Spawns an entity with `components`, as the last of `parent`'s children or a root.
+    ///
+    /// Each component is a type name and a whole value, built like a scene's, with opaque parts
+    /// as [`Value::Opaque`]. The entity's ID is `entity`, or drawn if `None`. Applying writes a
+    /// drawn ID in.
     Create {
         entity: Option<EntityId>,
         parent: Option<EntityId>,
         components: Vec<(Ident, Value)>,
     },
-    /// Spawns a copy of `entity` and each descendant, components as they are, typed (opaque
-    /// parts come too), except exclusive fields are false and references among the originals
-    /// point to their copies, as a prefab's do. `entity`'s copy is the last of its parent's
-    /// children or a root; each descendant's is under its parent's copy, in the originals'
-    /// order. Copies' IDs are `copies`, `entity`'s first, parents before children, or drawn if
-    /// empty (applying writes them in). Models' nodes' copies take none: they're their roots'
-    /// copies' nodes, IDs mixed from those.
+    /// Spawns a copy of `entity` and each descendant.
+    ///
+    /// - Components are copied as they are, typed, so opaque parts come too.
+    /// - Exclusive fields are false.
+    /// - References among the originals point to their copies, like a prefab's do.
+    ///
+    /// `entity`'s copy is the last of its parent's children or a root. Each descendant's copy is
+    /// under its parent's copy, in the originals' order. Copies' IDs are `copies`: `entity`'s
+    /// first, parents before children. They are drawn if `copies` is empty, and applying writes
+    /// them in. Copies of models' nodes take no ID from `copies`. They are the nodes of their
+    /// roots' copies, with IDs mixed from those.
     Duplicate {
         entity: EntityId,
         copies: Vec<EntityId>,
     },
     /// Despawns `entity` and its descendants.
     Delete { entity: EntityId },
-    /// Gives `entity` `component`, which it hasn't, made from `value` as a scene's is.
+    /// Gives `entity` `component`, made from `value` like a scene's. The entity must not have it.
     Add {
         entity: EntityId,
         component: Ident,
@@ -102,29 +115,34 @@ pub enum Operation {
     },
     /// Takes `entity`'s `component` away.
     Remove { entity: EntityId, component: Ident },
-    /// Sets the field at `path` of `entity`'s `component` to `value`, as `set_field` does.
+    /// Sets the field at `path` of `entity`'s `component` to `value`, like `set_field`.
     Set {
         entity: EntityId,
         component: Ident,
         path: String,
         value: Value,
     },
-    /// Makes `entity` the last of `parent`'s children, or a root, as `set_parent` does.
+    /// Makes `entity` the last of `parent`'s children, or a root, like `set_parent`.
     Reparent {
         entity: EntityId,
         parent: Option<EntityId>,
     },
-    /// Unlinks the instance rooted at `entity` from its prefab ([`PrefabRoot`]): removes its
-    /// `PrefabRoot`; its entities keep their IDs and become its own.
+    /// Unlinks the instance rooted at `entity` from its prefab ([`PrefabRoot`]).
+    ///
+    /// It removes the root's `PrefabRoot`. The instance's entities keep their IDs and become the
+    /// root's own.
     Unlink { entity: EntityId },
-    /// Links `entity` to `prefab`, as an unlink's undo does: gives it a `PrefabRoot` and spawns
-    /// nothing, as its subtree already holds the prefab's entities under the IDs the instance
-    /// mixes, each with the components the prefab gives it (as an unlink leaves them and a save
-    /// as a prefab makes them).
+    /// Links `entity` to `prefab`, like an unlink's undo.
+    ///
+    /// It gives `entity` a `PrefabRoot` and spawns nothing. The subtree already holds the prefab's
+    /// entities under the IDs the instance mixes. Each has the components the prefab gives it, as
+    /// an unlink leaves them and a save as a prefab makes them.
     Link { entity: EntityId, prefab: Prefab },
-    /// Sets the field at `path` of `entity`'s `component` (all of it for an empty path) to the
-    /// prefab's value, like `set_field`: from the instance's root's, except its own `Transform`;
-    /// or the entity's, from the outermost instance whose prefab gives it.
+    /// Sets the field at `path` of `entity`'s `component` to the prefab's value, like `set_field`.
+    ///
+    /// An empty path sets the whole component. On an entity an instance's prefab gives, the value
+    /// comes from the outermost instance whose prefab gives it. On an instance's root that no
+    /// instance gives, it comes from the root's own prefab, except for the root's own `Transform`.
     Revert {
         entity: EntityId,
         component: Ident,
@@ -133,8 +151,9 @@ pub enum Operation {
 }
 
 impl Operation {
-    /// The entity it changes or creates (a duplicate's copy); `None` for a create or duplicate
-    /// without IDs, until applied.
+    /// The entity it changes or creates, for a duplicate the copy.
+    ///
+    /// `None` for a create or duplicate without IDs, until applied.
     pub(crate) fn entity(&self) -> Option<EntityId> {
         match self {
             Self::Create { entity, .. } => *entity,
@@ -192,21 +211,26 @@ impl fmt::Display for Operation {
     }
 }
 
-/// What undoes an applied operation; [`World::undo`] and [`World::roll_back`] apply it. It
-/// belongs to its world: its values hold that world's handles and component types, and a world
-/// restored from a snapshot is another, which may have reissued them. A delete's, and an undone
-/// create's, keeps its entities' slots and IDs until applied or [released](World::release); a
-/// set's keeps its component until [settled](Self::settle), applied or released.
+/// What undoes an applied operation; [`World::undo`] and [`World::roll_back`] apply it.
+///
+/// It belongs to its world, because its values hold that world's handles and component types. A
+/// world restored from a snapshot is another world, which may have reissued them.
+///
+/// - A delete's inverse, and an undone create's, keeps its entities' slots and IDs until applied
+///   or [released](World::release).
+/// - A set's inverse keeps its component until [settled](Self::settle), applied or released.
 pub(super) struct Inverse {
     /// Its world's serial.
     world: u64,
     undo: Undo,
-    /// The entities whose exclusive fields were true as it was made or last applied, by
-    /// component, in order: one made true since is made false where applying it makes another
-    /// true ([`World::exclude_again`]).
+    /// The entities whose exclusive fields were true when it was made or last applied, by
+    /// component, in order.
+    ///
+    /// Where applying it makes another entity's field true, an entity made true since is made false
+    /// ([`World::exclude_again`]).
     trues: Vec<(ComponentId, EntityId)>,
-    /// What the last [`World::undo`] of it changed beyond `undo`, until settled, which
-    /// [`take_back`](World::take_back) reverses too.
+    /// What the last [`World::undo`] of it changed beyond `undo`, until settled.
+    /// [`take_back`](World::take_back) reverses that too.
     turned: Option<Turned>,
 }
 
@@ -221,11 +245,13 @@ struct Turned {
 
 enum Undo {
     Apply(Operation),
-    /// Applies `set`, the field's old value, checked like any set. `kept` is the whole old
-    /// component in a one-row column, which a [roll back](World::roll_back) restores unchecked
-    /// until settled. `before` is the same, kept past settling where the old value held opaque
-    /// parts the set may have taken out (an element or variant): an undo refused for making
-    /// what's opaque restores the field from it ([`World::set_back_from`]).
+    /// Applies `set`, the field's old value, checked like any set.
+    ///
+    /// - `kept` is the whole old component in a one-row column. A
+    ///   [roll back](World::roll_back) restores it unchecked until settled.
+    /// - `before` is the same, kept past settling where the old value held opaque parts the set
+    ///   may have taken out (an element or variant). An undo refused for making what's opaque
+    ///   restores the field from `before` ([`World::set_back_from`]).
     Set {
         set: Operation,
         kept: Option<Box<dyn AnyColumn>>,
@@ -238,12 +264,16 @@ enum Undo {
         column: Box<dyn AnyColumn>,
     },
     /// Takes out the entities a create or duplicate made (IDs, root's first), keeping their
-    /// slots and IDs like a delete, if the root's subtree is only them: the log undid what it
-    /// gave them first, so anything else is the game's, which a delete would take too.
+    /// slots and IDs like a delete.
+    ///
+    /// It does so only if the root's subtree is only them. The log undid what it gave them
+    /// first, so anything else is the game's, and a delete would take that too.
     Uncreate(Vec<EntityId>),
-    /// Puts back the entities a delete took, in its order (children before parents, each
-    /// parent's first to last, root last), or, if `created`, those a create or duplicate made
-    /// that undoing took out.
+    /// Puts back the entities a delete took, in the delete's order.
+    ///
+    /// That order is children before parents, each parent's first to last, root last. If
+    /// `created`, it puts back instead the entities a create or duplicate made that undoing took
+    /// out.
     Restore {
         taken: Vec<Taken>,
         created: bool,
@@ -252,35 +282,44 @@ enum Undo {
         #[cfg(feature = "dev")]
         instances: Vec<(EntityId, Rc<Template>)>,
     },
-    /// Applies `undo`, then sets the exclusive fields `excluded` to `to`: true to undo an
-    /// operation that made them false for another entity's true, false to redo it.
+    /// Applies `undo`, then sets the exclusive fields `excluded` to `to`.
+    ///
+    /// `to` is true to undo an operation that made them false for another entity's true, and
+    /// false to redo it.
     Exclusive {
         undo: Box<Undo>,
         excluded: Vec<Excluded>,
         to: bool,
     },
-    /// Takes out of instance root `entity` what its prefab gave it (components `given`, entities
-    /// `spawned` under it with their subtrees, its `PrefabRoot`), keeping slots and IDs like a
-    /// delete, and puts back what `put` keeps, taken out by an add, set or remove of its
-    /// `PrefabRoot`: undoing it restores its prefab's entities as they were.
+    /// Takes out what instance root `entity`'s prefab gave it, and puts back what `put` keeps.
+    ///
+    /// - It takes out what its prefab gave it: components `given`, entities `spawned` under it
+    ///   with their subtrees, and its `PrefabRoot`. It keeps their slots and IDs like a delete.
+    /// - It puts back what `put` keeps, which an add, set or remove of its `PrefabRoot` took out.
+    ///
+    /// Undoing it restores its prefab's entities as they were.
     Relink {
         entity: EntityId,
         put: Linked,
         given: Vec<ComponentId>,
         spawned: Vec<EntityId>,
     },
-    /// Gives instance root `entity` back the `PrefabRoot` an unlink took (a one-row column),
-    /// checked like a link of its prefab, since the world may have changed; a
-    /// [roll back](World::roll_back) skips the check, as it finds the world as the unlink left it.
+    /// Gives instance root `entity` back the `PrefabRoot` an unlink took (a one-row column).
+    ///
+    /// It is checked like a link of its prefab, because the world may have changed. A
+    /// [roll back](World::roll_back) skips the check, because it finds the world as the unlink
+    /// left it.
     Link {
         entity: EntityId,
         column: Box<dyn AnyColumn>,
     },
 }
 
-/// What a prefab change took out of an instance's root, which [`Undo::Relink`] puts back: its
-/// `PrefabRoot` if any (a one-row column), the components its prefab gave it, and the entities
-/// its prefab gave under it (each top one's subtree in a delete's order).
+/// What a prefab change took out of an instance's root; [`Undo::Relink`] puts it back.
+///
+/// - The root's `PrefabRoot`, if any, as a one-row column.
+/// - The components its prefab gave it.
+/// - The entities its prefab gave under it, each top one's subtree in a delete's order.
 struct Linked {
     link: Option<Box<dyn AnyColumn>>,
     row: Row,
@@ -321,8 +360,10 @@ struct Taken {
 }
 
 impl World {
-    /// Applies `operation` and returns its inverse; a create without an ID gets the one it
-    /// drew. Refused, it changes nothing ([`Operation`]).
+    /// Applies `operation` and returns its inverse.
+    ///
+    /// A create without an ID gets the one it drew. A refused operation changes nothing
+    /// ([`Operation`]).
     pub(super) fn apply(&mut self, operation: &mut Operation) -> Result<Inverse> {
         let _zone = gg_core::zone!();
         // A prefab's entities may come with exclusive fields true.
@@ -330,8 +371,8 @@ impl World {
             .brings_prefab(operation)
             .then(|| self.exclusive_trues());
         let undo = self.applied(operation)?;
-        // Written in so `exclude`, the Inspector's pick, and the log's and menus' names find
-        // what a create or duplicate made.
+        // The IDs a create or duplicate made are written in, so `exclude`, the Inspector's pick,
+        // and the log's and menus' names find them.
         match (&mut *operation, &undo) {
             (Operation::Create { entity, .. }, Undo::Uncreate(made)) => {
                 *entity = made.first().copied()
@@ -389,9 +430,11 @@ impl World {
         ids
     }
 
-    /// Where an entity of `loaded`, which a load just spawned, holds an exclusive field true,
-    /// makes it false on every other entity: a scene or prefab that code loads holding a primary
-    /// camera takes the view. Several true among `loaded` stay so.
+    /// Makes an exclusive field false on every other entity where an entity of `loaded` holds it
+    /// true.
+    ///
+    /// `loaded` is what a load just spawned. So a scene or prefab that code loads holding a
+    /// primary camera takes the view. Several true among `loaded` stay true.
     pub(super) fn exclude_others(&mut self, loaded: &[Entity]) {
         let exclusives: Vec<(ComponentId, &str)> = self.components.exclusives().collect();
         for (id, field) in exclusives {
@@ -414,12 +457,19 @@ impl World {
         }
     }
 
-    /// Where what `undo` just did made an exclusive field true on an entity, as a delete undone
-    /// or a link does, makes it false on each other entity it was true on `before`, unless
-    /// `kept` holds it, and wraps `undo` so that its reverse makes them true again. An undo keeps
-    /// those true as its operation was applied, so it gives back what code made several; an
-    /// entity made true since, by another author or code, is made false. Returns whether it
+    /// Makes exclusive fields false again after `undo` made one true, and returns whether it
     /// wrapped `undo`.
+    ///
+    /// Where what `undo` just did made an exclusive field true on an entity, like a delete undone
+    /// or a link does:
+    ///
+    /// - It makes the field false on each other entity it was true on in `before`, unless `kept`
+    ///   holds that entity.
+    /// - It wraps `undo` so that its reverse makes them true again.
+    ///
+    /// An undo keeps true the entities that were true when its operation was applied. So it gives
+    /// back several that code made true. An entity made true since, by another author or code, is
+    /// made false.
     fn exclude_again(
         &mut self,
         before: &HashSet<(ComponentId, Entity)>,
@@ -462,11 +512,12 @@ impl World {
         true
     }
 
-    /// The sets, run ahead of a delete `operation`, that clear to `None` each field
-    /// [`Component::cleared`](super::Component::cleared) names, on a surviving entity naming a
-    /// deleted one, with the ID each named. Ordered by entity (query order), component type
-    /// (registration order), then field. None for other operations or a delete of no living
-    /// entity (refused).
+    /// The sets that run ahead of a delete `operation` to clear fields naming deleted entities.
+    ///
+    /// Each set clears to `None` a field [`Component::cleared`](super::Component::cleared) names,
+    /// on a surviving entity whose field names a deleted one. Each comes with the ID it named.
+    /// They're ordered by entity (query order), component type (registration order), then field.
+    /// There are none for other operations, or for a delete of no living entity (refused).
     pub(super) fn clears(&self, operation: &Operation) -> Vec<(Operation, EntityId)> {
         let Operation::Delete { entity } = operation else {
             return Vec::new();
@@ -512,9 +563,11 @@ impl World {
     }
 
     /// Applies `inverse`, undoing its operation, and leaves in its place what redoes it.
-    /// Refused, it changes neither the world nor `inverse`. Refusals:
+    ///
+    /// A refusal changes neither the world nor `inverse`. Refusals:
+    ///
     /// - `ops.other_world`: another world's inverse, such as one from before a restore.
-    /// - Its operation, if it is one, as that is refused.
+    /// - If the inverse is an operation, the refusals of that operation.
     /// - A link (an unlink's inverse): like a link, such as `ecs.prefab_missing` for a prefab
     ///   entity gone since.
     /// - Taking out what a create made: `ecs.no_entity` for the entity gone since;
@@ -535,11 +588,12 @@ impl World {
         Ok(())
     }
 
-    /// Like [`undo`](Self::undo), but puts a set's kept component back whole and unchecked. For
-    /// an operation applied, undone or redone just before, with only later ones rolled back
-    /// since: restores exactly what was there, even what a set refuses (a rotation no longer a
-    /// unit). Refused only where the world has changed since. A [settled](Inverse::settle) set
-    /// inverse sets its field back, checked, as `undo` does.
+    /// Like [`undo`](Self::undo), but puts a set's kept component back whole and unchecked.
+    ///
+    /// It is for an operation applied, undone or redone just before, with only later ones rolled
+    /// back since. It restores exactly what was there, even what a set refuses (a rotation no
+    /// longer a unit). It is refused only where the world has changed since. A
+    /// [settled](Inverse::settle) set inverse sets its field back, checked, like `undo`.
     pub(super) fn roll_back(&mut self, inverse: &mut Inverse) -> Result<()> {
         let _zone = gg_core::zone!();
         self.check_world(inverse)?;
@@ -549,9 +603,11 @@ impl World {
     }
 
     /// [Rolls back](Self::roll_back) the [`undo`](Self::undo) of `inverse` just done, and what
-    /// that changed beyond it: the exclusive fields it made false
-    /// ([`exclude_again`](Self::exclude_again)) are true again, and `inverse` is as before, for
-    /// an undo or redo refused after it turned. Refused like `roll_back`.
+    /// that undo changed beyond it.
+    ///
+    /// It is for an undo or redo refused after it turned. The exclusive fields the undo made false
+    /// ([`exclude_again`](Self::exclude_again)) are true again, and `inverse` is as before.
+    /// Refused like `roll_back`.
     pub(super) fn take_back(&mut self, inverse: &mut Inverse) -> Result<()> {
         self.roll_back(inverse)?;
         let Turned { trues, wrapped } = inverse.turned.take().expect("an undo just turned it");
@@ -579,9 +635,10 @@ impl World {
         Ok(())
     }
 
-    /// Applies `undo` and leaves its reverse in place. Refused, it changes neither the world nor
-    /// `undo` ([`undo`](Self::undo)). If `exact`, a set's component goes back whole
-    /// ([`roll_back`](Self::roll_back)).
+    /// Applies `undo` and leaves its reverse in place.
+    ///
+    /// A refusal changes neither the world nor `undo` ([`undo`](Self::undo)). If `exact`, a set's
+    /// component goes back whole ([`roll_back`](Self::roll_back)).
     fn revert(&mut self, undo: &mut Undo, exact: bool) -> Result<()> {
         if let Undo::Exclusive {
             undo: inner,
@@ -619,8 +676,8 @@ impl World {
             };
             let put = put.clone();
             self.put_back(set, &mut **kept)?;
-            // It now sets back what the field held, over `put`: whole in `kept`, opaque parts
-            // too, as a set keeps it.
+            // The set now sets back what the field held, over `put`. `kept` holds that whole,
+            // opaque parts too, like a set keeps it.
             let Operation::Set { value: held, .. } = &*set else {
                 unreachable!("a set's inverse is a set");
             };
@@ -630,8 +687,8 @@ impl World {
         if let Undo::Relink { .. } = undo {
             return self.relink_back(undo);
         }
-        // Checked like a link: the subtree may differ from the prefab's since the unlink (another
-        // author took away an entity).
+        // Checked like a link, because the subtree may differ from the prefab's since the unlink
+        // (another author took away an entity).
         if !exact && let Undo::Link { entity, column } = undo {
             let &PrefabRoot(prefab) = column.vec::<PrefabRoot>().first().expect("an unlink's");
             let link = Operation::Link {
@@ -683,14 +740,14 @@ impl World {
                 self.can_restore(taken)?;
                 let root = taken.last().expect("a delete takes its entity");
                 if *created {
-                    // Once they're back, as `made` finds them.
+                    // Filled once they're back, when `made` finds them.
                     Undo::Uncreate(Vec::new())
                 } else {
                     Undo::Apply(Operation::Delete { entity: root.id })
                 }
             }
         };
-        // Checked: what the inverse kept goes back, which can't fail.
+        // Checked, so putting back what the inverse kept can't fail.
         match mem::replace(undo, redo) {
             Undo::Exclusive { .. } | Undo::Relink { .. } => unreachable!("reverted above"),
             Undo::Apply(_) | Undo::Set { .. } | Undo::Uncreate(_) => {}
@@ -730,9 +787,10 @@ impl World {
         Ok(())
     }
 
-    /// The IDs a create or duplicate made under live `root`, for its undo: the root's first,
-    /// then its subtree's, except models' nodes and instances' entities, which go with their
-    /// roots.
+    /// The IDs a create or duplicate made under live `root`, for its undo.
+    ///
+    /// The root's ID comes first, then its subtree's. Models' nodes and instances' entities are
+    /// left out, because they go with their roots.
     fn made(&self, root: Entity) -> Vec<EntityId> {
         let claims = self
             .claims(&[root], &mut Expanding::default())
@@ -745,9 +803,11 @@ impl World {
         made.map(|(_, id)| id).collect()
     }
 
-    /// Puts back the whole component `kept` holds, which `set` (a set's inverse) changed, and
-    /// swaps `kept` for the current one; `set` becomes the redo with the old value. Exact and
-    /// unchecked. A model's root gets its nodes again, as a set changing its model gives them.
+    /// Puts back the whole component `kept` holds, and swaps `kept` for the current one.
+    ///
+    /// `set` is a set's inverse, and changed the component. `set` becomes the redo with the old
+    /// value. The swap is exact and unchecked. A model's root gets its nodes again, like a set
+    /// changing its model gives them.
     ///
     /// Fails, changing nothing, with `ecs.no_entity` for an entity gone since, and like
     /// [`get_field`](Self::get_field) for a component removed or a field gone.
@@ -778,9 +838,11 @@ impl World {
     }
 
     /// The redo of `set` (a set's inverse) where [`undo`](Self::undo) was refused for making
-    /// what's opaque (a set took out a list element or switched an enum variant). The field at
-    /// `set`'s path is swapped back from `before`, the pre-set component, opaque parts included;
-    /// the rest of the component stays as it is.
+    /// what's opaque.
+    ///
+    /// That happens when a set took out a list element or switched an enum variant. The field at
+    /// `set`'s path is swapped back from `before`, the pre-set component, opaque parts included.
+    /// The rest of the component stays as it is.
     ///
     /// Fails, changing nothing, like [`get_field`](Self::get_field), and where the field's
     /// hints now refuse its value.
@@ -839,8 +901,10 @@ impl World {
         })
     }
 
-    /// Drops `inverse`, never to be applied: if this world's, the slots it keeps are freed and
-    /// their IDs let go, so its entities are gone for good.
+    /// Drops `inverse`, never to be applied.
+    ///
+    /// If it is this world's, the slots it keeps are freed and their IDs let go, so its entities
+    /// are gone for good.
     pub(super) fn release(&mut self, inverse: Inverse) {
         self.let_go_of(inverse.world, inverse.undo);
     }
@@ -852,10 +916,11 @@ impl World {
         }
     }
 
-    /// Merges `later` (a later set of the same field joining its gesture) into `inverse` (a
-    /// set's): the exclusive fields `later` made false join those `inverse` names, so undoing
-    /// the gesture makes them true. The rest of `later` is let go; the first set's inverse
-    /// covers it.
+    /// Merges `later` into `inverse`, a set's inverse.
+    ///
+    /// `later` is the inverse of a later set of the same field joining its gesture. The exclusive
+    /// fields `later` made false join those `inverse` names, so undoing the gesture makes them
+    /// true. The rest of `later` is let go, because the first set's inverse covers it.
     pub(super) fn join(&mut self, inverse: &mut Inverse, later: Inverse) {
         let Inverse {
             world, undo, trues, ..
@@ -902,12 +967,13 @@ impl World {
         }
     }
 
-    /// The inverse of applied `operation`, given `undo` (its inverse minus exclusive fields):
-    /// each exclusive field it made true is made false here on every other entity, and the
-    /// result sets them true again.
+    /// The inverse of applied `operation`, given `undo`, its inverse without exclusive fields.
+    ///
+    /// For each exclusive field the operation made true, this makes the field false on every
+    /// other entity. The result sets them true again.
     fn exclude(&mut self, operation: &Operation, undo: Undo) -> Undo {
-        // Each component it gave or set, and the path: a set reaches a field by its own path or
-        // whole.
+        // Each component it gave or set, with the path. A set reaches a field by the field's own
+        // path or by the whole component.
         let written: Vec<(&str, &str)> = match operation {
             Operation::Create { components, .. } => {
                 components.iter().map(|(name, _)| (&**name, "")).collect()
@@ -992,7 +1058,7 @@ impl World {
             let message = format!("can't {operation}: {error}");
             error.with_message(message)
         };
-        // A model's nodes belong to the model: they change with their root and take no children.
+        // A model's nodes belong to the model. They change with their root and take no children.
         let touched = match operation {
             Operation::Create { parent, .. } => [*parent, None],
             Operation::Reparent { entity, parent } => [Some(*entity), *parent],
@@ -1012,7 +1078,7 @@ impl World {
         {
             self.not_a_node(touched).map_err(refused)?;
         }
-        // An instance's prefab's entities and components: tools change but never take them away.
+        // Tools change an instance's prefab's entities and components, but never take them away.
         self.prefabs_kept(operation).map_err(refused)?;
         let linked = self.component::<PrefabRoot>();
         let link_name = linked.map(|id| self.components.name(id).to_owned());
@@ -1101,7 +1167,7 @@ impl World {
                 let handle = self.living(*entity).map_err(refused)?;
                 // Whole, before anything changes, for a roll back.
                 let kept = self.copy_of(handle, component);
-                // A link too: the relink below spawns its instance.
+                // Writes a link too. The relink below spawns its instance.
                 let old = self.write_field(handle, component, path, value, true)?;
                 let before = drops_opaque(&old, value)
                     .then(|| kept.as_ref().map(|kept| kept.cloned()))
@@ -1125,7 +1191,7 @@ impl World {
                 else {
                     return Ok(undo);
                 };
-                // Another prefab: the old one goes back for the relink to take out.
+                // For another prefab, the old one goes back for the relink to take out.
                 let id = linked.expect("a link's");
                 let set = self.copy_of(handle, component).expect("set");
                 if set.value(0) == kept.value(0) {
@@ -1205,11 +1271,16 @@ impl World {
         }
     }
 
-    /// Spawns an entity with `components` (type name and whole value each), last of `parent`'s
-    /// children or a root, as a create does, and returns it. A `PrefabRoot` spawns its prefab's
-    /// instance under it, the root's given components replacing the prefab's; a `ModelRoot`
-    /// spawns its model's nodes. No log keeps it (a script's `gg.spawn`). Its ID is drawn and
-    /// slot taken once nothing can refuse it, like [`World::spawn`].
+    /// Spawns an entity with `components`, like a create, and returns it.
+    ///
+    /// Each component is a type name and a whole value. The entity is the last of `parent`'s
+    /// children or a root. No log keeps it (a script's `gg.spawn`).
+    ///
+    /// - A `PrefabRoot` spawns its prefab's instance under it. The root's given components replace
+    ///   the prefab's.
+    /// - A `ModelRoot` spawns its model's nodes.
+    ///
+    /// Its ID is drawn and its slot taken once nothing can refuse it, like [`World::spawn`].
     ///
     /// Fails, changing nothing, like a create: `ecs.no_entity` for a dead parent,
     /// `ecs.model_node` for a model's node parent.
@@ -1273,9 +1344,11 @@ impl World {
         Ok(())
     }
 
-    /// The id of the type `name` a script may give and take away: not [`Parent`] or
-    /// [`ModelNode`] ([`writable_type`](Self::writable_type)), nor [`PrefabRoot`] or
-    /// [`ModelRoot`] (the world spawns and despawns entities under them).
+    /// The id of the type `name`, which a script may give and take away.
+    ///
+    /// The type is not [`Parent`] or [`ModelNode`] ([`writable_type`](Self::writable_type)). It is
+    /// not [`PrefabRoot`] or [`ModelRoot`] either, because the world spawns and despawns entities
+    /// under them.
     ///
     /// Fails with `reflect.unknown_type` for an unknown type and `reflect.read_only` for those.
     pub(crate) fn unlinked_type(&self, name: &str) -> Result<ComponentId> {
@@ -1298,9 +1371,12 @@ impl World {
     }
 
     /// Fails with `ecs.prefab_entity` if `operation` would take away what an instance's prefab
-    /// gives: deleting, moving or unlinking its entities; adding, changing or removing a
-    /// `PrefabRoot` on one (nested instances' belong to the outer prefab); or removing a
-    /// component the prefab gives an entity or the root.
+    /// gives.
+    ///
+    /// - Deleting, moving or unlinking its entities.
+    /// - Adding, changing or removing a `PrefabRoot` on one. Nested instances' `PrefabRoot`s
+    ///   belong to the outer prefab.
+    /// - Removing a component the prefab gives an entity or the root.
     fn prefabs_kept(&self, operation: &Operation) -> Result<()> {
         let linked = self.component::<PrefabRoot>();
         let links = |name: &str| linked.is_some() && self.components.named(name) == linked;
@@ -1319,7 +1395,7 @@ impl World {
             Operation::Remove { entity, component } => (*entity, Some(component)),
             _ => return Ok(()),
         };
-        // One no entity has, its operation refuses.
+        // The operation itself refuses an ID no entity has.
         let Some(entity) = self.entity(id) else {
             return Ok(());
         };
@@ -1358,14 +1434,17 @@ impl World {
         Expanding::default().template(self, prefab).map(Some)
     }
 
-    /// Changes `root`'s prefab to the one `link` (a one-row `PrefabRoot` column) names, or
-    /// removes it without one. Takes out its `PrefabRoot`, the components its prefab gave it
-    /// except `Transform`, and the entities its prefab gave under it with their subtrees,
-    /// keeping slots and IDs like a delete; then gives it `link` and its prefab's instance
-    /// ([`spawn_instance`](Self::spawn_instance)). Returns the inverse.
+    /// Changes `root`'s prefab to the one `link` names, or removes it if `link` is `None`.
     ///
-    /// Fails, changing nothing, like the instances' templates, and with `ecs.id_taken` for an ID
-    /// of the new instance's entities that a living entity has (not one taken out).
+    /// `link` is a one-row `PrefabRoot` column. It returns the inverse.
+    ///
+    /// - First, takes out its `PrefabRoot`, the components its prefab gave it except `Transform`,
+    ///   and the entities its prefab gave under it with their subtrees. It keeps slots and IDs
+    ///   like a delete.
+    /// - Then gives it `link` and its prefab's instance ([`spawn_instance`](Self::spawn_instance)).
+    ///
+    /// Fails, changing nothing, like the instances' templates. Also fails with `ecs.id_taken` for
+    /// an ID of the new instance's entities that a living entity has (not one taken out).
     fn relink(&mut self, root: Entity, link: Option<Box<dyn AnyColumn>>) -> Result<Undo> {
         let id = self.id(root).expect("alive");
         let mut expanding = Expanding::default();
@@ -1417,10 +1496,13 @@ impl World {
         })
     }
 
-    /// Applies `undo`, an [`Undo::Relink`], leaving its reverse in place. Refused, it changes
-    /// neither the world nor `undo`: `ecs.no_entity` for the root gone since; `ecs.id_taken` for
-    /// an ID going back that a living entity has since (not those taken out);
-    /// `reflect.has_component` for a component going back that the root has since.
+    /// Applies `undo`, an [`Undo::Relink`], leaving its reverse in place.
+    ///
+    /// A refusal changes neither the world nor `undo`. Refusals:
+    ///
+    /// - `ecs.no_entity`: the root is gone since.
+    /// - `ecs.id_taken`: a living entity has an ID going back since (not those taken out).
+    /// - `reflect.has_component`: the root has a component going back since.
     fn relink_back(&mut self, undo: &mut Undo) -> Result<()> {
         let Undo::Relink {
             entity,
@@ -1459,7 +1541,7 @@ impl World {
             }
         }
         let current = self.take_link(root, given, &tops);
-        // The root's own: what goes back doesn't give them.
+        // The root's own components and children. What goes back doesn't give them.
         let at = self.location(root).expect("alive");
         let own: Vec<ComponentId> = self.tables[at.table as usize].components().to_vec();
         let own_children: HashSet<Entity> = self.children(root).expect("alive").collect();
@@ -1491,15 +1573,15 @@ impl World {
         }
         #[cfg(feature = "dev")]
         self.refit_kept(&instances);
-        // What its prefab gives it now (undoing takes it out): what went back, plus its prefab
-        // file's changes while out.
+        // What its prefab gives it now, which undoing takes out. That is what went back, plus its
+        // prefab file's changes while out.
         let link_type = self.component::<PrefabRoot>();
         let at = self.location(root).expect("alive");
         let types = self.tables[at.table as usize].components().iter().copied();
         let types =
             types.filter(|&component| !own.contains(&component) && Some(component) != link_type);
         *given = types.collect();
-        // Not its model's nodes, which come and go with its `ModelRoot`.
+        // Its model's nodes are left out, because they come and go with its `ModelRoot`.
         let tops = self.children(root).expect("alive");
         let tops = tops
             .filter(|&top| !own_children.contains(&top) && self.get::<ModelNode>(top).is_none());
@@ -1526,11 +1608,14 @@ impl World {
             .collect()
     }
 
-    /// Takes out of `root` its `PrefabRoot`, its components of the types `given`, and `tops`
-    /// (under it) with their subtrees, keeping slots and IDs like a delete; and its model's
-    /// nodes if its `ModelRoot` goes. Returns what it took, for an [`Undo::Relink`].
+    /// Takes out of `root` what its prefab gave it, and returns what it took, for an
+    /// [`Undo::Relink`].
+    ///
+    /// It takes out its `PrefabRoot`, its components of the types `given`, and `tops` (under it)
+    /// with their subtrees, keeping slots and IDs like a delete. It also takes out its model's
+    /// nodes if its `ModelRoot` goes.
     fn take_link(&mut self, root: Entity, given: &[ComponentId], tops: &[Entity]) -> Linked {
-        // Found before they're taken out: only the root's and those among what's taken.
+        // Found before they're taken out. Only the root's instance and those among what's taken.
         #[cfg(feature = "dev")]
         let mut instances = self.kept_instances(root);
         #[cfg(feature = "dev")]
@@ -1577,8 +1662,9 @@ impl World {
         (table.row_mut(position, at.row as usize, tick)).swap_row(at.row as usize, column);
     }
 
-    /// Spawns a create's entity and returns its ID, which leaves free the IDs its `template`
-    /// instance (if it links a prefab) takes.
+    /// Spawns a create's entity and returns its ID.
+    ///
+    /// If the entity links a prefab, the ID leaves free the IDs its `template` instance takes.
     fn create(
         &mut self,
         id: Option<EntityId>,
@@ -1626,7 +1712,7 @@ impl World {
             row.push((id, column));
         }
         row.sort_unstable_by_key(|&(component, _)| component);
-        // Only once nothing can refuse: a refusal draws no ID.
+        // Only once nothing can refuse, so a refusal draws no ID.
         let entity = self.take_slot();
         let id = match (id, template) {
             (Some(id), _) => {
@@ -1634,7 +1720,7 @@ impl World {
                 id
             }
             (None, None) => self.draw_id(entity, &[]),
-            // Drawn until its instance's IDs are free too, as a model's nodes' are.
+            // Drawn until its instance's IDs are free too, like a model's nodes' IDs.
             (None, Some(template)) => loop {
                 let id = self.draw_id(entity, &[]);
                 let ids = template.ids(id).ok();
@@ -1670,8 +1756,11 @@ impl World {
     }
 
     /// The root of what a create or duplicate made (`made`, root's ID first), if undo can take
-    /// them out: the root is alive and its subtree is exactly them, except models' nodes and
-    /// instances' entities, which go with their roots whatever their models and prefabs have now.
+    /// them out.
+    ///
+    /// Undo can take them out if the root is alive and its subtree is exactly them. Models' nodes
+    /// and instances' entities don't count, because they go with their roots at any models and
+    /// prefabs those have now.
     fn can_uncreate(&self, made: &[EntityId]) -> Result<Entity> {
         let root = self.living(made[0])?;
         let claims = self.claims(&[root], &mut Expanding::default())?;
@@ -1720,8 +1809,8 @@ impl World {
         let is_node: Vec<bool> = (originals.iter())
             .map(|&(original, _)| self.get::<ModelNode>(original).is_some())
             .collect();
-        // Originals an instance in the subtree gives, by instance and part: the instance's copy
-        // gives their copies, IDs mixed from the copy's root's.
+        // Originals an instance in the subtree gives, by instance and part. The instance's copy
+        // gives their copies, with IDs mixed from the copy's root's.
         let claims = self.claims(&[root], &mut Expanding::default())?;
         let claimed: Vec<Option<(usize, usize)>> = (originals.iter())
             .map(|&(original, _)| claims.of(self.id(original).expect("alive")))
@@ -1768,8 +1857,8 @@ impl World {
                     ));
                 }
             }
-            // IDs each instance's copy gives its entities, mixed from its root copy's: none
-            // given to another copy, all free.
+            // Checks the IDs each instance's copy gives its entities, mixed from its root copy's.
+            // None may be given to another copy, and all must be free.
             let mut given = ids.iter();
             let given: Vec<Option<EntityId>> = (mixes.iter())
                 .map(|&mixed| (!mixed).then(|| *given.next().expect("one for each")))
@@ -1808,8 +1897,8 @@ impl World {
         }
         let parent_id = self.component::<Parent>();
         let parent_id = parent_id.expect("every world has registered `Parent`");
-        // Each original's components, copied before anything changes, except its `Parent`
-        // (its copy's is its own).
+        // Each original's components, copied before anything changes. Its `Parent` is left out,
+        // because its copy has its own.
         let rows: Vec<Row> = originals
             .iter()
             .map(|&(original, _)| {
@@ -1832,8 +1921,9 @@ impl World {
                 row.push((parent_id, column));
                 row.sort_unstable_by_key(|&(component, _)| component);
             }
-            // A node's copy is its root copy's node, ID mixed from the root's, or drawn if that's
-            // taken or given: a given ID goes only to the copy it's for.
+            // A node's copy is its root copy's node, with an ID mixed from the root's. The ID is
+            // drawn if the mixed one is taken or given, because a given ID goes only to the copy
+            // it's for.
             let part = self
                 .get::<ModelNode>(originals[at].0)
                 .map(|&ModelNode(part)| part);
@@ -1848,8 +1938,8 @@ impl World {
                 }
                 None
             });
-            // An instance entity's copy has an ID mixed from its root copy's, free by the checks
-            // above or the root copy's draw; drawn only if another copy took it by chance.
+            // An instance entity's copy has an ID mixed from its root copy's. The checks above or
+            // the root copy's draw made it free. It's drawn only if another copy took it by chance.
             let linked = claimed[at].and_then(|(instance, part)| {
                 let copy_root = made[root_at[instance]].1;
                 let template = &claims.instances[instance].1.template;
@@ -1870,8 +1960,8 @@ impl World {
                     id
                 }
                 (None, None) => self.draw_id(copy, ids),
-                // An instance root's copy: drawn until its instance copy's IDs are free, as in a
-                // create.
+                // An instance root's copy's ID is drawn until its instance copy's IDs are free,
+                // like in a create.
                 (None, Some(instance)) => loop {
                     let id = self.draw_id(copy, ids);
                     let template = &claims.instances[instance].1.template;
@@ -1891,8 +1981,8 @@ impl World {
             }
             made.push((copy, id));
         }
-        // References among the originals point to their copies, typed, so the rest stays as
-        // copied even where a set would refuse it; exclusive fields are false.
+        // References among the originals now point to their copies. This is done typed, so the
+        // rest stays as copied even where a set would refuse it. Exclusive fields are made false.
         let copies: Vec<Entity> = made.iter().map(|&(copy, _)| copy).collect();
         let mut retarget = |entity: &mut Entity| {
             if let Some(&at) = at_of.get(entity) {
@@ -1989,14 +2079,15 @@ impl World {
                 links.push((parent.index, entity.index));
             }
         }
-        // In the order the delete took them: each parent's children are as they were and the
-        // root is the last of its parent's.
+        // Linked in the order the delete took them. Each parent's children are as they were, and
+        // the root is the last of its parent's.
         for (parent, child) in links {
             self.append(parent, child);
         }
-        // A value naming a put-back entity names a living one again, with no mark since nothing
-        // touched its column (a row's text, `Dead` while out, is its ID again). So mark every
-        // row, as a rewind does, for what skips tables unmarked since, like a server's states.
+        // A value naming a put-back entity names a living one again, but with no mark, because
+        // nothing touched its column. A row's text, `Dead` while out, is its ID again. So every
+        // row is marked, like a rewind does, for what skips tables unmarked since, like a server's
+        // states.
         let tick = self.change_tick;
         for table in &mut self.tables {
             table.mark_all(tick);
@@ -2029,8 +2120,9 @@ impl World {
         Ok(id)
     }
 
-    /// Component `id`, of the type named `name`, made from `value` as a scene's is, in a one-row
-    /// column, checked as `set_field` checks a value.
+    /// Component `id`, of the type named `name`, made from `value` in a one-row column.
+    ///
+    /// It is made like a scene's, and checked like `set_field` checks a value.
     pub(super) fn build(
         &self,
         id: ComponentId,
@@ -2051,10 +2143,15 @@ impl World {
 }
 
 impl World {
-    /// What applying `inverse` takes away beyond the fields its log marked, which another author
-    /// may have set since: a component an add's undo removes, or the entities a create's undo,
-    /// a delete's redo or a prefab change's undo takes out, with their subtrees. `None` for the
-    /// rest, and for another world's inverse.
+    /// What applying `inverse` takes away beyond the fields its log marked.
+    ///
+    /// Another author may have set what it takes away since. It is either:
+    ///
+    /// - a component an add's undo removes, or
+    /// - the entities a create's undo, a delete's redo or a prefab change's undo takes out, with
+    ///   their subtrees.
+    ///
+    /// `None` for the rest, and for another world's inverse.
     pub(super) fn reach<'a>(&self, inverse: &'a Inverse) -> Option<Reach<'a>> {
         if inverse.world != self.serial {
             return None;
@@ -2114,7 +2211,9 @@ impl Inverse {
     }
 
     /// The exclusive fields it sets on other entities as it applies, in each of its
-    /// [`Undo::Exclusive`]s: those its operation made false, or that its undo or redo did.
+    /// [`Undo::Exclusive`]s.
+    ///
+    /// They are those its operation made false, or that its undo or redo made false.
     pub(super) fn excluded(&self) -> Vec<Field> {
         let mut fields = Vec::new();
         let mut undo = &self.undo;
@@ -2130,8 +2229,10 @@ impl Inverse {
         fields
     }
 
-    /// The exclusive fields its last [`World::undo`] made false on other entities, which were
-    /// true then. Read right after that undo: anything else that turns it leaves this stale.
+    /// The exclusive fields its last [`World::undo`] made false on other entities, where they
+    /// were true then.
+    ///
+    /// Read it right after that undo, because anything else that turns it leaves this stale.
     pub(super) fn excluded_again(&self) -> Vec<Field> {
         let wrapped = self.turned.as_ref().is_some_and(|turned| turned.wrapped);
         match &self.undo {
@@ -2142,8 +2243,10 @@ impl Inverse {
         }
     }
 
-    /// Lets go of what only a [roll back](World::roll_back) reads, a set's component kept whole,
-    /// and what an undo changed beyond its own, once nothing will roll its operation back.
+    /// Lets go of what only a [roll back](World::roll_back) reads, once nothing will roll its
+    /// operation back.
+    ///
+    /// That is a set's component kept whole, and what an undo changed beyond its own.
     pub(super) fn settle(&mut self) {
         self.turned = None;
         fn settle(undo: &mut Undo) {
@@ -2161,8 +2264,10 @@ impl Inverse {
         settle(&mut self.undo);
     }
 
-    /// A copy for a log copy; still this world's. It keeps what this keeps, so once
-    /// [rebound](Self::rebind) to a world copy taken meanwhile it undoes there as this does here.
+    /// A copy for a log copy, still this world's.
+    ///
+    /// It keeps what this keeps. Once [rebound](Self::rebind) to a world copy taken meanwhile, it
+    /// undoes there like this undoes here.
     #[cfg(any(feature = "dev", test))]
     pub(super) fn copied(&self) -> Inverse {
         fn copied(undo: &Undo) -> Undo {
@@ -2244,7 +2349,7 @@ impl Inverse {
         }
     }
 
-    /// Makes it the world's with serial `to` if it's `from`'s, as [`copied`](Self::copied) says.
+    /// Makes it the world's with serial `to` if it's `from`'s (see [`copied`](Self::copied)).
     #[cfg(any(feature = "dev", test))]
     pub(super) fn rebind(&mut self, from: u64, to: u64) {
         if self.world == from {
@@ -2266,9 +2371,10 @@ fn holds_opaque(value: &Value) -> bool {
     }
 }
 
-/// Whether setting `old` to `new` may take out something opaque, which a set's undo can't
-/// remake: removing or adding a list element, switching an enum variant, making an option
-/// `None`, or giving another kind of value, over something holding opaque parts. Struct fields
+/// Whether setting `old` to `new` may take out something opaque, which a set's undo can't remake.
+///
+/// That happens over something holding opaque parts when the set removes or adds a list element,
+/// switches an enum variant, makes an option `None`, or gives another kind of value. Struct fields
 /// go by name.
 fn drops_opaque(old: &Value, new: &Value) -> bool {
     match (old, new) {
@@ -2285,8 +2391,8 @@ fn drops_opaque(old: &Value, new: &Value) -> bool {
     }
 }
 
-/// Whether setting fields `old` to `new`, by name, may take out something opaque, as
-/// [`drops_opaque`] says.
+/// Whether setting fields `old` to `new`, by name, may take out something opaque (see
+/// [`drops_opaque`]).
 fn fields_drop_opaque(old: &[(Ident, Value)], new: &[(Ident, Value)]) -> bool {
     old.iter().any(
         |(name, old)| match new.iter().find(|(given, _)| given == name) {

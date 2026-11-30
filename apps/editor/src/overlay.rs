@@ -37,12 +37,13 @@ const CUBE: f32 = 10.0;
 const GIZMO: f32 = 2.0 * (REACH + BALL) + 4.0;
 /// The height of the label under the gizmo, in points.
 const LABEL: f32 = 18.0;
-/// How far in from the view's edges a [`label`] shows, in points: as far as
+/// How far in from the view's edges a [`label`] shows, in points. It's as far in as
 /// [`Ui::over_view`](gg_engine::Ui::over_view) places the toolbar and the gizmo.
 const INSET: f32 = 8.0;
 
-/// The list of what the view shows, before its images, as the toolbar names them: the game's own
-/// light, `None`, then the parts of its shading. Paths traced are the title bar's Render.
+/// The list of what the view shows, before its images, with the toolbar's names.
+/// It starts with the game's own light, `None`, then the parts of its shading. Paths traced are the
+/// title bar's Render.
 const CHANNELS: &[(&str, Option<Shown>)] = &[
     ("Lit", None),
     ("Base color", Some(Shown::BaseColor)),
@@ -50,7 +51,7 @@ const CHANNELS: &[(&str, Option<Shown>)] = &[
     ("Surface normal", Some(Shown::SurfaceNormal)),
     ("Metallic", Some(Shown::Metallic)),
     ("Roughness", Some(Shown::Roughness)),
-    // "Occlusion" alone reads as occlusion culling.
+    // A bare "Occlusion" reads as occlusion culling.
     ("AO", Some(Shown::Occlusion)),
     ("Emission", Some(Shown::Emission)),
     ("Specular color", Some(Shown::SpecularColor)),
@@ -63,7 +64,7 @@ const CHANNELS: &[(&str, Option<Shown>)] = &[
     ("Specular light", Some(Shown::SpecularLight)),
 ];
 
-/// The list's own names for the frame's images, by debug name; the rest go by theirs.
+/// The list's own names for the frame's images, by debug name. The other images go by theirs.
 const IMAGE_LABELS: &[(&str, &str)] = &[
     ("view depth", "Depth"),
     ("view motion", "Motion"),
@@ -122,25 +123,28 @@ pub struct Toolbar {
     pub grid: bool,
     pub plane: Plane,
     /// Whether the view sees through the game's own camera, showing neither the grid nor the gizmo.
-    /// While the game plays: Play rather than Simulate.
+    /// While the game plays, this is Play instead of Simulate.
     pub world_camera: bool,
-    /// Whether the game's colliders' outlines show, over all but a nearer opaque mesh, through
-    /// either camera.
+    /// Whether the game's colliders' outlines show, over everything except a nearer opaque mesh,
+    /// through either camera.
     pub colliders: bool,
-    /// What the view shows in place of its light, through either camera; `None` for the game's own.
+    /// What the view shows in place of its light, through either camera. `None` shows the game's
+    /// own.
     pub show: Option<Shown>,
-    /// The images of the game's frame the view can show, as last answered, listed after the parts;
-    /// empty until the game answers.
+    /// The images of the game's frame the view can show, as last answered. They're listed after the
+    /// parts. Empty until the game answers.
     pub images: Vec<FrameImage>,
-    /// Why the game refused to list them, as an older game without `images` does; the list says it
-    /// in their place.
+    /// Why the game refused to list the images, like an older game without `images` does. The list
+    /// says why in their place.
     pub images_refused: Option<String>,
-    /// Whether the pointer came over the list's button, or clicked it, since this was last taken:
-    /// the images are then asked for again.
+    /// Whether the pointer came over the list's button, or clicked it, since this was last taken.
+    /// If so, the images are asked for again.
     pub ask_images: bool,
-    /// The passes the view leaves out, to find which one makes what it shows, through either
-    /// camera; in [`Pass::ALL`]'s order, as the game answers; empty for none. Not kept between
-    /// runs, so none is left out unawares.
+    /// The passes the view leaves out, through either camera, to find which pass makes what it
+    /// shows.
+    ///
+    /// They're in [`Pass::ALL`]'s order, like the game answers them, and empty for none. They
+    /// aren't kept between runs, so no pass is left out unawares.
     pub skip: Vec<Pass>,
     pub placement: Placement,
 }
@@ -164,8 +168,9 @@ impl Default for Toolbar {
     }
 }
 
-/// Where the toolbar is over the view, which a drag of its grip moves ([`Toolbar::place`]), and
-/// whether it's folded to its grip. Kept per user across runs ([`Toolbar::save`]).
+/// Where the toolbar is over the view, and whether it's folded to its grip.
+/// A drag of its grip moves it ([`Toolbar::place`]). It's kept per user across runs
+/// ([`Toolbar::save`]).
 #[derive(Debug, Default, PartialEq)]
 pub struct Placement {
     /// Where its grip's drag last left it, from the view's top left, where
@@ -181,8 +186,8 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// What file `text` holds: where the toolbar was and whether it was folded, each left as it
-    /// starts if it doesn't read.
+    /// What file `text` holds: where the toolbar was and whether it was folded.
+    /// Each part that doesn't read is left as it starts.
     fn parse(text: &str) -> serde_json::Result<Self> {
         let value: Value = serde_json::from_str(text)?;
         let offset = value["offset"]
@@ -208,8 +213,8 @@ impl Placement {
 /// How the game runs, as the title bar's Play, Simulate and Stop set it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Stopped: its world is the world as edited, which only edits, scene files' saves and File >
-    /// New and Open change.
+    /// Stopped: its world is the world as edited. Only edits, scene files' saves, and File > New
+    /// and Open change it.
     Edit,
     /// A copy of the world as edited plays in its place. The view sees through the game's camera,
     /// which gets the view's input.
@@ -220,8 +225,8 @@ pub enum Mode {
 }
 
 impl Toolbar {
-    /// Reads the toolbar's [`Placement`], kept per user. Warns `editor.toolbar` if it can't, the
-    /// toolbar then at the view's top left, unfolded.
+    /// Reads the toolbar's [`Placement`], kept per user. Warns `editor.toolbar` if it can't. The
+    /// toolbar then starts at the view's top left, unfolded.
     pub fn read(&mut self, cx: &Context) {
         let read = match cx.read_state(FILE) {
             Ok(None) => return,
@@ -252,10 +257,13 @@ impl Toolbar {
     }
 
     /// Moves the toolbar by the pointer's travel since its grip's drag started, as egui saw it at
-    /// the frame's start, within `view`, as far in from its edges as from its top left. Returns the
-    /// offset for [`Ui::over_view`](gg_engine::Ui::over_view), kept within the view as it is now:
-    /// unfolded, or in a smaller view, it shows further in than its grip left it, going back as it
-    /// folds or the view grows. Call it before the toolbar shows, so it keeps up with the pointer.
+    /// the frame's start.
+    ///
+    /// The toolbar stays within `view`, as far in from its edges as from its top left. Returns the
+    /// offset for [`Ui::over_view`](gg_engine::Ui::over_view), kept within the view as it is now.
+    /// Unfolded, or in a smaller view, the toolbar shows further in than its grip left it. It goes
+    /// back as it folds or the view grows. Call this before the toolbar shows, so it keeps up with
+    /// the pointer.
     pub fn place(&mut self, egui: &egui::Context, view: Rect) -> egui::Vec2 {
         let placement = &mut self.placement;
         let room = view.size() - egui::Vec2::splat(2.0 * INSET) - placement.size;
@@ -275,18 +283,18 @@ impl Toolbar {
 
     /// Draws the toolbar, each control with a tooltip:
     ///
-    /// - its grip ([`place`](Self::place)) and the button that folds and unfolds it;
-    /// - the tools, Probe last, their tooltips naming their keys;
-    /// - the space of Move's and Rotate's axes, Local or World, which a click or X switches;
-    /// - the camera's projection; the grid's switch and plane; the game's camera's switch; the
-    ///   colliders' switch;
-    /// - the list of what the view shows in place of its light;
-    /// - Passes, lit while any is left out, whose list, ticked while drawn, stays open as they're
-    ///   ticked, until a click outside it.
+    /// - Its grip ([`place`](Self::place)) and the button that folds and unfolds it.
+    /// - The tools, Probe last. Their tooltips name their keys.
+    /// - The space of Move's and Rotate's axes, Local or World. A click or X switches it.
+    /// - The camera's projection, the grid's switch and plane, the game's camera's switch, and the
+    ///   colliders' switch.
+    /// - The list of what the view shows in place of its light.
+    /// - Passes, lit while any pass is left out. Its list ticks each pass while drawn, and stays
+    ///   open as passes are ticked, until a click outside it.
     ///
     /// While the view sees through the game's camera, the projection's and the grid's buttons are
-    /// off: what they change doesn't show. The two lists are popups that take the view's keys while
-    /// open.
+    /// off, because what they change doesn't show. The two lists are popups that take the view's
+    /// keys while open.
     pub fn show(&mut self, ui: &mut egui::Ui, camera: &mut OrbitCamera) {
         // The key that snaps a drag of the handles, which egui's shortcuts take as the command key.
         let snaps = if cfg!(target_os = "macos") {
@@ -429,8 +437,8 @@ impl Toolbar {
                 {
                     self.colliders = !self.colliders;
                 }
-                // An image shows by its label, or its name, whether the list has it or not, as one
-                // another client shows may not be. Render's paths aren't listed.
+                // An image shows by its label, or its name, whether the list has it or not. An
+                // image another client shows may not be listed. Render's paths aren't listed.
                 let selected = match (CHANNELS.iter()).find(|(_, shown)| *shown == self.show) {
                     Some((label, _)) => (*label).to_owned(),
                     None => match &self.show {
@@ -441,8 +449,8 @@ impl Toolbar {
                 };
                 // As tall as the window, past egui's default, so that the parts and the first
                 // images show without scrolling. egui opens an area no taller than its style's
-                // default area, 400 points, whatever the list asks: as tall as the window while
-                // this one opens.
+                // default area, 400 points, at any height the list asks. So the default area is as
+                // tall as the window while this list opens.
                 let ctx = ui.ctx().clone();
                 let tall = ctx.content_rect().height();
                 let default_area = ctx.global_style().spacing.default_area_size;
@@ -476,8 +484,8 @@ impl Toolbar {
                      its shading, or an image its frame makes, as the game lists them as the list \
                      opens; agents can set it too",
                 );
-                // Asked as the pointer comes over the list, so that they're there as it opens,
-                // which sizes it to them, and again as it opens.
+                // The images are asked for when the pointer comes over the list, so they're there
+                // when it opens, and the list sizes to them. They're asked for again as it opens.
                 let hovered = list.hovered();
                 let was_hovered = (ui.ctx()).data(|data| data.get_temp(list.id).unwrap_or(false));
                 ui.ctx().data_mut(|data| data.insert_temp(list.id, hovered));
@@ -501,7 +509,7 @@ impl Toolbar {
         self.placement.size = shown.response.rect.size();
     }
 
-    /// Draws the passes, each ticked while drawn, a click toggling it, then Draw all.
+    /// Draws the passes, each ticked while drawn, then Draw all. A click toggles a pass.
     fn show_passes(&mut self, ui: &mut egui::Ui) {
         for pass in Pass::ALL {
             let mut drawn = !self.skip.contains(&pass);
@@ -522,13 +530,13 @@ impl Toolbar {
     }
 }
 
-/// The id of the toolbar's grip, which [`Toolbar::place`] reads the drag of before it shows.
+/// The id of the toolbar's grip. [`Toolbar::place`] reads the grip's drag before the toolbar shows.
 fn grip_id() -> Id {
     Id::unique("gg editor toolbar grip")
 }
 
-/// Draws the grip: two columns of dots, as tall as the buttons, lit under the pointer as a button
-/// is.
+/// Draws the grip: two columns of dots, as tall as the buttons, lit under the pointer like a
+/// button.
 fn grip(ui: &mut egui::Ui) {
     let size = vec2(ICON / 2.0, ICON + 2.0 * ui.spacing().button_padding.y);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -548,9 +556,12 @@ fn grip(ui: &mut egui::Ui) {
     response.on_hover_text("Move the toolbar: drag it within the view");
 }
 
-/// What a click of the run controls asks: Play or Simulate, which play the game, or switch between
-/// them while it plays; Stop, as [`Mode::Edit`]; a pause, a resume or a step; or Render's, the view
-/// path traced, or, `false`, lit again.
+/// What a click of the run controls asks.
+///
+/// - Play or Simulate play the game, or switch between them while it plays.
+/// - Stop asks for [`Mode::Edit`].
+/// - A pause, a resume or a step.
+/// - Render's asks for the view path traced, or, with `false`, lit again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clicked {
     To(Mode),
@@ -560,15 +571,17 @@ pub enum Clicked {
     Render(bool),
 }
 
-/// Draws the run controls in the title bar's middle, as other editors' are, each with a tooltip,
-/// for `current` and `paused`, then Render, lit while `traced`. Returns what a click asks.
+/// Draws the run controls in the title bar's middle, like other editors', each with a tooltip.
 ///
-/// - Play: plays the game while it's stopped; while it plays, pauses it, or resumes it while
+/// The controls are for `current` and `paused`. Render follows them, lit while `traced`. Returns
+/// what a click asks.
+///
+/// - Play: plays the game while it's stopped. While it plays, Play pauses it, or resumes it while
 ///   paused.
-/// - Simulate: lit while the game plays through the editor's camera. Plays it so while stopped, and
-///   switches between the two while it plays.
-/// - Stop: while it plays.
-/// - Step: while it's paused or stopped.
+/// - Simulate: lit while the game plays through the editor's camera. It plays the game that way
+///   while stopped, and switches between Play and Simulate while the game plays.
+/// - Stop: on while the game plays.
+/// - Step: on while the game is paused or stopped.
 /// - Render: the view's light path traced, or lit again, whether the game plays or not.
 pub fn show_run(ui: &mut egui::Ui, current: Mode, paused: bool, traced: bool) -> Option<Clicked> {
     let stopped = current == Mode::Edit;
@@ -650,7 +663,7 @@ pub fn show_run(ui: &mut egui::Ui, current: Mode, paused: bool, traced: bool) ->
     clicked
 }
 
-/// A frame for what floats over the view, as a window's.
+/// A frame for what floats over the view, like a window's.
 fn panel(visuals: &Visuals) -> Frame {
     Frame::NONE
         .fill(visuals.window_fill)
@@ -667,17 +680,17 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool) -> Response {
     ui.add(Button::selectable(selected, atom))
 }
 
-/// The toolbar's icons, painted as shapes rather than drawn from a font.
+/// The toolbar's icons, painted as shapes instead of drawn from a font.
 #[derive(Clone, Copy)]
 enum Icon {
     /// A pointer.
     Select,
-    /// Two arrows out of a corner, right and up, with a square between them, as Move's handles.
+    /// Two arrows out of a corner, right and up, with a square between them, like Move's handles.
     Move,
-    /// A ring, and another seen at a slant across it, as Rotate's.
+    /// A ring, and another seen at a slant across it, like Rotate's.
     Rotate,
     /// Two lines out of a corner, right and up, each ending in a square, with one in the corner,
-    /// as Scale's handles.
+    /// like Scale's handles.
     Scale,
     /// Arrows each way.
     Pan,
@@ -689,19 +702,19 @@ enum Icon {
     Grid,
     /// A film camera: its body, and its lens.
     Camera,
-    /// A square's outline and a circle's across its corner, as colliders' outlines.
+    /// A square's outline and a circle's across its corner, like colliders' outlines.
     Colliders,
-    /// A triangle pointing right, as a player's.
+    /// A triangle pointing right, like a player's.
     Play,
-    /// Two bars, as a player's.
+    /// Two bars, like a player's.
     Pause,
     /// A ball falling onto the ground, smaller where it was.
     Simulate,
-    /// A square, as a player's.
+    /// A square, like a player's.
     Stop,
-    /// A triangle pointing right against a bar, as a player's skip.
+    /// A triangle pointing right against a bar, like a player's skip.
     Step,
-    /// A disc, as a rendered ball.
+    /// A disc, like a rendered ball.
     Render,
     /// A chevron pointing left, toward the grip.
     Fold,
@@ -735,7 +748,7 @@ impl Icon {
             Self::Rotate => {
                 let center = at(8.0, 8.0);
                 painter.circle_stroke(center, 6.5 * scale, line);
-                // Seen at a slant: squashed across, as a ring about the view's up looks.
+                // Seen at a slant: squashed across, like a ring about the view's up looks.
                 let way = |angle: f32| vec2(libm::cosf(angle) * 2.5, libm::sinf(angle) * 6.5);
                 let slant = (0..=24).map(|i| center + way(TAU * i as f32 / 24.0) * scale);
                 painter.add(Shape::line(slant.collect(), line));
@@ -841,8 +854,10 @@ impl Icon {
     }
 }
 
-/// Draws the gizmo: the world's axes and a cube as `camera` sees them, without perspective, over a
-/// label of the projection and of `aligned`, the side the camera looks squarely from, if any.
+/// Draws the gizmo: the world's axes and a cube as `camera` sees them, without perspective.
+///
+/// Under them is a label of the projection and of `aligned`, the side the camera looks squarely
+/// from, if any.
 ///
 /// - A click on an axis eases the camera to look back along it, or from the other side if it
 ///   already does.
@@ -987,8 +1002,9 @@ fn balls(rotation: Quat) -> [Ball; 6] {
     balls
 }
 
-/// The faces of the gizmo's cube that face a camera turned by `rotation`: their corners, from the
-/// gizmo's middle in points down the screen, and how squarely each faces it, from 0 to 1.
+/// The faces of the gizmo's cube that face a camera turned by `rotation`.
+/// Each gives its corners, from the gizmo's middle in points down the screen, and how squarely it
+/// faces the camera, from 0 to 1.
 fn faces(rotation: Quat) -> impl Iterator<Item = ([egui::Vec2; 4], f32)> {
     let inverse = rotation.inverse();
     Side::ALL.into_iter().filter_map(move |side| {
@@ -1006,8 +1022,10 @@ fn faces(rotation: Quat) -> impl Iterator<Item = ([egui::Vec2; 4], f32)> {
 }
 
 /// What's at `at`, from the gizmo's middle in points down the screen, for a camera turned by
-/// `rotation`: the balls in front of the cube, the nearest first, then the cube, then the balls
-/// behind it.
+/// `rotation`.
+///
+/// It tries the balls in front of the cube, the nearest first, then the cube, then the balls behind
+/// it.
 fn hit(rotation: Quat, at: egui::Vec2) -> Option<Hit> {
     let balls = balls(rotation);
     let on = |ball: &&Ball| (ball.at - at).length() <= BALL;
@@ -1045,7 +1063,7 @@ fn color(side: Side) -> Color32 {
     Rgba::from_rgb(linear.x, linear.y, linear.z).into()
 }
 
-/// The letter on a positive axis's ball; a negative one's has none.
+/// The letter on a positive axis's ball. A negative axis's ball has none.
 fn letter(side: Side) -> Option<&'static str> {
     match side {
         Side::Right => Some("X"),
@@ -1060,7 +1078,7 @@ pub fn name_hovered(egui: &egui::Context, view: &Response, name: String) {
     label(egui, view, Align2::LEFT_BOTTOM, name, TextStyle::Body);
 }
 
-/// Shows `text` in `style` at `corner` of `view`, framed as the toolbar is. It paints on the view's
+/// Shows `text` in `style` at `corner` of `view`, framed like the toolbar. It paints on the view's
 /// own layer, over the world and the handles, so the cursor over it is still over the view.
 pub fn label(
     egui: &egui::Context,
@@ -1082,9 +1100,11 @@ pub fn label(
     painter.galley(inner.min, galley, color);
 }
 
-/// The Probe panel's text for `probed`, or that it waits while `None`: a line per part, named as
-/// the view's list names them, numbers as [`Probe`] says, values and colors linear, light as the
-/// view's sRGB bytes, `-` outside the view.
+/// The Probe panel's text for `probed`, or a note that it waits while `None`.
+///
+/// The text has a line per part, named like the view's list names them. Numbers are as [`Probe`]
+/// says: values and colors linear, and light as the view's sRGB bytes. It shows `-` outside the
+/// view.
 pub fn probe_text(probed: Option<&Result<Probe, Failure>>) -> String {
     let probe = match probed {
         None => return "Probing…".to_owned(),
@@ -1133,8 +1153,8 @@ pub fn probe_text(probed: Option<&Result<Probe, Failure>>) -> String {
     text
 }
 
-/// Shows [`probe_text`]'s `text` beside pixel `at`, in points, kept inside `view`, with a ring
-/// round the pixel, on the view's own layer as a [`label`].
+/// Shows [`probe_text`]'s `text` beside pixel `at`, in points, kept inside `view`.
+/// A ring goes round the pixel. Both paint on the view's own layer, like a [`label`].
 pub fn probe_readout(egui: &egui::Context, view: &Response, at: Pos2, text: String) {
     let painter = egui.layer_painter(view.layer_id).with_clip_rect(view.rect);
     let global = egui.global_style();
@@ -1156,9 +1176,10 @@ pub fn probe_readout(egui: &egui::Context, view: &Response, at: Pos2, text: Stri
     painter.galley(inner.min, galley, color);
 }
 
-/// Outlines `view` inside its edges in the selection's color, as egui lights drop zones: while an
-/// asset from the Assets panel is held over it, and in Play while it has the keys, which go to the
-/// game. Painted on the view's own layer.
+/// Outlines `view` inside its edges in the selection's color, like egui lights drop zones.
+///
+/// The outline shows while an asset from the Assets panel is held over the view, and in Play while
+/// the view has the keys, which go to the game. It's painted on the view's own layer.
 pub fn outline_view(egui: &egui::Context, view: &Response) {
     let painter = egui.layer_painter(view.layer_id).with_clip_rect(view.rect);
     let color = egui.global_style().visuals.selection.stroke.color;
@@ -1186,7 +1207,7 @@ mod tests {
         let at = |side| balls.iter().find(|ball| ball.side == side).unwrap().at;
         assert!((at(Side::Right) - vec2(REACH, 0.0)).length() < 1e-4);
         assert!((at(Side::Top) - vec2(0.0, -REACH)).length() < 1e-4);
-        // Its front face alone faces the viewer, squarely.
+        // Only its front face faces the viewer, squarely.
         let faces: Vec<_> = faces(FRONT).collect();
         assert_eq!(faces.len(), 1);
         assert!((faces[0].1 - 1.0).abs() < 1e-6);
@@ -1210,7 +1231,8 @@ mod tests {
         ] {
             assert_eq!(hit(rotation, at), want, "{rotation} at {at:?}");
         }
-        // Turned a little to the right, -Z's ball shows on the cube's right face, which hides it.
+        // Turned a little to the right, -Z's ball shows on the cube's right face, which hides the
+        // ball.
         let turned = Quat::from_rotation_y(0.2);
         let back = balls(turned)
             .into_iter()
@@ -1220,9 +1242,11 @@ mod tests {
         assert_eq!(hit(turned, vec2(9.0, 0.0)), Some(Hit::Cube));
     }
 
-    /// Passes of the gizmo at (100, 100): the pointer moved to `from`, pressed, moved to `to` and
-    /// let go. That's a click where they're the same, and a drag where they're further apart than a
-    /// click goes.
+    /// Runs passes of the gizmo at (100, 100): the pointer moves to `from`, presses, moves to `to`
+    /// and lets go.
+    ///
+    /// That's a click where `from` and `to` are the same, and a drag where they're further apart
+    /// than a click goes.
     fn press(camera: &mut OrbitCamera, from: Pos2, to: Pos2) {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0));
@@ -1313,7 +1337,7 @@ mod tests {
                 .fixed_pos(view.min + egui::Vec2::splat(INSET) + offset)
                 .constrain_to(view)
                 .show(ui.ctx(), |ui| toolbar.show(ui, &mut OrbitCamera::new()));
-            // Before the pass ends, after which egui reads the pass before.
+            // Read before the pass ends. After it ends, egui reads the pass before.
             grip = ui.ctx().read_response(grip_id());
         });
         output.textures_delta.clear();
@@ -1360,7 +1384,7 @@ mod tests {
         assert!(toolbar.placement.changed, "let go");
         let shown = show_toolbar(&ctx, &mut toolbar, view, vec![moved(grip)]);
         assert_eq!(shown, grip + by);
-        // In a smaller view it shows further in, and where it was once the view's as big again.
+        // In a smaller view it shows further in. Once the view is as big again, it's where it was.
         let smaller = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 60.0));
         let shown = show_toolbar(&ctx, &mut toolbar, smaller, Vec::new());
         assert!(
@@ -1372,8 +1396,8 @@ mod tests {
     }
 
     /// What a click of title bar control `i` (Play, Simulate, Stop, Step, Render) asks, for
-    /// `current`, `paused` and `traced`: a pass each to move, press and let go, the controls from
-    /// (10, 10).
+    /// `current`, `paused` and `traced`. It runs a pass each to move, press and let go, with the
+    /// controls from (10, 10).
     fn click_control(current: Mode, paused: bool, traced: bool, i: usize) -> Option<Clicked> {
         let ctx = egui::Context::default();
         let spacing = ctx.global_style().spacing.clone();
@@ -1409,9 +1433,13 @@ mod tests {
         clicked
     }
 
-    /// The run controls, as other editors' are. Stopped: Play and Simulate play, Stop is off, Step
-    /// steps. Playing: Play pauses, Simulate switches cameras, Stop stops, Step is off. Paused:
-    /// Play resumes, Step steps. Render switches paths traced on and off throughout.
+    /// The run controls work like other editors'.
+    ///
+    /// - Stopped: Play and Simulate play, Stop is off, Step steps.
+    /// - Playing: Play pauses, Simulate switches cameras, Stop stops, Step is off.
+    /// - Paused: Play resumes, Step steps.
+    ///
+    /// Render switches paths traced on and off throughout.
     #[test]
     fn the_title_bars_controls_play_pause_stop_step_and_render_as_the_game_runs() {
         use Clicked::{Pause, Render, Resume, Step, To};
@@ -1462,8 +1490,8 @@ mod tests {
         }
     }
 
-    /// A pass of `toolbar` at the top left of a 1400 by 800 point view, tall enough for the view's
-    /// list, with `events`: what it drew.
+    /// Runs a pass of `toolbar` with `events`, and returns what it drew.
+    /// The toolbar is at the top left of a 1400 by 800 point view, tall enough for the view's list.
     fn toolbar_pass(
         ctx: &egui::Context,
         toolbar: &mut Toolbar,
@@ -1510,9 +1538,11 @@ mod tests {
             })
     }
 
-    /// The Passes button opens the passes, each ticked while drawn. A click leaves one out, the
-    /// list staying open, kept in the game's order; another draws it again. Draw all draws them
-    /// all. The button counts those left out.
+    /// The Passes button opens the passes, each ticked while drawn.
+    ///
+    /// A click leaves a pass out, and the list stays open. The passes left out are kept in the
+    /// game's order. Another click draws the pass again. Draw all draws them all. The button counts
+    /// those left out.
     #[test]
     fn the_passes_list_leaves_passes_out_and_draws_them_all_again() {
         let ctx = egui::Context::default();
@@ -1535,9 +1565,11 @@ mod tests {
         assert_eq!(toolbar.skip, [], "all drawn again");
     }
 
-    /// The view's list asks for the game's images as the pointer comes over it and again as it
-    /// opens. It lists them after the parts, by label or name, showing the one clicked, and says
-    /// why there are none where the game refused.
+    /// The view's list asks for the game's images when the pointer comes over it, and again when it
+    /// opens.
+    ///
+    /// It lists the images after the parts, by label or name, and shows the one clicked. Where the
+    /// game refused, it says why there are none.
     #[test]
     fn the_list_shows_the_images_the_game_lists() {
         let ctx = egui::Context::default();
@@ -1581,8 +1613,10 @@ mod tests {
         assert!(text_at(&opened, why).is_some(), "says why");
     }
 
-    /// The Probe numbers: waiting, why it failed, or a line per part: values and colors to three
-    /// places, light as bytes, depth as an exponent, `-` for none, the entity by name and ID.
+    /// The Probe numbers: waiting, why it failed, or a line per part.
+    ///
+    /// Values and colors show to three places, light as bytes, and depth as an exponent. `-` stands
+    /// for none, and the entity shows by name and ID.
     #[test]
     fn a_probes_numbers_read_as_the_list_names_them() {
         assert_eq!(probe_text(None), "Probing…");
@@ -1627,7 +1661,7 @@ mod tests {
         }
     }
 
-    /// The toolbar's place and fold read back, and what of a file doesn't read is left as it
+    /// The toolbar's place and fold read back. Any part of a file that doesn't read is left as it
     /// starts.
     #[test]
     fn where_the_toolbar_is_and_whether_it_s_folded_read_back() {

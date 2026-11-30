@@ -1,16 +1,23 @@
 //! fps, a game made with GGEngine.
 //!
 //! A first-person shooter's skeleton, at dusk. Its start scene, `scenes/main.ron`, holds a walled
-//! arena, a few crates, targets that glow, two of them sliding along the north wall, a low sun and
-//! a haze, a camera and the player, a capsule that a character controller moves. WASD walks, Shift
-//! sprints, Space jumps, the mouse looks about while the cursor is grabbed, a click grabs it and
-//! Escape lets it go. A click while it's grabbed fires a ray from the eye: three hits sink a
-//! target, each throwing sparks and flashing it. The gun holds 12 rounds, and R reloads in a second
-//! (an empty gun's click reloads too). A round's clock runs from its first shot until the last
-//! target is down, and `Player.best` keeps the fastest; N stands the targets up for a new round.
+//! arena, a few crates, targets that glow, a low sun and a haze, a camera and the player. Two of
+//! the targets slide along the north wall. The player is a capsule that a character controller
+//! moves.
+//!
+//! - WASD walks, Shift sprints and Space jumps.
+//! - The mouse looks about while the cursor is grabbed. A click grabs the cursor, and Escape lets
+//!   it go.
+//! - A click while the cursor is grabbed fires a ray from the eye. Three hits sink a target, and
+//!   each hit throws sparks and flashes the target.
+//! - The gun holds 12 rounds. R reloads in a second, and an empty gun's click reloads too.
+//! - N stands the targets up for a new round.
+//!
+//! A round's clock runs from its first shot until the last target is down. `Player.best` keeps the
+//! fastest.
 
-// A build without `dev`, as it ships, opens no console window on Windows: its JSON log still
-// records the run, and what it prints still reaches a process it's piped to, as a tool's or CI's.
+// A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
+// records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 use std::fmt::Write as _;
@@ -28,8 +35,8 @@ fn main() -> ExitCode {
     gg_engine::run(app())
 }
 
-/// The game, with the engine's debug overlays: what `main` runs, what its recordings replay, and
-/// what a restart in place builds again (`App::hot`).
+/// The game, with the engine's debug overlays. `main` runs it, its recordings replay it, and a
+/// restart in place builds it again (`App::hot`).
 fn app() -> App {
     let app = App::new("fps")
         .project(env!("CARGO_MANIFEST_DIR"))
@@ -38,13 +45,14 @@ fn app() -> App {
     app.layer(Game::new()).debug_overlays()
 }
 
-/// The furthest the player looks up or down: 89°, short of straight, where yaw would spin.
+/// The furthest the player looks up or down: 89°.
+/// It stops short of straight, where yaw would spin.
 const MAX_PITCH: f32 = 1.553_343;
 
 /// How far a shot reaches, in units.
 const RANGE: f32 = 200.0;
 
-/// The player: walks where it looks, as its character controller moves it, and fires.
+/// The player. It walks where it looks, moved by its character controller, and it fires.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Player {
     /// Walking speed, in units a second.
@@ -62,7 +70,7 @@ struct Player {
     /// The eye's height above the capsule's center.
     #[reflect(default = 0.7)]
     eye: f32,
-    /// As the last move set it, of length at most 1: across, then forward.
+    /// The heading the last move set: across, then forward, of length at most 1.
     heading: Vec2,
     /// Whether Shift is held, as the last sprint command set it.
     sprinting: bool,
@@ -86,9 +94,10 @@ struct Player {
     /// Seconds since the round's first shot, while it runs and after it ended.
     #[reflect(min = 0.0)]
     clock: f32,
-    /// Whether the round's clock runs: from its first shot until its last target is down.
+    /// Whether the round's clock runs. It runs from the round's first shot until its last target is
+    /// down.
     running: bool,
-    /// Whether every target is down, the clock stopped at the round's time.
+    /// Whether every target is down. The clock then stays stopped at the round's time.
     finished: bool,
     /// The fastest round so far, in seconds: 0 for none yet.
     #[reflect(min = 0.0)]
@@ -109,25 +118,26 @@ impl Player {
 /// How long a target flashes after a hit, in seconds.
 const FLASH: f32 = 0.18;
 
-/// How long a burst of sparks lives before its entity goes, in seconds: longer than its sparks.
+/// How long a burst of sparks lives before its entity goes, in seconds. It outlasts its sparks.
 const SPARKS_LIFE: f32 = 1.0;
 
-/// A thing shots sink below the floor, after `health` hits.
+/// A thing that shots sink below the floor after `health` hits.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Target {
     /// What a hit on it is worth.
     #[reflect(default = 1)]
     points: u32,
-    /// How many hits it takes standing: what a new round gives back to `health`.
+    /// How many hits it takes standing. A new round gives this back to `health`.
     #[reflect(min = 1, default = 3)]
     hits: u32,
-    /// How many hits it has left: 0 while it's down, as the hit that takes the last sinks it.
+    /// How many hits it has left. It is 0 while the target is down, because the hit that takes the
+    /// last one sinks it.
     #[reflect(min = 0, default = 3)]
     health: u32,
-    /// How many seconds of its flash are left: white as a hit leaves it, then back to `base`.
+    /// How many seconds of its flash are left. A hit leaves it white, then it goes back to `base`.
     #[reflect(min = 0.0)]
     flash: f32,
-    /// Its tint before the flash, which the first hit of a flash records.
+    /// Its tint before the flash. The first hit of a flash records it.
     #[reflect(color, default = Vec4::ONE)]
     base: Vec4,
 }
@@ -135,7 +145,8 @@ struct Target {
 /// How far a target that's down sinks below the floor, in units, until the next round.
 const DROP: f64 = 100.0;
 
-/// A target that slides back and forth along a line, on a kinematic body whose velocity this sets.
+/// A target that slides back and forth along a line, on a kinematic body. This sets the body's
+/// velocity.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Slide {
     /// The middle of its line.
@@ -154,7 +165,7 @@ struct Slide {
     dir: f32,
 }
 
-/// A burst of sparks, whose entity goes when `left` seconds have passed.
+/// A burst of sparks. Its entity goes when `left` seconds have passed.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Sparks {
     /// Seconds to go.
@@ -165,13 +176,13 @@ struct Sparks {
 /// What the keys and the mouse do, applied at the next tick. Recordings keep them.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Walks the player along `heading`, across then forward, until the next.
+    /// Walks the player along `heading`, across then forward, until the next move.
     Move { heading: Vec2 },
     /// Turns the player's view by the mouse's motion, right and down.
     Look { by: Vec2 },
     /// Jumps, if the player stands.
     Jump,
-    /// Starts or stops the sprint, which lasts until the next.
+    /// Starts or stops the sprint. It lasts until the next sprint command.
     Sprint { on: bool },
     /// Stands the targets back up and clears the clock, for a new round.
     NewRound,
@@ -195,9 +206,10 @@ enum Act {
 struct Game {
     actions: Actions<Act>,
     commands: Vec<Command>,
-    /// Whether the mouse looks: from a click until Escape.
+    /// Whether the mouse looks. It looks from a click until Escape.
     grab: bool,
-    /// The HUD's texts, written in place each frame, so frames allocate nothing once it's grown.
+    /// The HUD's texts, written in place each frame. Once the string has grown, frames allocate
+    /// nothing.
     line: String,
 }
 
@@ -282,7 +294,8 @@ fn apply(world: &mut World, command: &Command) {
         }
         Command::Look { by } => {
             for player in world.query_mut::<&mut Player>() {
-                // The mouse's right turns right, which is less yaw, and down looks down.
+                // The mouse's right turns right, and turning right is less yaw. The mouse's down
+                // looks down.
                 player.yaw -= by.x * player.sensitivity;
                 player.pitch =
                     (player.pitch - by.y * player.sensitivity).clamp(-MAX_PITCH, MAX_PITCH);
@@ -310,8 +323,8 @@ fn apply(world: &mut World, command: &Command) {
     }
 }
 
-/// Stands every target back up, its health back at its `hits`, fills the gun and clears the round's
-/// clock.
+/// Stands every target back up with its health back at its `hits`, fills the gun and clears the
+/// round's clock.
 fn new_round(world: &mut World) {
     for (target, at) in world.query_mut::<(&mut Target, &mut Transform)>() {
         if target.health == 0 {
@@ -340,7 +353,7 @@ fn fire(world: &mut World) {
     let shot = world
         .query_mut::<(Entity, &mut Player, &Transform)>()
         .find_map(|(entity, player, at)| {
-            // Reloading, or empty, it doesn't fire: an empty gun reloads.
+            // A gun that is reloading or empty doesn't fire. An empty gun reloads.
             if player.reload > 0.0 {
                 return None;
             }
@@ -377,8 +390,8 @@ fn fire(world: &mut World) {
     }
 }
 
-/// Takes a hit's toll of its target: a flash, sparks where it landed, and the target itself on
-/// the last.
+/// Takes a hit's toll of its target: a flash, sparks where the hit landed, and, on the last hit,
+/// the target itself.
 fn hit_target(world: &mut World, hit: Hit3D) {
     let tint = world
         .get::<Tint>(hit.entity)
@@ -386,7 +399,7 @@ fn hit_target(world: &mut World, hit: Hit3D) {
     let Some(target) = world.get_mut::<Target>(hit.entity) else {
         return;
     };
-    // A hit in a flash leaves the tint it hid as it was.
+    // A hit during a flash leaves `base` as it was: the flash hid that tint.
     if target.flash <= 0.0 {
         target.base = tint;
     }
@@ -395,7 +408,7 @@ fn hit_target(world: &mut World, hit: Hit3D) {
     let (points, health) = (target.points, target.health);
     spawn_sparks(world, hit);
     if health == 0 {
-        // It sinks below the floor, where no shot reaches, until the next round.
+        // The target sinks below the floor, where no shot reaches, until the next round.
         if let Some(at) = world.get_mut::<Transform>(hit.entity) {
             at.translation.y -= DROP;
         }
@@ -493,14 +506,15 @@ fn animate(world: &mut World) {
         }
     }
     for entity in gone {
-        // Fails only for an entity gone already, as a scene change this tick takes every one.
+        // Fails only for an entity gone already, such as after a scene change this tick took every
+        // one.
         let _ = world.despawn(entity);
     }
 }
 
-/// Writes `seconds` to `out` as a clock reads, to the hundredth: `0:03.42`, `1:00.00`.
+/// Writes `seconds` to `out` like a clock, to the hundredth: `0:03.42`, `1:00.00`.
 fn write_clock(out: &mut String, seconds: f32) {
-    // Rounded whole, so 59.996 reads `1:00.00`, not `0:60.00`.
+    // Rounded to whole hundredths first, so 59.996 reads `1:00.00`, not `0:60.00`.
     let hundredths = (seconds.max(0.0) * 100.0).round() as u64;
     let (minutes, seconds) = (hundredths / 6000, hundredths / 100 % 60);
     let _ = write!(out, "{minutes}:{seconds:02}.{:02}", hundredths % 100);
@@ -514,14 +528,14 @@ impl Layer for Game {
     }
 
     fn attach(&mut self, cx: &mut Context) {
-        // Watched as the game runs, in development builds, which apply its saves. One that doesn't
-        // load ends the run with its error.
+        // Development builds watch the start scene as the game runs and apply its saves. A scene
+        // that doesn't load ends the run with its error.
         if let Err(error) = cx.load_start_scene() {
             cx.fail(error);
         }
     }
 
-    /// Lets go of what was held as the world was taken, as when `gg run` restarts the game.
+    /// Lets go of what was held when the world was taken, such as when `gg run` restarts the game.
     fn restored(&mut self, _: &mut Context) {
         let heading = Vec2::ZERO;
         self.commands.push(Command::Move { heading });
@@ -533,7 +547,7 @@ impl Layer for Game {
             apply(world, &command);
         }
         slide(world);
-        // Walks where it looks, keeping the fall or jump the controller has.
+        // The player walks where it looks. The controller keeps its fall or jump.
         for (player, controller) in world.query_mut::<(&Player, &mut CharacterController3D)>() {
             let turn = Quat::from_rotation_y(player.yaw);
             let pace = match player.sprinting {
@@ -546,7 +560,7 @@ impl Layer for Game {
         step_physics(world);
         animate(world);
         run_clock(world);
-        // The camera sits at the eye, as the step left the player.
+        // The camera sits at the eye, where the step left the player.
         let eye = world
             .query::<(&Player, &Transform)>()
             .next()
@@ -580,7 +594,7 @@ impl Layer for Game {
             color: Vec4::new(1.0, 1.0, 1.0, 0.85),
             ..Sprite::default()
         };
-        // Two bars with a gap between, which a reload dims.
+        // Two bars with a gap between them. A reload dims the bars.
         let sprite = match player {
             Some(player) if player.reload > 0.0 => Sprite {
                 color: Vec4::new(1.0, 0.45, 0.25, 0.6),
@@ -830,7 +844,7 @@ mod tests {
         let (mut world, player, target) = arena();
         let mut game = Game::new();
         run(&mut game, &mut world, 10);
-        // Aimed away from it, nothing is hit.
+        // A shot aimed away from the target hits nothing.
         let by = Vec2::new(400.0, 0.0);
         game.commands.push(Command::Look { by });
         game.commands.push(Command::Fire);
@@ -853,7 +867,7 @@ mod tests {
         }
         let shooter = world.get::<Player>(player).expect("a player");
         assert_eq!((shooter.shots, shooter.hits), (4, 3));
-        // That was the last target: the round is done, and its time the best.
+        // That was the last target, so the round is done and its time is the best.
         assert!(shooter.finished && !shooter.running && shooter.best > 0.0);
         // The sparks burn out.
         run(&mut game, &mut world, 70);
@@ -895,8 +909,8 @@ mod tests {
         assert_eq!(shooter.best, best);
     }
 
-    /// A full gun doesn't reload; an empty one's click reloads it, firing nothing, and it fires
-    /// again once `reload_time` has passed.
+    /// A full gun doesn't reload. An empty gun's click reloads it and fires nothing, and the gun
+    /// fires again once `reload_time` has passed.
     #[test]
     fn an_empty_gun_reloads_and_a_full_one_doesnt() {
         let (mut world, player, _) = arena();

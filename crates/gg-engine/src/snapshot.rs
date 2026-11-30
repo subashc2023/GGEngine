@@ -1,36 +1,42 @@
-//! Snapshot files: a run's world saved whole as text. A run given `--restore` starts from one, in
-//! another process, after a crash or rebuild, and goes on where the world was. In order, a file
-//! holds:
+//! Snapshot files: a run's world saved whole as text.
+//!
+//! A run given `--restore` starts from one, in another process, after a crash or rebuild. The run
+//! goes on where the world was. In order, a file holds:
 //!
 //! - the app, the engine and build, and the layers from the bottom up;
 //! - the ticks run, and the world's hash;
-//! - each named type's shape: a digest of its fields' and variants' names and types, in order, by
-//!   which the hash digests values. A restore checks the hash only where they all match, so a
-//!   reordered enum's variants, which come back by name, don't warn;
-//! - the assets the layers added and removed, which name what's opaque in the world, and the
-//!   shaders and meshes the engine added when first asked for, among them in order;
-//! - each texture's name where its run named it otherwise than by path (as by ID), with the path.
-//!   Values name textures by these. A run that names them otherwise (after an ID file changed)
-//!   reads them so; a lockstep joiner takes them as its own, as its host's world comes so;
-//! - the scripts the layers loaded: path from the project's root, text as last applied. A lockstep
-//!   joiner runs these in place of its own; a restored run reads its files;
+//! - each named type's shape: a digest of its fields' and variants' names and types, in order. The
+//!   hash digests values by these shapes. A restore checks the hash only where all the shapes
+//!   match. So a reordered enum's variants, which come back by name, don't warn;
+//! - the assets the layers added and removed, which name what's opaque in the world. The shaders
+//!   and meshes the engine added when first asked for come among them, in order;
+//! - each texture's name, with its path, where its run named the texture otherwise than by path
+//!   (as by ID). Values name textures by these names. A run that names them otherwise (after an
+//!   ID file changed) reads them by these names. A lockstep joiner takes these names as its own,
+//!   because its host's world comes named by them;
+//! - the scripts the layers loaded: path from the project's root, and text as last applied. A
+//!   lockstep joiner runs these in place of its own. A restored run reads its files;
 //! - the mods: manifest text, then each script's path in its folder and text. A lockstep joiner
-//!   runs these in place of its own; a restored run loads those installed;
-//! - the scene files: path, author and text as last applied, written as a recording's values are.
+//!   runs these in place of its own. A restored run loads the mods installed;
+//! - the scene files' texts the run keeps for scene changes
+//!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
+//!   text, written like a recording's values. A snapshot of what a server's client sees leaves
+//!   out the cells' files, because a client never reads them;
+//! - the scene files: path, author and text as last applied, written like a recording's values.
 //!   The restored run watches them;
-//! - the open scene: its file's author or none, and the IDs it made, written likewise;
+//! - the open scene: its file's author or none, and the IDs it made, written the same way;
 //! - the world, as [`World::save_whole`] writes it;
-//! - `stopped` for a run the tool API stopped, or, for one playing a copy of the world as edited
-//!   (held aside), `edited`, that world's ticks and hash, then its scene files, open scene and
-//!   world, written as the run's are;
-//! - `queued` lines, one a layer by its name: the commands it queued for the world as edited's next
-//!   tick, as its `attach` does, in a stopped run or one holding a world as edited. The restored
-//!   run's `play` gives them again;
-//! - `paused` if its simulation was, as the tool API's `pause` leaves it;
+//! - `stopped` for a run the tool API stopped. For a run playing a copy of the world as edited
+//!   (held aside): `edited`, that world's ticks and hash, then its scene files, open scene and
+//!   world, written like the run's;
+//! - `queued` lines, one per layer, by its name. A line holds the commands the layer queued for the
+//!   next tick of the world as edited, as its `attach` does. Only a stopped run or one holding a
+//!   world as edited has them. The restored run's `play` gives them again;
+//! - `paused` if its simulation was paused, as the tool API's `pause` leaves it;
 //! - `end`.
 //!
-//! A snapshot written before the open scene was holds no `open` line: the start scene's file is
-//! open, if its scene files hold it.
+//! A snapshot written before snapshots held the open scene has no `open` line. Then the start
+//! scene's file is open, if its scene files hold it.
 //!
 //! ```text
 //! gg-snapshot 2
@@ -45,6 +51,7 @@
 //! named List([String("5f3c9a1e07b2d846"), String("assets/checkerboard.png")])
 //! script List([String("scripts/spin.luau"), String("local Spin = ...")])
 //! mod List([String("(name: \"rainbow\", ..."), String("rainbow.luau"), String("local ...")])
+//! cached List([String("/game/scenes/ui.ron"), String("scenes/ui.ron"), String("(entities: ...")])
 //! scene List([String("/game/scenes/grid.ron"), String("scenes/grid.ron"), String("(entities: ...")])
 //! open List([Some(String("scenes/grid.ron")), List([String("1a2b3c4d5e6f7081")])])
 //! stream 3f8a6c2e9b1d4057
@@ -76,19 +83,22 @@ use crate::recording::text::{Text, read_mod, read_named};
 use crate::reflect::{Field, Shape, Type, Types, Value};
 use crate::scene_files::{Open, SceneFile};
 
-/// A snapshot file's first line: the format and its version. A change to its lines or its values'
-/// text that old files can't be read by bumps the version.
+/// A snapshot file's first line: the format and its version.
+///
+/// A change to its lines or its values' text bumps the version if old files can't be read by it.
 const FORMAT: &str = "gg-snapshot 2";
 
-/// What a snapshot's run is doing; a restored run goes on doing it.
+/// What a snapshot's run is doing. A restored run goes on doing it.
 pub(crate) enum Run {
     /// Playing from its start, holding no world as edited.
     Playing,
     /// Stopped, as the tool API's `stop` and `--stopped` leave it.
     #[cfg(feature = "dev")]
     Stopped,
-    /// Playing a copy of the world as edited, which it holds aside (the tool API's `play`), with
-    /// that world's scene files as last applied, open scene and ticks.
+    /// Playing a copy of the world as edited, while holding that world aside (the tool API's
+    /// `play`).
+    ///
+    /// It holds that world's scene files as last applied, its open scene and its ticks.
     #[cfg(feature = "dev")]
     Held {
         world: Box<World>,
@@ -109,25 +119,30 @@ pub(crate) struct Of<'r> {
     pub(crate) open: &'r Open,
     pub(crate) scripts: &'r [(String, String)],
     pub(crate) mods: &'r [ModText],
-    /// What a server's client sees: written and hashed as [`World::save_seen`] and
-    /// [`World::hash_seen`] say, without the cells' file texts, which a client never reads. `None`
-    /// for the world whole.
+    /// What a server's client sees, or `None` for the world whole.
+    ///
+    /// It is written and hashed as [`World::save_seen`] and [`World::hash_seen`] say. The cells'
+    /// file texts are left out, because a client never reads them.
     pub(crate) seen: Option<&'r Seen>,
 }
 
-/// The snapshot text of `of` for app `app` with `layers` from the bottom up, after `ticks` ticks,
-/// its run doing `run`, its simulation not paused, no layer's commands queued.
+/// The snapshot text of `of` for app `app`, with `layers` from the bottom up, after `ticks` ticks.
 ///
-/// Fails as [`World::save_whole`] does.
+/// Its run is doing `run`, its simulation isn't paused, and no layer has commands queued.
+///
+/// Fails like [`World::save_whole`].
 pub(crate) fn write(of: &Of, run: &Run, app: &str, layers: &[&str], ticks: u64) -> Result<String> {
     write_paused(of, run, false, &[], app, layers, ticks)
 }
 
-/// Like [`write()`], with the simulation paused if `paused` (the file's `paused` line), and
-/// `queued`: each layer's commands queued for the world as edited's next tick, by its name, bottom
-/// up. A stopped run's are in its layers' queues; one holding a world as edited holds them with it.
+/// Like [`write()`], with a paused simulation and queued commands.
 ///
-/// Fails as `write` does.
+/// The simulation is paused if `paused` (the file's `paused` line). `queued` holds each layer's
+/// commands queued for the next tick of the world as edited, by the layer's name, bottom up. A
+/// stopped run's commands are in its layers' queues. A run holding a world as edited holds them
+/// with that world.
+///
+/// Fails like `write`.
 pub(crate) fn write_paused(
     of: &Of,
     run: &Run,
@@ -235,10 +250,11 @@ pub(crate) fn write_paused(
     Ok(out)
 }
 
-/// Writes a `scene` line per scene file of `scenes`, except one with a non-Unicode path (not
-/// watched after a restore), then `open`'s `open` line. If the open file is a left-out one, the
-/// scene is untitled and owns what the file's text holds as well as what it made; only
-/// development builds save that.
+/// Writes a `scene` line per scene file of `scenes`, then `open`'s `open` line.
+///
+/// A scene file with a non-Unicode path is left out, and isn't watched after a restore. If the open
+/// file is a left-out one, the scene is untitled. It then owns what the file's text holds as well
+/// as what it made. Only development builds save that.
 fn write_scenes(out: &mut String, scenes: &[SceneFile], open: &Open, world: &World) {
     use crate::recording::text;
 
@@ -261,7 +277,7 @@ fn write_scenes(out: &mut String, scenes: &[SceneFile], open: &Open, world: &Wor
     let mut made = open.made.clone();
     #[cfg(feature = "dev")]
     if let Some(file) = left_out {
-        // A text as last applied loaded then, so it reads as a scene's RON.
+        // A text as last applied loaded at the time, so it reads as a scene's RON.
         made.extend(World::scene_ids(&file.text).unwrap_or_default());
         made.sort_unstable();
         made.dedup();
@@ -279,14 +295,15 @@ fn write_scenes(out: &mut String, scenes: &[SceneFile], open: &Open, world: &Wor
     out.push('\n');
 }
 
-/// The open scene an `open` line's text `line` gives: file author or none, and IDs made
-/// ([`write_scenes`]).
+/// The open scene that an `open` line's text `line` gives ([`write_scenes`]).
+///
+/// It is the file's author or none, and the IDs made.
 fn read_open(line: &str) -> Option<Open> {
     let text = Text::parse(line, "open ".len() + 1).ok()?;
     let Value::List(parts) = text.value(&World::default()) else {
         return None;
     };
-    // Whether it was edited comes last; older snapshots omit it.
+    // Whether it was edited comes last. Older snapshots omit it.
     let (author, made, edited) = match <[Value; 3]>::try_from(parts) {
         Ok([author, made, Value::Bool(edited)]) => (author, made, edited),
         Ok(_) => return None,
@@ -314,7 +331,7 @@ fn read_open(line: &str) -> Option<Open> {
     })
 }
 
-/// The world hash `text` gives: content and layout, in hex, as [`WorldHash`] writes them.
+/// The world hash that `text` gives: content and layout, in hex, as [`WorldHash`] writes them.
 fn world_hash(text: &str) -> Option<WorldHash> {
     let (content, layout) = text.split_once(' ')?;
     let hex = |text: &str| u64::from_str_radix(text, 16).ok();
@@ -325,13 +342,14 @@ fn world_hash(text: &str) -> Option<WorldHash> {
 }
 
 /// What a restored run takes again of an `asset` line
-/// ([`Context::load_restored`](crate::Context::load_restored)):
-/// - a texture, model or font to load, from the path after the mesh, shader and texture counts:
+/// ([`Context::load_restored`](crate::Context::load_restored)).
+///
+/// - A texture, model or font to load, from the path after the mesh, shader and texture counts:
 ///   `texture 1 1 2 assets/logo.png`. A model's line has its two types' names and sizes after the
-///   path, whatever build wrote them;
-/// - a removal of a texture or model by index and path (`removed texture 2 assets/logo.png`), or
-///   of a mesh by index (`removed mesh 3`);
-/// - a shader or mesh the engine added when first asked for, by index and name
+///   path, whatever build wrote them.
+/// - A removal of a texture or model by index and path (`removed texture 2 assets/logo.png`), or
+///   of a mesh by index (`removed mesh 3`).
+/// - A shader or mesh the engine added when first asked for, by index and name
 ///   (`engine shader 5 text`, `engine mesh 2 grid`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Again<'a> {
@@ -346,8 +364,9 @@ pub(crate) enum Again<'a> {
     },
 }
 
-/// What a restored run takes again of `line`. `None` for a mesh's or shader's, which its layers
-/// add as they load.
+/// What a restored run takes again of `line`.
+///
+/// Returns `None` for a mesh's or shader's line, because the run's layers add those as they load.
 pub(crate) fn again(line: &str) -> Option<Again<'_>> {
     let (kind, rest) = line.split_once(' ')?;
     if kind == "engine" {
@@ -397,10 +416,12 @@ pub(crate) fn save(path: &Path, text: &str) -> Result<()> {
     })
 }
 
-/// Each named type of `types` by name, with its shape's digest: its fields' and variants' names,
-/// kinds and types, in order, by which [`World::hash`] digests values. A field naming another type
-/// takes its name, not its shape, which its own digest covers. 64-bit FNV-1a, alike on every
-/// platform.
+/// Each named type of `types` by name, with its shape's digest.
+///
+/// A shape is its fields' and variants' names, kinds and types, in order. [`World::hash`] digests
+/// values by these shapes. A field naming another type takes that type's name, not its shape,
+/// because the other type's own digest covers its shape. The digest is 64-bit FNV-1a, alike on
+/// every platform.
 fn shapes(types: &Types) -> impl Iterator<Item = (&str, u64)> {
     use std::fmt::Write as _;
 
@@ -458,8 +479,10 @@ fn shapes(types: &Types) -> impl Iterator<Item = (&str, u64)> {
     })
 }
 
-/// A snapshot file as a restored run reads it: the checked header, the world's lines (loaded once
-/// the layers have) and what its run was doing.
+/// A snapshot file as a restored run reads it.
+///
+/// It holds the checked header, the world's lines and what its run was doing. The world's lines
+/// are loaded once the layers have loaded.
 pub(crate) struct Snapshot {
     /// Where it came from: a file's path or a lockstep host.
     pub(crate) from: String,
@@ -467,13 +490,15 @@ pub(crate) struct Snapshot {
     layers: Vec<String>,
     ticks: u64,
     hash: WorldHash,
-    /// Each named type's shape digest as its run had it, by name ([`shapes`]); none in a file
-    /// written before shapes were.
+    /// Each named type's shape digest as its run had it, by name ([`shapes`]).
+    ///
+    /// It is empty for a file written before snapshots held shapes.
     shapes: Vec<(String, u64)>,
     /// What its run's layers added, in order, and the textures it loaded where text named them.
     assets: Vec<String>,
-    /// The name its run gave each texture it named otherwise than by path, keyed by path. Its
-    /// values name textures by these.
+    /// The name its run gave each texture it named otherwise than by path, keyed by path.
+    ///
+    /// The snapshot's values name textures by these names.
     #[cfg_attr(
         not(feature = "dev"),
         allow(
@@ -488,12 +513,12 @@ pub(crate) struct Snapshot {
     pub(crate) scenes: Vec<SceneFile>,
     /// The scene files' texts its run kept for scene changes.
     pub(crate) cached: Vec<SceneFile>,
-    /// `None` for a snapshot written before the open scene was.
+    /// `None` for a snapshot written before snapshots held the open scene.
     pub(crate) open: Option<Open>,
     /// The indexes of its world's lines.
     world: Range<usize>,
     pub(crate) stopped: bool,
-    /// Whether its simulation was paused (lasts across a stop).
+    /// Whether its simulation was paused. A pause lasts across a stop.
     #[cfg_attr(
         not(feature = "dev"),
         allow(dead_code, reason = "only development builds pause")
@@ -501,8 +526,9 @@ pub(crate) struct Snapshot {
     pub(crate) paused: bool,
     /// The world as edited, if taken while a copy of it played.
     pub(crate) held: Option<Held>,
-    /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up:
-    /// a list each.
+    /// Each layer's commands queued for the next tick of the world as edited, as a list per layer.
+    ///
+    /// They are keyed by the layer's name, bottom up.
     #[cfg_attr(
         not(feature = "dev"),
         allow(
@@ -511,13 +537,17 @@ pub(crate) struct Snapshot {
         )
     )]
     queued: Vec<(String, Text)>,
-    /// The type changes `snapshot.changed` warned of, so that the world as edited, restored after
-    /// the world with the same types, warns only of its own.
+    /// The type changes `snapshot.changed` warned of.
+    ///
+    /// The world as edited is restored after the world, with the same types. Keeping these means it
+    /// warns only of its own changes.
     warned: Mutex<Vec<String>>,
 }
 
-/// The world as edited a snapshot holds: ticks, hash, scene files as last applied, open scene (if
-/// any) and line indexes.
+/// The world as edited that a snapshot holds.
+///
+/// It holds the ticks, the hash, the scene files as last applied, the open scene (if any) and the
+/// line indexes.
 #[cfg_attr(
     not(feature = "dev"),
     allow(dead_code, reason = "only development builds hold one")
@@ -534,6 +564,7 @@ impl Snapshot {
     /// Reads the snapshot file at `path` for app `app`, checking its header.
     ///
     /// Fails with:
+    ///
     /// - `snapshot.file` if it can't be read;
     /// - `snapshot.format` if it isn't a snapshot of this format, is another app's, or is cut short
     ///   (its last line isn't `end`).
@@ -546,12 +577,19 @@ impl Snapshot {
     }
 
     /// Reads snapshot `text` from `from` for app `app`, checking its header and what follows its
-    /// world: `stopped` then `end`; or `edited`, the world as edited's ticks and hash, its scene
-    /// files, open scene and lines, with no `stopped` or other `edited` after; or `end`, for a run
-    /// playing from its start. Any takes `paused` before `end` if the run was paused.
+    /// world.
     ///
-    /// Fails with `snapshot.format` as [`read`](Self::read) does, and for a bad scene file or open
-    /// scene line, or anything else after the world.
+    /// One of these follows the world:
+    ///
+    /// - `stopped`, then `end`;
+    /// - `edited`, the ticks and hash of the world as edited, its scene files, open scene and
+    ///   lines, with no `stopped` or other `edited` after;
+    /// - `end`, for a run playing from its start.
+    ///
+    /// Any of them takes `paused` before `end` if the run was paused.
+    ///
+    /// Fails with `snapshot.format` like [`read`](Self::read). It also fails for a bad scene file
+    /// or open scene line, or anything else after the world.
     pub(crate) fn parse(text: String, from: String, app: &str) -> Result<Self> {
         let refused = |what: String| Error::new("snapshot.format", format!("{from}: {what}"));
         let lines: Vec<&str> = text.lines().collect();
@@ -706,7 +744,7 @@ impl Snapshot {
             Ok((scenes, open, at))
         };
         let (scenes, open, world) = read_scenes(world)?;
-        // `paused` (last before `end`) if the run was, else `end`.
+        // `paused` (last before `end`) if the run was paused, else `end`.
         let mut last = lines.len() - 1;
         let paused = last > world && lines[last - 1] == "paused";
         if paused {
@@ -731,7 +769,8 @@ impl Snapshot {
             })?);
         }
         queued.reverse();
-        // The world's lines end at `end`, `paused`, `stopped` or `edited`, which none starts with.
+        // The world's lines end at `end`, `paused`, `stopped` or `edited`. No world line starts
+        // with those.
         let tails =
             |line: &str| line == "stopped" || line == "paused" || line.starts_with("edited ");
         let end = (world..=last)
@@ -800,20 +839,24 @@ impl Snapshot {
         })
     }
 
-    /// The `asset` lines, in order: what its run's layers added and removed, what it loaded where
-    /// text named it, and what the engine added when first asked for. A restored run takes them
-    /// again before its world, past what its own layers noted alike
+    /// The `asset` lines, in order.
+    ///
+    /// They hold what its run's layers added and removed, what the run loaded where text named it,
+    /// and what the engine added when first asked for. A restored run takes them again before its
+    /// world. It skips the lines its own layers noted alike
     /// ([`Context::load_restored`](crate::Context::load_restored)).
     pub(crate) fn added(&self) -> &[String] {
         &self.assets
     }
 
-    /// Repoints each texture, model and font its run named by ID to its file's current path, where
-    /// `catalog` (the restored run's database) holds that ID for another path and the old file is
-    /// gone (a rename whose ID file moved). It rewrites the `asset` lines (removals too) and
-    /// names, so the run loads the asset from there and its own `asset` line, now the snapshot's,
-    /// keeps what's opaque. An asset whose file is still in place keeps its path, even if a copy
-    /// took its ID. A model's images keep theirs.
+    /// Repoints each texture, model and font its run named by ID to its file's current path.
+    ///
+    /// It repoints an asset only where `catalog` (the restored run's database) holds that ID for
+    /// another path, and the old file is gone: a rename whose ID file moved. It rewrites the
+    /// `asset` lines (removals too) and the names. So the run loads the asset from the new path,
+    /// and the run's own `asset` line, now the snapshot's, keeps what's opaque. An asset whose
+    /// file is still in place keeps its path, even if a copy took its ID. A model's images keep
+    /// their paths.
     #[cfg(feature = "dev")]
     pub(crate) fn follow(&mut self, catalog: &crate::assets::Catalog) {
         let moved: HashMap<Arc<str>, Arc<str>> = (self.names.iter())
@@ -839,7 +882,7 @@ impl Snapshot {
             let Some(now) = moved.get(path) else {
                 continue;
             };
-            // The kind and counts precede the path; a model's types follow it.
+            // The kind and counts precede the path. A model's types follow it.
             let at = path.as_ptr() as usize - line.as_ptr() as usize;
             *line = format!("{}{now}{}", &line[..at], &line[at + path.len()..]);
         }
@@ -850,8 +893,10 @@ impl Snapshot {
         self.names = names.collect();
     }
 
-    /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up,
-    /// their entities those with their IDs in `world`, the world as edited.
+    /// Each layer's commands queued for the next tick of the world as edited, by its name, bottom
+    /// up.
+    ///
+    /// The commands' entities are those with their IDs in `world`, the world as edited.
     #[cfg(feature = "dev")]
     pub(crate) fn queued<'s>(
         &'s self,
@@ -877,15 +922,19 @@ impl Snapshot {
     }
 
     /// Loads the snapshot's world into `world`, replacing its entities ([`World::load_whole`]).
+    ///
     /// The layers (`layers`, bottom up) have registered its component types and added its assets.
     ///
-    /// What's opaque comes back if the layers added the snapshot's assets as their first, in order.
-    /// A texture its values name by its run's name (as by an ID since changed) comes back by that
-    /// name's path; the hash is checked under the run's names, and the run then names it its own
-    /// way. Logs each change made to match current types, once. Returns the ticks the simulation
-    /// had run, which the run goes on from.
+    /// - What's opaque comes back if the layers added the snapshot's assets as their first, in
+    ///   order.
+    /// - A texture that its values name by its run's name (as by an ID since changed) comes back
+    ///   by that name's path. The hash is checked under the run's names. The run then names the
+    ///   texture its own way.
+    /// - Each change made to match current types is logged once.
     ///
-    /// Fails as `load_whole` does.
+    /// Returns the ticks the simulation had run. The run goes on from them.
+    ///
+    /// Fails like `load_whole`.
     pub(crate) fn restore(&self, world: &mut World, layers: &[&str]) -> Result<u64> {
         let path = &self.from;
         if !self
@@ -894,7 +943,7 @@ impl Snapshot {
             .map(String::as_str)
             .eq(layers.iter().copied())
         {
-            // A layer the snapshot lacks, as one an edit added, picks up without attaching.
+            // A layer the snapshot lacks, like one an edit added, picks up without attaching.
             let added: Vec<_> = (layers.iter())
                 .filter(|layer| !self.layers.iter().any(|had| had == *layer))
                 .collect();
@@ -926,10 +975,12 @@ impl Snapshot {
         Ok(self.ticks)
     }
 
-    /// Like [`restore`](Self::restore) for the world as edited, into `world` (a copy of the world
-    /// as the layers loaded it). Does nothing if the snapshot holds none.
+    /// Like [`restore`](Self::restore) for the world as edited, into `world`.
     ///
-    /// Fails as `restore` does.
+    /// `world` is a copy of the world as the layers loaded it. Does nothing if the snapshot holds
+    /// no world as edited.
+    ///
+    /// Fails like `restore`.
     #[cfg(feature = "dev")]
     pub(crate) fn restore_held(&self, world: &mut World) -> Result<()> {
         let Some(held) = &self.held else {
@@ -949,7 +1000,7 @@ impl Snapshot {
     /// Loads the world at `lines` like [`restore`](Self::restore), checking its saved `hash` and
     /// calling it `what` in warnings.
     ///
-    /// Fails as [`World::load_whole`] does.
+    /// Fails like [`World::load_whole`].
     fn load(
         &self,
         world: &mut World,
@@ -965,8 +1016,9 @@ impl Snapshot {
                 .all(|(theirs, ours)| *theirs == **ours);
         let numbered =
             (lines.start + 1..).zip(self.text.lines().skip(lines.start).take(lines.len()));
-        // Its values and hash use its run's texture names, so a run naming them otherwise (after
-        // an ID file changed) loads by those, then goes on with its own.
+        // The snapshot's values and hash use its run's texture names. So a run that names the
+        // textures otherwise (after an ID file changed) loads by those names, then goes on with
+        // its own.
         #[cfg(feature = "dev")]
         let own = {
             let own = Arc::clone(world.shared_assets());
@@ -1036,7 +1088,7 @@ impl Snapshot {
     }
 }
 
-// They write snapshots, which only development builds do.
+// The tests write snapshots, and only development builds do that.
 #[cfg(all(test, feature = "dev"))]
 mod tests {
     use super::*;
@@ -1075,9 +1127,13 @@ mod tests {
         loads.collect()
     }
 
-    /// `asset` lines give a texture's, model's or font's path (spaces included; a model's with
-    /// any types), a removal's index and path (a mesh's, index alone), or an engine's shader's or
-    /// mesh's index and name; a mesh's or shader's, nothing.
+    /// `asset` lines give what a restore takes again.
+    ///
+    /// - A texture's, model's or font's line gives its path, spaces included. A model's line
+    ///   gives it with any types.
+    /// - A removal gives its index and path. A mesh's removal gives only the index.
+    /// - An engine's shader or mesh gives its index and name.
+    /// - A mesh's or shader's line gives nothing.
     #[test]
     fn asset_lines_give_what_a_restore_takes_again() {
         use Again::{Engine, Load, RemoveMesh, RemoveModel, RemoveTexture};
@@ -1140,9 +1196,10 @@ mod tests {
         }
     }
 
-    /// A snapshot read back restores its world, ticks, scripts, mods, scene files and open scene;
-    /// one written before the open scene was holds none. Another app's or format's, a cut-short
-    /// one, and one with a bad open scene, script or mod line are refused.
+    /// A snapshot read back restores its world, ticks, scripts, mods, scene files and open scene.
+    ///
+    /// A snapshot written before snapshots held the open scene holds none. Refused: another app's
+    /// or format's, a cut-short one, and one with a bad open scene, script or mod line.
     #[test]
     fn a_snapshot_restores_the_world_it_was_taken_of() {
         let mut saved = Context::seeded(1);
@@ -1239,12 +1296,13 @@ mod tests {
         );
     }
 
-    /// The open scene of a file with a non-Unicode path (left out) is written untitled, owning
-    /// what the file's text holds as well as what it made.
+    /// The open scene of a file with a non-Unicode path (left out) is written untitled.
+    ///
+    /// The untitled scene owns what the file's text holds as well as what it made.
     #[cfg(any(windows, unix))]
     #[test]
     fn the_open_scene_of_a_file_left_out_is_written_untitled() {
-        // A path that isn't Unicode, as one on disk may be.
+        // A path that isn't Unicode, like one on disk may be.
         #[cfg(windows)]
         let path = {
             use std::os::windows::ffi::OsStringExt;
@@ -1281,11 +1339,16 @@ mod tests {
         );
     }
 
-    /// A snapshot taken while a copy of the world as edited played holds that world too, which
-    /// comes back at its ticks with its scene files, a type change both worlds share warning once.
-    /// A stopped one says so and holds the run's world alone; one playing from its start says
-    /// neither. A stopped snapshot holding a world as edited, or with a broken `stopped` or `edited`
-    /// line, is refused.
+    /// A snapshot keeps what its run was doing.
+    ///
+    /// - A snapshot taken while a copy of the world as edited played holds that world too. That
+    ///   world comes back at its ticks with its scene files. A type change both worlds share warns
+    ///   once.
+    /// - A stopped snapshot says so, and holds only the run's world.
+    /// - A snapshot playing from its start says neither.
+    ///
+    /// A stopped snapshot holding a world as edited is refused, and so is one with a broken
+    /// `stopped` or `edited` line.
     #[test]
     fn a_snapshot_keeps_what_its_run_was_doing() {
         let mut edited = Context::seeded(1);
@@ -1302,7 +1365,8 @@ mod tests {
                 "(entities: {\n})\n".to_owned(),
             )
         };
-        // Only the world as edited's is flagged edited; the copy's line is as before the flag.
+        // Only the open scene of the world as edited is flagged edited. The copy's line is as it
+        // was before the flag existed.
         let open = |author: &str| Open {
             author: Some(author.to_owned()),
             made: Vec::new(),
@@ -1367,8 +1431,8 @@ mod tests {
         }
     }
 
-    /// A paused run's snapshot says so, whatever else it was doing; an unpaused one says nothing,
-    /// as before pauses were kept.
+    /// A paused run's snapshot says so, whatever else it was doing. An unpaused one says
+    /// nothing, like snapshots before pauses were kept.
     #[test]
     fn a_snapshot_keeps_whether_its_run_was_paused() {
         let mut world = World::seeded(1);
@@ -1423,9 +1487,12 @@ mod tests {
         assert_eq!(refused.as_deref(), Some("snapshot.format"));
     }
 
-    /// A stopped run's snapshot, and one holding a world as edited, keep each layer's commands
-    /// queued for that world's next tick, before `paused`, their entities by ID; a layer with none
-    /// writes no line. A line that isn't a layer's name and a list is refused.
+    /// A stopped run's snapshot, and one holding a world as edited, keep each layer's queued
+    /// commands.
+    ///
+    /// The commands are those queued for that world's next tick. They come before `paused`, with
+    /// their entities by ID. A layer with no commands writes no line. A line that isn't a layer's
+    /// name and a list is refused.
     #[test]
     fn queued_commands_come_back_with_the_world_as_edited() {
         let mut world = World::seeded(1);
@@ -1479,7 +1546,7 @@ mod tests {
         Angry,
     }
 
-    /// The same enum with its variants reordered, which values name.
+    /// The same enum with its variants reordered. Values name the variants.
     #[derive(Clone, Copy, Debug, PartialEq, crate::Component)]
     #[reflect(name = "Mood")]
     enum Reordered {
@@ -1487,9 +1554,11 @@ mod tests {
         Calm,
     }
 
-    /// A world restored where a type's variants were reordered since comes back by their names,
-    /// hashing otherwise unwarned: the type's shape differs, by which the hash digests. Its values
-    /// changed instead, it warns `snapshot.hash`, as it does for a file written before shapes were.
+    /// A world restored after a type's variants were reordered comes back by the variants' names.
+    ///
+    /// It hashes otherwise, unwarned, because the type's shape differs, and the hash digests by
+    /// shapes. If its values changed instead, it warns `snapshot.hash`. It also warns for a file
+    /// written before snapshots held shapes.
     #[test]
     fn a_reordered_enum_restores_unwarned() {
         let mut saved = World::seeded(1);
@@ -1545,7 +1614,9 @@ mod tests {
     }
 
     /// What's opaque (a `MeshDraw`) comes back only into a run whose layers added the same assets
-    /// in the same order (another vertex type would misread its draws' bytes).
+    /// in the same order.
+    ///
+    /// Otherwise another vertex type would misread its draws' bytes.
     #[test]
     fn what_is_opaque_comes_back_where_the_same_assets_were_added() {
         let mut saved = Context::seeded(3);
@@ -1577,9 +1648,11 @@ mod tests {
         }
     }
 
-    /// What's opaque comes back though the snapshot's run later loaded a texture where text named
-    /// it, removed it, reloaded it and removed a mesh: the restored run takes these again in
-    /// order, so its notes are the snapshot's and every index lines up.
+    /// What's opaque comes back after the snapshot's run removed and reloaded assets.
+    ///
+    /// The run loaded a texture where text named it, removed it, reloaded it and removed a mesh.
+    /// The restored run takes these again in order. So its notes are the snapshot's, and every
+    /// index lines up.
     #[test]
     fn what_is_opaque_comes_back_after_a_removal_and_a_reload() {
         let dir = Scratch::new("snapshot-removed");
@@ -1639,9 +1712,11 @@ mod tests {
         );
     }
 
-    /// Shapes come back under their handles, drawing: one a layer asked for as it attached, which a
-    /// restored run's layers don't ask for again, and one text named. Each is made again at its
-    /// note, with no file to find.
+    /// Shapes come back under their handles, drawing.
+    ///
+    /// One shape is one a layer asked for as it attached. A restored run's layers don't ask for it
+    /// again. The other shape is one text named. Each is made again at its note, with no file to
+    /// find.
     #[test]
     fn shapes_come_back_under_their_handles() {
         let mut saved = Context::seeded(3);
@@ -1674,9 +1749,11 @@ mod tests {
         assert_eq!(world.hash(), saved.world().hash());
     }
 
-    /// A model's nodes draw after a restore into a run whose layers added a mesh first, as a
-    /// rebuild whose `load` adds one does: they take their parts' draws in that run, unwarned. A
-    /// draw code made of its own mesh is left out, which `snapshot.changed` warns of.
+    /// A model's nodes draw after a restore into a run whose layers added a mesh first.
+    ///
+    /// A rebuild whose `load` adds a mesh does that. The nodes take their parts' draws in that run,
+    /// unwarned. A draw that code made of its own mesh is left out, and `snapshot.changed` warns of
+    /// it.
     #[test]
     fn nodes_draw_again_where_other_assets_were_added_and_code_s_draws_are_warned_of() {
         let tri = |cx: &mut Context| {
@@ -1730,9 +1807,10 @@ mod tests {
         }
     }
 
-    /// What's opaque comes back though the snapshot's run drew a circle between two loads, which
-    /// added the engine's circle shader: the restored run adds it again at its note, so the
-    /// texture's note, and every index after it, are the snapshot's.
+    /// What's opaque comes back after the snapshot's run drew a circle between two loads.
+    ///
+    /// Drawing the circle added the engine's circle shader. The restored run adds the shader again
+    /// at its note. So the texture's note, and every index after it, are the snapshot's.
     #[test]
     fn what_is_opaque_comes_back_after_a_frame_drew_between_loads() {
         let dir = Scratch::new("snapshot-drew");
@@ -1768,9 +1846,11 @@ mod tests {
         assert_eq!(restored.world().get::<MeshDraw>(drawn), Some(&draw));
     }
 
-    /// A removal is taken again only while the restored run's notes match the snapshot's up to it,
-    /// so its index is the asset that run removed. Newer layers that add the texture at that index
-    /// and path, then one more mesh (notes part before the removal), keep it.
+    /// A removal is taken again only while the restored run's notes match the snapshot's up to it.
+    ///
+    /// Then its index is the asset that run removed. Newer layers add the texture at that index and
+    /// path, then one more mesh, so the notes part before the removal. These layers keep the
+    /// texture.
     #[test]
     fn a_removal_is_taken_again_only_where_the_notes_line_up() {
         let dir = Scratch::new("snapshot-parted");
@@ -1809,9 +1889,12 @@ mod tests {
         assert_eq!(removals.count(), 0);
     }
 
-    /// A run whose ID files since gave a texture another ID (as after a checkout) still restores
-    /// each texture the snapshot names by ID, hashing as saved under the snapshot's names, so no
-    /// change is warned of. It then goes on by its own name, and so hashes otherwise.
+    /// A run whose ID files since gave a texture another ID still restores each texture the
+    /// snapshot names by ID.
+    ///
+    /// A checkout can change the ID files like that. The world hashes as saved under the
+    /// snapshot's names, so no change is warned of. The run then goes on by its own name, and so
+    /// hashes otherwise.
     #[test]
     fn a_texture_comes_back_by_the_name_its_snapshot_gave_it() {
         let logged = crate::testing::logged();
@@ -1858,9 +1941,11 @@ mod tests {
     }
 
     /// A texture loaded where text named it (not by a layer) is loaded again from its `asset`
-    /// line's path; if its file is gone, a stand-in named as the snapshot names it takes its
-    /// place. Either way the world hashes as saved, with no change warned of. A run that follows
-    /// another finds such a line's ID file (a stand-in's too) by its own database.
+    /// line's path.
+    ///
+    /// If its file is gone, a stand-in takes its place, named as the snapshot names it. Either way
+    /// the world hashes as saved, with no change warned of. A run that follows another finds such
+    /// a line's ID file (a stand-in's too) by its own database.
     #[test]
     fn a_texture_loaded_where_named_comes_back_or_stands_in() {
         let logged = crate::testing::logged();
@@ -1888,7 +1973,7 @@ mod tests {
         let snapshot = Snapshot::parse(text.expect("written"), "a test".to_owned(), "Tested");
         let snapshot = snapshot.expect("read");
         assert_eq!(loads(&snapshot), [Asset::Texture("assets/stone.png")]);
-        // Following another run, with no name for the file, it finds the ID by its own database.
+        // A run following another, with no name for the file, finds the ID by its own database.
         let mut following = Context::seeded(3).root(root.clone());
         following.name_as([]);
         following.load_named([Asset::Texture(id)], true);
@@ -1915,8 +2000,9 @@ mod tests {
         }
     }
 
-    /// A font loaded where text named it, by ID, is loaded again from its `asset` line's path, so
-    /// a text in it comes back in it, with no change warned of.
+    /// A font loaded where text named it, by ID, is loaded again from its `asset` line's path.
+    ///
+    /// So a text in that font comes back in it, with no change warned of.
     #[test]
     fn a_font_loaded_where_named_comes_back() {
         let logged = crate::testing::logged();
@@ -1956,10 +2042,11 @@ mod tests {
         assert_eq!(font.map(|font| world.assets().font_name(font)), Some(id));
     }
 
-    /// A texture loaded where named, its file since renamed with its ID file (as the watcher
-    /// moves it), comes back from the new place once the snapshot follows it, with no change
-    /// warned of; its `asset` line follows too. One whose file is still in place, a copy having
-    /// taken its ID, keeps its path.
+    /// A texture renamed since comes back from where its file is, once the snapshot follows it.
+    ///
+    /// The texture was loaded where text named it. Its file was since renamed with its ID file, as
+    /// the watcher moves it. It comes back with no change warned of, and its `asset` line follows
+    /// too. A texture whose file is still in place, after a copy took its ID, keeps its path.
     #[test]
     fn a_texture_renamed_since_comes_back_from_where_its_file_is() {
         let logged = crate::testing::logged();
@@ -1987,8 +2074,8 @@ mod tests {
         let text = text.expect("written");
         let assets = root.join("assets");
         let parsed = || Snapshot::parse(text.clone(), "a test".to_owned(), "Tested").expect("read");
-        // A copy with its ID file, which a first scan gives the ID (first by path), while the
-        // texture's file stays put: no rename.
+        // A copy with its ID file, while the texture's file stays put: no rename. A first scan
+        // gives the copy the ID, because it comes first by path.
         for name in ["stone.png", "stone.png.meta"] {
             fs::copy(assets.join(name), assets.join(format!("a_{name}"))).expect("copied");
         }

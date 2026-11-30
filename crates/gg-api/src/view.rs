@@ -1,15 +1,18 @@
 //! A game's view as it renders, shared with a client.
 //!
-//! The memory is made and named by the client in a `view` request; the game writes each frame into
-//! it and the client reads from it, neither waiting for the other. It holds a triple buffer of
-//! pixels: the slot the game writes, the one the client reads, and the latest published. The game
-//! swaps its slot for the latest as it publishes, and the client its own as it takes, each by one
-//! atomic exchange, so that neither touches a slot the other has. A header before them holds what
-//! both read: the size the client asks for, the frames published and taken, and each slot's frame.
+//! The client makes and names the memory in a `view` request. The game writes each frame into the
+//! memory and the client reads from it, and neither waits for the other.
 //!
-//! On Windows the memory is a named file mapping backed by the paging file, which goes with its
-//! last handle. Elsewhere it's a POSIX shared memory object, whose name the client removes once the
-//! game has opened it, so that it goes with the last of the two to end.
+//! The memory holds a triple buffer of pixels: the slot the game writes, the slot the client reads,
+//! and the latest published slot. The game swaps its slot for the latest as it publishes. The
+//! client swaps its own slot for the latest as it takes a frame. Each swap is one atomic exchange,
+//! so neither end touches a slot the other has. A header before the slots holds what both ends
+//! read: the size the client asks for, the frames published and taken, and each slot's frame.
+//!
+//! On Windows the memory is a named file mapping backed by the paging file. The mapping goes away
+//! with its last handle. Elsewhere the memory is a POSIX shared memory object. The client removes
+//! the object's name once the game has opened it, so the object goes away when the last of the two
+//! processes ends.
 
 use std::io;
 use std::ptr::NonNull;
@@ -22,52 +25,58 @@ use crate::{Projection, Viewpoint};
 /// The bytes of a pixel: RGBA8.
 const PIXEL: usize = 4;
 
-/// What the memory begins with: its layout's name and version, in the last byte.
+/// What the memory begins with: its layout's name, then its version in the last byte.
 const MAGIC: u64 = u64::from_le_bytes(*b"ggview\0\x03");
 
-/// Where the slots begin, a page in, past the header.
+/// Where the slots begin: one page in, past the header.
 const SLOTS_AT: usize = 4096;
 
 /// The triple buffer's slots.
 const SLOTS: u64 = 3;
 
-/// Set in [`Header::latest`] from the game's publishing a slot until the client takes it.
+/// Set in [`Header::latest`] from when the game publishes a slot until the client takes it.
 const NEW: u64 = 1 << 32;
 
-/// The longest side a frame may have, the renderer's textures'.
+/// The longest side a frame may have, the same as the renderer's textures.
 pub const MAX_SIDE: u32 = 8192;
 
-/// The words a slot holds its frame's viewpoint in, as [`pack_viewpoint`] lays it out.
+/// The words a slot holds its frame's viewpoint in, laid out by [`pack_viewpoint`].
 const VIEWPOINT_WORDS: usize = 14;
 
-/// The words a slot holds its frame's [`Times`] in, as [`Times::words`] lays them out.
+/// The words a slot holds its frame's [`Times`] in, laid out by [`Times::words`].
 const TIMES_WORDS: usize = 14;
 
-/// The memory's header, at its start. Each field is atomic, as both processes read it while the
-/// other may write it, and each has one writer: the client, which made the memory, or the game.
+/// The memory's header, at its start.
+///
+/// Each field is atomic, because one process may write it while the other reads it. Each field has
+/// one writer: the client, which made the memory, or the game.
 #[repr(C)]
 struct Header {
     magic: AtomicU64,
-    /// The bytes of each slot, a whole number of pages: the client's, as it made the memory.
+    /// The bytes of each slot, a whole number of pages. The client writes it as it makes the
+    /// memory.
     capacity: AtomicU64,
-    /// The size the client asks frames to be, as [`pack`] packs it: the client's.
+    /// The size the client asks frames to be, packed by [`pack`]. The client writes it.
     asked: AtomicU64,
-    /// The slot the game published last, with [`NEW`] set until the client takes it: both swap it.
+    /// The slot the game published last, with [`NEW`] set until the client takes it. Both swap it.
     latest: AtomicU64,
-    /// The slot the client reads: the client's, for a game that opens the memory again.
+    /// The slot the client reads. The client writes it, for a game that opens the memory again.
     front: AtomicU64,
-    /// How many frames the game has published: the game's.
+    /// How many frames the game has published. The game writes it.
     published: AtomicU64,
-    /// The number of the frame the client took last: the client's.
+    /// The number of the frame the client took last. The client writes it.
     taken: AtomicU64,
-    /// Each slot's frame, as [`Frame`] gives it: the game's, written before it publishes the slot.
+    /// Each slot's frame, as [`Frame`] gives it. The game writes it before it publishes the slot.
     slots: [Slot; SLOTS as usize],
-    /// 1 while the game's layers want the cursor grabbed, for mouse look, else 0: the game's. Last,
-    /// so that an older engine's end, which knows none, lays out the rest alike; zeroed memory
-    /// reads as 0.
+    /// 1 while the game's layers want the cursor grabbed, for mouse look, else 0. The game writes
+    /// it.
+    ///
+    /// It comes last so that an older engine's end, which knows no `grab`, lays out the rest the
+    /// same way. Zeroed memory reads as 0.
     grab: AtomicU64,
-    /// Each slot's frame's [`Times`]: the game's, written before it publishes the slot. After
-    /// `grab`, for the same reason; zeroed memory reads as none.
+    /// Each slot's frame's [`Times`]. The game writes them before it publishes the slot.
+    ///
+    /// They come after `grab` for the same reason. Zeroed memory reads as none.
     times: [[AtomicU64; TIMES_WORDS]; SLOTS as usize],
 }
 
@@ -85,8 +94,9 @@ struct Slot {
 
 const _: () = assert!(size_of::<Header>() <= SLOTS_AT);
 
-/// A frame of the view in the memory: what the game published of it beside its pixels, rows of
-/// RGBA8, sRGB-encoded and tightly packed, top row first.
+/// A frame of the view in the memory: what the game published about it beside its pixels.
+///
+/// The pixels are rows of RGBA8, sRGB-encoded and tightly packed, top row first.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     /// Its width and height in pixels.
@@ -95,17 +105,19 @@ pub struct Frame {
     pub number: u64,
     /// The ticks run in the frame that rendered it.
     pub ticks: u64,
-    /// When the frame that rendered it started, and when the game published it, in nanoseconds
-    /// since the Unix epoch, by the machine's clock, which both processes read alike.
+    /// When the frame that rendered it started, and when the game published it.
+    ///
+    /// Both are in nanoseconds since the Unix epoch, by the machine's clock. Both processes read
+    /// that clock the same way.
     pub started: u64,
     pub published: u64,
-    /// What the rendering frame drew from, the look's viewpoint or the game's own.
+    /// What the rendering frame drew from: the look's viewpoint or the game's own.
     pub viewpoint: Viewpoint,
-    /// The revision of the look it drew with, as [`Looked::revision`](crate::Looked::revision)
-    /// counts them.
+    /// The revision of the look it drew with, counted like
+    /// [`Looked::revision`](crate::Looked::revision).
     pub look: u64,
-    /// The game's frame measured last before it, as [`Writer::time`] said; `None` from a game that
-    /// says none.
+    /// The game's frame measured last before this one, as [`Writer::time`] said. `None` from a
+    /// game that says none.
     pub times: Option<Times>,
 }
 
@@ -116,13 +128,14 @@ impl Frame {
     }
 }
 
-/// A frame of the game's as its Performance panel measures it, in nanoseconds; draws, instances
-/// and triangles are counts.
+/// A frame of the game's, as its Performance panel measures it.
+///
+/// Times are in nanoseconds. Draws, instances and triangles are counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Times {
     /// Its number among the frames the game measured, from 1.
     pub number: u64,
-    /// From its start to the next's, and its parts on the main thread.
+    /// The time from its start to the next frame's start, then its parts on the main thread.
     pub frame: u64,
     pub ticks: u64,
     pub update: u64,
@@ -132,12 +145,13 @@ pub struct Times {
     /// Waiting for the frame to be due: under the frame rate limit, and for the client to take the
     /// frame before.
     pub limit: u64,
-    /// The render thread rendering the frame before, but its waits for the GPU, which `wait` holds.
+    /// The render thread rendering the frame before, except its waits for the GPU. `wait` holds
+    /// those waits.
     pub render: u64,
     pub wait: u64,
-    /// Of `render`, copying the view into the memory.
+    /// The part of `render` spent copying the view into the memory.
     pub publish: u64,
-    /// The GPU's time on the frame two before; 0 where none came back.
+    /// The GPU's time on the frame two before. 0 where no time came back.
     pub gpu: u64,
     pub draws: u64,
     pub instances: u64,
@@ -145,7 +159,7 @@ pub struct Times {
 }
 
 impl Times {
-    /// Them in order, as the header holds them.
+    /// The times in the order the header holds them.
     fn words(&self) -> [u64; TIMES_WORDS] {
         [
             self.number,
@@ -165,7 +179,7 @@ impl Times {
         ]
     }
 
-    /// Them from `words`; `None` for a `number` of 0, as zeroed memory has it.
+    /// The times read from `words`. `None` for a `number` of 0, which zeroed memory holds.
     fn from_words(words: [u64; TIMES_WORDS]) -> Option<Self> {
         let [
             number,
@@ -212,11 +226,12 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Makes memory for frames of up to `width` by `height` pixels, asking for that size, named
-    /// for a `view` request by [`name`](Self::name).
+    /// Makes memory for frames of up to `width` by `height` pixels, and asks for that size.
     ///
-    /// Fails with `InvalidInput` for a side of 0 or past [`MAX_SIDE`], and as the OS does if it
-    /// can't make the memory.
+    /// [`name`](Self::name) gives the memory's name for a `view` request.
+    ///
+    /// Fails with `InvalidInput` for a side of 0 or past [`MAX_SIDE`]. Fails with the OS's error
+    /// if the OS can't make the memory.
     pub fn create(width: u32, height: u32) -> io::Result<Self> {
         let size = [width, height];
         if !fits_sides(size) {
@@ -231,7 +246,7 @@ impl Reader {
         header.asked.store(pack(size), Ordering::Relaxed);
         header.latest.store(1, Ordering::Relaxed);
         header.front.store(2, Ordering::Relaxed);
-        // Last, so that a game that finds it finds the rest.
+        // Stored last, so a game that finds the magic finds the rest.
         header.magic.store(MAGIC, Ordering::Release);
         Ok(Self {
             memory,
@@ -245,15 +260,18 @@ impl Reader {
         &self.memory.name
     }
 
-    /// Removes the memory's name once the game has opened it, so that the memory goes with the last
-    /// of the two to end even if this never drops; else it's removed as this drops. Nothing on
-    /// Windows, where the memory goes with its last handle.
+    /// Removes the memory's name once the game has opened it.
+    ///
+    /// The memory then goes away with the last of the two ends, even if this reader never drops.
+    /// Without this call, the name is removed as the reader drops. It does nothing on Windows,
+    /// where the memory goes away with its last handle.
     pub fn unlink(&mut self) {
         self.memory.unlink();
     }
 
-    /// Asks the game for frames of `size`, from its next, if they fit in the memory; returns
-    /// whether they do.
+    /// Asks the game for frames of `size`, from its next frame, if they fit in the memory.
+    ///
+    /// Returns whether they fit.
     pub fn ask(&self, size: [u32; 2]) -> bool {
         let fits = fits_sides(size) && bytes(size) <= self.memory.capacity;
         if fits {
@@ -268,14 +286,18 @@ impl Reader {
         unpack(self.memory.header().asked.load(Ordering::Relaxed))
     }
 
-    /// Takes the latest frame published since the last taken, in its place, for
-    /// [`read`](Self::read). `None` if there's none, or if it doesn't hold together, as from a game
-    /// that wrote over the header: a frame that doesn't fit, or whose viewpoint has an unknown
-    /// projection or a number that isn't finite, as a camera at no finite place gives too.
+    /// Takes the latest frame published since the last one taken, for [`read`](Self::read).
     ///
-    /// An embedded game may start its next frame as soon as this takes the last, so a client sends
-    /// what that frame draws with, its `look` and `input`, before it takes; else the frame draws
-    /// without them.
+    /// The frame replaces the one taken before. Returns `None` if there's no new frame, or if the
+    /// frame doesn't hold together, as from a game that wrote over the header:
+    ///
+    /// - a frame that doesn't fit;
+    /// - a viewpoint with an unknown projection;
+    /// - a viewpoint with a number that isn't finite, which a camera at no finite place also gives.
+    ///
+    /// An embedded game may start its next frame as soon as this takes the last one. So a client
+    /// sends what that frame draws with, its `look` and `input`, before it takes. Otherwise the
+    /// frame draws without them.
     pub fn take(&mut self) -> Option<Frame> {
         let header = self.memory.header();
         if header.latest.load(Ordering::Acquire) & NEW == 0 {
@@ -312,13 +334,14 @@ impl Reader {
         self.frame
     }
 
-    /// The frame taken last, which [`read`](Self::read) reads, if it held together.
+    /// The frame taken last, if it held together. [`read`](Self::read) reads this frame.
     pub fn frame(&self) -> Option<Frame> {
         self.frame
     }
 
-    /// Copies the last taken frame's pixels into `into`, of exactly [`Frame::bytes`]; nothing
-    /// before a frame's taken.
+    /// Copies the last taken frame's pixels into `into`, which holds exactly [`Frame::bytes`].
+    ///
+    /// Copies nothing before a frame is taken.
     ///
     /// # Panics
     ///
@@ -333,10 +356,11 @@ impl Reader {
             "a frame's pixels fill what they're read into"
         );
         let from = self.memory.slot(self.front);
-        // SAFETY: the slot lies within the memory, which lives as long as `self`, and holds at
-        // least the frame's bytes, as `take` checked; the game writes another slot, as the triple
-        // buffer has it, and one that breaks that can only tear the pixels copied, plain bytes, or,
-        // elsewhere than on Windows, end the client by shrinking the memory, as [`Memory`] says.
+        // SAFETY: the slot lies within the memory, which lives as long as `self`. The slot holds at
+        // least the frame's bytes, as `take` checked. Under the triple buffer the game writes
+        // another slot. A game that breaks that can only tear the pixels copied, which are plain
+        // bytes. Except on Windows, it can also end the client by shrinking the memory, as
+        // [`Memory`] says.
         unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), into.as_mut_ptr(), into.len()) };
     }
 
@@ -345,9 +369,10 @@ impl Reader {
         self.memory.header().published.load(Ordering::Acquire)
     }
 
-    /// Whether the game's layers want the cursor grabbed, for mouse look, as
-    /// [`Writer::set_cursor_grabbed`] last said; the client grabs its own while it gives the game
-    /// its input.
+    /// Whether the game's layers want the cursor grabbed, for mouse look.
+    ///
+    /// This is what [`Writer::set_cursor_grabbed`] last said. The client grabs its own cursor while
+    /// it gives the game its input.
     pub fn cursor_grabbed(&self) -> bool {
         self.memory.header().grab.load(Ordering::Relaxed) != 0
     }
@@ -357,22 +382,26 @@ impl Reader {
 pub struct Writer {
     /// Shared with the [`Pacer`]s it gives.
     memory: Arc<Memory>,
-    /// The slot it writes, which it picks as it first publishes, as [`open`](Self::open) says.
+    /// The slot it writes. It picks the slot as it first publishes; see [`open`](Self::open).
     back: Option<u64>,
     /// What [`time`](Self::time) said; none at first.
     times: Option<Times>,
 }
 
 impl Writer {
-    /// Opens the memory a client made, named `name` by [`Reader::name`]. It picks the slot it
-    /// writes, neither the client's nor the latest, as it first publishes rather than as it opens:
-    /// so it writes neither of theirs though another writer published meanwhile, as a game's frame
-    /// in flight does after a client asks for the view again, so long as that one has published its
-    /// last by then.
+    /// Opens the memory a client made, named `name` by [`Reader::name`].
     ///
-    /// Fails with `InvalidInput` for a name that isn't a view's; `InvalidData` for memory not laid
-    /// out as a view's, or laid out as another version of one, which it names, as another engine's
-    /// client lays it out; and as the OS does if it can't open it, as when it isn't there.
+    /// The writer picks the slot it writes, neither the client's nor the latest, as it first
+    /// publishes rather than as it opens. So it writes neither of those slots even if another
+    /// writer published meanwhile. A game's frame in flight does that after a client asks for the
+    /// view again. This holds as long as the other writer has published its last frame by then.
+    ///
+    /// Fails:
+    ///
+    /// - with `InvalidInput` for a name that isn't a view's;
+    /// - with `InvalidData` for memory not laid out as a view's, or laid out as another version of
+    ///   one, as another engine's client lays it out; the error names the version;
+    /// - with the OS's error if the OS can't open the memory, as when it isn't there.
     pub fn open(name: &str) -> io::Result<Self> {
         if !is_name(name) {
             let message = format!("{name:?} isn't the name of a view's memory, as gg-view-12-3 is");
@@ -400,8 +429,8 @@ impl Writer {
             let message = format!("the memory {name:?} isn't laid out as a view's");
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
-        // Checked against its length, and never read from the header again, which the client
-        // could write over.
+        // Checked against the memory's length, and never read from the header again, because the
+        // client could write over the header.
         memory.capacity = capacity as usize;
         Ok(Self {
             memory: Arc::new(memory),
@@ -410,40 +439,46 @@ impl Writer {
         })
     }
 
-    /// Has the frames it publishes from now carry `times`, the game's frame measured last, for the
-    /// client's Performance panel.
+    /// Makes the frames it publishes from now on carry `times`, the game's frame measured last.
+    ///
+    /// The client's Performance panel shows them.
     pub fn time(&mut self, times: Times) {
         self.times = Some(times);
     }
 
-    /// The size the client asks for; `None` for one that doesn't fit in the memory, which
-    /// [`Reader::ask`] never asks for, but a client that wrote over the header could.
+    /// The size the client asks for. `None` for a size that doesn't fit in the memory.
+    ///
+    /// [`Reader::ask`] never asks for such a size, but a client that wrote over the header could.
     pub fn asked(&self) -> Option<[u32; 2]> {
         let size = unpack(self.memory.header().asked.load(Ordering::Relaxed));
         (fits_sides(size) && bytes(size) <= self.memory.capacity).then_some(size)
     }
 
-    /// Says whether the game's layers want the cursor grabbed, for mouse look, as
+    /// Says whether the game's layers want the cursor grabbed, for mouse look.
+    ///
     /// [`Reader::cursor_grabbed`] reads it.
     pub fn set_cursor_grabbed(&self, grabbed: bool) {
         let grab = &self.memory.header().grab;
         grab.store(u64::from(grabbed), Ordering::Relaxed);
     }
 
-    /// What another thread reads to pace frames by the client's taking them, while this
-    /// publishes them.
+    /// Gives what another thread reads to pace frames by when the client takes them.
+    ///
+    /// This writer publishes the frames meanwhile.
     pub fn pacer(&self) -> Pacer {
         Pacer {
             memory: self.memory.clone(),
         }
     }
 
-    /// Publishes and returns a frame of `size`, whose pixels `fill` fills, rows of RGBA8,
-    /// sRGB-encoded and tightly packed, top row first: from the frame that started at `started`,
-    /// after `ticks` ticks, drawn from `viewpoint` with the look's revision `look`.
+    /// Publishes and returns a frame of `size`, whose pixels `fill` fills.
     ///
-    /// Fails with `InvalidInput` if it doesn't fit in the memory, and `InvalidData` if the slots
-    /// don't hold together, as when a client writes over the header.
+    /// The pixels are rows of RGBA8, sRGB-encoded and tightly packed, top row first. The frame
+    /// comes from the game's frame that started at `started`, after `ticks` ticks. It was drawn
+    /// from `viewpoint` with the look's revision `look`.
+    ///
+    /// Fails with `InvalidInput` if the frame doesn't fit in the memory. Fails with `InvalidData`
+    /// if the slots don't hold together, as when a client writes over the header.
     pub fn publish(
         &mut self,
         size: [u32; 2],
@@ -469,13 +504,13 @@ impl Writer {
             None => spare(header).ok_or_else(mixed)?,
         };
         let slot = self.memory.slot(back);
-        // SAFETY: the slot lies within the memory, which lives as long as `self` and the slice,
-        // and holds the frame's bytes, as checked; the client reads another slot, as the triple
-        // buffer has it, and one that breaks that can only tear the pixels it reads, or, elsewhere
-        // than on Windows, end the game by shrinking the memory, as [`Memory`] says.
+        // SAFETY: the slot lies within the memory, which lives as long as `self` and the slice.
+        // The slot holds the frame's bytes, as checked. Under the triple buffer the client reads
+        // another slot. A client that breaks that can only tear the pixels it reads. Except on
+        // Windows, it can also end the game by shrinking the memory, as [`Memory`] says.
         let pixels = unsafe { std::slice::from_raw_parts_mut(slot.as_ptr(), bytes(size)) };
         fill(pixels);
-        // Wrapping, as a client that wrote over the header could have it at the most.
+        // Wrapping, because a client that wrote over the header could have set it to the most.
         let number = header.published.load(Ordering::Relaxed).wrapping_add(1);
         let frame = Frame {
             size,
@@ -511,15 +546,16 @@ impl Writer {
     }
 }
 
-/// The slot that's neither the latest frame's nor the client's; `None` if those don't hold
-/// together, as when a client wrote over them.
+/// The slot that's neither the latest frame's nor the client's.
+///
+/// `None` if those two don't hold together, as when a client wrote over them.
 fn spare(header: &Header) -> Option<u64> {
     let slots = || {
         let latest = header.latest.load(Ordering::Acquire) & !NEW;
         (latest, header.front.load(Ordering::Acquire))
     };
-    // A client taking a frame swaps the latest for the slot it reads, then says which it reads
-    // now: for that moment, the two are the same.
+    // A client taking a frame swaps the latest for the slot it reads, then says which slot it reads
+    // now. For that moment, the two are the same.
     let mut read = slots();
     for _ in 0..1000 {
         if read.0 != read.1 {
@@ -533,21 +569,22 @@ fn spare(header: &Header) -> Option<u64> {
     (latest < SLOTS && front < SLOTS && latest != front).then(|| SLOTS - latest - front)
 }
 
-/// What a game reads, on a thread other than its [`Writer`]'s, to pace its frames by the client's
-/// taking them: a frame runs once the client has taken the last, rather than rendering frames it
-/// never takes.
+/// What a game reads to pace its frames by when the client takes them.
+///
+/// The game reads it on a thread other than its [`Writer`]'s. A frame runs once the client has
+/// taken the last one, so the game doesn't render frames the client never takes.
 #[derive(Clone)]
 pub struct Pacer {
     memory: Arc<Memory>,
 }
 
 impl Pacer {
-    /// How many frames the game has published, which numbers the last.
+    /// How many frames the game has published. This is also the last frame's number.
     pub fn published(&self) -> u64 {
         self.memory.header().published.load(Ordering::Acquire)
     }
 
-    /// The number of the frame the client took last; 0 before it's taken one.
+    /// The number of the frame the client took last. 0 before it has taken one.
     pub fn taken(&self) -> u64 {
         self.memory.header().taken.load(Ordering::Acquire)
     }
@@ -572,9 +609,12 @@ fn unpack(packed: u64) -> [u32; 2] {
     [(packed >> 32) as u32, packed as u32]
 }
 
-/// `viewpoint` in words: its projection's kind, 0 orthographic or 1 perspective, then its three
-/// numbers, a perspective one's third 0, and its rotation, each an `f32`'s bits, then its
-/// position, each an `f64`'s bits, low word first.
+/// `viewpoint` in words.
+///
+/// - Its projection's kind: 0 orthographic or 1 perspective.
+/// - Its projection's three numbers, then its rotation, each as an `f32`'s bits. A perspective
+///   projection's third number is 0.
+/// - Its position, each coordinate as an `f64`'s bits, low word first.
 fn pack_viewpoint(viewpoint: &Viewpoint) -> [u32; VIEWPOINT_WORDS] {
     let (kind, projection) = match viewpoint.projection {
         Projection::Orthographic { height, near, far } => (0, [height, near, far]),
@@ -591,8 +631,9 @@ fn pack_viewpoint(viewpoint: &Viewpoint) -> [u32; VIEWPOINT_WORDS] {
     words
 }
 
-/// The viewpoint [`pack_viewpoint`] packed into `words`; `None` for an unknown projection or a
-/// number that isn't finite.
+/// The viewpoint [`pack_viewpoint`] packed into `words`.
+///
+/// `None` for an unknown projection or a number that isn't finite.
 fn unpack_viewpoint(words: [u32; VIEWPOINT_WORDS]) -> Option<Viewpoint> {
     let [kind, a, b, c, i, j, k, w, position @ ..] = words;
     let [a, b, c, i, j, k, w] = [a, b, c, i, j, k, w].map(f32::from_bits);
@@ -617,14 +658,15 @@ fn unpack_viewpoint(words: [u32; VIEWPOINT_WORDS]) -> Option<Viewpoint> {
     viewpoint.is_finite().then_some(viewpoint)
 }
 
-/// `time` in nanoseconds since the Unix epoch; 0 before it.
+/// `time` in nanoseconds since the Unix epoch. 0 for a time before the epoch.
 fn nanos(time: SystemTime) -> u64 {
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// Whether `name` is a view's memory's, as [`Memory::create`] names it: `gg-view-`, then the
-/// process's ID and a number, each in decimal digits.
+/// Whether `name` names a view's memory, the way [`Memory::create`] names it.
+///
+/// Such a name is `gg-view-`, then the process's ID and a number, each in decimal digits.
 fn is_name(name: &str) -> bool {
     let digits = |part: &str| {
         !part.is_empty() && part.len() <= 10 && part.bytes().all(|b| b.is_ascii_digit())
@@ -634,21 +676,22 @@ fn is_name(name: &str) -> bool {
         .is_some_and(|(pid, number)| digits(pid) && digits(number))
 }
 
-/// The memories this process has made, which number their names.
+/// The memories this process has made. The count numbers their names.
 static MADE: AtomicU32 = AtomicU32::new(0);
 
 /// Memory shared with another process, mapped into this one, by its name.
 ///
-/// Elsewhere than on Windows, whose mapping keeps its size, a process that shrinks the POSIX object
-/// once it's mapped, as any of the user's own can, has a read or write past its new end fault with
-/// `SIGBUS`, which ends this one: a crash, not a read of anything else, as DEFECTS.md says.
+/// Except on Windows, a process can shrink the POSIX object once it's mapped. Any of the user's own
+/// processes can. A read or write past the new end then faults with `SIGBUS`, which ends this
+/// process. That is a crash, not a read of anything else, as DEFECTS.md says. On Windows the
+/// mapping keeps its size.
 struct Memory {
     name: String,
     base: NonNull<u8>,
     len: usize,
-    /// The bytes of each slot, as its end checked them: 0 until then.
+    /// The bytes of each slot, as this end checked them. 0 until then.
     capacity: usize,
-    /// The mapping, open while it's mapped: `Memory`'s drop unmaps it before its fields drop.
+    /// The mapping, open while it's mapped. `Memory`'s drop unmaps it before its fields drop.
     #[cfg(windows)]
     _handle: windows::Handle,
     /// Whether this process made it and its name hasn't been removed.
@@ -657,26 +700,26 @@ struct Memory {
 }
 
 // SAFETY: the memory is reached only through atomics and copies, from whichever thread has the
-// `Memory`, and the other process reaches it whatever thread this one does.
+// `Memory`. The other process reaches it whichever thread this process uses.
 unsafe impl Send for Memory {}
 
-// SAFETY: through a shared `Memory`, threads reach the header alone, whose fields are atomic; a
-// slot's pixels are written only through a `&mut Writer`, and read only through the `Reader`, which
-// owns its memory.
+// SAFETY: through a shared `Memory`, threads reach only the header, whose fields are atomic. A
+// slot's pixels are written only through a `&mut Writer`. They are read only through the `Reader`,
+// which owns its memory.
 unsafe impl Sync for Memory {}
 
 impl Memory {
     fn header(&self) -> &Header {
         // SAFETY: the memory begins with a header's bytes, page-aligned, which live as long as
-        // `self`; each field is atomic, and so may change underneath the reference.
+        // `self`. Each field is atomic, so it may change underneath the reference.
         unsafe { self.base.cast::<Header>().as_ref() }
     }
 
     /// Where slot `slot`'s pixels begin.
     fn slot(&self, slot: u64) -> NonNull<u8> {
         assert!(slot < SLOTS, "a view has {SLOTS} slots");
-        // SAFETY: the slot, and its capacity's bytes, are within the memory, whose capacity its
-        // end checked against its length.
+        // SAFETY: the slot and its capacity's bytes are within the memory. This end checked the
+        // capacity against the memory's length.
         unsafe { self.base.add(SLOTS_AT + slot as usize * self.capacity) }
     }
 }
@@ -707,7 +750,7 @@ mod windows {
         }
     }
 
-    /// `name` as Windows names the mapping: in the session's namespace, as UTF-16 ending in 0.
+    /// The mapping's name on Windows for `name`: in the session's namespace, as UTF-16 ending in 0.
     fn wide(name: &str) -> Vec<u16> {
         format!("Local\\{name}").encode_utf16().chain([0]).collect()
     }
@@ -719,8 +762,8 @@ mod windows {
             let name = format!("gg-view-{}-{made}", std::process::id());
             let wide = wide(&name);
             let len64 = len as u64;
-            // SAFETY: the name is a string ending in 0, which outlives the call; the paging file
-            // backs the mapping, as `INVALID_HANDLE_VALUE` asks.
+            // SAFETY: the name is a string ending in 0, which outlives the call. The paging file
+            // backs the mapping, because `INVALID_HANDLE_VALUE` asks for that.
             let handle = unsafe {
                 CreateFileMappingW(
                     INVALID_HANDLE_VALUE,
@@ -775,9 +818,9 @@ mod windows {
         pub(super) fn unlink(&mut self) {}
     }
 
-    /// Maps all of `handle`'s mapping, and returns where, and its length in whole pages.
+    /// Maps all of `handle`'s mapping, and returns its address and its length in whole pages.
     fn map(handle: &Handle) -> io::Result<(NonNull<u8>, usize)> {
-        // SAFETY: the handle is an open file mapping, which a length of 0 maps all of.
+        // SAFETY: the handle is an open file mapping. A length of 0 maps all of it.
         let view = unsafe { MapViewOfFile(handle.0, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0) };
         let Some(base) = NonNull::new(view.Value.cast::<u8>()) else {
             return Err(io::Error::last_os_error());
@@ -801,8 +844,8 @@ mod windows {
             let view = MEMORY_MAPPED_VIEW_ADDRESS {
                 Value: self.base.as_ptr().cast(),
             };
-            // SAFETY: the view was mapped as the memory was made or opened, nothing refers to it
-            // past `self`, and it's unmapped once, before its handle closes.
+            // SAFETY: the view was mapped as the memory was made or opened. Nothing refers to it
+            // past `self`. It's unmapped once, before its handle closes.
             unsafe { UnmapViewOfFile(view) };
         }
     }
@@ -821,14 +864,16 @@ mod posix {
 
     use super::{MADE, Memory};
 
-    /// `name` as POSIX names the object: after a slash.
+    /// The object's POSIX name for `name`: `name` after a slash.
     fn path(name: &str) -> String {
         format!("/{name}")
     }
 
     impl Memory {
-        /// Makes `len` bytes of memory, zeroed, named for this process: in place of an object of
-        /// that name another process left, which had this one's ID and has ended.
+        /// Makes `len` bytes of memory, zeroed, named for this process.
+        ///
+        /// It replaces an object of that name left by another process. That process had this
+        /// process's ID and has ended.
         pub(super) fn create(len: usize) -> io::Result<Self> {
             let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let name = format!("gg-view-{}-{made}", std::process::id());
@@ -883,14 +928,16 @@ mod posix {
         }
     }
 
-    /// Reserves the `len` bytes of the object `fd` opens, which Linux's `/dev/shm` would otherwise
-    /// back only as they're first written, failing then, with `SIGBUS`, once it's full.
+    /// Reserves the `len` bytes of the object `fd` opens.
+    ///
+    /// Otherwise Linux's `/dev/shm` backs the bytes only as they're first written. Once `/dev/shm`
+    /// is full, that first write fails with `SIGBUS`.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn reserve(fd: &impl AsFd, len: usize) -> Result<(), Errno> {
         rustix::fs::fallocate(fd, rustix::fs::FallocateFlags::empty(), 0, len as u64)
     }
 
-    /// Nothing outside Linux, whose `/dev/shm` the reservation is for.
+    /// Does nothing outside Linux. The reservation is for Linux's `/dev/shm`.
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn reserve(_: &impl AsFd, _: usize) -> Result<(), Errno> {
         Ok(())
@@ -902,8 +949,8 @@ mod posix {
             return Err(Errno::INVAL);
         }
         let flags = ProtFlags::READ | ProtFlags::WRITE;
-        // SAFETY: a new mapping, where the OS picks, of an object the descriptor opens; the
-        // mapping outlives the descriptor, and is unmapped once, as the memory drops.
+        // SAFETY: this is a new mapping, where the OS picks, of an object the descriptor opens.
+        // The mapping outlives the descriptor, and is unmapped once, as the memory drops.
         let base = unsafe { mmap(ptr::null_mut(), len, flags, MapFlags::SHARED, fd, 0) }?;
         NonNull::new(base.cast::<u8>()).ok_or(Errno::INVAL)
     }
@@ -911,8 +958,8 @@ mod posix {
     impl Drop for Memory {
         fn drop(&mut self) {
             self.unlink();
-            // SAFETY: the mapping was made as the memory was made or opened, nothing refers to it
-            // past `self`, and it's unmapped once.
+            // SAFETY: the mapping was made as the memory was made or opened. Nothing refers to it
+            // past `self`. It's unmapped once.
             unsafe {
                 let _ = munmap(self.base.as_ptr().cast(), self.len);
             }
@@ -1006,8 +1053,8 @@ mod tests {
         assert_eq!(pixel, [3; 4]);
     }
 
-    /// As a game's frame in flight publishes after a client has asked for the view again, which
-    /// opened a writer of its own meanwhile.
+    /// Like a game's frame in flight publishing after a client has asked for the view again. The
+    /// new request opened a writer of its own meanwhile.
     #[test]
     fn a_writer_opened_while_another_publishes_writes_the_slot_neither_end_has() {
         let mut reader = Reader::create(1, 1).expect("memory for a view");
@@ -1053,7 +1100,7 @@ mod tests {
             refused.map_err(|error| error.kind()),
             Err(io::ErrorKind::InvalidInput)
         );
-        // As a client that writes over the header could ask.
+        // Sizes a client that writes over the header could ask for.
         let asked = &reader.memory.header().asked;
         for wrong in [[0, 64], [65, 64]] {
             asked.store(pack(wrong), Ordering::Relaxed);
@@ -1065,7 +1112,7 @@ mod tests {
     fn a_frame_carries_the_viewpoint_it_was_drawn_from_and_its_look() {
         let mut reader = Reader::create(1, 1).expect("memory for a view");
         let mut writer = Writer::open(reader.name()).expect("the memory");
-        // 1,000 km out, its position in `f64`, which `f32` would round to 1,000,000.3125.
+        // 1,000 km out, with its position in `f64`. `f32` would round it to 1,000,000.3125.
         let perspective = Viewpoint {
             position: [1_000_000.3, -2.5, 3.0],
             rotation: [0.0, 0.6, 0.0, 0.8],
@@ -1084,7 +1131,8 @@ mod tests {
         }
     }
 
-    /// A frame carries the game's times said before it's published; before any are, none.
+    /// A frame carries the game's times said before it's published. Before any are said, it
+    /// carries none.
     #[test]
     fn a_frame_carries_the_times_said_before_it() {
         let mut reader = Reader::create(1, 1).expect("memory for a view");
@@ -1107,8 +1155,8 @@ mod tests {
         assert_eq!(publish(&mut writer, &mut reader), Some(times));
     }
 
-    /// The client reads whether the game wants the cursor grabbed as the game last said, not
-    /// grabbed before it says.
+    /// The client reads whether the game wants the cursor grabbed, as the game last said. Before
+    /// the game says, the cursor is not grabbed.
     #[test]
     fn the_client_reads_whether_the_game_wants_the_cursor_grabbed() {
         let reader = Reader::create(1, 1).expect("memory for a view");
@@ -1120,7 +1168,8 @@ mod tests {
         assert!(!reader.cursor_grabbed());
     }
 
-    /// As a game that writes over the header, or whose camera is at no finite place, publishes.
+    /// Frames like a game publishes when it writes over the header, or when its camera is at no
+    /// finite place.
     #[test]
     fn a_frame_whose_viewpoint_doesnt_hold_together_is_refused() {
         let mut reader = Reader::create(1, 1).expect("memory for a view");
@@ -1177,7 +1226,7 @@ mod tests {
             );
         }
         assert!(Writer::open("gg-view-0-4294967295").is_err(), "not there");
-        // As a client of an engine older than viewpoints in frames makes it.
+        // Memory like a client makes when its engine predates viewpoints in frames.
         let reader = Reader::create(1, 1).expect("memory for a view");
         let older = u64::from_le_bytes(*b"ggview\0\x01");
         reader.memory.header().magic.store(older, Ordering::Release);

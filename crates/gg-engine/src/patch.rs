@@ -1,6 +1,7 @@
-//! Code patches, built by `dx tools hotpatch` or `gg run` itself and delivered by the tool API's
-//! `patch`. This module finds the game's `main` (what a patch is built against) and applies patches,
-//! which needs unsafe.
+//! Code patches: finds the game's `main` and applies patches, which needs unsafe.
+//!
+//! `dx tools hotpatch` or `gg run` itself builds a patch against the game's `main`. The tool API's
+//! `patch` delivers it.
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -11,23 +12,31 @@ use gg_core::{Error, Result};
 use subsecond::JumpTable;
 use tracing::info;
 
-/// Where the last restart in place's patch put each function, by where the executable has it, both
-/// as this process loaded them; empty before one. Its layers' code calls `HotFn` with the patch's
-/// addresses, which later patches map too ([`compose`]). A restart in place drops what the one
-/// before built, so only the last one's matter.
+/// Where the last restart in place's patch put each function, keyed by where the executable has it.
 ///
-/// A function the executable lacks, as a layer type the restart added has, isn't here. `gg run`'s
-/// own patches map those by symbol name, from where the restart's library loaded
-/// ([`gg_api::Restarted::loaded`]); `dx tools hotpatch`'s can't, so `gg run` restarts again.
+/// Both addresses are as this process loaded them. The map is empty before a restart in place. The
+/// restart's layers' code calls `HotFn` with the patch's addresses, and later patches map those
+/// too ([`compose`]). A restart in place drops what the one before built, so only the last one's
+/// addresses matter.
+///
+/// A function the executable lacks isn't here, such as one of a layer type the restart added.
+/// `gg run`'s own patches map those by symbol name, from where the restart's library loaded
+/// ([`gg_api::Restarted::loaded`]). Patches of `dx tools hotpatch` can't, so `gg run` restarts
+/// again.
 static RESTARTED: Mutex<Option<HashMap<u64, u64>>> = Mutex::new(None);
 
-/// Where the game's `main` is in its process: what `dx tools hotpatch` builds a patch against. 0
-/// where subsecond finds no exported `main` (cargo's Windows and Linux builds) or without debug
-/// assertions (subsecond's calls never look a patch up). A cargo debug build for macOS exports
-/// `main`, but only patches of a `dx build --fat-binary` build suit a process.
+/// Where the game's `main` is in its process: what `dx tools hotpatch` builds a patch against.
+///
+/// It is 0 in two cases:
+///
+/// - subsecond finds no exported `main` (cargo's Windows and Linux builds);
+/// - debug assertions are off (subsecond's calls never look a patch up).
+///
+/// A cargo debug build for macOS exports `main`. Still, only patches of a `dx build --fat-binary`
+/// build suit a process.
 pub(crate) fn aslr_reference() -> u64 {
-    // subsecond looks it up without a lock until found, so concurrent asks (as in the tests that
-    // start the API) would race.
+    // subsecond looks it up without a lock until found, so concurrent asks would race, such as
+    // those of the tests that start the API.
     static REFERENCE: OnceLock<u64> = OnceLock::new();
     *REFERENCE.get_or_init(|| {
         if cfg!(debug_assertions) {
@@ -38,13 +47,16 @@ pub(crate) fn aslr_reference() -> u64 {
     })
 }
 
-/// Applies the patch `table` names at simulation tick `ticks`. Calls through subsecond's `HotFn`
-/// from then on (such as the stack's calls of layer methods) run the patch's code, from the
-/// executable's code and from that of the last restart in place's patch ([`compose`]). `restarts`
-/// for the patch of a restart in place, whose own addresses later patches then map. Returns how far
-/// the library loaded from its link's addresses ([`loaded`]). Logs `Code patched` with the library.
+/// Applies the patch `table` names at simulation tick `ticks`.
+///
+/// From then on, calls through subsecond's `HotFn` run the patch's code, such as the stack's calls
+/// of layer methods. That holds for calls from the executable's code and from the code of the last
+/// restart in place's patch ([`compose`]). `restarts` is set for the patch of a restart in place.
+/// Later patches then map that patch's own addresses. Returns how far the library loaded from its
+/// link's addresses ([`loaded`]). Logs `Code patched` with the library.
 ///
 /// Fails with `api.patch`, changing nothing, if:
+///
 /// - the process refuses the table, per [`refusal`];
 /// - the patch's library doesn't load;
 /// - it isn't a patch of this build (one exporting no `main`; subsecond panics on it).
@@ -54,7 +66,8 @@ pub(crate) fn apply(mut table: JumpTable, ticks: u64, restarts: bool) -> Result<
         return Err(refused);
     }
     let library = table.lib.clone();
-    // What subsecond adds to each key, as the OS moved the executable: `refusal` keeps it positive.
+    // What subsecond adds to each key, because the OS moved the executable. `refusal` keeps it
+    // positive.
     let slide = aslr_reference() - table.aslr_reference;
     let keys: Vec<u64> = (table.map.keys())
         .map(|key| key.wrapping_add(slide))
@@ -63,24 +76,24 @@ pub(crate) fn apply(mut table: JumpTable, ticks: u64, restarts: bool) -> Result<
     if let Some(restarted) = &*restarted {
         compose(&mut table, restarted, slide);
     }
-    // An entry as the table maps it, its key moved as subsecond moves it, to see how far it moves
-    // the values.
+    // One entry as the table maps it, with its key moved like subsecond moves it. It shows how far
+    // subsecond moves the values.
     let probe = (table.map.iter().next()).map(|(key, value)| (key.wrapping_add(slide), *value));
     let apply = move || {
         // SAFETY: only a process that can read the session file's token can ask for a patch, and
-        // only the game's user can: `dirs::write_private` writes the file mode 0600 on Unix, with
-        // a DACL allowing its owner alone on Windows, before it holds the token. The API trusts
-        // that process as it trusts the user, since a made-up table could corrupt memory.
-        // `gg run` asks only with a patch `dx tools hotpatch` or gg built against this process's
-        // executable and the `main` address the session file gives, gg's mapping too the last
-        // restart's functions where this process said it loaded them. No value laid out by code
-        // other than the patch's reaches its code: a patch whose types are laid out unlike the
-        // code the process runs comes with a restart in place, which ends the layers and drops
-        // all the run held before this applies, and builds anew with the patch's code
-        // (`restart::Restart`). Any other patch carries edits inside function bodies alone (but
-        // for items, and macros that may declare some, in them), so its code lays out each type as
-        // the code the process runs does. It applies on the main thread between ticks, the only
-        // caller of `HotFn`, so no call reads the jump table as it changes.
+        // only the game's user can read it. `dirs::write_private` writes the file before it holds
+        // the token: mode 0600 on Unix, and a DACL allowing only its owner on Windows. The API
+        // trusts that process like it trusts the user, because a made-up table could corrupt
+        // memory. `gg run` asks only with a patch that `dx tools hotpatch` or gg built against this
+        // process's executable and the `main` address the session file gives. gg's patches also
+        // map the last restart's functions where this process said it loaded them. No value laid
+        // out by code other than the patch's reaches the patch's code. A patch whose types are laid
+        // out unlike the code the process runs comes with a restart in place. That restart ends the
+        // layers, drops all the run held before this applies, and builds anew with the patch's code
+        // (`restart::Restart`). Any other patch carries edits only inside function bodies (except
+        // items in them, and macros that may declare some). So its code lays out each type like the
+        // code the process runs. It applies between ticks on the main thread, the only caller of
+        // `HotFn`, so no call reads the jump table as it changes.
         unsafe { subsecond::apply_patch(table) }
     };
     // subsecond panics, after loading the library and before taking its table, on a library that
@@ -99,8 +112,8 @@ pub(crate) fn apply(mut table: JumpTable, ticks: u64, restarts: bool) -> Result<
             return Err(Error::new("api.patch", message));
         }
     }
-    // SAFETY: read on the main thread, the only one that applies patches, just after this one
-    // committed its table, which subsecond leaks, so the reference stays valid.
+    // SAFETY: the table is read on the main thread, the only one that applies patches, just after
+    // this patch committed it. subsecond leaks the table, so the reference stays valid.
     let map = unsafe { subsecond::get_jump_table() }.map(|table| &table.map);
     if restarts {
         let placed = keys.iter().filter_map(|key| Some((*key, *map?.get(key)?)));
@@ -111,20 +124,23 @@ pub(crate) fn apply(mut table: JumpTable, ticks: u64, restarts: bool) -> Result<
     Ok(loaded)
 }
 
-/// How far subsecond moved the values of a table, as the process loaded its library: what it maps
-/// `probe`'s key to in `map`, as committed, less `probe`'s value before, modulo 2^64. `None` if
-/// `map` lacks the key.
+/// How far subsecond moved the values of a table when the process loaded its library.
+///
+/// It is the value committed `map` gives `probe`'s key, less `probe`'s value before, modulo 2^64.
+/// `None` if `map` lacks the key.
 fn loaded<S: BuildHasher>(probe: (u64, u64), map: &HashMap<u64, u64, S>) -> Option<u64> {
     let (key, value) = probe;
     Some(map.get(&key)?.wrapping_sub(value))
 }
 
-/// Adds to `table`'s map, before subsecond moves it by `slide`, the addresses the last restart in
-/// place's patch gave its functions (`restarted`, by where the executable has them), each mapped
-/// where the patch puts the function. A key already in the map stays.
+/// Adds the addresses the last restart in place's patch gave its functions to `table`'s map.
 ///
-/// The layers that patch's code built call `HotFn` with its addresses, which only this finds: a
-/// layer's methods' `call_it` keep their names as its fields change, since the symbol's hash
+/// It adds them before subsecond moves the map by `slide`. `restarted` keys them by where the
+/// executable has them. Each maps to where the patch puts the function. A key already in the map
+/// stays.
+///
+/// The layers that patch's code built call `HotFn` with its addresses, and only this finds them. A
+/// layer's methods' `call_it` keep their names as its fields change, because the symbol's hash
 /// covers the generic arguments' paths, not their layouts.
 fn compose(table: &mut JumpTable, restarted: &HashMap<u64, u64>, slide: u64) {
     let added: Vec<(u64, u64)> = (table.map.iter())
@@ -139,10 +155,11 @@ fn compose(table: &mut JumpTable, restarted: &HashMap<u64, u64>, slide: u64) {
 }
 
 /// Why a process whose `main` is at `main` refuses patch `table` before its library loads, if it
-/// does:
-/// - `main` is 0, so it takes no patches ([`aslr_reference`]);
-/// - the table's reference is past `main`: subsecond subtracts it to find how far the OS moved the
-///   executable and panics on a negative result, so the patch isn't for this process.
+/// does.
+///
+/// - `main` is 0, so the process takes no patches ([`aslr_reference`]).
+/// - The table's reference is past `main`, so the patch isn't for this process. subsecond subtracts
+///   the reference to find how far the OS moved the executable, and panics on a negative result.
 pub(crate) fn refusal(main: u64, table: &JumpTable) -> Option<Error> {
     let message = if main == 0 {
         "this build can't take patches: subsecond finds no `main` that its executable exports, as \
@@ -174,8 +191,9 @@ mod tests {
         }
     }
 
-    /// A process refuses a patch if its `main` is 0 or before the table's reference, and takes one
-    /// whose reference is at or before it, as dx's tables are.
+    /// A process refuses a patch if its `main` is 0 or before the table's reference.
+    ///
+    /// It takes a patch whose reference is at or before its `main`, like dx's tables.
     #[test]
     fn a_patch_is_refused_unless_its_table_fits_the_process() {
         let main = 0x7ff6_1234_5678;
@@ -211,8 +229,10 @@ mod tests {
         assert!(unsafe { subsecond::get_jump_table() }.is_none());
     }
 
-    /// A patch maps, beside where the executable has its functions, where the last restart in
-    /// place's patch put them, less the slide subsecond adds back; a key it has stays.
+    /// A patch also maps where the last restart in place's patch put the functions.
+    ///
+    /// It maps them, less the slide subsecond adds back, beside where the executable has its
+    /// functions. A key the patch has stays.
     #[test]
     fn a_patch_maps_where_the_last_restart_put_its_functions_too() {
         let slide = 0x1000;
@@ -232,8 +252,9 @@ mod tests {
         assert_eq!(kept.map.get(&(0x9_0000 - slide)), Some(&1));
     }
 
-    /// Where a library loaded is how far its committed table's values moved, modulo 2^64, as a
-    /// library may load below its link's addresses.
+    /// Where a library loaded is how far its committed table's values moved, modulo 2^64.
+    ///
+    /// The modulo matters because a library may load below its link's addresses.
     #[test]
     fn where_the_library_loaded_is_how_far_its_values_moved() {
         let committed = HashMap::from([(0x1_0000_1010, 0x2_0000_4010)]);

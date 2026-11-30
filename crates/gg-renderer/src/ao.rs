@@ -1,11 +1,13 @@
-//! Ambient occlusion: how much of the light from all around reaches each point the view shows, past
-//! what's near it, from the view's depth. `shaders/ao.slang` computes XeGTAO's ground-truth ambient
-//! occlusion in compute passes, after the opaque depth and before shading, into an image of the
-//! view's size. A [`History`] averages it over frames, so its screen-space noise doesn't stay put
-//! as the view moves.
+//! Ambient occlusion: how much of the light from all around reaches each point the view shows.
 //!
-//! A view of more than [`HALF_ABOVE`] pixels computes it at half its size across and down, as
-//! [`occlusion_size`] says. A last pass then upsamples it to the view's size, weighting each
+//! It counts the light that gets past what's near the point, and it's found from the view's depth.
+//! `shaders/ao.slang` computes XeGTAO's ground-truth ambient occlusion in compute passes, into an
+//! image of the view's size. The passes run after the opaque depth and before shading. A
+//! [`History`] averages the occlusion over frames, so its screen-space noise doesn't stay put as
+//! the view moves.
+//!
+//! A view of more than [`HALF_ABOVE`] pixels computes it at half its size across and down: see
+//! [`occlusion_size`]. A last pass then upsamples it to the view's size, weighting each
 //! neighbor by how near its depth is.
 
 use std::sync::Arc;
@@ -30,32 +32,40 @@ const LEVELS: u32 = 5;
 /// The power a strength of 1 raises visibility to: XeGTAO's `XE_GTAO_DEFAULT_FINAL_VALUE_POWER`.
 const FINAL_VALUE_POWER: f32 = 2.2;
 
-/// How much a denoise keeps of each pixel's own term against its neighbors': XeGTAO's
-/// `DenoiseBlurBeta` for the last, a fifth of it for those before, which blur more.
+/// How much a denoise keeps of each pixel's own term against its neighbors'.
+///
+/// The last denoise uses XeGTAO's `DenoiseBlurBeta`. The denoises before it use a fifth of it, so
+/// they blur more.
 const BLUR: f32 = 1.2;
 
-/// Denoises per frame: XeGTAO's soft preset, whatever the antialiasing. XeGTAO's sharp preset (one)
-/// relies on temporal antialiasing; here the history averages 8 frames, as [`History::noise`] says.
-/// One denoise averaged that way is grainier than three by about a sixth, per the GPU test
-/// `ambient_occlusion_averages_its_noise_away`. Fewer denoises also widen the range that bounds the
-/// history, leaving more trail behind what moves.
+/// Denoises per frame: XeGTAO's soft preset, at any antialiasing.
+///
+/// XeGTAO's sharp preset (one denoise) relies on temporal antialiasing. Here the history averages 8
+/// frames instead: see [`History::noise`]. One denoise averaged that way is grainier than three by
+/// about a sixth, per the GPU test `ambient_occlusion_averages_its_noise_away`. Fewer denoises also
+/// widen the range that bounds the history, so they leave more trail behind what moves.
 const DENOISES: usize = 3;
 
-/// Frames of noise a still view cycles through, which its history averages: as many as temporal
-/// antialiasing's offsets, so each offset draws a still pixel as it did a cycle before, as the
-/// resolve asks of what it keeps unclipped. Also the number of such cycles in XeGTAO's 64 frames of
-/// noise, which a moving view goes on through.
+/// Frames of noise a still view cycles through, and its history averages.
+///
+/// There are as many as temporal antialiasing's offsets. So each offset draws a still pixel the
+/// way it did a cycle before, which the resolve asks of what it keeps unclipped. The same count is
+/// also the number of such cycles in XeGTAO's 64 frames of noise. A moving view goes on through
+/// those cycles.
 const PHASES: u64 = 8;
 const CYCLES: u64 = 8;
 
-/// The most pixels a view has for its occlusion to be computed at its own size: 1920 by 1080.
-/// Past it, as on a Retina screen, its cost grows with the pixels while a pixel's detail shows
-/// less. At 3024 by 1890 on an M3 Pro, the full size took 6.2 ms and half 2. Half loses the
-/// darkening of creases a few pixels across, which the shaded view there hardly shows.
+/// The most pixels a view can have and still compute its occlusion at its own size: 1920 by 1080.
+///
+/// Past that, as on a Retina screen, the cost grows with the pixels while a pixel's detail shows
+/// less. At 3024 by 1890 on an M3 Pro, the full size took 6.2 ms and half took 2. Half loses the
+/// darkening of creases a few pixels across, but the shaded view there hardly shows that darkening.
 const HALF_ABOVE: u64 = 1920 * 1080;
 
-/// The size a view of `size` computes its ambient occlusion at: half, rounded up, if `half` says
-/// so or, unasked, if the view has more than [`HALF_ABOVE`] pixels; else its own.
+/// Returns the size a view of `size` computes its ambient occlusion at.
+///
+/// The size is half, rounded up, if `half` says so. If `half` is `None`, the size is half when the
+/// view has more than [`HALF_ABOVE`] pixels. Otherwise it's the view's own size.
 pub(crate) fn occlusion_size(size: [u32; 2], half: Option<bool>) -> [u32; 2] {
     let pixels = u64::from(size[0]) * u64::from(size[1]);
     if half.unwrap_or(pixels > HALF_ABOVE) {
@@ -65,19 +75,23 @@ pub(crate) fn occlusion_size(size: [u32; 2], half: Option<bool>) -> [u32; 2] {
     }
 }
 
-/// How the view's ambient occlusion darkens the light from all around, as
-/// [`RenderData::ambient_occlusion`](crate::RenderData::ambient_occlusion) has it.
+/// How the view's ambient occlusion darkens the light from all around.
+///
+/// See [`RenderData::ambient_occlusion`](crate::RenderData::ambient_occlusion).
 ///
 /// It darkens the sky's diffuse and specular light by how much of it nearby depth hides, never the
 /// frame's lights.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AmbientOcclusion {
-    /// How far what hides a point's light reaches, in world units, fading over the farther part.
-    /// 0.5 by default, XeGTAO's. Not positive and finite: nothing occludes, and none of it runs.
+    /// How far away something can hide a point's light, in world units.
+    ///
+    /// Its effect fades over the farther part. 0.5 by default, like XeGTAO. If it isn't positive
+    /// and finite, nothing occludes and none of the passes run.
     pub radius: f32,
-    /// How much it darkens: the light let through is raised to this times XeGTAO's 2.2. 1 (the
-    /// default) darkens as XeGTAO does; more darkens more. Not positive and finite: nothing
-    /// darkens, and none of it runs.
+    /// How much it darkens: the light let through is raised to this times XeGTAO's 2.2.
+    ///
+    /// 1 (the default) darkens like XeGTAO; more darkens more. If it isn't positive and finite,
+    /// nothing darkens and none of the passes run.
     pub strength: f32,
 }
 
@@ -98,10 +112,11 @@ impl AmbientOcclusion {
     }
 }
 
-/// Unprojects the view's pixels, as `Push` in `shaders/ao.slang` has it, and as the reflections'
-/// trace does too. From texture coordinates (top left origin), a point's view-space X and Y are
-/// `(view_mul * uv + view_add) * depth`; from the view's depth `z`, its view-space depth (distance
-/// ahead) is `depth_mul / (depth_add + z)`.
+/// Unprojects the view's pixels, like `Push` in `shaders/ao.slang` and the reflections' trace.
+///
+/// A point's view-space X and Y, from texture coordinates (top left origin), are
+/// `(view_mul * uv + view_add) * depth`. Its view-space depth (distance ahead), from the view's
+/// depth `z`, is `depth_mul / (depth_add + z)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Unprojection {
     pub(crate) view_mul: Vec2,
@@ -111,11 +126,14 @@ pub(crate) struct Unprojection {
 }
 
 impl Unprojection {
-    /// From a perspective's `clip_from_view`, as [`Viewpoint`](crate::Viewpoint)'s projection makes
-    /// it and antialiasing moves it. Its fourth row is (0, 0, -1, 0), so clip W is the distance
-    /// ahead, `d`, the view space's -Z. Normalized X is `(row0.x * x - row0.z * d) / d`, Y alike,
-    /// and depth `(row2.w - row2.z * d) / d`, which this solves for X, Y and `d`. Normalized
-    /// coordinates are `uv * 2 - 1`, Y down as in Vulkan's clip space, so the Y found points up.
+    /// Makes one from a perspective's `clip_from_view`.
+    ///
+    /// The perspective is as [`Viewpoint`](crate::Viewpoint)'s projection makes it and
+    /// antialiasing moves it. Its fourth row is (0, 0, -1, 0), so clip W is the distance ahead,
+    /// `d`, which is the view space's -Z. Normalized X is `(row0.x * x - row0.z * d) / d`, Y
+    /// likewise, and depth is `(row2.w - row2.z * d) / d`. This solves those for X, Y and `d`.
+    /// Normalized coordinates are `uv * 2 - 1`, with Y down like Vulkan's clip space, so the Y
+    /// found points up.
     pub(crate) fn new(clip_from_view: Mat4) -> Self {
         let [row0, row1, row2] = [0, 1, 2].map(|row| clip_from_view.row(row));
         Self {
@@ -164,34 +182,41 @@ struct Accumulation {
     unused: u32,
 }
 
-/// From the occlusion's view space (X right, Y up, Z ahead) to `previous_clip_from_world`'s clip
-/// space, through `world_from_view` (looking down -Z): where an earlier frame saw each point.
+/// Maps the occlusion's view space to where an earlier frame saw each point.
+///
+/// It goes from the occlusion's view space (X right, Y up, Z ahead) to `previous_clip_from_world`'s
+/// clip space, through `world_from_view` (looking down -Z).
 fn reprojection(previous_clip_from_world: Mat4, world_from_view: Mat4) -> Mat4 {
     previous_clip_from_world * world_from_view * Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0))
 }
 
-/// The ambient occlusion's history, kept from frame to frame. Two images of the occlusion's size
-/// ([`occlusion_size`]), remade when it changes and dropped by a frame without ambient occlusion; each frame accumulates into
-/// the one the last didn't, against the other. It also keeps how the last accumulating frame drew
-/// the view (forgotten with the images), and which frames' noise frames take. It's apart from
-/// [`AoPass`] because a frame takes its images as targets while recording.
+/// The ambient occlusion's history, kept from frame to frame.
+///
+/// - It holds two images of the occlusion's size ([`occlusion_size`]). They're remade when that
+///   size changes, and dropped by a frame without ambient occlusion.
+/// - Each frame accumulates into the image the last frame didn't, against the other.
+/// - It keeps how the last accumulating frame drew the view, forgotten with the images.
+/// - It keeps which frames' noise frames take.
+///
+/// It's apart from [`AoPass`] because a frame takes its images as targets while recording.
 #[derive(Default)]
 pub(crate) struct History {
     images: Option<[StorageImage; 2]>,
     last: Option<Accumulated>,
-    /// Frames accumulated, which pick each frame's noise among [`PHASES`]. `moving` counts those
-    /// that saw from elsewhere than the frame before, which moves the cycle on. So the noise left
-    /// in a moving view, which the history carries with the world, isn't the same few frames' over
-    /// and over, which would stay on screen in a slow move. A view moving every frame takes
-    /// XeGTAO's 64 in its order: each pixel's noise steps a lattice by a frame's place, which steps
-    /// of 9 would cover under a quarter as far along one of its two ways.
+    /// Frames accumulated. The count picks each frame's noise among [`PHASES`].
+    ///
+    /// `moving` counts the frames that saw from elsewhere than the frame before, and it moves the
+    /// cycle on. So the noise left in a moving view isn't the same few frames' noise over and
+    /// over. The history carries that noise with the world, so repeated noise would stay on screen
+    /// in a slow move. A view moving every frame takes XeGTAO's 64 frames in their order. Each
+    /// pixel's noise steps a lattice by a frame's place. Steps of 9 would cover under a quarter as
+    /// far along one of the lattice's two ways.
     accumulated: u64,
     moving: u64,
 }
 
 /// The last frame that accumulated: its number, the view's size (not the occlusion's), and its
-/// world-to-clip matrices
-/// with antialiasing's offset (the history's) and without.
+/// world-to-clip matrices with antialiasing's offset (the history's) and without.
 #[derive(Clone, Copy)]
 struct Accumulated {
     frame: u64,
@@ -201,8 +226,9 @@ struct Accumulated {
 }
 
 impl History {
-    /// Moves what it keeps into the space of a frame whose origin is `by` further along: what was
-    /// at `p` is at `p - by`, as [`RenderData::origin`](crate::RenderData::origin) says.
+    /// Moves what it keeps into the space of a frame whose origin is `by` further along.
+    ///
+    /// What was at `p` is at `p - by`: see [`RenderData::origin`](crate::RenderData::origin).
     pub(crate) fn moved(&mut self, by: Vec3) {
         if let Some(last) = &mut self.last {
             let along = Mat4::from_translation(by);
@@ -226,7 +252,7 @@ impl History {
         Ok(())
     }
 
-    /// Drops its images and what they accumulated, as a frame without ambient occlusion does.
+    /// Drops its images and what they accumulated, like a frame without ambient occlusion does.
     /// Images made again hold nothing until a frame accumulates.
     pub(crate) fn forget(&mut self) {
         // They retire once the GPU is done with them.
@@ -234,9 +260,11 @@ impl History {
         self.last = None;
     }
 
-    /// The world-to-clip matrix, with antialiasing's offset, that frame `frame` accumulates
-    /// against: the last accumulating frame's, if it was the frame before, at `size`, and the view
-    /// isn't `cut`.
+    /// Returns the world-to-clip matrix, with antialiasing's offset, that frame `frame` accumulates
+    /// against.
+    ///
+    /// It's the last accumulating frame's matrix, if that frame was the one before, it was at
+    /// `size`, and the view isn't `cut`.
     pub(crate) fn against(&self, frame: u64, size: [u32; 2], cut: bool) -> Option<Mat4> {
         (self.last)
             .filter(|last| !cut && last.frame + 1 == frame && last.size == size)
@@ -249,16 +277,21 @@ impl History {
         self.last.is_none_or(|last| last.unjittered != unjittered)
     }
 
-    /// Which of XeGTAO's 64 frames of noise the next accumulating frame takes. A still view cycles
-    /// through [`PHASES`] of them; a moving one moves the cycle on every [`PHASES`] frames.
+    /// Which of XeGTAO's 64 frames of noise the next accumulating frame takes.
+    ///
+    /// A still view cycles through [`PHASES`] of them. A moving one moves the cycle on every
+    /// [`PHASES`] frames.
     pub(crate) fn noise(&self, unjittered: Mat4) -> u32 {
         let moving = self.moving + u64::from(self.sees_elsewhere(unjittered));
         let cycle = moving / PHASES % CYCLES;
         (self.accumulated % PHASES + PHASES * cycle) as u32
     }
 
-    /// Notes that submitted frame `frame` accumulated at `size`, drawn by `clip_from_world` (with
-    /// antialiasing's offset) and `unjittered` (without), for the next frame to accumulate against.
+    /// Notes that submitted frame `frame` accumulated at `size`, for the next frame to accumulate
+    /// against.
+    ///
+    /// The frame was drawn by `clip_from_world` (with antialiasing's offset) and `unjittered`
+    /// (without).
     pub(crate) fn accumulated(
         &mut self,
         frame: u64,
@@ -283,24 +316,27 @@ impl History {
     }
 }
 
-/// The view-space depth's levels at `size`, back to back, each half the last, rounded down, at
-/// least a texel, as the shader reads them. Returns where each level after the first starts, in
-/// texels, and their total bytes.
+/// Lays out the view-space depth's levels at `size` back to back, the way the shader reads them.
+///
+/// Each level is half the last, rounded down, and at least a texel. Returns where each level after
+/// the first starts, in texels, and their total bytes.
 fn levels(size: [u32; 2]) -> ([u32; LEVELS as usize - 1], u64) {
     let [width, height] = size.map(u64::from);
     let texels = |level: u32| (width >> level).max(1) * (height >> level).max(1);
     let mut starts = [0; LEVELS as usize - 1];
     let mut start = texels(0);
     for (level, at) in (1..).zip(&mut starts) {
-        // Within a texture's largest size squared, which a u32 holds.
+        // A start is within a texture's largest size squared, and a u32 holds that.
         *at = start as u32;
         start += texels(level);
     }
     (starts, start * 4)
 }
 
-/// Computes the view's ambient occlusion: depth prefilter, occlusion, the denoises before the last,
-/// the last, and at half size the upsample.
+/// Computes the view's ambient occlusion.
+///
+/// Its passes are the depth prefilter, the occlusion, the denoises before the last, the last
+/// denoise, and at half size the upsample.
 pub(crate) struct AoPass {
     prefilter: ComputePipeline,
     occlusion: ComputePipeline,
@@ -309,8 +345,10 @@ pub(crate) struct AoPass {
     upsample: ComputePipeline,
 }
 
-/// A frame's ambient occlusion in its graph. It takes the nearer of `depths`, and `history` is the
-/// image it accumulates against, with the matrix that drew it.
+/// A frame's ambient occlusion in its graph.
+///
+/// It takes the nearer of `depths`. `history` is the image it accumulates against, with the matrix
+/// that drew that image.
 pub(crate) struct Plan {
     /// The occlusion's size, and the view's.
     size: [u32; 2],
@@ -325,7 +363,7 @@ pub(crate) struct Plan {
     prefilter: PassId,
     occlusion: PassId,
     denoises: [PassId; DENOISES],
-    /// At half size alone: from the last denoise's accumulated image into `image`.
+    /// Only at half size: upsamples the last denoise's accumulated image into `image`.
     upsample: Option<PassId>,
 }
 
@@ -342,8 +380,10 @@ impl Plan {
     }
 }
 
-/// How a frame draws the view, for its ambient occlusion: `clip_from_view` is a perspective, with
-/// antialiasing's offset, and `noise` is [`History::noise`]'s.
+/// How a frame draws the view, for its ambient occlusion.
+///
+/// `clip_from_view` is a perspective, with antialiasing's offset. `noise` comes from
+/// [`History::noise`].
 pub(crate) struct Seen {
     pub(crate) clip_from_view: Mat4,
     pub(crate) world_from_view: Mat4,
@@ -363,12 +403,16 @@ impl AoPass {
         })
     }
 
-    /// Declares in `graph` frame `frame`'s ambient occlusion at `size` ([`occlusion_size`] of
-    /// `view`, the view's size), from `depths` (the nearest is what's opaque), into an image of the
-    /// view's size shading then samples. It's denoised [`DENOISES`] times. The last denoise
-    /// accumulates into whichever of a [`History`]'s two images (targets `first` and `first + 1`)
-    /// the frame before didn't, against the other, if `against` gives that frame's matrix
-    /// ([`History::against`]). At half size, a last pass upsamples what it accumulated.
+    /// Declares frame `frame`'s ambient occlusion in `graph`.
+    ///
+    /// - It computes at `size`, which is [`occlusion_size`] of `view`, the view's size.
+    /// - It reads `depths`, where the nearest is what's opaque.
+    /// - It writes an image of the view's size, which shading then samples.
+    /// - It's denoised [`DENOISES`] times. The last denoise accumulates into whichever of a
+    ///   [`History`]'s two images (targets `first` and `first + 1`) the frame before didn't. It
+    ///   accumulates against the other, if `against` gives that frame's matrix
+    ///   ([`History::against`]).
+    /// - At half size, a last pass upsamples what it accumulated.
     pub(crate) fn plan(
         graph: &mut Graph,
         depths: [ImageId; 2],
@@ -444,7 +488,7 @@ impl AoPass {
         }
     }
 
-    /// Records `plan`'s passes, the frame's next, as `seen` says the frame draws the view.
+    /// Records `plan`'s passes as the frame's next. `seen` says how the frame draws the view.
     pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan, seen: &Seen) -> Result<()> {
         let Unprojection {
             view_mul,
@@ -591,8 +635,8 @@ mod tests {
         assert!(is.abs_diff_eq(was, 1e-4), "{is}, not {was}");
     }
 
-    /// View-space X is right, Y up, and depth the distance ahead (-Z), through a perspective
-    /// antialiasing moves part of a pixel.
+    /// View-space X is right, Y up, and depth the distance ahead (-Z). The perspective is moved
+    /// part of a pixel by antialiasing.
     #[test]
     fn pixels_unproject_to_where_their_points_are() {
         let viewpoint = Viewpoint {
@@ -675,8 +719,8 @@ mod tests {
         }
     }
 
-    /// From a jittered projection's pixels, offset as it was, to a view that moved and turned
-    /// since: clip W is the distance ahead of that view.
+    /// Points reproject from a jittered projection's pixels, offset as it was, to a view that has
+    /// moved and turned since. Clip W is the distance ahead of that view.
     #[test]
     fn points_reproject_to_where_the_frame_before_saw_them() {
         let view_from_world = |viewpoint: &Viewpoint| {
@@ -704,7 +748,7 @@ mod tests {
             Vec3::new(0.5, -0.3, -9.0),
             Vec3::new(-14.0, 6.0, -60.0),
         ] {
-            // X right, Y up and Z ahead, as the occlusion's view space has it.
+            // X right, Y up and Z ahead, like the occlusion's view space.
             let seen = view_from_world(&now).transform_point3(world);
             let point = Vec3::new(seen.x, seen.y, -seen.z);
             let clip = reprojected * point.extend(1.0);
@@ -722,7 +766,7 @@ mod tests {
         }
     }
 
-    /// One that stops again cycles through the 8 it stopped among.
+    /// A view that stops again cycles through the 8 frames of noise it stopped among.
     #[test]
     fn a_still_view_cycles_through_8_frames_noise_and_a_moving_one_through_64() {
         let mut history = History::default();
@@ -761,7 +805,7 @@ mod tests {
         assert!(taken.iter().all(|&noise| noise < 64));
     }
 
-    /// Not after a skipped frame, a resize, or a cut.
+    /// A history isn't taken after a skipped frame, a resize, or a cut.
     #[test]
     fn a_history_is_taken_only_from_the_frame_before() {
         let mut history = History::default();

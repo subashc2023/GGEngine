@@ -1,6 +1,9 @@
-//! Laying a game's UI out, flexbox-lite, in canvas units: sizes fixed, fit or fill; children in a
-//! row, column, list or stack, with padding, gaps and alignment; top nodes placed in the view from
-//! their anchors; and what clips each.
+//! Lays a game's UI out, flexbox-lite, in canvas units.
+//!
+//! - Sizes are fixed, fit or fill.
+//! - Children go in a row, column, list or stack, with padding, gaps and alignment.
+//! - Top nodes are placed in the view from their anchors.
+//! - The layout finds what clips each node.
 
 use gg_core::math::Vec2;
 
@@ -16,8 +19,10 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    /// Whether `point`, in the same units from the same corner, is in it. Its top and left edges
-    /// count, its bottom and right don't, so neighbors share no point.
+    /// Whether `point`, in the same units from the same corner, is in the rectangle.
+    ///
+    /// Its top and left edges count and its bottom and right edges don't, so neighbors share no
+    /// point.
     pub(crate) fn contains(&self, point: Vec2) -> bool {
         point.cmpge(self.at).all() && point.cmplt(self.at + self.size).all()
     }
@@ -26,7 +31,7 @@ impl Rect {
         self.at + self.size / 2.0
     }
 
-    /// It less `padding` on each side; no size where the padding takes it all.
+    /// The rectangle less `padding` on each side. It has no size where the padding takes it all.
     pub(crate) fn inside(&self, padding: Vec2) -> Self {
         Self {
             at: self.at + padding,
@@ -34,7 +39,7 @@ impl Rect {
         }
     }
 
-    /// What of it is in `other` too; no size where none is.
+    /// The part of the rectangle that is in `other` too. It has no size where no part is.
     pub(crate) fn within(&self, other: Rect) -> Self {
         let at = self.at.max(other.at);
         let end = (self.at + self.size).min(other.at + other.size);
@@ -54,7 +59,7 @@ pub(crate) fn share(align: Align) -> f32 {
     }
 }
 
-/// The children of node `parent`, in order: each follows the subtree of the one before.
+/// The children of node `parent`, in order. Each child follows the subtree of the one before.
 pub(crate) fn children(nodes: &[Node], parent: usize) -> impl Iterator<Item = usize> + '_ {
     let end = nodes[parent].end as usize;
     let first = Some(parent + 1).filter(|&child| child < end);
@@ -63,33 +68,39 @@ pub(crate) fn children(nodes: &[Node], parent: usize) -> impl Iterator<Item = us
     })
 }
 
-/// What a layout finds, kept between layouts so laying out as many nodes again allocates nothing:
-/// each node's fit (the least a fit or fill takes), its rectangle, whether it shows (it and every
-/// node above visible), and what it draws within (the rectangle less padding of each clipping list
-/// or container above).
+/// What a layout finds, kept between layouts so laying out as many nodes again allocates nothing.
+///
+/// - Each node's fit: the least a fit or fill takes.
+/// - Its rectangle.
+/// - Whether it shows: it and every node above it are visible.
+/// - What it draws within: the rectangle less padding of each clipping list or container above.
 #[derive(Default)]
 pub(crate) struct Laid {
     pub(crate) fit: Vec<Vec2>,
-    /// Where each node draws and is found: its place in the layout moved by its offset and each
-    /// offset above it ([`settle`](Self::settle)).
+    /// Where each node draws and is found.
+    ///
+    /// That is its place in the layout, moved by its offset and each offset above it
+    /// ([`settle`](Self::settle)).
     pub(crate) rects: Vec<Rect>,
     pub(crate) shown: Vec<bool>,
     pub(crate) clips: Vec<Option<Rect>>,
     /// Each node's place in the layout, before offsets.
     base: Vec<Rect>,
-    /// Each node's offset and those above it, as [`settle`](Self::settle) summed them.
+    /// Each node's offset plus the offsets above it, summed by [`settle`](Self::settle).
     shift: Vec<Vec2>,
     /// Which fills a row or column holds at their fit while sharing out its room.
     held: Vec<bool>,
-    /// How far a row's, column's or list's children reach along it, gaps and margins included;
-    /// a list scrolls through it.
+    /// How far a row's, column's or list's children reach along it, gaps and margins included.
+    ///
+    /// A list scrolls through this reach.
     reach: Vec<f32>,
 }
 
 impl Laid {
-    /// Moves each node from its place in the layout by its offset and those above it, and finds
-    /// what clips each from the rectangles so moved: a clipping node's offset moves its clip, not
-    /// the clips of nodes beside it. Allocates nothing once the buffers have grown.
+    /// Moves each node from its place in the layout by its offset and the offsets above it.
+    ///
+    /// It then finds what clips each node from the moved rectangles. A clipping node's offset moves
+    /// its clip, not the clips of nodes beside it. Allocates nothing once the buffers have grown.
     pub(crate) fn settle(&mut self, nodes: &[Node]) {
         self.shift.clear();
         self.shift.resize(nodes.len(), Vec2::ZERO);
@@ -132,34 +143,37 @@ impl Laid {
     }
 }
 
-/// Lays `nodes` (a UI's, in pre-order) out in a view `view` units across and down, measuring texts
-/// with `fonts`, into `laid`.
+/// Lays `nodes` (a UI's, in pre-order) out into `laid`, in a view `view` units across and down.
+///
+/// Texts are measured with `fonts`.
 ///
 /// Fit, from the children up:
-/// - A text's is its text's box; an image's is its texture's size, a unit a pixel.
-/// - A container's is that of its children taking room: side by side in a row or column with
-///   `gap` between, or the largest for a stack or panel; plus its padding.
+///
+/// - A text's fit is its text's box. An image's fit is its texture's size, a unit a pixel.
+/// - A container's fit is that of its children taking room, plus its padding. The children sit
+///   side by side in a row or column with `gap` between; a stack or panel takes the largest.
 /// - A fixed size replaces the fit.
 ///
 /// Rectangles, from the parent down:
-/// - A top node goes in the view; a child goes in its parent less its padding.
-/// - Along a row's width or a column's height, the room the fixed and fit children and gaps
-///   leave is shared among the fills by their shares, none below its fit. Room left without a
-///   fill to take it goes before, around or after the children as the parent's `align` says.
+///
+/// - A top node goes in the view. A child goes in its parent less the parent's padding.
+/// - Along a row's width or a column's height, fixed and fit children and gaps leave some room.
+///   That room is shared among the fills by their shares, none below its fit. Room left without a
+///   fill to take it goes before, around or after the children, as the parent's `align` says.
 /// - Across a row or column, and both ways in a stack or panel, a fill takes all the room.
-/// - A child goes where its `anchor`, else its parent's `align`, puts it.
-/// - A fill is never less than its fit; a node larger than its parent's room overflows it.
+/// - A child goes where its `anchor` puts it, else where its parent's `align` puts it.
+/// - A fill is never less than its fit. A node larger than its parent's room overflows it.
 /// - A margin is room round a node, outside it.
 /// - A hidden node and what's under it take no room and have no size, at its parent's top left.
-/// - A hidden node with `keep_room` takes the room it would take shown; what's under it has no
+/// - A hidden node with `keep_room` takes the room it would take shown. What's under it has no
 ///   size, at its top left. Neither draws nor takes input.
 ///
-/// A list lays its children out as a column does, from its top whatever its alignment down,
-/// scrolled up by its scroll within what they reach past its room. One that fills its parent down
-/// fits none of them, so it takes the room it's given however much it holds.
+/// A list lays its children out like a column does, from its top down at any alignment. They are
+/// scrolled up by its scroll, within how far they reach past its room. A list that fills its
+/// parent down fits none of its children. So it takes the room it's given, however much it holds.
 ///
-/// Each node draws within the rectangle less its padding of each clipping list and container
-/// above it ([`Laid::settle`] finds them, with the offsets).
+/// Each node draws within the rectangle, less padding, of each clipping list and container above
+/// it. [`Laid::settle`] finds them, with the offsets.
 pub(crate) fn lay_out(nodes: &[Node], fonts: &mut Fonts, view: Vec2, laid: &mut Laid) {
     let count = nodes.len();
     laid.fit.clear();
@@ -225,7 +239,7 @@ pub(crate) fn lay_out(nodes: &[Node], fonts: &mut Fonts, view: Vec2, laid: &mut 
     laid.base.clone_from(&laid.rects);
 }
 
-/// The size node `i` fits to, its children's already in `fits` ([`lay_out`]).
+/// The size node `i` fits to ([`lay_out`]). Its children's fits are already in `fits`.
 fn fit(nodes: &[Node], i: usize, fonts: &mut Fonts, fits: &[Vec2]) -> Vec2 {
     let node = &nodes[i];
     if !node.takes_room() {
@@ -274,7 +288,7 @@ fn fit(nodes: &[Node], i: usize, fonts: &mut Fonts, fits: &[Vec2]) -> Vec2 {
             fit[axis] = units;
         }
     }
-    // An image fit on one axis keeps its texture's shape from the other, fixed one.
+    // An image fit on one axis keeps its texture's shape, from the size fixed on the other axis.
     if let Some(natural) = node
         .natural
         .filter(|natural| natural.cmpgt(Vec2::ZERO).all())
@@ -288,9 +302,11 @@ fn fit(nodes: &[Node], i: usize, fonts: &mut Fonts, fits: &[Vec2]) -> Vec2 {
     fit
 }
 
-/// Where `node`, of fit `fit`, goes in `room` (a stack's or panel's less its padding, or the
-/// view). A fill takes all of it less its margin, but not less than its fit. It goes where its
-/// anchor, else `align`, puts it, overflowing the room round that point where it's larger.
+/// Where `node`, of fit `fit`, goes in `room`.
+///
+/// `room` is a stack's or panel's rectangle less its padding, or the view. A fill takes all the
+/// room less its margin, but not less than its fit. The node goes where its anchor puts it, else
+/// where `align` puts it. A node larger than the room overflows it round that point.
 fn placed(node: &Node, fit: Vec2, room: Rect, align: [Align; 2]) -> Rect {
     let anchor = node.anchor.unwrap_or(align);
     let room = room.inside(node.margin);
@@ -335,8 +351,8 @@ fn line(nodes: &[Node], i: usize, axis: usize, laid: &mut Laid) {
         }
     }
     used += node.gap * count.saturating_sub(1) as f32;
-    // Share what's left among the fills; one whose share is below its fit is held at its fit, and
-    // the rest is shared again among the others.
+    // Share what's left among the fills. A fill whose share is below its fit is held at its fit,
+    // and the rest is shared again among the others.
     let mut left = room.size[axis] - used;
     let mut each;
     loop {

@@ -22,20 +22,21 @@ use crate::bindless::PUSH_CONSTANTS;
 use crate::{ColorImage, Device, Faces, Format, GpuBuffer, Pipeline};
 
 impl<'a> Frame<'a> {
-    /// Records `pass`, a drawing pass of the frame's graph, which must be the graph's next to
-    /// record. Attachments are cleared or kept as declared; depth clears to 0, as far away as depth
-    /// goes, and IDs to 0, for none, unless kept. Rendering ends when the pass is dropped.
-    /// Returns `None`, recording nothing, for a pass into a swapchain with no image ready this
-    /// frame; the first target always has one.
+    /// Records `pass`, a drawing pass of the frame's graph.
+    ///
+    /// `pass` must be the graph's next to record. Attachments are cleared or kept as declared.
+    /// Unless kept, depth clears to 0, as far away as depth goes, and IDs clear to 0, for none.
+    /// Rendering ends when the pass is dropped. Returns `None`, recording nothing, for a pass into
+    /// a swapchain with no image ready this frame. The first target always has one.
     ///
     /// # Panics
     ///
     /// - A forgotten pass is open.
     /// - `pass` isn't the graph's next, or doesn't draw.
-    /// - It draws over or samples a target no pass has drawn into since it was made or its
-    ///   swapchain's image was acquired.
-    /// - Its attachments aren't all its color target's size (its depth's, for a pass of depth
-    ///   alone), or are larger than the device's viewports reach, as [`Pass::set_viewport`] says.
+    /// - It draws over or samples a target that no pass has drawn into since the target was made
+    ///   or its swapchain's image was acquired.
+    /// - Its attachments aren't all its color target's size (its depth's, for a pass of only
+    ///   depth), or are larger than the device's viewports reach, as [`Pass::set_viewport`] says.
     pub fn render(&mut self, pass: PassId) -> Option<Pass<'_, 'a>> {
         let decl = self.take_pass(pass, PassKind::Render);
         let graph = self.graph;
@@ -48,14 +49,14 @@ impl<'a> Frame<'a> {
         {
             return None;
         }
-        // What size and format go by: the color target, or the depth (one of the graph's own) for a
-        // pass of depth alone.
+        // Size and format go by the color target, or by the depth (one of the graph's own) for a
+        // pass of only depth.
         let first = color.unwrap_or_else(|| {
             (uses.iter())
                 .find_map(|&(image, use_)| matches!(use_, Use::Depth { .. }).then_some(image))
                 .expect("a pass that draws has a color target or depth, as it was checked to")
         });
-        // Before recording: a refusal records nothing.
+        // Sizes are checked before recording, so a refusal records nothing.
         let (_, _, extent) = self.parts(first);
         for &(image, use_) in uses {
             let (_, _, size) = self.parts(image);
@@ -79,7 +80,8 @@ impl<'a> Frame<'a> {
         let mut depth_attachment = None;
         for &(image, use_) in uses {
             let (_, view, _) = self.parts(image);
-            // Kept for later passes unless this is the last use of an image of the graph's own.
+            // The attachment is kept for later passes unless this is the last use of an image of
+            // the graph's own.
             let store = if self.frames.transients.last_use(image) == Some(pass.0 as usize) {
                 vk::AttachmentStoreOp::DONT_CARE
             } else {
@@ -159,7 +161,8 @@ impl<'a> Frame<'a> {
         // SAFETY: the commands are recording outside a pass. The images and views live until the
         // frame has finished: the swapchain waits for its frames before destroying its images, and
         // an offscreen image or one of the graph's own retires until then. Every pipeline takes its
-        // faces as dynamic state, which a draw needs set and binding one doesn't change.
+        // faces as dynamic state. A draw needs that state set, and binding a pipeline doesn't
+        // change it.
         unsafe {
             raw.cmd_begin_rendering(commands, &rendering);
             raw.cmd_set_viewport(commands, 0, &[viewport]);
@@ -194,12 +197,12 @@ impl<'a> Frame<'a> {
 }
 
 /// Rendering into a frame's target, which ends when the pass is dropped. A forgotten pass stays
-/// open, which the frame's next call catches.
+/// open, and the frame's next call catches it.
 ///
-/// Draws read geometry and data through addresses, pushed as push constants, of [`Upload`]s,
-/// [`GpuBuffer`]s or the buffers the pass reads. They take indices from the first two, and
-/// textures, the pass's sampled images among them, from the bindless set. Indirect draws take
-/// their commands from a buffer the pass takes them from.
+/// Draws read geometry and data through addresses pushed as push constants. The addresses are of
+/// [`Upload`]s, [`GpuBuffer`]s or the buffers the pass reads. Draws take indices from uploads and
+/// GPU buffers. They take textures from the bindless set, the pass's sampled images among them.
+/// Indirect draws take their commands from a buffer the pass takes commands from.
 pub struct Pass<'p, 'a> {
     frame: &'p mut Frame<'a>,
     extent: vk::Extent2D,
@@ -210,7 +213,7 @@ pub struct Pass<'p, 'a> {
     buffer_uses: Range<usize>,
     /// How many labels inside it are open; its drop closes them.
     labels: u32,
-    /// Whether a pipeline is set, which draws need.
+    /// Whether a pipeline is set. Draws need one.
     pipeline_set: bool,
     /// Whether the last pipeline set draws through a mesh shader.
     mesh_pipeline: bool,
@@ -222,14 +225,14 @@ impl<'a> Pass<'_, 'a> {
         [self.extent.width, self.extent.height]
     }
 
-    /// The formats of its color target, IDs, motion and depth, those it has. Its pipelines must be
-    /// made for them.
+    /// The formats of the pass's color target, IDs, motion and depth, for those it has. Its
+    /// pipelines must be made for them.
     pub fn format(&self) -> Format {
         self.format
     }
 
-    /// The index in the bindless set that shaders sample `image` through; the pass samples it, as
-    /// its graph declared, during the pass alone.
+    /// The index in the bindless set that shaders sample `image` through. The pass samples
+    /// `image` only during the pass, as its graph declared.
     ///
     /// # Panics
     ///
@@ -244,8 +247,8 @@ impl<'a> Pass<'_, 'a> {
         self.frame.sampled_index(image)
     }
 
-    /// The address that shaders read `buffer` through; the pass reads it or takes commands from
-    /// it, as its graph declared, during the pass alone.
+    /// The address that shaders read `buffer` through. The pass reads `buffer` or takes commands
+    /// from it only during the pass, as its graph declared.
     ///
     /// # Panics
     ///
@@ -263,12 +266,12 @@ impl<'a> Pass<'_, 'a> {
         self.frame.graph.buffer_uses[self.buffer_uses.clone()].contains(&(buffer, use_))
     }
 
-    /// As [`Frame::upload`].
+    /// See [`Frame::upload`].
     pub fn upload(&mut self, bytes: &[u8]) -> Result<Upload<'a>> {
         self.frame.upload(bytes)
     }
 
-    /// Opens a label `name` that captures show the draws after it under, until
+    /// Opens a label `name`. Captures show the draws after it under the label, until
     /// [`Pass::end_label`] closes it or the pass ends.
     pub fn begin_label(&mut self, name: &CStr) {
         // SAFETY: the commands are recording.
@@ -318,8 +321,8 @@ impl<'a> Pass<'_, 'a> {
         }
     }
 
-    /// Maps clip space onto the `size` pixels at `origin` for the draws that follow, and keeps
-    /// them inside those pixels, clipped to the target.
+    /// Maps clip space onto the `size` pixels at `origin` for the draws that follow. It also keeps
+    /// those draws inside those pixels, clipped to the target.
     ///
     /// # Panics
     ///
@@ -338,8 +341,8 @@ impl<'a> Pass<'_, 'a> {
         self.set_scissor(origin, size);
     }
 
-    /// Has the draws that follow draw only the triangles `faces` names. A pass starts drawing
-    /// both.
+    /// Makes the draws that follow draw only the triangles `faces` names. A pass starts out
+    /// drawing both.
     pub fn set_faces(&mut self, faces: Faces) {
         let (cull_mode, front_face) = faces.state();
         let raw = self.frame.frames.device.raw();
@@ -445,9 +448,9 @@ impl<'a> Pass<'_, 'a> {
             "{count} indices from index {first} run past the {} there are",
             indices.count
         );
-        // SAFETY: the commands are recording inside a pass with a pipeline set, the indices
-        // drawn are within their buffer, and it lives until the frame has finished: an upload's
-        // arena is reset only after that, and a GPU buffer retires until then.
+        // SAFETY: the commands are recording inside a pass with a pipeline set, and the indices
+        // drawn are within their buffer. The buffer lives until the frame has finished: an
+        // upload's arena is reset only after that, and a GPU buffer retires until then.
         unsafe {
             let raw = self.frame.frames.device.raw();
             raw.cmd_bind_index_buffer(
@@ -460,13 +463,13 @@ impl<'a> Pass<'_, 'a> {
         }
     }
 
-    /// Draws `indices` as the command at byte `offset` of `commands` says, a buffer the pass takes
-    /// commands from, as an earlier pass wrote it, with the pipeline set last.
+    /// Draws `indices` with the pipeline set last, as the command at byte `offset` of `commands`
+    /// says. `commands` is a buffer the pass takes commands from, and an earlier pass wrote it.
     ///
     /// The command is a `VkDrawIndexedIndirectCommand`, five 32-bit words: index count, instance
     /// count, first index, what each index is offset by, and first instance. The vertex shader sees
     /// instance indices counted from the first as `SV_VulkanInstanceID`. What wrote the command is
-    /// trusted to keep the indices it draws within `indices`, as shaders are trusted with
+    /// trusted to keep the indices it draws within `indices`, the way shaders are trusted with
     /// addresses.
     ///
     /// # Panics
@@ -504,8 +507,8 @@ impl<'a> Pass<'_, 'a> {
         }
     }
 
-    /// Draws as the command at byte `offset` of `commands` says, a buffer the pass takes commands
-    /// from, as an earlier pass wrote it, with the pipeline set last.
+    /// Draws with the pipeline set last, as the command at byte `offset` of `commands` says.
+    /// `commands` is a buffer the pass takes commands from, and an earlier pass wrote it.
     ///
     /// The command is a `VkDrawIndirectCommand`, four 32-bit words: vertex count, instance count,
     /// first vertex, first instance. The vertex shader sees indices counted from the first as
@@ -521,20 +524,22 @@ impl<'a> Pass<'_, 'a> {
         self.check_vertices();
         let buffer = self.command_buffer(commands, offset, COMMAND);
         // SAFETY: the commands are recording inside a pass with a pipeline set, after the barrier
-        // that lets draws read the command, which lies within its buffer, which lives until the
-        // frame has finished, as the graph's own buffers retire until then.
+        // that lets draws read the command. The command lies within its buffer. The buffer lives
+        // until the frame has finished, as the graph's own buffers retire until then.
         unsafe {
             let raw = self.frame.frames.device.raw();
             raw.cmd_draw_indirect(self.commands(), buffer, offset, 1, COMMAND as u32);
         }
     }
 
-    /// Draws through the mesh shader of the pipeline set last as the command at byte `offset` of
-    /// `commands` says, a buffer the pass takes commands from, as an earlier pass wrote it.
+    /// Draws through the mesh shader of the pipeline set last, as the command at byte `offset` of
+    /// `commands` says. `commands` is a buffer the pass takes commands from, and an earlier pass
+    /// wrote it.
     ///
     /// The command is a `VkDrawMeshTasksIndirectCommandEXT`, three 32-bit words: workgroups
-    /// across, down and deep, each seen by the mesh shader as `SV_GroupID`. What wrote the command
-    /// is trusted to keep them within the device's limits, as shaders are trusted with addresses.
+    /// across, down and deep. The mesh shader sees each as `SV_GroupID`. What wrote the command is
+    /// trusted to keep the workgroups within the device's limits, the way shaders are trusted with
+    /// addresses.
     ///
     /// # Panics
     ///
@@ -551,8 +556,9 @@ impl<'a> Pass<'_, 'a> {
         let buffer = self.command_buffer(commands, offset, COMMAND);
         let device = &self.frame.frames.device;
         let mesh_shader = (device.mesh_shader_fn()).expect("a mesh shader's pipeline's device");
-        // SAFETY: as for `draw_indirect`; the pipeline set draws through a mesh shader, which only
-        // a device whose mesh shaders are enabled makes, as `Pipeline::graphics` asserts.
+        // SAFETY: as for `draw_indirect`. The pipeline set draws through a mesh shader. Only a
+        // device whose mesh shaders are enabled makes such a pipeline, as `Pipeline::graphics`
+        // asserts.
         unsafe {
             mesh_shader.cmd_draw_mesh_tasks_indirect(
                 self.commands(),
@@ -564,8 +570,8 @@ impl<'a> Pass<'_, 'a> {
         }
     }
 
-    /// Checks that a pipeline is set for a draw of vertices, as all draws but
-    /// [`draw_mesh_tasks_indirect`](Self::draw_mesh_tasks_indirect) are.
+    /// Checks that a pipeline is set for a draw of vertices. Every draw except
+    /// [`draw_mesh_tasks_indirect`](Self::draw_mesh_tasks_indirect) draws vertices.
     fn check_vertices(&self) {
         assert!(self.pipeline_set, "a draw needs a pipeline set first");
         assert!(

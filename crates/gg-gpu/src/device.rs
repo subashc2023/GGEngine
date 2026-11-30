@@ -32,9 +32,9 @@ pub(crate) enum Retired {
     /// A view of a level of a storage image, with its storage slot in the bindless sets. It's
     /// retired before its image, so it goes first.
     StorageView(vk::ImageView, u32),
-    /// Memory that images were made in, which goes once they're done with.
+    /// Memory that images were made in. It goes once the images are done with.
     Memory(Allocation),
-    /// A texture's slot in the bindless sets, which goes apart from the images it showed: they go
+    /// A texture's slot in the bindless sets. It goes apart from the images it showed, which go
     /// once nothing holds them.
     Slot(u32),
     Pipeline(vk::Pipeline),
@@ -42,31 +42,32 @@ pub(crate) enum Retired {
     AccelerationStructure(vk::AccelerationStructureKHR),
 }
 
-/// Retired resources, each with the last frame and the last submission of copies that may use
-/// it, and how far frames and copies have got.
+/// Retired resources and how far frames and copies have got.
+///
+/// Each resource comes with the last frame and the last submission of copies that may use it.
 #[derive(Default)]
 struct Retirement {
-    /// Whether a [`Frames`](crate::Frames) has claimed the device's frames: one does, or one that
-    /// began a frame did.
+    /// Whether a [`Frames`](crate::Frames) has claimed the device's frames. It is set while one
+    /// has, or if one that began a frame did.
     claimed: bool,
     /// The last frame that began recording.
     begun: u64,
-    /// The last frame the GPU finished; those before it finished first.
+    /// The last frame the GPU finished. The frames before it finished first.
     finished: u64,
     /// The submission of copies on the transfer queue being recorded, numbered from 1; 0 for
     /// none.
     transfer_recording: u64,
-    /// The last submission of copies made, and the last the GPU finished; those before it
-    /// finished first.
+    /// The last submission of copies made, and the last one the GPU finished. The submissions
+    /// before it finished first.
     transfers_submitted: u64,
     transfers_finished: u64,
-    /// Each with the last frame and the last submission of copies that may use it.
+    /// The resources, each with the last frame and the last submission of copies that may use it.
     resources: Vec<(u64, u64, Retired)>,
 }
 
 impl Retirement {
-    /// The last submission of copies that may use a resource dropped now: the one being recorded,
-    /// else the last made.
+    /// The last submission of copies that may use a resource dropped now. It is the one being
+    /// recorded, else the last made.
     fn transfer_mark(&self) -> u64 {
         if self.transfer_recording > 0 {
             self.transfer_recording
@@ -81,7 +82,7 @@ impl Retirement {
     }
 
     /// Keeps `resource` until the last frame begun and the last submission of copies that may use
-    /// it have finished, or gives it back to destroy at once if they have.
+    /// it have finished. If they have already finished, gives it back to destroy at once.
     fn retire(&mut self, resource: Retired) -> Option<Retired> {
         let (frame, transfer) = (self.begun, self.transfer_mark());
         if self.done(frame, transfer) {
@@ -102,26 +103,28 @@ impl Retirement {
     }
 }
 
-/// How meshes and textures reach the GPU's memory: the GPU's best way, or one a test or
-/// measurement asks for. Frames copy them a part at a time, within a budget, and draw them once
-/// every part is there.
+/// How meshes and textures reach the GPU's memory.
+///
+/// It is the GPU's best way, or one a test or measurement asks for. Frames copy meshes and
+/// textures a part at a time, within a budget, and draw them once every part is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UploadPath {
-    /// Copied by a queue apart from graphics, beside the frames the GPU renders, which don't wait
-    /// for the copies. The way of GPUs with a queue family for transfers, or for compute, apart
-    /// from graphics.
+    /// Copied by a queue apart from graphics, beside the frames the GPU renders.
+    ///
+    /// The frames don't wait for the copies. GPUs with a queue family for transfers, or for
+    /// compute, apart from graphics use this way.
     TransferQueue,
-    /// Textures written by the CPU straight into their images (host image copy), buffers copied by
-    /// the graphics queue. The way of GPUs without such a family whose drivers say that costs the
-    /// GPU nothing in reading the images.
+    /// Textures written by the CPU straight into their images (host image copy), and buffers
+    /// copied by the graphics queue. GPUs without such a family use this way if their drivers say
+    /// it costs the GPU nothing in reading the images.
     HostImageCopy,
     /// Copied by the graphics queue, at the start of the frames that take their parts. The other
-    /// GPUs'.
+    /// GPUs use this way.
     GraphicsQueue,
 }
 
 /// How much of the GPU's own memory is in use, and how much the driver gives the process before
-/// it starts paging, from [`Device::memory_budget`].
+/// it starts paging. [`Device::memory_budget`] gives it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryBudget {
     pub usage: u64,
@@ -155,9 +158,9 @@ pub struct Device {
     raw: ash::Device,
     name: String,
     limits: vk::PhysicalDeviceLimits,
-    /// The GPU and driver its pipeline cache's data is for.
+    /// The GPU and driver the device's pipeline cache data is for.
     identity: Identity,
-    /// What pipelines are made through, once [`Device::load_pipeline_cache`] has made it.
+    /// The cache pipelines are made through, once [`Device::load_pipeline_cache`] has made it.
     /// Destroyed by hand, before the device is.
     pipeline_cache: OnceLock<vk::PipelineCache>,
     /// Dropped by hand, before the device is destroyed.
@@ -170,29 +173,32 @@ pub struct Device {
     graphics: Queue,
     /// The queue uploads are copied on, for a device that uploads through a transfer queue.
     transfer: Option<Queue>,
-    /// The queue compute passes run on beside the graphics queue, for a device with a family for
-    /// compute apart from graphics and from uploads. Otherwise they run on the graphics queue.
+    /// The queue compute passes run on beside the graphics queue. Only a device with a family for
+    /// compute apart from graphics and from uploads has it. Otherwise compute passes run on the
+    /// graphics queue.
     compute: Option<Queue>,
-    /// The families of the queues above, each once. Every buffer is shared by them all, so any
-    /// queue reads what another wrote once it has waited for it, without a handover. Images are
-    /// the graphics queue's alone, but for textures the transfer queue fills.
+    /// The families of the queues above, each once.
+    ///
+    /// Every buffer is shared by all the families, so any queue reads what another wrote once it
+    /// has waited for that queue, without a handover. Images belong only to the graphics queue,
+    /// except textures the transfer queue fills.
     families: Vec<u32>,
     /// The host image copy functions, for a device that uploads by host image copy.
     host_image_copy_fn: Option<ext::host_image_copy::Device>,
     uploads: UploadPath,
-    /// The least a copy to an image moves on the queue that copies textures, in texels, or in
-    /// blocks of a compressed image.
+    /// The least a copy to an image moves on the queue that copies textures. It is in texels, or
+    /// in blocks of a compressed image.
     copy_granularity: vk::Extent3D,
-    /// How many bits of the graphics queue's timestamps count, and the compute queue's; 0 for a
-    /// queue that writes none.
+    /// How many bits of the graphics queue's timestamps count, and of the compute queue's; 0 for
+    /// a queue that writes none.
     timestamp_bits: u32,
     compute_timestamp_bits: u32,
-    /// Reads the GPU's clock at once, for Tracy's timelines, with gg-core's `tracy` feature on a
-    /// device whose driver can.
+    /// Reads the GPU's clock at once, for Tracy's timelines. Present with gg-core's `tracy`
+    /// feature, on a device whose driver can do it.
     calibrated: Option<khr::calibrated_timestamps::Device>,
     /// Which memory heaps are the GPU's own, by their indices' bits.
     device_local_heaps: u32,
-    /// RenderDoc, for a device it can capture: one its layer is active on.
+    /// RenderDoc, for a device it can capture: a device its layer is active on.
     renderdoc: Option<&'static RenderDoc>,
     mesh_shader_fn: Option<ext::mesh_shader::Device>,
     /// The acceleration structures' functions, for a device that traces rays.
@@ -216,15 +222,20 @@ impl Queue {
 
 impl Device {
     /// Opens the best GPU that supports Vulkan 1.4 and, given a surface, can present to it.
-    /// Given `gpu`, only GPUs whose names contain it, ignoring case, are considered. Discrete
-    /// GPUs come first, then integrated ones; among equals, the one with the most memory. It
-    /// uploads by `uploads`, if given, else by the GPU's best way, draws through mesh shaders
-    /// as `mesh_shaders` says, if given, else if the GPU has them, and traces rays from compute
-    /// shaders as `ray_query` says, if given, else if the GPU can.
     ///
-    /// Fails with `gpu.no_device` if no GPU can run the engine, `gpu.no_upload_path` if the GPU
-    /// hasn't the upload path asked for, `gpu.no_mesh_shaders` if it hasn't the mesh shaders
-    /// asked for, and `gpu.no_ray_query` if it hasn't the ray queries asked for.
+    /// Given `gpu`, only GPUs whose names contain it, ignoring case, are considered. Discrete
+    /// GPUs come first, then integrated ones. Among equals, the one with the most memory wins.
+    ///
+    /// - It uploads by `uploads` if given, else by the GPU's best way.
+    /// - It draws through mesh shaders as `mesh_shaders` says if given, else if the GPU has them.
+    /// - It traces rays from compute shaders as `ray_query` says if given, else if the GPU can.
+    ///
+    /// Fails with:
+    ///
+    /// - `gpu.no_device` if no GPU can run the engine.
+    /// - `gpu.no_upload_path` if the GPU hasn't the upload path asked for.
+    /// - `gpu.no_mesh_shaders` if it hasn't the mesh shaders asked for.
+    /// - `gpu.no_ray_query` if it hasn't the ray queries asked for.
     ///
     /// # Panics
     ///
@@ -319,15 +330,16 @@ impl Device {
                 vk::KHR_RAY_QUERY_NAME.as_ptr(),
                 vk::KHR_DEFERRED_HOST_OPERATIONS_NAME.as_ptr(),
             ]);
-            // Where the GPU has it, without its features: Slang 2025.23.2, the Vulkan SDK
-            // 1.4.335's, declares SPV_KHR_ray_tracing in every shader with ray queries, which
-            // validation then refuses without it (VUID-VkShaderModuleCreateInfo-pCode-08742). Until
-            // Slang 2026.11 is required, as docs/PLAN.md's row says.
+            // The ray tracing pipeline extension is enabled where the GPU has it, without its
+            // features. Slang 2025.23.2, the Vulkan SDK 1.4.335's, declares SPV_KHR_ray_tracing in
+            // every shader with ray queries. Validation refuses such a shader without the extension
+            // (VUID-VkShaderModuleCreateInfo-pCode-08742). This lasts until Slang 2026.11 is
+            // required; see docs/PLAN.md's row.
             if chosen.ray_tracing_pipeline {
                 extensions.push(vk::KHR_RAY_TRACING_PIPELINE_NAME.as_ptr());
             }
         }
-        // Scalar block layout lets shaders read vertices laid out as `#[repr(C)]` lays them out.
+        // Scalar block layout lets shaders read vertices laid out like `#[repr(C)]` lays them out.
         let mut vulkan12 = bindless_features()
             .timeline_semaphore(true)
             .buffer_device_address(true)
@@ -343,13 +355,13 @@ impl Device {
                 .acceleration_structure(true);
         let mut ray_query_features =
             vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
-        // Features, in order, for: models' textures, which recede from the camera; passes that
-        // render IDs beside colors, whose targets blend apart as integers don't blend; games'
-        // cooked textures, compressed as BC7; compute shaders that pick storage images from the
-        // bindless set by a pushed index; shadow maps, whose casters between the light and the
-        // near plane still cast; indirect draws whose instances start where their commands say;
-        // with mesh shaders, the fragment shaders behind them that read primitives' IDs; and,
-        // with ray queries, shaders that take a TLAS by its 64-bit address.
+        // The features below are for, in order: models' textures, which recede from the camera.
+        // Passes that render IDs beside colors, whose targets blend apart because integers don't
+        // blend. Games' cooked textures, compressed as BC7. Compute shaders that pick storage
+        // images from the bindless set by a pushed index. Shadow maps, whose casters between the
+        // light and the near plane still cast. Indirect draws whose instances start where their
+        // commands say. With mesh shaders, the fragment shaders behind them that read
+        // primitives' IDs. With ray queries, shaders that take a TLAS by its 64-bit address.
         let features = vk::PhysicalDeviceFeatures::default()
             .sampler_anisotropy(true)
             .independent_blend(true)
@@ -377,11 +389,11 @@ impl Device {
                 .push_next(&mut ray_query_features);
         }
         // SAFETY: the physical device came from this instance. Every Vulkan 1.4 device has these
-        // features but the bindless ones, BC texture compression, depth clamp, host image copy,
-        // mesh and geometry shaders, ray queries, acceleration structures and 64-bit integers in
-        // shaders, which `Candidate::new` checked (Vulkan 1.4 requires sampler anisotropy,
-        // independent blending, dynamic indexing of storage images and indirect draws' first
-        // instance, and the extensions their features, in vk.xml's feature requirements). The
+        // features, except some that `Candidate::new` checked: the bindless ones, BC texture
+        // compression, depth clamp, host image copy, mesh and geometry shaders, ray queries,
+        // acceleration structures and 64-bit integers in shaders. Vulkan 1.4 requires sampler
+        // anisotropy, independent blending, dynamic indexing of storage images and indirect draws'
+        // first instance, and the extensions their features (vk.xml's feature requirements). The
         // create info's pointers outlive the call.
         let raw = unsafe { instance.raw().create_device(physical, &create_info, None) }.map_err(
             vk_failed(
@@ -393,8 +405,8 @@ impl Device {
             .has_debug_utils()
             .then(|| ext::debug_utils::Device::new(instance.raw(), &raw));
         // SAFETY: the device was just made from this physical device, with buffer device
-        // addresses and, if the GPU has it, the memory budget extension, and `Device` keeps the
-        // instance alive and drops the allocator first; the debug utils are the device's.
+        // addresses and, if the GPU has it, the memory budget extension. `Device` keeps the
+        // instance alive and drops the allocator first. The debug utils are the device's.
         let allocator = unsafe {
             Allocator::new(
                 instance.entry(),
@@ -477,8 +489,7 @@ impl Device {
             retirement: Mutex::default(),
             raw,
         };
-        // SAFETY: the device, its queues and the bindless set are live, and the set is the
-        // device's.
+        // SAFETY: the device, its queues and the bindless set are live. The set is the device's.
         unsafe {
             device.set_name(device.raw.handle(), &device.name);
             device.set_name(*device.graphics.lock(), "graphics queue");
@@ -518,8 +529,8 @@ impl Device {
         self.uploads
     }
 
-    /// Whether the device draws through mesh shaders, which pipelines whose geometry is a mesh
-    /// shader need.
+    /// Whether the device draws through mesh shaders. Pipelines whose geometry is a mesh shader
+    /// need them.
     pub fn mesh_shaders(&self) -> bool {
         self.mesh_shader_fn.is_some()
     }
@@ -529,8 +540,8 @@ impl Device {
         self.mesh_shader_fn.as_ref()
     }
 
-    /// Whether compute shaders trace rays through acceleration structures (`VK_KHR_ray_query`),
-    /// which [`Blas`](crate::Blas) and [`Tlas`](crate::Tlas) need.
+    /// Whether compute shaders trace rays through acceleration structures (`VK_KHR_ray_query`).
+    /// [`Blas`](crate::Blas) and [`Tlas`](crate::Tlas) need it.
     pub fn ray_query(&self) -> bool {
         self.acceleration_structure_fn.is_some()
     }
@@ -550,11 +561,14 @@ impl Device {
         self.scratch_alignment
     }
 
-    /// How much of the GPU's own memory (its device-local heaps) is in use, by this process and
-    /// others, and how much the driver gives this process before it starts paging. It's what the
-    /// driver reports (`VK_EXT_memory_budget`) as of the frame being recorded, or, for a driver
-    /// that reports none, VMA's estimate: 80% of the heaps and what it allocated itself. An
-    /// allocation that takes usage past the budget may still succeed, slowly.
+    /// How much of the GPU's own memory is in use, and how much the driver gives this process
+    /// before it starts paging.
+    ///
+    /// The GPU's own memory is its device-local heaps. Usage counts this process and others. The
+    /// figures are what the driver reports (`VK_EXT_memory_budget`) as of the frame being
+    /// recorded. For a driver that reports none, they are VMA's estimate: 80% of the heaps, and
+    /// what VMA allocated itself. An allocation that takes usage past the budget may still
+    /// succeed, slowly.
     pub fn memory_budget(&self) -> MemoryBudget {
         let heaps = self.allocator.heap_budgets();
         let mut total = MemoryBudget::default();
@@ -567,25 +581,28 @@ impl Device {
         total
     }
 
-    /// The least a copy to an image moves on the queue that copies textures, as
-    /// `minImageTransferGranularity` has it: a copy's offset and size are multiples of it, in
-    /// texels or compressed blocks, on each axis but where it reaches the image's edge. (1, 1, 1)
-    /// on most queues and on the host, which the host image copy path's textures take; AMD's
-    /// transfer queues have 16 by 16 by 8.
+    /// The least a copy to an image moves on the queue that copies textures
+    /// (`minImageTransferGranularity`).
+    ///
+    /// A copy's offset and size are multiples of it, in texels or compressed blocks, on each axis
+    /// except where the copy reaches the image's edge. It is (1, 1, 1) on most queues and on the
+    /// host. The host image copy path's textures take the host's. AMD's transfer queues have 16
+    /// by 16 by 8.
     pub(crate) fn copy_granularity(&self) -> vk::Extent3D {
         self.copy_granularity
     }
 
-    /// Whether the device can capture its work through RenderDoc: its layer is active on the GPU,
-    /// as in an app run through `renderdoccmd capture`.
+    /// Whether the device can capture its work through RenderDoc. It can if RenderDoc's layer is
+    /// active on the GPU, such as in an app run through `renderdoccmd capture`.
     pub fn can_capture(&self) -> bool {
         self.renderdoc.is_some()
     }
 
-    /// Starts capturing the device's work through RenderDoc, until the capture ends (it writes a
-    /// file) or drops (it discards). Fails with `gpu.no_renderdoc` unless the device
-    /// [can capture](Device::can_capture), and with `gpu.capture_busy` while another capture is
-    /// under way, such as one F12 started.
+    /// Starts capturing the device's work through RenderDoc.
+    ///
+    /// The capture lasts until it ends, which writes a file, or drops, which discards it. Fails
+    /// with `gpu.no_renderdoc` unless the device [can capture](Device::can_capture). Fails with
+    /// `gpu.capture_busy` while another capture is under way, such as one F12 started.
     pub fn start_capture(&self) -> Result<Capture<'_>> {
         let Some(renderdoc) = self.renderdoc else {
             let message = format!(
@@ -597,12 +614,18 @@ impl Device {
         renderdoc.start(self)
     }
 
-    /// Gives the device a pipeline cache, which every pipeline made from then on goes through,
-    /// and returns whether it holds `data`: what [`Device::pipeline_cache`] gave on a device of
-    /// the same GPU and driver, whole. Other data starts it empty, logged at debug if it's another
-    /// GPU's, driver's or engine's, and with a `gpu.pipeline_cache` warning if it's damaged (no
-    /// driver is given damaged data, since drivers needn't survive it) or the driver fails to load
-    /// it, as when out of memory. The warning names `file`, where `data` was read from.
+    /// Gives the device a pipeline cache and returns whether the cache holds `data`.
+    ///
+    /// Every pipeline made from then on goes through the cache. The cache holds `data` only if
+    /// `data` is what [`Device::pipeline_cache`] gave on a device of the same GPU and driver,
+    /// whole. Other data starts the cache empty:
+    ///
+    /// - Data of another GPU, driver or engine is logged at debug.
+    /// - Damaged data gets a `gpu.pipeline_cache` warning. No driver is given damaged data, since
+    ///   drivers needn't survive it.
+    /// - Data the driver fails to load, such as when out of memory, gets the same warning.
+    ///
+    /// The warning names `file`, where `data` was read from.
     ///
     /// # Panics
     ///
@@ -633,8 +656,8 @@ impl Device {
         };
         let make = |data: &[u8]| {
             let info = vk::PipelineCacheCreateInfo::default().initial_data(data);
-            // SAFETY: the device is live, and the data, if any, is what vkGetPipelineCacheData
-            // gave for this GPU and driver, whole, as its header shows.
+            // SAFETY: the device is live. The data, if any, is what vkGetPipelineCacheData gave
+            // for this GPU and driver, whole, as its header shows.
             unsafe { self.raw.create_pipeline_cache(&info, None) }
         };
         let cache = match payload.map(make) {
@@ -670,14 +693,14 @@ impl Device {
         Ok(payload.is_some())
     }
 
-    /// What the device's pipeline cache holds, for [`Device::load_pipeline_cache`] in a later run;
-    /// `None` if it has none.
+    /// What the device's pipeline cache holds, for [`Device::load_pipeline_cache`] in a later run.
+    /// `None` if the device has no cache.
     pub fn pipeline_cache(&self) -> Result<Option<Vec<u8>>> {
         let _zone = gg_core::zone!();
         let Some(&cache) = self.pipeline_cache.get() else {
             return Ok(None);
         };
-        // SAFETY: the cache is live and the device's; reading its data needs no exclusive access.
+        // SAFETY: the cache is live and the device's. Reading its data needs no exclusive access.
         let payload = unsafe { self.raw.get_pipeline_cache_data(cache) }.map_err(vk_failed(
             "vkGetPipelineCacheData",
             format_args!("device {:?}'s pipeline cache", self.name),
@@ -685,15 +708,16 @@ impl Device {
         Ok(Some(pipeline_cache::seal(&self.identity, &payload)))
     }
 
-    /// The pipeline cache pipelines are made through: null until one is loaded. Making pipelines
-    /// through it needs no lock: the device doesn't enable pipeline cache control, without which
-    /// caches are synchronized internally.
+    /// The pipeline cache pipelines are made through, or null until one is loaded.
+    ///
+    /// Making pipelines through it needs no lock. The device doesn't enable pipeline cache
+    /// control, and without it, caches are synchronized internally.
     pub(crate) fn raw_pipeline_cache(&self) -> vk::PipelineCache {
         self.pipeline_cache.get().copied().unwrap_or_default()
     }
 
-    /// The ash device, for code that breaks the safe API's rules on purpose, such as tests that
-    /// check validation catches mistakes. Every call through it is unsafe.
+    /// The ash device, for code that breaks the safe API's rules on purpose. Tests that check
+    /// validation catches mistakes are one such use. Every call through it is unsafe.
     pub fn raw(&self) -> &ash::Device {
         &self.raw
     }
@@ -703,9 +727,10 @@ impl Device {
         self.raw.handle()
     }
 
-    /// Checks that the object `what` names is this device's: `made_by` is the handle of the
-    /// device that made it. Vulkan lets an object be used only with the device that made it, and
-    /// drivers check nothing.
+    /// Checks that this device made the object `what` names.
+    ///
+    /// `made_by` is the handle of the device that made the object. Vulkan lets an object be used
+    /// only with the device that made it, and drivers check nothing.
     ///
     /// # Panics
     ///
@@ -724,7 +749,7 @@ impl Device {
         &self.instance
     }
 
-    /// The GPU's limits, which what's recorded keeps within.
+    /// The GPU's limits. What's recorded keeps within them.
     pub(crate) fn limits(&self) -> &vk::PhysicalDeviceLimits {
         &self.limits
     }
@@ -752,12 +777,12 @@ impl Device {
     }
 
     /// Destroys `resource` once the GPU has finished every frame and every submission of copies
-    /// that may use it: at once if none is running.
+    /// that may use it. If none is running, destroys it at once.
     pub(crate) fn retire(&self, resource: Retired) {
         let mut retirement = self.lock_retirement();
         if let Some(resource) = retirement.retire(resource) {
-            // SAFETY: every frame that began and every submission of copies has finished, and a
-            // resource dropped now can't be used in those after it.
+            // SAFETY: every frame that began and every submission of copies has finished. A
+            // resource dropped now can't be used in the frames and submissions after them.
             unsafe { self.destroy(resource) };
         }
     }
@@ -766,8 +791,8 @@ impl Device {
     ///
     /// # Panics
     ///
-    /// If one does, or one did that began a frame: frame numbers would repeat, and resources
-    /// retired by them would be destroyed while the GPU may still use them.
+    /// If a `Frames` already numbers them, or one that began a frame did. Frame numbers would
+    /// repeat, and resources retired by them would be destroyed while the GPU may still use them.
     pub(crate) fn claim_frames(&self) {
         let mut retirement = self.lock_retirement();
         assert!(
@@ -777,22 +802,24 @@ impl Device {
         retirement.claimed = true;
     }
 
-    /// Notes that the [`Frames`](crate::Frames) that claimed the device's frames is gone. One that
-    /// began none (as one whose making failed) numbered none, so another may claim them.
+    /// Notes that the [`Frames`](crate::Frames) that claimed the device's frames is gone.
+    ///
+    /// A `Frames` that began no frame, such as one whose making failed, numbered none. Another may
+    /// then claim the frames.
     pub(crate) fn release_frames(&self) {
         let mut retirement = self.lock_retirement();
         retirement.claimed &= retirement.begun > 0;
     }
 
     /// Notes that `frame` began recording, so resources retired from now on may be used in it.
-    /// Frames are numbered from 1, by the one [`Frames`](crate::Frames) that claimed them.
+    /// The one [`Frames`](crate::Frames) that claimed the frames numbers them from 1.
     pub(crate) fn frame_begun(&self, frame: u64) {
         self.lock_retirement().begun = frame;
         self.allocator.set_frame(frame as u32);
     }
 
-    /// Notes that the GPU has finished `frame` and those before it, and destroys the resources
-    /// they were the last to use, whose copies have finished too.
+    /// Notes that the GPU has finished `frame` and the frames before it. Destroys the resources
+    /// those frames were the last to use, if the resources' copies have finished too.
     pub(crate) fn frames_finished(&self, frame: u64) {
         let mut retirement = self.lock_retirement();
         retirement.finished = frame;
@@ -800,8 +827,8 @@ impl Device {
     }
 
     /// Notes that submission `transfer` of copies on the transfer queue began recording, so
-    /// resources retired from now on may be used in it. Submissions are numbered from 1, by the
-    /// one [`Frames`](crate::Frames) that makes them.
+    /// resources retired from now on may be used in it. The one [`Frames`](crate::Frames) that
+    /// makes the submissions numbers them from 1.
     pub(crate) fn transfer_begun(&self, transfer: u64) {
         self.lock_retirement().transfer_recording = transfer;
     }
@@ -814,8 +841,10 @@ impl Device {
         retirement.transfer_recording = 0;
     }
 
-    /// Notes that the GPU has finished submission `transfer` of copies and those before it, and
-    /// destroys the resources they were the last to use, whose frames have finished too.
+    /// Notes that the GPU has finished submission `transfer` of copies and the ones before it.
+    ///
+    /// Destroys the resources those submissions were the last to use, if the resources' frames
+    /// have finished too.
     pub(crate) fn transfers_finished(&self, transfer: u64) {
         let mut retirement = self.lock_retirement();
         retirement.transfers_finished = transfer;
@@ -841,7 +870,8 @@ impl Device {
     ///
     /// The GPU must be done with the resource.
     unsafe fn destroy(&self, resource: Retired) {
-        // SAFETY: the caller guarantees it; each resource's parts were made together.
+        // SAFETY: the caller guarantees the GPU is done with it. Each resource's parts were made
+        // together.
         unsafe {
             match resource {
                 Retired::Buffer(buffer, allocation) => {
@@ -890,8 +920,8 @@ impl Device {
         self.timestamp_bits
     }
 
-    /// How many bits of the compute queue's timestamps count; 0 for a queue that writes none, and
-    /// without a compute queue.
+    /// How many bits of the compute queue's timestamps count. It is 0 for a queue that writes
+    /// none, and without a compute queue.
     pub(crate) fn compute_timestamp_bits(&self) -> u32 {
         self.compute_timestamp_bits
     }
@@ -906,20 +936,22 @@ impl Device {
         self.compute.as_ref().map(|queue| queue.family)
     }
 
-    /// The families of the device's queues, each once, which every buffer is shared by.
+    /// The families of the device's queues, each once. Every buffer is shared by them.
     pub(crate) fn families(&self) -> &[u32] {
         &self.families
     }
 
     /// What the GPU's clock reads now, in timestamp ticks, read at once through
-    /// `VK_KHR_calibrated_timestamps`. `None` for a device whose driver can't, or without gg-core's
-    /// `tracy` feature, which alone reads it so. Allocates nothing.
+    /// `VK_KHR_calibrated_timestamps`.
+    ///
+    /// `None` for a device whose driver can't read it so, or without gg-core's `tracy` feature.
+    /// Only that feature reads it so. Allocates nothing.
     pub(crate) fn read_clock(&self) -> Option<u64> {
         let calibrated = self.calibrated.as_ref()?;
         let info = vk::CalibratedTimestampInfoKHR::default().time_domain(vk::TimeDomainKHR::DEVICE);
         let (mut timestamp, mut deviation) = (0, 0);
-        // SAFETY: the device is live with the extension enabled, and the device's own time domain
-        // is one its driver calibrates, as choosing it checked. The pointers are to one info and
+        // SAFETY: the device is live with the extension enabled. Choosing the device checked that
+        // its driver calibrates the device's own time domain. The pointers are to one info and
         // one timestamp, as the count says. ash's wrapper would allocate.
         let read = unsafe {
             (calibrated.fp().get_calibrated_timestamps_khr)(
@@ -933,17 +965,17 @@ impl Device {
         (read == vk::Result::SUCCESS).then_some(timestamp)
     }
 
-    /// The host image copy functions, which a device that uploads by host image copy has.
+    /// The host image copy functions. Only a device that uploads by host image copy has them.
     pub(crate) fn host_image_copy_fn(&self) -> Option<&ext::host_image_copy::Device> {
         self.host_image_copy_fn.as_ref()
     }
 
-    /// The swapchain functions, which a device opened for a surface has.
+    /// The swapchain functions. Only a device opened for a surface has them.
     pub(crate) fn swapchain_fn(&self) -> Option<&khr::swapchain::Device> {
         self.swapchain_fn.as_ref()
     }
 
-    /// Submits `work`, as its errors call it, to the graphics queue.
+    /// Submits work to the graphics queue. Its errors call the work `work`.
     ///
     /// # Safety
     ///
@@ -961,7 +993,7 @@ impl Device {
         ))
     }
 
-    /// Submits `work`, as its errors call it, to the compute queue.
+    /// Submits work to the compute queue. Its errors call the work `work`.
     ///
     /// # Safety
     ///
@@ -986,7 +1018,7 @@ impl Device {
         ))
     }
 
-    /// Submits `work`, as its errors call it, to the transfer queue.
+    /// Submits work to the transfer queue. Its errors call the work `work`.
     ///
     /// # Safety
     ///
@@ -1011,8 +1043,8 @@ impl Device {
         ))
     }
 
-    /// Presents through the graphics queue, which each swapchain checked it can present to.
-    /// Returns whether a swapchain is suboptimal.
+    /// Presents through the graphics queue. Each swapchain checked that it can present to that
+    /// queue. Returns whether a swapchain is suboptimal.
     ///
     /// # Safety
     ///
@@ -1027,7 +1059,9 @@ impl Device {
     }
 
     /// Records commands with `record`, runs them on the graphics queue and waits for them to
-    /// finish, for rare work outside frames, such as reading an image back. The commands and their
+    /// finish.
+    ///
+    /// It is for rare work outside frames, such as reading an image back. The commands and their
     /// errors are named `name`.
     ///
     /// # Safety
@@ -1055,7 +1089,7 @@ impl Device {
                 .command_buffer_count(1);
             let commands_named = format_args!("command buffer {name:?}");
             // SAFETY: the pool is live, and the command buffer is recorded, submitted and waited
-            // on in turn; the caller guarantees what's recorded.
+            // on in turn. The caller guarantees what's recorded.
             unsafe {
                 let commands = self
                     .raw
@@ -1066,7 +1100,7 @@ impl Device {
                 self.raw
                     .begin_command_buffer(commands, &begin_info)
                     .map_err(vk_failed("vkBeginCommandBuffer", commands_named))?;
-                // Once begun, as RenderDoc forgets a command buffer's name as it's begun.
+                // Named once begun: RenderDoc forgets a command buffer's name as it's begun.
                 self.set_name(commands, name);
                 record(commands);
                 self.raw
@@ -1107,7 +1141,7 @@ impl Device {
         }
     }
 
-    /// [`Device::set_name`] with a name that's a C string already, which allocates nothing.
+    /// [`Device::set_name`] with a name that's a C string already. It allocates nothing.
     ///
     /// # Safety
     ///
@@ -1124,7 +1158,7 @@ impl Device {
         let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };
     }
 
-    /// Names `commands`, just begun, again while the device can capture, as RenderDoc forgets a
+    /// Names `commands` again, just begun, while the device can capture. RenderDoc forgets a
     /// command buffer's name as it's begun.
     ///
     /// # Safety
@@ -1137,8 +1171,8 @@ impl Device {
         }
     }
 
-    /// Opens a debug label, which captures and validation messages show around the commands
-    /// recorded inside it.
+    /// Opens a debug label. Captures and validation messages show it around the commands recorded
+    /// inside it.
     ///
     /// # Safety
     ///
@@ -1166,9 +1200,9 @@ impl Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
-        // SAFETY: everything made from the device holds an Arc to it, so only the device, its
-        // allocator, its pipeline cache, its bindless set and retired resources are left; waiting
-        // first lets the GPU finish, and the set and the allocator go before the device they were
+        // SAFETY: everything made from the device holds an Arc to it. So only the device, its
+        // allocator, its pipeline cache, its bindless set and retired resources are left. Waiting
+        // first lets the GPU finish. The set and the allocator go before the device they were
         // made for. Pipelines don't need the cache they were made through.
         unsafe {
             let _ = self.raw.device_wait_idle();
@@ -1188,11 +1222,13 @@ impl Drop for Device {
 
 /// The SPIR-V capabilities a shader may declare on the devices the engine makes.
 ///
-/// They are those Vulkan 1.4 gives without a feature, and those of the features [`Device::new`]
-/// enables on every device, as the Vulkan SDK 1.4.335's vk.xml lists them under
-/// `spirvcapabilities`. They change with those features. A shader that declares another needs a
-/// feature some device hasn't enabled, which validation reports in debug builds and a driver may
-/// crash on in others, as with the engine's own mesh shaders and the fragment shaders behind them.
+/// They are the capabilities Vulkan 1.4 gives without a feature, and those of the features
+/// [`Device::new`] enables on every device. The Vulkan SDK 1.4.335's vk.xml lists them under
+/// `spirvcapabilities`. They change with those features.
+///
+/// A shader that declares another capability needs a feature some device hasn't enabled.
+/// Validation reports that in debug builds, and a driver may crash on it in others. The engine's
+/// own mesh shaders and the fragment shaders behind them are such shaders.
 pub const SHADER_CAPABILITIES: [u32; 17] = [
     0,    // Matrix
     1,    // Shader
@@ -1213,9 +1249,11 @@ pub const SHADER_CAPABILITIES: [u32; 17] = [
     5347, // PhysicalStorageBufferAddresses, by bufferDeviceAddress
 ];
 
-/// The descriptor indexing features that the bindless set needs, which Vulkan 1.4 doesn't
-/// require but every desktop driver has. A device that has `descriptorIndexing` can hold at
-/// least 500,000 update-after-bind sampled images, and as many storage images.
+/// The descriptor indexing features that the bindless set needs.
+///
+/// Vulkan 1.4 doesn't require them, but every desktop driver has them. A device that has
+/// `descriptorIndexing` can hold at least 500,000 update-after-bind sampled images, and as many
+/// storage images.
 fn bindless_features() -> vk::PhysicalDeviceVulkan12Features<'static> {
     vk::PhysicalDeviceVulkan12Features::default()
         .runtime_descriptor_array(true)
@@ -1246,20 +1284,22 @@ fn scratch_alignment(instance: &Instance, physical: vk::PhysicalDevice) -> u64 {
     let mut structures = vk::PhysicalDeviceAccelerationStructurePropertiesKHR::default();
     let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut structures);
     // SAFETY: the physical device came from this instance and has the extension whose properties
-    // these are; they outlive the call.
+    // these are. The properties outlive the call.
     unsafe {
         (instance.raw()).get_physical_device_properties2(physical, &mut properties);
     }
     u64::from(structures.min_acceleration_structure_scratch_offset_alignment)
 }
 
-/// RenderDoc, if its layer is active on the GPU, as the tools active on it report (logged at
-/// debug): the loader lists RenderDoc's layer whether or not it's active, and its library can be
-/// in the process with the layer off.
+/// Returns RenderDoc, if its layer is active on the GPU.
+///
+/// It asks the GPU which tools are active, and logs them at debug. The loader's list of layers
+/// can't tell, because it lists RenderDoc's layer whether or not it's active. RenderDoc's library
+/// can also be in the process with the layer off.
 fn renderdoc_on(instance: &Instance, physical: vk::PhysicalDevice) -> Option<&'static RenderDoc> {
     let raw = instance.raw();
     // SAFETY: the physical device came from this instance and supports Vulkan 1.4, which has the
-    // query; the list has room for as many tools as it counted.
+    // query. The list has room for as many tools as the query counted.
     let tools = unsafe {
         raw.get_physical_device_tool_properties_len(physical)
             .and_then(|len| {
@@ -1295,7 +1335,7 @@ fn shown(file: Option<&Path>) -> Option<String> {
     file.map(|file| file.display().to_string())
 }
 
-/// What a pipeline cache's warning says it was: the file it was read from, if known.
+/// What a pipeline cache's warning calls the cache: the file it was read from, if known.
 fn saved(file: Option<&Path>) -> String {
     match file {
         Some(file) => format!("The pipeline cache saved at {}", file.display()),
@@ -1309,7 +1349,7 @@ mod tests {
 
     use super::*;
 
-    /// The numbers of `resources`, pipelines made of them.
+    /// The numbers of `resources`, which are pipelines made from those numbers.
     fn numbers(resources: impl Iterator<Item = Retired>) -> Vec<u64> {
         let mut numbers: Vec<u64> = resources
             .map(|resource| match resource {
@@ -1321,10 +1361,11 @@ mod tests {
         numbers
     }
 
-    /// A resource dropped while nothing runs goes at once. One dropped while a frame records and
-    /// copies are recording, or were made since the GPU last finished some, waits for both the
-    /// frame and the copies. One dropped with no copies made since the last finished waits for
-    /// the frame alone.
+    /// A resource dropped while nothing runs goes at once.
+    ///
+    /// A resource dropped while a frame records waits for the frame and for copies, if copies are
+    /// recording or were made since the GPU last finished some. A resource dropped with no copies
+    /// made since the last finished waits only for the frame.
     #[test]
     fn a_resource_retires_until_both_its_frames_and_its_copies_have_finished() {
         let pipeline = |n: u64| Retired::Pipeline(vk::Pipeline::from_raw(n));
@@ -1349,9 +1390,9 @@ mod tests {
         assert!(numbers(retirement.sweep()).is_empty(), "submission 3 runs");
         retirement.transfers_finished = 3;
         assert_eq!(numbers(retirement.sweep()), [2, 3]);
-        // With submission 3 finished and none made since, a resource waits for its frame alone;
-        // one dropped while copies are recording again waits for those too, though its frame has
-        // finished.
+        // With submission 3 finished and none made since, a resource waits only for its frame. A
+        // resource dropped while copies are recording again waits for those too, even after its
+        // frame has finished.
         retirement.begun = 6;
         assert!(retirement.retire(pipeline(4)).is_none());
         retirement.transfer_recording = 4;

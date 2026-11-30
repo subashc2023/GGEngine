@@ -1,6 +1,11 @@
-//! Cargo, for `gg`: building a package, the target directory (where games write session files),
-//! what `gg run` and `gg ship` need of a package, and whether a project's game is the package
-//! beside its manifest. Each runs cargo in a given directory, else `gg`'s own.
+//! Cargo, for `gg`.
+//!
+//! - Building a package.
+//! - The target directory, where games write session files.
+//! - What `gg run` and `gg ship` need of a package.
+//! - Whether a project's game is the package beside its manifest.
+//!
+//! Each runs cargo in a given directory, else in `gg`'s own.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -15,7 +20,7 @@ use serde_json::Value;
 
 use crate::{Scope, dx};
 
-/// Cargo, run in `dir`, or `gg`'s own ([`cargo_program`]).
+/// Cargo ([`cargo_program`]), run in `dir`, else in `gg`'s own directory.
 pub(crate) fn cargo(dir: Option<&Path>) -> Command {
     let mut command = Command::new(cargo_program());
     if let Some(dir) = dir {
@@ -78,13 +83,13 @@ pub(crate) fn build(package: &str, args: &[&str], dir: Option<&Path>) -> Result<
     })
 }
 
-/// How many errors a failure gives; an early one often causes the rest, which are counted.
+/// How many errors a failure gives. An early error often causes the rest, so the rest are counted.
 const MOST_ERRORS: usize = 5;
 
 /// The most bytes of each error a failure gives.
 const MOST_ERROR: usize = 2_000;
 
-/// `text` cut to `most` bytes at a character boundary, saying so: a note's message is bounded.
+/// Cuts `text` to `most` bytes at a character boundary, and says so. A note's message is bounded.
 pub(crate) fn fit(text: &str, most: usize) -> String {
     const CUT: &str = "\n\n(cut short: `gg run`'s output holds the rest)";
     if text.len() <= most {
@@ -100,7 +105,7 @@ pub(crate) fn summary(error: &str) -> bool {
 }
 
 /// The first [`MOST_ERRORS`] of `errors`, each [`fit`] to [`MOST_ERROR`], then a count of the
-/// rest: `gg run` repeats it with each call while no game answers.
+/// rest. `gg run` repeats this list with each call while no game answers.
 pub(crate) fn listed_errors(errors: &[String]) -> String {
     let shown = errors
         .iter()
@@ -115,8 +120,11 @@ pub(crate) fn listed_errors(errors: &[String]) -> String {
     listed
 }
 
-/// What a build said: the last executable; `GG_SOURCE`, whether or not cargo ran the build script;
-/// rustc's errors, plain, each once.
+/// What a build said.
+///
+/// - The last executable.
+/// - `GG_SOURCE`, whether or not cargo ran the build script.
+/// - rustc's errors, plain, each once.
 #[derive(Debug, Default, PartialEq)]
 struct Said {
     exe: Option<PathBuf>,
@@ -168,13 +176,15 @@ fn read_messages(lines: impl Iterator<Item = String>, mut show: impl FnMut(&str)
     said
 }
 
-/// The directory cargo builds the workspace into, as cargo would find it from `dir`, once a process
-/// for each directory ([`target_in`]). Where gg can't be sure, `cargo metadata` says: ~24 ms on an
-/// M3 Pro, where `gg status` with no game takes 5.
+/// The directory cargo builds the workspace into, as cargo would find it from `dir`.
+///
+/// It is found once per process for each directory, by [`target_in`]. Where gg can't be sure,
+/// `cargo metadata` says. `cargo metadata` takes ~24 ms on an M3 Pro, while `gg status` with no
+/// game takes 5.
 ///
 /// # Errors
 ///
-/// - `gg.cargo`: cargo can't say, as outside a workspace.
+/// - `gg.cargo`: cargo can't say, for example outside a workspace.
 pub(crate) fn target_dir(dir: Option<&Path>) -> Result<PathBuf, Failure> {
     static FOUND: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
     let found = || FOUND.lock().unwrap_or_else(PoisonError::into_inner);
@@ -194,11 +204,16 @@ pub(crate) fn target_dir(dir: Option<&Path>) -> Result<PathBuf, Failure> {
     Ok(target)
 }
 
-/// Where cargo run in `dir`, a full path, builds, as cargo decides: `CARGO_TARGET_DIR`, else
-/// `CARGO_BUILD_TARGET_DIR`, else the `build.target-dir` of the nearest config from `dir` up, then
-/// of cargo's home's, else `target` in the workspace's root ([`root`]). `var` reads the
-/// environment. `None` where gg can't be sure: a config or manifest that doesn't read, both
-/// `config` and `config.toml` in one place, a config that includes others, or no home.
+/// Where cargo run in `dir` builds, decided the way cargo decides it.
+///
+/// `dir` is a full path, and `var` reads the environment. The first of these that's set wins:
+/// - `CARGO_TARGET_DIR`.
+/// - `CARGO_BUILD_TARGET_DIR`.
+/// - The `build.target-dir` of the nearest config from `dir` up, then of cargo's home's config.
+/// - `target` in the workspace's root ([`root`]).
+///
+/// Returns `None` where gg can't be sure: a config or manifest that doesn't read, both `config`
+/// and `config.toml` in one place, a config that includes others, or no home.
 fn target_in(dir: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"] {
         if let Some(target) = var(name).filter(|target| !target.is_empty()) {
@@ -218,8 +233,10 @@ fn target_in(dir: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathB
     root(dir, &home).map(|root| root.join("target"))
 }
 
-/// The `build.target-dir` the config in `dir`, a `.cargo`, sets, from the directory holding
-/// `dir`: `Some(None)` where it sets none or there's none. `None` where gg can't be sure.
+/// The `build.target-dir` that the config in `dir` sets, resolved from the directory holding `dir`.
+///
+/// `dir` is a `.cargo` directory. Returns `Some(None)` where the config sets none or there's no
+/// config, and `None` where gg can't be sure.
 fn configured(dir: &Path) -> Option<Option<PathBuf>> {
     let text = match (read(&dir.join("config.toml"))?, read(&dir.join("config"))?) {
         (Some(_), Some(_)) => return None,
@@ -239,10 +256,16 @@ fn configured(dir: &Path) -> Option<Option<PathBuf>> {
     }
 }
 
-/// The workspace's root, as cargo's `find_root` finds it from `dir`: the nearest manifest's
-/// directory if it's a workspace's root, or the root it names (`package.workspace`); else the
-/// nearest directory above whose workspace doesn't exclude it, short of cargo's `home`; else its
-/// own. `None` where a manifest doesn't read, or the package is under `home`, as a registry's is.
+/// The workspace's root, found from `dir` the way cargo's `find_root` finds it.
+///
+/// - The nearest manifest's directory, if it's a workspace's root.
+/// - Else the root that manifest names (`package.workspace`).
+/// - Else the nearest directory above whose workspace doesn't exclude the package, short of cargo's
+///   `home`.
+/// - Else the package's own directory.
+///
+/// Returns `None` where a manifest doesn't read, or where the package is under `home`, for example
+/// a registry's package.
 fn root(dir: &Path, home: &Path) -> Option<PathBuf> {
     let mut nearest = None;
     for dir in dir.ancestors() {
@@ -279,9 +302,10 @@ fn root(dir: &Path, home: &Path) -> Option<PathBuf> {
     Some(package.to_owned())
 }
 
-/// Whether `workspace`, the table of the manifest in `root`, excludes the package in `package`, as
-/// cargo's `is_excluded` tells: under a path of its `exclude`, and under none of its `members` as
-/// written.
+/// Whether `workspace` excludes the package in `package`, the way cargo's `is_excluded` decides.
+///
+/// `workspace` is the table of the manifest in `root`. The package is excluded if it's under a path
+/// of the table's `exclude`, and under none of its `members` as written.
 fn excluded(workspace: &toml_edit::Item, root: &Path, package: &Path) -> Option<bool> {
     let under = |key: &str| -> Option<bool> {
         let Some(paths) = workspace.get(key) else {
@@ -310,7 +334,7 @@ fn read(path: &Path) -> Option<Option<String>> {
 ///
 /// # Errors
 ///
-/// - `gg.cargo`: cargo can't say, as outside a workspace.
+/// - `gg.cargo`: cargo can't say, for example outside a workspace.
 pub(crate) fn metadata(deps: bool, dir: Option<&Path>) -> Result<Value, Failure> {
     let failed = |what: String| Failure::new("gg.cargo", what);
     let mut command = cargo(dir);
@@ -357,9 +381,11 @@ pub(crate) struct Package {
     pub(crate) deps: Vec<PathBuf>,
     /// The release of subsecond its binary depends on, if any.
     pub(crate) subsecond: Option<String>,
-    /// The engine checkout its binary builds with: two directories above gg-engine's manifest
-    /// (its crates are in `crates/`), so the engine's workspace root or a checkout outside it, by
-    /// path or cargo's of a git revision.
+    /// The engine checkout its binary builds with.
+    ///
+    /// It is two directories above gg-engine's manifest, because the engine's crates are in
+    /// `crates/`. So it is the engine's workspace root, or a checkout outside it: one by path, or
+    /// cargo's checkout of a git revision.
     pub(crate) engine: Option<PathBuf>,
     /// The workspace's root directory, and the directory cargo builds it into.
     pub(crate) root: PathBuf,
@@ -371,24 +397,24 @@ pub(crate) struct Package {
 /// # Errors
 ///
 /// - `gg.cargo`: cargo can't say.
-/// - As [`package_in`] does.
+/// - See [`package_in`].
 pub(crate) fn package(name: &str, dir: Option<&Path>) -> Result<Package, Failure> {
     package_in(&metadata(true, dir)?, name)
 }
 
-/// Checks that `scope`'s game is the package beside the project's manifest: a copied manifest
-/// fails.
+/// Checks that `scope`'s game is the package beside the project's manifest. A copied manifest
+/// fails the check.
 ///
 /// # Errors
 ///
-/// - `gg.project`: it isn't, naming both.
+/// - `gg.project`: the game isn't that package. The message names both.
 /// - `gg.cargo`: cargo can't say.
 pub(crate) fn check_project(scope: &Scope) -> Result<(), Failure> {
     beside(&metadata(false, Some(scope.dir()))?, scope)
 }
 
-/// [`check_project`] on `metadata`, comparing canonical directories, as the project's may be named
-/// otherwise.
+/// [`check_project`] on `metadata`. It compares canonical directories, because the project's
+/// directory may be named in another form.
 fn beside(metadata: &Value, scope: &Scope) -> Result<(), Failure> {
     let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let game = scope.game.as_str();
@@ -411,7 +437,7 @@ fn beside(metadata: &Value, scope: &Scope) -> Result<(), Failure> {
     Err(Failure::new("gg.project", message))
 }
 
-/// Package `name` of `metadata`, which has the dependencies.
+/// Package `name` of `metadata`. `metadata` has the dependencies.
 ///
 /// # Errors
 ///
@@ -520,8 +546,8 @@ mod tests {
 
     use super::*;
 
-    /// A build's messages give its executable, source and errors, each once and plain; every
-    /// rustc message, warnings too, is shown.
+    /// A build's messages give its executable, source and errors, each once and plain. Every
+    /// rustc message is shown, warnings included.
     #[test]
     fn a_builds_messages_give_its_executable_source_and_errors() {
         let error = |text: &str| json!({"reason": "compiler-message", "message": {"level": "error", "rendered": text}});
@@ -570,8 +596,8 @@ mod tests {
         assert!(long.len() <= MOST_ERROR && long.ends_with("holds the rest)"));
     }
 
-    /// The target directory is found as cargo finds it: by the environment, then the nearest
-    /// config, then the workspace's root, whose members and exclusions count.
+    /// The target directory is found the way cargo finds it: by the environment, then the nearest
+    /// config, then the workspace's root. The root's members and exclusions count.
     #[test]
     fn the_target_directory_is_where_cargo_builds() {
         let root = std::env::temp_dir().join(format!("gg-target-{}", std::process::id()));
@@ -604,7 +630,7 @@ mod tests {
             found("w/pointed"),
             Some(root.join("w/pointed/../game/target"))
         );
-        // The nearest config's, from the directory above its `.cargo`; then the home's.
+        // The nearest config's, resolved from the directory above its `.cargo`. Then the home's.
         let shared = root.join("shared");
         let config = format!("build.target-dir = '{}'\n", shared.display());
         write("home/.cargo/config.toml", &config);
@@ -622,7 +648,7 @@ mod tests {
             name => var(name),
         };
         assert_eq!(target_in(&root.join("w"), &env), Some(root.join("w/built")));
-        // Where gg can't be sure: cargo says.
+        // Where gg can't be sure, cargo says.
         write("w/game/.cargo/config", "");
         assert_eq!(found("w/game"), None, "both names");
         write("w/apart/.cargo/config.toml", "include = \"more.toml\"\n");
@@ -727,7 +753,7 @@ mod tests {
             Some(Path::new("/w/game/build.rs"))
         );
         assert!(!game.library);
-        // Not the tool its tests use, nor subsecond (not a member).
+        // Not the tool its tests use, and not subsecond, which isn't a member.
         let deps = [Path::new("/w/engine"), Path::new("/w/macros")];
         assert_eq!(game.deps, deps);
         assert_eq!(game.subsecond.as_deref(), Some("0.7.2"));

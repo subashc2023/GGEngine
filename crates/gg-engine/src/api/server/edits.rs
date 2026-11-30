@@ -18,7 +18,7 @@ use crate::layer::{Offered, Stack};
 use crate::reflect::{self, Ident, Type};
 use crate::{Context, Entity, EntityId, Font, Model, Prefab, Texture, World};
 
-/// The request of an edit or patch offered to a lockstep session, which its answer reads.
+/// The request of an edit or patch offered to a lockstep session. The request's answer reads it.
 pub(super) enum Offer {
     Apply,
     Step {
@@ -34,7 +34,7 @@ pub(super) enum Offer {
 
 impl Api {
     /// Answers `reply` now if the edit applied (`ticks` is the next tick). In a lockstep session,
-    /// keeps it until the tick it applies before.
+    /// keeps `reply` until the tick the edit applies before.
     pub(super) fn answer_offered(
         &mut self,
         reply: Reply,
@@ -88,8 +88,8 @@ pub(super) fn answer_done(reply: Reply, offer: &Offer, ticks: u64, done: Result<
 /// - in a game run from its package, which reads no file under its root;
 /// - in a networked game, whose files would part from its peers', like `scene`'s `save`.
 ///
-/// While a copy plays, the link passes through to the world as edited, which the prefab is saved
-/// from where it has `id`.
+/// While a copy plays, the link passes through to the world as edited. The prefab is saved from
+/// the world as edited where that world has `id`.
 pub(super) fn save_prefab(
     cx: &mut Context,
     stack: &Stack,
@@ -110,8 +110,10 @@ pub(super) fn save_prefab(
     cx.save_prefab(id, path.as_deref())
 }
 
-/// The unloaded textures, models, fonts and prefabs that `given`'s values name, read like
-/// [`operations`] in `world`: to load before the edit is read.
+/// The unloaded textures, models, fonts and prefabs that `given`'s values name, to load before the
+/// edit is read.
+///
+/// The values are read like [`operations`] reads them in `world`.
 pub(super) fn assets_named(world: &World, given: &[gg_api::Operation]) -> Vec<Asset<String>> {
     let gathering = Gathering {
         world,
@@ -121,8 +123,10 @@ pub(super) fn assets_named(world: &World, given: &[gg_api::Operation]) -> Vec<As
     gathering.missing.into_inner()
 }
 
-/// Reads values like `world`, but keeps the names of unloaded textures, models, fonts and prefabs,
-/// reading on as if each were the white texture or the first model, font or prefab.
+/// Reads values like `world`, and keeps the names of unloaded textures, models, fonts and prefabs.
+///
+/// It reads on as if each unloaded asset were the white texture or the first model, font or
+/// prefab.
 struct Gathering<'w> {
     world: &'w World,
     missing: RefCell<Vec<Asset<String>>>,
@@ -200,14 +204,14 @@ impl json::Names for Gathering<'_> {
     }
 }
 
-/// `given`'s operations, values read by `world`'s component and field types ([`json::read`] with
-/// `names`).
+/// `given`'s operations, with values read by `world`'s component and field types
+/// ([`json::read`] with `names`).
 ///
 /// Fails, naming the operation, with:
 ///
 /// - `ecs.bad_id`: an invalid ID for a new entity;
 /// - `ecs.no_entity` or `ecs.ambiguous_name`: a name ([`Subject::resolve`]);
-/// - `reflect.unknown_type`: an unregistered component type, and likewise a path to a missing field;
+/// - `reflect.unknown_type`: an unregistered component type, or a path to a missing field;
 /// - what `json::read` fails with, for a value.
 pub(super) fn operations(
     world: &World,
@@ -239,9 +243,10 @@ pub(super) fn operations(
     Ok(operations.into_iter().flatten().collect())
 }
 
-/// The operations of an `in_place` `reparent` of `id` under `parent`, found by
-/// [`World::reparent_in_place`] as the request comes. Outside a lockstep session the edit applies
-/// at once.
+/// The operations of an `in_place` `reparent` of `id` under `parent`.
+///
+/// [`World::reparent_in_place`] finds them as the request comes. Outside a lockstep session the
+/// edit applies at once.
 fn reparent_in_place(world: &World, id: &str, parent: Option<&str>) -> Result<Vec<Operation>> {
     let parent = parent.map(|parent| Subject::of(parent).resolve(world));
     let parent = parent.transpose()?;
@@ -255,7 +260,8 @@ fn operation_of(
 ) -> Result<Operation> {
     use gg_api::Operation as Given;
 
-    // An entity as a request names it, by ID or name; `fresh` is the ID a new entity is to have.
+    // `id` resolves an entity as a request names it, by ID or name. `fresh` is the ID a new
+    // entity is to have.
     let id = |text: &str| Subject::of(text).resolve(world);
     let fresh = |text: &str| text.parse::<EntityId>();
     let maybe = |text: Option<String>| text.as_deref().map(id).transpose();
@@ -347,7 +353,7 @@ fn operation_of(
     })
 }
 
-/// `operations` in words, as an edit is reported.
+/// `operations` in words, the way an edit is reported.
 pub(super) fn words(operations: &[Operation]) -> Vec<String> {
     operations.iter().map(ToString::to_string).collect()
 }

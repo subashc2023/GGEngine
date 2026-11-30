@@ -1,7 +1,8 @@
-//! Prefabs' instances in a world: the entities spawned under each [`PrefabRoot`]. Their IDs mix
-//! from the root's, so its ID gives them wherever it's loaded, made or restored. Also which
-//! entities an instance gives, what its prefab gives each, and, in development builds, what they
-//! take as the prefab's file changes.
+//! Prefabs' instances in a world: the entities spawned under each [`PrefabRoot`].
+//!
+//! Their IDs mix from the root's, so the root's ID gives them wherever it's loaded, made or
+//! restored. This module also says which entities an instance gives and what its prefab gives
+//! each. In development builds, it also says what they take as the prefab's file changes.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -23,9 +24,10 @@ pub(super) struct Instance {
 }
 
 impl Instance {
-    /// Part `part`'s `component` as the prefab gives it, in a one-row column. References to the
-    /// prefab's entities point to the instance's in `world`, or to none if not alive. `None` if
-    /// the prefab gives none.
+    /// Part `part`'s `component` as the prefab gives it, in a one-row column.
+    ///
+    /// References to the prefab's entities point to the instance's in `world`, or to none if not
+    /// alive. `None` if the prefab gives no such component.
     pub(super) fn column(
         &self,
         world: &World,
@@ -53,7 +55,7 @@ impl Instance {
         Some(column.value(0))
     }
 
-    /// The component types the prefab gives part `part`, but not the root's `Transform`, which is
+    /// The component types the prefab gives part `part`, except the root's `Transform`, which is
     /// the instance's own.
     pub(super) fn components(&self, world: &World, part: usize) -> Vec<ComponentId> {
         let transform = world.component::<Transform>();
@@ -77,8 +79,9 @@ impl Instance {
     }
 }
 
-/// The entities instances give in part of a world, by ID, with instance and part: each by the
-/// outermost instance giving it, as the prefabs inside it do.
+/// The entities instances give in part of a world, by ID, with instance and part.
+///
+/// Each entity goes by the outermost instance giving it, like the prefabs inside it do.
 #[derive(Default)]
 pub(super) struct Claims {
     pub(super) instances: Vec<(Entity, Instance)>,
@@ -106,12 +109,13 @@ impl Claims {
 
 /// What of an instance's entity differs from its prefab, per [`World::overrides`]:
 ///
-/// - the outermost instance whose prefab gives it, by root and prefab; for an instance's root
-///   no instance gives, its own;
-/// - each differing prefab component in table order, with the differing field names for a struct
-///   of named fields, as a scene saves them, else `""` for the whole component;
-/// - each component the prefab doesn't give it, which a scene saves whole, except the
-///   instance's own (a root's `Transform` and `PrefabRoot`, a `Parent`) and wholly opaque ones,
+/// - the outermost instance whose prefab gives it, by root and prefab. For an instance's root
+///   that no instance gives, its own instance;
+/// - each differing prefab component in table order. A struct of named fields comes with the
+///   differing field names, like a scene saves them; other components come with `""` for the
+///   whole component;
+/// - each component the prefab doesn't give it, which a scene saves whole. It leaves out the
+///   instance's own (a root's `Transform` and `PrefabRoot`, a `Parent`), and wholly opaque ones,
 ///   which scenes don't save.
 #[cfg(feature = "dev")]
 #[derive(Clone, Debug, PartialEq)]
@@ -122,8 +126,9 @@ pub(crate) struct Overrides {
     pub(crate) added: Vec<String>,
 }
 
-/// What instances take as their prefab's file changes, per [`World::refits`]: each outermost
-/// instance as the prefab gave it and gives it now.
+/// What instances take as their prefab's file changes, per [`World::refits`].
+///
+/// It holds each outermost instance as the prefab gave it and as it gives it now.
 #[cfg(feature = "dev")]
 pub(crate) struct Refits {
     /// The serial of the only world that takes it.
@@ -139,7 +144,7 @@ impl World {
             "a prefab spawns into a world that shares the assets of the context that added it"
         );
         let template = Expanding::default().template(self, prefab)?;
-        // Drawn until its entities' IDs are free too, as a model's are.
+        // Drawn until its entities' IDs are free too, like a model's.
         let (id, ids) = loop {
             let id = self.stream.draw();
             let ids = template.ids(id).ok();
@@ -165,7 +170,7 @@ impl World {
     }
 
     /// The instance rooted at live `root`, of its [`PrefabRoot`]'s prefab, with the template
-    /// `expanding` makes; `None` without one.
+    /// `expanding` makes. `None` if `root` has no `PrefabRoot`.
     ///
     /// Fails like [`Expanding::template`], and with `ecs.bad_id` for the one ID an entity of it
     /// mixes to zero.
@@ -182,8 +187,9 @@ impl World {
         Ok(Some(Instance { template, ids }))
     }
 
-    /// What instances in live `tops`' subtrees give, each by the outermost; a parent's instance
-    /// comes before its children's.
+    /// What instances in live `tops`' subtrees give, each entity by the outermost instance.
+    ///
+    /// A parent's instance comes before its children's.
     ///
     /// Fails like [`instance`](Self::instance).
     pub(super) fn claims(&self, tops: &[Entity], expanding: &mut Expanding) -> Result<Claims> {
@@ -203,7 +209,7 @@ impl World {
     }
 
     /// The outermost instance whose prefab gives live `entity`, with its root and the entity's
-    /// template part. `None` if none does, as for an instance's root.
+    /// template part. `None` if no instance's prefab gives it, as for an instance's root.
     ///
     /// Fails like [`instance`](Self::instance), for an ancestor's instance.
     pub(super) fn claimer(
@@ -234,9 +240,10 @@ impl World {
         Ok(None)
     }
 
-    /// The entity tools change in place of live `entity`: the root of its model or outermost
-    /// instance, in turn; `entity` itself if neither. An instance whose template doesn't load
-    /// gives none.
+    /// The entity tools change in place of live `entity`.
+    ///
+    /// That is the root of its model or of its outermost instance, in turn, or `entity` itself if
+    /// it has neither. An instance whose template doesn't load gives none.
     #[cfg(feature = "dev")]
     pub(crate) fn owner(&self, entity: Entity) -> Entity {
         let mut at = self.node_root(entity);
@@ -248,7 +255,7 @@ impl World {
     }
 
     /// Fails with `ecs.prefab_entity` if an instance's prefab gives live `entity` (per
-    /// [`claimer`](Self::claimer)): tools can't delete or move it out of its instance.
+    /// [`claimer`](Self::claimer)), because tools can't delete or move it out of its instance.
     pub(super) fn not_a_prefabs(&self, entity: Entity) -> Result<()> {
         let Some((root, _, _)) = self.claimer(entity, &mut Expanding::default())? else {
             return Ok(());
@@ -275,9 +282,13 @@ impl World {
         )
     }
 
-    /// `entity`'s `component` at `path` as its prefab has it: for an instance's root the prefab
-    /// root's, but its `Transform`; for a given entity as the outermost instance's prefab gives
-    /// it, with the prefabs inside. References to the prefab's entities point to the instance's.
+    /// `entity`'s `component` at `path` as its prefab has it.
+    ///
+    /// - For an instance's root, it is the prefab root's, except its `Transform`.
+    /// - For a given entity, it is what the outermost instance's prefab gives it, with the prefabs
+    ///   inside.
+    ///
+    /// References to the prefab's entities point to the instance's.
     ///
     /// Fails:
     ///
@@ -333,7 +344,9 @@ impl World {
     }
 
     /// What of live `entity` differs from its prefab, per [`Overrides`] and a scene save's
-    /// comparison; `None` for an entity no instance gives that's no instance's root.
+    /// comparison.
+    ///
+    /// `None` for an entity that no instance gives and that is no instance's root.
     ///
     /// Fails like [`claimer`](Self::claimer), as for a prefab whose text no longer loads.
     #[cfg(feature = "dev")]
@@ -404,9 +417,10 @@ impl World {
         matches!(shape, Shape::Struct { tuple: false, .. })
     }
 
-    /// Links live `root` to `prefab` ([`Operation::Link`](super::Operation::Link)): gives it a
-    /// [`PrefabRoot`], spawning nothing. Its subtree already holds the prefab's entities under
-    /// the IDs the instance mixes, as an unlink or a save as a prefab left them.
+    /// Links live `root` to `prefab` ([`Operation::Link`](super::Operation::Link)).
+    ///
+    /// It gives `root` a [`PrefabRoot`] and spawns nothing. The subtree already holds the prefab's
+    /// entities under the IDs the instance mixes, as an unlink or a save as a prefab left them.
     ///
     /// Fails, changing nothing:
     ///
@@ -433,15 +447,16 @@ impl World {
         Ok(())
     }
 
-    /// Fails unless live `root`'s subtree holds what an instance of `template`'s prefab gives
-    /// (messages name it `prefab`), so linking spawns nothing:
+    /// Fails unless live `root`'s subtree holds what an instance of `template`'s prefab gives.
+    ///
+    /// Passing means linking spawns nothing. Messages name the prefab `prefab`. Failures:
     ///
     /// - `ecs.bad_id` for the one ID an entity mixes to zero;
     /// - `ecs.prefab_missing` for a given entity that isn't alive, or lacks a component given it
     ///   (the root too);
     /// - `ecs.prefab_parent` for a given entity not under its prefab parent;
-    /// - `ecs.prefab_entity` for one with a `PrefabRoot` the prefab doesn't give it, which a scene
-    ///   saves and a load refuses.
+    /// - `ecs.prefab_entity` for a given entity with a `PrefabRoot` the prefab doesn't give it. A
+    ///   scene saves such an entity and a load refuses it.
     pub(super) fn linkable(
         &self,
         root: Entity,
@@ -494,11 +509,15 @@ impl World {
         Ok(())
     }
 
-    /// Gives live `root` (which has `instance`'s ID and `PrefabRoot`) the prefab root's other
-    /// components, but not its `Transform`, and spawns the prefab's other entities under it with
-    /// `instance`'s IDs, which no living entity has. Children spawn in ID order, as a scene's
-    /// load does, with references retargeted to the instance's, and models' nodes. Returns the
-    /// component types given the root and the IDs of the spawned children.
+    /// Fills in `instance` at live `root`, which has `instance`'s ID and `PrefabRoot`.
+    ///
+    /// - Gives `root` the prefab root's other components, except its `Transform`.
+    /// - Spawns the prefab's other entities under it with `instance`'s IDs, which no living entity
+    ///   has. Children spawn in ID order, like a scene's load, with references retargeted to the
+    ///   instance's.
+    /// - Spawns models' nodes.
+    ///
+    /// Returns the component types given the root and the IDs of the spawned children.
     pub(super) fn spawn_instance(
         &mut self,
         root: Entity,
@@ -571,11 +590,13 @@ impl World {
     }
 
     /// What each instance takes when `prefab`'s file holds `text` in place of what it held, for
-    /// [`refit_prefab`](Self::refit_prefab): each outermost instance as the prefab gave it and
-    /// gives it now. A context checks every world takes the text before any does.
+    /// [`refit_prefab`](Self::refit_prefab).
     ///
-    /// Fails like [`Expanding::template`] for the prefab as it was or as `text` holds it:
-    /// `scene.prefab_cycle` for a text that links the prefab itself.
+    /// It holds each outermost instance as the prefab gave it and as it gives it now. A context
+    /// checks that every world takes the text before any world does.
+    ///
+    /// Fails like [`Expanding::template`] for the prefab as it was or as `text` holds it. An
+    /// example is `scene.prefab_cycle` for a text that links the prefab itself.
     #[cfg(feature = "dev")]
     pub(crate) fn refits(&self, prefab: Prefab, text: &Arc<str>) -> Result<Refits> {
         let _zone = gg_core::zone!();
@@ -607,16 +628,17 @@ impl World {
     /// Has each instance take what its prefab's file holds now, per `refits` from
     /// [`refits`](Self::refits) in this world:
     ///
-    /// - a field still as the prefab gave it takes the new value; a differing one is kept;
-    /// - a newly given component is added; a no-longer-given one is removed where it's as given;
-    /// - a newly given entity is spawned under its parent; a no-longer-given one is despawned
+    /// - a field still as the prefab gave it takes the new value. A differing field is kept;
+    /// - a newly given component is added. A component no longer given is removed where it's as
+    ///   given;
+    /// - a newly given entity is spawned under its parent. An entity no longer given is despawned
     ///   with what's under it, under their IDs;
     /// - an entity still under its old prefab parent moves under the new one before the old
     ///   parent goes, so it doesn't go with it;
     /// - models' nodes follow their roots' models.
     ///
-    /// Instances inside others' prefabs take it through the outermost, and so do those of other
-    /// prefabs linking it.
+    /// Instances inside others' prefabs take it through the outermost instance. So do instances
+    /// of other prefabs linking it.
     ///
     /// # Panics
     ///
@@ -634,9 +656,11 @@ impl World {
     }
 
     /// The outermost instances in live `root`'s subtree (per [`claims`](Self::claims)), by root
-    /// ID with template. An operation that takes them out keeps these, so
-    /// [`refit_kept`](Self::refit_kept) can apply the prefab's file changes once an undo or redo
-    /// puts them back. An instance whose template doesn't load gives none.
+    /// ID with template.
+    ///
+    /// An operation that takes them out keeps these. Then [`refit_kept`](Self::refit_kept) can
+    /// apply the prefab's file changes once an undo or redo puts them back. An instance whose
+    /// template doesn't load gives none.
     #[cfg(feature = "dev")]
     pub(super) fn kept_instances(&self, root: Entity) -> Vec<(EntityId, Rc<Template>)> {
         let claims = self.claims(&[root], &mut Expanding::default());
@@ -646,10 +670,12 @@ impl World {
         kept.collect()
     }
 
-    /// Has each instance in `kept` ([`kept_instances`](Self::kept_instances), put back by an undo
-    /// or redo) take what its prefab gives now in place of then, like
-    /// [`refit_prefab`](Self::refit_prefab). Skipped: an instance gone with one refitted before
-    /// it, and one whose template doesn't load now, which a save then refuses.
+    /// Has each instance in `kept` take what its prefab gives now in place of then, like
+    /// [`refit_prefab`](Self::refit_prefab).
+    ///
+    /// `kept` comes from [`kept_instances`](Self::kept_instances), put back by an undo or redo. It
+    /// skips an instance gone with one refitted before it. It also skips one whose template
+    /// doesn't load now, which a save then refuses.
     #[cfg(feature = "dev")]
     pub(super) fn refit_kept(&mut self, kept: &[(EntityId, Rc<Template>)]) {
         let mut now = Expanding::default();
@@ -685,7 +711,7 @@ impl World {
             .map(|(part, &id)| (id, part))
             .collect();
         let new_parts: HashSet<EntityId> = new.ids.iter().copied().collect();
-        // Each part after its parent, so a parent is placed before it's asked of.
+        // Each part comes after its parent, so a parent is placed before it's asked about.
         let downward = new.template.downward();
         // Parts the prefab gives now that no living entity has, under a parent that's alive or
         // comes with them.
@@ -701,8 +727,8 @@ impl World {
         if fresh.contains(&true) {
             self.spawn_fresh(new, &fresh);
         }
-        // Moved, under parents alive or just come, before those the prefab gives no more go, so
-        // none goes with them.
+        // Entities move under parents alive or just spawned. They move before the entities the
+        // prefab no longer gives go, so none goes with them.
         for &part in &downward[1..] {
             let id = new.ids[part];
             let (Some(&was), Some(entity)) = (old_parts.get(&id), self.entity(id)) else {
@@ -780,7 +806,7 @@ impl World {
                     _ => Vec::new(),
                 };
                 for (path, value) in changed {
-                    // A nested instance's link too; the outer instance's refit spawns and
+                    // Writes a nested instance's link too. The outer instance's refit spawns and
                     // despawns its entities itself.
                     let set = self.write_field(entity, &name, &path, &value, true);
                     set.expect("a prefab's value, which loaded, sets");
@@ -956,9 +982,12 @@ mod tests {
     #[derive(Clone, Debug, PartialEq, crate::Component)]
     struct Tether(Entity);
 
-    /// A save leaves out a component naming a despawned entity outside an `Option` or a list, but
-    /// can't leave out one an instance's prefab gives: the prefab's would load in its place. An
-    /// entity the instance gives, left differing in nothing else, saves nothing.
+    /// A save refuses a component naming a gone entity where an instance's prefab gives the
+    /// component.
+    ///
+    /// A save leaves out a component naming a despawned entity outside an `Option` or a list. It
+    /// can't leave out one an instance's prefab gives, because the prefab's would load in its
+    /// place. An entity the instance gives, left differing in nothing else, saves nothing.
     #[test]
     fn a_save_refuses_a_component_naming_a_gone_entity_that_a_prefab_gives() {
         // A pole tied to its top.
@@ -990,10 +1019,11 @@ mod tests {
         assert_eq!(told, [(top, dead)]);
     }
 
-    /// An instance's root takes its prefab root's components but its own transform; the prefab's
-    /// other entities spawn under it with IDs mixed from its. A scene saves each instance as its
-    /// root, link, transform and other differences, field by field, plus any given entity that
-    /// differs. It loads to the same world and saves to the same bytes.
+    /// An instance's root takes its prefab root's components, except its own transform.
+    ///
+    /// The prefab's other entities spawn under it with IDs mixed from the root's. A scene saves
+    /// each instance as its root, link, transform and other differences, field by field, plus any
+    /// given entity that differs. It loads to the same world and saves to the same bytes.
     #[test]
     fn a_scene_saves_what_an_instance_has_otherwise_than_its_prefab() {
         let (mut cx, [lamp]) = with([("lamp.prefab", LAMP)]);
@@ -1120,7 +1150,7 @@ mod tests {
         );
         assert_eq!(world.get::<PrefabRoot>(roots[0]), Some(&PrefabRoot(lamp)));
         assert_eq!(world.save_scene(&roots).expect("saved"), text);
-        // Nor does a root's own transform take what it leaves out from the prefab root's.
+        // A root's own transform doesn't take what it leaves out from the prefab root's either.
         let placed = text.replace("0000000000000100", "0000000000000200").replace(
             "            PrefabRoot: (\"lamp.prefab\"),\n",
             "            PrefabRoot: (\"lamp.prefab\"),\n            Transform: (\n                \
@@ -1139,9 +1169,11 @@ mod tests {
         assert_eq!(error.code(), "scene.prefab_missing", "{error:#}");
     }
 
-    /// An instance inside a prefab spawns under the outer instance, its IDs mixed again from its
-    /// own root's, with what the outer prefab gives it. A scene saves the outer root alone, plus
-    /// any differing inner entity under its mixed ID.
+    /// An instance inside a prefab spawns under the outer instance, with what the outer prefab
+    /// gives it.
+    ///
+    /// Its IDs are mixed again from its own root's. A scene saves only the outer root, plus any
+    /// differing inner entity under its mixed ID.
     #[test]
     fn a_prefabs_instances_nest() {
         let post = post();
@@ -1191,10 +1223,12 @@ mod tests {
         );
     }
 
-    /// Overrides are found as a scene save finds them, by the outermost instance giving the
-    /// entity: named-field structs field by field, other types whole, plus added components. A
-    /// root's transform is its own; a child of its own under an instance's entity, or an entity
-    /// of no instance, has none.
+    /// Overrides are found like a scene save finds them, by the outermost instance giving the
+    /// entity.
+    ///
+    /// Named-field structs are compared field by field, other types whole, plus added components.
+    /// A root's transform is its own. A child of its own under an instance's entity, or an entity
+    /// of no instance, has no overrides.
     #[cfg(feature = "dev")]
     #[test]
     fn overrides_say_what_an_instances_entities_change() {
@@ -1268,10 +1302,11 @@ mod tests {
         assert_eq!(world.overrides(plain).expect("no instance's"), None);
     }
 
-    /// A link gives a root whose subtree holds what its prefab gives, under the IDs its instance
-    /// mixes, its `PrefabRoot` back, spawning nothing, as an unlink's undo does: the world as it
-    /// was, each entity under its handle. Refused for a root already linked, an entity an
-    /// instance gives, and a subtree that differs from what its prefab gives.
+    /// A link gives a root its `PrefabRoot` back and spawns nothing, like an unlink's undo.
+    ///
+    /// The root's subtree holds what its prefab gives, under the IDs its instance mixes. The world
+    /// is as it was, each entity under its handle. A link is refused for a root already linked,
+    /// an entity an instance gives, and a subtree that differs from what its prefab gives.
     #[test]
     fn an_unlinked_instance_links_again_as_it_was() {
         let (mut cx, [lamp]) = with([("lamp.prefab", LAMP)]);
@@ -1323,13 +1358,15 @@ mod tests {
         assert_eq!(world.get::<PrefabRoot>(root), None, "nothing changed");
     }
 
-    /// A link redone or an unlink undone is checked like a link, as another author may have
-    /// changed the subtree: refused the same way, changing nothing, so a scene still saves. A
-    /// link is also refused for a given entity that links a prefab its prefab doesn't link it to,
-    /// as a scene load would refuse.
+    /// A link redone or an unlink undone is checked like a link, because another author may have
+    /// changed the subtree.
+    ///
+    /// It is refused the same way, changing nothing, so a scene still saves. A link is also
+    /// refused for a given entity that links a prefab its prefab doesn't link it to, like a scene
+    /// load would refuse it.
     #[test]
     fn a_link_undone_or_redone_is_checked_as_a_link_is() {
-        // A stand and its bulb, which nothing refers to (a lamp's aim does), so a scene saves
+        // A stand and its bulb. Nothing refers to the bulb (a lamp's aim does), so a scene saves
         // without it.
         let stand = "(entities: {\"00000000000000a1\": (Name: (\"stand\")), \"00000000000000b2\": \
                      (Name: (\"bulb\"), Parent: (\"00000000000000a1\"))})\n";
@@ -1379,11 +1416,13 @@ mod tests {
     }
 
     /// A subtree saved as a prefab gives each entity the local ID that the instance rooted at the
-    /// subtree mixes to its ID, and a nested instance's entities IDs mixed from its root's, the
-    /// root at its origin. Linked, it's an instance holding every entity under its ID, model
-    /// nodes too, with no differences, which a scene saves as the link and transform alone;
-    /// undone, it's as it was. Refused: an instance's entity or root, a model's node, and a
-    /// subtree that refers outside itself.
+    /// subtree mixes to its ID.
+    ///
+    /// - A nested instance's entities get IDs mixed from its root's. The root is at its origin.
+    /// - Linked, it's an instance holding every entity under its ID, model nodes too, with no
+    ///   differences. A scene saves it as only the link and transform. Undone, it's as it was.
+    /// - Refused: an instance's entity or root, a model's node, and a subtree that refers outside
+    ///   itself.
     #[cfg(feature = "dev")]
     #[test]
     fn a_subtree_saved_as_a_prefab_links_under_its_ids() {
@@ -1490,8 +1529,8 @@ mod tests {
         assert_eq!(refused(world, aimed), "scene.outside");
     }
 
-    /// A model root in a prefab spawns its nodes in each instance, IDs mixed from the instance
-    /// entity's; a scene saves the instance without them.
+    /// A model root in a prefab spawns its nodes in each instance, with IDs mixed from the
+    /// instance entity's. A scene saves the instance without them.
     #[test]
     fn a_model_in_a_prefab_spawns_its_nodes_in_each_instance() {
         let text = "(\n    entities: {\n        \"00000000000000e1\": (),\n        \
@@ -1519,7 +1558,7 @@ mod tests {
         );
     }
 
-    /// A prefab that links itself, through others or not, is refused, as is one whose root links
+    /// A prefab that links itself, through others or not, is refused. So is one whose root links
     /// another.
     #[test]
     fn a_prefab_that_links_itself_or_whose_root_links_one_is_refused() {
@@ -1582,10 +1621,13 @@ mod tests {
         assert_eq!(count(world), before, "nothing spawned");
     }
 
-    /// Tools create an instance (one edit with its entities), change and revert its entities'
-    /// fields, change its prefab or remove it (undo restores entities and fields), unlink it into
-    /// entities of its own, and copy it with IDs mixed from the copy's. They can't remove its
-    /// prefab's entities or components.
+    /// Tools edit an instance, but can't remove its prefab's entities or components.
+    ///
+    /// - They create an instance, as one edit with its entities.
+    /// - They change and revert its entities' fields.
+    /// - They change its prefab or remove it. Undo restores entities and fields.
+    /// - They unlink it into entities of its own.
+    /// - They copy it with IDs mixed from the copy's.
     #[test]
     fn tools_change_an_instance_and_take_none_of_its_prefab_away() {
         let post = post();
@@ -1694,7 +1736,7 @@ mod tests {
         log.undo(world).expect("undone");
         assert_eq!(place(world), DVec3::new(0.0, 5.0, 0.0));
 
-        // Another prefab, and back, its entities and fields as they were.
+        // Another prefab, and back. Its entities and fields are as they were.
         let content = world.hash().content;
         let relink = Operation::Set {
             entity: root_id,
@@ -1716,7 +1758,7 @@ mod tests {
         assert_eq!(world.entity(bulb_id), None);
         log.undo(world).expect("undone again");
 
-        // Taken away, its entities and its root's components with it.
+        // Taken away, with its entities and its root's components.
         let remove = Operation::Remove {
             entity: root_id,
             component: "PrefabRoot".into(),
@@ -1732,7 +1774,7 @@ mod tests {
         log.undo(world).expect("given back");
         assert_eq!(world.hash().content, content);
 
-        // Unlinked, its entities are its own and go freely; the undo links again.
+        // Unlinked, its entities are its own and go freely. The undo links again.
         log.apply(world, Operation::Unlink { entity: root_id })
             .expect("unlinked");
         assert_eq!(world.get::<PrefabRoot>(root), None);
@@ -1745,7 +1787,7 @@ mod tests {
         let error = log.apply(world, Operation::Delete { entity: bulb_id });
         assert_eq!(error.expect_err("the prefab's").code(), "ecs.prefab_entity");
 
-        // A copy; its bulb's ID mixes from the copy's, its field kept.
+        // A copy. Its bulb's ID mixes from the copy's, and its field is kept.
         let duplicate = Operation::Duplicate {
             entity: root_id,
             copies: Vec::new(),
@@ -1797,9 +1839,10 @@ mod tests {
         assert_eq!(saved.ok(), world.save_scene(&[root]).ok());
     }
 
-    /// As its prefab's file changes, an instance takes each field still as the prefab had it and
-    /// keeps the rest; newly given entities spawn under their IDs, dropped ones go; a text that
-    /// doesn't load changes nothing.
+    /// As its prefab's file changes, an instance takes each field still as the prefab had it.
+    ///
+    /// It keeps the rest. Newly given entities spawn under their IDs, and dropped ones go. A text
+    /// that doesn't load changes nothing.
     #[cfg(feature = "dev")]
     #[test]
     fn instances_take_what_their_prefab_changes_and_keep_the_rest() {
@@ -1833,7 +1876,7 @@ mod tests {
         assert_eq!(world.parent(shade).expect("alive"), Some(root));
         check_ids(world);
 
-        // Its bulb gone, and the lamp's aim with it, as the prefab's.
+        // Its bulb is gone, and the lamp's aim with it, like the prefab's.
         let bulbless: Arc<str> = r#"(
     entities: {
         "00000000000000a1": (
@@ -1875,8 +1918,10 @@ mod tests {
         assert_eq!(world.hash(), hash, "nothing changed");
     }
 
-    /// A scene edit changing an instance's entity sets its field; adding an instance makes the
-    /// root with its link first, its prefab's entities with it, then the rest.
+    /// A scene edit changing an instance's entity sets its field.
+    ///
+    /// A scene edit adding an instance first makes the root with its link and its prefab's
+    /// entities, then the rest.
     #[cfg(feature = "dev")]
     #[test]
     fn a_scene_edit_links_an_instance_before_the_rest() {
@@ -1916,8 +1961,9 @@ mod tests {
         assert_eq!(world.hash().content, edited.hash().content);
     }
 
-    /// A scene edit unlinking an instance keeps its entities as its own, as the file holds them;
-    /// relinking deletes the own entities holding the prefab's IDs first.
+    /// A scene edit unlinking an instance keeps its entities as its own, as the file holds them.
+    ///
+    /// Relinking first deletes the own entities holding the prefab's IDs.
     #[cfg(feature = "dev")]
     #[test]
     fn a_scene_edit_unlinks_an_instance_and_links_it_again() {
@@ -1934,7 +1980,7 @@ mod tests {
             .expect("unlinked");
         let own = unlinked.entity(root_id).expect("alive");
         let unlinked_text = unlinked.save_scene(&[own]).expect("saved");
-        // The edit from `old` to `new`: creates first, then the rest.
+        // The edit from `old` to `new`, with creates first, then the rest.
         let edit = |world: &mut World, log: &mut Log, old: &str, new: &str| {
             let crate::ecs::SceneEdit::Creates(creates) =
                 world.scene_edit(Some(old), new).expect("an edit")
@@ -1965,10 +2011,12 @@ mod tests {
         check_ids(world);
     }
 
-    /// Relinking by scene edit deletes the world's own entities holding the prefab's IDs, which
-    /// clears what names them from outside, like a joint's bodies (`Component::cleared`). That
-    /// then names the entities the link remakes under those IDs: the world is the file's, as
-    /// before the unlink. Undo returns to the unlinked world, naming its own entity again.
+    /// Relinking by scene edit deletes the world's own entities holding the prefab's IDs.
+    ///
+    /// The delete clears what names them from outside, like a joint's bodies
+    /// (`Component::cleared`). That field then names the entities the link remakes under those
+    /// IDs, so the world is the file's, as before the unlink. Undo returns to the unlinked world,
+    /// naming its own entity again.
     #[cfg(feature = "dev")]
     #[test]
     fn a_relink_keeps_what_names_its_entities_from_outside() {
@@ -2028,8 +2076,9 @@ mod tests {
         check_ids(world);
     }
 
-    /// Amended sets of an instance's link are each an edit: each undo restores the prior prefab,
-    /// its entities under their handles.
+    /// Amended sets of an instance's link are each an edit.
+    ///
+    /// Each undo restores the prior prefab, with its entities under their handles.
     #[test]
     fn sets_of_an_instances_link_are_each_an_edit_of_its_own() {
         let post = post();
@@ -2054,7 +2103,7 @@ mod tests {
         let mut log = Log::default();
         log.amend(world, relink(post)).expect("relinked");
         let posted = world.hash().content;
-        // A prefab whose bulb's ID is the lamp's, which the post's undo would find taken.
+        // A prefab whose bulb's ID is the lamp's. The post's undo would find that ID taken.
         log.amend(world, relink(globe)).expect("relinked");
         log.undo(world).expect("the post again");
         assert_eq!(world.hash().content, posted);
@@ -2120,7 +2169,9 @@ mod tests {
     }
 
     /// A duplicate refuses a given ID that an instance copy's entity would take, or take from
-    /// another. The ID drawn for an instance copy leaves free those its entities take.
+    /// another entity.
+    ///
+    /// The ID drawn for an instance copy leaves free the IDs its entities take.
     #[test]
     fn a_duplicates_instances_copies_take_the_ids_mixed_from_theirs() {
         let (mut cx, [lamp]) = with([("lamp.prefab", LAMP)]);
@@ -2151,7 +2202,7 @@ mod tests {
         let error = log.apply(world, duplicate(vec![copy, id(0xc0c0)]));
         assert_eq!(error.expect_err("its bulb's, taken").code(), "ecs.id_taken");
 
-        // The ID the world draws next, its copy's bulb's taken.
+        // The ID the world draws next, with its copy's bulb's ID taken.
         let next = {
             let mut probe = world.clone();
             let drawn = probe.spawn(Transform::IDENTITY);
@@ -2178,7 +2229,7 @@ mod tests {
     }
 
     /// An instance an undo restores (after a delete or relink) takes the prefab file's changes
-    /// made meanwhile; a redo removes what it took.
+    /// made meanwhile. A redo removes what it took.
     #[cfg(feature = "dev")]
     #[test]
     fn an_instance_an_undo_puts_back_takes_what_its_prefab_changed_meanwhile() {
@@ -2232,8 +2283,8 @@ mod tests {
         check_ids(world);
     }
 
-    /// Code reads an instance's link but can't change it: the entities under it would be another
-    /// prefab's.
+    /// Code reads an instance's link but can't change it, because the entities under it would be
+    /// another prefab's.
     #[test]
     fn code_reads_an_instances_link_but_cant_change_it() {
         let post = post();
@@ -2254,8 +2305,9 @@ mod tests {
         assert_eq!(world.hash().content, content, "nothing changed");
     }
 
-    /// Saving is refused for an instance entity code made a root or put under an unsaved entity,
-    /// as a load would return it to its prefab parent. Under a saved one, it's saved there.
+    /// Saving is refused for an instance entity code made a root or put under an unsaved entity.
+    ///
+    /// A load would return it to its prefab parent. Under a saved entity, it's saved there.
     #[test]
     fn an_instances_entity_is_saved_under_a_parent_the_scene_saves() {
         let (mut cx, [lamp]) = with([("lamp.prefab", LAMP)]);

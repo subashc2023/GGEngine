@@ -1,11 +1,12 @@
-//! Sounds and music that layers load from audio files. Sounds decode whole on load; ticks queue
-//! them and layers play them. Music decodes as it plays, one piece at a time, looping. What plays
-//! follows the run (the tool API pauses and stops it). Both mix through volume buses in kira,
-//! whose mixer runs on cpal's audio thread (ARCHITECTURE.md's Audio).
+//! Sounds and music that layers load from audio files.
 //!
-//! The engine pans and fades each play itself, each frame ([`Place`]), instead of giving each
-//! place a kira spatial track: a sound starts and follows its entity without a track made or
-//! dropped.
+//! Sounds decode whole on load. Ticks queue them and layers play them. Music decodes as it plays,
+//! one piece at a time, looping. What plays follows the run: the tool API pauses and stops it. Both
+//! mix through volume buses in kira, whose mixer runs on cpal's audio thread (ARCHITECTURE.md's
+//! Audio).
+//!
+//! The engine pans and fades each play itself, each frame ([`Place`]). It doesn't give each place a
+//! kira spatial track, so a sound starts and follows its entity without a track made or dropped.
 
 mod decode;
 
@@ -31,33 +32,39 @@ use crate::{Entity, World};
 
 use decode::Stream;
 
-/// Panning of a sound at a side edge of the view: halfway, so the other ear still hears it (kira
-/// pans at constant power, all in one ear at a side).
+/// Panning of a sound at a side edge of the view.
+///
+/// It's halfway, so the other ear still hears the sound. kira pans at constant power, all in one
+/// ear at a side.
 const PAN: f32 = 0.5;
 
-/// Views' widths or heights beyond the view's edges at which a sound is silent.
+/// How far beyond the view's edges a sound falls silent, in views' widths or heights.
 const FADE: f32 = 1.0;
 
-/// Distances in world units from a camera with perspective: full volume within the first,
-/// silence from the second, linear in decibels between. kira's spatial tracks' defaults
+/// Distances in world units from a camera with perspective: full volume within the first, silence
+/// from the second.
+///
+/// The volume is linear in decibels between them. These are kira's spatial tracks' defaults
 /// (`SpatialTrackDistances`).
 pub(crate) const HEARD: [f32; 2] = [1.0, 100.0];
 
-/// Panning of a sound straight out to a side of a camera with perspective: kira's spatial tracks'
-/// default spatialization strength, so the other ear still hears it.
+/// Panning of a sound straight out to a side of a camera with perspective.
+///
+/// It's kira's spatial tracks' default spatialization strength, so the other ear still hears the
+/// sound.
 const SIDE_PAN: f32 = 0.75;
 
-/// The quickest fade: kira's default tween, since a quicker volume change clicks.
+/// The quickest fade: kira's default tween, because a quicker volume change clicks.
 const QUICKEST: Duration = Duration::from_millis(10);
 
-/// How long music whose file changed crossfades to the file's new content, from where it was.
+/// How long music crossfades to its file's new content when the file changes, from where it was.
 #[cfg(feature = "dev")]
 const RELOAD_FADE: Duration = Duration::from_millis(100);
 
 /// A sound loaded with [`Context::add_sound`], whole in memory.
 ///
-/// Ticks queue it with [`World::play_sound`], layers play it with [`Context::play_sound`], many at
-/// once, each from its start. A handle of the context that loaded it.
+/// Ticks queue it with [`World::play_sound`], and layers play it with [`Context::play_sound`], many
+/// at once, each from its start. It's a handle of the context that loaded it.
 ///
 /// [`Context::add_sound`]: crate::Context::add_sound
 /// [`Context::play_sound`]: crate::Context::play_sound
@@ -67,8 +74,8 @@ pub struct Sound(u32);
 /// Music loaded with [`Context::add_music`]: its file's bytes, kept compressed, decoded as it
 /// plays.
 ///
-/// It loops. Layers play one at a time ([`Context::play_music`]). A handle of the context that
-/// loaded it.
+/// It loops. Layers play one at a time ([`Context::play_music`]). It's a handle of the context
+/// that loaded it.
 ///
 /// [`Context::add_music`]: crate::Context::add_music
 /// [`Context::play_music`]: crate::Context::play_music
@@ -90,12 +97,13 @@ pub enum Bus {
 
 /// Where a sound plays from. The game's view, the listener, pans and fades it.
 ///
-/// - A view without perspective (a 2D game's) hears where the sound shows in it: panned toward its
-///   side, halfway at the view's edge; full volume inside the view, fading to silence a view's
-///   width or height past its edges.
-/// - A camera with perspective hears direction and distance, like kira's spatial tracks: panned
-///   toward its side, three quarters of the way straight out to the side, before or behind; full
-///   volume within a unit, fading linearly in decibels to silence 100 units away.
+/// - A view without perspective (a 2D game's) hears where the sound shows in it. The sound is
+///   panned toward its side, halfway at the view's edge. It's at full volume inside the view,
+///   fading to silence a view's width or height past its edges.
+/// - A camera with perspective hears direction and distance, like kira's spatial tracks. The sound
+///   is panned toward its side, three quarters of the way when straight out to the side, before or
+///   behind. It's at full volume within a unit, fading linearly in decibels to silence 100 units
+///   away.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
     /// Nowhere in the world: centered, full volume wherever the view looks, like a game's UI
@@ -103,10 +111,12 @@ pub enum Place {
     Nowhere,
     /// A point in the world.
     At(DVec3),
-    /// An entity: where the latest tick left it as each frame is handed off, following it as it
-    /// moves. Once despawned, where it was last, until the sound ends. An entity already gone when
-    /// the sound is queued or played means nowhere. That's up to a tick ahead of where the entity
-    /// draws, too little to hear.
+    /// An entity, followed as it moves.
+    ///
+    /// The sound plays from where the latest tick left the entity as each frame is handed off.
+    /// That's up to a tick ahead of where the entity draws, too little to hear. Once the entity is
+    /// despawned, the sound plays from where it was last, until the sound ends. An entity already
+    /// gone when the sound is queued or played means nowhere.
     On(Entity),
 }
 
@@ -119,7 +129,7 @@ enum Spot {
 }
 
 impl Spot {
-    /// `place` in `world`: nowhere if its entity is gone.
+    /// `place` in `world`. Nowhere if its entity is gone.
     fn new(place: Place, world: &World) -> Self {
         match place {
             Place::Nowhere => Self::Nowhere,
@@ -130,7 +140,8 @@ impl Spot {
         }
     }
 
-    /// Where it plays from now, `None` for nowhere. Follows its entity while alive, then stays.
+    /// Where it plays from now, `None` for nowhere. It follows its entity while the entity is
+    /// alive, then stays.
     fn follow(&mut self, world: &World) -> Option<DVec3> {
         match *self {
             Self::Nowhere => None,
@@ -159,13 +170,15 @@ impl Spot {
 
 /// Where `entity` is in `world`, as the latest tick left it, if alive.
 fn position(world: &World, entity: Entity) -> Option<DVec3> {
-    // Checked first: a pose of a gone entity makes an error, which allocates.
+    // Checked first, because a pose of a gone entity makes an error, and the error allocates.
     let pose = world.contains(entity).then(|| world.pose(entity).ok())??;
     Some(pose.matrix.translation)
 }
 
-/// The sounds a world's ticks queued: by handle ([`World::play_sound`]), and by the name a layer
-/// added one as, as scripts do. A resource, empty between ticks, so no snapshot holds one; no hash,
+/// The sounds a world's ticks queued.
+///
+/// They're queued by handle ([`World::play_sound`]), or by the name a layer added the sound as,
+/// like scripts do. It's a resource, empty between ticks, so no snapshot holds one. No hash,
 /// recording or scene reads it.
 #[derive(Clone, Default)]
 pub(crate) struct Queue {
@@ -186,9 +199,10 @@ impl Queue {
 
 impl World {
     /// Queues `sound` to play from `place` once the tick has run, in a run that plays sound
-    /// ([`Context::add_sound`](crate::Context::add_sound)). What plays never feeds the world: its
-    /// hash, a recording and a replay know nothing of it, and each lockstep peer plays what its own
-    /// ticks queue. Outside its ticks, a layer plays with
+    /// ([`Context::add_sound`](crate::Context::add_sound)).
+    ///
+    /// What plays never feeds the world. Its hash, a recording and a replay know nothing of it, and
+    /// each lockstep peer plays what its own ticks queue. Outside its ticks, a layer plays with
     /// [`Context::play_sound`](crate::Context::play_sound). Once the queue has held as many sounds,
     /// it allocates nothing.
     pub fn play_sound(&mut self, sound: Sound, place: Place) {
@@ -197,9 +211,11 @@ impl World {
     }
 
     /// Queues the sound a layer added as `name` ([`Context::add_sound`](crate::Context::add_sound))
-    /// to play from `place`, as [`play_sound`](Self::play_sound) does, for scripts. A name no sound
-    /// has plays nothing, warning `audio.no_sound` once per name as the queue plays, so the tick,
-    /// which never reads what plays, runs alike in runs with and without the sound.
+    /// to play from `place`, like [`play_sound`](Self::play_sound), for scripts.
+    ///
+    /// A name no sound has plays nothing. It warns `audio.no_sound` once per name as the queue
+    /// plays. So the tick, which never reads what plays, runs alike in runs with and without the
+    /// sound.
     pub(crate) fn play_named(&mut self, name: Arc<str>, place: Place) {
         let spot = Spot::new(place, self);
         self.queue().named.push((name, spot));
@@ -213,7 +229,8 @@ impl World {
         self.resource_mut::<Queue>().expect("inserted")
     }
 
-    /// The sounds queued by handle and not yet played: for tests that call a game's ticks directly.
+    /// The sounds queued by handle and not yet played. It's for tests that call a game's ticks
+    /// directly.
     #[doc(hidden)]
     pub fn sounds_queued(&self) -> impl Iterator<Item = (Sound, Place)> + '_ {
         let queued = self
@@ -225,14 +242,14 @@ impl World {
 
 type MusicHandle = StreamingSoundHandle<FromFileError>;
 
-/// How the run plays, which what plays follows.
+/// How the run plays. What plays follows it.
 ///
 /// - Playing.
 /// - Paused: holds what plays where it is and starts no sound.
 /// - Stopped: stops what plays and starts nothing. The music the layers last had play restarts
 ///   from its start when the run plays again.
 ///
-/// Only development builds, whose tool API pauses and stops runs, pause or stop it.
+/// Only development builds pause or stop it, because their tool API pauses and stops runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     not(feature = "dev"),
@@ -248,20 +265,20 @@ pub(crate) enum Playback {
 /// The run's sounds and music, kira's output (cpal's backend, except in tests) and what plays.
 pub(crate) struct Audio<B: Backend = CpalBackend> {
     output: Output<B>,
-    /// By index: name and data, which each play shares.
+    /// By index: name and data. Each play shares the data.
     sounds: Vec<(Box<str>, StaticSoundData)>,
-    /// By index: name and file as read, which each play decodes.
+    /// By index: name and file as read. Each play decodes the file.
     music: Vec<(Box<str>, Encoded)>,
-    /// With where from, so a stop stops them all.
+    /// Each with where it plays from, so a stop stops them all.
     playing: Vec<(StaticSoundHandle, Spot)>,
-    /// The music layers last had play, with its fade and its play, which is `None` while the
+    /// The music layers last had play, with its fade and its play. The play is `None` while the
     /// output isn't open or the run is stopped.
     now_playing: Option<(Music, Duration, Option<MusicHandle>)>,
-    /// As layers last set them, in [`Bus`]'s order; the output takes them as it opens.
+    /// The volumes as layers last set them, in [`Bus`]'s order. The output takes them as it opens.
     volumes: [f32; 3],
-    /// The latest handed-off view that projects; `None` before any.
+    /// The latest handed-off view that projects. `None` before any.
     listener: Option<Listener>,
-    /// Swapped with a world's queue as it's played, so both keep their memory.
+    /// Swapped with a world's queue as the queue is played, so both keep their memory.
     queued: Vec<(Sound, Spot)>,
     /// Whether the mixer was full as the last sound started, so it warns once as it fills.
     full: bool,
@@ -288,9 +305,11 @@ impl<B: Backend> Default for Audio<B> {
     }
 }
 
-/// What hears the sounds ([`Place`]), at an `f64` position that places are taken relative to, so
-/// what's near is as precise far from the origin as at it. `View` holds the matrix to clip space;
-/// `Ears` the matrix to the camera's own space, looking along -Z, right +X.
+/// What hears the sounds ([`Place`]).
+///
+/// It sits at an `f64` position that places are taken relative to, so what's near is as precise
+/// far from the origin as at it. `View` holds the matrix to clip space. `Ears` holds the matrix to
+/// the camera's own space, looking along -Z, with right +X.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Listener {
     View(Mat4, DVec3),
@@ -321,14 +340,14 @@ impl Listener {
 enum Output<B: Backend> {
     /// The run plays no sound (headless runs, replays and tests), or the output couldn't open.
     Silent,
-    /// Not opened yet: the first sound or music loaded opens it.
+    /// Not opened yet. The first sound or music loaded opens it.
     Unopened,
     /// Open, its mixer on the backend's audio thread.
     Open(Box<Mixer<B>>),
 }
 
-/// An open output: its manager and the music and sounds tracks, which with the main track are the
-/// buses.
+/// An open output: its manager and the music and sounds tracks. Those tracks and the main track
+/// are the buses.
 struct Mixer<B: Backend> {
     manager: AudioManager<B>,
     music: TrackHandle,
@@ -379,12 +398,14 @@ impl Audio {
         }
     }
 
-    /// Pans and fades the sounds playing from a place as the frame being handed off (`viewpoint`,
-    /// `size` pixels) hears them, following entities in `world`. Forgets sounds that ended.
+    /// Pans and fades the sounds playing from a place, as the frame being handed off hears them.
     ///
-    /// Warns `audio.output_failed` for output errors since (kira reopens the default device) and
-    /// `audio.music_failed` for music decoding errors, which stop it. Allocates nothing unless
-    /// something went wrong.
+    /// The frame is seen from `viewpoint`, at `size` pixels. Follows entities in `world`. Forgets
+    /// sounds that ended.
+    ///
+    /// Warns `audio.output_failed` for output errors since, and kira reopens the default device.
+    /// Warns `audio.music_failed` for music decoding errors, which stop the music. Allocates
+    /// nothing unless something went wrong.
     pub(crate) fn hear_from(&mut self, viewpoint: &Viewpoint, size: [u32; 2], world: &World) {
         let Output::Open(mixer) = &mut self.output else {
             return;
@@ -415,7 +436,7 @@ impl Audio {
             }
             if !matches!(spot, Spot::Nowhere) {
                 let (panning, volume) = heard(listener, spot.follow(world));
-                // Over kira's default 10 ms: at once would click.
+                // Over kira's default 10 ms, because a change at once would click.
                 handle.set_panning(panning, Tween::default());
                 handle.set_volume(volume, Tween::default());
             }
@@ -426,7 +447,9 @@ impl Audio {
 
 impl<B: Backend> Audio<B> {
     /// Gives `each` where each sound playing from a place in the world is, and its entity if it
-    /// plays from one: where the latest tick left the entity while it lives, else where it was
+    /// plays from one.
+    ///
+    /// An entity's sound is where the latest tick left the entity while it lives, else where it was
     /// last. Sounds from nowhere are left out.
     #[cfg(feature = "dev")]
     pub(crate) fn places(&self, world: &World, each: &mut impl FnMut(Option<Entity>, DVec3)) {
@@ -453,15 +476,17 @@ impl<B: Backend> Audio<B> {
         Music(index)
     }
 
-    /// Replaces what `sound` holds. Later plays take it; those playing play on unchanged.
+    /// Replaces what `sound` holds. Later plays take the new data. Those playing play on unchanged.
     #[cfg(feature = "dev")]
     pub(crate) fn replace(&mut self, sound: Sound, data: StaticSoundData) {
         self.sounds[sound.0 as usize].1 = data;
     }
 
-    /// Replaces what `music` holds. Later plays take it; one playing crossfades to it over
-    /// [`RELOAD_FADE`] from where it was, or as far into its loop. While the run's stopped, none
-    /// plays, and the next play starts it from its start.
+    /// Replaces what `music` holds.
+    ///
+    /// Later plays take the new content. One playing crossfades to it over [`RELOAD_FADE`], from
+    /// where it was or as far into its loop. While the run's stopped, none plays, and the next play
+    /// starts it from its start.
     #[cfg(feature = "dev")]
     pub(crate) fn replace_music(&mut self, music: Music, encoded: Encoded) {
         self.music[music.0 as usize].1 = encoded;
@@ -562,9 +587,11 @@ impl<B: Backend> Audio<B> {
         self.queued = queued;
     }
 
-    /// Like [`play_queued`](Self::play_queued), for a tick rollback reruns: skips one play per
-    /// sound in `played`, which the tick's earlier runs played, and adds what it plays. Sounds an
-    /// earlier run played that this one doesn't queue have played all the same.
+    /// Like [`play_queued`](Self::play_queued), for a tick that rollback reruns.
+    ///
+    /// Skips one play per sound in `played`, which the tick's earlier runs played, and adds what it
+    /// plays to `played`. Sounds an earlier run played that this run doesn't queue have played all
+    /// the same.
     pub(crate) fn play_queued_again(&mut self, world: &mut World, played: &mut Vec<Sound>) {
         let Some(queue) = world.resource_mut::<Queue>() else {
             return;
@@ -590,8 +617,9 @@ impl<B: Backend> Audio<B> {
         }
     }
 
-    /// Moves the sounds `queue` holds by name among those it holds by handle, leaving out names
-    /// no sound has, each warning `audio.no_sound` the first time.
+    /// Moves the sounds `queue` holds by name among those it holds by handle.
+    ///
+    /// Leaves out names no sound has. Each such name warns `audio.no_sound` the first time.
     fn resolve(&mut self, queue: &mut Queue) {
         for (name, spot) in queue.named.drain(..) {
             match self.sounds.iter().position(|(held, _)| **held == *name) {
@@ -614,10 +642,11 @@ impl<B: Backend> Audio<B> {
         }
     }
 
-    /// Starts `sound` from `spot` if the output's open and the run is playing. Past the 128
-    /// sounds kira's mixer plays at once, it's left out, warning `audio.full` as the mixer fills.
-    /// Without an output, as headless, it's logged as started all the same, `silent`, so an agent
-    /// sees what a game plays.
+    /// Starts `sound` from `spot` if the output's open and the run is playing.
+    ///
+    /// Past the 128 sounds kira's mixer plays at once, the sound is left out, and `audio.full`
+    /// warns as the mixer fills. Without an output, such as headless, it's logged as started all
+    /// the same, with `silent`, so an agent sees what a game plays.
     fn start(&mut self, sound: Sound, mut spot: Spot, world: &World) {
         let loaded = self.sounds.len();
         let Some((name, data)) = self.sounds.get(sound.0 as usize) else {
@@ -655,7 +684,7 @@ impl<B: Backend> Audio<B> {
     }
 
     /// Plays `music`, or none, in place of the music playing, fading over `fade`
-    /// ([`Context::play_music`]). While the run's stopped, it starts at the next play.
+    /// ([`Context::play_music`]). While the run's stopped, the music starts at the next play.
     ///
     /// # Panics
     ///
@@ -693,9 +722,11 @@ impl<B: Backend> Audio<B> {
         self.now_playing.as_ref().map(|&(music, ..)| music)
     }
 
-    /// Starts `music` looping on the music's bus from `at` seconds in (or as far into its loop),
-    /// fading in over `fade`, if the output's open; without one, it's logged as started all the
-    /// same, `silent`, as a sound is. Warns `audio.music_failed` if it can't start.
+    /// Starts `music` looping on the music's bus, if the output's open.
+    ///
+    /// It starts from `at` seconds in, or as far into its loop, fading in over `fade`. Without an
+    /// output, it's logged as started all the same, with `silent`, like a sound. Warns
+    /// `audio.music_failed` if it can't start.
     fn start_music(&mut self, music: Music, at: f64, fade: Duration) -> Option<MusicHandle> {
         let (name, encoded) = &self.music[music.0 as usize];
         let Output::Open(mixer) = &mut self.output else {
@@ -715,7 +746,7 @@ impl<B: Backend> Audio<B> {
                 debug!(music = &**name, at, "Music started");
                 Some(handle)
             }
-            // A seek to where it starts that fails, or a full track.
+            // A seek to where it starts failed, or the track is full.
             Err(error) => {
                 warn!(
                     code = "audio.music_failed",
@@ -759,9 +790,10 @@ impl<B: Backend> Audio<B> {
     }
 }
 
-/// Opens kira's output on the default device, its mixer on cpal's audio thread, each bus at its
-/// volume in `volumes` ([`Bus`]'s order). Logs `audio.opened` (with its duration) at debug level.
-/// If it can't open, warns `audio.no_output` and the run plays no sound.
+/// Opens kira's output on the default device, with its mixer on cpal's audio thread.
+///
+/// Each bus is at its volume in `volumes` ([`Bus`]'s order). Logs `audio.opened` (with its
+/// duration) at debug level. If it can't open, warns `audio.no_output`, and the run plays no sound.
 fn open(volumes: [f32; 3]) -> Output<CpalBackend> {
     let _zone = gg_core::zone!("open the sound's output");
     let started = std::time::Instant::now();
@@ -793,8 +825,9 @@ fn tween(fade: Duration) -> Tween {
     }
 }
 
-/// `amplitude` in decibels: 1 is 0 dB, 0.5 about -6 dB, floored at kira's silence, -60 dB, which 0
-/// or below is.
+/// `amplitude` in decibels: 1 is 0 dB, and 0.5 is about -6 dB.
+///
+/// It's floored at kira's silence, -60 dB. An amplitude of 0 or below is silence.
 fn decibels(amplitude: f32) -> Decibels {
     if amplitude > 0.0 {
         Decibels((20.0 * log10f(amplitude)).max(Decibels::SILENCE.0))

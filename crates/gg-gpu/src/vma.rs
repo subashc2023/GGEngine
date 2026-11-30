@@ -1,9 +1,9 @@
-//! GPU memory through VMA, the Vulkan Memory Allocator: `build.rs` compiles its C++ and
-//! `bindings.rs` declares it.
+//! GPU memory through VMA, the Vulkan Memory Allocator.
 //!
-//! VMA suballocates resources from large blocks of device memory. It keeps to the device's block
-//! limit (4,096 on KosmicKrisp): past three quarters of it, large resources get no blocks of
-//! their own, and it refuses to go beyond it.
+//! `build.rs` compiles VMA's C++ and `bindings.rs` declares it. VMA suballocates resources from
+//! large blocks of device memory. It keeps to the device's block limit (4,096 on KosmicKrisp).
+//! Past three quarters of the limit, large resources get no blocks of their own. VMA refuses to
+//! go beyond the limit.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
@@ -16,7 +16,8 @@ use tracing::error;
 use crate::vk_error;
 
 // bindgen's output keeps VMA's C names, and the engine calls only part of its API. Clippy's
-// pedantic and nursery groups aren't for generated code: allowed, since the gates run neither.
+// pedantic and nursery groups aren't for generated code. They are allowed, because the gates run
+// neither.
 #[allow(
     non_camel_case_types,
     non_snake_case,
@@ -28,8 +29,10 @@ mod bindings;
 
 use bindings::*;
 
-/// Vulkan's types under the C names the bindings use. Function pointers are optional, as C's can
-/// be null; the `KHR` ones are the core functions they were promoted to.
+/// Vulkan's types under the C names the bindings use.
+///
+/// Function pointers are optional, because C's can be null. The `KHR` ones are the core functions
+/// they were promoted to.
 #[allow(non_camel_case_types)]
 mod vulkan {
     use ash::vk;
@@ -91,11 +94,15 @@ mod vulkan {
 pub(crate) enum Memory {
     /// Only the GPU: render targets, textures, and buffers the GPU fills.
     Gpu,
-    /// The CPU writes it in order, and the GPU reads it: per-frame data. It stays mapped, and
-    /// lives where VMA finds best, such as GPU memory the CPU can write directly.
+    /// The CPU writes it in order, and the GPU reads it: per-frame data.
+    ///
+    /// It stays mapped, and lives where VMA finds best, such as GPU memory the CPU can write
+    /// directly.
     Upload,
-    /// The CPU writes it once, in order, and the GPU copies from it: staging for uploads. It stays
-    /// mapped in the CPU's memory, and has memory of its own, so freeing it returns the memory.
+    /// The CPU writes it once, in order, and the GPU copies from it: staging for uploads.
+    ///
+    /// It stays mapped in the CPU's memory. It has memory of its own, so freeing it returns the
+    /// memory.
     Staging,
     /// The GPU writes it and the CPU reads it back. It stays mapped, and has memory of its own.
     Readback,
@@ -104,12 +111,13 @@ pub(crate) enum Memory {
 /// VMA's allocator for one device.
 pub(crate) struct Allocator {
     raw: VmaAllocator,
-    /// What [`name_memory`] names memory through; VMA borrows it until the allocator is destroyed.
+    /// The functions [`name_memory`] names memory through. VMA borrows them until the allocator is
+    /// destroyed.
     _debug_utils: Option<Box<ext::debug_utils::Device>>,
 }
 
-// SAFETY: VMA synchronizes the allocator itself, since it isn't made externally synchronized, and
-// the functions that name its memory are only read.
+// SAFETY: VMA synchronizes the allocator itself, because it isn't made externally synchronized.
+// The functions that name its memory are only read.
 unsafe impl Send for Allocator {}
 // SAFETY: as above.
 unsafe impl Sync for Allocator {}
@@ -117,12 +125,12 @@ unsafe impl Sync for Allocator {}
 /// Memory VMA handed out for one buffer or image.
 pub(crate) struct Allocation {
     raw: VmaAllocation,
-    /// Where the CPU sees the memory, for memory that stays mapped; null otherwise.
+    /// Where the CPU sees the memory, for memory that stays mapped. Null otherwise.
     mapped: *mut u8,
 }
 
-// SAFETY: an allocation is a handle VMA lets any thread use, and its mapping is written only
-// through `&mut` to the resource that owns it.
+// SAFETY: an allocation is a handle VMA lets any thread use. Its mapping is written only through
+// `&mut` to the resource that owns it.
 unsafe impl Send for Allocation {}
 // SAFETY: as above.
 unsafe impl Sync for Allocation {}
@@ -134,16 +142,20 @@ impl Allocation {
 }
 
 impl Allocator {
-    /// An allocator for the device named `name`, which names each block it allocates through
-    /// `debug_utils`, if given. With `memory_budget`, it reads each heap's budget and usage from
-    /// the driver (`VK_EXT_memory_budget`) as each frame begins; without, it estimates them as 80%
-    /// of each heap and what it allocated itself.
+    /// Makes an allocator for the device named `name`.
+    ///
+    /// With `debug_utils`, it names each block it allocates through them. With `memory_budget`, it
+    /// reads each heap's budget and usage from the driver (`VK_EXT_memory_budget`) as each frame
+    /// begins. Without `memory_budget`, it estimates the budget as 80% of each heap, and the usage
+    /// as what it allocated itself.
     ///
     /// # Safety
     ///
-    /// The instance and device must be live and outlive the allocator, `physical` must be the
-    /// device's, and the device must have buffer device addresses enabled, and
-    /// `VK_EXT_memory_budget` if `memory_budget`. `debug_utils` must be the device's.
+    /// - The instance and device must be live and outlive the allocator.
+    /// - `physical` must be the device's.
+    /// - The device must have buffer device addresses enabled, and `VK_EXT_memory_budget` if
+    ///   `memory_budget`.
+    /// - `debug_utils` must be the device's.
     pub(crate) unsafe fn new(
         entry: &ash::Entry,
         instance: &ash::Instance,
@@ -153,12 +165,12 @@ impl Allocator {
         memory_budget: bool,
         name: &str,
     ) -> Result<Self> {
-        // SAFETY: every field is a nullable pointer, for which zero is null; VMA fetches the
+        // SAFETY: every field is a nullable pointer, for which zero is null. VMA fetches the
         // functions left null through the two it's given.
         let mut functions: VmaVulkanFunctions = unsafe { std::mem::zeroed() };
         functions.vkGetInstanceProcAddr = Some(entry.static_fn().get_instance_proc_addr);
         functions.vkGetDeviceProcAddr = Some(instance.fp_v1_0().get_device_proc_addr);
-        // Boxed, so that the callback's pointer to it holds as the allocator moves.
+        // Boxed, so the callback's pointer to it stays valid when the allocator moves.
         let debug_utils = debug_utils.cloned().map(Box::new);
         let callbacks = VmaDeviceMemoryCallbacks {
             pfnAllocate: Some(name_memory),
@@ -188,8 +200,9 @@ impl Allocator {
             pTypeExternalMemoryHandleTypes: ptr::null(),
         };
         let mut raw = ptr::null_mut();
-        // SAFETY: the caller guarantees the handles; the info, functions and callbacks outlive the
-        // call, which copies the callbacks, and their user data lives as long as the allocator.
+        // SAFETY: the caller guarantees the handles. The info, functions and callbacks outlive the
+        // call, and the call copies the callbacks. The callbacks' user data lives as long as the
+        // allocator.
         let result = unsafe { vmaCreateAllocator(&info, &mut raw) };
         check(
             "vmaCreateAllocator",
@@ -213,8 +226,8 @@ impl Allocator {
         let mut raw = ptr::null_mut();
         // SAFETY: zero is valid for every field of this plain-data struct, which VMA fills.
         let mut allocation_info: VmaAllocationInfo = unsafe { std::mem::zeroed() };
-        // SAFETY: the allocator is live, and the infos outlive the call; the buffer info's
-        // lifetime only constrains its pointers, which VMA reads during the call.
+        // SAFETY: the allocator is live, and the infos outlive the call. The buffer info's
+        // lifetime only constrains its pointers, and VMA reads them during the call.
         let result = unsafe {
             vmaCreateBuffer(
                 self.raw,
@@ -269,15 +282,16 @@ impl Allocator {
         Ok((image, allocation(raw, &allocation_info)))
     }
 
-    /// Allocates memory of its own, in GPU memory where `requirements` allow, for images that
-    /// [`Allocator::create_aliasing_image`] makes in it: memory that images used at different
-    /// times share. `name` names it in errors.
+    /// Allocates memory of its own for images [`Allocator::create_aliasing_image`] makes in it.
+    ///
+    /// Images used at different times share this memory. It is in GPU memory where `requirements`
+    /// allow. `name` names it in errors.
     pub(crate) fn allocate_memory(
         &self,
         requirements: &vk::MemoryRequirements,
         name: &str,
     ) -> Result<Allocation> {
-        // Its own, so freeing it gives the memory back as the images' sizes change.
+        // Its own memory, so freeing it gives the memory back when the images' sizes change.
         let info = VmaAllocationCreateInfo {
             flags: VmaAllocationCreateFlagBits::VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT.0 as u32,
             usage: VmaMemoryUsage::VMA_MEMORY_USAGE_UNKNOWN,
@@ -307,9 +321,10 @@ impl Allocator {
         Ok(allocation(raw, &allocation_info))
     }
 
-    /// Makes the image `name` from `info` at the start of `allocation`, from
-    /// [`Allocator::allocate_memory`]. Destroy it with `vkDestroyImage`, before or after the
-    /// memory is freed.
+    /// Makes the image `name` from `info` at the start of `allocation`.
+    ///
+    /// `allocation` comes from [`Allocator::allocate_memory`]. Destroy the image with
+    /// `vkDestroyImage`, before or after the memory is freed.
     ///
     /// # Safety
     ///
@@ -321,8 +336,8 @@ impl Allocator {
         name: &str,
     ) -> Result<vk::Image> {
         let mut image = vk::Image::null();
-        // SAFETY: the caller guarantees the allocation; the info outlives the call, and its
-        // lifetime only constrains its pointers, which VMA reads during the call.
+        // SAFETY: the caller guarantees the allocation. The info outlives the call. Its lifetime
+        // only constrains its pointers, and VMA reads them during the call.
         let result = unsafe {
             vmaCreateAliasingImage(
                 self.raw,
@@ -368,11 +383,12 @@ impl Allocator {
         unsafe { vmaDestroyImage(self.raw, image, allocation.raw) };
     }
 
-    /// Makes the CPU's writes to the allocation of the resource `name` visible to the GPU, which
-    /// memory that isn't coherent needs before the GPU reads it.
+    /// Makes the CPU's writes to the allocation of the resource `name` visible to the GPU.
+    ///
+    /// Memory that isn't coherent needs this before the GPU reads it.
     pub(crate) fn flush(&self, allocation: &Allocation, name: &str) -> Result<()> {
-        // SAFETY: the allocator and allocation are live, and the range is the whole allocation:
-        // from 0, and to its end for `WHOLE_SIZE`.
+        // SAFETY: the allocator and allocation are live. The range is the whole allocation: from
+        // 0, and to its end for `WHOLE_SIZE`.
         let result = unsafe { vmaFlushAllocation(self.raw, allocation.raw, 0, vk::WHOLE_SIZE) };
         check(
             "vmaFlushAllocation",
@@ -394,15 +410,17 @@ impl Allocator {
         )
     }
 
-    /// Tells VMA frame `frame` begins, so it rereads the heaps' budgets from the driver, where it
-    /// reads them.
+    /// Tells VMA that frame `frame` begins.
+    ///
+    /// VMA then rereads the heaps' budgets from the driver, if it reads them from there.
     pub(crate) fn set_frame(&self, frame: u32) {
         // SAFETY: the allocator is live.
         unsafe { vmaSetCurrentFrameIndex(self.raw, frame) };
     }
 
-    /// Each heap's usage and budget in bytes, by heap index: the driver's, where it reports them,
-    /// else VMA's estimate.
+    /// Each heap's usage and budget in bytes, by heap index.
+    ///
+    /// They are the driver's, where it reports them, else VMA's estimate.
     pub(crate) fn heap_budgets(&self) -> [(u64, u64); vk::MAX_MEMORY_HEAPS] {
         // SAFETY: zero is valid for every field of this plain-data struct, which VMA fills.
         let mut budgets: [VmaBudget; vk::MAX_MEMORY_HEAPS] = unsafe { std::mem::zeroed() };
@@ -414,8 +432,8 @@ impl Allocator {
 
 impl Drop for Allocator {
     fn drop(&mut self) {
-        // SAFETY: the device destroys the allocator last, after every resource; VMA asserts,
-        // through `gg_vma_assert_failed`, that none was leaked.
+        // SAFETY: the device destroys the allocator last, after every resource. VMA asserts,
+        // through `gg_vma_assert_failed`, that no resource was leaked.
         unsafe { vmaDestroyAllocator(self.raw) };
     }
 }
@@ -432,17 +450,18 @@ fn creation(memory: Memory) -> VmaAllocationCreateInfo {
             VmaAllocationCreateFlagBits::VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
                 | VmaAllocationCreateFlagBits::VMA_ALLOCATION_CREATE_MAPPED_BIT,
         ),
-        // Dedicated: VMA keeps an emptied block, which would hold the largest upload's memory
-        // for good.
+        // Dedicated, because VMA keeps an emptied block. That block would hold the largest
+        // upload's memory for good.
         Memory::Staging => (
             VmaMemoryUsage::VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
             VmaAllocationCreateFlagBits::VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
                 | VmaAllocationCreateFlagBits::VMA_ALLOCATION_CREATE_MAPPED_BIT
                 | VmaAllocationCreateFlagBits::VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
         ),
-        // Dedicated, as staging is. Read-back often has a cached memory type to itself (an RTX
-        // 4090, AMD's integrated Radeon; not lavapipe, whose one type holds everything), so the
-        // kibibyte the frames read IDs into would otherwise hold a 32 MiB VMA block for the run.
+        // Dedicated, like staging. Read-back often has a cached memory type to itself: on an RTX
+        // 4090 and AMD's integrated Radeon, but not lavapipe, whose one type holds everything.
+        // Without this, the kibibyte the frames read IDs into would hold a 32 MiB VMA block for
+        // the run.
         Memory::Readback => (
             VmaMemoryUsage::VMA_MEMORY_USAGE_AUTO,
             VmaAllocationCreateFlagBits::VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
@@ -478,8 +497,10 @@ fn check(call: &str, subject: impl fmt::Display, result: vk::Result) -> Result<(
     }
 }
 
-/// Names each block VMA allocates, by memory type and size, so captures and validation messages
-/// say what it is. VMA calls it after each `vkAllocateMemory`, with the allocator's user data.
+/// Names each block VMA allocates, by memory type and size.
+///
+/// The names let captures and validation messages say what a block is. VMA calls this after each
+/// `vkAllocateMemory`, with the allocator's user data.
 ///
 /// # Safety
 ///
@@ -492,7 +513,7 @@ unsafe extern "C" fn name_memory(
     size: vk::DeviceSize,
     debug_utils: *mut c_void,
 ) {
-    // SAFETY: the caller guarantees the pointer, which the allocator's `_debug_utils` keeps alive.
+    // SAFETY: the caller guarantees the pointer. The allocator's `_debug_utils` keeps it alive.
     let Some(debug_utils) = (unsafe { debug_utils.cast::<ext::debug_utils::Device>().as_ref() })
     else {
         return;
@@ -508,7 +529,7 @@ unsafe extern "C" fn name_memory(
     let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };
 }
 
-/// Where VMA reports a failed assert, as `vma.cpp` arranges.
+/// Where VMA reports a failed assert. `vma.cpp` routes asserts here.
 #[unsafe(no_mangle)]
 extern "C" fn gg_vma_assert_failed(
     expression: *const c_char,
@@ -527,7 +548,7 @@ extern "C" fn gg_vma_assert_failed(
     std::process::abort()
 }
 
-/// A C string VMA passes, as text; empty for null.
+/// A C string VMA passes, as text. Empty for null.
 ///
 /// # Safety
 ///

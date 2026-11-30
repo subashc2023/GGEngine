@@ -1,13 +1,14 @@
-//! A model's skins and clips, as glTF gives them: the joints that move a skinned mesh's vertices,
-//! the keys that move its parts over time, and the poses they make, which bound where a skinned
-//! mesh's vertices reach.
+//! A model's skins and clips, as glTF gives them.
+//!
+//! Skins hold the joints that move a skinned mesh's vertices. Clips hold the keys that move the
+//! model's parts over time. The poses they make bound where a skinned mesh's vertices reach.
 
 use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
 
 use crate::Transform;
 
-/// The joints that move a skinned mesh's vertices: model parts, each with an inverse bind matrix
-/// (from the mesh's space to the joint's, as the mesh was bound).
+/// The joints that move a skinned mesh's vertices. Each joint is a model part with an inverse bind
+/// matrix, from the mesh's space to the joint's as the mesh was bound.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Skin {
     /// Each joint's part, by its index among the model's parts.
@@ -24,9 +25,10 @@ pub(crate) enum Path {
     Scale,
 }
 
-/// How a channel's values go from key to key, as glTF's samplers say: along a line (a rotation the
-/// shorter way at a steady rate), holding each until the next, or along a cubic Hermite spline
-/// through each value with its tangents.
+/// How a channel's values go from key to key, as glTF's samplers say.
+///
+/// A value goes along a line (a rotation the shorter way at a steady rate), is held until the next
+/// key, or goes along a cubic Hermite spline through each value with its tangents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Interpolation {
     Linear,
@@ -37,9 +39,9 @@ pub(crate) enum Interpolation {
 /// A model's animation: channels that move its parts' transforms along their keys.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Clip {
-    /// The glTF animation's name, or its index as text for one without.
+    /// The glTF animation's name, or its index as text for an animation without a name.
     pub(crate) name: String,
-    /// Seconds it plays: until its channels' last key.
+    /// Seconds the clip plays, up to its channels' last key.
     pub(crate) duration: f32,
     pub(crate) channels: Vec<Channel>,
 }
@@ -68,9 +70,11 @@ impl Channel {
         }
     }
 
-    /// Its value at `time`: the first key's before it, the last's after, and between by its
-    /// interpolation. A translation or scale is X, Y, Z; a rotation is a unit quaternion. NaN takes
-    /// the first key's.
+    /// The channel's value at `time`.
+    ///
+    /// Before the first key it's the first key's value, and after the last it's the last key's.
+    /// Between keys it follows the interpolation. A translation or scale is X, Y, Z, and a rotation
+    /// is a unit quaternion. A NaN time gives the first key's value.
     pub(crate) fn sample(&self, time: f32) -> Vec4 {
         let keys = self.times.len();
         let width = self.width();
@@ -109,7 +113,7 @@ impl Channel {
             }
             Interpolation::Linear => value(k).lerp(value(next), s),
             Interpolation::CubicSpline => {
-                // Hermite's basis, tangents scaled by the keys' span.
+                // Hermite's basis, with tangents scaled by the keys' span.
                 let (s2, s3) = (s * s, s * s * s);
                 let point = (2.0 * s3 - 3.0 * s2 + 1.0) * value(k)
                     + (s3 - 2.0 * s2 + s) * span * at(k, 2)
@@ -124,7 +128,7 @@ impl Channel {
         }
     }
 
-    /// Sets what it moves of `transform` to `value`, a [`sample`](Self::sample).
+    /// Sets the part of `transform` the channel moves to `value`, a [`sample`](Self::sample).
     pub(crate) fn apply(&self, transform: &mut Transform, value: Vec4) {
         match self.path {
             Path::Translation => transform.translation = value.truncate().as_dvec3(),
@@ -148,15 +152,17 @@ impl Clip {
         self.keys().min(MAX_POSES)
     }
 
-    /// Sets `times` to where poses are found to bound a skinned mesh's reach: each key's time
-    /// once, or, past [`MAX_POSES`] of them, that many evenly from start to end. `times` briefly
-    /// holds all [`keys`](Self::keys)' times, so one with room for them allocates nothing.
+    /// Sets `times` to where poses are found to bound a skinned mesh's reach.
+    ///
+    /// The times are each key's time once. Past [`MAX_POSES`] key times, they are that many times,
+    /// evenly from start to end. `times` briefly holds all [`keys`](Self::keys)' times, so a
+    /// `times` with room for them allocates nothing.
     pub(crate) fn pose_times(&self, times: &mut Vec<f32>) {
         times.clear();
         for channel in &self.channels {
             times.extend_from_slice(&channel.times);
         }
-        // Unstable: no memory of its own, and equal times are the same.
+        // Unstable, because it needs no memory of its own and equal times are the same.
         times.sort_unstable_by(f32::total_cmp);
         times.dedup();
         if times.len() > MAX_POSES {
@@ -171,8 +177,10 @@ impl Clip {
 const MAX_POSES: usize = 64;
 
 /// Sets `placed` for the parts `needed`, in order, to the matrix from the part's space to the
-/// model's, from `locals` and `parents` (each parent comes before its child). Other parts' entries
-/// stay. A part needed has its parent needed too.
+/// model's.
+///
+/// The matrices come from `locals` and `parents`, where each parent comes before its child. Other
+/// parts' entries stay. A part needed has its parent needed too.
 pub(crate) fn place(
     locals: &[Transform],
     parents: &[Option<usize>],
@@ -188,21 +196,22 @@ pub(crate) fn place(
 
 /// Bounds a skinned mesh's vertices in any pose without revisiting each vertex.
 ///
-/// The vertices each joint moves, in the joint's space as the mesh was bound, are parted into
-/// leaves of at most [`LEAF`] near ones, each held in a box and in a sphere from the box's center.
-/// Boxes also hold the vertices no joint moves, and all vertices as they are. The joints' spaces
-/// have four dimensions, every row of an inverse bind matrix taken, as the skin pass takes them.
+/// The vertices each joint moves are parted into leaves of at most [`LEAF`] near vertices. The
+/// vertices are placed in the joint's space as the mesh was bound. Each leaf is held in a box and
+/// in a sphere from the box's center. Boxes also hold the vertices no joint moves, and all vertices
+/// as they are. The joints' spaces have four dimensions, because every row of an inverse bind
+/// matrix is taken, like the skin pass takes them.
 pub(crate) struct Influences {
     /// The leaves, each joint's together, in the skin's joint order.
     leaves: Vec<Leaf>,
-    /// Box round the vertices no joint moves, which stay where bound.
+    /// Box round the vertices no joint moves. Those vertices stay where bound.
     still: [Vec3; 2],
     /// Box round all vertices as they are.
     rest: [Vec3; 2],
 }
 
-/// Some of a joint's vertices, held by [`Influences`]: the joint (index in its skin), its box's
-/// center and half extents, and its sphere's radius.
+/// Some of a joint's vertices, held by [`Influences`]. A leaf holds the joint (its index in its
+/// skin), its box's center and half extents, and its sphere's radius.
 #[derive(Clone, Copy)]
 struct Leaf {
     joint: u32,
@@ -211,9 +220,11 @@ struct Leaf {
     radius: f32,
 }
 
-/// The most vertices of a joint in a leaf: few enough that a box turned with its joint holds
-/// little more than they reach (one of a whole limb's wouldn't), enough that a pose costs a few of
-/// a mesh's vertices.
+/// The most vertices of a joint in a leaf.
+///
+/// It's few enough that a box turned with its joint holds little more than the vertices reach. A
+/// box of a whole limb's vertices wouldn't. It's enough that a pose costs a few of a mesh's
+/// vertices.
 const LEAF: usize = 16;
 
 /// A box that holds nothing: growing it by any box gives that box.
@@ -224,15 +235,16 @@ fn union([low, high]: [Vec3; 2], [l, h]: [Vec3; 2]) -> [Vec3; 2] {
     [low.min(l), high.max(h)]
 }
 
-/// Whether a joint moves a vertex by `weight`, as the skin pass has it: a weight that isn't finite
-/// or is under 0 counts as 0.
+/// Whether a joint moves a vertex by `weight`, like the skin pass decides. A weight that isn't
+/// finite or is under 0 counts as 0.
 fn moves(weight: f32) -> bool {
     weight.is_finite() && weight > 0.0
 }
 
-/// The `joints` that move a vertex by `weights`, as the skin pass has it, in a skin of `count`
-/// joints: none if the weights add up to 0 or more than a float holds (the vertex stays where
-/// bound); a joint past the skin's counts as its last.
+/// The `joints` that move a vertex by `weights` in a skin of `count` joints, like the skin pass.
+///
+/// No joint moves the vertex if the weights add up to 0 or more than a float holds, and then the
+/// vertex stays where bound. A joint past the skin's joints counts as its last.
 fn moved_by(joints: [u16; 4], weights: [f32; 4], count: usize) -> impl Iterator<Item = usize> {
     let total: f32 = weights.into_iter().filter(|&weight| moves(weight)).sum();
     let moved = total > 0.0 && total.is_finite();
@@ -243,7 +255,7 @@ fn moved_by(joints: [u16; 4], weights: [f32; 4], count: usize) -> impl Iterator<
 
 impl Influences {
     /// How many times a joint of a `count`-joint skin moves a vertex, over all vertices' `joints`
-    /// and `weights`: what [`bytes`](Self::bytes) takes.
+    /// and `weights`. [`bytes`](Self::bytes) takes this count.
     pub(crate) fn moved(count: usize, joints: &[[u16; 4]], weights: &[[f32; 4]]) -> usize {
         (joints.iter().zip(weights))
             .map(|(&joints, &weights)| moved_by(joints, weights, count).count())
@@ -251,22 +263,25 @@ impl Influences {
     }
 
     /// The most bytes [`new`](Self::new) holds besides its own, for a `count`-joint skin moving
-    /// vertices `moved` times: each joint's place of each vertex, and the leaves.
+    /// vertices `moved` times. The bytes hold each joint's place of each vertex, and the leaves.
     pub(crate) fn bytes(count: usize, moved: usize) -> usize {
         moved * size_of::<(u32, Vec4)>() + Self::most_leaves(count, moved) * size_of::<Leaf>()
     }
 
-    /// The most leaves a `count`-joint skin moving vertices `moved` times parts them into: a
-    /// joint's leaves are each at least half of [`LEAF`], except that a joint's only one may be
+    /// The most leaves a `count`-joint skin moving vertices `moved` times parts them into. A
+    /// joint's leaves are each at least half of [`LEAF`], except that a joint's only leaf may be
     /// smaller.
     pub(crate) fn most_leaves(count: usize, moved: usize) -> usize {
         moved / (LEAF / 2) + count
     }
 
-    /// Bounds `positions` as `skin`'s joints carry them, each vertex moved by `joints` and
-    /// `weights` as the skin pass has it: a weight that isn't finite or is under 0 counts as 0, a
-    /// vertex whose weights add up to 0 or more than a float holds stays where bound, and a joint
-    /// past the skin's counts as its last.
+    /// Bounds `positions` as `skin`'s joints carry them.
+    ///
+    /// Each vertex is moved by `joints` and `weights`, like the skin pass moves it:
+    ///
+    /// - a weight that isn't finite or is under 0 counts as 0,
+    /// - a vertex whose weights add up to 0 or more than a float holds stays where bound,
+    /// - a joint past the skin's counts as its last.
     pub(crate) fn new(
         skin: &Skin,
         positions: &[[f32; 3]],
@@ -290,8 +305,8 @@ impl Influences {
                 still = union(still, [position; 2]);
             }
         }
-        // Each joint's together. Unstable, as each sort here is: no memory of its own, and parts
-        // the same way every time a model is read.
+        // Sorts each joint's places together. Like each sort here, it's unstable: it needs no
+        // memory of its own, and it parts the same way every time a model is read.
         bound.sort_unstable_by_key(|&(joint, _)| joint);
         let mut leaves = Vec::with_capacity(Self::most_leaves(count, moved));
         for each in bound.chunk_by_mut(|a, b| a.0 == b.0) {
@@ -304,11 +319,12 @@ impl Influences {
         }
     }
 
-    /// The box (least corner, most corner) round the vertices as `skin`'s joints carry them, with
-    /// the model's parts placed by `placed` and the mesh drawn by part `mesh`. It encloses each
-    /// leaf's box and sphere as its joint carries them, which hold each vertex wherever its
-    /// weights put it between joints. If the mesh part's matrix doesn't invert (scaled to
-    /// nothing), the box of the positions as they are.
+    /// The box (least corner, most corner) round the vertices as `skin`'s joints carry them.
+    ///
+    /// The model's parts are placed by `placed`, and part `mesh` draws the mesh. The box encloses
+    /// each leaf's box and sphere as the leaf's joint carries them. Those boxes and spheres hold
+    /// each vertex wherever its weights put it between joints. If the mesh part's matrix doesn't
+    /// invert (scaled to nothing), the result is the box of the positions as they are.
     pub(crate) fn posed(&self, placed: &[Mat4], mesh: usize, skin: &Skin) -> [Vec3; 2] {
         let into_mesh = placed[mesh].inverse();
         let mut posed = self.still;
@@ -322,9 +338,9 @@ impl Influences {
                     if !matrix.is_finite() {
                         return self.rest;
                     }
-                    // Each mesh-space axis is a matrix row: a box's corners reach as far as the
-                    // row's absolute values take its half extents, a sphere as far as the row's
-                    // length takes its radius.
+                    // Each mesh-space axis is a matrix row. A box's corners reach as far as the
+                    // row's absolute values take its half extents. A sphere reaches as far as the
+                    // row's length takes its radius.
                     let rows = [0, 1, 2].map(|row| matrix.row(row));
                     let lengths = Vec3::from_array(rows.map(Vec4::length));
                     *last.insert((leaf.joint, matrix, rows.map(Vec4::abs), lengths))
@@ -339,8 +355,8 @@ impl Influences {
     }
 }
 
-/// Adds to `leaves` the leaves of `bound`, a joint's vertex places: one if at most [`LEAF`], else
-/// those of each half, split along the box's longest axis.
+/// Adds to `leaves` the leaves of `bound`, a joint's vertex places. That's one leaf for at most
+/// [`LEAF`] places, else the leaves of each half, split along the box's longest axis.
 fn leaf(bound: &mut [(u32, Vec4)], leaves: &mut Vec<Leaf>) {
     let (low, high) = (bound.iter()).fold((Vec4::INFINITY, Vec4::NEG_INFINITY), |(l, h), p| {
         (l.min(p.1), h.max(p.1))
@@ -367,9 +383,11 @@ fn leaf(bound: &mut [(u32, Vec4)], leaves: &mut Vec<Leaf>) {
 mod tests {
     use super::*;
 
-    /// Where the skin pass moves `position` by `joints` and `weights`, with `skin`'s joints placed
-    /// by `placed` and the mesh by part 0: weights not finite or under 0 count as 0, the rest are
-    /// scaled to add up to 1, and a vertex whose weights add up to 0 stays.
+    /// Where the skin pass moves `position` by `joints` and `weights`.
+    ///
+    /// `skin`'s joints are placed by `placed`, and the mesh by part 0. Weights not finite or under
+    /// 0 count as 0, and the rest are scaled to add up to 1. A vertex whose weights add up to 0
+    /// stays.
     fn skinned(
         skin: &Skin,
         placed: &[Mat4],
@@ -394,10 +412,11 @@ mod tests {
             .sum()
     }
 
-    /// Each vertex, whatever its weights (negative, NaN, infinite, summing over 1 or to 0), stays
-    /// within the box its leaves bound in each pose of joints turned and scaled unevenly, one bound
-    /// by a non-affine matrix. A pose whose mesh matrix doesn't invert gives the box of the
-    /// vertices as they are.
+    /// Each vertex stays within the box its leaves bound in each pose, at any weights.
+    ///
+    /// The weights may be negative, NaN or infinite, or sum to over 1 or to 0. The poses turn and
+    /// scale the joints unevenly, and one joint is bound by a non-affine matrix. A pose whose mesh
+    /// matrix doesn't invert gives the box of the vertices as they are.
     #[test]
     fn a_skinned_meshs_leaves_hold_each_vertex_whatever_its_weights() {
         let mut projective = Mat4::from_rotation_y(0.3);

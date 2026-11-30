@@ -1,23 +1,28 @@
-//! Baking: the walkable surfaces of the world's static 3D colliders, as a navmesh. Their triangles
-//! are voxelized into a heightfield (columns of solid spans). The spans an agent stands on are
-//! kept, by the slope of the surface on top, the headroom above and the steps between neighbors.
-//! The walkable area is eroded by the agent's radius. The cells left are joined into rectangles,
-//! each a convex polygon whose edges shared with neighbors' are portals.
+//! Baking: the walkable surfaces of the world's static 3D colliders, as a navmesh.
 //!
-//! Recast's pipeline (Mikko Mononen's recastnavigation: `Recast/Source/RecastRasterization.cpp`,
-//! `RecastFilter.cpp`, `RecastContour.cpp`'s neighbors and `RecastArea.cpp`'s
-//! `rcErodeWalkableArea`) is the reference as far as the erosion, except:
+//! - The colliders' triangles are voxelized into a heightfield (columns of solid spans).
+//! - The spans an agent stands on are kept, by the slope of the surface on top, the headroom above
+//!   and the steps between neighbors.
+//! - The walkable area is eroded by the agent's radius.
+//! - The cells left are joined into rectangles. Each rectangle is a convex polygon, and its edges
+//!   shared with neighbors' are portals.
+//!
+//! Recast's pipeline is the reference up to and including the erosion. The sources are Mikko
+//! Mononen's recastnavigation: `Recast/Source/RecastRasterization.cpp`, `RecastFilter.cpp`,
+//! `RecastContour.cpp`'s neighbors and `RecastArea.cpp`'s `rcErodeWalkableArea`. It differs here:
 //!
 //! - A collider's convex shape is voxelized as a solid, a span from its lowest point in a column
-//!   to its highest, so a wall standing in a floor leaves no floor inside it.
+//!   to its highest. So a wall standing in a floor leaves no floor inside it.
 //! - Spans merge with the flag of the higher top, or of either if their tops are within a step.
 //!
-//! Recast's regions, contours and polygon mesh give way to rectangles of cells, each the best
-//! anchored at the first cell left ([`partition`]). They stay correct across slopes, steps and
-//! floors over floors, since each cell keeps its own floor and a rectangle holds only cells joined
-//! to their neighbors. The cost: more polygons than Recast makes where walls cross the grid's
-//! axes, whose staircase of cells splits into slivers, and paths that bend at a rectangle's corner
-//! where a larger polygon would let them run straight.
+//! Rectangles of cells replace Recast's regions, contours and polygon mesh. Each rectangle is the
+//! best one anchored at the first cell left ([`partition`]). Rectangles stay correct across slopes,
+//! steps and floors over floors, because each cell keeps its own floor and a rectangle holds only
+//! cells joined to their neighbors. The cost:
+//!
+//! - more polygons than Recast makes where walls cross the grid's axes, because their staircase of
+//!   cells splits into slivers;
+//! - paths that bend at a rectangle's corner where a larger polygon would let them run straight.
 
 use gg_core::math::{Vec2, Vec3, libm};
 use gg_core::{Error, Result};
@@ -27,23 +32,26 @@ use super::mesh::{Cell, NavMesh, Polygon, Portal};
 /// No span, open span or polygon, in a link.
 const NONE: u32 = u32::MAX;
 
-/// The most columns: 2^22, about 512 units square at cells of 0.25, keeping a bake's memory (some 4
-/// bytes a column, 12 a span) to tens of megabytes.
+/// The most columns: 2^22, about 512 units square at cells of 0.25.
+///
+/// It keeps a bake's memory to tens of megabytes, at some 4 bytes a column and 12 a span.
 const MAX_COLUMNS: u64 = 1 << 22;
 
-/// The most levels. A span's top reaches one past; `u16::MAX` marks an open span erosion took away.
+/// The most levels. A span's top reaches one past it, and `u16::MAX` marks an open span erosion
+/// took away.
 const MAX_LEVELS: u64 = u16::MAX as u64 - 2;
 
-/// The ways to a column's neighbors along X and Z, numbered as Recast does: -X, +Z, +X, -Z.
+/// The ways to a column's neighbors along X and Z, numbered like Recast's: -X, +Z, +X, -Z.
 const WAYS: [(i32, i32); 4] = [(-1, 0), (0, 1), (1, 0), (0, -1)];
 
-/// The fraction of a cell's area under which a convex shape's triangle in it counts for nothing,
-/// as a vertical side, which covers none. A box whose side lies on a column's edge then doesn't
-/// fill the column beside it.
+/// The fraction of a cell's area under which a convex shape's triangle in it counts for nothing.
+///
+/// Such a triangle counts like a vertical side, which covers none. A box whose side lies on a
+/// column's edge then doesn't fill the column beside it.
 const SLIVER: f32 = 1e-3;
 
-/// What a bake takes: the heightfield's bounds and cells, and the agent's size, in world units;
-/// the slope it climbs in radians.
+/// What a bake takes: the heightfield's bounds and cells and the agent's size, in world units, and
+/// the slope the agent climbs, in radians.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Settings {
     pub(super) min: Vec3,
@@ -56,10 +64,12 @@ pub(super) struct Settings {
     pub(super) max_slope: f32,
 }
 
-/// A collider's triangles in world space: bounding a convex solid, voxelized whole, or a surface
-/// (a mesh collider's), voxelized a triangle at a time, each its own span, as Recast's are. A
-/// solid's triangles wind counterclockwise seen from outside it, a surface's seen from where it's
-/// walked on.
+/// A collider's triangles in world space.
+///
+/// - A solid's triangles bound a convex solid, voxelized whole. They wind counterclockwise seen
+///   from outside it.
+/// - A surface's triangles (a mesh collider's) are voxelized a triangle at a time, each its own
+///   span, like Recast's. They wind counterclockwise seen from where the surface is walked on.
 pub(super) struct Shape {
     pub(super) triangles: Vec<[Vec3; 3]>,
     pub(super) solid: bool,
@@ -75,14 +85,19 @@ struct Grid {
     width: u32,
     depth: u32,
     levels: u16,
-    /// Its height from its lowest corner to its top.
+    /// The grid's height from its lowest corner to its top.
     top: f32,
 }
 
 impl Grid {
-    /// The grid of `settings`. Fails with `navigation.bad_volume` for bounds, cells or an agent
-    /// that aren't numbers or have no size, and with `navigation.too_large` for more than
-    /// [`MAX_COLUMNS`] columns or [`MAX_LEVELS`] levels, counted without overflowing.
+    /// The grid of `settings`.
+    ///
+    /// Fails with:
+    ///
+    /// - `navigation.bad_volume` for bounds, cells or an agent that aren't numbers or have no
+    ///   size;
+    /// - `navigation.too_large` for more than [`MAX_COLUMNS`] columns or [`MAX_LEVELS`] levels,
+    ///   counted without overflowing.
     fn new(settings: &Settings) -> Result<Self> {
         let Settings {
             min,
@@ -105,7 +120,7 @@ impl Grid {
             let message = "its agent's radius, height, climb and slope are none of them negative";
             return Err(Error::new("navigation.bad_volume", message));
         }
-        // Saturating, like a cast past the integer's range, and the product.
+        // Saturating, like a cast past the integer's range. The product saturates too.
         let cells = |extent: f32, size: f32| libm::ceilf(extent / size) as u64;
         let width = cells(max.x - min.x, cell_size).max(1);
         let depth = cells(max.z - min.z, cell_size).max(1);
@@ -130,8 +145,10 @@ impl Grid {
         })
     }
 
-    /// The levels of a span from `low` to `high` above the grid's lowest corner, snapped down and
-    /// up as Recast does, at least one apart; nothing if wholly below or above the grid.
+    /// The levels of a span from `low` to `high` above the grid's lowest corner.
+    ///
+    /// They're snapped down and up like Recast's, at least one apart. Gives nothing for a span
+    /// wholly below or above the grid.
     fn levels_of(&self, low: f32, high: f32) -> Option<(u16, u16)> {
         if high < 0.0 || low > self.top {
             return None;
@@ -144,13 +161,14 @@ impl Grid {
         Some((min as u16, max as u16))
     }
 
-    /// The level height `high` above the lowest corner snaps up to, as a span's top does.
+    /// The level that height `high` above the lowest corner snaps up to, like a span's top.
     fn level_of(&self, high: f32) -> i32 {
         (high * self.inverse_height).ceil() as i32
     }
 
-    /// The columns `low` to `high` along an axis (starting at `min`, `cells` long) cross, clamped
-    /// to the grid; nothing if wholly outside it.
+    /// The columns that `low` to `high` cross along an axis starting at `min`, `cells` long.
+    ///
+    /// They're clamped to the grid. Gives nothing for a range wholly outside it.
     fn columns(&self, low: f32, high: f32, min: f32, cells: u32) -> Option<(u32, u32)> {
         let first = ((low - min) * self.inverse).floor();
         let last = ((high - min) * self.inverse).floor();
@@ -168,7 +186,7 @@ impl Grid {
 }
 
 /// A span of solid in a column: from level `min` to `max`, whether its top is walkable, and the
-/// next span up, in its pool.
+/// next span up in its pool.
 #[derive(Clone, Copy)]
 struct Span {
     min: u16,
@@ -177,8 +195,9 @@ struct Span {
     next: u32,
 }
 
-/// The heightfield: each column's spans, lowest up, linked in a pool as Recast keeps them; spans
-/// merged away are free for later ones.
+/// The heightfield: each column's spans, lowest up, linked in a pool like Recast's.
+///
+/// Spans merged away are free for later spans.
 struct Heightfield {
     heads: Vec<u32>,
     spans: Vec<Span>,
@@ -194,8 +213,11 @@ impl Heightfield {
         }
     }
 
-    /// Adds a span from `min` to `max` to column `column`, merged with each it overlaps or touches.
-    /// Its top is walkable as the higher top is, or as either is if the tops are within `climb`.
+    /// Adds a span from `min` to `max` to column `column`, merged with each span it overlaps or
+    /// touches.
+    ///
+    /// Its top is walkable if the higher top is. If the tops are within `climb`, it's walkable if
+    /// either is.
     fn add(&mut self, column: usize, mut min: u16, mut max: u16, mut walkable: bool, climb: u16) {
         let mut before = NONE;
         let mut at = self.heads[column];
@@ -263,8 +285,9 @@ impl Heightfield {
     }
 }
 
-/// The most vertices a triangle clipped to a column has: 3, one more per cut (four), and room
-/// for rounding's.
+/// The most vertices a triangle clipped to a column has.
+///
+/// That's 3, plus one per cut (four cuts), plus room for vertices rounding adds.
 const CLIPPED: usize = 12;
 
 /// A polygon clipped from a triangle.
@@ -292,8 +315,9 @@ impl Clipped {
     }
 }
 
-/// Recast's `dividePoly`: divides convex `polygon` at coordinate `axis` = `at`; a vertex on the
-/// line goes to both sides.
+/// Recast's `dividePoly`: divides convex `polygon` at coordinate `axis` = `at`.
+///
+/// A vertex on the line goes to both sides.
 fn divide(polygon: &Clipped, at: f32, axis: usize) -> (Clipped, Clipped) {
     let (mut before, mut after) = (Clipped::EMPTY, Clipped::EMPTY);
     let vertices = polygon.vertices();
@@ -334,10 +358,16 @@ fn area(polygon: &Clipped) -> f32 {
     twice.abs() * 0.5
 }
 
-/// Clips `triangle` to each column of `grid` it crosses, as Recast's `rasterizeTri`, row by row
-/// along Z then column by column along X. Gives `each` the column's X and Z, the triangle's least
-/// and greatest heights in it above the grid's lowest corner (even below or above the grid), and
-/// the area it covers there. A triangle with a vertex that isn't a number gives nothing.
+/// Clips `triangle` to each column of `grid` it crosses, like Recast's `rasterizeTri`.
+///
+/// It goes row by row along Z, then column by column along X. For each column, it gives `each`:
+///
+/// - the column's X and Z;
+/// - the triangle's least and greatest heights in the column above the grid's lowest corner, even
+///   below or above the grid;
+/// - the area the triangle covers there.
+///
+/// A triangle with a vertex that isn't a number gives nothing.
 fn rasterize(grid: &Grid, triangle: &[Vec3; 3], each: &mut impl FnMut(u32, u32, f32, f32, f32)) {
     if !triangle.iter().all(|vertex| vertex.is_finite()) {
         return;
@@ -345,8 +375,9 @@ fn rasterize(grid: &Grid, triangle: &[Vec3; 3], each: &mut impl FnMut(u32, u32, 
     let [a, b, c] = *triangle;
     let (low, high) = bounds(a, b);
     let (low, high) = (bounds(low, c).0, bounds(high, c).1);
-    // The first and last rows (or columns) the triangle's bounds cross, starting one before the
-    // grid's first so the first cut leaves out what's before the grid; nothing if wholly outside.
+    // The first and last rows (or columns) the triangle's bounds cross, or nothing if wholly
+    // outside. They start one before the grid's first, so the first cut leaves out what's before
+    // the grid.
     let range = |low: f32, high: f32, min: f32, cells: u32| {
         let first = ((low - min) * grid.inverse).floor();
         let last = ((high - min) * grid.inverse).floor();
@@ -431,10 +462,11 @@ impl Extent {
     };
 }
 
-/// Voxelizes `shape` into `field` on `grid`. A solid is one span a column, from its lowest point
-/// there to its highest, cut to the grid's height; its top is walkable if a walkable surface of it
-/// reaches within `climb` of it inside the grid. A surface is a span per triangle per column, as
-/// Recast's.
+/// Voxelizes `shape` into `field` on `grid`.
+///
+/// A solid is one span a column, from its lowest point there to its highest, cut to the grid's
+/// height. The span's top is walkable if a walkable surface of the solid reaches within `climb` of
+/// it inside the grid. A surface is a span per triangle per column, like Recast's.
 fn voxelize(
     grid: &Grid,
     field: &mut Heightfield,
@@ -498,7 +530,7 @@ fn voxelize(
         let Some((min, max)) = grid.levels_of(extent.low, extent.high) else {
             continue;
         };
-        // A top above the grid is out of the volume: no agent walks it.
+        // A top above the grid is out of the volume, so no agent walks it.
         let walked = grid.level_of(extent.walked);
         let walks = extent.walked > f32::NEG_INFINITY
             && extent.high <= grid.top
@@ -508,8 +540,10 @@ fn voxelize(
     }
 }
 
-/// An open span, a walkable floor and the space above it: its floor's level, the level of the
-/// solid above, and the open span it joins on each way ([`WAYS`]), if any.
+/// An open span: a walkable floor and the space above it.
+///
+/// It holds its floor's level, the level of the solid above, and the open span it joins on each
+/// way ([`WAYS`]), if any.
 #[derive(Clone, Copy)]
 struct Open {
     floor: u16,
@@ -517,8 +551,9 @@ struct Open {
     links: [u32; 4],
 }
 
-/// The heightfield's open spans, each column's lowest up; `starts` is where each column's start in
-/// `opens`.
+/// The heightfield's open spans, each column's lowest up.
+///
+/// `starts` holds where each column's spans start in `opens`.
 struct Compact {
     width: u32,
     depth: u32,
@@ -538,8 +573,10 @@ impl Compact {
     }
 }
 
-/// The open spans over `field`'s walkable tops, each joined, on each way, to the one an agent of
-/// `height` levels steps onto within `climb` levels, with its headroom between them.
+/// The open spans over `field`'s walkable tops.
+///
+/// Each is joined, on each way, to the span an agent of `height` levels steps onto within `climb`
+/// levels, with its headroom between them.
 fn compact(grid: &Grid, field: &Heightfield, height: u16, climb: u16) -> Compact {
     let (width, depth) = (grid.width, grid.depth);
     let mut starts = Vec::with_capacity((width * depth) as usize + 1);
@@ -595,10 +632,11 @@ fn compact(grid: &Grid, field: &Heightfield, height: u16, climb: u16) -> Compact
     compact
 }
 
-/// Erodes `compact`'s walkable area by `radius` cells, as Recast's `rcErodeWalkableArea`. Each
-/// open span's distance from the area's edge (a span lacking a neighbor) comes from two chamfer
-/// passes, 2 a step along an axis and 3 across a diagonal. Spans nearer the edge than the radius
-/// are taken away, their links with them.
+/// Erodes `compact`'s walkable area by `radius` cells, like Recast's `rcErodeWalkableArea`.
+///
+/// Each open span's distance from the area's edge (a span lacking a neighbor) comes from two
+/// chamfer passes: 2 a step along an axis and 3 across a diagonal. Spans nearer the edge than the
+/// radius are taken away, with their links.
 fn erode(compact: &mut Compact, radius: u16) {
     let count = compact.opens.len();
     let mut distance = vec![u16::MAX; count];
@@ -661,7 +699,7 @@ fn erode(compact: &mut Compact, radius: u16) {
     }
 }
 
-/// Bakes the navmesh of `shapes`, in the order given, per `settings`. Fails as [`Grid::new`] does.
+/// Bakes the navmesh of `shapes`, in the order given, per `settings`. Fails like [`Grid::new`].
 pub(super) fn bake(settings: &Settings, shapes: &[Shape]) -> Result<NavMesh> {
     let grid = Grid::new(settings)?;
     let levels = |extent: f32, round: fn(f32) -> f32| {
@@ -698,9 +736,10 @@ pub(super) fn bake(settings: &Settings, shapes: &[Shape]) -> Result<NavMesh> {
     Ok(partition(&grid, &compact, settings))
 }
 
-/// Recast's `rcFilterLowHangingWalkableObstacles` and `rcFilterWalkableLowHeightSpans`: a span
-/// that isn't walkable, with its top within `climb` of a walkable top just below, becomes walkable
-/// (a curb); a walkable span with less than `height` of room above isn't.
+/// Recast's `rcFilterLowHangingWalkableObstacles` and `rcFilterWalkableLowHeightSpans`.
+///
+/// A span that isn't walkable, with its top within `climb` of a walkable top just below, becomes
+/// walkable (a curb). A walkable span with less than `height` of room above stops being walkable.
 fn filter(field: &mut Heightfield, climb: u16, height: u16) {
     for column in 0..field.heads.len() {
         let mut below: Option<(bool, u16)> = None;
@@ -733,18 +772,21 @@ fn filter(field: &mut Heightfield, climb: u16, height: u16) {
 }
 
 /// Joins `compact`'s open spans into rectangles, the navmesh's polygons, in order by Z, then X,
-/// then floor. Each is the best anchored at the first span left, scored by area times shorter
-/// side. Its rows run down along Z, each as wide along X as its spans join each other and the
-/// row before's, from the anchor's column; the first row's width narrows as rows go. Each run of
-/// an edge whose spans join another polygon's is a portal.
+/// then floor.
+///
+/// - Each rectangle is the best one anchored at the first span left, scored by area times shorter
+///   side.
+/// - Its rows run down along Z, from the anchor's column. Each row is as wide along X as its spans
+///   join each other and the row before's. The first row's width narrows as rows go.
+/// - Each run of an edge whose spans join another polygon's is a portal.
 fn partition(grid: &Grid, compact: &Compact, settings: &Settings) -> NavMesh {
     let kept = |open: u32| compact.opens[open as usize].floor != u16::MAX;
     let mut owner = vec![NONE; compact.opens.len()];
     let mut polygons = Vec::new();
-    // Each polygon's open spans row by row, and where each starts.
+    // Each polygon's open spans row by row, and where each polygon's spans start.
     let mut held = Vec::new();
     let mut starts = Vec::new();
-    // The rows tried from an anchor, each as wide as the first, and how wide each joins.
+    // The rows tried from an anchor, each as wide as the first, and how wide each row joins.
     let mut tried = Vec::new();
     let mut widths = Vec::new();
     for z in 0..grid.depth {
@@ -822,8 +864,8 @@ fn partition(grid: &Grid, compact: &Compact, settings: &Settings) -> NavMesh {
         let cells = &held[starts[index] as usize..starts[index + 1] as usize];
         let (width, depth) = (polygon.width, polygon.depth);
         let at = |i: u32, j: u32| cells[(j * width + i) as usize];
-        // Each edge (-X, +Z, +X, -Z) as the way out of it, with its length in cells, from its
-        // lowest corner.
+        // Each edge (-X, +Z, +X, -Z) as the way out of the polygon, with its length in cells,
+        // counted from its lowest corner.
         let (x, z) = (polygon.x, polygon.z);
         let edges: [(usize, u32); 4] = [(0, depth), (1, width), (2, depth), (3, width)];
         for (way, length) in edges {
@@ -895,8 +937,10 @@ fn partition(grid: &Grid, compact: &Compact, settings: &Settings) -> NavMesh {
     }
 }
 
-/// The triangles of a box, counterclockwise seen from outside: twice `half` across, around
-/// `middle` in its own space, which `place` takes to the world's.
+/// The triangles of a box, counterclockwise seen from outside.
+///
+/// The box is twice `half` across, around `middle` in its own space. `place` takes its own space to
+/// the world's.
 pub(super) fn cuboid(half: Vec3, middle: Vec3, place: impl Fn(Vec3) -> Vec3) -> Vec<[Vec3; 3]> {
     let mut triangles = Vec::with_capacity(12);
     for axis in 0..3 {
@@ -928,21 +972,23 @@ pub(super) fn cuboid(half: Vec3, middle: Vec3, place: impl Fn(Vec3) -> Vec3) -> 
     triangles
 }
 
-/// Segments per ring and latitude bands, pole to pole, of a sphere or capsule: fine enough that a
-/// sphere's top is within some 2% of its radius of a cell's.
+/// Segments per ring and latitude bands, pole to pole, of a sphere or capsule.
+///
+/// They're fine enough that a sphere's top is within some 2% of its radius of a cell's.
 const SEGMENTS: usize = 16;
 const BANDS: usize = 8;
 
-/// The triangles of a capsule, counterclockwise seen from outside: within `radius` of the segment
-/// along Y from `-half` to `half` around `middle` (`place` takes it to world space). A `half` of 0
-/// is a sphere.
+/// The triangles of a capsule, counterclockwise seen from outside.
+///
+/// The capsule is within `radius` of the segment along Y from `-half` to `half` around `middle`.
+/// `place` takes it to world space. A `half` of 0 is a sphere.
 pub(super) fn capsule(
     radius: f32,
     half: f32,
     middle: Vec3,
     place: impl Fn(Vec3) -> Vec3,
 ) -> Vec<[Vec3; 3]> {
-    // Each ring, bottom up; the equator twice, below and above the segment's middle.
+    // Each ring, bottom up. The equator comes twice, below and above the segment's middle.
     let mut rings: Vec<[Vec3; SEGMENTS]> = Vec::with_capacity(BANDS + 2);
     for band in 0..=BANDS + 1 {
         let (latitude, lift) = if band <= BANDS / 2 {
@@ -981,8 +1027,9 @@ pub(super) fn across(at: Vec3) -> Vec2 {
     Vec2::new(at.x, at.z)
 }
 
-/// The least and greatest of `a` and `b` along each axis, compared: `min` and `max` leave a zero's
-/// sign to the platform.
+/// The least and greatest of `a` and `b` along each axis, compared.
+///
+/// They're compared because `min` and `max` leave a zero's sign to the platform.
 pub(super) fn bounds(a: Vec3, b: Vec3) -> (Vec3, Vec3) {
     let least = |a: f32, b: f32| if b < a { b } else { a };
     let most = |a: f32, b: f32| if b > a { b } else { a };

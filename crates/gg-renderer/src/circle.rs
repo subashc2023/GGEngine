@@ -8,7 +8,7 @@ pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/circl
 
 /// A disc or ring filling a unit square centered on its origin in its XY plane, facing +Z.
 ///
-/// It draws as a sprite does. The draw's transform places, sizes and turns it; an uneven scale
+/// It draws like a sprite. The draw's transform places, sizes and turns it; an uneven scale
 /// draws an ellipse. It blends by straight alpha over what's drawn before it, testing depth without
 /// writing it. Its edges are smoothed over a pixel at any size. Where it's fully transparent it
 /// draws nothing, so picks there find what's behind it. `Circle::default()` is a white disc.
@@ -16,10 +16,13 @@ pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/circl
 pub struct Circle {
     /// Linear RGBA, alpha not premultiplied. White by default.
     pub color: Vec4,
-    /// How far in from its edge it's filled, as a fraction of its radius. 1 (the default) or more
-    /// fills a disc; less draws a ring, 0.1 a tenth of the radius thick.
+    /// How far in from its edge it's filled, as a fraction of its radius.
+    ///
+    /// 1 (the default) or more fills a disc. Less draws a ring: 0.1 draws one a tenth of the radius
+    /// thick.
     pub thickness: f32,
-    /// How far in from its edges it fades, as a fraction of its radius, beyond the smoothed pixel.
+    /// How far in from its edges it fades beyond the smoothed pixel, as a fraction of its radius.
+    ///
     /// 0 (the default) is crisp.
     pub fade: f32,
 }

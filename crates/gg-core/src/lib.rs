@@ -1,4 +1,4 @@
-//! Math, logging, profiling and errors: what the other `gg-*` crates but `gg-macros` build on.
+//! The math, logging, profiling and errors that every other `gg-*` crate except `gg-macros` uses.
 //!
 //! It needs no other `gg-*` crate and nothing GPU- or window-specific, so any crate can use it.
 

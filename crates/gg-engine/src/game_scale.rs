@@ -8,14 +8,15 @@ use tracing::warn;
 
 use crate::{Context, MIN_RENDER_SCALE};
 
-/// The file keeping the settings' scale for later runs, in RON as an `Option<f32>`: `None` for
-/// the game's own, else `Some(0.5)`.
+/// The file keeping the settings' scale for later runs.
+///
+/// It holds RON as an `Option<f32>`: `None` for the game's own, else a scale such as `Some(0.5)`.
 const KEPT: &str = "game_render_scale.ron";
 
-/// The scales offered after the game's own, in order.
+/// The scales offered, in order, the game's own first.
 const OFFERED: [Option<f32>; 5] = [None, Some(1.0), Some(0.75), Some(0.5), Some(0.25)];
 
-/// The settings' label for the line, which tells it from the frame rate's.
+/// The settings' label for the line. It tells the line apart from the frame rate's.
 pub(crate) const LABEL: &str = "Game render scale";
 
 const TIP: &str = "The share of the game's pixels, across and down, that the game this app shows \
@@ -30,8 +31,9 @@ fn text(scale: Option<f32>) -> String {
     }
 }
 
-/// Applies, as a windowed run starts, the scale the settings kept to the game `cx` shows, the
-/// game's own if none. Does nothing in an app that embeds no game.
+/// Applies the scale the settings kept to the game `cx` shows, as a windowed run starts.
+///
+/// It applies the game's own scale if none is kept. Does nothing in an app that embeds no game.
 pub(crate) fn start(cx: &mut Context) {
     if cx.dev.embeds_game {
         let scale = kept(cx).flatten();
@@ -39,10 +41,11 @@ pub(crate) fn start(cx: &mut Context) {
     }
 }
 
-/// Adds the scale's line to the title bar's settings `ui`, in an app that embeds a game: its
-/// label, and right of it a dropdown of the scales offered. A pick applies from the next frame and
-/// is kept for the next runs ([`start`]). A scale set elsewhere, such as another client's, shows
-/// as it is.
+/// Adds the scale's line to the title bar's settings `ui`, in an app that embeds a game.
+///
+/// The line has its label, and right of it a dropdown of the scales offered. A pick applies from
+/// the next frame and is kept for the next runs ([`start`]). A scale set elsewhere, such as
+/// another client's, shows as it is.
 pub(crate) fn settings(ui: &mut egui::Ui, cx: &mut Context) {
     if !cx.dev.embeds_game {
         return;
@@ -76,8 +79,9 @@ fn kept_text(scale: Option<f32>) -> String {
     }
 }
 
-/// The scale kept: `None` if none is, or, with an `engine.state` warning, if it can't be read;
-/// `Some(None)` if the game's own is.
+/// The scale kept, or `Some(None)` if the game's own is kept.
+///
+/// `None` if none is kept. Also `None`, with an `engine.state` warning, if it can't be read.
 pub(crate) fn kept(cx: &Context) -> Option<Option<f32>> {
     let read = cx.read_state(KEPT).and_then(|bytes| {
         let read = bytes.map(|bytes| read_kept(&bytes));

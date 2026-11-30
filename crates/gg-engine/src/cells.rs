@@ -1,8 +1,10 @@
-//! Worlds of cells: [`Cells`] cuts space into cubes, each with its entities in a scene file. A cell
-//! comes in as a [`Viewer`] nears and goes out, kept as text, when every viewer leaves. The world
-//! alone decides which cells are in, as each tick ends (`Context::stream_cells`), so replays,
-//! rollback, SyncTest reruns and lockstep peers bring the same cells in at the same tick. What the
-//! world keeps is a saved resource the hash reads, so snapshots, joiners and clients carry it.
+//! Worlds of cells.
+//!
+//! [`Cells`] cuts space into cubes, each with its entities in a scene file. A cell comes in as a
+//! [`Viewer`] nears. It goes out, kept as text, when every viewer leaves. Only the world decides
+//! which cells are in, as each tick ends (`Context::stream_cells`). So replays, rollback, SyncTest
+//! reruns and lockstep peers bring the same cells in at the same tick. What the world keeps is a
+//! saved resource the hash reads, so snapshots, joiners and clients carry it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -20,18 +22,20 @@ use crate::ecs::{Parsed, text_digest};
 use crate::package::{self, Files};
 use crate::{Component, Entity, EntityId, Owner, Transform, World};
 
-/// The most cells in a world at once. Past it the nearest come in and the run warns (`cells.full`),
-/// so a too-wide radius can't load a world into memory.
+/// The most cells in a world at once. Past it, only the nearest come in and the run warns
+/// (`cells.full`), so a too-wide radius can't load a world into memory.
 pub(crate) const MOST_CELLS: usize = 4096;
 
-/// The most cells in [`looked`]'s box per viewer per tick: eight times [`MOST_CELLS`], so the box
-/// holds the nearest [`MOST_CELLS`] (a sphere of about 10 cells' radius, a disc of about 36 in a
-/// one-cell-deep world) at bounded cost.
+/// The most cells in [`looked`]'s box per viewer per tick: eight times [`MOST_CELLS`].
+///
+/// So the box holds the nearest [`MOST_CELLS`] at bounded cost. They make a sphere of about 10
+/// cells' radius, or a disc of about 36 in a one-cell-deep world.
 const MOST_LOOKED: u64 = 8 * MOST_CELLS as u64;
 
-/// The box of cells (first, last on each axis) of side `size` within `reach` of `at`, clipped to
-/// `within` and to as many cells either way of `at`'s as fit [`MOST_LOOKED`]: a flat world's search
-/// reaches farther than a deep one's.
+/// The box of cells (first, last on each axis) of side `size` within `reach` of `at`.
+///
+/// The box is clipped to `within`, and to as many cells either way of `at`'s cell as fit
+/// [`MOST_LOOKED`]. So a flat world's search reaches farther than a deep one's.
 fn looked(at: [f64; 3], reach: f64, size: f64, within: (IVec3, IVec3)) -> (IVec3, IVec3) {
     let cell_of = |x: f64| (x / size).floor() as i32;
     let [low, high] = [-reach, reach].map(|by| IVec3::from_array(at.map(|x| cell_of(x + by))));
@@ -62,32 +66,32 @@ fn looked(at: [f64; 3], reach: f64, size: f64, within: (IVec3, IVec3)) -> (IVec3
 
 /// On an entity of a world's scene: cuts space into cubes `size` units on a side from the origin.
 ///
-/// A cell's entities are in `folder`'s scene file named by its grid place: the cube (768, 0, -512)
-/// to (1024, 256, -256) at size 256 is `cells/3_0_-2.ron`. A cell without a file is empty unless
-/// the game makes it ([`Context::make_cells`](crate::Context::make_cells)). As each tick ends,
-/// cells near a [`Viewer`] come in and cells far from every viewer go out, kept as text
-/// ([`Streamed`]). One a world; of several the lowest ID wins, warning (`cells.tie`). A 2D game's
-/// cells have z 0.
+/// A cell's entities are in the scene file in `folder` named by the cell's grid place. For example,
+/// the cube (768, 0, -512) to (1024, 256, -256) at size 256 is `cells/3_0_-2.ron`. A cell without
+/// a file is empty unless the game makes it ([`Context::make_cells`](crate::Context::make_cells)).
+/// As each tick ends, cells near a [`Viewer`] come in. Cells far from every viewer go out, kept as
+/// text ([`Streamed`]). One per world; of several, the lowest ID wins with a warning
+/// (`cells.tie`). A 2D game's cells have z 0.
 ///
-/// Roots come in as the file holds them, each given [`Streamed`]; one placed outside its cell's
-/// cube belongs to the cell it's in. The folder is listed once a run, from the package if the run
-/// reads one, else the disk; only cell file names count. An unlistable folder brings no cell in
-/// from a file, warning (`cells.listing`); a missing one is fine for made cells.
+/// Roots come in as the file holds them, each given [`Streamed`]. A root placed outside its cell's
+/// cube belongs to the cell it's in. The folder is listed once a run: from the package if the run
+/// reads one, else from the disk. Only cell file names count. An unlistable folder brings no cell
+/// in from a file, warning (`cells.listing`). A missing folder is fine for made cells.
 #[derive(Clone, Debug, PartialEq, Component)]
 pub struct Cells {
     /// The cells' scene files' folder, from the asset root, `/` between its parts.
     pub folder: String,
-    /// A cell's side, in units: finite and positive, else no cell comes in or goes out, warning
-    /// (`cells.bad_size`).
+    /// A cell's side, in units. It must be finite and positive, else no cell comes in or goes out,
+    /// warning (`cells.bad_size`).
     #[reflect(default = 256.0)]
     pub size: f32,
 }
 
 /// On an entity the world streams cells around.
 ///
-/// As each tick ends, cells whose nearest point is within `radius` of its [`World::pose`] come in,
-/// and those farther than `radius` plus half a cell from every viewer go out, so a viewer on a
-/// cell's edge doesn't flip it in and out. A viewer, or what holds one, never goes out with a cell.
+/// As each tick ends, cells whose nearest point is within `radius` of its [`World::pose`] come in.
+/// Cells farther than `radius` plus half a cell from every viewer go out, so a viewer on a cell's
+/// edge doesn't flip it in and out. A viewer, or what holds one, never goes out with a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct Viewer {
     /// How far from it, in units, cells come in: 512 by default, two default cells.
@@ -97,14 +101,17 @@ pub struct Viewer {
 
 /// On a root that streams.
 ///
-/// It goes out, kept with what its cell keeps, when its cell (by its [`Transform`], the origin
-/// without one) goes out, or at once if the tick left it in a cell that's out. It comes back with
-/// the cell as it was. A cell's load gives it to the cell's roots; a game gives it to what it
-/// spawns that should stream, like a dropped item. What's under a root goes with it. References
-/// from outside find it gone while it's out, as if despawned, and don't find it again on return.
+/// The root goes out when its cell goes out, kept with what its cell keeps. Its cell is found by
+/// its [`Transform`], or is the origin's without one. It also goes out at once if the tick left it
+/// in a cell that's out. It comes back with the cell as it was.
 ///
-/// A root referring to an entity going with neither it nor its cell, which no scene could save,
-/// holds its cell in, warning (`cells.held`); so does one whose texture wasn't loaded from a file.
+/// A cell's load gives this component to the cell's roots. A game gives it to what it spawns that
+/// should stream, like a dropped item. What's under a root goes with it. References from outside
+/// find it gone while it's out, as if despawned, and don't find it again on return.
+///
+/// A root holds its cell in, warning (`cells.held`), if it refers to an entity that goes with
+/// neither it nor its cell, because no scene could save that. So does a root whose texture wasn't
+/// loaded from a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Streamed;
 
@@ -134,16 +141,19 @@ impl fmt::Display for Cell {
 }
 
 impl Cell {
-    /// The cell `point` is in: each axis's `floor(point / size)`, in `f64` like positions, clamped
-    /// to `i32`, a NaN at 0.
+    /// The cell `point` is in: each axis's `floor(point / size)`.
+    ///
+    /// It's computed in `f64` like positions, and clamped to `i32`. A NaN lands at 0.
     pub(crate) fn at(point: DVec3, size: f32) -> Self {
         let size = f64::from(size);
         let axis = |x: f64| (x / size).floor() as i32;
         Self(IVec3::new(axis(point.x), axis(point.y), axis(point.z)))
     }
 
-    /// The cell whose file is `name`, like `3_0_-2.ron`: three integers, `_` between, written as
-    /// Rust writes them, so each cell has one name.
+    /// The cell whose file is `name`, like `3_0_-2.ron`.
+    ///
+    /// The name is three integers with `_` between, written as Rust writes them, so each cell has
+    /// one name.
     pub(crate) fn of_file(name: &str) -> Option<Self> {
         let stem = name.strip_suffix(".ron")?;
         let mut axes = stem.split('_').map(|axis| {
@@ -154,8 +164,9 @@ impl Cell {
         axes.next().is_none().then_some(Self(IVec3::new(x, y, z)))
     }
 
-    /// The squared distance from `point` to the cell's nearest point, in `f64` for IEEE arithmetic
-    /// on every platform, like the world's.
+    /// The squared distance from `point` to the cell's nearest point.
+    ///
+    /// It's in `f64`, like the world's, for IEEE arithmetic on every platform.
     fn distance_squared(self, point: [f64; 3], size: f64) -> f64 {
         let low = self.0.to_array().map(|n| f64::from(n) * size);
         (0..3)
@@ -169,8 +180,10 @@ impl Cell {
 }
 
 /// What a game makes of a folder's fileless cells
-/// ([`Context::make_cells`](crate::Context::make_cells)): the first and last cell on each axis, and
-/// a thread-safe function making each one's text.
+/// ([`Context::make_cells`](crate::Context::make_cells)).
+///
+/// It holds the first and last cell on each axis, and a thread-safe function that makes each
+/// cell's text.
 #[derive(Clone)]
 pub(crate) struct MadeCells {
     pub(crate) from: Cell,
@@ -191,14 +204,15 @@ pub(crate) enum CellSource {
     Made(MadeCells),
 }
 
-/// What a world holds of its cells beside its entities:
-/// - the cells in, and those coming in as the next tick starts;
-/// - the digest of each came-in cell's file (or the game's text), so what the cell keeps stands for
-///   it and a peer or replay with another file is told;
-/// - for a cell in that came from that text alone, the digest of what its roots save as they came
-///   ([`came_as`]): one going out unchanged keeps nothing and returns from its source;
-/// - what each cell out keeps;
-/// - cells whose load was refused; they retry only after every viewer has gone.
+/// What a world holds of its cells beside its entities.
+///
+/// - The cells in, and those coming in as the next tick starts.
+/// - The digest of each came-in cell's file (or the game's text). So what the cell keeps stands for
+///   it, and a peer or replay with another file is told.
+/// - For a cell in that came only from that text: the digest of what its roots save as they came
+///   ([`came_as`]). A cell going out unchanged keeps nothing and returns from its source.
+/// - What each cell out keeps.
+/// - Cells whose load was refused. They retry only after every viewer has gone.
 ///
 /// Saved, so snapshots, joiners and server clients have it. A world without [`Cells`] holds
 /// nothing, so its hash reads none.
@@ -218,8 +232,10 @@ pub(crate) struct Kept {
     pub(crate) texts: Vec<KeptText>,
 }
 
-/// A scene text a cell keeps, shared so copies copy a pointer, and its digest, which the world's
-/// hash reads in its place.
+/// A scene text a cell keeps, and its digest.
+///
+/// The text is shared, so copies copy a pointer. The world's hash reads the digest in the text's
+/// place.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KeptText {
     pub(crate) text: Arc<str>,
@@ -323,10 +339,11 @@ impl Saved for CellState {
 }
 
 /// What a server's client sees ([`World::seen_by`]), held by its states ([`World::save_seen`],
-/// [`World::hash_seen`]):
-/// - by slot, whether the entity is hidden: a streamed root of an unseen cell, or under one, so no
-///   shown entity has a hidden child and none lies past the end;
-/// - the cells' state in place of the server's: the cells it sees in, nothing else.
+/// [`World::hash_seen`]).
+///
+/// - By slot, whether the entity is hidden. A hidden entity is a streamed root of an unseen cell,
+///   or is under one. So no shown entity has a hidden child, and none lies past the end.
+/// - The cells' state in place of the server's: only the cells it sees in.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Seen {
     pub(crate) hidden: Vec<bool>,
@@ -344,19 +361,23 @@ fn nearest_viewer(viewers: &[([f64; 3], f64)], cell: Cell, reach: f64, size: f64
     near.min_by(f64::total_cmp)
 }
 
-/// What a cell brings in, each text parsed by [`World::parse_scene`]: its file's with the digest,
-/// if yet to come in; each text it keeps, in turn; and, if only its file's, what its roots save as
-/// they come ([`came_as`]).
+/// What a cell brings in, each text parsed by [`World::parse_scene`].
+///
+/// - Its file's text with the digest, if the cell is yet to come in.
+/// - Each text it keeps, in turn.
+/// - If it brings only its file's text: what its roots save as they come ([`came_as`]).
 pub(crate) struct Entering {
     pub(crate) file: Option<(u64, Parsed)>,
     pub(crate) kept: Vec<Parsed>,
     pub(crate) came_as: Option<u64>,
 }
 
-/// The digest of what `file`'s roots (a cell's file text or the game's making) save as once given
-/// [`Streamed`], loaded in a scratch world of `world`'s types and assets, on any thread: what they
-/// save as going out if nothing changed them. `None` for a text that doesn't load or save there,
-/// such as one referring to an outside entity; its cell then keeps what it holds as it goes out.
+/// The digest of what `file`'s roots save as once given [`Streamed`].
+///
+/// `file` is a cell's file text or the game's making. It's loaded in a scratch world of `world`'s
+/// types and assets, on any thread. The digest is what the roots save as going out if nothing
+/// changed them. `None` for a text that doesn't load or save there, such as one referring to an
+/// outside entity. Its cell then keeps what it holds as it goes out.
 pub(crate) fn came_as(world: &World, file: &str) -> Option<u64> {
     let _zone = gg_core::zone!();
     let mut loaded = world.scratch();
@@ -374,22 +395,28 @@ pub(crate) fn came_as(world: &World, file: &str) -> Option<u64> {
 pub(crate) struct Plan {
     pub(crate) leaving: Vec<Cell>,
     pub(crate) entering: Vec<Cell>,
-    /// The streamed roots the tick left in cells out, which go out at once into their cells' keep,
-    /// and those of the cells going out; each by cell, then ID.
+    /// The streamed roots the tick left in cells out, and the roots of the cells going out. Each
+    /// is sorted by cell, then ID. Roots left in cells out go out at once into their cells' keep.
     pub(crate) strays: Vec<(Cell, Entity)>,
     pub(crate) leavers: Vec<(Cell, Entity)>,
     /// The refused cells whose viewers have gone, which may retry.
     pub(crate) forgotten: Vec<Cell>,
     pub(crate) full: bool,
-    /// The cells out within a viewer's radius plus 1.5 cells, each with how far past that radius it
-    /// is, nearest first, at most [`MOST_CELLS`]: those to prepare ahead ([`Preparing`]), which
-    /// changes nothing in the world.
+    /// The cells out within a viewer's radius plus 1.5 cells: those to prepare ahead
+    /// ([`Preparing`]).
+    ///
+    /// Each has how far past that radius it is. They're nearest first, at most [`MOST_CELLS`].
+    /// Preparing them changes nothing in the world.
     pub(crate) ahead: Vec<(f64, Cell)>,
     /// `ahead`'s cells, in order, to search.
     pub(crate) nearby: Vec<Cell>,
-    /// Scratch for [`World::plan_cells`]: viewers (position, radius); streamed roots with cell and
-    /// ID; made cells near a viewer; would-be cells in with squared distance to the nearest viewer;
-    /// the walk under a root for a viewer.
+    /// Scratch for [`World::plan_cells`].
+    ///
+    /// - Viewers (position, radius).
+    /// - Streamed roots with cell and ID.
+    /// - Made cells near a viewer.
+    /// - Would-be cells in, with squared distance to the nearest viewer.
+    /// - The walk under a root for a viewer.
     viewers: Vec<([f64; 3], f64)>,
     roots: Vec<(Cell, EntityId, Entity)>,
     made: Vec<Cell>,
@@ -416,15 +443,15 @@ impl World {
             .flat_map(|state| state.cells_in.iter().copied())
     }
 
-    /// The cell `point` is in, under the world's [`Cells`]: `None` without one or if its size isn't
-    /// finite and positive.
+    /// The cell `point` is in, under the world's [`Cells`]. `None` without one, or if its size
+    /// isn't finite and positive.
     pub fn cell_at(&self, point: DVec3) -> Option<Cell> {
         let (_, cells, _) = self.world_cells()?;
         let size = cells.size;
         (size.is_finite() && size > 0.0).then(|| Cell::at(point, size))
     }
 
-    /// Cells in and cells out that keep something, for the tool API's `status`; `None` if no cell
+    /// Cells in, and cells out that keep something, for the tool API's `status`. `None` if no cell
     /// ever came in.
     #[cfg(feature = "dev")]
     pub(crate) fn cell_counts(&self) -> Option<(usize, usize)> {
@@ -446,8 +473,10 @@ impl World {
         lowest.map(|(id, cells)| (id, cells, count))
     }
 
-    /// Empties what the world holds of its cells, like a scene change its entities. The resource
-    /// stays: a client keeps a resource its server's state lacks, so its copy empties too.
+    /// Empties what the world holds of its cells, like a scene change empties its entities.
+    ///
+    /// The resource stays, because a client keeps a resource its server's state lacks. So the
+    /// client's copy empties too.
     pub(crate) fn empty_cells(&mut self) {
         if let Some(state) = self.resource_mut::<CellState>() {
             *state = CellState::default();
@@ -455,11 +484,14 @@ impl World {
     }
 
     /// Fills `plan` with what the cells' step does as this tick ends, for cells of side `size`.
-    /// `listed` are the cells with files, in order; `made` the first and last the game makes.
+    ///
+    /// `listed` are the cells with files, in order. `made` is the first and last cell the game
+    /// makes.
+    ///
     /// - A cell farther than a viewer's radius plus half a cell from every viewer goes out, with
     ///   its streamed roots except those that are or hold a viewer.
     /// - A cell out within a viewer's radius comes in if it has a file, is made, keeps something or
-    ///   holds a streamed root, and isn't refused; past [`MOST_CELLS`], the nearest first.
+    ///   holds a streamed root, and isn't refused. Past [`MOST_CELLS`], the nearest come in.
     /// - A streamed root in a cell out that doesn't come in goes out at once.
     /// - A refused cell beyond that reach of every viewer is forgotten.
     ///
@@ -546,7 +578,8 @@ impl World {
         let kept = state.kept.keys();
         let rooted = roots.iter().map(|&(cell, ..)| cell);
         // How far `cell` is past the nearest viewer's radius, if within one's radius plus 1.5
-        // cells. A square root, so only for ordering what's prepared ahead, never the plan.
+        // cells. It takes a square root, so it's only for ordering what's prepared ahead, never
+        // for the plan.
         let past = |cell: Cell| {
             let past = viewers.iter().filter_map(|&(at, radius)| {
                 let reach = radius + 1.5 * size;
@@ -601,8 +634,8 @@ impl World {
         }
     }
 
-    /// Fills `roots` with the streamed roots, each with its cell (by its [`Transform`], the origin
-    /// without one) and ID, ordered by cell, then ID.
+    /// Fills `roots` with the streamed roots, each with its cell and ID, ordered by cell, then ID.
+    /// A root's cell is found by its [`Transform`], or is the origin's without one.
     pub(crate) fn streamed_roots(&self, size: f32, roots: &mut Vec<(Cell, EntityId, Entity)>) {
         roots.clear();
         for (entity, _) in self.query::<(Entity, &Streamed)>() {
@@ -618,15 +651,18 @@ impl World {
         roots.sort_unstable_by_key(|&(cell, id, _)| (cell, id));
     }
 
-    /// What player `player`'s client sees, as a server's states send it; `had` are the cells it
-    /// saw. It sees:
-    /// - of the cells in, each within the radius of a [`Viewer`] of its own (its or an ancestor's
-    ///   [`Owner`] names the player), and each it saw within the radius plus half a cell;
-    /// - every entity but the streamed roots of unseen cells, with what's under them, except one
-    ///   that is or holds a viewer of its own.
+    /// What player `player`'s client sees, as a server's states send it.
+    ///
+    /// `had` are the cells it saw. It sees:
+    ///
+    /// - Each cell in that's within the radius of a [`Viewer`] of its own, and each cell in it saw
+    ///   within the radius plus half a cell. A viewer is its own when its or an ancestor's
+    ///   [`Owner`] names the player.
+    /// - Every entity except the streamed roots of unseen cells and what's under them. A root that
+    ///   is or holds a viewer of its own stays seen.
     ///
     /// A viewer no player owns is no client's. Without [`Cells`], or with a size that isn't finite
-    /// and positive, nothing is hidden and no cell seen.
+    /// and positive, nothing is hidden and no cell is seen.
     pub(crate) fn seen_by(&self, player: u8, had: &BTreeSet<Cell>) -> Seen {
         let _zone = gg_core::zone!();
         let mut seen = Seen::default();
@@ -700,14 +736,15 @@ impl World {
         false
     }
 
-    /// Takes `roots`, streamed roots of `cell`, out of the world with everything under them, into
-    /// the cell's keep as a scene text after its others: with the cell going out if `leaving`, else
-    /// at once into a cell out. A cell going out whose roots save as they came ([`came_as`]) keeps
-    /// nothing, and its file is no longer noted as come in, so it returns from its source. Returns
-    /// how many roots went.
+    /// Takes `roots`, streamed roots of `cell`, out of the world with everything under them.
     ///
-    /// Fails like [`save_scene`](Self::save_scene), taking none out: a root may refer to an entity
-    /// that doesn't go with it.
+    /// They go into the cell's keep as a scene text after its others. If `leaving`, they go with
+    /// the cell going out; else they go at once into a cell out. A cell going out whose roots save
+    /// as they came ([`came_as`]) keeps nothing. Its file is then no longer noted as come in, so it
+    /// returns from its source. Returns how many roots went.
+    ///
+    /// Fails like [`save_scene`](Self::save_scene), taking none out. For example, a root may refer
+    /// to an entity that doesn't go with it.
     pub(crate) fn keep_cell(
         &mut self,
         cell: Cell,
@@ -760,9 +797,10 @@ impl World {
     }
 
     /// Takes `cell` out while the run is stopped
-    /// ([`Context::stream_stopped`](crate::Context::stream_stopped)): `roots`, its streamed roots,
-    /// go with everything under them, keeping nothing, and its file is no longer noted as come in,
-    /// so the cell comes in from its file again.
+    /// ([`Context::stream_stopped`](crate::Context::stream_stopped)).
+    ///
+    /// `roots`, its streamed roots, go with everything under them, keeping nothing. Its file is no
+    /// longer noted as come in, so the cell comes in from its file again.
     #[cfg(feature = "dev")]
     pub(crate) fn forget_cell(&mut self, cell: Cell, roots: &[Entity]) {
         for &root in roots {
@@ -775,15 +813,16 @@ impl World {
     }
 
     /// Notes that `cell`'s file, of digest `digest`, now holds the cell as the world does, so the
-    /// cell doesn't come in from it; forgets what its roots came as.
+    /// cell doesn't come in from it. Also forgets what its roots came as.
     #[cfg(feature = "dev")]
     pub(crate) fn note_filed(&mut self, cell: Cell, digest: u64) {
         self.cell_state_mut().files.insert(cell, digest);
         self.forget_came_as(cell);
     }
 
-    /// Forgets what `cell`'s roots came as ([`came_as`]) when their source text changes, so the
-    /// cell keeps what it holds as it goes out: returning from the old text would lose an edit.
+    /// Forgets what `cell`'s roots came as ([`came_as`]) when their source text changes. The cell
+    /// then keeps what it holds as it goes out, because returning from the old text would lose an
+    /// edit.
     pub(crate) fn forget_came_as(&mut self, cell: Cell) {
         if let Some(state) = self.resource_mut::<CellState>() {
             state.came_as.remove(&cell);
@@ -808,10 +847,12 @@ impl World {
         (state.cells_in.contains(&cell) && state.files.contains_key(&cell)).then_some(cell)
     }
 
-    /// What a cell's file should be written as, from `roots` (its streamed roots, with everything
-    /// under them), if that differs from `file`, its text as last applied (`None` if it hasn't come
-    /// in). Nothing for a rootless cell whose file hasn't come in. Texts are compared and written
-    /// [canonical](Self::cell_canonical); a `file` that no longer loads differs.
+    /// What a cell's file should be written as, if that differs from `file`.
+    ///
+    /// The text comes from `roots`: the cell's streamed roots, with everything under them. `file`
+    /// is the file's text as last applied, `None` if it hasn't come in. Returns nothing for a
+    /// rootless cell whose file hasn't come in. Texts are compared and written
+    /// [canonical](Self::cell_canonical). A `file` that no longer loads differs.
     ///
     /// Fails like [`save_scene`](Self::save_scene) for `roots`.
     #[cfg(feature = "dev")]
@@ -828,8 +869,8 @@ impl World {
         Ok((!matches!(was, Some(Ok(was)) if was == now)).then_some(now))
     }
 
-    /// Scene `text` as a cell's file holds it: [canonical](Self::scene_canonical), roots without
-    /// the [`Streamed`] a cell's load gives them.
+    /// Scene `text` as a cell's file holds it: [canonical](Self::scene_canonical), with roots
+    /// lacking the [`Streamed`] a cell's load gives them.
     ///
     /// Fails like `scene_canonical`.
     #[cfg(feature = "dev")]
@@ -842,8 +883,8 @@ impl World {
         loaded.save_scene(&roots)
     }
 
-    /// Scene `text` canonical with its roots given [`Streamed`], as a cell brings them in, to
-    /// compare a cell file's save with the cell in.
+    /// Scene `text` canonical with its roots given [`Streamed`], as a cell brings them in. It's
+    /// used to compare a cell file's save with the cell in.
     ///
     /// Fails like [`scene_canonical`](Self::scene_canonical).
     #[cfg(feature = "dev")]
@@ -861,15 +902,16 @@ impl World {
         self.cell_state_mut().coming.extend(cells);
     }
 
-    /// The cells coming in, in order, no longer noted.
+    /// Takes the cells coming in, in order. They're no longer noted.
     pub(crate) fn take_coming(&mut self) -> BTreeSet<Cell> {
         let state = self.resource_mut::<CellState>();
         state.map_or_else(BTreeSet::new, |state| mem::take(&mut state.coming))
     }
 
-    /// Brings `cell` in with `entering`'s texts in turn, each root given [`Streamed`], noting the
-    /// file's digest and what the roots came as, if given. Returns how many roots came. All or
-    /// none: if a text is refused the cell stays as it was.
+    /// Brings `cell` in with `entering`'s texts in turn, each root given [`Streamed`].
+    ///
+    /// It notes the file's digest and what the roots came as, if given. Returns how many roots
+    /// came. All or none: if a text is refused, the cell stays as it was.
     ///
     /// Fails like [`commit_scene`](Self::commit_scene), such as for an ID a live entity has
     /// (`ecs.id_taken`).
@@ -920,8 +962,8 @@ impl World {
         }
     }
 
-    /// `cell`'s file's path from the asset root, under the world's [`Cells`]; the folder is `?`
-    /// without.
+    /// `cell`'s file's path from the asset root, under the world's [`Cells`]. Without one, the
+    /// folder is `?`.
     pub(crate) fn cell_file(&self, cell: Cell) -> String {
         let folder = self
             .world_cells()
@@ -929,8 +971,8 @@ impl World {
         format!("{}/{cell}.ron", folder.unwrap_or("?"))
     }
 
-    /// The first cell, in order, that both worlds brought in from files of different digests: its
-    /// [path](Self::cell_file) and the digests of this world's file and `other`'s.
+    /// The first cell, in order, that both worlds brought in from files of different digests.
+    /// Returns its [path](Self::cell_file), and the digests of this world's file and `other`'s.
     pub(crate) fn cell_file_parted(&self, other: &World) -> Option<(String, u64, u64)> {
         let (ours, theirs) = (
             self.resource::<CellState>()?,
@@ -951,10 +993,14 @@ impl World {
     }
 }
 
-/// What a run keeps of its worlds' cells beside the world: each folder listed ([`Cells`]) with its
-/// cells' files in order; what the game [makes](crate::Context::make_cells) of each folder's cells;
-/// the warnings given, by code and subject, each once a run, so a cell refused every tick or a tick
-/// rerun doesn't warn again; the [`Cells`] tie last warned of; and the cells' step's plan.
+/// What a run keeps of its worlds' cells beside the world.
+///
+/// - Each folder listed ([`Cells`]), with its cells' files in order.
+/// - What the game [makes](crate::Context::make_cells) of each folder's cells.
+/// - The warnings given, by code and subject, each once a run. So a cell refused every tick, or a
+///   tick rerun, doesn't warn again.
+/// - The [`Cells`] tie last warned of.
+/// - The cells' step's plan.
 #[derive(Default)]
 pub(crate) struct CellRun {
     pub(crate) listed: Vec<(String, Arc<[Cell]>)>,
@@ -965,15 +1011,16 @@ pub(crate) struct CellRun {
     pub(crate) preparing: Preparing,
     /// The cells whose files came in as the tick started, with their digests, for a recording.
     pub(crate) came: Vec<(Cell, u64)>,
-    /// While the run is stopped, the cells found unlike their files as no viewer was near, which
-    /// stay in, and the scene files' [change count](crate::scene_files::SceneFiles::changes) when
-    /// found, after which they're looked at again.
+    /// While the run is stopped, the cells found unlike their files as no viewer was near. Those
+    /// cells stay in. It also holds the scene files'
+    /// [change count](crate::scene_files::SceneFiles::changes) when they were found. After that
+    /// count, they're looked at again.
     #[cfg(feature = "dev")]
     pub(crate) held: (Vec<Cell>, u64),
 }
 
 impl CellRun {
-    /// Whether the warning of `code` about `about` is yet to be given; it now counts as given.
+    /// Whether the warning of `code` about `about` is yet to be given. It now counts as given.
     pub(crate) fn first(&mut self, code: &'static str, about: impl fmt::Display) -> bool {
         self.warned.insert((code, about.to_string()))
     }
@@ -983,8 +1030,8 @@ impl CellRun {
         made.find(|(made, _)| made == folder).map(|(_, made)| made)
     }
 
-    /// Where `cell` of `folder` comes from before it first comes in: its file (`listed` are the
-    /// cells with files), else what the game makes of it.
+    /// Where `cell` of `folder` comes from before it first comes in: its file, else what the game
+    /// makes of it. `listed` are the cells with files.
     pub(crate) fn source(&self, folder: &str, listed: &[Cell], cell: Cell) -> Option<CellSource> {
         if listed.binary_search(&cell).is_ok() {
             return Some(CellSource::File);
@@ -993,8 +1040,8 @@ impl CellRun {
         made.map(|made| CellSource::Made(made.clone()))
     }
 
-    /// The cells [`list_cells`] lists in `folder`, once a run; none, warning `cells.listing`, for
-    /// a folder it can't list.
+    /// The cells [`list_cells`] lists in `folder`, listed once a run. For a folder it can't list,
+    /// none, warning `cells.listing`.
     pub(crate) fn listed(
         &mut self,
         root: Option<&Path>,
@@ -1024,9 +1071,11 @@ impl CellRun {
     }
 }
 
-/// The cells whose files `folder` holds, in order: its path from the asset root `root`, `/` between
-/// its parts. The cells are those its file names ([`Cell::of_file`]) give, from the game's package
-/// (`files`) in a run that reads one, else the disk.
+/// The cells whose files `folder` holds, in order.
+///
+/// `folder` is the folder's path from the asset root `root`, `/` between its parts. The cells are
+/// those its file names give ([`Cell::of_file`]). The names come from the game's package (`files`)
+/// in a run that reads one, else from the disk.
 ///
 /// Fails with `cells.listing` for a path that isn't inside the asset root, in a run without a
 /// root, and for a folder the disk can't list.

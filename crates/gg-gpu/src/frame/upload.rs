@@ -1,16 +1,21 @@
-//! Uploads. A frame copies parts of the meshes and textures being streamed to the GPU by the
-//! device's upload path, as many bytes of each as its caller's budget allows. A resource is taken
-//! for drawing once its last part is there: at once through the graphics queue or by host image
-//! copy; through a transfer queue, whose copies go in a submission no frame waits for, in the
-//! first frame that begins after they've finished.
+//! Uploads.
 //!
-//! The SAFETY comments here lean on what the parent module keeps:
+//! A frame copies parts of the meshes and textures being streamed to the GPU by the device's
+//! upload path. It copies as many bytes of each as its caller's budget allows. A resource is taken
+//! for drawing once its last part is there:
+//!
+//! - Through the graphics queue or by host image copy: at once.
+//! - Through a transfer queue: in the first frame that begins after the copies have finished. The
+//!   copies go in a submission no frame waits for.
+//!
+//! The SAFETY comments here rely on these guarantees of the parent module:
+//!
 //! - [`Frames::begin`] begins a slot's commands and resets its arena only once the GPU has finished
-//!   the slot's last frame, and they record until the frame is submitted.
-//! - `Frame::outside_pass` checks that no pass is open; only a pass's drop closes one.
-//! - `Frame::send` empties staging, whose buffers then retire with the frame and with the copies
-//!   being recorded, and submits the copies, whose command buffer is reused only once the transfer
-//!   timeline has passed their submission.
+//!   the slot's last frame. The commands record until the frame is submitted.
+//! - `Frame::outside_pass` checks that no pass is open. Only a pass's drop closes one.
+//! - `Frame::send` empties staging and submits the copies. Staging's buffers then retire with the
+//!   frame and with the copies being recorded. The copies' command buffer is reused only once the
+//!   transfer timeline has passed their submission.
 //! - Resources retire until both the frames and the copies that may use them have finished.
 //!
 //! [`Frames::begin`]: crate::Frames::begin
@@ -28,30 +33,35 @@ use crate::texture::{MAX_LEVELS, Part, next_part};
 use crate::vma::Memory;
 use crate::{COLOR_RANGE, Device, GpuBuffer, Texture, UploadPath, color_layers, copy_region};
 
-/// The stages that read textures: fragment shaders sample them, vertex shaders may (the sprite
-/// shader queries their sizes), and compute shaders (a sky's are prefiltered).
+/// The stages that read textures.
+///
+/// Fragment shaders sample them. Vertex shaders may read them (the sprite shader queries their
+/// sizes). Compute shaders read them too (a sky's are prefiltered).
 const TEXTURE_READERS: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::from_raw(
     vk::PipelineStageFlags2::VERTEX_SHADER.as_raw()
         | vk::PipelineStageFlags2::FRAGMENT_SHADER.as_raw()
         | vk::PipelineStageFlags2::COMPUTE_SHADER.as_raw(),
 );
 
-/// The stages that read buffers during a frame: shaders, through addresses (pre-rasterization
-/// stages take in mesh shaders), and draws' indices.
+/// The stages that read buffers during a frame.
+///
+/// They are shaders, which read through addresses, and draws' indices. The pre-rasterization
+/// stages include mesh shaders.
 const BUFFER_READERS: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::from_raw(
     TEXTURE_READERS.as_raw()
         | vk::PipelineStageFlags2::PRE_RASTERIZATION_SHADERS.as_raw()
         | vk::PipelineStageFlags2::INDEX_INPUT.as_raw(),
 );
 
-/// What reads buffers, as [`BUFFER_READERS`] read them.
+/// The accesses with which [`BUFFER_READERS`] read buffers.
 const BUFFER_READS: vk::AccessFlags2 = vk::AccessFlags2::from_raw(
     vk::AccessFlags2::SHADER_STORAGE_READ.as_raw() | vk::AccessFlags2::INDEX_READ.as_raw(),
 );
 
-/// The stages that read buffers on `device`, and what they read: [`BUFFER_READERS`] and
-/// [`BUFFER_READS`], and on a device with ray queries, acceleration-structure builds, which read
-/// meshes and instances as shader reads.
+/// The stages that read buffers on `device`, and their accesses.
+///
+/// These are [`BUFFER_READERS`] and [`BUFFER_READS`]. A device with ray queries adds
+/// acceleration-structure builds, which read meshes and instances as shader reads.
 fn buffer_readers(device: &Device) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
     if device.ray_query() {
         (
@@ -63,40 +73,46 @@ fn buffer_readers(device: &Device) -> (vk::PipelineStageFlags2, vk::AccessFlags2
     }
 }
 
-/// The least a part of a buffer takes, and what each part but the last is a multiple of. Vulkan
-/// needs no alignment of a buffer copy's offsets or size, on a transfer-only queue either (only a
-/// copy into an image needs its buffer offset a multiple of 4 there,
-/// VUID-vkCmdCopyBufferToImage-commandBuffer-07737, which staging's alignment gives). Parts are
-/// whole units of the staging arena's alignment so that they pack without padding.
+/// The smallest part of a buffer, and the unit each part except the last is a multiple of.
+///
+/// Vulkan needs no alignment of a buffer copy's offsets or size, even on a transfer-only queue.
+/// There, only a copy into an image needs its buffer offset a multiple of 4
+/// (VUID-vkCmdCopyBufferToImage-commandBuffer-07737), and staging's alignment gives that. Parts
+/// are whole units of the staging arena's alignment so that they pack without padding.
 const BUFFER_PART: u64 = Arena::ALIGNMENT;
 
 impl<'a> Frame<'a> {
-    /// Copies `bytes` into the frame's arena, where the GPU reads them during this frame:
-    /// geometry, and data shaders read through its address. The upload borrows the frame's
-    /// [`Frames`], so that no later frame draws from it. Its address, pushed to a shader in a
-    /// later frame, reads whatever has replaced it or memory freed since (the arena merges its
-    /// buffers into one as it resets), which can fault the device: shaders are trusted with the
-    /// addresses they're given, as [`GraphicsDesc::spirv`](crate::GraphicsDesc::spirv) says.
+    /// Copies `bytes` into the frame's arena, where the GPU reads them during this frame.
+    ///
+    /// The bytes are geometry, or data shaders read through the upload's address. The upload
+    /// borrows the frame's [`Frames`], so that no later frame draws from it. Its address, pushed to
+    /// a shader in a later frame, reads whatever has replaced it, or memory freed since, because
+    /// the arena merges its buffers into one as it resets. Such a read can fault the device:
+    /// shaders are trusted with the addresses they're given, see
+    /// [`GraphicsDesc::spirv`](crate::GraphicsDesc::spirv).
     ///
     /// [`Frames`]: crate::Frames
     pub fn upload(&mut self, bytes: &[u8]) -> Result<Upload<'a>> {
         self.frames.arenas[self.slot].upload(&self.frames.device, bytes)
     }
 
-    /// Writes `pixels`, tightly packed RGBA8 rows, top row first, into the `size` pixels of
-    /// `texture`'s own image at `origin`. The image's other pixels keep what they had, except on
-    /// its first write, which leaves them undefined. Shaders see them from this frame's passes on.
+    /// Writes `pixels` into the `size` pixels of `texture`'s own image at `origin`.
     ///
-    /// The pixels go through the frame's arena and the graphics queue, which suits small changes
+    /// `pixels` are tightly packed RGBA8 rows, top row first. The image's other pixels keep what
+    /// they had, except on its first write, which leaves them undefined. Shaders see the new
+    /// pixels from this frame's passes on.
+    ///
+    /// The pixels go through the frame's arena and the graphics queue. This suits small changes
     /// used at once, such as the UI's. [`Frame::stream_texture`] fills a whole image within a
-    /// budget, and is the way for compressed textures, whose 4 by 4 blocks can't be written a
-    /// pixel at a time.
+    /// budget. It is the way for compressed textures, because their 4 by 4 blocks can't be written
+    /// a pixel at a time.
     ///
     /// # Panics
     ///
-    /// If a forgotten pass is open, a pass has begun in the frame, another device made the
-    /// texture, its slot shows a stand-in, it's compressed or has mip levels (a write would leave
-    /// the others undefined), the region doesn't fit in it, or `pixels` doesn't fill the region.
+    /// - A forgotten pass is open, or a pass has begun in the frame.
+    /// - Another device made the texture, or its slot shows a stand-in.
+    /// - The texture is compressed or has mip levels (a write would leave the others undefined).
+    /// - The region doesn't fit in the texture, or `pixels` doesn't fill the region.
     pub fn write_texture(
         &mut self,
         texture: &mut Texture,
@@ -140,7 +156,7 @@ impl<'a> Frame<'a> {
         let staged = self.upload(pixels)?;
         let region = copy_region(staged.offset, origin, size, 0);
         let device = &self.frames.device;
-        // Earlier frames on this queue may still sample the image; the copy waits for them.
+        // The copy waits for earlier frames on this queue, which may still sample the image.
         let (old_layout, src_stage) = if image.written {
             (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, TEXTURE_READERS)
         } else {
@@ -170,17 +186,20 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
-    /// Writes `bytes` into `buffer` from byte `offset` on, through the frame's arena and the
-    /// graphics queue, after what earlier frames read of it. It suits small changes to data the
-    /// frame's draws read at once, such as a material's. The buffer's other bytes keep what they
-    /// had, except on its first write, which leaves them undefined and takes the buffer for
-    /// drawing, as [`Frame::finish_buffer`] does one streamed. Shaders see the new bytes from this
-    /// frame's passes on.
+    /// Writes `bytes` into `buffer` from byte `offset` on.
+    ///
+    /// The bytes go through the frame's arena and the graphics queue, after what earlier frames
+    /// read of the buffer. This suits small changes to data the frame's draws read at once, such
+    /// as a material's. The buffer's other bytes keep what they had, except on its first write.
+    /// The first write leaves them undefined and takes the buffer for drawing, like
+    /// [`Frame::finish_buffer`] does for one streamed. Shaders see the new bytes from this frame's
+    /// passes on.
     ///
     /// # Panics
     ///
-    /// If a forgotten pass is open, a pass has begun in the frame, another device made the
-    /// buffer, frames are streaming it, or the bytes don't fit in it.
+    /// - A forgotten pass is open, or a pass has begun in the frame.
+    /// - Another device made the buffer, or frames are streaming it.
+    /// - The bytes don't fit in the buffer.
     pub fn write_buffer(
         &mut self,
         buffer: &mut GpuBuffer,
@@ -191,14 +210,16 @@ impl<'a> Frame<'a> {
         self.write_buffer_pieces(buffer, size, &[offset], bytes)
     }
 
-    /// Writes `bytes`, in pieces of `piece` bytes each, into `buffer`, the `i`th piece from byte
-    /// `offsets[i]` on, in one copy, as [`write_buffer`](Self::write_buffer) writes them. It suits
-    /// records scattered through a table. Overlapping pieces leave the overlap's bytes undefined,
-    /// as in Vulkan's copies.
+    /// Writes `bytes` into `buffer` in pieces of `piece` bytes each, in one copy.
+    ///
+    /// The `i`th piece goes from byte `offsets[i]` on, written like
+    /// [`write_buffer`](Self::write_buffer) writes. This suits records scattered through a table.
+    /// Overlapping pieces leave the overlap's bytes undefined, as in Vulkan's copies.
     ///
     /// # Panics
     ///
-    /// As `write_buffer` does, for any piece, and if `bytes` aren't `offsets` pieces.
+    /// - Any piece meets a condition under which `write_buffer` panics.
+    /// - `bytes` aren't `offsets` pieces.
     pub fn write_buffer_pieces(
         &mut self,
         buffer: &mut GpuBuffer,
@@ -240,9 +261,9 @@ impl<'a> Frame<'a> {
             dst_offset: offset,
             size: piece,
         }));
-        // Earlier frames on this queue may still read the buffer (after the compute queue's passes
-        // read of it, which each frame's last batch here waits for), and an earlier write may
-        // still be copying into it: the copy waits for both.
+        // The copy waits for earlier frames on this queue, which may still read the buffer, and for
+        // an earlier write, which may still be copying into it. The frames' reads may come after
+        // the compute queue's passes read it, which each frame's last batch here waits for.
         let (readers, reads) = buffer_readers(&self.frames.device);
         let (src_stage, src_access) = if written {
             (
@@ -286,17 +307,20 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
-    /// Copies the next part of `pixels` into the image [`Texture::refill`] made for `texture`, by
-    /// the device's upload path, and returns the bytes copied: as many as fit `budget`, but at
-    /// least the smallest whole part, so that each frame makes progress.
+    /// Copies the next part of `pixels` into the image [`Texture::refill`] made for `texture`.
     ///
-    /// `pixels` hold the whole image: each mip level, largest first, tightly packed. An RGBA8
-    /// level is rows of pixels; a BC7 or BC5 level is rows of 4 by 4 pixel blocks, 16 bytes each,
-    /// a side that isn't a multiple of 4 ending in a whole block
-    /// ([`crate::TextureFormat::bytes`]). Rows go top first. A part is whole rows of one level, or
-    /// a mip tail's small levels together.
+    /// The copy goes by the device's upload path. Returns the bytes copied: as many as fit
+    /// `budget`, but at least the smallest whole part, so that each frame makes progress.
     ///
-    /// The frame keeps nothing of `pixels`: the caller gives them again, whole, until the last
+    /// `pixels` hold the whole image: each mip level, largest first, tightly packed.
+    ///
+    /// - An RGBA8 level is rows of pixels.
+    /// - A BC7 or BC5 level is rows of 4 by 4 pixel blocks, 16 bytes each. A side that isn't a
+    ///   multiple of 4 ends in a whole block ([`crate::TextureFormat::bytes`]).
+    ///
+    /// Rows go top first. A part is whole rows of one level, or a mip tail's small levels together.
+    ///
+    /// The frame keeps nothing of `pixels`, so the caller gives them again, whole, until the last
     /// part is copied. What's staged is freed once the GPU is done with it. Through a transfer
     /// queue, the copies go in a submission no frame waits for. Shaders see the image once
     /// [`Frame::finish_texture`] has shown it in the texture's slot.
@@ -417,20 +441,22 @@ impl<'a> Frame<'a> {
         Ok(part.bytes)
     }
 
-    /// Shows the image streamed into `texture` in its slot once its last part is there, replacing
-    /// what the slot showed (a stand-in or an image of its own), which retires. That's at once for
-    /// the graphics queue or the host, and through a transfer queue once the copies have
-    /// finished, as they had when this frame began. Returns whether the texture now shows an
-    /// image of its own, none pending, so `true` also for one that has shown its image already.
+    /// Shows the image streamed into `texture` in its slot, once its last part is there.
+    ///
+    /// The image replaces what the slot showed (a stand-in or an image of its own), and that
+    /// retires. For the graphics queue or the host, the image shows at once. Through a transfer
+    /// queue, it shows once the copies have finished, as of when this frame began. Returns whether
+    /// the texture now shows an image of its own with none pending. So it returns `true` also for
+    /// a texture that has shown its image already.
     ///
     /// The new image reaches the frame's bindless set at once, and each other set as its next
-    /// frame begins, so frames before this one draw what the slot showed.
+    /// frame begins. So frames before this one draw what the slot showed.
     ///
     /// # Panics
     ///
-    /// If a forgotten pass is open, another device made the texture, or a pass has begun in the
-    /// frame and the image is to be shown (passes recorded before it would sample it unready):
-    /// finish streaming before the frame's passes.
+    /// - A forgotten pass is open, or another device made the texture.
+    /// - A pass has begun in the frame and the image is to be shown. Passes recorded before it
+    ///   would sample it unready: finish streaming before the frame's passes.
     pub fn finish_texture(&mut self, texture: &mut Texture) -> Result<bool> {
         self.outside_pass();
         let device = &self.frames.device;
@@ -469,10 +495,10 @@ impl<'a> Frame<'a> {
             self.frames.transfer_wait = self.frames.transfer_wait.max(released);
         }
         image.written = true;
-        // SAFETY: the view is of a live sampled image, which retires by frames, so it lives until
-        // this frame has finished, and is in the shader-read-only layout, as its last copy, or the
-        // acquire just recorded, leaves it before any pass of this frame; the slot of the frame
-        // being recorded is this one's, whose set's last frame has finished.
+        // SAFETY: the view is of a live sampled image. The image retires by frames, so it lives
+        // until this frame has finished. It is in the shader-read-only layout before any pass of
+        // this frame, because its last copy or the acquire just recorded leaves it there. The slot
+        // of the frame being recorded is this one's, and that set's last frame has finished.
         unsafe {
             device
                 .bindless()
@@ -484,11 +510,13 @@ impl<'a> Frame<'a> {
         Ok(true)
     }
 
-    /// Shows `stand_in`'s image in `texture`'s slot, replacing what it showed. The texture's own
-    /// image, if any, retires, and so does any image being streamed into it. The stand-in reaches
-    /// the frame's bindless set at once, and each other set as its next frame begins, so frames
-    /// before this one draw what the slot showed. The texture is then as [`Texture::placed`] made
-    /// it, holding the stand-in's image while its slot shows it, and can be refilled.
+    /// Shows `stand_in`'s image in `texture`'s slot, replacing what the slot showed.
+    ///
+    /// The texture's own image, if any, retires, and so does any image being streamed into it.
+    /// The stand-in reaches the frame's bindless set at once, and each other set as its next frame
+    /// begins. So frames before this one draw what the slot showed. The texture is then as
+    /// [`Texture::placed`] made it: it holds the stand-in's image while its slot shows it, and can
+    /// be refilled.
     ///
     /// # Panics
     ///
@@ -498,12 +526,12 @@ impl<'a> Frame<'a> {
         device.check_made("the texture hidden", texture.device());
         device.check_made("the stand-in", stand_in.device());
         let stood_in = stand_in.image_shown("a stand-in");
-        // SAFETY: the stand-in's view is of a live sampled image, which frames write before any
-        // shader samples it, as for the texture it's of. The texture holds it from here on while
-        // its slot shows it, and the image retires by frames once nothing holds it, so it lives
-        // until every frame that may sample it through the slot has finished, however long the
-        // stand-in itself does. The slot of the frame being recorded is this one's, whose set's
-        // last frame has finished.
+        // SAFETY: the stand-in's view is of a live sampled image. Frames write that image before
+        // any shader samples it, as for the texture it's of. The texture holds the image from here
+        // on while its slot shows it, and the image retires by frames once nothing holds it. So
+        // the image lives until every frame that may sample it through the slot has finished, at
+        // any lifetime of the stand-in itself. The slot of the frame being recorded is this one's,
+        // and that set's last frame has finished.
         unsafe {
             device
                 .bindless()
@@ -518,21 +546,22 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Copies the next part of `bytes`, all of `buffer`'s, into it, by the device's upload path,
-    /// and returns the bytes copied: as many as fit `budget`, in multiples of 16, but at least 16
-    /// or what's left, so that each frame makes progress.
+    /// Copies the next part of `bytes` into `buffer`, by the device's upload path.
     ///
-    /// The frame keeps nothing of `bytes`: the caller gives them again, whole, until the last part
-    /// is copied. What's staged is freed once the GPU is done with it. Through a transfer queue,
-    /// the copies go in a submission no frame waits for; a device that copies textures from the
-    /// host copies buffers on the graphics queue. Shaders and draws see the buffer once
+    /// `bytes` are all of the buffer's bytes. Returns the bytes copied: as many as fit `budget`, in
+    /// multiples of 16, but at least 16 or what's left, so that each frame makes progress.
+    ///
+    /// The frame keeps nothing of `bytes`, so the caller gives them again, whole, until the last
+    /// part is copied. What's staged is freed once the GPU is done with it. Through a transfer
+    /// queue, the copies go in a submission no frame waits for. A device that copies textures from
+    /// the host copies buffers on the graphics queue. Shaders and draws see the buffer once
     /// [`Frame::finish_buffer`] has taken it.
     ///
     /// # Panics
     ///
-    /// If a forgotten pass is open, a pass has begun in the frame, another device made the
-    /// buffer, frames have taken it for drawing, `bytes` doesn't fill it exactly, or every part is
-    /// copied already.
+    /// - A forgotten pass is open, or a pass has begun in the frame.
+    /// - Another device made the buffer, or frames have taken it for drawing.
+    /// - `bytes` doesn't fill the buffer exactly, or every part is copied already.
     pub fn stream_buffer(
         &mut self,
         buffer: &mut GpuBuffer,
@@ -571,8 +600,8 @@ impl<'a> Frame<'a> {
                 let device = &self.frames.device;
                 // SAFETY: the transfer commands are recording, the region fits the buffer, and the
                 // staged bytes and the buffer live until the copies have finished: staging and the
-                // buffer retire until then. Every queue shares the buffer, so the semaphore that
-                // a frame which takes it waits on is all it needs.
+                // buffer retire until then. Every queue shares the buffer, so a frame that takes
+                // it needs only to wait on the semaphore.
                 unsafe {
                     device.begin_label(transfers, c"stream buffer");
                     device
@@ -618,10 +647,12 @@ impl<'a> Frame<'a> {
         Ok(part)
     }
 
-    /// Takes `buffer` for drawing once its last part is there: at once if it went through the
-    /// graphics queue, and through a transfer queue once the copies have finished, as they had
-    /// when this frame began. Returns whether draws may take it from now on, in this frame's
-    /// passes and later frames', so `true` also for one taken already.
+    /// Takes `buffer` for drawing once its last part is there.
+    ///
+    /// Through the graphics queue, it takes the buffer at once. Through a transfer queue, it takes
+    /// it once the copies have finished, as of when this frame began. Returns whether draws may
+    /// take the buffer from now on, in this frame's passes and later frames'. So it returns `true`
+    /// also for a buffer taken already.
     ///
     /// # Panics
     ///
@@ -643,8 +674,8 @@ impl<'a> Frame<'a> {
             if released > self.frames.transfers_finished {
                 return Ok(false);
             }
-            // Every queue shares the buffer, so the frame's wait for the copies, which makes what
-            // they wrote visible to all its commands, is all it takes.
+            // Every queue shares the buffer, so the frame needs only to wait for the copies. That
+            // wait makes what they wrote visible to all the frame's commands.
             self.frames.transfer_wait = self.frames.transfer_wait.max(released);
         }
         buffer.set_written();
@@ -652,25 +683,29 @@ impl<'a> Frame<'a> {
     }
 
     /// How many submissions of copies on the transfer queue the GPU hadn't finished as this frame
-    /// began; 0 on the other paths. A stream holds off copying while this is high, so that copies
-    /// in flight, their staging and command buffers stay bounded when the copy engine falls behind
-    /// the frames (a slow link, contention). A copy engine that keeps up leaves at most the last
-    /// frame's unfinished.
+    /// began.
+    ///
+    /// It is 0 on the other paths. A stream holds off copying while this is high. That keeps the
+    /// copies in flight, their staging and their command buffers bounded when the copy engine
+    /// falls behind the frames (a slow link, contention). A copy engine that keeps up leaves at
+    /// most the last frame's unfinished.
     pub fn uploads_behind(&self) -> u64 {
         self.frames.transfers_submitted - self.frames.transfers_finished
     }
 
-    /// Copies `bytes` into staging, to wait for the copy into a resource, and returns the buffer
-    /// and offset they're at.
+    /// Copies `bytes` into staging, where they wait for the copy into a resource.
+    ///
+    /// Returns the buffer and offset they're at.
     fn stage(&mut self, bytes: &[u8]) -> Result<(vk::Buffer, u64)> {
         let staged = self.frames.staging.upload(&self.frames.device, bytes)?;
         Ok((staged.buffer, staged.offset))
     }
 
-    /// The commands the frame's copies on the transfer queue record into, begun with the first: a
-    /// command buffer of the ring whose last submission has finished, else a new one, so that the
-    /// frame never waits for one. The ring grows only while frames copy with submissions
-    /// unfinished, which a caller can hold off at by [`Frame::uploads_behind`].
+    /// The commands the frame's copies on the transfer queue record into, begun with the first.
+    ///
+    /// They are a command buffer of the ring whose last submission has finished, else a new one,
+    /// so that the frame never waits for one. The ring grows only while frames copy with
+    /// submissions unfinished. A caller can hold off copying then, by [`Frame::uploads_behind`].
     fn transfer_commands(&mut self) -> Result<vk::CommandBuffer> {
         if let Some(i) = self.transfers {
             return Ok(self.frames.transfers[i].commands);
@@ -711,16 +746,19 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// How many bytes the next part of a buffer of `size` bytes takes after the first `copied`, within
-/// `budget`: a multiple of [`BUFFER_PART`], at least one, unless it reaches the end.
+/// How many bytes the next part of a buffer of `size` bytes takes, after the first `copied`.
+///
+/// The part fits `budget`. It is a multiple of [`BUFFER_PART`], at least one, unless it reaches
+/// the end.
 fn buffer_part(copied: u64, size: u64, budget: u64) -> u64 {
     let left = size - copied;
     let want = budget / BUFFER_PART * BUFFER_PART;
     left.min(want.max(BUFFER_PART))
 }
 
-/// The copies of `part`'s regions (the first `part.count`) from the staged bytes at `staged`, the
-/// part's first, into their levels.
+/// The copies of `part`'s regions (the first `part.count`) into their levels.
+///
+/// They copy from the staged bytes at `staged`, where the part's first byte is.
 fn buffer_regions(part: &Part, staged: u64) -> [vk::BufferImageCopy; MAX_LEVELS] {
     let mut regions = [vk::BufferImageCopy::default(); MAX_LEVELS];
     for (copy, region) in regions.iter_mut().zip(part.regions()) {
@@ -730,13 +768,15 @@ fn buffer_regions(part: &Part, staged: u64) -> [vk::BufferImageCopy; MAX_LEVELS]
     regions
 }
 
-/// Copies `regions` of the bytes staged in `buffer` into `image`, which is in the transfer
-/// destination layout, in `commands`.
+/// Records in `commands` a copy of `regions` of the bytes staged in `buffer` into `image`.
+///
+/// `image` is in the transfer destination layout.
 ///
 /// # Safety
 ///
-/// `commands` must be recording, outside a pass, the regions must fit the image's levels and the
-/// staged bytes, and both must live until the copy has finished.
+/// - `commands` must be recording, outside a pass.
+/// - The regions must fit the image's levels and the staged bytes.
+/// - The image and the staged bytes must live until the copy has finished.
 unsafe fn copy_to_image(
     device: &Device,
     commands: vk::CommandBuffer,
@@ -756,9 +796,11 @@ unsafe fn copy_to_image(
     }
 }
 
-/// Writes `part` of `pixels`, which hold all of `image`'s, into it from the CPU (host image copy)
-/// in the shader-read-only layout, to which the host first transitions it if `first`. The
-/// device's next submission makes the writes visible to it.
+/// Writes `part` of `pixels` into `image` from the CPU (host image copy).
+///
+/// `pixels` hold all of the image's bytes. The write is in the shader-read-only layout. If
+/// `first`, the host first transitions the image to that layout. The device's next submission
+/// makes the writes visible to the device.
 fn host_copy(
     device: &Device,
     image: vk::Image,
@@ -776,15 +818,16 @@ fn host_copy(
             .old_layout(vk::ImageLayout::UNDEFINED)
             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .subresource_range(COLOR_RANGE);
-        // SAFETY: the image is live and made for host transfers, which the device enabled, into
-        // the shader-read-only layout, which it listed as one host copies write; no submission has
-        // used it, since nothing has been copied into it, and `&mut` keeps the engine off it.
+        // SAFETY: the image is live and made for host transfers, which the device enabled. The
+        // target is the shader-read-only layout, which the device listed as one host copies write.
+        // No submission has used the image, since nothing has been copied into it, and `&mut`
+        // keeps the engine off it.
         unsafe { functions.transition_image_layout(slice::from_ref(&transition)) }
             .map_err(crate::vk_failed("vkTransitionImageLayoutEXT", texture))?;
     }
-    // A region per part region, each from where its bytes start. A row length and image height of
-    // 0 pack rows tightly, in whole blocks for BC7. A region's extent is its rows', which needn't
-    // be a multiple of a block's sides where it reaches the level's bottom
+    // One region per part region, each from where its bytes start. A row length and image height
+    // of 0 pack rows tightly, in whole blocks for BC7. A region's extent is its rows' extent. That
+    // extent needn't be a multiple of a block's sides where the region reaches the level's bottom
     // (VUID-VkCopyMemoryToImageInfo-dstImage-00207 and -00208).
     let mut regions = [vk::MemoryToImageCopyEXT::default(); MAX_LEVELS];
     for (copy, region) in regions.iter_mut().zip(part.regions()) {
@@ -806,15 +849,16 @@ fn host_copy(
         .dst_image(image)
         .dst_image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
         .regions(&regions[..part.count]);
-    // SAFETY: as above, in the layout the first part changed to; the regions are rows of the
-    // image's levels, whose bytes `pixels`, tightly packed a level after another, was checked to
-    // hold.
+    // SAFETY: as above, in the layout the first part changed to. The regions are rows of the
+    // image's levels. `pixels` was checked to hold those levels' bytes, tightly packed one level
+    // after another.
     unsafe { functions.copy_memory_to_image(&info) }
         .map_err(crate::vk_failed("vkCopyMemoryToImageEXT", texture))
 }
 
-/// The barrier that takes `image`, which nothing has used, into the transfer destination layout
-/// for copies into it, on whichever queue.
+/// The barrier that takes `image` into the transfer destination layout for copies, on any queue.
+///
+/// Nothing has used `image` yet.
 fn to_copy(image: vk::Image) -> vk::ImageMemoryBarrier2<'static> {
     vk::ImageMemoryBarrier2::default()
         .dst_stage_mask(vk::PipelineStageFlags2::COPY)
@@ -850,12 +894,16 @@ fn handover_families(device: &Device) -> [u32; 2] {
     [transfer, device.graphics_family()]
 }
 
-/// The barriers that hand a texture the transfer queue filled over to the graphics queue: the
-/// release, on the transfer queue after the last copy, and the acquire, on the graphics queue
-/// before the passes of the frame that takes it, once the copies have finished. Vulkan requires
-/// them to match but for the stages and accesses each ignores of the other's side, and changes
-/// the layout once, between them. Validation checks the layout they leave only against the next
-/// use of the texture, which sampling through the bindless sets doesn't count as.
+/// The barriers that hand a texture the transfer queue filled over to the graphics queue.
+///
+/// - The release runs on the transfer queue after the last copy.
+/// - The acquire runs on the graphics queue, before the passes of the frame that takes the
+///   texture, once the copies have finished.
+///
+/// Vulkan requires the two to match, except the stages and accesses each ignores of the other's
+/// side. Vulkan changes the layout once, between them. Validation checks the layout they leave
+/// only against the next use of the texture. Sampling through the bindless sets doesn't count as
+/// a use.
 fn texture_handover(
     [transfer, graphics]: [u32; 2],
     image: vk::Image,
@@ -901,11 +949,11 @@ impl Upload<'_> {
 /// Memory the CPU writes during a frame for the GPU to read in it, allocated by bumping an
 /// offset.
 ///
-/// A frame's own arena holds geometry, data shaders read, and pixels on their way to textures. It
-/// resets when the frame's slot comes round again and grows by adding buffers, which the reset
-/// merges into one big enough for them all, so frames stop allocating at a steady state. Staging
-/// holds the parts of meshes and textures a frame streams, and is emptied as each frame is
-/// submitted, so that it holds nothing once they stop coming.
+/// - A frame's own arena holds geometry, data shaders read, and pixels on their way to textures.
+///   It resets when the frame's slot comes round again. It grows by adding buffers, and the reset
+///   merges them into one big enough for them all. So frames stop allocating at a steady state.
+/// - Staging holds the parts of meshes and textures a frame streams. It is emptied as each frame
+///   is submitted, so that it holds nothing once the parts stop coming.
 pub(super) struct Arena {
     usage: vk::BufferUsageFlags,
     memory: Memory,
@@ -924,8 +972,10 @@ pub(super) struct Arena {
 }
 
 impl Arena {
-    /// Every upload starts at a multiple of this, which covers index buffers, texture copies (BC7's
-    /// 16-byte blocks among them), a transfer queue's copies and the data types shaders read.
+    /// Every upload starts at a multiple of this.
+    ///
+    /// It covers index buffers, texture copies (BC7's 16-byte blocks among them), a transfer
+    /// queue's copies and the data types shaders read.
     const ALIGNMENT: u64 = 16;
 
     /// The arena of slot `slot`'s frames, whose first buffer holds 1 MiB.
@@ -942,8 +992,9 @@ impl Arena {
         )
     }
 
-    /// Staging, whose buffers hold at least 16 MiB, a frame's budget of parts, so that a frame
-    /// streams in one allocation.
+    /// Staging, whose buffers hold at least 16 MiB.
+    ///
+    /// 16 MiB is a frame's budget of parts, so that a frame streams in one allocation.
     pub(super) fn staging() -> Self {
         let usage = vk::BufferUsageFlags::TRANSFER_SRC;
         Self::new(
@@ -979,8 +1030,10 @@ impl Arena {
         Ok(())
     }
 
-    /// Empties the arena and drops its buffers, which retire until the GPU has finished the frame
-    /// being recorded and the copies it recorded.
+    /// Empties the arena and drops its buffers.
+    ///
+    /// The buffers retire until the GPU has finished the frame being recorded and the copies it
+    /// recorded.
     pub(super) fn clear(&mut self) {
         self.buffers.clear();
         self.used = 0;
@@ -992,8 +1045,10 @@ impl Arena {
         self.buffers.iter().map(Buffer::size).sum()
     }
 
-    /// The most the uploads between two resets have taken of it, each from a multiple of
-    /// [`ALIGNMENT`](Self::ALIGNMENT): a frame's, for a frame's own arena.
+    /// The most the uploads between two resets have taken of the arena.
+    ///
+    /// Each upload counts from a multiple of [`ALIGNMENT`](Self::ALIGNMENT). For a frame's own
+    /// arena, this is a frame's peak.
     pub(super) fn peak(&self) -> u64 {
         self.peak
     }
@@ -1087,8 +1142,9 @@ mod tests {
         assert_eq!(sides(&acquire), (none, sampled));
     }
 
-    /// A buffer's parts are 16 bytes at least and in multiples of 16 within the budget, but for
-    /// the last, which reaches the end.
+    /// A buffer's parts are at least 16 bytes, in multiples of 16 within the budget.
+    ///
+    /// The last part is the exception: it reaches the end.
     #[test]
     fn buffer_parts_are_multiples_of_sixteen_bytes_until_the_end() {
         assert_eq!(buffer_part(0, 100, 50), 48);

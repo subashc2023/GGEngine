@@ -13,9 +13,11 @@ use super::{Closing, Game, Level};
 #[cfg(doc)]
 use gg_engine::Layer;
 
-/// The project's folders, as its manifest names them: its asset root, which the open scene's file
-/// is named from; its scene folders, where the dialogs start without an open scene's file; and its
-/// start scene.
+/// The project's folders, as its manifest names them.
+///
+/// - The asset root. The open scene's file is named from it.
+/// - The scene folders. The dialogs start there when the open scene has no file.
+/// - The start scene.
 pub(super) struct Folders {
     pub(super) root: PathBuf,
     pub(super) scenes: Vec<PathBuf>,
@@ -23,17 +25,22 @@ pub(super) struct Folders {
 }
 
 impl Game {
-    /// Whether the hub shows over the panels: while no project is open, and from Open Project until
-    /// it's gone back from or another project opens.
+    /// Whether the hub shows over the panels.
+    ///
+    /// It shows while no project is open. It also shows from Open Project until the user goes back
+    /// from it or another project opens.
     pub(super) fn hub_shows(&self) -> bool {
         self.dir.is_none() || self.hub.asked
     }
 
-    /// Opens the project in `dir`, as the hub picked it, in place of the one open. At once while
-    /// no game has served; otherwise as a close of the editor goes, as [`close`](Self::close)
-    /// says: the prompt asks whether to save unsaved edits first, and the switch goes, as
-    /// [`switch`](Self::switch) does, once the close is granted. The project open itself opens
-    /// nothing, the hub giving way to it. None opens while a close is under way.
+    /// Opens the project in `dir`, as the hub picked it, in place of the one open.
+    ///
+    /// - While no game has served, the project opens at once.
+    /// - Otherwise it opens like a close of the editor goes, as [`close`](Self::close) says. The
+    ///   prompt asks whether to save unsaved edits first. Once the close is granted, the switch
+    ///   goes, as [`switch`](Self::switch) does.
+    /// - The project already open opens nothing, and the hub gives way to it.
+    /// - No project opens while a close is under way.
     pub(super) fn switch_to(&mut self, dir: PathBuf) {
         if self
             .dir
@@ -54,12 +61,13 @@ impl Game {
 
     /// Opens the project in `dir` in place of the one open, if one is.
     ///
-    /// - Lets go of its game, closing its run's stdin, which ends it; the run goes on ending
-    ///   meanwhile.
-    /// - Logs what was measured of its view, and empties the view, which would show its game's
-    ///   last frame until the new game's first, through the new project's build.
-    /// - Makes the layer the new project's, as it starts but for the hub, the Logs, the runs
-    ///   ending and where the toolbar is; notes the project opened; and starts its run, as
+    /// - Lets go of the open project's game, closing its run's stdin, which ends the run. The run
+    ///   goes on ending meanwhile.
+    /// - Logs what was measured of the open project's view, and empties the view. Otherwise the
+    ///   view would show the old game's last frame until the new game's first, through the new
+    ///   project's build.
+    /// - Makes the layer the new project's, as it starts, except the hub, the Logs, the runs
+    ///   ending and where the toolbar is. Notes the project opened, and starts its run, as
     ///   [`start`](Self::start) does.
     pub(super) fn switch(&mut self, cx: &mut Context, dir: PathBuf) {
         self.disconnect();
@@ -87,9 +95,10 @@ impl Game {
         self.start();
     }
 
-    /// Picks a project's manifest with the OS's dialog, from [`Layer::ui`], and opens its project,
-    /// as [`switch_to`](Self::switch_to) does. The hub says why if its folder isn't a project's or
-    /// the manifest doesn't read.
+    /// Picks a project's manifest with the OS's dialog, from [`Layer::ui`], and opens its project.
+    ///
+    /// The project opens as [`switch_to`](Self::switch_to) does. The hub says why if the
+    /// manifest's folder isn't a project's or the manifest doesn't read.
     pub(super) fn browse(&mut self, cx: &mut Context) {
         let games = self.hub_games();
         let picked = cx.pick_file(&FileDialog {
@@ -139,8 +148,10 @@ impl Game {
     }
 }
 
-/// The folders of the project in `dir`, as its manifest names them. If the manifest doesn't read
-/// (`gg run` says why), `dir` is the asset root, with no scene folders.
+/// The folders of the project in `dir`, as its manifest names them.
+///
+/// If the manifest doesn't read (`gg run` says why), `dir` is the asset root, with no scene
+/// folders.
 pub(super) fn folders(dir: &Path) -> Folders {
     match gg_api::Project::read(dir) {
         Ok(project) => Folders {

@@ -5,7 +5,7 @@ use gg_engine::math::Vec4;
 
 use super::*;
 
-/// A world registered as the app's is.
+/// A world registered like the app's.
 fn world() -> World {
     let mut world = World::default();
     world.register::<Transform>().expect("registered");
@@ -32,9 +32,10 @@ fn the_grid_saves_as_it_is() {
     assert_eq!(grid(&world).len(), 100);
 }
 
-/// Each texture and model under the sandbox's root has a committed ID file beside it, each ID its
-/// own, and no ID file lacks its asset. So every checkout gives each asset the repository's ID,
-/// rather than its runs writing others.
+/// Each texture and model under the sandbox's root has a committed ID file beside it.
+///
+/// Each ID belongs to only one asset, and no ID file lacks its asset. So every checkout gives each
+/// asset the repository's ID, instead of its runs writing other IDs.
 #[test]
 fn every_asset_has_its_id_file_beside_it() {
     let found = gg_api::asset::scan(Path::new(env!("CARGO_MANIFEST_DIR")));
@@ -58,8 +59,8 @@ fn every_asset_has_its_id_file_beside_it() {
     assert!(found.unread.is_empty(), "{:?}", found.unread);
 }
 
-/// Drift finds exactly the drifters that wrap at each tick, as laps worked out apart from their
-/// transforms count them.
+/// Drift finds exactly the drifters that wrap at each tick.
+/// The test counts them by laps worked out apart from their transforms.
 #[test]
 fn drift_finds_the_drifters_that_wrap_alone() {
     let mut world = world();
@@ -97,7 +98,8 @@ fn drift_finds_the_drifters_that_wrap_alone() {
     assert!(seen > 0, "no drifter wrapped");
 }
 
-/// A reload replaces the whole grid, nested squares too, or, refused, leaves it as it was.
+/// A reload replaces the whole grid, nested squares too. A refused reload leaves the grid as it
+/// was.
 #[test]
 fn a_reload_replaces_the_grid_whole_or_not_at_all() {
     let mut world = world();
@@ -173,7 +175,7 @@ fn commands_change_the_world_at_the_next_tick_in_order() {
         .extend([Command::Swarm(1), Command::Swarm(3)]);
     sandbox.tick(&mut world, Tick { number: 3 });
     assert_eq!(swarm(&world), before);
-    // Shrunk, it keeps its first.
+    // A shrunk swarm keeps its first drifters.
     sandbox.commands.push(Command::Swarm(2));
     sandbox.tick(&mut world, Tick { number: 4 });
     assert_eq!(swarm(&world), before[..2]);
@@ -216,9 +218,11 @@ fn a_restored_world_simulates_as_before() {
     assert_eq!(parted.map(|tick| 64 + tick), None, "the first tick to part");
 }
 
-/// The sandbox's simulation, run without a GPU from a seed through a script's commands, hashes at
-/// attach and each tick as its reference says. Determinism needs it the same run to run, on four
-/// threads as on one, in debug and release builds, and on every platform.
+/// The sandbox's simulation hashes at attach and at each tick as its reference says.
+///
+/// It runs without a GPU, from a seed, through a script's commands. Determinism needs the hashes
+/// the same from run to run: on four threads and on one, in debug and release builds, and on every
+/// platform.
 #[test]
 fn the_simulation_gives_its_reference_hashes() {
     let run = simulate();
@@ -251,14 +255,15 @@ fn the_simulation_gives_its_reference_hashes() {
     first_difference(&run, &reference, &path.display().to_string(), after);
 }
 
-/// The sandbox's simulation from a seed, as lines of the world's hash, content then layout: one
-/// after attach, and one at each of 256 ticks. Between ticks, the script queues what the panels
-/// would and sets what the Inspector would.
+/// The sandbox's simulation from a seed, as lines of the world's hash, content then layout.
+///
+/// One line is after attach, and one at each of 256 ticks. Between ticks, the script queues what
+/// the panels would queue and sets what the Inspector would set.
 fn simulate() -> Vec<String> {
     // Rooted as the app is, so the textures' names, which the hash reads, are the same wherever
     // the repository is.
     let mut cx = Context::seeded(0x5eed).root(env!("CARGO_MANIFEST_DIR"));
-    // One swarm for debug and release builds, whose own differ.
+    // One swarm size for debug and release builds, because their own sizes differ.
     let mut sandbox = Sandbox {
         swarm: 1_000,
         ..Sandbox::new()
@@ -303,9 +308,10 @@ fn simulate() -> Vec<String> {
     lines
 }
 
-/// Panics at `run`'s first line that differs from `expected`, which `what` names, saying which part
-/// of the hash differs and how many lines do, then `after`. If one ends first, it panics at the
-/// other's first line past that end.
+/// Panics at `run`'s first line that differs from `expected`, which `what` names.
+///
+/// The panic says which part of the hash differs and how many lines differ, then adds `after`. If
+/// one list ends first, it panics at the other's first line past that end.
 fn first_difference(run: &[String], expected: &[String], what: &str, after: &str) {
     let differ = |(line, other): &(&String, &String)| line != other;
     let lines = || run.iter().zip(expected);

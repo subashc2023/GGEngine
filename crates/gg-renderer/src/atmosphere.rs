@@ -1,13 +1,18 @@
-//! The atmosphere: a sky made from its sun, after Sébastien Hillaire's "A Scalable and Production
-//! Ready Sky and Atmosphere Rendering Technique" (EGSR 2020) and his reference implementation
-//! (github.com/sebh/UnrealEngineSkyAtmosphere, MIT licensed, Copyright (c) 2020 Epic Games, Inc.),
-//! as `shaders/atmosphere.slang` says. Each frame that shows it makes its tables on the GPU. From
-//! them come the sky behind the world with the sun's disk, the haze between the viewer and what's
-//! lit, and the cube the sky's light is prefiltered from, as an image sky's is.
+//! The atmosphere: a sky made from its sun.
 //!
-//! Its sun is the frame's brightest shining directional light, its illuminance taken outside the
-//! atmosphere. Once a frame, the CPU dims the light that reaches the world by the transmittance
-//! from the viewer toward the sun, summing as the GPU's table does.
+//! It follows Sébastien Hillaire's "A Scalable and Production Ready Sky and Atmosphere Rendering
+//! Technique" (EGSR 2020) and his reference implementation
+//! (github.com/sebh/UnrealEngineSkyAtmosphere, MIT licensed, Copyright (c) 2020 Epic Games, Inc.),
+//! as `shaders/atmosphere.slang` says. Each frame that shows the atmosphere makes its tables on the
+//! GPU. The tables give:
+//!
+//! - the sky behind the world, with the sun's disk;
+//! - the haze between the viewer and what's lit;
+//! - the cube the sky's light is prefiltered from, like an image sky's.
+//!
+//! Its sun is the frame's brightest shining directional light. The sun's illuminance is taken
+//! outside the atmosphere. Once a frame, the CPU dims the light that reaches the world by the
+//! transmittance from the viewer toward the sun. The CPU sums it the same way the GPU's table does.
 
 use std::sync::Arc;
 
@@ -24,26 +29,30 @@ use crate::{Light, LightKind, Viewpoint, sky, taa};
 static COMPUTE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atmosphere.spv"));
 static SKY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atmosphere_sky.spv"));
 
-/// Hillaire's atmosphere, as [`RenderData::atmosphere`](crate::RenderData::atmosphere) gives it.
+/// Hillaire's atmosphere, given by [`RenderData::atmosphere`](crate::RenderData::atmosphere).
 ///
 /// It models Rayleigh's and Mie's scattering and ozone's absorption, over a planet of Earth's
-/// radius (6,360 km) up to 100 km, as the paper's. World units are meters, +Y up.
+/// radius (6,360 km) up to 100 km, like the paper. World units are meters, +Y up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Atmosphere {
-    /// Rayleigh's scattering at the ground, per channel, in millionths per meter, thinning
-    /// exponentially by a scale height of 8 km: what makes the sky blue and sunsets red.
+    /// Rayleigh's scattering at the ground, per channel, in millionths per meter.
+    ///
+    /// It thins exponentially by a scale height of 8 km. It makes the sky blue and sunsets red.
     pub rayleigh: Vec3,
-    /// Mie's scattering at the ground, alike in every channel, in millionths per meter, thinning by
-    /// a scale height of 1.2 km: the haze that whitens the sky round the sun and toward the
-    /// horizon.
+    /// Mie's scattering at the ground, the same in every channel, in millionths per meter.
+    ///
+    /// It thins by a scale height of 1.2 km. It's the haze that whitens the sky round the sun and
+    /// toward the horizon.
     pub mie: f32,
-    /// What Mie's haze absorbs, likewise.
+    /// What Mie's haze absorbs, in the same units and thinning the same way.
     pub mie_absorption: f32,
-    /// How much Mie's haze scatters forward, by Henyey-Greenstein's phase function: -1 all back, 1
-    /// all forward, 0 alike every way.
+    /// How much Mie's haze scatters forward, by Henyey-Greenstein's phase function.
+    ///
+    /// -1 scatters all back, 1 all forward, and 0 the same every way.
     pub mie_anisotropy: f32,
-    /// Ozone's absorption per channel, in millionths per meter, densest 25 km up, thinning to none
-    /// 15 km above and below.
+    /// Ozone's absorption per channel, in millionths per meter.
+    ///
+    /// It's densest 25 km up, and thins to none 15 km above and below.
     pub ozone: Vec3,
     /// The ground's albedo, which lights the atmosphere from below and shows below the horizon.
     pub ground_albedo: Vec3,
@@ -55,9 +64,11 @@ pub struct Atmosphere {
 }
 
 impl Atmosphere {
-    /// Earth's, as the paper's, in millionths per meter: Rayleigh (5.802, 13.558, 33.1), Mie 3.996
-    /// absorbing 0.444 with anisotropy 0.8, ozone (0.650, 1.881, 0.085). Ground albedo 0.3, the
-    /// origin on the ground, and a sun 0.5357° across.
+    /// Earth's atmosphere, like the paper's, in millionths per meter.
+    ///
+    /// Rayleigh is (5.802, 13.558, 33.1), Mie 3.996 absorbing 0.444 with anisotropy 0.8, and ozone
+    /// (0.650, 1.881, 0.085). Ground albedo is 0.3, the origin is on the ground, and the sun is
+    /// 0.5357° across.
     pub const EARTH: Self = Self {
         rayleigh: Vec3::new(5.802, 13.558, 33.1),
         mie: 3.996,
@@ -77,9 +88,10 @@ impl Default for Atmosphere {
     }
 }
 
-/// In kilometers: the planet's radius and the atmosphere's top, the Rayleigh and Mie scale heights,
-/// and ozone's densest height and how far above and below it thins to none. Equal to
-/// `atmosphere.slang`'s.
+/// Heights in kilometers, equal to `atmosphere.slang`'s.
+///
+/// They are the planet's radius and the atmosphere's top, the Rayleigh and Mie scale heights, and
+/// ozone's densest height and how far above and below it ozone thins to none.
 const GROUND: f32 = 6360.0;
 const TOP: f32 = 6460.0;
 const RAYLEIGH_HEIGHT: f32 = 8.0;
@@ -88,8 +100,9 @@ const OZONE_HEIGHT: f32 = 25.0;
 const OZONE_WIDTH: f32 = 15.0;
 
 /// How far above the ground and below the atmosphere's top the viewer is kept, in kilometers.
-/// Lower, the sky table's horizon map breaks down; higher, the sky is a planet seen from space,
-/// which it doesn't draw.
+///
+/// Any nearer the ground, the sky table's horizon map breaks down. Any nearer the top, the sky
+/// becomes a planet seen from space, and the sky doesn't draw that.
 const OFFSET: f32 = 0.01;
 
 /// Millionths per meter in per-kilometer units, as the shaders take them.
@@ -98,42 +111,50 @@ const PER_KM: f32 = 1.0e-3;
 /// `TRANSMITTANCE_STEPS` in `atmosphere.slang`.
 const TRANSMITTANCE_STEPS: u32 = 40;
 
-/// The tables' sizes, as `atmosphere.slang` has them: transmittance, multiple scattering, sky view,
-/// and aerial perspective (`SLICES` slices of `SLICES` by `SLICES` froxels, side by side).
+/// The tables' sizes, the same as in `atmosphere.slang`: transmittance, multiple scattering, sky
+/// view, and aerial perspective (`SLICES` slices of `SLICES` by `SLICES` froxels, side by side).
 const TRANSMITTANCE: [u32; 2] = [256, 64];
 const MULTIPLE: [u32; 2] = [32, 32];
 const SKY_VIEW: [u32; 2] = [192, 108];
 const SLICES: u32 = 32;
 const AERIAL: [u32; 2] = [SLICES * SLICES, SLICES];
 
-/// The side of the cube the sky's light is prefiltered from. The sky is smooth but at the horizon,
-/// its prefiltered light more so.
+/// The side of the cube the sky's light is prefiltered from. The sky is smooth except at the
+/// horizon, and its prefiltered light is smoother still.
 pub(crate) const CUBE: u32 = 128;
 
 /// How far the sun may turn, in radians, before the sky's light is prefiltered again, by its
-/// height. [`LEAST_TURN`] at the horizon and below, where the light falls by half to three quarters
-/// a degree. Growing by e every [`TURN_GROWTH`] up, as the light changes slower, to [`MOST_TURN`],
-/// so the light changes by at most about 2% a step. [`MOST_TURN`] again past [`NIGHT`], once the
-/// sky is dark. [`RISE`] is the most the viewer rises or falls, in meters. A two-minute day (3° a
-/// second) prefilters every frame at 60 fps while the sun is low, about three times a second high.
+/// height.
+///
+/// - [`LEAST_TURN`] at the horizon and below. There the light falls by half to three quarters a
+///   degree.
+/// - Higher, the turn grows by e every [`TURN_GROWTH`] up, because the light changes slower. It
+///   stops at [`MOST_TURN`], so the light changes by at most about 2% a step.
+/// - [`MOST_TURN`] again past [`NIGHT`], once the sky is dark.
+///
+/// [`RISE`] is the most the viewer rises or falls, in meters. A two-minute day (3° a second)
+/// prefilters every frame at 60 fps while the sun is low, and about three times a second while
+/// it's high.
 const LEAST_TURN: f32 = 0.01 * std::f32::consts::PI / 180.0;
 const TURN_GROWTH: f32 = 5.0 * std::f32::consts::PI / 180.0;
 const MOST_TURN: f32 = std::f32::consts::PI / 180.0;
 const NIGHT: f32 = -18.0 * std::f32::consts::PI / 180.0;
 const RISE: f32 = 100.0;
 
-/// Samples per texel of the sky's prefiltered light from the atmosphere's cube: fewer than an image
-/// sky's, as the sky is smooth and prefiltered often.
+/// Samples per texel of the sky's prefiltered light from the atmosphere's cube.
+///
+/// They're fewer than an image sky's, because the sky is smooth and prefiltered often.
 pub(crate) const SAMPLES: u32 = 64;
 
-/// Threads across and down per table workgroup, as `atmosphere.slang` has them.
+/// Threads across and down per table workgroup, the same as in `atmosphere.slang`.
 const GROUP: u32 = 8;
 
-/// Rec. 709's luminance of linear RGB, which picks the brightest light.
+/// Rec. 709's luminance of linear RGB. It picks the brightest light.
 const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
-/// The atmosphere as a frame lights and sees it: its sun (the frame's brightest shining directional
-/// light, the first among equals) and the viewer's height.
+/// The atmosphere as a frame lights and sees it: its sun and the viewer's height.
+///
+/// The sun is the frame's brightest shining directional light, the first among equals.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seen {
     atmosphere: Atmosphere,
@@ -141,13 +162,13 @@ pub(crate) struct Seen {
     sun: Option<usize>,
     /// The unit way toward the sun; straight up without one.
     to_sun: Vec3,
-    /// As [`Seen::illuminance`] returns it.
+    /// What [`Seen::illuminance`] returns.
     illuminance: f32,
     /// The sun's color as a share of its illuminance.
     tint: Vec3,
     /// The viewer's height above the ground, in meters, kept within the atmosphere.
     height: f32,
-    /// What of the sun's light reaches the viewer, per channel, as [`sunlight`] says.
+    /// What of the sun's light reaches the viewer, per channel: see [`sunlight`].
     sunlight: Vec3,
 }
 
@@ -194,13 +215,14 @@ impl Seen {
         }
     }
 
-    /// The sun's illuminance outside the atmosphere, in its brightest channel, in lux: what the
-    /// tables' light (of illuminance 1) is multiplied by. 0 without a sun.
+    /// The sun's illuminance outside the atmosphere, in its brightest channel, in lux.
+    ///
+    /// The tables' light (of illuminance 1) is multiplied by it. 0 without a sun.
     pub(crate) fn illuminance(&self) -> f32 {
         self.illuminance
     }
 
-    /// Whether it dims one of the frame's lights, the sun's.
+    /// Whether it dims one of the frame's lights: the sun's.
     pub(crate) fn dims(&self) -> bool {
         self.sun.is_some()
     }
@@ -210,7 +232,8 @@ impl Seen {
         self.sun.is_some() && self.sunlight == Vec3::ZERO
     }
 
-    /// Dims the sun's light among `lights`, the frame's it was seen under, by [`sunlight`].
+    /// Dims the sun's light among `lights` by [`sunlight`]. `lights` are the frame's lights it was
+    /// seen under.
     pub(crate) fn dim(&self, lights: &mut [Light]) {
         if let Some(sun) = self.sun {
             lights[sun].color *= self.sunlight;
@@ -227,7 +250,7 @@ impl Seen {
         1.0 / (2.0 * std::f32::consts::PI * (1.0 - self.sun_cosine())).max(1.0e-12)
     }
 
-    /// What the sky's light is prefiltered from, as [`Lit::near`] compares it.
+    /// What the sky's light is prefiltered from, for [`Lit::near`] to compare.
     pub(crate) fn lit(&self) -> Lit {
         Lit {
             atmosphere: self.atmosphere,
@@ -237,7 +260,7 @@ impl Seen {
         }
     }
 
-    /// The atmosphere's shader data, its froxels seeing along `ways_from_clip`, the unjittered
+    /// The atmosphere's shader data. Its froxels see along `ways_from_clip`, the unjittered
     /// [`Viewpoint::ways_from_clip`].
     pub(crate) fn data(&self, ways_from_clip: Mat4) -> AtmosphereData {
         let atmosphere = &self.atmosphere;
@@ -268,14 +291,19 @@ pub(crate) struct Lit {
 }
 
 impl Lit {
-    /// Whether light prefiltered from `held` stands for this: the same atmosphere and sun color,
-    /// the sun turned no further than [`turn`] allows at the lower of its two heights, and the
-    /// viewer moved at most [`RISE`] meters. The illuminance doesn't count, as the light is for an
-    /// illuminance of 1.
+    /// Whether light prefiltered from `held` stands for this.
+    ///
+    /// It does when:
+    ///
+    /// - the atmosphere and the sun color are the same;
+    /// - the sun turned no further than [`turn`] allows at the lower of its two heights;
+    /// - the viewer moved at most [`RISE`] meters.
+    ///
+    /// The illuminance doesn't count, because the light is for an illuminance of 1.
     pub(crate) fn near(&self, held: &Lit) -> bool {
         let lower = libm::asinf(self.to_sun.y.min(held.to_sun.y).clamp(-1.0, 1.0));
-        // By the chord between the two ways, which keeps a hundredth of a degree in an f32, as a
-        // cosine wouldn't.
+        // Compares by the chord between the two ways. In an f32, the chord keeps a hundredth of a
+        // degree, and a cosine wouldn't.
         let chord = 2.0 * libm::sinf(turn(lower) / 2.0);
         self.atmosphere == held.atmosphere
             && self.tint == held.tint
@@ -284,8 +312,8 @@ impl Lit {
     }
 }
 
-/// How far the sun may turn, in radians, at `elevation` radians above the horizon, as
-/// [`LEAST_TURN`] says.
+/// How far the sun may turn, in radians, at `elevation` radians above the horizon: see
+/// [`LEAST_TURN`].
 fn turn(elevation: f32) -> f32 {
     if elevation < NIGHT {
         MOST_TURN
@@ -295,7 +323,10 @@ fn turn(elevation: f32) -> f32 {
 }
 
 /// How far along unit `way` from `from` a ray first meets the sphere of `radius` round the planet's
-/// center: 0 from inside it, -1 if it doesn't. As `nearest` in `atmosphere.slang`.
+/// center.
+///
+/// From inside the sphere it's the distance to the far side. It's -1 if the ray doesn't meet the
+/// sphere. Like `nearest` in `atmosphere.slang`.
 fn nearest(from: Vec3, way: Vec3, radius: f32) -> f32 {
     let b = from.dot(way);
     let c = from.dot(from) - radius * radius;
@@ -327,8 +358,10 @@ fn extinction(atmosphere: &Atmosphere, radius: f32) -> Vec3 {
 }
 
 /// The share of light reaching a point `radius` kilometers from the planet's center, along a way of
-/// zenith cosine `mu`, from outside the atmosphere, or from the ground if that's in the way.
-/// `optical_depth` in `atmosphere.slang`, which the GPU's table sums alike.
+/// zenith cosine `mu`.
+///
+/// The light comes from outside the atmosphere, or from the ground if the ground is in the way.
+/// It's `optical_depth` in `atmosphere.slang`, and the GPU's table sums it the same way.
 pub(crate) fn transmittance(atmosphere: &Atmosphere, radius: f32, mu: f32) -> Vec3 {
     let from = Vec3::new(0.0, radius, 0.0);
     let way = Vec3::new((1.0 - mu * mu).max(0.0).sqrt(), mu, 0.0);
@@ -353,10 +386,12 @@ pub(crate) fn transmittance(atmosphere: &Atmosphere, radius: f32, mu: f32) -> Ve
     )
 }
 
-/// What of a sun's light reaches a point `radius` kilometers from the planet's center, the sun's
-/// center at zenith cosine `mu`. The transmittance toward it, times the share of its disk above the
-/// horizon: all of it with the disk's lowest point at the horizon, none with its highest. So the
-/// light fades as the sun sets, rather than going out at once.
+/// What of a sun's light reaches a point `radius` kilometers from the planet's center, with the
+/// sun's center at zenith cosine `mu`.
+///
+/// It's the transmittance toward the sun, times the share of its disk above the horizon. All of
+/// the disk counts with its lowest point at the horizon, and none with its highest. So the light
+/// fades as the sun sets, rather than going out at once.
 fn sunlight(atmosphere: &Atmosphere, radius: f32, mu: f32) -> Vec3 {
     let share = GROUND / radius;
     let horizon = -(1.0 - share * share).max(0.0).sqrt();
@@ -375,7 +410,7 @@ fn sunlight(atmosphere: &Atmosphere, radius: f32, mu: f32) -> Vec3 {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, NoUninit)]
 pub(crate) struct AtmosphereData {
-    /// From clip space to the ways the view sees, unjittered: what the froxels see along.
+    /// Maps clip space to the ways the view sees, unjittered. The froxels see along these ways.
     ways_from_clip: Mat4,
     rayleigh: Vec3,
     mie_scattering: f32,
@@ -383,8 +418,8 @@ pub(crate) struct AtmosphereData {
     mie_extinction: f32,
     ground_albedo: Vec3,
     mie_anisotropy: f32,
-    /// The unit way toward the sun, and the viewer's height above the ground in kilometers. A
-    /// height, not a radius: an f32 loses meters at the planet's radius.
+    /// The unit way toward the sun, and the viewer's height above the ground in kilometers. It's a
+    /// height, not a radius, because an f32 loses meters at the planet's radius.
     sun: Vec3,
     height: f32,
     /// The sun's color as a share of its illuminance, and the cosine of its disk's radius.
@@ -432,8 +467,8 @@ struct Push {
 }
 
 impl Push {
-    /// A table pass's push of the atmosphere data at `atmosphere`, writing storage slot `target`,
-    /// before the rest of what it reads.
+    /// Makes a table pass's push of the atmosphere data at `atmosphere`, writing storage slot
+    /// `target`. The rest of what the pass reads is set after this.
     fn of(atmosphere: u64, target: u32) -> Self {
         Self {
             world_from_clip: Mat4::ZERO,
@@ -450,7 +485,7 @@ impl Push {
     }
 }
 
-/// What the sky's draw takes. `scale` is the sun's illuminance times the exposure, and `disk` the
+/// What the sky's draw takes. `scale` is the sun's illuminance times the exposure. `disk` is the
 /// disk's luminance for an illuminance of 1.
 pub(crate) struct Drawn {
     pub(crate) atmosphere: u64,
@@ -460,7 +495,7 @@ pub(crate) struct Drawn {
     pub(crate) disk: f32,
 }
 
-/// The atmosphere's tables, the graph's own, and their passes in a frame's graph.
+/// The atmosphere's tables and their passes in a frame's graph. The graph owns the tables.
 pub(crate) struct Plan {
     /// Transmittance, multiple scattering, sky view and aerial perspective.
     images: [ImageId; 4],
@@ -468,7 +503,7 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// Those the view's passes sample: transmittance, sky view and aerial perspective.
+    /// The tables the view's passes sample: transmittance, sky view and aerial perspective.
     pub(crate) fn sampled(&self) -> [ImageId; 3] {
         let [transmittance, _, sky_view, aerial] = self.images;
         [transmittance, sky_view, aerial]
@@ -515,8 +550,8 @@ impl AtmospherePass {
                     mesh: None,
                     fragment: Some(c"fragment_main"),
                     format: Format::HDR.with_ids().with_motion().with_depth(),
-                    // Drawn first, at depth 0, which the cleared depth passes, writing no depth or
-                    // motion, as an image sky is.
+                    // Drawn first, at depth 0, which passes against the cleared depth. Like an
+                    // image sky, it writes no depth or motion.
                     blend: Blend::Opaque,
                     depth_write: false,
                     ids_write: true,
@@ -527,9 +562,11 @@ impl AtmospherePass {
         })
     }
 
-    /// Adds the tables' passes to `graph`: compute passes on the graphics queue, as they write
-    /// images. Transmittance first, which the rest read, then multiple scattering, then sky view
-    /// and aerial perspective.
+    /// Adds the tables' passes to `graph`.
+    ///
+    /// They're compute passes on the graphics queue, because they write images. Transmittance
+    /// comes first, because the rest read it. Then come multiple scattering, then sky view and
+    /// aerial perspective.
     pub(crate) fn plan(graph: &mut Graph) -> Plan {
         let transmittance = graph.hdr("atmosphere transmittance", TRANSMITTANCE);
         let multiple = graph.hdr("atmosphere multiple scattering", MULTIPLE);
@@ -558,8 +595,10 @@ impl AtmospherePass {
         }
     }
 
-    /// Records `plan`'s passes, the next of `frame`'s graph, making the tables of the atmosphere
-    /// `data` gives. Returns the address `data` is uploaded at, for the frame's other uses.
+    /// Records `plan`'s passes as the next of `frame`'s graph.
+    ///
+    /// They make the tables of the atmosphere `data` gives. Returns the address `data` is uploaded
+    /// at, for the frame's other uses.
     pub(crate) fn record(
         &self,
         frame: &mut Frame<'_>,
@@ -605,9 +644,11 @@ impl AtmospherePass {
         Ok(address)
     }
 
-    /// Records the pass that makes the first level of `prefiltering`'s cube, the next of `frame`'s
-    /// graph: from `plan`'s sky table, without the sun's disk, for the atmosphere data at
-    /// `atmosphere`.
+    /// Records the pass that makes the first level of `prefiltering`'s cube, as the next of
+    /// `frame`'s graph.
+    ///
+    /// The pass makes the level from `plan`'s sky table, without the sun's disk, for the
+    /// atmosphere data at `atmosphere`.
     pub(crate) fn cube(
         &self,
         frame: &mut Frame<'_>,
@@ -627,9 +668,10 @@ impl AtmospherePass {
         pass.dispatch([face.div_ceil(GROUP), face.div_ceil(GROUP), 6]);
     }
 
-    /// Draws the atmosphere's sky, as `drawn` says, behind everything the pass draws after it, over
-    /// the whole target. It's seen from `viewpoint` at `aspect` (width over height), offset by
-    /// antialiasing's `jitter` in normalized coordinates.
+    /// Draws the atmosphere's sky over the whole target, behind everything the pass draws after it.
+    ///
+    /// `drawn` says how. The sky is seen from `viewpoint` at `aspect` (width over height), offset
+    /// by antialiasing's `jitter` in normalized coordinates.
     ///
     /// # Panics
     ///
@@ -688,9 +730,9 @@ mod tests {
         }
     }
 
-    /// Straight up, in closed form: each scattering's integrated density is its scale height, less
-    /// what lies past the top, and ozone's tent is 15 km across. Toward the horizon far less comes
-    /// through, blue least, as a low sun reddens.
+    /// Straight up, the transmittance has a closed form. Each scattering's integrated density is
+    /// its scale height, less what lies past the top. Ozone's tent is 15 km across. Toward the
+    /// horizon far less comes through, and blue least, which is how a low sun reddens.
     #[test]
     fn the_transmittance_is_the_papers_model() {
         let earth = Atmosphere::EARTH;
@@ -722,8 +764,8 @@ mod tests {
         );
     }
 
-    /// The transmittance from `height` km up along a way of zenith cosine `mu` out of the
-    /// atmosphere, as the paper models it, summed in doubles at the midpoints of 200,000 steps.
+    /// The transmittance from `height` km up, along a way of zenith cosine `mu`, out of the
+    /// atmosphere. It's the paper's model, summed in doubles at the midpoints of 200,000 steps.
     fn modelled(earth: &Atmosphere, height: f64, mu: f64) -> [f64; 3] {
         let (ground, top) = (f64::from(GROUND), f64::from(TOP));
         let from = ground + height;
@@ -749,8 +791,9 @@ mod tests {
         depth.map(|depth| libm::exp(-depth))
     }
 
-    /// At 85°, 89° and 89.9° from the zenith, 10 m up (as low as the viewer goes), each channel
-    /// within 2%, though near the horizon blue comes through at a thousandth of red.
+    /// At 85°, 89° and 89.9° from the zenith, 10 m up (as low as the viewer goes), each channel is
+    /// within 2%. That holds even near the horizon, where blue comes through at a thousandth of
+    /// red.
     #[test]
     fn toward_a_low_sun_the_transmittance_is_the_papers_model() {
         let earth = Atmosphere::EARTH;
@@ -765,8 +808,8 @@ mod tests {
         }
     }
 
-    /// The first among equals. It's dimmed less high than low, and out once set; other lights
-    /// aren't dimmed.
+    /// The sun is the first among equals. It's dimmed less high than low, and out once set. Other
+    /// lights aren't dimmed.
     #[test]
     fn the_brightest_directional_light_is_the_sun_dimmed_by_the_air() {
         let down = Vec3::new(0.0, -1.0, 0.0);
@@ -794,7 +837,7 @@ mod tests {
         );
         assert_eq!(lights[..3], before[..3]);
         assert_eq!(lights[4], before[4]);
-        // Low, dimmer and redder; set, out.
+        // A low sun is dimmer and redder; a set sun is out.
         let low = Seen::new(Atmosphere::EARTH, &[lights[4]], &viewpoint(1.7)).sunlight;
         assert!(
             low.x < through.x && low.z / low.x < through.z / through.x,
@@ -809,7 +852,7 @@ mod tests {
         assert_eq!((dark.sun, dark.illuminance()), (None, 0.0));
     }
 
-    /// Over its disk's height, rather than going out at once.
+    /// The sun fades over its disk's height, rather than going out at once.
     #[test]
     fn a_setting_sun_fades() {
         let earth = Atmosphere::EARTH;
@@ -825,8 +868,10 @@ mod tests {
         assert!(middle > 0.2 * above, "{middle} of {above}");
     }
 
-    /// Past 1° high in the sky, less the lower it is; also once the viewer moves 100 m, or the
-    /// sun's color or the atmosphere changes, but not as the sun brightens.
+    /// Prefiltered again as the sun turns past 1° high in the sky, less the lower it is.
+    ///
+    /// Also once the viewer moves 100 m, or the sun's color or the atmosphere changes, but not as
+    /// the sun brightens.
     #[test]
     fn the_skys_light_is_prefiltered_again_as_the_sun_turns() {
         let sun = |angle: f32, color: Vec3| {
@@ -847,8 +892,8 @@ mod tests {
         assert!(!lit(sun(0.5, Vec3::new(1.0, 0.5, 0.5)), 10.0, earth).near(&held));
         let hazier = Atmosphere { mie: 8.0, ..earth };
         assert!(!lit(sun(0.5, Vec3::ONE), 10.0, hazier).near(&held));
-        // Lower, sooner, as the light changes faster: a hundredth of a degree at the horizon and
-        // below, about 0.074° at 10°, and a degree again past twilight.
+        // A lower sun prefilters sooner, because the light changes faster: a hundredth of a
+        // degree at the horizon and below, about 0.074° at 10°, and a degree again past twilight.
         for (elevation, most) in [(0.0, 0.01), (-5.0, 0.01), (10.0, 0.0739), (-30.0, 1.0)] {
             let from = to_radians(elevation);
             let held = lit(sun(from, Vec3::ONE), 10.0, earth);

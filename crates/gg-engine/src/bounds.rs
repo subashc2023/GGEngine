@@ -1,6 +1,7 @@
-//! The sphere and boxes round what an entity and its descendants draw: the tool API's `entity`
-//! answers them as `bounds` and `box`, the editor frames the sphere, and the Bounds overlay draws a
-//! box.
+//! The sphere and boxes round what an entity and its descendants draw.
+//!
+//! The tool API's `entity` answers them as `bounds` and `box`. The editor frames the sphere, and
+//! the Bounds overlay draws a box.
 
 use gg_core::math::{DAffine3, DVec3, Vec3};
 use gg_renderer::{Circle, MeshDraw, Meshes, Sprite};
@@ -13,8 +14,9 @@ pub(crate) type Sphere = (DVec3, f64);
 /// The radius of the sphere round a unit square centered on its origin: its half diagonal.
 const SQUARE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
-/// The smallest sphere round what `root` and its descendants draw, as the latest tick left them:
-/// each draw's sphere through its entity's pose, merged.
+/// The smallest sphere round what `root` and its descendants draw, as the latest tick left them.
+///
+/// Each draw's sphere goes through its entity's pose, and the spheres are merged.
 ///
 /// - Mesh: the sphere `meshes` keeps.
 /// - Sprite or circle: round its unit square, scaled by the pose's largest axis.
@@ -56,10 +58,12 @@ pub(crate) fn of(world: &World, meshes: &Meshes, root: Entity) -> Option<Sphere>
     bounds
 }
 
-/// The box round what `root` and its descendants draw, least and most corners in `root`'s space,
-/// as the latest tick left them, with `root`'s pose, which places it: each draw's box through its
-/// pose, merged. The Bounds overlay draws it, a box hugging a long wall or a scaled sprite where a
-/// sphere would reach far past it.
+/// The box round what `root` and its descendants draw, as the latest tick left them, with `root`'s
+/// pose.
+///
+/// The box's least and most corners are in `root`'s space, and `root`'s pose places the box. Each
+/// draw's box goes through its pose, and the boxes are merged. The Bounds overlay draws it. A box
+/// hugs a long wall or a scaled sprite where a sphere would reach far past it.
 ///
 /// - Mesh: the box `meshes` keeps, else the cube round its sphere.
 /// - Sprite or circle: its unit square, flat.
@@ -79,8 +83,8 @@ pub(crate) fn boxed(
     Some((placed, box_in(world, meshes, root, into_root)?))
 }
 
-/// The box along the world's axes round what `root` and its descendants draw, as [`boxed`] reads
-/// them: the tool API's `entity` answers it as `box`.
+/// The box along the world's axes round what `root` and its descendants draw, read as [`boxed`]
+/// reads them. The tool API's `entity` answers it as `box`.
 pub(crate) fn world_box(world: &World, meshes: &Meshes, root: Entity) -> Option<[DVec3; 2]> {
     box_in(world, meshes, root, DAffine3::IDENTITY)
 }

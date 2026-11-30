@@ -1,6 +1,7 @@
-//! The reference player: runs a game's package, which `tools/cook` writes, without the game's code.
-//! The start scene, Luau scripts, animation, navigation and physics run, as the showcase's do. It's
-//! also the reference for a game's own player.
+//! The reference player: it runs a game's package without the game's code.
+//!
+//! `tools/cook` writes the package. The start scene, Luau scripts, animation, navigation and
+//! physics run, like the showcase's do. The player is also the reference for a game's own player.
 //!
 //! The package is the one `--package` names, else `<executable>.ggpk` beside the executable
 //! (`gg-player.ggpk` as built).
@@ -17,11 +18,13 @@ fn main() -> ExitCode {
     gg_engine::run(App::new("Player").from_package().layer(Player::default()))
 }
 
-/// The player's layer. Scripts load in path order. It has no panels, nor components of a game's
-/// own: a scene naming a component no script declares doesn't load. A failure ends the run.
+/// The player's layer.
+///
+/// Scripts load in path order. The layer has no panels and no components of a game's own, so a
+/// scene that names a component no script declares doesn't load. A failure ends the run.
 #[derive(Default)]
 struct Player {
-    /// Once loaded.
+    /// Set once the scripts load.
     scripts: Option<Scripts>,
 }
 

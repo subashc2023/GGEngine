@@ -1,7 +1,9 @@
-//! A game whose project's manifest doesn't read ends as its run starts, with status 1 and the
-//! manifest's error last in its log, before any renderer, so it needs no GPU.
+//! A game whose project's manifest doesn't read ends as its run starts.
 //!
-//! It runs in a process of its own, since a process starts the log once.
+//! It ends with status 1 and the manifest's error last in its log. It ends before any renderer
+//! starts, so the test needs no GPU.
+//!
+//! It runs in a process of its own, because a process starts the log once.
 
 use std::fs;
 use std::path::Path;
@@ -26,7 +28,7 @@ fn a_project_whose_manifest_doesnt_read_ends_the_run_as_it_starts() {
         .expect("the run's log");
     let text = fs::read_to_string(&log).expect("the log");
     let last = text.lines().last().unwrap_or_default();
-    // A build without `dev` reads no manifest, and runs from the game's package, which isn't there.
+    // A build without `dev` reads no manifest. It runs from the game's package, which isn't there.
     let code = if cfg!(feature = "dev") {
         "project.bad"
     } else {

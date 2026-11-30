@@ -1,17 +1,19 @@
-//! The editor's camera: it looks at a pivot from a distance, under either projection, so 2D and 3D
-//! views steer alike.
+//! The editor's camera: it looks at a pivot from a distance, under either projection.
+//!
+//! Because of that, 2D and 3D views steer alike.
 //!
 //! - Wheel: dollies toward the point under the cursor.
 //! - Middle button: trucks and pedestals, keeping what's under the cursor there.
 //! - Right button: looks about in perspective, pans in orthographic. While it's held, W, A, S and D
 //!   fly and Q and E roll.
-//! - Alt and the left button orbit the pivot; Alt and the right dolly.
-//! - The left button alone does what the toolbar's tool says.
+//! - Alt and the left button orbit the pivot. Alt and the right button dolly.
+//! - The left button without Alt does what the toolbar's tool says.
 //!
-//! Looking about, orbiting and dollying go by the mouse's raw motion, the cursor grabbed, hidden,
-//! and held where the platform locks it. So they go on past the screen's edges, and by the mouse's
-//! own steps, which pointer acceleration, as Windows' enhanced pointer precision, makes finer than
-//! the cursor's pixels at slow speeds. Panning follows the cursor.
+//! Looking about, orbiting and dollying go by the mouse's raw motion. The cursor is grabbed,
+//! hidden, and held where the platform locks it. So these moves go on past the screen's edges, and
+//! go by the mouse's own steps. At slow speeds, pointer acceleration makes those steps finer than
+//! the cursor's pixels. Windows' enhanced pointer precision is one such acceleration. Panning
+//! follows the cursor.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::ControlFlow;
@@ -23,20 +25,23 @@ use gg_engine::{
     Viewport,
 };
 
-/// How much the view spans from its bottom to its top in perspective as it starts: 60°. A viewpoint
-/// it adopts gives its own.
+/// How much the view spans from its bottom to its top in perspective at the start: 60°.
+///
+/// A viewpoint the camera adopts gives its own field of view.
 const FOV: f32 = PI / 3.0;
-/// The least and most field of view it takes from a viewpoint: 1° and 170°.
+/// The least and most field of view the camera takes from a viewpoint: 1° and 170°.
 const FOVS: [f32; 2] = [PI / 180.0, 17.0 * PI / 18.0];
-/// How much of the world the view spans, bottom to top, at the pivot as it starts.
+/// How much of the world the view spans, bottom to top, at the pivot at the start.
 const START_HEIGHT: f32 = 10.0;
 /// The least and most distance from the pivot.
 const DISTANCES: [f32; 2] = [0.01, 100_000.0];
 /// How much of the view's height a framed sphere fills.
 const FRAMED: f32 = 0.8;
-/// Looking about's turn per point of mouse motion, in radians: the fly camera controller's per
-/// point dragged. Raw motion counts as physical pixels, as Windows moves the cursor by it at its
-/// default speed without enhanced pointer precision.
+/// Looking about's turn per point of mouse motion, in radians.
+///
+/// It matches the fly camera controller's turn per point dragged. Raw motion counts as physical
+/// pixels, because Windows moves the cursor by raw motion at its default speed without enhanced
+/// pointer precision.
 const LOOK: f32 = 0.003;
 /// Orbiting's turn per point of mouse motion, in radians.
 const ORBIT: f32 = 0.005;
@@ -52,36 +57,39 @@ const EASE: f32 = 0.25;
 const NEAR: f32 = 1e-4;
 /// How far in front of the camera and behind it orthographic sees, in view heights.
 const DEPTH: f32 = 1000.0;
-/// The least of the view's direction across a plane for the pivot to slide onto it: a view along
-/// the plane would slide it away.
+/// The least part of the view's direction across a plane for the pivot to slide onto the plane.
+///
+/// A view along the plane would slide the pivot away.
 const GRAZING: f32 = 0.002;
 
-/// What the left button does over the view. The toolbar picks it;
-/// [`SHORTCUTS`](crate::shortcuts::SHORTCUTS) holds keys for the first four.
+/// What the left button does over the view.
+///
+/// The toolbar picks it. [`SHORTCUTS`](crate::shortcuts::SHORTCUTS) holds keys for the first four.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
     /// Picks what's under the cursor.
     #[default]
     Select,
     /// Moves what's picked by its handles: along its axes, across its planes or in the view's
-    /// plane. Picks, off them.
+    /// plane. Off the handles, it picks.
     Move,
-    /// Turns what's picked by its rings, about its axes or the view's. Picks, off them.
+    /// Turns what's picked by its rings, about its axes or the view's. Off the rings, it picks.
     Rotate,
-    /// Scales what's picked by its handles, along its axes or all three ways at once. Picks, off
-    /// them.
+    /// Scales what's picked by its handles, along its axes or all three ways at once. Off the
+    /// handles, it picks.
     Scale,
-    /// Trucks and pedestals, as the middle button does.
+    /// Trucks and pedestals, like the middle button.
     Pan,
-    /// Orbits the pivot, as Alt and the left button do.
+    /// Orbits the pivot, like Alt and the left button.
     Orbit,
-    /// Reads what shading took and made at the pixel pressed, as `gg probe` does.
+    /// Reads what shading took and made at the pixel pressed, like `gg probe`.
     Probe,
 }
 
-/// Which axes Move's and Rotate's handles go along; the toolbar picks it. Scale's are always the
-/// entity's own: scaling a turned entity along the world's would shear it, which a transform can't
-/// hold.
+/// Which axes Move's and Rotate's handles go along.
+///
+/// The toolbar picks it. Scale's handles always go along the entity's own axes. Scaling a turned
+/// entity along the world's axes would shear it, and a transform can't hold a shear.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Space {
     /// The entity's own axes, as drawing carries them.
@@ -114,8 +122,9 @@ pub enum Move {
     Dolly,
 }
 
-/// One of the world's six axes, both ways, which the gizmo shows: each names the view from that
-/// side, looking back along it.
+/// One of the world's six axis directions, which the gizmo shows.
+///
+/// Each names the view from that side, looking back along the axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     /// +X.
@@ -165,16 +174,19 @@ impl Side {
         }
     }
 
-    /// The side a camera facing `forward`, a unit vector, looks back from, to within about a
-    /// thousandth of a radian.
+    /// The side that a camera facing `forward`, a unit vector, looks back from.
+    ///
+    /// The facing must match to within about a thousandth of a radian.
     pub fn facing(forward: Vec3) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|side| forward.dot(-side.axis()) > 1.0 - 1e-6)
     }
 
-    /// The yaw and pitch of a camera on this side, looking back. From the top, the view's up is
-    /// the world's -Z, as a front view tilted down shows it; from the bottom, its +Z.
+    /// The yaw and pitch of a camera on this side, looking back.
+    ///
+    /// From the top, the view's up is the world's -Z, like a front view tilted down. From the
+    /// bottom, the view's up is the world's +Z.
     fn angles(self) -> (f32, f32) {
         match self {
             Self::Right => (FRAC_PI_2, 0.0),
@@ -187,8 +199,10 @@ impl Side {
     }
 }
 
-/// What the camera reads of the window with an event: where the game's view is, in the main
-/// window's pixels; pixels per point; and whether Alt is held.
+/// What the camera reads of the window with an event.
+///
+/// That is where the game's view is, in the main window's pixels; pixels per point; and whether
+/// Alt is held.
 #[derive(Clone, Copy, Debug)]
 pub struct Screen {
     pub view: Option<Viewport>,
@@ -196,7 +210,7 @@ pub struct Screen {
     pub alt: bool,
 }
 
-/// What its keys do.
+/// What the camera's keys do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     /// A pair of axes: to the camera's right, and forward.
@@ -209,15 +223,20 @@ enum Action {
     Home,
 }
 
-/// Where the camera is: the pivot it looks at and orbits; its facing, as turns about the world's
-/// up, then its own right, then where it looks; and its distance back. The pivot is `f64`, as the
-/// world's positions are, so the camera flies as smoothly 1,000 km from the origin as at it.
+/// Where the camera is.
+///
+/// - The pivot it looks at and orbits.
+/// - Its facing, as turns about the world's up, then its own right, then where it looks.
+/// - Its distance back.
+///
+/// The pivot is `f64`, like the world's positions. So the camera flies as smoothly 1,000 km from
+/// the origin as at the origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pose {
     pivot: DVec3,
     yaw: f32,
-    /// From straight down to straight up, both included, so that the views from the top and the
-    /// bottom are exact; the yaw kept apart keeps the turn about the world's up there.
+    /// From straight down to straight up, both included, so the views from the top and the bottom
+    /// are exact. The separate yaw keeps the turn about the world's up at those poles.
     pitch: f32,
     roll: f32,
     distance: f32,
@@ -246,15 +265,16 @@ impl Pose {
 
 #[derive(Clone, Copy, Debug)]
 struct Drag {
-    /// The button that started it, whose release ends it.
+    /// The button that started the drag. Its release ends the drag.
     button: MouseButton,
     what: Move,
-    /// For a dolly, the point it dollies toward: what was under the press, on the plane through
-    /// the pivot facing the view.
+    /// For a dolly, the point it dollies toward.
+    ///
+    /// That point is what was under the press, on the plane through the pivot facing the view.
     toward: DVec3,
 }
 
-/// An ease to [`OrbitCamera::pose`], from where the camera was as it started.
+/// An ease to [`OrbitCamera::pose`], from where the camera was when the ease started.
 #[derive(Clone, Copy, Debug)]
 struct Ease {
     pivot: DVec3,
@@ -264,16 +284,20 @@ struct Ease {
     elapsed: f32,
 }
 
-/// The editor's camera. The layer feeds it events, updates it each frame, and makes it the game's
-/// view's camera. Orthographic, it sees as tall a piece of the world as perspective sees at the
-/// pivot, so a switch keeps what's at the pivot as big, and dollying is the distance in both.
+/// The editor's camera.
+///
+/// The layer feeds it events, updates it each frame, and makes it the game's view's camera.
+/// Orthographic, it sees as tall a piece of the world as perspective sees at the pivot. So a switch
+/// keeps what's at the pivot as big, and dollying changes the distance in both.
 pub struct OrbitCamera {
-    /// Where it is, or, while it eases, where it's going.
+    /// Where the camera is, or, while it eases, where it's going.
     pose: Pose,
     pub perspective: bool,
-    /// How much the view spans from its bottom to its top in perspective: [`FOV`], or the
-    /// perspective viewpoint's it last adopted, within [`FOVS`]. Orthographic, it sees as tall a
-    /// piece of the world as this would at the pivot.
+    /// How much the view spans from its bottom to its top in perspective.
+    ///
+    /// It is [`FOV`], or the field of view of the perspective viewpoint last adopted, within
+    /// [`FOVS`]. Orthographic, the camera sees as tall a piece of the world as this would at the
+    /// pivot.
     fov: f32,
     ease: Option<Ease>,
     drag: Option<Drag>,
@@ -283,13 +307,14 @@ pub struct OrbitCamera {
 }
 
 impl OrbitCamera {
-    /// Orthographic, from the front, seeing [`START_HEIGHT`] of the world about the origin.
+    /// Makes a camera: orthographic, from the front, seeing [`START_HEIGHT`] of the world about the
+    /// origin.
     pub fn new() -> Self {
         let key = Source::Key;
         let mut actions = Actions::default();
         let bound = actions.bind_all([
             (Action::Fly, Binding::WASD),
-            // Q counterclockwise, as the 2D camera controller turns.
+            // Q turns counterclockwise, like the 2D camera controller.
             (
                 Action::Roll,
                 Binding::Axis {
@@ -313,10 +338,13 @@ impl OrbitCamera {
         }
     }
 
-    /// What the game's view sees from: orthographic, `2 * distance * tan(fov / 2)` of the world
-    /// from bottom to top, as perspective sees at the pivot, and far enough both ways to see any
-    /// plane through it; in perspective, from a near plane a ten-thousandth of the distance in
-    /// front, which reversed depth keeps precise whatever it is.
+    /// What the game's view sees from.
+    ///
+    /// - Orthographic: `2 * distance * tan(fov / 2)` of the world from bottom to top, like
+    ///   perspective sees at the pivot. It sees far enough both ways to see any plane through the
+    ///   pivot.
+    /// - Perspective: from a near plane a ten-thousandth of the distance in front. Reversed depth
+    ///   keeps it precise at any distance.
     pub fn viewpoint(&self) -> Viewpoint {
         let (pivot, rotation, distance) = self.current();
         let projection = if self.perspective {
@@ -339,14 +367,16 @@ impl OrbitCamera {
         }
     }
 
-    /// Sees from `viewpoint`, as [`viewpoint`](Self::viewpoint) gives it back:
+    /// Sees from `viewpoint`, so [`viewpoint`](Self::viewpoint) gives it back.
     ///
-    /// - turned as it is, its yaw, pitch and roll read in the camera's turn order. At the poles,
-    ///   where a yaw and a roll turn alike, the roll folds into the yaw, the turn still exact;
-    /// - with perspective and its field of view, within [`FOVS`], if it has them; orthographic, the
-    ///   camera's field of view kept;
-    /// - as far from the pivot as an orthographic height makes it, or in perspective as far as it
-    ///   was, within the distances it goes; the pivot that far in front.
+    /// - The camera turns like `viewpoint`, its yaw, pitch and roll read in the camera's turn
+    ///   order. At the poles, a yaw and a roll turn alike, so the roll folds into the yaw. The turn
+    ///   stays exact.
+    /// - The camera takes perspective and its field of view, within [`FOVS`], if `viewpoint` has
+    ///   them. Orthographic, the camera keeps its own field of view.
+    /// - The distance from the pivot is what an orthographic height makes it. In perspective, the
+    ///   distance stays as it was. Either is kept within the distances the camera goes. The pivot
+    ///   sits that far in front.
     ///
     /// An ease stops where it was.
     pub fn adopt(&mut self, viewpoint: &Viewpoint) {
@@ -380,19 +410,23 @@ impl OrbitCamera {
         self.drag.map(|drag| drag.what)
     }
 
-    /// Whether the drag under way wants the cursor grabbed: looking about, orbiting and dollying,
-    /// which go by the mouse's raw motion; not panning, which keeps what's under the cursor there.
+    /// Whether the drag under way wants the cursor grabbed.
+    ///
+    /// Looking about, orbiting and dollying grab it, because they go by the mouse's raw motion.
+    /// Panning doesn't, because it keeps what's under the cursor there.
     pub fn grabs(&self) -> bool {
         self.drag.is_some_and(|drag| drag.what != Move::Pan)
     }
 
-    /// Whether it eases to where Home or a snap sends it.
+    /// Whether the camera eases to where Home or a snap sends it.
     pub fn eases(&self) -> bool {
         self.ease.is_some()
     }
 
-    /// Whether it flies: while the right button looks about or pans, as W, A, S and D then fly it
-    /// and Q and E roll it; not while another button pans.
+    /// Whether the camera flies.
+    ///
+    /// It flies while the right button looks about or pans: W, A, S and D then fly it, and Q and E
+    /// roll it. It doesn't fly while another button pans.
     pub fn flies(&self) -> bool {
         matches!(
             self.drag,
@@ -404,8 +438,10 @@ impl OrbitCamera {
         )
     }
 
-    /// Feeds the camera an event, acting as `screen` and `tool` say. `Break` when it took a press,
-    /// the wheel or Home, each of which moves it, so the layers below don't act on them too.
+    /// Feeds the camera an event, acting as `screen` and `tool` say.
+    ///
+    /// Returns `Break` when the camera took a press, the wheel or Home. Each of those moves the
+    /// camera, so the layers below don't act on them too.
     pub fn event(&mut self, event: &Event<'_>, screen: Screen, tool: Tool) -> ControlFlow<()> {
         let mut home = false;
         self.actions.event(event, |change| {
@@ -506,10 +542,16 @@ impl OrbitCamera {
         }
     }
 
-    /// Eases on toward where it's going, for `dt`. While the right button looks about or pans, its
-    /// keys fly and roll it: W and S forward and back, the distance a second, or zoom in
-    /// orthographic; A and D to the sides; three times as fast with Shift; Q and E roll a quarter
-    /// turn a second. Otherwise the keys are left to tools.
+    /// Eases on toward where the camera is going, for `dt`.
+    ///
+    /// While the right button looks about or pans, the camera's keys fly and roll it:
+    ///
+    /// - W and S go forward and back, the distance a second, or zoom in orthographic.
+    /// - A and D go to the sides.
+    /// - Shift makes these three times as fast.
+    /// - Q and E roll a quarter turn a second.
+    ///
+    /// Otherwise the keys are left to tools.
     pub fn update(&mut self, dt: Duration) {
         let seconds = dt.as_secs_f32();
         if let Some(ease) = &mut self.ease {
@@ -542,15 +584,16 @@ impl OrbitCamera {
         }
     }
 
-    /// Orbits the pivot as a drag of `points` across and down the view would, as the gizmo's
-    /// drag does.
+    /// Orbits the pivot like a drag of `points` across and down the view, as the gizmo's drag does.
     pub fn orbit(&mut self, points: Vec2) {
         self.ease = None;
         self.turn(points * ORBIT, true);
     }
 
-    /// Eases to look at the pivot from `side`, level, or from the opposite side if it looks from
-    /// `side` already, or eases there: so a second click on an axis of the gizmo flips the view.
+    /// Eases to look at the pivot from `side`, level.
+    ///
+    /// If the camera already looks from `side`, or eases there, it eases to the opposite side. So a
+    /// second click on an axis of the gizmo flips the view.
     pub fn snap(&mut self, side: Side) {
         let side = if Side::facing(self.pose.forward()) == Some(side) {
             side.opposite()
@@ -571,8 +614,10 @@ impl OrbitCamera {
         self.ease_to(Pose::start());
     }
 
-    /// Eases to look at `point`, keeping its facing and distance, as framing what's picked does
-    /// when its size isn't known: things stay as big as the view showed them at the pivot.
+    /// Eases to look at `point`, keeping the camera's facing and distance.
+    ///
+    /// Framing what's picked does this when its size isn't known. Things stay as big as the view
+    /// showed them at the pivot.
     pub fn frame(&mut self, point: DVec3) {
         self.ease_to(Pose {
             pivot: point,
@@ -580,11 +625,12 @@ impl OrbitCamera {
         });
     }
 
-    /// Eases to look at the sphere of `radius` round `center`, keeping its facing, from as far back
-    /// as the sphere fills [`FRAMED`] of the view's height. In perspective the sphere just subtends
-    /// that part of the field of view; orthographically, the view is as tall as its diameter over
-    /// [`FRAMED`]. Within the camera's distances. A sphere of no size, or not finite, is framed as
-    /// a point is.
+    /// Eases to look at the sphere of `radius` round `center`, keeping the camera's facing.
+    ///
+    /// The camera sits as far back as makes the sphere fill [`FRAMED`] of the view's height, within
+    /// the camera's distances. In perspective, the sphere just subtends that part of the field of view.
+    /// Orthographically, the view is as tall as the sphere's diameter over [`FRAMED`]. A sphere of
+    /// no size, or not finite, is framed like a point.
     pub fn frame_sphere(&mut self, center: DVec3, radius: f32) {
         if !radius.is_finite() || radius <= 0.0 {
             self.frame(center);
@@ -604,9 +650,11 @@ impl OrbitCamera {
     }
 
     /// In orthographic, slides the pivot along the view onto the plane through the origin facing
-    /// `normal`. The view doesn't change, but the plane stays in its depth however far it was
-    /// panned off, so a switch to perspective orbits the plane's point at the view's center. Not
-    /// while it eases, nor while the view runs along the plane.
+    /// `normal`.
+    ///
+    /// The view doesn't change. The plane stays in the view's depth however far the view was
+    /// panned off. So a switch to perspective orbits the plane's point at the view's center. The
+    /// pivot doesn't slide while the camera eases, or while the view runs along the plane.
     pub fn settle(&mut self, normal: Vec3) {
         if self.perspective || self.ease.is_some() {
             return;
@@ -618,9 +666,11 @@ impl OrbitCamera {
         }
     }
 
-    /// Where it is, its facing and its distance back. While it eases, on the way from the ease's
-    /// start: the turn slerped, the distance changing by the same factor each moment, so it neither
-    /// spins nor rushes.
+    /// The camera's pivot, facing and distance back.
+    ///
+    /// While the camera eases, these are on the way from the ease's start. The turn is slerped,
+    /// and the distance changes by the same factor each moment, so the camera neither spins nor
+    /// rushes.
     fn current(&self) -> (DVec3, Quat, f32) {
         let pose = &self.pose;
         let Some(ease) = &self.ease else {
@@ -648,17 +698,18 @@ impl OrbitCamera {
         });
     }
 
-    /// Moves the camera as `drag` does, by `pixels` over `view`, in the main window's physical
-    /// pixels, `scale` to a point: the cursor's for a pan, the mouse's raw motion for the drags
-    /// that grab the cursor.
+    /// Moves the camera as `drag` does, by `pixels` over `view`.
+    ///
+    /// `pixels` are the main window's physical pixels, `scale` to a point. They are the cursor's
+    /// for a pan, and the mouse's raw motion for the drags that grab the cursor.
     fn drag_by(&mut self, drag: Drag, pixels: Vec2, view: Viewport, scale: f32) {
         let points = pixels / scale;
         match drag.what {
             Move::Pan => self.pan(pixels, view),
             Move::Look => self.turn(points * LOOK, false),
             Move::Orbit => self.turn(points * ORBIT, true),
-            // Right or up dollies in: as a line of the wheel does for each
-            // `Scroll::POINTS_PER_LINE` points dragged.
+            // Right or up dollies in. Each `Scroll::POINTS_PER_LINE` points dragged dolly like a
+            // line of the wheel.
             Move::Dolly => {
                 let lines = (points.x - points.y) / Scroll::POINTS_PER_LINE as f32;
                 self.dolly(libm::powf(ZOOM, -lines), drag.toward);
@@ -666,8 +717,9 @@ impl OrbitCamera {
         }
     }
 
-    /// Trucks and pedestals by `pixels` of `view`'s, so that what's on the plane through the pivot
-    /// facing the view follows the cursor.
+    /// Trucks and pedestals by `pixels` of `view`'s.
+    ///
+    /// What's on the plane through the pivot facing the view follows the cursor.
     fn pan(&mut self, pixels: Vec2, view: Viewport) {
         let per_pixel = 2.0 * self.half_height() / view.size[1] as f32;
         // The window's y goes down.
@@ -675,10 +727,13 @@ impl OrbitCamera {
         self.pose.pivot -= (by * per_pixel).as_dvec3();
     }
 
-    /// Turns the camera `by` radians, as the cursor went across and down: about the pivot if
-    /// `orbit`, as though grabbing the world, so dragging right or down takes the camera left or
-    /// up; else where it is, looking the way the cursor goes. The roll turns the drag first, so it
-    /// turns the view the cursor's way however it's rolled.
+    /// Turns the camera `by` radians, as the cursor went across and down.
+    ///
+    /// - If `orbit`, the camera turns about the pivot, as though grabbing the world. Dragging right
+    ///   or down takes the camera left or up.
+    /// - Otherwise the camera turns where it is, looking the way the cursor goes.
+    ///
+    /// The roll turns the drag first, so the drag turns the view the cursor's way at any roll.
     fn turn(&mut self, by: Vec2, orbit: bool) {
         let position = self.pose.pivot - (self.pose.forward() * self.pose.distance).as_dvec3();
         let (sin, cos) = libm::sincosf(self.pose.roll);
@@ -691,9 +746,11 @@ impl OrbitCamera {
         }
     }
 
-    /// Scales the distance by `by`, as far as it goes, and moves the pivot that much of the way
-    /// toward `toward`, on the plane through the pivot facing the view, so that it stays where it
-    /// is in the view. At either end of the distances, it moves nothing.
+    /// Scales the distance by `by`, as far as the distances go.
+    ///
+    /// The pivot moves the same share of the way toward `toward`, on the plane through the pivot
+    /// facing the view. So `toward` stays where it is in the view. At either end of the distances,
+    /// nothing moves.
     fn dolly(&mut self, by: f32, toward: DVec3) {
         let [least, most] = DISTANCES;
         let distance = (self.pose.distance * by).clamp(least, most);
@@ -722,12 +779,12 @@ impl OrbitCamera {
     }
 }
 
-/// The tangent of half of `fov`, which the view's half height is that many times the distance.
+/// The tangent of half of `fov`. The view's half height is the distance times this.
 fn tan_half(fov: f32) -> f32 {
     libm::tanf(fov / 2.0)
 }
 
-/// `angle` as the same turn from -π, not included, to π.
+/// `angle` as the same turn, from -π, not included, to π.
 fn wrap(angle: f32) -> f32 {
     angle - TAU * ((angle - PI) / TAU).ceil()
 }
@@ -798,9 +855,10 @@ mod tests {
         let _ = send(camera, event, false, Tool::Select);
     }
 
-    /// Drags `button` from `from` to `to` in a few moves, with Alt if `alt`, then lets go. Each
-    /// move is raw motion and a cursor move by as much, as a mouse at the OS's default pointer
-    /// speed gives.
+    /// Drags `button` from `from` to `to` in a few moves, with Alt if `alt`, then lets go.
+    ///
+    /// Each move is raw motion and a cursor move by as much, like a mouse at the OS's default
+    /// pointer speed gives.
     fn drag(camera: &mut OrbitCamera, button: MouseButton, alt: bool, from: Vec2, to: Vec2) {
         move_to(camera, from);
         self::button(camera, button, true, alt, Tool::Select);
@@ -818,7 +876,7 @@ mod tests {
         let clip = camera.viewpoint().view_projection(VIEW.aspect());
         let ndc = clip.project_point3(point);
         let [x, y] = VIEW.origin.map(|at| at as f32);
-        // Vulkan's clip space has y down, as the window does.
+        // Vulkan's clip space has y down, like the window.
         Vec2::new(
             x + (ndc.x + 1.0) / 2.0 * width,
             y + (ndc.y + 1.0) / 2.0 * height,
@@ -840,8 +898,10 @@ mod tests {
         assert!(camera.ease.is_none());
     }
 
-    /// Framing a point eases to look at it, its facing and distance kept, in both projections: the
-    /// point ends in the view's middle, the camera as far from it as it was from the pivot.
+    /// Framing a point eases to look at it, keeping facing and distance, in both projections.
+    ///
+    /// The point ends in the view's middle. The camera ends as far from the point as it was from
+    /// the pivot.
     #[test]
     fn framing_eases_to_look_at_a_point_turned_and_as_far_back_as_it_was() {
         for perspective in [false, true] {
@@ -862,9 +922,11 @@ mod tests {
         }
     }
 
-    /// Framing a sphere centers it, its facing kept, from as far back as it fills 80% of the view's
-    /// height: in perspective, its edge that high above the middle as seen from the eye;
-    /// orthographically, the view as tall as its diameter over 0.8, whatever the distance. A sphere
+    /// Framing a sphere centers it, keeping facing, from as far back as it fills 80% of the view's
+    /// height.
+    ///
+    /// In perspective, the sphere's edge as seen from the eye is that high above the middle.
+    /// Orthographically, the view is as tall as the diameter over 0.8, at any distance. A sphere
     /// too large or small for the distances goes as far as they allow.
     #[test]
     fn framing_a_sphere_fills_80_percent_of_the_views_height() {
@@ -882,7 +944,7 @@ mod tests {
             if !perspective {
                 // The sphere's top, a radius above its center in the view's up, is 80% of the way
                 // from the middle to the view's top edge. (In perspective the eye's tangent to the
-                // sphere is, and a point at the center's depth is nearer the middle.)
+                // sphere is there instead, and a point at the center's depth is nearer the middle.)
                 let up = after.rotation * Vec3::Y;
                 let top = pixel(&camera, center + up * 3.0);
                 let want = middle.y - 0.8 * VIEW.size[1] as f32 / 2.0;
@@ -944,7 +1006,7 @@ mod tests {
     fn switching_projections_keeps_what_s_at_the_pivot_as_big() {
         let mut camera = turned(false);
         let up = camera.pose.rotation() * Vec3::Y;
-        // Half the view's height above the pivot: its top edge, in both.
+        // Half the view's height above the pivot is the view's top edge, in both projections.
         let top = camera.pose.pivot.as_vec3() + up * camera.half_height();
         let center = pixel(&camera, camera.pose.pivot.as_vec3());
         for perspective in [false, true] {
@@ -1045,9 +1107,10 @@ mod tests {
         assert!(!eye(&camera).abs_diff_eq(start, 0.1));
     }
 
-    /// Looking about, orbiting and dollying go by raw motion alone and want the cursor grabbed,
-    /// which holds it still, so they go on past the screen's edges. Panning goes by the cursor
-    /// alone and grabs nothing.
+    /// Looking about, orbiting and dollying go only by raw motion, and want the cursor grabbed.
+    ///
+    /// The grab holds the cursor still, so these moves go on past the screen's edges. Panning goes
+    /// only by the cursor and grabs nothing.
     #[test]
     fn turning_and_dollying_go_by_the_mouses_motion_and_panning_by_the_cursor() {
         for (perspective, button, alt, what) in [
@@ -1065,7 +1128,7 @@ mod tests {
             let grabs = what != Move::Pan;
             assert_eq!(camera.grabs(), grabs, "{what:?}");
             let pose = camera.pose;
-            // The cursor held, as a grab holds it, while the mouse goes on.
+            // The mouse goes on while the cursor stays held, like a grab holds it.
             motion(&mut camera, Vec2::new(30.0, -20.0));
             assert_eq!(
                 camera.pose != pose,
@@ -1082,7 +1145,7 @@ mod tests {
 
     #[test]
     fn a_rolled_view_still_turns_the_way_the_drag_goes() {
-        // Level, so that a turn about the world's up is one about the view's.
+        // Level, so a turn about the world's up is a turn about the view's up.
         let level = |roll| {
             let mut camera = turned(true);
             camera.pose.pitch = 0.0;
@@ -1107,7 +1170,7 @@ mod tests {
                 moved.x < -5.0 && moved.y.abs() < moved.x.abs() / 10.0,
                 "looking about, rolled {roll}: {moved}"
             );
-            // Orbiting to the right takes what's nearer than the pivot along with the cursor, as
+            // Orbiting to the right moves what's nearer than the pivot along with the cursor, as
             // though the world were grabbed.
             let mut camera = level(roll);
             let nearer =
@@ -1248,7 +1311,7 @@ mod tests {
             let case = format!("{button:?}, alt {alt}, {tool:?}, perspective {perspective}");
             assert_eq!(camera.moving(), what, "{case}");
         }
-        // A second button changes nothing, nor does its release; the first's ends the drag.
+        // A second button and its release change nothing. The first button's release ends the drag.
         let mut camera = turned(true);
         button(&mut camera, MouseButton::Middle, true, false, Tool::Select);
         button(&mut camera, MouseButton::Right, true, false, Tool::Select);
@@ -1285,8 +1348,8 @@ mod tests {
 
     #[test]
     fn an_ease_turns_straight_there_and_ends_exactly_where_it_was_going() {
-        // Straight down, turned about the world's up: easing its angles would spin it there
-        // before tilting it up to the front.
+        // Straight down, turned about the world's up. Easing the angles would spin the camera
+        // there before tilting it up to the front.
         let mut camera = turned(false);
         camera.pose.yaw = 2.0;
         camera.pose.pitch = -FRAC_PI_2;
@@ -1358,7 +1421,7 @@ mod tests {
         eased(&mut camera);
         camera.settle(Vec3::Y);
         assert!(camera.pose.pivot.y.abs() < 1e-5, "{}", camera.pose.pivot);
-        // Not onto a plane the view runs along, nor in perspective.
+        // The pivot doesn't slide onto a plane the view runs along, or in perspective.
         let pivot = camera.pose.pivot;
         camera.settle(Vec3::Z);
         assert_eq!(camera.pose.pivot, pivot);
@@ -1367,13 +1430,14 @@ mod tests {
         assert_eq!(camera.pose.pivot, pivot);
     }
 
-    /// Asserts that `seen` sees as `from` does, for `what`: from the same place, turned the same
-    /// way, through the same projection, except how deep an orthographic one sees, which the
-    /// camera's reaches past.
+    /// Asserts that `seen` sees like `from`, for `what`.
+    ///
+    /// Both see from the same place, turned the same way, through the same projection. The only
+    /// exception is how deep an orthographic projection sees, because the camera's reaches past it.
     fn assert_sees_as(seen: &Viewpoint, from: &Viewpoint, what: &str) {
         let close = seen.position.abs_diff_eq(from.position, 1e-4);
         assert!(close, "{what}: at {}, not {}", seen.position, from.position);
-        // By the axes the turns give, which a quaternion and its negation give alike.
+        // Compare the axes the turns give, because a quaternion and its negation give them alike.
         for axis in [Vec3::X, Vec3::Y] {
             let (got, want) = (seen.rotation * axis, from.rotation * axis);
             assert!(
@@ -1426,7 +1490,7 @@ mod tests {
                 assert_sees_as(&camera.viewpoint(), &from, &what);
             }
         }
-        // A game's own, which sees a depth of its own: rolled, 20 units tall about (3, 1).
+        // A game's own viewpoint, with a depth of its own: rolled, 20 units tall about (3, 1).
         let game = Viewpoint {
             position: DVec3::new(3.0, 1.0, 10.0),
             rotation: Quat::from_rotation_z(0.3),
@@ -1439,7 +1503,8 @@ mod tests {
         let mut camera = turned(true);
         camera.adopt(&game);
         assert_sees_as(&camera.viewpoint(), &game, "a game's");
-        // A game's camera of 90°, which it sees as wide as, orthographically too, and frames by.
+        // A game's camera of 90°. The editor's camera sees as wide as it, orthographically too,
+        // and frames by it.
         let wide = Viewpoint {
             projection: Projection::Perspective {
                 fov: FRAC_PI_2,
@@ -1458,7 +1523,7 @@ mod tests {
             (height - 2.0 * distance).abs() < 1e-3,
             "{height}, {distance}"
         );
-        // Kept within its bounds.
+        // The field of view is kept within its bounds.
         let narrow = Viewpoint {
             projection: Projection::Perspective {
                 fov: 0.0,

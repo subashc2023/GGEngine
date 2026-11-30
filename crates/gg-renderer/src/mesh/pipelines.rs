@@ -13,10 +13,12 @@ use super::{DepthOnly, GpuShader, MeshPass};
 use crate::parallel::{self, Making};
 use crate::{Uploads, shader, shadow};
 
-/// A shader's geometry for its pipelines: its module (`name`), its cut-out shadows' module
-/// ([`shader::Added::shadow`]), a model shader's normals module ([`shader::Meshlets`]), and its
-/// geometry's entry point in each, or in `mesh`, a separate mesh-shader module
-/// ([`GraphicsDesc::mesh`]).
+/// A shader's geometry for its pipelines.
+///
+/// It holds the shader's module (`name`), its cut-out shadows' module
+/// ([`shader::Added::shadow`]), and a model shader's normals module ([`shader::Meshlets`]). It
+/// also holds its geometry's entry point in each module, or in `mesh`, a separate mesh-shader
+/// module ([`GraphicsDesc::mesh`]).
 struct Geometry<'a> {
     name: &'a str,
     spirv: &'a [u8],
@@ -27,10 +29,12 @@ struct Geometry<'a> {
 }
 
 impl Geometry<'_> {
-    /// Its pipeline into the game's view, with `fragment_main`, blending by `blend` and writing IDs
-    /// if `ids` ([`shader::Added::ids`]). If it writes depth, also its depth-only pipelines, by its
-    /// geometry and `shadow_main` if its shadows are cut out, and its normals by `normal_main`, if
-    /// it has their module.
+    /// Makes its pipeline into the game's view, with `fragment_main`.
+    ///
+    /// The pipeline blends by `blend`, and writes IDs if `ids` ([`shader::Added::ids`]). If it
+    /// writes depth, this also makes its depth-only pipelines, by its geometry, and by
+    /// `shadow_main` if its shadows are cut out. If it writes depth, this also makes its normals
+    /// pipeline by `normal_main`, if it has their module.
     fn pipelines(
         &self,
         device: &Arc<Device>,
@@ -56,8 +60,8 @@ impl Geometry<'_> {
                 },
             )
         };
-        // What's opaque casts shadows by its own geometry, and draws depth so for the view's
-        // ambient occlusion.
+        // What's opaque casts shadows by its own geometry. It also draws depth that way for the
+        // view's ambient occlusion.
         let depth_only = |name: &str, shadow: bool| {
             Pipeline::graphics(
                 device,
@@ -76,8 +80,8 @@ impl Geometry<'_> {
                 },
             )
         };
-        // Normals, into an HDR-format image, tested against the depth-only depth without writing
-        // it, so only what's nearest there draws.
+        // Normals go into an HDR-format image. They test against the depth-only depth without
+        // writing it, so only what's nearest there draws.
         let normals = |spirv| {
             Pipeline::graphics(
                 device,
@@ -96,7 +100,7 @@ impl Geometry<'_> {
                 },
             )
         };
-        // Each on a thread of its own, as a driver compiles a pipeline's shaders as it's made.
+        // Each on a thread of its own, because a driver compiles a pipeline's shaders as it's made.
         thread::scope(|scope| {
             let (depth_only, normals) = (&depth_only, &normals);
             let pipeline = parallel::make(scope, pipeline);
@@ -105,7 +109,7 @@ impl Geometry<'_> {
                     format!("{} shadow", self.name),
                     format!("{} depth", self.name),
                 );
-                // One after the other, as they share their shaders, which the second finds compiled.
+                // One after the other: they share shaders, and the second finds them compiled.
                 let both = move || Ok((depth_only(&shadow, true)?, depth_only(&view, false)?));
                 let normals =
                     (self.normals).map(|spirv| parallel::make(scope, move || normals(spirv)));
@@ -126,8 +130,10 @@ impl Geometry<'_> {
     }
 }
 
-/// Draws model shader `name`'s meshlets into the visibility buffer, from `meshlets`' modules: by
-/// its mesh shader where the device has them, else its vertex shaders.
+/// Draws model shader `name`'s meshlets into the visibility buffer, from `meshlets`' modules.
+///
+/// It draws by the shader's mesh shader where the device has mesh shaders, else by its vertex
+/// shaders.
 fn visibility_pipeline(
     device: &Arc<Device>,
     name: &str,
@@ -165,15 +171,17 @@ fn visibility_pipeline(
     )
 }
 
-/// A shader's pipelines: its geometry's, with its depth-only pipelines; its meshlets', so too; and
-/// its visibility buffer's. A shader without meshlets has neither of the last two.
+/// A shader's pipelines: its geometry's, its meshlets' and its visibility buffer's.
+///
+/// The geometry's and the meshlets' each come with their depth-only pipelines. A shader without
+/// meshlets has neither of the last two.
 type Made = (
     (Pipeline, Option<DepthOnly>),
     Option<(Pipeline, Option<DepthOnly>)>,
     Option<Pipeline>,
 );
 
-/// Starts making `added`'s pipelines on threads of `scope`'s, each group on one of its own.
+/// Starts making `added`'s pipelines on `scope`'s threads, each group on a thread of its own.
 fn making<'scope>(
     scope: &'scope Scope<'scope, '_>,
     device: &'scope Arc<Device>,
@@ -233,16 +241,18 @@ fn making<'scope>(
 
 impl MeshPass {
     /// Makes the pipelines of `uploads`' shaders, taking them, and drops those of removed shaders.
-    /// A recompiled shader's new pipeline replaces the old, which retires until the GPU is done
-    /// with it; if the new one can't be made, it warns and keeps the old. A removed shader stays
-    /// removed. Then takes the scene's changes as frame `frame`'s, the next to begin.
+    ///
+    /// A recompiled shader's new pipeline replaces the old one, which retires until the GPU is done
+    /// with it. If the new one can't be made, it warns and keeps the old one. A removed shader
+    /// stays removed. Then it takes the scene's changes as frame `frame`'s, the next to begin.
     ///
     /// # Panics
     ///
     /// - If they come from another `Shaders` than earlier ones.
     pub(crate) fn add_shaders(&mut self, uploads: &mut Uploads, frame: u64) -> Result<()> {
         let _zone = gg_core::zone!();
-        // Threads start only for shaders to add: starting a scope allocates, and frames don't.
+        // Threads start only for shaders to add, because starting a scope allocates, and frames
+        // don't.
         if !uploads.shaders.is_empty() {
             let changes = mem::take(&mut uploads.shaders);
             let device = self.device.clone();
@@ -269,7 +279,7 @@ impl MeshPass {
     ///
     /// # Panics
     ///
-    /// - As [`MeshPass::add_shaders`] does.
+    /// - Like [`MeshPass::add_shaders`].
     /// - If an added shader has nothing `making`.
     fn add_shader(
         &mut self,
@@ -290,7 +300,7 @@ impl MeshPass {
             .expect("an added shader's pipelines are being made")
             .made();
         let index = added.index as usize;
-        // A recompiled shader replaces one the pass has; any other is its `Shaders`' next.
+        // A recompiled shader replaces one the pass has. Any other shader is its `Shaders`' next.
         let follows = if added.replacement {
             index < self.shaders.len()
         } else {
@@ -300,8 +310,8 @@ impl MeshPass {
             follows,
             "a renderer draws with the shaders of one `Shaders`"
         );
-        // Draws' sizes are checked against it: its own types, as only the `Shaders` that added it
-        // replaces it.
+        // Draws' sizes are checked against it, so a replacement keeps its own types. That holds
+        // because only the `Shaders` that added it replaces it.
         if let Some(Some(old)) = self.shaders.get(index) {
             assert_eq!(
                 (old.vertex_size, old.params_size),

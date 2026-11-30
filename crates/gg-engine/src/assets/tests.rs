@@ -1,8 +1,8 @@
 use super::*;
 use crate::dirs::tests::Scratch;
 
-/// A path inside the root is named relative to it, with `/` between parts on every platform; one
-/// outside it as given.
+/// A path inside the root is named relative to the root, with `/` between parts on every platform.
+/// A path outside it is named as given.
 #[test]
 fn files_are_named_by_their_paths_from_the_root() {
     let root = Path::new("game");
@@ -13,10 +13,11 @@ fn files_are_named_by_their_paths_from_the_root() {
     assert_eq!(&*name_of(None, &inside), "game/assets/logo.png");
 }
 
-/// A file's name is its path as written, whatever case the disk keeps: a case-ignoring file system
-/// keeps the case an editor last saved, which git doesn't see, so names from the disk would differ
-/// between checkouts. The file itself is one however written: `.`, `..`, and on Windows `\` or
-/// another case.
+/// A file's name is its path as written, at any case the disk keeps.
+///
+/// A case-ignoring file system keeps the case an editor last saved, and git doesn't see that case.
+/// So names from the disk would differ between checkouts. The file itself is one file however its
+/// path is written: `.`, `..`, and on Windows `\` or another case.
 #[test]
 fn a_file_is_named_as_its_path_is_written() {
     let scratch = Scratch::new("named-as-written");
@@ -40,10 +41,12 @@ fn a_file_is_named_as_its_path_is_written() {
     assert_eq!(file_of(&root.join("assets/none.png")), None);
 }
 
-/// A scan gives each asset the ID its ID file holds, writes missing ID files where the run may
-/// (else says why there's none), warns of each problem once a run, never writes over an ID file or
-/// writes back an ID another holds. An asset keeps its ID for the run, whatever its ID file comes
-/// to hold, until renamed with its ID file.
+/// A scan gives each asset the ID its ID file holds.
+///
+/// It writes missing ID files where the run may, else says why there's none. It warns of each
+/// problem once a run. It never writes over an ID file, and never writes back an ID another file
+/// holds. An asset keeps its ID for the run, even if its ID file changes, until the asset is
+/// renamed with its ID file.
 #[cfg(feature = "dev")]
 #[test]
 fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once() {
@@ -95,15 +98,15 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     assert_eq!((read("a.png.meta"), problem), (Meta { id: a }.text(), None));
     assert_eq!(codes(), ["asset.no_id", "asset.id_written"]);
 
-    // The ID it had, whatever its ID file holds now.
+    // The ID it had, regardless of what its ID file holds now.
     write("b.png.meta", &meta("0a1b2c3d4e5f6071"));
     rescan(&mut catalog, true);
     rescan(&mut catalog, true);
     assert_eq!(state(&catalog, "b.png"), (b, Some("asset.id_changed")));
     assert_eq!(codes(), ["asset.id_changed"]);
 
-    // An ID file that doesn't read, which stays as it is; and one named for its asset but for
-    // case, which a run that writes ID files renames for it.
+    // An ID file that doesn't read stays as it is. An ID file named for its asset except for case
+    // is renamed for it by a run that writes ID files.
     let broken = "(id: \"5f3c";
     write("bad.png", "");
     write("bad.png.meta", broken);
@@ -120,7 +123,7 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     assert!(respelled && !names().contains(&"case.png.meta".to_owned()));
     let respelled = ["asset.meta_case", "asset.bad_meta", "asset.meta_renamed"];
     assert_eq!(codes(), respelled);
-    // An asset renamed in case alone keeps its ID, its ID file renamed with it.
+    // An asset renamed only in case keeps its ID, and its ID file is renamed with it.
     write("hero.png", "");
     rescan(&mut catalog, true);
     let hero = state(&catalog, "hero.png").0.expect("an ID written");
@@ -135,7 +138,8 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     );
     assert_eq!(codes(), ["asset.id_written", "asset.meta_renamed"]);
 
-    // Two that hold one ID, the first by path keeping it; and one whose asset isn't there.
+    // Two ID files hold one ID, and the first by path keeps it. Another ID file's asset isn't
+    // there.
     let shared = "2b3c4d5e6f708192";
     for name in ["c.png", "d.png"] {
         write(name, "");
@@ -150,7 +154,7 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     let orphan = (Arc::from("gone.png.meta"), AssetKind::Texture, gone);
     assert_eq!(catalog.orphans(), [orphan]);
     assert_eq!(codes(), ["asset.duplicate_id", "asset.orphaned"]);
-    // Its ID file removed, the other gets a fresh one.
+    // With its ID file removed, the other asset gets a fresh one.
     fs::remove_file(root.join("d.png.meta")).expect("removed");
     rescan(&mut catalog, true);
     let (d, problem) = state(&catalog, "d.png");
@@ -159,8 +163,8 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     assert_eq!((read("d.png.meta"), problem), (Meta { id: d }.text(), None));
     assert_eq!(codes(), ["asset.id_written"]);
 
-    // Renamed with its ID file, which takes its ID along; then a new file at the old name,
-    // which gets a fresh one.
+    // An asset renamed with its ID file takes its ID along. Then a new file at the old name gets
+    // a fresh ID.
     write("e.png", "");
     rescan(&mut catalog, true);
     let e = state(&catalog, "e.png").0.expect("an ID written");
@@ -176,8 +180,8 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     assert!(fresh.is_some_and(|fresh| fresh != e) && problem.is_none());
     let renamed = ["asset.id_written", "asset.renamed", "asset.id_written"];
     assert_eq!(codes(), renamed);
-    // Its ID file moved beside another asset, whose ID this run another ID file holds: nothing
-    // written back, as its ID would be in two files.
+    // Its ID file is moved beside another asset, whose ID this run another ID file holds. Nothing
+    // is written back, because its ID would be in two files.
     fs::remove_file(root.join("e.png.meta")).expect("removed");
     fs::rename(root.join("f.png.meta"), root.join("e.png.meta")).expect("moved");
     rescan(&mut catalog, true);
@@ -200,10 +204,12 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
 }
 
 /// An asset renamed without its ID file, its file as it was, keeps its ID where the run writes ID
-/// files: the ID file is moved beside it, logging `asset.renamed`, as the rename is looked at or,
-/// by a cache's prints, as the next run starts. One renamed and edited at once, and twins of a
-/// renamed one, get fresh IDs, the ID file left behind warned of. A run that writes none moves
-/// none.
+/// files.
+///
+/// The ID file is moved beside it, logging `asset.renamed`. That happens as the rename is looked
+/// at, or as the next run starts, by a cache's prints. An asset renamed and edited at once, and
+/// twins of a renamed asset, get fresh IDs. The ID file left behind is warned of. A run that writes
+/// no ID files moves none.
 #[cfg(feature = "dev")]
 #[test]
 fn an_asset_renamed_without_its_id_file_keeps_its_id_by_what_its_file_holds() {
@@ -216,7 +222,7 @@ fn an_asset_renamed_without_its_id_file_keeps_its_id_by_what_its_file_holds() {
     let there = |name: &str| root.join(name).exists();
     let held = |name: &str| Meta::read(&root.join(name)).expect("an ID file").id;
     let codes = || logged.codes.try_iter().collect::<Vec<_>>();
-    // A look at the root, as the thread that watches it takes one.
+    // A look at the root, the same way the thread that watches it takes one.
     let look = |catalog: &mut Catalog, prints: &mut Prints, writes| {
         let found = asset_files::scan(&root);
         if let Some(next) = scanned(catalog, &found, prints, writes) {
@@ -240,7 +246,7 @@ fn an_asset_renamed_without_its_id_file_keeps_its_id_by_what_its_file_holds() {
     assert_eq!((held("c.png.meta"), there("a.png.meta")), (a, false));
     assert_eq!(codes(), ["asset.renamed"]);
 
-    // Renamed and edited at once; and renamed beside a copy of what it held.
+    // One asset renamed and edited at once, and one renamed beside a copy of what it held.
     rename("b.png", "d.png");
     write("d.png", "BETA");
     fs::copy(root.join("e.png"), root.join("f.png")).expect("copied");
@@ -267,8 +273,8 @@ fn an_asset_renamed_without_its_id_file_keeps_its_id_by_what_its_file_holds() {
     look(&mut catalog, &mut prints, true);
     assert!(!prints.by_id.contains_key(&d), "forgotten");
 
-    // An ID file left behind whose ID another ID file holds (a copy beside the renamed asset)
-    // pairs with none, though a new file holds what its asset held.
+    // An ID file left behind pairs with none if another ID file holds its ID, even though a new
+    // file holds what its asset held. Here the other ID file is a copy beside the renamed asset.
     write("x.png", "ex");
     look(&mut catalog, &mut prints, true);
     let x = held("x.png.meta");
@@ -288,7 +294,8 @@ fn an_asset_renamed_without_its_id_file_keeps_its_id_by_what_its_file_holds() {
     rename("c2.png", "c.png");
     look(&mut catalog, &mut prints, true);
 
-    // Renamed while no run watched: the next run's start pairs it by the prints the last kept.
+    // An asset renamed while no run watched: the next run's start pairs it by the prints the last
+    // run kept.
     let cache = scratch.0.join("cache").join("prints.json");
     prints.save(&cache, &root);
     rename("h.png", "i.png");
@@ -327,8 +334,10 @@ fn a_print_mixes_every_byte_of_its_file_however_its_read() {
     assert_ne!(Print::of(&path).expect("read"), print);
 }
 
-/// A copy made with its ID file has no ID while the original keeps it this run, and is told which
-/// keeps it from the next run, whose first scan gives it to the first by path: here the copy.
+/// A copy made with its ID file has no ID while the original keeps the ID this run.
+///
+/// The copy is told which asset keeps the ID from the next run. That run's first scan gives the ID
+/// to the first asset by path: here the copy.
 #[cfg(feature = "dev")]
 #[test]
 fn a_duplicate_is_told_which_asset_keeps_the_id_from_the_next_run() {

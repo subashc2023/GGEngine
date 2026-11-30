@@ -20,7 +20,7 @@ pub enum Source {
 }
 
 impl Source {
-    /// Whether it can be part of the way.
+    /// Whether the source can go part of the way.
     fn analog(self) -> bool {
         matches!(self, Self::PadStick(..) | Self::PadTrigger(_))
     }
@@ -36,18 +36,18 @@ pub enum Toward {
 }
 
 /// How an action reads its sources: as a button, an axis or a pair of axes. An action has one
-/// kind, and all its bindings are of it.
+/// kind, and all its bindings are of that kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Binding {
-    /// Held while its source is. A stick or trigger's travel can't be one: it would press and
-    /// release as it wavered about a point. Use [`PadButton::LeftTrigger`] or
-    /// [`PadButton::RightTrigger`] for a trigger's press.
+    /// Held while its source is held. A stick or trigger's travel can't be a button, because it
+    /// would press and release as it wavered about a point. For a trigger's press, use
+    /// [`PadButton::LeftTrigger`] or [`PadButton::RightTrigger`].
     Button(Source),
-    /// 1 while `positive` is held, -1 while `negative` is, 0 while both or neither; or as far as a
-    /// stick or trigger goes.
+    /// Reads 1 while `positive` is held, -1 while `negative` is held, and 0 while both or neither
+    /// are. A stick or trigger reads as far as it goes.
     Axis { negative: Source, positive: Source },
-    /// An axis across and one up, each as negative then positive source: the arrows are
-    /// `x: [ArrowLeft, ArrowRight], y: [ArrowDown, ArrowUp]`.
+    /// An axis across and an axis up, each given as its negative then its positive source. The
+    /// arrows are `x: [ArrowLeft, ArrowRight], y: [ArrowDown, ArrowUp]`.
     Axis2 { x: [Source; 2], y: [Source; 2] },
 }
 
@@ -103,8 +103,8 @@ impl Binding {
         }
     }
 
-    /// Its sources: a button's one; an axis's negative then positive; a pair of axes' left, right,
-    /// down and up.
+    /// The binding's sources, in order: a button's one, an axis's negative then positive, and a
+    /// pair of axes' left, right, down and up.
     pub(crate) fn sources(self) -> impl Iterator<Item = Source> {
         let (sources, count) = match self {
             Self::Button(source) => ([source; 4], 1),
@@ -114,8 +114,8 @@ impl Binding {
         sources.into_iter().take(count)
     }
 
-    /// What the `held` sources pressed since press `since` read, summed over pads: a button's 1
-    /// or 0, or an axis's value, in `x`.
+    /// Reads the binding from the `held` sources pressed since press `since`, summed over pads.
+    /// A button's 1 or 0, or an axis's value, is in `x`.
     fn value(self, held: &[Held], since: u32) -> Vec2 {
         let down = |source| {
             let pressed = held.iter().filter(|h| h.source == source && h.at >= since);
@@ -130,33 +130,35 @@ impl Binding {
     }
 }
 
-/// A control a layer reads apart from its actions, as [`Actions::describe_control`] lists it.
+/// A control a layer reads apart from its actions. [`Actions::describe_control`] lists it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
-    /// A key, a mouse button, or a gamepad's button, stick or trigger, as a binding reads it.
+    /// A key, a mouse button, or a gamepad's button, stick or trigger, like a binding reads it.
     Source(Source),
-    /// The mouse's raw motion, as a look with the cursor grabbed reads it.
+    /// The mouse's raw motion, like a look reads it with the cursor grabbed.
     Motion,
     /// The wheel or a touchpad's scroll.
     Scroll,
-    /// Where the cursor is over the view, as an aim reads it, or a click at it.
+    /// Where the cursor is over the view, like an aim reads it, or a click at that point.
     Cursor,
 }
 
-/// A layer's controls, as [`Actions::controls`] gives them: what its
-/// [`Layer::actions`](crate::Layer::actions) gives the tool API.
+/// A layer's controls, from [`Actions::controls`].
+///
+/// The layer's [`Layer::actions`](crate::Layer::actions) gives them to the tool API.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Controls {
     /// Each binding, in the order bound, with its action's name as `Debug` writes it.
     pub bindings: Vec<(String, Binding)>,
-    /// What actions do, by name, as [`Actions::describe`] says.
+    /// What each action does, by name, from [`Actions::describe`].
     pub described: Vec<(String, String)>,
     /// The controls the layer reads apart from its actions, and what each does.
     pub others: Vec<(Control, String)>,
 }
 
-/// A change of an action's value, from [`Actions::event`], for the layer to queue as a command its
-/// next tick applies.
+/// A change of an action's value, from [`Actions::event`].
+///
+/// The layer queues it as a command, and its next tick applies the command.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change<A> {
     /// A button went down.
@@ -177,35 +179,38 @@ struct Held {
     pad: Option<Pad>,
     /// How far it goes, above 0: 1 for a key or button.
     level: f32,
-    /// How many bindings existed as it left rest (its press).
+    /// How many bindings existed at the source's press, when it left rest.
     at: u32,
 }
 
 /// A layer's actions, of its own type (such as an enum of what its game does), and what does them.
 ///
-/// The layer binds them at start, feeds [`event`](Self::event) each event its
-/// [`Layer::event`](crate::Layer::event) gets, and queues the changes as commands, since a tick
-/// goes by its commands alone. Values are for what's presented, such as the camera. Unlike
-/// [`Input`](crate::Input), actions don't see a press a layer above handled.
+/// The layer binds them at start and feeds [`event`](Self::event) each event its
+/// [`Layer::event`](crate::Layer::event) gets. It queues the changes as commands, because a tick
+/// goes only by its commands. Values are for what's presented, such as the camera. Unlike
+/// [`Input`](crate::Input), actions don't see a press that a layer above handled.
 ///
-/// Bindings add up, and so do pads: a button is held while any source is; axes add, then stop at
-/// 1, so a key pair cancels and a pair of axes goes as far diagonally as straight. A source is
-/// held from its press (or a stick or trigger leaving rest) to its release. So a release without
-/// its press (it went to the UI) changes nothing, nor do a held key's repeats: a key already down
-/// as focus arrives counts from its next press. Losing focus lets go of everything, since not
-/// every platform reports releases while unfocused.
+/// Bindings add up, and so do pads. A button is held while any of its sources is held. Axes add,
+/// then stop at 1, so a key pair cancels and a pair of axes goes as far diagonally as straight.
+///
+/// A source is held from its press (or a stick or trigger leaving rest) to its release. So a
+/// release without its press changes nothing, as when the press went to the UI. A held key's
+/// repeats change nothing either. A key already down as focus arrives counts from its next press.
+/// Losing focus lets go of everything, because not every platform reports releases while
+/// unfocused.
 #[derive(Debug)]
 pub struct Actions<A> {
     /// Each action, its kind, and its value as of the last change given.
     actions: Vec<(A, Kind, Vec2)>,
-    /// Each binding and how many were made before it: it counts presses from there.
+    /// Each binding, and how many bindings were made before it. A binding counts presses from
+    /// that point.
     bindings: Vec<(A, Binding, u32)>,
-    /// The bound sources held: a list, as few are. Room for every source on one device, so
-    /// feeding an event allocates only when a second gamepad first holds more.
+    /// The bound sources held, as a list because few are held. It has room for every source on
+    /// one device, so feeding an event allocates only when a second gamepad first holds more.
     held: Vec<Held>,
     /// How many bindings have been made.
     made: u32,
-    /// What actions do, as [`describe`](Self::describe) says.
+    /// What actions do, from [`describe`](Self::describe).
     described: Vec<(A, String)>,
     /// What [`describe_control`](Self::describe_control) lists.
     others: Vec<(Control, String)>,
@@ -225,13 +230,15 @@ impl<A> Default for Actions<A> {
 }
 
 impl<A: Copy + Eq + Debug> Actions<A> {
-    /// Binds `action` to `binding`, beside its others. A source already held for another action
-    /// counts for this one from its next press.
+    /// Binds `action` to `binding`, beside its other bindings.
+    ///
+    /// A source already held for another action counts for this one from its next press.
     ///
     /// Fails, binding nothing, if:
+    ///
     /// - the action is bound as another kind,
     /// - a button reads a stick or trigger's travel,
-    /// - an axis's negative source is its positive (they'd only cancel).
+    /// - an axis's negative source is its positive, because the two would only cancel.
     pub fn bind(&mut self, action: A, binding: Binding) -> Result<()> {
         let kind = binding.kind();
         let bound = self.actions.iter().find(|(a, ..)| *a == action);
@@ -287,15 +294,15 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         Ok(())
     }
 
-    /// Binds each action to its binding, in order, as [`bind`](Self::bind) does.
+    /// Binds each action to its binding, in order, like [`bind`](Self::bind).
     ///
-    /// Fails as `bind` does at the first it refuses; those before stay bound.
+    /// Fails like `bind` at the first binding it refuses. The bindings before that one stay bound.
     pub fn bind_all(&mut self, bindings: impl IntoIterator<Item = (A, Binding)>) -> Result<()> {
         (bindings.into_iter()).try_for_each(|(action, binding)| self.bind(action, binding))
     }
 
-    /// Removes `action`'s bindings and value, so it can be bound again. No change is given: a held
-    /// action reads as at rest.
+    /// Removes `action`'s bindings and value, so it can be bound again. No change is given, and a
+    /// held action reads as at rest.
     pub fn unbind(&mut self, action: A) {
         self.actions.retain(|(a, ..)| *a != action);
         self.bindings.retain(|(a, ..)| *a != action);
@@ -304,8 +311,10 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         self.held = held;
     }
 
-    /// Feeds an event, giving `changed` each action value it changes, in the order the actions were
-    /// bound (one rebound after [`unbind`](Self::unbind) comes last).
+    /// Feeds an event and gives `changed` each action value the event changes.
+    ///
+    /// Changes come in the order the actions were bound. An action rebound after
+    /// [`unbind`](Self::unbind) comes last.
     pub fn event(&mut self, event: &Event<'_>, changed: impl FnMut(Change<A>)) {
         let level = |pressed| f32::from(u8::from(pressed));
         let moved = match *event {
@@ -354,21 +363,21 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         self.value(action) != Vec2::ZERO
     }
 
-    /// An axis's value, -1 to 1; a button's 1 or 0; a pair of axes' across.
+    /// The action's value: an axis's from -1 to 1, a button's 1 or 0, or a pair of axes' across.
     pub fn axis(&self, action: A) -> f32 {
         self.value(action).x
     }
 
-    /// A pair of axes' value, of length at most 1; another kind's as its `x`.
+    /// A pair of axes' value, of length at most 1. Another kind's value is its `x`.
     pub fn axis2(&self, action: A) -> Vec2 {
         self.value(action)
     }
 
-    /// Says what `action` does, for `gg actions` to list, in place of what was said before.
+    /// Says what `action` does, for `gg actions` to list. It replaces what was said before.
     ///
-    /// Say what its value moves in the game, in what units and when, so an agent plays without
-    /// reading the code: "Walks the player: 1 is `Player.speed` units a second". Name the fields
-    /// that set its numbers, and those it changes, which the agent reads back.
+    /// Say what the action's value moves in the game, in what units and when. Then an agent plays
+    /// without reading the code: "Walks the player: 1 is `Player.speed` units a second". Name the
+    /// fields that set its numbers, and the fields it changes, because the agent reads those back.
     pub fn describe(&mut self, action: A, does: impl Into<String>) {
         let does = does.into();
         match self.described.iter_mut().find(|(a, _)| *a == action) {
@@ -377,11 +386,12 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         }
     }
 
-    /// Lists a control the layer reads apart from its actions, such as a look by the mouse's motion
-    /// or a click at the cursor, with what it does, in place of what was said of it before.
+    /// Lists a control the layer reads apart from its actions, with what the control does.
     ///
-    /// Say it as [`describe`](Self::describe) does. Give a look's units, as radians a unit of
-    /// motion, and when it reads, as only while the cursor is grabbed.
+    /// Examples are a look by the mouse's motion, or a click at the cursor. The text replaces
+    /// what was said of the control before. Say it like [`describe`](Self::describe) says. Give a
+    /// look's units, such as radians a unit of motion, and when it reads, such as only while the
+    /// cursor is grabbed.
     pub fn describe_control(&mut self, control: Control, does: impl Into<String>) {
         let does = does.into();
         match self.others.iter_mut().find(|(c, _)| *c == control) {
@@ -390,9 +400,10 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         }
     }
 
-    /// The layer's controls: each binding in the order bound, what actions do, and the controls
-    /// listed apart, with actions named as `Debug` writes them. What a layer's
-    /// [`Layer::actions`](crate::Layer::actions) gives the tool API.
+    /// The layer's controls, which [`Layer::actions`](crate::Layer::actions) gives the tool API.
+    ///
+    /// They are each binding in the order bound, what actions do, and the controls listed apart.
+    /// Actions are named as `Debug` writes them.
     pub fn controls(&self) -> Controls {
         let name = |action: A| format!("{action:?}");
         let bindings = self.bindings.iter();
@@ -424,8 +435,9 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         self.sources().any(|bound| bound == source)
     }
 
-    /// Holds `source` on `pad` at `level`, or lets go at 0. Returns whether that changed it.
-    /// Leaving rest is its press: bindings made since count it from the next one.
+    /// Holds `source` on `pad` at `level`, or lets go at 0. Returns whether that changed the
+    /// source. Leaving rest is the source's press. Bindings made since that press count the source
+    /// from its next press.
     fn hold(&mut self, source: Source, pad: Option<Pad>, level: f32) -> bool {
         if !self.binds(source) {
             return false;
@@ -656,7 +668,7 @@ mod tests {
         feed(&mut actions, &[key(Key::Space, true), key(Key::KeyD, true)]);
         let let_go = [Change::Released(Act::Jump), Change::Axis(Act::Walk, 0.0)];
         assert_eq!(feed(&mut actions, &[Event::Focused(false)]), let_go);
-        // Space, still down as focus returns, repeats unheld.
+        // Space is still down as focus returns, and its repeats don't hold it.
         let back = [
             Event::Focused(true),
             repeat(Key::Space),

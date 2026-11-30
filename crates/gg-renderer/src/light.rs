@@ -7,13 +7,14 @@ use gg_core::math::{Vec3, libm};
 /// How a light shines.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LightKind {
-    /// From far away, all one way, as the sun. Intensity in lux, as reaches a surface facing it.
+    /// From far away, all one way, like the sun. Intensity in lux, as it reaches a surface facing
+    /// it.
     Directional,
     /// From a point, every way alike. Intensity in candela, falling off with the distance squared.
     Point,
-    /// From a point, in a cone round its direction: fully lit within `inner`, fading to nothing at
-    /// `outer`. Both are angles from the direction in radians, `outer` the larger. Intensity in
-    /// candela.
+    /// From a point, in a cone round its direction. Fully lit within `inner`, fading to nothing at
+    /// `outer`. Both are angles from the direction in radians, and `outer` is the larger. Intensity
+    /// in candela.
     Spot { inner: f32, outer: f32 },
 }
 
@@ -26,19 +27,21 @@ pub struct Light {
     pub direction: Vec3,
     /// Linear RGB times intensity, in lux or candela as the kind says.
     pub color: Vec3,
-    /// How far it reaches, its falloff easing to 0 there, as KHR_lights_punctual recommends. `None`
-    /// reaches as far as the falloff takes it. Ignored for a directional light.
+    /// How far the light reaches. Its falloff eases to 0 there, as KHR_lights_punctual recommends.
+    /// `None` reaches as far as the falloff takes it. Ignored for a directional light.
     pub range: Option<f32>,
     /// How far ahead of the view a directional light casts shadows, in world units. `None` casts
-    /// none. Only the frame's brightest such light (the first, among equals) casts them, in
-    /// cascades fitted to the view, fading out over the last tenth. Ignored for point and spot
+    /// none.
+    ///
+    /// Only the frame's brightest such light casts them (the first, among equals). The shadows are
+    /// in cascades fitted to the view, fading out over the last tenth. Ignored for point and spot
     /// lights.
     pub shadow_distance: Option<f32>,
 }
 
 impl Light {
-    /// Whether it lights everywhere, so no cluster bins it: a directional light, or one whose range
-    /// isn't a finite number above 0.
+    /// Whether the light lights everywhere, so no cluster bins it. That's a directional light, or
+    /// one whose range isn't a finite number above 0.
     pub(crate) fn everywhere(&self) -> bool {
         self.kind == LightKind::Directional
             || !self
@@ -79,7 +82,7 @@ pub(crate) struct GpuLight {
     inverse_range: f32,
     color: Vec3,
     /// A spot's cosine from its direction is scaled, then offset, then clamped to 0..1 and squared,
-    /// as KHR_lights_punctual's reference does. 0 and 1 for other kinds.
+    /// like KHR_lights_punctual's reference. 0 and 1 for other kinds.
     angle_scale: f32,
     angle_offset: f32,
 }
@@ -91,12 +94,12 @@ impl GpuLight {
             LightKind::Point => (1, 0.0, 1.0),
             LightKind::Spot { inner, outer } => {
                 let (inner, outer) = (libm::cosf(inner), libm::cosf(outer));
-                // Kept off 0 where the cone's edges meet, as the reference does.
+                // Kept off 0 where the cone's edges meet, like the reference.
                 let scale = 1.0 / (inner - outer).max(0.001);
                 (2, scale, -outer * scale)
             }
         };
-        // An infinite range gives 0, as none.
+        // An infinite range gives 0, the same as no range.
         let inverse_range = light
             .range
             .filter(|&range| range > 0.0)
@@ -154,7 +157,8 @@ mod tests {
         );
     }
 
-    /// Directional, or with a range of `None`, 0 or infinity; then the rest, each in order.
+    /// First come the lights that are directional, or have a range of `None`, 0 or infinity. Then
+    /// the rest, each in order.
     #[test]
     fn lights_that_light_everywhere_come_first() {
         let point = |range| Light {

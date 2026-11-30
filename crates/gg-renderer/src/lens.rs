@@ -1,6 +1,8 @@
 //! A camera's lens and film: chromatic aberration, a vignette and film grain
-//! (`shaders/lens.slang`). It's a pass before the canvas, so a game's UI shows none of it; the
-//! tonemap pass samples the view with the canvas over it.
+//! (`shaders/lens.slang`).
+//!
+//! It's a pass before the canvas, so a game's UI shows none of it. The tonemap pass samples the
+//! view with the canvas over it.
 
 use std::sync::Arc;
 
@@ -17,8 +19,9 @@ const GROUP: u32 = 8;
 /// at an aberration of 1.
 const ABERRATION: f32 = 0.01;
 
-/// A lens's and film's effects, as [`RenderData::lens`](crate::RenderData::lens) gives them: each 0
-/// for none. [`Lens::NONE`], the default, costs nothing.
+/// A lens's and film's effects, as [`RenderData::lens`](crate::RenderData::lens) gives them.
+///
+/// Each is 0 for none. [`Lens::NONE`], the default, costs nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lens {
     /// How much the corners darken by the cos⁴ law: the tangent of their angle off the axis. 1
@@ -27,9 +30,10 @@ pub struct Lens {
     /// How far red (outward) and blue (inward) part from green toward the edges. 1 parts them by a
     /// hundredth of the way from the middle: 7 pixels at the corners of 1,280 by 720.
     pub chromatic_aberration: f32,
-    /// The most grain scales a pixel's light by, either way, as a share. The noise is triangular,
-    /// alike in every channel, and changes each frame, so two captures of a paused game differ. 0.1
-    /// is subtle.
+    /// The largest share, either way, that grain scales a pixel's light by.
+    ///
+    /// The noise is triangular, alike in every channel, and changes each frame. So two captures of
+    /// a paused game differ. 0.1 is subtle.
     pub grain: f32,
 }
 
@@ -79,7 +83,7 @@ pub(crate) struct LensPass {
     pipeline: ComputePipeline,
 }
 
-/// The lens's pass in a frame's graph, from `source` into `lensed`, which the view shows.
+/// The lens's pass in a frame's graph, from `source` into `lensed`. The view shows `lensed`.
 pub(crate) struct Plan {
     pass: PassId,
     lens: Lens,

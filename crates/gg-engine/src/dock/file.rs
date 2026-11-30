@@ -1,5 +1,5 @@
-//! The layout files, the app's own and those saved by name: where they live, read and written as
-//! RON.
+//! The layout files, the app's own and those saved by name: where they live, and reading and
+//! writing them as RON.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -27,14 +27,15 @@ pub(crate) fn path(app: &str, os: &str, var: impl Fn(&str) -> Option<OsString>) 
     Some(dirs::dir(app, Kind::State, os, var)?.join("layout.ron"))
 }
 
-/// Reads the layout at `path`; `view` names a dockspace's view panel, if any. No file gives a new
-/// layout; an unreadable file, or one that isn't a layout of that kind, an `engine.dock_layout`
-/// error.
+/// Reads the layout at `path`. `view` names a dockspace's view panel, if any.
+///
+/// No file gives a new layout. An unreadable file, or one that isn't a layout of that kind, gives
+/// an `engine.dock_layout` error.
 pub(crate) fn load(path: &Path, view: Option<&'static str>) -> Result<Layout> {
     Ok(read(path, view)?.unwrap_or_else(|| Layout::new(view)))
 }
 
-/// Like [`load`] for the layout saved as `name` beside `path`, but no file is an error.
+/// Like [`load`] for the layout saved as `name` beside `path`, except that no file is an error.
 pub(crate) fn load_named(path: &Path, name: &str, view: Option<&'static str>) -> Result<Layout> {
     let path = named(path, name);
     read(&path, view)?.ok_or_else(|| {
@@ -43,8 +44,8 @@ pub(crate) fn load_named(path: &Path, name: &str, view: Option<&'static str>) ->
     })
 }
 
-/// What [`load`] reads: `None` without a file. A closed view panel opens: nothing else shows the
-/// game.
+/// What [`load`] reads: `None` without a file. A closed view panel opens, because nothing else
+/// shows the game.
 fn read(path: &Path, view: Option<&'static str>) -> Result<Option<Layout>> {
     let message = format!("can't read the dock's layout from {}", path.display());
     let bytes = match dirs::read_file(path, u64::MAX) {
@@ -119,9 +120,11 @@ pub(crate) fn names(path: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// `typed`, trimmed, as a layout name: 1 to 64 letters, digits, spaces, `-` and `_`, and not a
-/// Windows device name, on any OS, as layouts move between machines. Otherwise an
-/// `engine.bad_layout_name` error says why.
+/// `typed`, trimmed, as a layout name.
+///
+/// A name is 1 to 64 letters, digits, spaces, `-` and `_`, and not a Windows device name. That
+/// holds on any OS, because layouts move between machines. Otherwise an `engine.bad_layout_name`
+/// error says why.
 pub(crate) fn name(typed: &str) -> Result<&str> {
     let name = typed.trim();
     let refused = |why: String| Err(Error::new("engine.bad_layout_name", why));
@@ -228,7 +231,7 @@ mod tests {
         layout.renumber();
         loaded.renumber();
         assert_eq!(loaded, layout);
-        // It has no central area, which a game's needs.
+        // It has no central area, and a game's dock needs one.
         let error = load(&file, None).expect_err("a game's dock can't use it");
         assert_eq!(error.code(), "engine.dock_layout");
     }
@@ -266,7 +269,7 @@ mod tests {
         save(&file, &layout).expect("the layout is saved");
         let loaded = load(&file, view).expect("the layout loads");
         assert_eq!(loaded.closed, ["Stats"]);
-        // A file from before panels closed; one closing the view, which shows anyway.
+        // A file from before panels closed, and one closing the view, which shows anyway.
         for (closed, loads) in [
             ("", vec![]),
             (r#"closed: ["View", "Stats"],"#, vec!["Stats"]),

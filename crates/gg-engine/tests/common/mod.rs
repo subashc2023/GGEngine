@@ -1,6 +1,7 @@
-//! The allocation tests' allocator: System's, counting every allocation the process makes through
-//! Rust's allocator between [`start`] and [`stop`], on any thread, and keeping where the first was
-//! made.
+//! The allocation tests' allocator, which wraps System's.
+//!
+//! It counts every allocation the process makes through Rust's allocator between [`start`] and
+//! [`stop`], on any thread. It keeps where the first was made.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::backtrace::Backtrace;
@@ -27,8 +28,9 @@ fn count() {
     if !COUNTING.load(Ordering::Relaxed) || IN_COUNT.with(|in_count| in_count.replace(true)) {
         return;
     }
-    // No backtrace while panicking (the panic hook captures one too), and no `thread::current`:
-    // std aborts if its own first allocation comes here. The backtrace's frames say which thread.
+    // No backtrace while panicking, because the panic hook captures one too. No `thread::current`
+    // either: std aborts if its own first allocation comes here. The backtrace's frames say which
+    // thread.
     if ALLOCATIONS.fetch_add(1, Ordering::Relaxed) == 0 && !thread::panicking() {
         let first = Backtrace::force_capture();
         if let Ok(mut kept) = FIRST.lock() {
@@ -38,9 +40,9 @@ fn count() {
     IN_COUNT.with(|in_count| in_count.set(false));
 }
 
-// SAFETY: each method passes what it's given to System's, so it keeps System's contract; counting
-// touches atomics and a thread-local flag, and allocates only through this allocator again, which
-// the flag keeps from counting.
+// SAFETY: each method passes what it's given to System's, so it keeps System's contract. Counting
+// touches atomics and a thread-local flag. It allocates only through this allocator again, and the
+// flag keeps those allocations from counting.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count();

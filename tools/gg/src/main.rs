@@ -1,7 +1,8 @@
-//! `gg`, the command-line tool for GGEngine's games (ARCHITECTURE.md's Agents and tools): it
-//! builds, runs and supervises them, checks, ships, fetches a project's missing files, talks to
-//! running games through the tool API, and makes new games. In a game's project, it builds and
-//! reaches that project's games alone. It prints JSON, a line at a time.
+//! `gg`, the command-line tool for GGEngine's games (ARCHITECTURE.md's Agents and tools).
+//!
+//! It builds, runs and supervises games, checks and ships them, and fetches a project's missing
+//! files. It talks to running games through the tool API, and makes new games. In a game's project,
+//! it builds and reaches only that project's games. It prints JSON, a line at a time.
 
 #[cfg(test)]
 mod agents_md;
@@ -67,10 +68,12 @@ game speaks another revision of the tool API than gg, naming its session file. E
 1 on an error, a check that failed or a run that didn't end cleanly; 2 on bad arguments.
 ";
 
-/// A command's help: `gg help` lists name and summary, `gg help <name>` adds usage and details.
+/// A command's help.
+///
+/// `gg help` lists its name and summary, and `gg help <name>` adds its usage and details.
 struct Help {
     name: &'static str,
-    /// What follows `gg `; later lines are indented under its options.
+    /// What follows `gg `. Later lines are indented under its options.
     usage: &'static str,
     summary: &'static str,
     /// Empty where the summary says it all.
@@ -206,7 +209,7 @@ match the running build again after a failed rebuild, `recovered` says so, and t
 the run's state.
 
 Builds leave out PACKAGE's test code, so while the game runs every edit and nothing builds, `run`
-checks it in the background: `cargo check --tests`, at the lowest priority, stopped by a change or
+checks it in the background: `cargo check --tests`, at a low priority, stopped by a change or
 a build. Edits to PACKAGE's `tests` count. Test code that stops building is `tests_broken`, with
 rustc's errors; once it builds again, `tests_fixed`. The first check builds every dependency's
 metadata, and cargo commands in the target directory wait for a check under way.
@@ -433,7 +436,7 @@ queued for it, as their `attach` does. Recorded runs and lockstep peers refuse i
                 name: "scene",
                 usage: "scene open <PATH> [--discard] | scene save [PATH] | scene new [--discard]",
                 summary: "Open, save or empty the open scene",
-                // Not `"\`, which would take the first line's indent.
+                // The text doesn't open with `"\`, because that would take the first line's indent.
                 details: "  open <PATH>  Open the scene file at PATH, in one of the project's scenes folders: its
                entities in place of the open scene's, the game's own kept
   save [PATH]  Save the open scene's entities, never those the game's code made, to its file, or to
@@ -997,7 +1000,9 @@ fn overview() -> String {
     text + "\n" + OPTIONS.trim_end()
 }
 
-/// Fails with `gg.args` for an unknown name, naming the known.
+/// The help of command `name`.
+///
+/// Fails with `gg.args` for an unknown name, and the failure names the known ones.
 fn section(name: &str) -> Result<String, Failure> {
     let all = COMMANDS.iter().flat_map(|(_, commands)| commands.iter());
     let Some(help) = all.clone().find(|help| help.name == name) else {
@@ -1015,7 +1020,10 @@ fn section(name: &str) -> Result<String, Failure> {
     Ok(text)
 }
 
-/// The project gg works in: its absolute manifest path, where cargo runs, and its game.
+/// The project gg works in.
+///
+/// It holds the project's absolute manifest path, whose directory is where cargo runs, and its
+/// game.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub(crate) manifest: PathBuf,
@@ -1036,7 +1044,7 @@ enum Command {
     Fetch(Scope),
     /// A new game's name, and the engine a game outside the workspace builds against.
     New(String, Option<new::Engine>),
-    /// The running games, of the project whose manifest it names alone.
+    /// The running games, only those of the project whose manifest it names.
     Sessions(Option<PathBuf>),
     Logs {
         pick: Pick,
@@ -1047,33 +1055,34 @@ enum Command {
         pick: Pick,
         method: String,
         params: Value,
-        /// A field `note` the answer gains, as an edit's kept in the world as edited ([`KEPT`]).
+        /// A field `note` the answer gains. An edit kept in the world as edited gains one
+        /// ([`KEPT`]).
         note: Option<&'static str>,
     },
-    /// Captures of several shows of one world: `params` are `capture`'s but `show`.
+    /// Captures of several shows of one world. `params` are `capture`'s, except `show`.
     Capture {
         pick: Pick,
         params: Value,
         shows: Vec<Value>,
     },
-    /// A pixel's shading, in the view as shown or, with `own`, the game's own.
+    /// A pixel's shading, in the view as shown, or with `own`, in the game's own view.
     Probe {
         pick: Pick,
         at: [f64; 2],
         own: bool,
     },
     Mcp(Pick),
-    /// Waits, at most the time given, until the picked `gg run` runs the saved edits' code.
+    /// Waits until the picked `gg run` runs the saved edits' code, at most the time given.
     Wait(Pick, Duration),
-    /// Sends the last unanswered call that changes the game again, with its key.
+    /// Sends again the last unanswered call that changes the game, with its key.
     Retry(Pick),
-    /// Has the picked `gg run` rebuild the game, waiting at most the time given for it to run;
-    /// started afresh if `true`.
+    /// Has the picked `gg run` rebuild the game, and waits at most the time given for it to run.
+    /// With `true`, the game starts afresh.
     Rebuild(Pick, Duration, bool),
 }
 
 fn main() -> ExitCode {
-    // Run as rustc's linker for a patch, gg does nothing else.
+    // When gg runs as rustc's linker for a patch, it does nothing else.
     if let Some(linked) = hotpatch::link() {
         return linked;
     }
@@ -1156,7 +1165,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Ignores a closed stdout, as under `| head`.
+/// Prints `line`, and ignores a closed stdout, such as under `| head`.
 fn print(line: &str) {
     let _ = writeln!(std::io::stdout().lock(), "{line}");
 }
@@ -1171,7 +1180,7 @@ fn warn(code: &str, message: &str, path: &Path) {
     let _ = writeln!(std::io::stderr().lock(), "{warning}");
 }
 
-/// `given` as a finite number, for `gg COMMAND`, which takes `what` there.
+/// Parses `given`, the `what` that `gg COMMAND` takes, as a finite number.
 fn number(command: &str, what: &str, given: &str) -> Result<f64, Failure> {
     let number = given
         .parse::<f64>()
@@ -1191,9 +1200,9 @@ fn bad(message: String) -> Failure {
     )
 }
 
-/// `path` made absolute: the game's working directory may not be gg's.
+/// Makes `path` absolute, because the game's working directory may not be gg's.
 ///
-/// Fails with `gg.args` if gg can't tell where it is.
+/// Fails with `gg.args` if gg can't tell where `path` is.
 fn absolute(path: &str) -> Result<PathBuf, Failure> {
     std::path::absolute(Path::new(path))
         .map_err(|error| bad(format!("can't tell where `{path}` is: {error}")))
@@ -1232,7 +1241,7 @@ const VALUED: [&str; 29] = [
     "--channel",
 ];
 
-/// The arguments after a command's name; what follows `--` is for the game.
+/// The arguments after a command's name. What follows `--` is for the game.
 #[derive(Default)]
 struct Parsed {
     positional: Vec<String>,
@@ -1329,11 +1338,13 @@ impl Parsed {
         })
     }
 
-    /// The project gg works in: `--project`'s, else the working directory's, as gg-api's
-    /// `Project::find` finds it; `None` outside one.
+    /// The project gg works in, or `None` outside one.
     ///
-    /// Fails with `gg.args` if gg can't tell where the working directory or `--project` is; and
-    /// with `project.read` or `project.bad` for a manifest that doesn't read, as `Project::read`
+    /// It's `--project`'s project, else the working directory's, which gg-api's `Project::find`
+    /// finds.
+    ///
+    /// Fails with `gg.args` if gg can't tell where the working directory or `--project` is. Fails
+    /// with `project.read` or `project.bad` for a manifest that doesn't read, like `Project::read`
     /// does, rather than working on the whole workspace.
     fn scope(&mut self) -> Result<Option<Scope>, Failure> {
         let dir = match self.value("--project") {
@@ -1362,7 +1373,7 @@ impl Parsed {
         }))
     }
 
-    /// The package given, else `scope`'s game. Fails with `gg.args` if neither.
+    /// The package given, else `scope`'s game. Fails with `gg.args` if there's neither.
     fn package(&mut self, command: &str, scope: Option<&Scope>) -> Result<String, Failure> {
         let given = self
             .positional(0, 1, &format!("{command} [PACKAGE]"))?
@@ -1395,8 +1406,9 @@ impl Parsed {
     }
 }
 
-/// `args` with the command's name first: options before it, as in `gg --pid 7 status`, move after
-/// it. `--help` stays, as a command.
+/// `args` with the command's name first.
+///
+/// Options before the name move after it, as in `gg --pid 7 status`. `--help` stays, as a command.
 ///
 /// Fails with `gg.args` for options no command follows.
 fn command_first(args: &[String]) -> Result<Vec<String>, Failure> {
@@ -1424,19 +1436,24 @@ fn command_first(args: &[String]) -> Result<Vec<String>, Failure> {
 }
 
 /// The game's methods that gg's commands and MCP's tools of the same name call with no parameters.
-/// Each side adds one: gg's `quit` (MCP has no tool) and MCP's `snapshot` (gg's takes a path).
+///
+/// Each side adds one method. gg adds `quit`, which MCP has no tool for. MCP adds `snapshot`,
+/// because gg's `snapshot` takes a path.
 const NO_PARAMETERS: [&str; 11] = [
     "status", "pause", "resume", "play", "stop", "types", "hash", "cells", "ui", "images",
     "actions",
 ];
 
-/// Fails with `gg.args` for arguments that aren't a command's, and as `Parsed::scope` does.
+/// Parses gg's arguments into a command.
+///
+/// Fails with `gg.args` for arguments that aren't a command's, and like `Parsed::scope` does.
 fn parse(args: &[String]) -> Result<Command, Failure> {
     let args = command_first(args)?;
     let Some((name, args)) = args.split_first() else {
         return Ok(Command::Help(overview()));
     };
-    // `gg COMMAND --help` is `gg help COMMAND`, as agents try first; after `--`, it's the game's.
+    // `gg COMMAND --help` is `gg help COMMAND`, because agents try it first. After `--`, `--help`
+    // is the game's.
     let asked = (args.iter().take_while(|arg| *arg != "--")).any(|arg| arg == "--help");
     if asked && !matches!(name.as_str(), "help" | "-h" | "--help") {
         return section(name).map(Command::Help);
@@ -1481,12 +1498,13 @@ fn call(parsed: &mut Parsed, method: &str, params: Value) -> Result<Command, Fai
     })
 }
 
-/// The note on the answer of `set` or `apply` without `--play`, as an agent may set a value for a
-/// test's setup and forget that a later scene save writes it.
+/// The note on the answer of `set` or `apply` without `--play`.
+///
+/// An agent may set a value for a test's setup and forget that a later scene save writes it.
 const KEPT: &str = "the world as edited keeps this edit, and `gg scene save` writes it; `--play` \
                     changes the playing copy alone, as for a test's setup";
 
-/// `answer`, a JSON object, with `note` as its field `note`, if any.
+/// Adds `note`, if any, to `answer`, a JSON object, as its field `note`.
 fn noted(answer: &str, note: Option<&str>) -> String {
     match (note, serde_json::from_str::<Value>(answer)) {
         (Some(note), Ok(Value::Object(mut fields))) => {
@@ -1497,7 +1515,7 @@ fn noted(answer: &str, note: Option<&str>) -> String {
     }
 }
 
-/// An `apply` of `params`, noted [`KEPT`] unless it changes the playing copy alone.
+/// An `apply` of `params`, noted [`KEPT`] unless it changes only the playing copy.
 fn edit(parsed: &mut Parsed, params: Value) -> Result<Command, Failure> {
     let kept = params.get("play").is_none();
     let mut command = call(parsed, "apply", params)?;
@@ -1526,11 +1544,11 @@ fn build_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 project,
                 release: parsed.switch("--release"),
                 patches: !parsed.switch("--no-patch"),
-                // 0: no hang detection.
+                // 0 turns hang detection off.
                 hang: Some(parsed.number("--hang", 10)?)
                     .filter(|&seconds| seconds > 0)
                     .map(Duration::from_secs),
-                // 0: restarts off.
+                // 0 turns restarts off.
                 snapshot: Duration::from_secs(parsed.number("--snapshot", 5)?),
                 peers: parsed.number("--peers", 1)?,
                 embedded: parsed.switch("--embedded"),
@@ -1752,7 +1770,7 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             if let Some(file) = parsed.value("--viewpoints") {
                 let text = fs::read_to_string(&file)
                     .map_err(|error| bad(format!("can't read the viewpoints `{file}`: {error}")))?;
-                // Checked here to name the wrong file; passed on as written.
+                // Checked here to name the wrong file, then passed on as written.
                 let viewpoints = serde_json::from_str::<Value>(&text).and_then(|viewpoints| {
                     serde_json::from_value::<Vec<gg_api::Viewpoint>>(viewpoints.clone())
                         .map(|_| viewpoints)
@@ -2038,7 +2056,7 @@ fn edit_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             parsed.positional(0, 0, &format!("{method} [--author <NAME>] [--force]"))?;
             let author = parsed.value("--author");
             let mut params = json!({"author": author});
-            // Left out unforced, as an older game's API refuses it.
+            // `force` is left out unless forced, because an older game's API refuses it.
             if parsed.switch("--force") {
                 params["force"] = json!(true);
             }
@@ -2083,7 +2101,7 @@ fn debug_args(parsed: &mut Parsed) -> Result<Command, Failure> {
 
 fn mcp_args(parsed: &mut Parsed) -> Result<Command, Failure> {
     parsed.positional(0, 0, "mcp")?;
-    // The MCP client's name, once it says, replaces `mcp`.
+    // The MCP client's name replaces `mcp` once the client says it.
     let pick = parsed.pick()?;
     Ok(Command::Mcp(Pick {
         client: "mcp".to_owned(),
@@ -2259,7 +2277,7 @@ mod tests {
         };
         let fields = json!(["Transform.translation", "Unit", "Name"]);
         assert_eq!(params["fields"], fields);
-        // The game splits a path after the type's `.`; VALUE is JSON, or else a string.
+        // The game splits a path after the type's `.`. VALUE is JSON, or else a string.
         for (given, path, value) in [
             (&["set", "Hero", "Player.speed", "9"][..], "", json!(9)),
             (
@@ -2291,7 +2309,7 @@ mod tests {
             );
             assert_eq!(note, Some(KEPT), "noted as kept");
         }
-        // An edit of the playing copy alone, by either command.
+        // An edit of only the playing copy, by either command.
         let play = [
             &["set", "--play", "Fight", "Fight.player_hp", "0"][..],
             &["apply", "--play", "[]"][..],
@@ -2309,7 +2327,7 @@ mod tests {
             assert_eq!((method.as_str(), &params["play"]), ("apply", &json!(true)));
             assert_eq!(note, None, "not kept");
         }
-        // A forced undo or redo; unforced, `force` is left out, which older games refuse.
+        // A forced undo or redo. Unforced, `force` is left out, because older games refuse it.
         for (given, force) in [
             (&["undo", "--force"][..], Some(&json!(true))),
             (
@@ -2327,7 +2345,7 @@ mod tests {
             parsed(&["edits", "--force"]).is_err(),
             "edits take no force"
         );
-        // The note joins an answer's fields; an answer not an object stays as it is.
+        // The note joins an answer's fields. An answer that isn't an object stays as it is.
         let answer: Value =
             serde_json::from_str(&noted(r#"{"ticks":3}"#, Some(KEPT))).expect("JSON");
         assert_eq!(answer, json!({"ticks": 3, "note": KEPT}));
@@ -2580,7 +2598,7 @@ mod tests {
                 ],
                 json!({"channel": null, "skip": [], "bar": false}),
             ),
-            // A pixel outside the view too; the game answers none.
+            // A pixel outside the view is taken too, and the game answers none.
             (&["pick", "3", "-4.5"], json!({"at": [3.0, -4.5]})),
             (&["cast"], json!({})),
             (
@@ -2725,8 +2743,8 @@ mod tests {
             &["run", "a", "--snapshot", "often"],
             &["run", "a", "--peers", "3"],
             &["run", "a", "--peers", "0"],
-            // Zero waits would kill a check at its start and give up before any answer.
             &["run", "a", "--hang", "soon"],
+            // Zero waits would kill a check at its start and give up before any answer.
             &["check", "a", "--timeout", "0"],
             &["status", "--timeout", "0"],
             &["mcp", "--timeout=0"],
@@ -2852,7 +2870,7 @@ mod tests {
             let error = parsed(args).err().map(|error| error.code);
             assert_eq!(error.as_deref(), Some("gg.args"), "{args:?}");
         }
-        // An unreadable manifest is an error, but not the arguments'.
+        // An unreadable manifest fails, but not as bad arguments.
         let error = parsed(&["status", "--project", "src"]).err();
         assert_eq!(
             error.map(|error| error.code).as_deref(),

@@ -31,7 +31,7 @@ use crate::sync_test::SyncTest;
 use crate::{Controls, Ui};
 use crate::{Event, World};
 
-/// Why a rollback peer doesn't restart in place, as `gg run` says too.
+/// Why a rollback peer doesn't restart in place. `gg run` says this too.
 #[cfg(feature = "dev")]
 pub(crate) const ROLLBACK_RESTART: &str = "its peers roll back, and either may have run past the \
                                            tick a restart in place would apply before, on \
@@ -41,10 +41,10 @@ pub(crate) const ROLLBACK_RESTART: &str = "its peers roll back, and either may h
 #[derive(Default)]
 pub(crate) struct Stack {
     layers: Vec<Box<dyn Layer>>,
-    /// Each layer's type's name, in the same order: a recording names layers by it.
+    /// Each layer's type's name, in the same order. A recording names layers by it.
     names: Vec<&'static str>,
-    /// Each layer's type's full name: tells a layer's own default `ui` from another's that it
-    /// calls.
+    /// Each layer's type's full name. It tells a layer's own default `ui` from another layer's
+    /// `ui` that it calls.
     #[cfg(feature = "dev")]
     types: Vec<&'static str>,
     /// Where the overlays start.
@@ -54,14 +54,14 @@ pub(crate) struct Stack {
     net: Option<Session>,
     /// Runs each tick again, if sync-tested, until one goes another way.
     sync_test: Option<SyncTest>,
-    /// Whether a layer called [`Context::fail`]; the context tells it as the layers detach.
+    /// Whether a layer called [`Context::fail`]. The context tells it as the layers detach.
     failed: bool,
-    /// A lockstep peer's restart in place due before the next tick, which waits for it
+    /// A lockstep peer's restart in place due before the next tick. The tick waits for it
     /// ([`take_due_restart`](Self::take_due_restart)).
     #[cfg(feature = "dev")]
     due_restart: Option<crate::net::DueRestart>,
-    /// Set as a lockstep peer restarts in place, until it restores: its scripts and mods come
-    /// from its snapshot, the session's, rather than its files.
+    /// Set as a lockstep peer restarts in place, until it restores. Meanwhile its scripts and mods
+    /// come from its snapshot, which is the session's, rather than from its files.
     #[cfg(feature = "dev")]
     in_place: bool,
 }
@@ -97,9 +97,10 @@ impl Stack {
         self.types.push(type_name::<L>());
     }
 
-    /// Drops the layers, with the code that made them, for a restart in place: they've detached.
+    /// Drops the detached layers, with the code that made them, for a restart in place.
+    ///
     /// The recorder, session and SyncTest stay, though only a lockstep peer's session restarts in
-    /// place. Its world copies go now, with the old code ([`Lockstep::tear_down`]).
+    /// place. The session's world copies go now, with the old code ([`Lockstep::tear_down`]).
     ///
     /// [`Lockstep::tear_down`]: crate::net::Lockstep::tear_down
     #[cfg(feature = "dev")]
@@ -113,9 +114,10 @@ impl Stack {
         }
     }
 
-    /// As a restart in place begins, before the layers end: a lockstep peer's session passes on or
-    /// keeps the asset names it would otherwise lose ([`Lockstep::tearing_down`]), and the stack
-    /// notes the restart, for [`restore`](Self::restore).
+    /// Prepares a lockstep peer's session as a restart in place begins, before the layers end.
+    ///
+    /// The session passes on or keeps the asset names it would otherwise lose
+    /// ([`Lockstep::tearing_down`]). The stack notes the restart, for [`restore`](Self::restore).
     ///
     /// [`Lockstep::tearing_down`]: crate::net::Lockstep::tearing_down
     #[cfg(feature = "dev")]
@@ -128,8 +130,9 @@ impl Stack {
         }
     }
 
-    /// As a restart in place has restored `cx`'s world: a lockstep peer's session takes the
-    /// layers' names and the assets' counts now ([`Lockstep::restarted`]).
+    /// Has a lockstep peer's session take the layers' names and the assets' counts.
+    ///
+    /// It runs once a restart in place has restored `cx`'s world ([`Lockstep::restarted`]).
     ///
     /// [`Lockstep::restarted`]: crate::net::Lockstep::restarted
     #[cfg(feature = "dev")]
@@ -139,8 +142,9 @@ impl Stack {
         }
     }
 
-    /// Takes `built`'s layers, the app's built again with a patch's code, in place of the dropped
-    /// ones ([`drop_layers`](Self::drop_layers)).
+    /// Takes `built`'s layers in place of the dropped ones ([`drop_layers`](Self::drop_layers)).
+    ///
+    /// `built` is the app's stack, built again with a patch's code.
     #[cfg(feature = "dev")]
     pub(crate) fn take_layers(&mut self, built: Stack) {
         debug_assert!(self.layers.is_empty(), "the layers dropped first");
@@ -155,8 +159,9 @@ impl Stack {
         &self.names
     }
 
-    /// Each layer's controls, from the top layer down, with its name: what [`Layer::actions`]
-    /// gives.
+    /// Each layer's controls, from the top layer down, with its name.
+    ///
+    /// The controls are what [`Layer::actions`] gives.
     #[cfg(feature = "dev")]
     pub(crate) fn actions(&self) -> Vec<(&'static str, Controls)> {
         let layers = (self.layers.iter().zip(&self.names)).rev();
@@ -197,8 +202,10 @@ impl Stack {
         self.layers.get_mut(index)?.commands()
     }
 
-    /// Each layer's queued commands as values, bottom up: none for one that queues none, or whose
-    /// commands are edits ([`Commands::edits`]), which `play` doesn't hold.
+    /// Each layer's queued commands as values, bottom up.
+    ///
+    /// A layer that queues no commands has none. So does a layer whose commands are edits
+    /// ([`Commands::edits`]), because `play` doesn't hold edits.
     #[cfg(feature = "dev")]
     pub(crate) fn queued(&mut self) -> Vec<Vec<Value>> {
         let values = |queue: &mut dyn Commands| (0..queue.len()).map(|i| queue.value(i)).collect();
@@ -209,7 +216,7 @@ impl Stack {
             .collect()
     }
 
-    /// [`queued`](Self::queued), by each layer's name, as a snapshot writes them.
+    /// [`queued`](Self::queued), by each layer's name, the way a snapshot writes them.
     #[cfg(feature = "dev")]
     pub(crate) fn queued_by_name(&self, queued: &[Vec<Value>]) -> Vec<(&'static str, Vec<Value>)> {
         (self.names.iter().copied())
@@ -217,7 +224,7 @@ impl Stack {
             .collect()
     }
 
-    /// Fills each layer's queue, bottom up, from `queued`, as [`requeue`] does.
+    /// Fills each layer's queue, bottom up, from `queued`, like [`requeue`].
     #[cfg(feature = "dev")]
     fn requeue_all(&mut self, queued: &[Vec<Value>]) {
         let layers = self.layers.iter_mut().zip(&self.names);
@@ -228,8 +235,10 @@ impl Stack {
         }
     }
 
-    /// The commands `snapshot` holds queued for the world as edited's next tick, for each layer
-    /// bottom up, matched by name in order; entities are those of `world`, the world as edited.
+    /// The commands `snapshot` holds queued for the world as edited's next tick, for each layer.
+    ///
+    /// Layers go bottom up, matched by name in order. Entities are those of `world`, the world as
+    /// edited.
     #[cfg(feature = "dev")]
     fn queued_in(&self, snapshot: &Snapshot, world: &World) -> Vec<Vec<Value>> {
         let mut queued = vec![Vec::new(); self.layers.len()];
@@ -272,8 +281,10 @@ impl Stack {
     }
 
     /// Applies the layers' [`Context::host`], [`Context::join`] and [`Context::leave`] requests
-    /// since the last frame. Runs between ticks, as a frame starts, before the session's turn.
-    /// Leaving logs what the session carried and its delay.
+    /// since the last frame.
+    ///
+    /// Runs between ticks, as a frame starts, before the session's turn. Leaving logs what the
+    /// session carried and its delay.
     pub(crate) fn take_asked(&mut self, cx: &mut Context) {
         let Some(asked) = cx.asked.take() else {
             return;
@@ -308,21 +319,27 @@ impl Stack {
         self.net.as_ref().map(Session::stats)
     }
 
-    /// Runs each tick, a replay's too, again as a SyncTest (`--sync-test`; see
-    /// [`tick`](Self::tick)). Call before the layers attach.
+    /// Runs each tick again as a SyncTest, a replay's ticks too (`--sync-test`; see
+    /// [`tick`](Self::tick)).
+    ///
+    /// Call before the layers attach.
     pub(crate) fn sync_test(&mut self) {
         self.sync_test = Some(SyncTest::default());
     }
 
-    /// Whether the run waits on its session before tick `next`: a joiner without the host's
-    /// world, a tick without the other peer's inputs, or a client without the server's world or
-    /// too far past its latest state.
+    /// Whether the run waits on its session before tick `next`.
+    ///
+    /// - A joiner waits without the host's world.
+    /// - A tick waits without the other peer's inputs.
+    /// - A client waits without the server's world, or when too far past its latest state.
     pub(crate) fn net_waits(&self, next: u64) -> bool {
         self.net.as_ref().is_some_and(|net| !net.ready(next))
     }
 
-    /// Waits until `until`. A server sends clients' states as its states thread writes them
-    /// ([`Server::wait`](crate::net::Server::wait)); other runs sleep.
+    /// Waits until `until`.
+    ///
+    /// Meanwhile a server sends clients' states as its states thread writes them
+    /// ([`Server::wait`](crate::net::Server::wait)). Other runs sleep.
     pub(crate) fn net_wait(&mut self, until: Instant) {
         match &mut self.net {
             Some(Session::Server(server)) => server.wait(until),
@@ -330,42 +347,46 @@ impl Stack {
         }
     }
 
-    /// The time a frame `dt` after the last owes the simulation: [`Session::pace`] for a networked
-    /// run, else `dt`.
+    /// The time that a frame `dt` after the last owes the simulation.
+    ///
+    /// It's [`Session::pace`] for a networked run, else `dt`.
     pub(crate) fn paced(&mut self, dt: Duration) -> Duration {
         self.net.as_mut().map_or(dt, |net| net.pace(dt))
     }
 
-    /// Has a client's frame, `dt` after the last, draw the other players' entities where the
-    /// server's states put them ([`Client::interpolate`](crate::net::Client::interpolate)), not
-    /// where its ticks left them. Call before the world is drawn.
+    /// Has a client's frame draw the other players' entities where the server's states put them.
+    ///
+    /// The frame is `dt` after the last. Entities aren't drawn where the client's ticks left them
+    /// ([`Client::interpolate`](crate::net::Client::interpolate)). Call before the world is drawn.
     pub(crate) fn interpolate(&mut self, cx: &mut Context, dt: Duration) {
         if let Some(Session::Client(client)) = &mut self.net {
             cx.past.instead(&cx.world, client.interpolate(dt));
         }
     }
 
-    /// Takes what the session sent since the last turn ([`Session::turn`]), between ticks as a
-    /// frame starts; `next` is the next tick. A host or server sends a joiner or client the world
-    /// it owes. A joiner or client restores that world in place of its own, its textures taking the
-    /// host's names, also for what it added since.
+    /// Takes what the session sent since the last turn ([`Session::turn`]).
+    ///
+    /// It runs between ticks as a frame starts. `next` is the next tick. A host or server sends a
+    /// joiner or client the world it owes. A joiner or client restores that world in place of its
+    /// own. Its textures take the host's names, also for what it added since.
     ///
     /// Then, in a rollback session or a client, it settles the ticks that may run again
-    /// ([`Session::settle`]): rolling back to the first ([`roll_back`](Self::roll_back)), or taking
-    /// a client's world to the server's at or past `next`.
+    /// ([`Session::settle`]). It rolls back to the first of them ([`roll_back`](Self::roll_back)),
+    /// or takes a client's world to the server's at or past `next`.
     ///
-    /// Returns the tick the world is at after a restore or being taken past `next`; ticks go on
-    /// from there.
+    /// Returns the tick the world is at after a restore or after being taken past `next`. Ticks go
+    /// on from there.
     pub(crate) fn net_turn(&mut self, cx: &mut Context, next: u64) -> Option<u64> {
         let mut net = self.net.take()?;
         let mut restored = None;
         match net.turn(next) {
             Turn::None => {}
             Turn::Send => {
-                // A lockstep host drops its logs and the slots they kept vacant for undos, as the
-                // joiner's load frees them. So peers give later spawns the same slots, and no undo
-                // reaches past the joiner's start. Recorded as an edit between ticks, so a replay
-                // drops them there too. A server's clients take its world again with each state.
+                // A lockstep host drops its logs and the slots they kept vacant for undos, because
+                // the joiner's load frees those slots. So peers give later spawns the same slots,
+                // and no undo reaches past the joiner's start. The drop is recorded as an edit
+                // between ticks, so a replay drops them there too. A server's clients take its
+                // world again with each state.
                 if matches!(net, Session::Peer(_)) {
                     if let Some(recorder) = &mut self.recorder {
                         recorder.edited(&Edit::Renew.to_value(), &cx.world);
@@ -376,7 +397,7 @@ impl Stack {
                 let scripts = cx.hosts.applied();
                 let mods = cx.mods.applied();
                 let (app, names) = (net.app(), &self.names);
-                // The world whole for a joiner, and what each client sees for it.
+                // Writes the whole world for a joiner, and what each client sees for that client.
                 let mut write = |seen: Option<&crate::cells::Seen>| {
                     let of = crate::snapshot::Of {
                         world: &cx.world,
@@ -401,17 +422,17 @@ impl Stack {
             Turn::Restore((tick, text)) => {
                 let from = format!("the host's or the server's world at tick {tick}");
                 let snapshot = Snapshot::parse(text, from, net.app());
-                // A client's player is the server's choice; its layers pick it up as it restores.
+                // The server chooses a client's player. Its layers pick it up as it restores.
                 cx.player = net.player();
                 let ticks = snapshot.and_then(|snapshot| {
-                    // Its textures go by the host's names, whatever ID files this run's disk holds.
+                    // Its textures go by the host's names, even if this run's disk holds ID files.
                     #[cfg(feature = "dev")]
                     cx.name_as(
                         (snapshot.names.iter()).map(|(path, name)| (name.clone(), path.clone())),
                     );
                     cx.load_restored(snapshot.added());
-                    // Its host's scripts, which its world's components follow, replace its own
-                    // files', and its host's mods replace its own.
+                    // Its host's scripts replace its own files' scripts. Its world's components
+                    // follow the host's scripts. Its host's mods replace its own.
                     cx.hosts.take(&mut cx.world, &snapshot.scripts);
                     cx.mods.take(&mut cx.world, &snapshot.mods);
                     self.restore_in_place(cx, &snapshot)
@@ -432,14 +453,15 @@ impl Stack {
                 cx.name_also(names);
             }
         }
-        // The ticks that run again: a rollback peer's run on the other's inputs predicted whose
-        // inputs have come, or a client's past the server's latest state.
+        // Settle the ticks that run again. For a rollback peer, these ran on the other peer's
+        // predicted inputs, and those inputs have come. For a client, these are past the server's
+        // latest state.
         let next = restored.unwrap_or(next);
         let from = net.settle(next, &cx.world);
         self.net = Some(net);
         match from {
             Some(from) if from < next => self.roll_back(cx, from, next),
-            // A client's world, taken to the server's state after the tick before `next`, or past.
+            // Take a client's world to the server's state after the tick before `next`, or past it.
             Some(from) => {
                 let net = self.net.as_mut().expect("it's back");
                 cx.world.rewind(net.start_of(from));
@@ -451,17 +473,19 @@ impl Stack {
             }
             None => {}
         }
-        // A rollback peer's ticks run on the other's inputs predicted that held nothing are final
-        // once theirs have come, though they don't run again: the world as the first not yet so
-        // started is.
+        // Some of a rollback peer's ticks ran on the other peer's predicted inputs, and those
+        // predictions held nothing. Such ticks are final once the real inputs have come, though
+        // they don't run again. The final world is the world as the first tick not yet final
+        // started.
         if let Some(Session::Peer(peer)) = &self.net {
             cx.confirm_scene_from(peer.final_world());
         }
         restored
     }
 
-    /// Sets `cx`'s [`Context::player`], [`Context::networked`] and server or client state, as the
-    /// layers attach or pick up from a restore.
+    /// Sets `cx`'s [`Context::player`], [`Context::networked`] and server or client state.
+    ///
+    /// It runs as the layers attach or pick up from a restore.
     fn tell_session(&self, cx: &mut Context) {
         cx.player = self.net.as_ref().and_then(Session::player);
         cx.networked = self.net.is_some();
@@ -470,8 +494,9 @@ impl Stack {
         cx.follows |= self.joins();
     }
 
-    /// Whether the run hosts, serves or plays alone, rather than joining or connecting. Only such a
-    /// run watches the layers' scene and script files.
+    /// Whether the run hosts, serves or plays alone, rather than joining or connecting.
+    ///
+    /// Only such a run watches the layers' scene and script files.
     #[cfg(feature = "dev")]
     pub(crate) fn watches_files(&self) -> bool {
         !self.joins()
@@ -487,9 +512,12 @@ impl Stack {
         matches!(self.net, Some(Session::Server(_) | Session::Client(_)))
     }
 
-    /// Why the tool API's `scene save` can't save the open scene, if it can't: a lockstep joiner's
-    /// scene files are its host's, which alone watches them, and a server's and its clients' would
-    /// part. A lockstep host's save goes to both peers as a save of the file does
+    /// Why the tool API's `scene save` can't save the open scene, if it can't.
+    ///
+    /// - A lockstep joiner's scene files are its host's, and only the host watches them.
+    /// - A server's scene files and its clients' would part.
+    ///
+    /// A lockstep host's save goes to both peers, like a save of the file
     /// ([`scene_files::save`](crate::scene_files)).
     #[cfg(feature = "dev")]
     pub(crate) fn save_refusal(&self) -> Option<&'static str> {
@@ -513,10 +541,13 @@ impl Stack {
         self.net.is_some()
     }
 
-    /// Like [`edit`](Self::edit), but in a lockstep session it's offered for a tick both peers
-    /// apply it before, returning the ticket. A server's client refuses it (`net.no_edit`): the
-    /// server's next state would undo it. An edit `play` marks changes a playing copy alone, as
-    /// [`Through`](super::through::Through) says; where none plays, it's any edit.
+    /// Like [`edit`](Self::edit), but in a lockstep session it offers the edit and returns the
+    /// ticket.
+    ///
+    /// Both peers apply an offered edit before the same tick. A server's client refuses the edit
+    /// (`net.no_edit`), because the server's next state would undo it. An edit that `play` marks
+    /// changes only a playing copy, as [`Through`](super::through::Through) says. Where no copy
+    /// plays, it's any edit.
     #[cfg(feature = "dev")]
     pub(crate) fn offer(&mut self, cx: &mut Context, edit: Edit, play: bool) -> Offered {
         match &mut self.net {
@@ -539,10 +570,13 @@ impl Stack {
     }
 
     /// Applies the edits the game's own Inspectors made since ([`Authored`]), in order, between
-    /// ticks, each as [`offer`](Self::offer) does a client's: so a recording keeps it, it joins the
-    /// open scene, and it passes through a playing copy to the world as edited. A lockstep session
-    /// applies it at a tick to come. What each did waits in `cx` for the Inspectors' next update,
-    /// as do the edits of earlier frames a lockstep tick has applied since.
+    /// ticks.
+    ///
+    /// Each applies like [`offer`](Self::offer) applies a client's edit. So a recording keeps it,
+    /// it joins the open scene, and it passes through a playing copy to the world as edited. A
+    /// lockstep session applies it at a tick to come. What each edit did waits in `cx` for the
+    /// Inspectors' next update. So do the results of earlier frames' edits that a lockstep tick has
+    /// applied since.
     ///
     /// [`Authored`]: crate::edits::Authored
     #[cfg(feature = "dev")]
@@ -566,16 +600,17 @@ impl Stack {
         }
     }
 
-    /// Applies the save of `author`'s scene file, now `text`, between ticks
-    /// ([`scene_files::apply_save`]), or offers it in a lockstep session like
+    /// Applies the save of `author`'s scene file, now `text`, between ticks.
+    ///
+    /// See [`scene_files::apply_save`]. In a lockstep session it offers the save instead, like
     /// [`offer`](Self::offer). It logs what it did.
     #[cfg(feature = "dev")]
     pub(crate) fn offer_save(&mut self, cx: &mut Context, author: String, text: String) {
         match &mut self.net {
             Some(Session::Peer(net)) => {
-                // What it names loads now, so the host's names for those go out first. One naming
-                // a texture that can't load (the joiner might stand in for it) isn't offered, and
-                // warns like a save that doesn't load.
+                // What the save names loads now, so the host's names for those go out first. A
+                // save naming a texture that can't load isn't offered, because the joiner might
+                // stand in for it. It warns like a save that doesn't load.
                 if let Ok(missing) = cx.load_scene_assets(&text)
                     && !missing.is_empty()
                     && let Err(error) = cx.world().scene_loads(&text)
@@ -598,9 +633,10 @@ impl Stack {
         }
     }
 
-    /// Reloads the script at `path` (from the project's root), now `text`, as its file is saved:
-    /// an [`edit`](Self::edit), or offered in a lockstep session like [`offer`](Self::offer). It
-    /// logs what it did ([`Hosts::reload`](crate::luau::Hosts::reload)).
+    /// Reloads the script at `path` (from the project's root), now `text`, as its file is saved.
+    ///
+    /// The reload is an [`edit`](Self::edit). In a lockstep session it's offered instead, like
+    /// [`offer`](Self::offer). It logs what it did ([`Hosts::reload`](crate::luau::Hosts::reload)).
     #[cfg(feature = "dev")]
     pub(crate) fn offer_script(&mut self, cx: &mut Context, path: String, text: String) {
         let edit = Edit::Script { path, text };
@@ -613,8 +649,9 @@ impl Stack {
     }
 
     /// Offers the patch `table` names, like
-    /// [`Lockstep::offer_patch`](crate::net::Lockstep::offer_patch). Outside a lockstep session
-    /// it gives `table` back: it applies now.
+    /// [`Lockstep::offer_patch`](crate::net::Lockstep::offer_patch).
+    ///
+    /// Outside a lockstep session it gives `table` back, because the patch applies now.
     #[cfg(feature = "dev")]
     pub(crate) fn offer_patch(
         &mut self,
@@ -626,9 +663,11 @@ impl Stack {
         }
     }
 
-    /// Offers the restart in place with the patch `table`, its snapshot written at `snapshot`,
-    /// like [`Lockstep::offer_restart`](crate::net::Lockstep::offer_restart), in a lockstep
-    /// session; outside one it gives `table` back: the run restarts at the next frame.
+    /// Offers the restart in place with the patch `table` in a lockstep session.
+    ///
+    /// The restart's snapshot is written at `snapshot`. It's offered like
+    /// [`Lockstep::offer_restart`](crate::net::Lockstep::offer_restart). Outside a lockstep
+    /// session it gives `table` back, because the run restarts at the next frame.
     #[cfg(feature = "dev")]
     pub(crate) fn offer_restart(
         &mut self,
@@ -647,23 +686,27 @@ impl Stack {
         self.due_restart.as_ref()
     }
 
-    /// The restart in place due before the next tick, once a tick found it due: the run takes its
-    /// snapshot and restarts before that tick runs, the world as the tick before left it.
+    /// The restart in place due before the next tick, once a tick found it due.
+    ///
+    /// The run takes its snapshot and restarts before that tick runs, with the world as the tick
+    /// before left it.
     #[cfg(feature = "dev")]
     pub(crate) fn take_due_restart(&mut self) -> Option<crate::net::DueRestart> {
         self.due_restart.take()
     }
 
-    /// Applies the patch `table` names after `ticks` ticks ([`patch::apply`](crate::patch::apply)),
-    /// outside a lockstep session ([`offer_patch`](Self::offer_patch)). A recording gets it once
-    /// applied ([`Recorder::patched`]).
+    /// Applies the patch `table` names after `ticks` ticks ([`patch::apply`](crate::patch::apply)).
+    ///
+    /// This is for outside a lockstep session ([`offer_patch`](Self::offer_patch)). A recording
+    /// gets the patch once applied ([`Recorder::patched`]).
     #[cfg(feature = "dev")]
     pub(crate) fn patch(&mut self, table: subsecond::JumpTable, ticks: u64) -> Result<()> {
         patched(&mut self.recorder, table, ticks)
     }
 
-    /// What the edit or patch offered with `ticket` did, and the tick it applied before, once it
-    /// has. Given once.
+    /// What the edit or patch offered with `ticket` did, and the tick it applied before.
+    ///
+    /// It's given once, after the edit or patch has applied.
     #[cfg(feature = "dev")]
     pub(crate) fn offered(&mut self, ticket: Ticket) -> Option<(u64, Result<Done>)> {
         match &mut self.net {
@@ -683,8 +726,9 @@ impl Stack {
         self.recorder.as_ref().map_or(Ok(()), Recorder::check)
     }
 
-    /// Loads the layers, then attaches them, each from the bottom up, in `cx`, whose world nothing
-    /// has drawn an ID from: its seed is where a recording starts.
+    /// Loads the layers, then attaches them, each from the bottom up, in `cx`.
+    ///
+    /// Nothing has drawn an ID from `cx`'s world yet. Its seed is where a recording starts.
     ///
     /// Fails as a layer's [`Layer::load`] does, attaching none.
     pub(crate) fn attach(&mut self, cx: &mut Context) -> Result<()> {
@@ -707,16 +751,18 @@ impl Stack {
         Ok(())
     }
 
-    /// Loads the layers, puts `snapshot`'s world in `cx`'s place, and has each layer pick up from
-    /// it, bottom up: a restored run's start. Returns the ticks run when it was taken, which the
-    /// run goes on from, and whether its run was stopped.
+    /// Starts a restored run.
+    ///
+    /// It loads the layers, puts `snapshot`'s world in `cx`'s place, and has each layer pick up
+    /// from it, bottom up. Returns the ticks run when the snapshot was taken, and whether the
+    /// snapshot's run was stopped. The run goes on from those ticks.
     ///
     /// A development build's run serving a tool API that can stop
     /// ([`refuses_stop`](Self::refuses_stop)) goes on as the snapshot's run was. A snapshot taken
-    /// while a copy played also holds the world as edited, held aside again like
+    /// while a copy played also holds the world as edited. That world is held aside again like
     /// [`play`](Self::play)'s, with the authors' edits afresh. Any other run plays on with the
-    /// world that played, warning `snapshot.plays`, with why, if the snapshot's run was stopped or
-    /// held a world as edited.
+    /// world that played. It warns `snapshot.plays`, with why, if the snapshot's run was stopped
+    /// or held a world as edited.
     ///
     /// Fails as a layer's [`Layer::load`] does, and like [`Snapshot::restore`].
     pub(crate) fn restore(
@@ -729,20 +775,20 @@ impl Stack {
         self.tell_session(cx);
         self.load(cx)?;
         cx.attached = true;
-        // A joiner's textures go by its host's names, and its scripts and mods are its host's, as
-        // its snapshot keeps them, whatever its own files hold: so a restart in place, which
-        // doesn't rejoin, goes on as its host does. Its host's world, as it rejoins, replaces them
-        // otherwise.
+        // A joiner's textures go by its host's names, and its scripts and mods are its host's.
+        // Its snapshot keeps them so, whatever its own files hold. So a restart in place, which
+        // doesn't rejoin, goes on as its host does. Otherwise its host's world replaces them as
+        // it rejoins.
         #[cfg(feature = "dev")]
         if self.joins() {
             let names = snapshot.names.iter();
             cx.name_as(names.map(|(path, name)| (name.clone(), path.clone())));
         }
         cx.load_restored(snapshot.added());
-        // A lockstep host restarted in place takes them from its snapshot too, as applied on both
-        // peers: its files may hold a text both refused, or one saved since its watch last looked.
-        // Its watch then offers each file that differs, as a save. A host restarted as a process
-        // reads its files, as its joiner rejoins from its world.
+        // A lockstep host restarted in place also takes scripts and mods from its snapshot, as
+        // applied on both peers. Its files may hold a text both refused, or one saved since its
+        // watch last looked. Its watch then offers each file that differs, as a save. A host
+        // restarted as a process reads its files, as its joiner rejoins from its world.
         #[cfg(feature = "dev")]
         let in_place = mem::take(&mut self.in_place);
         #[cfg(not(feature = "dev"))]
@@ -757,8 +803,8 @@ impl Stack {
         }
         #[cfg(feature = "dev")]
         if serves && self.refuses_stop().is_none() {
-            // As the layers loaded it, with their types, assets and resources, for the world as
-            // edited to load into.
+            // The world as the layers loaded it, with their types, assets and resources. The
+            // world as edited loads into it.
             let loaded = snapshot.held.as_ref().map(|held| (held, cx.world.clone()));
             let ticks = self.restore_in_place(cx, snapshot)?;
             if snapshot.stopped {
@@ -806,11 +852,15 @@ impl Stack {
         Ok((ticks, false))
     }
 
-    /// Why the run can't restart in place, if it can't, as its session or recorder says: a
-    /// recorded run's replay couldn't follow it; a rollback peer may have run ticks past the one
-    /// it would apply before, on predictions; a server's clients predict past its ticks, and a
-    /// client's server owns its world. A lockstep peer restarts at a tick its host picks, with
-    /// its joiner ([`Lockstep::take_restart`](crate::net::Lockstep::take_restart)).
+    /// Why the run can't restart in place, if it can't, as its session or recorder says.
+    ///
+    /// - A recorded run's replay couldn't follow the restart.
+    /// - A rollback peer may have run ticks, on predictions, past the one the restart would apply
+    ///   before.
+    /// - A server's clients predict past its ticks, and a client's server owns its world.
+    ///
+    /// A lockstep peer restarts at a tick its host picks, with its joiner
+    /// ([`Lockstep::take_restart`](crate::net::Lockstep::take_restart)).
     #[cfg(feature = "dev")]
     pub(crate) fn restart_refusal(&self) -> Option<&'static str> {
         match &self.net {
@@ -826,9 +876,10 @@ impl Stack {
         }
     }
 
-    /// Why the tool API's `stop` can't stop the run, if it can't: a recorded run's replay couldn't
-    /// follow a world brought back between ticks, and a lockstep peer's world would part from the
-    /// other's. Such a run plays from start to end.
+    /// Why the tool API's `stop` can't stop the run, if it can't.
+    ///
+    /// A recorded run's replay couldn't follow a world brought back between ticks. A lockstep
+    /// peer's world would part from the other's. Such a run plays from start to end.
     #[cfg(feature = "dev")]
     pub(crate) fn refuses_stop(&self) -> Option<&'static str> {
         if self.recorder.is_some() {
@@ -843,14 +894,15 @@ impl Stack {
         }
     }
 
-    /// Plays a copy of `cx`'s world, the world as edited, at `ticks`, in its place: the tool API's
-    /// `play` of a stopped run, and a project's game's start. Authors' edits pass through to the
-    /// world as edited ([`Through`](super::through::Through)), which is held aside until
-    /// [`stop`](Self::stop),
-    /// with its ticks, scene files, open scene and the authors' edits. The copy takes copies of
-    /// their logs, so an undo there steps on into edits made before, and its open scene as a
-    /// copy. The layers are told nothing: what they hold of the world holds of the copy, which
-    /// goes on exactly as the world would.
+    /// Plays a copy of `cx`'s world, the world as edited, at `ticks`, in its place.
+    ///
+    /// This is the tool API's `play` of a stopped run, and a project's game's start. Authors'
+    /// edits pass through to the world as edited ([`Through`](super::through::Through)). The world
+    /// as edited is held aside until [`stop`](Self::stop), with its ticks, scene files, open scene
+    /// and the authors' edits. The copy takes copies of the authors' logs, so an undo there steps
+    /// on into edits made before. It also takes a copy of the open scene. The layers are told
+    /// nothing. What they hold of the world holds of the copy, which goes on exactly as the world
+    /// would.
     #[cfg(feature = "dev")]
     pub(crate) fn play(&mut self, cx: &mut Context, ticks: u64) {
         let _zone = gg_core::zone!();
@@ -873,12 +925,16 @@ impl Stack {
     }
 
     /// Brings back the world as edited that [`play`](Self::play) held aside, for the tool API's
-    /// `stop`: the very world, with its scene files, open scene and authors' edits. The copy and
-    /// all done to it go, except scripts reloaded since: the world holds their components as they
-    /// declare them now ([`Scripts`](crate::Scripts)). Each layer's queue holds again what it held
-    /// as `play` began, such as what it queued as it attached, so the next `play` starts over
-    /// alike. Then each layer picks up from the world, bottom up ([`Layer::restored`]). Returns
-    /// the world's ticks; `None`, changing nothing, for a run playing from its start.
+    /// `stop`.
+    ///
+    /// It's the very world, with its scene files, open scene and authors' edits. The copy and all
+    /// done to it go, except scripts reloaded since. The world holds those scripts' components as
+    /// they declare them now ([`Scripts`](crate::Scripts)). Each layer's queue holds again what it
+    /// held as `play` began, such as what it queued as it attached. So the next `play` starts over
+    /// alike. Then each layer picks up from the world, bottom up ([`Layer::restored`]).
+    ///
+    /// Returns the world's ticks. Returns `None`, changing nothing, for a run playing from its
+    /// start.
     #[cfg(feature = "dev")]
     pub(crate) fn stop(&mut self, cx: &mut Context) -> Option<u64> {
         let edited = cx.dev.edited.take()?;
@@ -889,9 +945,10 @@ impl Stack {
         cx.scenes.files = edited.scenes;
         cx.scenes.cached = edited.cached;
         cx.scenes.open = edited.open;
-        // Of the world as edited, as its scene files and open scene are.
+        // The seen scene is the world as edited's, like its scene files and open scene.
         cx.seen_scene();
-        // Its scripts' components as their scripts declare them now, though they reloaded since.
+        // Migrate its scripts' components to how their scripts declare them now, because the
+        // scripts may have reloaded since.
         cx.hosts.migrate(&mut cx.world);
         self.requeue_all(&edited.queued);
         for layer in &mut self.layers {
@@ -901,13 +958,18 @@ impl Stack {
         Some(edited.ticks)
     }
 
-    /// Has `apply` change `cx`'s world between ticks through a log no author undoes, for the tool
-    /// API's `scene open` and `scene new`. Then every author's edits start afresh, since none could
-    /// undo past it: the world is [renewed](World::renew), refusing every log's earlier entries;
-    /// the authors' logs go; each layer's queue empties, as what it held was for the world before;
-    /// and each layer picks up from the world, bottom up, like [`stop`](Self::stop), so the game's
-    /// own Inspector unpicks. If `apply` is refused, its changes are undone and nothing else
-    /// changes.
+    /// Has `apply` change `cx`'s world between ticks through a log no author undoes.
+    ///
+    /// This is for the tool API's `scene open` and `scene new`. Then every author's edits start
+    /// afresh, because no author could undo past the change:
+    ///
+    /// - the world is [renewed](World::renew), refusing every log's earlier entries;
+    /// - the authors' logs go;
+    /// - each layer's queue empties, because what it held was for the world before;
+    /// - each layer picks up from the world, bottom up, like [`stop`](Self::stop), so the game's
+    ///   own Inspector unpicks.
+    ///
+    /// If `apply` is refused, its changes are undone and nothing else changes.
     ///
     /// Fails if `apply` does.
     #[cfg(feature = "dev")]
@@ -918,12 +980,12 @@ impl Stack {
     ) -> Result<()> {
         let mut log = crate::ecs::Log::default();
         if let Err(error) = apply(&mut cx.world, &mut log) {
-            // What applied before the refusal, which a refusal of the log's own undoes already.
+            // Undo what applied before the refusal. A refusal of the log's own undoes it already.
             let _ = log.undo(&mut cx.world);
             log.clear(&mut cx.world);
             return Err(error);
         }
-        // Dropped, as the renewed world lets go of what it kept.
+        // Drop the log, because the renewed world lets go of what the log kept.
         drop(log);
         cx.world.renew();
         cx.authors = Authors::default();
@@ -941,10 +1003,11 @@ impl Stack {
         Ok(())
     }
 
-    /// Puts `snapshot`'s world in `cx`'s place once the layers loaded: its scene files, open scene
-    /// (the start scene's file if it holds none), and scripts' components as the layers' scripts
-    /// declare them. Each layer picks up from it, bottom up. Returns the ticks run when it was
-    /// taken.
+    /// Puts `snapshot`'s world in `cx`'s place once the layers loaded.
+    ///
+    /// The world comes with its scene files and open scene (the start scene's file if it holds
+    /// none). Scripts' components take the shape the layers' scripts declare. Each layer picks up
+    /// from the world, bottom up. Returns the ticks run when the snapshot was taken.
     ///
     /// Fails like [`Snapshot::restore`].
     fn restore_in_place(&mut self, cx: &mut Context, snapshot: &Snapshot) -> Result<u64> {
@@ -965,11 +1028,11 @@ impl Stack {
 
     /// Loads the layers, from the bottom up.
     ///
-    /// Fails as the first layer whose [`Layer::load`] fails does, loading none above it.
+    /// Fails like the first layer whose [`Layer::load`] fails, loading none above it.
     ///
     /// # Panics
     ///
-    /// If a layer spawned an entity, or changed the world's rows otherwise, as it loaded: a
+    /// If a layer spawned an entity, or changed the world's rows otherwise, as it loaded. A
     /// restored run, whose world comes from a snapshot, would spawn it again.
     fn load(&mut self, cx: &mut Context) -> Result<()> {
         let before = cx.world.version();
@@ -986,16 +1049,19 @@ impl Stack {
         Ok(())
     }
 
-    /// Detaches top down, the reverse of attaching, after a recording gets its end, a SyncTest with
-    /// no diverging tick logs how many it reran (`sync_test.matched`), and a rollback peer logs how
-    /// it rolled back (`net.rollback`).
-    /// Takes from `cx` whether a layer failed the run as it detached ([`failed`](Self::failed)).
+    /// Detaches the layers top down, the reverse of attaching.
+    ///
+    /// Before that, a recording gets its end. A SyncTest with no diverging tick logs how many
+    /// ticks it reran (`sync_test.matched`). A rollback peer logs how it rolled back
+    /// (`net.rollback`). Takes from `cx` whether a layer failed the run as it detached
+    /// ([`failed`](Self::failed)).
     pub(crate) fn detach(&mut self, cx: &mut Context) {
         self.detach_as(cx, true);
     }
 
-    /// Like [`detach`](Self::detach), for a restart in place, whose session goes on: it logs
-    /// nothing of it, as it doesn't end.
+    /// Like [`detach`](Self::detach), for a restart in place, whose session goes on.
+    ///
+    /// It logs nothing of the session, because the session doesn't end.
     #[cfg(feature = "dev")]
     pub(crate) fn detach_to_restart(&mut self, cx: &mut Context) {
         self.detach_as(cx, false);
@@ -1035,8 +1101,10 @@ impl Stack {
 
     #[cfg(feature = "dev")]
     /// Applies an author's `edit` from outside the layers to `cx`'s world between ticks, saying
-    /// what it did. A recording gets it first, before the next tick's commands, so a replay
-    /// applies it there, refused where the run refused it.
+    /// what it did.
+    ///
+    /// A recording gets the edit first, before the next tick's commands. So a replay applies it
+    /// there, and refuses it where the run refused it.
     ///
     /// Fails like [`Authors::edit`].
     pub(crate) fn edit(&mut self, cx: &mut Context, edit: Edit) -> Result<Done> {
@@ -1046,17 +1114,19 @@ impl Stack {
         cx.apply_edit(edit)
     }
 
-    /// Runs a tick ([`run`](Self::run)), or returns `false` until the cells it brings in are
-    /// prepared ([`Context::cells_ready`]) and the session is ready ([`Session::ready`]). A
-    /// lockstep peer waits for the other's inputs (a rollback peer until near enough them), a
-    /// client for the server's world and while too far past its latest state. Then the queued
-    /// commands go out as inputs ([`Session::start_tick`]).
+    /// Runs a tick ([`run`](Self::run)), or returns `false` until the tick can run.
+    ///
+    /// The tick waits until the cells it brings in are prepared ([`Context::cells_ready`]) and
+    /// the session is ready ([`Session::ready`]). A lockstep peer waits for the other's inputs (a
+    /// rollback peer until near enough them). A client waits for the server's world, and while
+    /// too far past its latest state. Then the queued commands go out as inputs
+    /// ([`Session::start_tick`]).
     pub(crate) fn tick(&mut self, cx: &mut Context, tick: Tick) -> bool {
         let _zone = gg_core::zone!();
         if !cx.cells_ready() {
             return false;
         }
-        // The restart in place due before it comes first, as the frames after it do.
+        // A restart in place due before this tick comes first, like the frames after it.
         #[cfg(feature = "dev")]
         if self.due_restart.is_some() {
             return false;
@@ -1076,7 +1146,8 @@ impl Stack {
                 net.waited(tick.number);
                 return false;
             }
-            // Before its inputs go out: the layers that queued them go with the restart.
+            // Check before the tick's inputs go out, because the layers that queued them go with
+            // the restart.
             #[cfg(feature = "dev")]
             if let Session::Peer(peer) = net
                 && let Some(due) = peer.take_restart(tick.number)
@@ -1096,26 +1167,32 @@ impl Stack {
         true
     }
 
-    /// Runs tick `tick`, in order:
-    /// 1. Each layer's tick, from the bottom up, the world sharing the context's assets again
-    ///    after each ([`Context::share_assets`]).
+    /// Runs tick `tick`.
+    ///
+    /// In order:
+    ///
+    /// 1. Each layer's tick, from the bottom up. After each, the world shares the context's assets
+    ///    again ([`Context::share_assets`]).
     /// 2. The world's cells come in and go out ([`Context::stream_cells`]), wherever a tick runs.
     /// 3. The sounds the tick queued play ([`World::play_sound`]).
     ///
-    /// A recording gets each layer's commands just before its tick applies them, so a tick that
-    /// panics leaves them, and the world's hash after the last.
+    /// A recording gets each layer's commands just before its tick applies them. So a tick that
+    /// panics leaves them in the recording. The recording also gets the world's hash after the
+    /// last layer.
     ///
     /// In a networked session the tick runs on the session's inputs for it
     /// ([`Session::inputs`]):
-    /// - lockstep: both peers', the edits among them applying first, as a recording keeps them;
-    /// - rollback, before the other's have come: on them predicted, with a copy of the world kept
-    ///   as it starts, for a rollback to run it again from;
-    /// - a server: its own and its clients';
-    /// - a client: its own.
+    ///
+    /// - lockstep: both peers' inputs, the edits among them applying first, as a recording keeps
+    ///   them;
+    /// - rollback, before the other peer's inputs have come: on those inputs predicted, with a
+    ///   copy of the world kept as it starts, for a rollback to run the tick again from;
+    /// - a server: its own inputs and its clients';
+    /// - a client: its own inputs.
     ///
     /// Where the tick may run again (a rollback peer's or a client's), its sounds are kept so a
     /// rerun doesn't replay them ([`Context::play_queued_again`]). What it set of UIs applies
-    /// each run ([`Context::set_queued_ui`]). The session is told once it has run
+    /// each run ([`Context::set_queued_ui`]). The session is told once the tick has run
     /// ([`Session::ran`]).
     ///
     /// A SyncTest copies the world once the edits apply, keeps each layer's commands as its tick
@@ -1130,8 +1207,8 @@ impl Stack {
         cx: &mut Context,
         tick: Tick,
     ) {
-        // A client's ticks may all run again, as may a rollback peer's on predicted inputs; the
-        // world before them is no more final than after.
+        // A client's ticks may all run again, as may a rollback peer's ticks on predicted inputs.
+        // The world before such a tick is no more final than after it.
         let final_tick = match net.as_deref() {
             None | Some(Session::Server(_)) => true,
             Some(Session::Peer(peer)) => peer.settled(tick.number),
@@ -1146,7 +1223,7 @@ impl Stack {
                 let merged = net.inputs(tick.number, cx);
                 for (ticket, input) in &merged.inputs {
                     let done = match input {
-                        // A client's, on either peer.
+                        // A client's edit, on either peer.
                         Outside::Edit(edit) => {
                             let apply = |cx: &mut Context, edit: Edit| {
                                 if let Some(recorder) = recorder.as_mut() {
@@ -1233,7 +1310,7 @@ impl Stack {
             && let Err(error) = Self::run_again(layers, again, cx, tick)
         {
             error!(code = error.code(), tick = tick.number, "{error:#}");
-            // As `Context::fail` ends it, with the error logged.
+            // End the run like `Context::fail` does, with the error logged.
             cx.exiting = true;
             cx.failed = true;
             *sync_test = None;
@@ -1241,8 +1318,8 @@ impl Stack {
         if final_tick {
             cx.confirm_scene();
         }
-        // A rollback session's isn't recorded, as `--rollback` takes no `--record`, nor a
-        // client's, as `--connect` takes none.
+        // A rollback session's tick isn't recorded, because `--rollback` takes no `--record`.
+        // Nor is a client's, because `--connect` takes none.
         if let Some(recorder) = recorder {
             recorder.ticked(tick, &cx.world);
         }
@@ -1251,12 +1328,16 @@ impl Stack {
         }
     }
 
-    /// Takes the world back to where tick `from` started ([`Session::start_of`]): a tick run on
-    /// the other peer's predicted inputs, which held something, or a client's server's world after
-    /// the tick before. Reruns it and the ticks after, up to `next`, like [`run`](Self::run); the
-    /// world goes on from there. It's the very world ([`World::rewind`]), so what's kept of it
-    /// holds, and the layers are told nothing. Each layer's queue, holding what it queued since
-    /// the last tick, is restored after, and later frames draw on from where the last started.
+    /// Takes the world back to where tick `from` started ([`Session::start_of`]), and reruns from
+    /// there.
+    ///
+    /// Tick `from` is a tick run on the other peer's predicted inputs, which held something. For a
+    /// client, the start is the server's world after the tick before. It reruns `from` and the
+    /// ticks after, up to `next`, like [`run`](Self::run). The world goes on from there.
+    ///
+    /// It's the very world ([`World::rewind`]), so what's kept of it holds, and the layers are told
+    /// nothing. Each layer's queue holds what it queued since the last tick, and is restored after.
+    /// Later frames draw on from where the last started.
     fn roll_back(&mut self, cx: &mut Context, from: u64, next: u64) {
         let _zone = gg_core::zone!();
         let Self {
@@ -1301,10 +1382,11 @@ impl Stack {
         net.rolled_back(from, next);
     }
 
-    /// Runs a replay's tick: like [`tick`](Self::tick), never waiting. Cells it brings in are
-    /// prepared then, unless the tick before did. `fill` refills each layer's emptied queue, given
-    /// the layer's index, its queue if any, and the world as its tick finds it. A SyncTest reruns
-    /// it.
+    /// Runs a replay's tick, like [`tick`](Self::tick) but never waiting.
+    ///
+    /// The cells the tick brings in are prepared then, unless the tick before prepared them.
+    /// `fill` refills each layer's emptied queue. It's given the layer's index, its queue if any,
+    /// and the world as its tick finds it. A SyncTest reruns the tick.
     ///
     /// Fails if `fill` does, or like [`run_again`](Self::run_again), which ends the SyncTest.
     pub(crate) fn replay_tick(
@@ -1351,11 +1433,12 @@ impl Stack {
         Ok(())
     }
 
-    /// Reruns `tick` for a SyncTest, from the world copy and commands `sync_test` kept. The copy
-    /// takes the world's place; each layer is told ([`Layer::swapped`]) as it goes in and as the
-    /// world comes back, and gets back its tick's commands. The copy's queued sounds aren't
-    /// played: they played on the world. Then it checks the tick left the copy as it left the
-    /// world.
+    /// Reruns `tick` for a SyncTest, from the world copy and commands `sync_test` kept.
+    ///
+    /// The copy takes the world's place. Each layer is told ([`Layer::swapped`]) as the copy goes
+    /// in and as the world comes back, and gets back its tick's commands. The copy's queued sounds
+    /// aren't played, because they played on the world. Then it checks that the tick left the copy
+    /// as it left the world.
     ///
     /// Fails like [`SyncTest::refused`], without running again, and like [`SyncTest::compare`].
     fn run_again(
@@ -1394,9 +1477,10 @@ impl Stack {
         }
     }
 
-    /// Draws UI bottom up, so upper layers draw over lower ones. Returns whether any layer draws
-    /// UI: any whose `ui` isn't its own type's default ([`Layer::ui`]). One calling another
-    /// layer's default counts, whatever it draws.
+    /// Draws UI bottom up, so upper layers draw over lower ones.
+    ///
+    /// Returns whether any layer draws UI: any layer whose `ui` isn't its own type's default
+    /// ([`Layer::ui`]). A layer calling another layer's default counts, whatever it draws.
     #[cfg(feature = "dev")]
     pub(crate) fn ui(&mut self, cx: &mut Context, ui: &mut Ui<'_>) -> bool {
         let _zone = gg_core::zone!();
@@ -1409,11 +1493,15 @@ impl Stack {
     }
 
     /// Records `event` in the polled input state, then hands it down from the top until a layer
-    /// handles it (`Break`). Releases, sticks or triggers back at rest, and focus loss go on past a
-    /// handling layer, as releases pass the UI, so none is left holding a press; a release without
-    /// its press changes nothing. A stick or trigger away from rest goes on past it at rest, so the
-    /// layers below don't keep its last value as it rolls without resting. A game UI taking the
-    /// mouse's buttons or wheel ([`GameUi::event`]) handles them for the layer that sent them.
+    /// handles it (`Break`).
+    ///
+    /// - Releases, sticks or triggers back at rest, and focus loss go on past a handling layer,
+    ///   like releases pass the UI. So no layer is left holding a press. A release without its
+    ///   press changes nothing.
+    /// - A stick or trigger away from rest goes on past a handling layer as at rest. So the layers
+    ///   below don't keep its last value as it rolls without resting.
+    /// - A game UI taking the mouse's buttons or wheel ([`GameUi::event`]) handles them for the
+    ///   layer that sent them.
     pub(crate) fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         cx.input.record(event);
         let below = match *event {
@@ -1450,17 +1538,18 @@ impl Stack {
     }
 }
 
-/// A layer in a development build's stack. Each of its methods is called through subsecond's
-/// `HotFn` (see [`Layer`]): a vtable call never sees a patch, while `HotFn`, with debug
-/// assertions, looks each call up in the last patch's jump table.
+/// A layer in a development build's stack.
+///
+/// Each of its methods is called through subsecond's `HotFn` (see [`Layer`]). A vtable call never
+/// sees a patch. `HotFn`, with debug assertions, looks each call up in the last patch's jump table.
 ///
 /// Each call goes through the method as a function item, such as `L::tick`. `HotFn` finds a
-/// zero-sized function in the table by its own `call_it`, which the game's crate makes (`L` is the
-/// game's), as does the patch. `HotFn` takes anything pointer-sized, a closure holding one
-/// included, as a function pointer and calls it as one.
+/// zero-sized function in the table by its own `call_it`. The game's crate makes that `call_it`
+/// (`L` is the game's), and so does the patch. `HotFn` treats anything pointer-sized as a function
+/// pointer and calls it as one, including a closure holding one.
 ///
 /// A method added to `Layer` needs its call here too, or the trait's default runs instead. The
-/// stack names the layer by `L`, as `L`'s default `ui` does. A call allocates nothing.
+/// stack names the layer by `L`, like `L`'s default `ui` does. A call allocates nothing.
 #[cfg(feature = "dev")]
 pub(super) struct Hot<L>(pub(super) L);
 
@@ -1511,9 +1600,10 @@ impl<L: Layer> Layer for Hot<L> {
     }
 }
 
-/// Applies the patch `table` names after `ticks` ticks ([`patch::apply`](crate::patch::apply));
-/// `recorder`, if any, writes it once applied. A replay can't apply it, so it stops where the code
-/// changed rather than diverging silently.
+/// Applies the patch `table` names after `ticks` ticks ([`patch::apply`](crate::patch::apply)).
+///
+/// `recorder`, if any, writes the patch once applied. A replay can't apply it, so the replay stops
+/// where the code changed rather than diverging silently.
 #[cfg(feature = "dev")]
 fn patched(recorder: &mut Option<Recorder>, table: subsecond::JumpTable, ticks: u64) -> Result<()> {
     let library = table.lib.clone();
@@ -1524,9 +1614,11 @@ fn patched(recorder: &mut Option<Recorder>, table: subsecond::JumpTable, ticks: 
     Ok(())
 }
 
-/// Empties `queue`, layer `layer`'s, and queues `commands` on it: what it held for the world as
-/// edited's next tick. One it refuses, as one whose type changed since a snapshot, is dropped,
-/// warning `engine.queue_refused`.
+/// Empties layer `layer`'s `queue`, and queues `commands` on it.
+///
+/// `commands` are what the queue held for the world as edited's next tick. A command the queue
+/// refuses, such as one whose type changed since a snapshot, is dropped, warning
+/// `engine.queue_refused`.
 #[cfg(feature = "dev")]
 fn requeue(queue: &mut dyn Commands, commands: &[Value], layer: &str) {
     queue.clear();

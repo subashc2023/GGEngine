@@ -1,6 +1,7 @@
-//! The engine's own frame timing. [`PerfPanel`] shows it in development builds, and each run that
-//! doesn't end in an error sums it up in its `engine.perf` event. Always on: a few clock reads a
-//! frame.
+//! The engine's own frame timing.
+//!
+//! [`PerfPanel`] shows it in development builds. Each run that doesn't end in an error sums it up
+//! in its `engine.perf` event. It is always on and costs a few clock reads a frame.
 
 use std::time::Duration;
 
@@ -13,21 +14,27 @@ use crate::render_thread::Rendered;
 #[cfg(feature = "dev")]
 use crate::{Context, Ui};
 
-/// Frames the percentiles cover: the last 16,384, 68 s at 240 fps. Means and maxima cover the
-/// whole run. They take 1,280 KiB, from the first frame measured.
+/// The number of frames the percentiles cover: the last 16,384, or 68 s at 240 fps.
+///
+/// Means and maxima cover the whole run. The kept frames take 1,280 KiB from the first frame
+/// measured.
 const KEPT: usize = 16_384;
 
-/// The fewest frames the graph shows, at a pixel each: bars are as many whole pixels wide as still
-/// leave room for that many.
+/// The fewest frames the graph shows, at one pixel each.
+///
+/// Each bar is as many whole pixels wide as still leaves room for that many bars.
 #[cfg(feature = "dev")]
 const GRAPHED: usize = 240;
 
-/// One frame in nanoseconds: its main-thread time, from its start to the next frame's, in parts,
-/// and the render it took back (the frame before's), which ran beside it on the render thread.
+/// One frame's times, in nanoseconds.
+///
+/// It holds the frame's main-thread time, from its start to the next frame's start, in parts. It
+/// also holds the render it took back. That render is the frame before's, and it ran beside this
+/// frame on the render thread.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sample {
     pub(crate) frame: u64,
-    /// Ticks, each with the world copy drawing takes.
+    /// Ticks, each with the copy of the world that drawing takes.
     pub(crate) ticks: u64,
     /// Layer updates and drawing the world, between ticks.
     pub(crate) update: u64,
@@ -37,15 +44,16 @@ pub(crate) struct Sample {
     pub(crate) handoff: u64,
     /// Waiting for the next frame to be due under
     /// [`Context::set_max_fps`](crate::Context::set_max_fps), or for an embedded run's client to
-    /// take the last.
+    /// take the last frame.
     pub(crate) limit: u64,
     /// Rendering the frame before, with submission and present, without its waits.
     pub(crate) render: u64,
     /// The render's waits for the GPU and for the display to release an image.
     pub(crate) wait: u64,
-    /// Of the render, copying the game's view to the client it's published to.
+    /// The part of the render that copies the game's view to the client it's published to.
     pub(crate) publish: u64,
-    /// GPU time, first pass's start to last's end, of the frame two before; 0 where none came back.
+    /// GPU time of the frame two before, from its first pass's start to its last pass's end.
+    /// It is 0 where none came back.
     pub(crate) gpu: u64,
     /// Instanced draws in the game's view.
     pub(crate) draws: u64,
@@ -54,15 +62,16 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
-    /// The frame minus its wait for the cap: what happens between frames (torn-off windows,
-    /// gamepad polling, OS events).
+    /// The time of what happens between frames: torn-off windows, gamepad polling, OS events.
+    ///
+    /// It is the frame minus its ticks, update, UI, handoff and wait for the cap.
     #[cfg(any(feature = "dev", test))]
     pub(crate) fn other(&self) -> u64 {
         let parts = self.ticks + self.update + self.ui + self.handoff + self.limit;
         self.frame.saturating_sub(parts)
     }
 
-    /// Sets each field to `f` of its and `other`'s.
+    /// Sets each field to `f` of its own value and `other`'s value.
     fn merge(&mut self, other: &Sample, f: impl Fn(u64, u64) -> u64) {
         self.frame = f(self.frame, other.frame);
         self.ticks = f(self.ticks, other.ticks);
@@ -80,30 +89,34 @@ impl Sample {
     }
 }
 
-/// A run's frames so far. The main loop reports each frame's start and parts; a frame is measured
-/// once the next starts or the run ends, with the render it took back. A frame that took none back
-/// (the first) isn't measured. The first that did is kept apart, since its render made the
-/// pipelines and uploaded the first meshes and textures.
+/// A run's frames so far.
+///
+/// The main loop reports each frame's start and parts. A frame is measured with the render it took
+/// back, once the next frame starts or the run ends. A frame that took no render back, such as the
+/// first, isn't measured. The first frame that took one back is kept apart, because its render
+/// made the pipelines and uploaded the first meshes and textures.
 #[derive(Default)]
 pub(crate) struct Perf {
-    /// The frames measured, the oldest overwritten once there are `KEPT`.
+    /// The frames measured. Once there are `KEPT`, each new frame overwrites the oldest.
     kept: Vec<Sample>,
-    /// Where the next frame goes once `kept` is full: its oldest.
+    /// Where the next frame goes once `kept` is full: the oldest frame's slot.
     next: usize,
     /// The frame under way.
     pending: Option<Sample>,
     /// The first frame's time.
     first: Option<u64>,
     measured: u64,
-    /// Of those, the frames whose GPU time came back.
+    /// The measured frames whose GPU time came back.
     gpu_measured: u64,
     sum: Sample,
     max: Sample,
 }
 
 impl Perf {
-    /// A frame starts `dt` after the last, which is then measured. A zero `dt` (the first frame's,
-    /// or the first after a pause) drops the last frame instead: its time would count the pause.
+    /// Starts a frame `dt` after the last one, and measures the last one.
+    ///
+    /// A zero `dt` drops the last frame instead, because its time would count the pause. The first
+    /// frame and the first frame after a pause have a zero `dt`.
     pub(crate) fn start_frame(&mut self, dt: Duration) {
         self.end(dt);
         self.pending = Some(Sample::default());
@@ -117,8 +130,9 @@ impl Perf {
         }
     }
 
-    /// Records tessellation, the wait `handoff` for the render thread, and that render. A frame
-    /// with no render back, or one that presented nothing or failed, isn't measured.
+    /// Records tessellation, the wait `handoff` for the render thread, and that thread's render.
+    ///
+    /// A frame isn't measured if no render came back, or if its render presented nothing or failed.
     pub(crate) fn rendered(
         &mut self,
         tessellate: Duration,
@@ -150,12 +164,12 @@ impl Perf {
         }
     }
 
-    /// The run ends `last` after the last frame started, which is measured.
+    /// Ends the run `last` after the last frame started, and measures that frame.
     pub(crate) fn finish(&mut self, last: Duration) {
         self.end(last);
     }
 
-    /// Measures the frame under way, which took `time`, unless zero.
+    /// Measures the frame under way, which took `time`, unless `time` is zero.
     fn end(&mut self, time: Duration) {
         let Some(mut sample) = self.pending.take() else {
             return;
@@ -171,7 +185,7 @@ impl Perf {
         self.add(sample);
     }
 
-    /// Measures `times`, another process's frame, as its own measured it.
+    /// Measures `times`, a frame of another process, as that process measured it.
     #[cfg(feature = "dev")]
     pub(crate) fn add_times(&mut self, times: &Times) {
         self.add(Sample {
@@ -213,7 +227,7 @@ impl Perf {
         newer.iter().rev().chain(older.iter().rev())
     }
 
-    /// The frame measured last, for a client's panel; `None` before one is.
+    /// The frame measured last, for a client's panel. `None` before a frame is measured.
     #[cfg(feature = "dev")]
     pub(crate) fn times(&self) -> Option<Times> {
         let s = self.recent().next()?;
@@ -272,13 +286,13 @@ impl Perf {
     }
 }
 
-/// A run summed up in milliseconds, as its `engine.perf` event logs it; `None` where no frame was
-/// measured.
+/// A run summed up in milliseconds, as its `engine.perf` event logs it.
+/// A value is `None` where no frame was measured.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Summary {
-    /// The frames measured: what means and maxima cover.
+    /// The count of frames measured. Means and maxima cover these frames.
     pub(crate) measured: u64,
-    /// What percentiles cover: the last of those, up to `KEPT`.
+    /// The count of frames percentiles cover: the last measured, up to `KEPT`.
     pub(crate) percentile_frames: usize,
     pub(crate) first_frame: Option<f64>,
     pub(crate) frame: Stats,
@@ -290,7 +304,7 @@ pub(crate) struct Summary {
     pub(crate) render: Stats,
     pub(crate) wait: Stats,
     pub(crate) publish: Stats,
-    /// Over the frames whose GPU time came back alone.
+    /// Covers only the frames whose GPU time came back.
     pub(crate) gpu: Stats,
     pub(crate) draws_max: u64,
     pub(crate) instances_max: u64,
@@ -308,14 +322,15 @@ pub(crate) struct Stats {
 }
 
 impl Stats {
-    /// Percentiles of `kept` (nanoseconds), and the mean of `count` frames totaling `sum`, longest
-    /// `max`. All `None` if no frame was measured.
+    /// Percentiles of `kept`, in nanoseconds, and the mean of `count` frames totaling `sum`.
+    ///
+    /// The longest frame took `max`. All fields are `None` if no frame was measured.
     fn of(mut kept: Vec<u64>, sum: u64, count: u64, max: u64) -> Self {
         if count == 0 || kept.is_empty() {
             return Self::default();
         }
         kept.sort_unstable();
-        // Nearest rank: the smallest at or above `percent` of them.
+        // Nearest rank: the smallest value at or above `percent` of the values.
         let at = |percent: usize| {
             let rank = (percent * kept.len()).div_ceil(100);
             Some(ms(kept[rank - 1] as f64))
@@ -342,8 +357,8 @@ fn nanos(duration: Duration) -> u64 {
 /// The Performance panel: `.overlay(gg_engine::PerfPanel)`.
 ///
 /// Shows the last second's frame time and rate, a graph of recent frames by part, and where the
-/// second went. In an app that shows a game's frames ([`Context::show_frame_times`]), the game's
-/// first. Does nothing without `dev` (no UI).
+/// second went. In an app that shows a game's frames ([`Context::show_frame_times`]), it shows the
+/// game's frames first. It does nothing without `dev`, because there is no UI without `dev`.
 pub struct PerfPanel;
 
 #[cfg(feature = "dev")]
@@ -358,8 +373,10 @@ impl Layer for PerfPanel {
     }
 }
 
-/// The panel's contents: `own`, this run's frames, or, in app `app` showing a game's
-/// ([`Context::show_frame_times`]), `game`'s first, with a switch to `own`.
+/// Shows the panel's contents: `own`, this run's frames.
+///
+/// In app `app` showing a game's frames ([`Context::show_frame_times`]), it shows `game`'s frames
+/// first, with a switch to `own`.
 #[cfg(feature = "dev")]
 fn contents(own: &Perf, app: &str, game: Option<&Perf>, ui: &mut egui::Ui) {
     let Some(game) = game else {
@@ -387,8 +404,10 @@ impl Layer for PerfPanel {}
 #[cfg(feature = "dev")]
 type Time = fn(&Sample) -> u64;
 
-/// A part of a frame the panel shows: short name (times beside it must fit a narrow panel),
-/// tooltip, reading, and graph color on light and dark backgrounds.
+/// A part of a frame the panel shows.
+///
+/// It has a short name, a tooltip, a reading, and graph colors for light and dark backgrounds. The
+/// name is short because the times beside it must fit a narrow panel.
 #[cfg(feature = "dev")]
 struct Part {
     name: &'static str,
@@ -409,10 +428,11 @@ impl Part {
     }
 }
 
-/// The main thread's parts, stacked from the bottom: work, then the wait in gray. Neighbors'
-/// colors stay distinct under protanopia and deuteranopia on egui's light and dark backgrounds,
-/// hence UI between Ticks and Update (UI's orange beside Other's amber isn't). Recheck on adding
-/// a part.
+/// The main thread's parts, stacked from the bottom: work, then the wait in gray.
+///
+/// Neighbors' colors stay distinct under protanopia and deuteranopia on egui's light and dark
+/// backgrounds. That is why UI sits between Ticks and Update: UI's orange beside Other's amber
+/// isn't distinct. Recheck the colors on adding a part.
 #[cfg(feature = "dev")]
 const PARTS: [Part; 5] = [
     Part {
@@ -452,8 +472,10 @@ const PARTS: [Part; 5] = [
     },
 ];
 
-/// The render thread's time on the frame before and the GPU's on the frame two before. The panel
-/// lists them; the graph doesn't stack them, as they overlap the main thread's parts.
+/// The render thread's time on the frame before, and the GPU's time on the frame two before.
+///
+/// The panel lists them. The graph doesn't stack them, because they overlap the main thread's
+/// parts.
 #[cfg(feature = "dev")]
 const RENDERING: [(&str, &str, Time); 3] = [
     (
@@ -501,8 +523,8 @@ fn show(perf: &Perf, ui: &mut egui::Ui) {
         ui.label("No frames measured yet");
         return;
     };
-    // The text covers the last second, steadier than the last frame at high rates; the graph
-    // shows each frame.
+    // The text covers the last second, which is steadier than the last frame at high rates.
+    // The graph shows each frame.
     let mut frames = 0;
     let mut frame = Total::default();
     let mut parts = [Total::default(); PARTS.len()];
@@ -559,17 +581,18 @@ fn show(perf: &Perf, ui: &mut egui::Ui) {
         });
 }
 
-/// Recent frames as bars, newest right, split into parts and scaled to twice their mean so one
-/// long frame doesn't flatten the rest; longer ones are cut off under a text-colored line. The
-/// wait for the cap is left empty above a bar. Hovering holds the graph still and shows the
-/// hovered frame's parts.
+/// Draws recent frames as bars, newest on the right, split into parts.
+///
+/// The graph's top is twice the frames' mean, so one long frame doesn't flatten the rest. Longer
+/// frames are cut off under a text-colored line. The wait for the cap is left empty above a bar.
+/// Hovering holds the graph still and shows the hovered frame's parts.
 #[cfg(feature = "dev")]
 fn graph(perf: &Perf, ui: &mut egui::Ui) {
     let size = egui::vec2(ui.available_width(), 64.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     let bars = Bars::new(rect, ui.pixels_per_point());
-    // Frames measured since the pointer came over: skipped, to hold the ones shown then, until
-    // the ring would overwrite them (68 s at 240 fps).
+    // Frames measured since the pointer came over are skipped, to hold the frames shown then.
+    // They are skipped until the ring would overwrite the held frames (68 s at 240 fps).
     let held = if response.hovered() {
         ui.data_mut(|data| {
             let since = data.get_temp_mut_or_insert_with(response.id, || perf.measured);
@@ -591,7 +614,7 @@ fn graph(perf: &Perf, ui: &mut egui::Ui) {
     });
     // At least a millisecond high.
     let top = (2.0 * sum / count).max(1e6);
-    // One mesh, which egui doesn't anti-alias: that would blur thin bars together.
+    // One mesh, which egui doesn't anti-alias. Anti-aliasing would blur thin bars together.
     let mut mesh = egui::Mesh::default();
     for (i, sample) in frames().enumerate() {
         let mut bottom = rect.bottom();
@@ -626,7 +649,7 @@ fn graph(perf: &Perf, ui: &mut egui::Ui) {
     if let Some(i) = response.hover_pos().and_then(|pointer| bars.at(pointer.x))
         && let Some(sample) = frames().nth(i)
     {
-        // Drawn on the panel's painter: the graph's clip would cut the outline.
+        // Drawn on the panel's painter, because the graph's clip would cut the outline.
         let hovered = egui::Rect::from_x_y_ranges(bars.across(i), rect.y_range());
         let stroke = (1.0, visuals.strong_text_color());
         ui.painter()
@@ -635,8 +658,10 @@ fn graph(perf: &Perf, ui: &mut egui::Ui) {
     }
 }
 
-/// The graph's bars, each at least one whole pixel wide: unanti-aliased, a bar between pixels
-/// would change width as it scrolls, or vanish.
+/// The graph's bars, each at least one whole pixel wide.
+///
+/// The bars aren't anti-aliased, so a bar between pixels would change width as it scrolls, or
+/// vanish.
 #[cfg(feature = "dev")]
 struct Bars {
     /// The newest bar's right edge, in points.
@@ -664,7 +689,7 @@ impl Bars {
         right - self.width..=right
     }
 
-    /// The bar at `x`, as its count of newer ones.
+    /// The bar at `x`, as the count of bars newer than it.
     fn at(&self, x: f32) -> Option<usize> {
         let i = ((self.right - x) / self.width).floor();
         (0.0..self.count as f32).contains(&i).then_some(i as usize)
@@ -705,8 +730,9 @@ fn frame_tooltip(ui: &mut egui::Ui, sample: &Sample) {
     ui.label(draws_text(sample));
 }
 
-/// A row's first two cells: a `color` square (none for rows the graph doesn't stack) and the name,
-/// whose label it returns.
+/// Adds a row's first two cells: a `color` square and the name.
+///
+/// Rows the graph doesn't stack have no square. Returns the name's label.
 #[cfg(feature = "dev")]
 fn row_name(ui: &mut egui::Ui, color: Option<egui::Color32>, name: &str) -> egui::Response {
     if let Some(color) = color {
@@ -718,8 +744,10 @@ fn row_name(ui: &mut egui::Ui, color: Option<egui::Color32>, name: &str) -> egui
     ui.label(name)
 }
 
-/// `nanos` in milliseconds to the microsecond, padded with figure spaces (digit-wide) for the
-/// missing digits before the point, so a column lines up at the point and holds still.
+/// `nanos` in milliseconds, to the microsecond.
+///
+/// Figure spaces, which are digit-wide, pad the missing digits before the point. A column then
+/// lines up at the point and holds still.
 #[cfg(feature = "dev")]
 fn millis_text(nanos: f64) -> String {
     format!("{:\u{2007}>7.3} ms", nanos / 1e6)

@@ -1,6 +1,8 @@
-//! The text of a recording's values: reflection's [`Value`]s on one line, every part tagged by
-//! kind so they read back without their types. Floats keep their bits, entities go by ID, and
-//! textures, models and fonts by name, ID or else path. The engine writes it; `ron` only reads.
+//! The text of a recording's values: reflection's [`Value`]s on one line.
+//!
+//! Every part is tagged by kind, so values read back without their types. Floats keep their bits.
+//! Entities go by ID, and textures, models and fonts by name, ID or else path. The engine writes
+//! the text; `ron` only reads it.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -18,8 +20,9 @@ use crate::luau::ModText;
 use crate::reflect::{Ident, Value};
 use crate::{Entity, EntityId, World};
 
-/// Whether `value` nests more than `levels` levels, looking no deeper. A struct, variant, list or
-/// option is a level above what it holds; anything else is one level.
+/// Whether `value` nests more than `levels` levels. It looks no deeper than that.
+///
+/// A struct, variant, list or option is a level above what it holds. Anything else is one level.
 pub(crate) fn deeper_than(value: &Value, levels: u32) -> bool {
     let Some(below) = levels.checked_sub(1) else {
         return true;
@@ -37,9 +40,9 @@ pub(crate) fn deeper_than(value: &Value, levels: u32) -> bool {
 /// Writes `value` on one line, each part tagged by kind: `Variant("Swarm", [("0",
 /// UInt(10000))])`.
 ///
-/// - A float is the shortest text reading back to its bits, except a NaN: it keeps its sign, not
-///   its payload, which arithmetic leaves to the platform.
-/// - A string is quoted by a scene's escapes, leaving no line break.
+/// - A float is the shortest text that reads back to its bits. A NaN is the exception: it keeps
+///   its sign but not its payload, because arithmetic leaves the payload to the platform.
+/// - A string is quoted with a scene's escapes, so it holds no line break.
 /// - An entity is its ID in `world`, or `Dead` if not alive there.
 /// - A texture is its name in `world` (ID or else path), or `Opaque` if it has none, which
 ///   nothing sets.
@@ -47,8 +50,8 @@ pub(crate) fn write(out: &mut String, value: &Value, world: &World) {
     put(out, value, world, false);
 }
 
-/// Like [`write()`], but every NaN is one, as the world's hash takes them: the same world writes
-/// the same text on every platform.
+/// Like [`write()`], but every NaN is written as one NaN, like the world's hash treats them. The
+/// same world then writes the same text on every platform.
 pub(crate) fn write_folded(out: &mut String, value: &Value, world: &World) {
     put(out, value, world, true);
 }
@@ -179,10 +182,11 @@ fn put(out: &mut String, value: &Value, world: &World, fold: bool) {
     }
 }
 
-/// Writes a texture's `name` and `path` (from
-/// [`Assets::named_from`](crate::assets::Assets::named_from)) as a list of two strings:
-/// `List([String("5f3c9a1e07b2d846"), String("assets/stone.png")])`. Snapshots', recordings' and a
-/// lockstep host's `named` lines hold them so.
+/// Writes a texture's `name` and `path` as a list of two strings.
+///
+/// The name and path come from [`Assets::named_from`](crate::assets::Assets::named_from). The list
+/// reads `List([String("5f3c9a1e07b2d846"), String("assets/stone.png")])`. Snapshots', recordings'
+/// and a lockstep host's `named` lines hold them in this form.
 pub(crate) fn write_named(out: &mut String, name: &str, path: &str) {
     out.push_str("List([String(");
     quote(out, name);
@@ -202,7 +206,7 @@ pub(crate) fn read_named(text: &str, from: usize) -> Option<(Arc<str>, Arc<str>)
     }
 }
 
-/// Writes a patch's `library` as a `patch` line has it: a string.
+/// Writes a patch's `library` the way a `patch` line holds it: a string.
 #[cfg(feature = "dev")]
 pub(crate) fn write_patch(out: &mut String, library: &str) {
     out.push_str("String(");
@@ -218,7 +222,7 @@ pub(crate) fn read_patch(text: &str, from: usize) -> Option<String> {
     }
 }
 
-/// Writes the mod `text` as a `mod` line has it: a list of its manifest's text, then each
+/// Writes the mod `text` the way a `mod` line holds it: a list of its manifest's text, then each
 /// script's path and text.
 pub(crate) fn write_mod(out: &mut String, text: &ModText) {
     out.push_str("List([String(");
@@ -251,8 +255,10 @@ pub(crate) fn read_mod(text: &str, from: usize) -> Option<ModText> {
     Some(ModText { manifest, scripts })
 }
 
-/// A value as the text gives it: a [`Value`] whose entities are held by ID, as it's read before
-/// the world the ID names an entity in, at the tick that applies it.
+/// A value as the text gives it: a [`Value`] whose entities are held by ID.
+///
+/// Entities stay IDs because the value is read before the world where the ID names an entity: the
+/// world at the tick that applies the value.
 #[derive(Debug, Deserialize)]
 pub(crate) enum Text {
     Bool(bool),
@@ -350,15 +356,15 @@ impl Text {
     /// scene's values, 64 levels.
     ///
     /// Fails with `replay.syntax`, naming the column, for text that isn't a value, nests deeper,
-    /// or enables RON's extensions, which change its grammar.
+    /// or enables RON's extensions. The extensions change RON's grammar.
     pub(crate) fn parse(text: &str, from: usize) -> Result<Self> {
         let syntax = |column: usize, what: &dyn std::fmt::Display| {
             let column = from + column - 1;
             Error::new("replay.syntax", format!("column {column}: {what}"))
         };
-        // A level of a value takes `ron` up to 7 levels of recursion (a variant's). 64 levels, as
-        // deep as a scene's values nest, fit the 1 MB stack of Windows' main thread in a debug
-        // build, as a test checks; about 73 overflow it.
+        // A level of a value takes `ron` up to 7 levels of recursion (a variant's). 64 levels, the
+        // depth of a scene's values, fit the 1 MB stack of Windows' main thread in a debug build.
+        // A test checks it. About 73 levels overflow it.
         let options = Options::default().with_recursion_limit(7 * MAX_DEPTH as usize + 16);
         let mut deserializer = ron::Deserializer::from_str_with_options(text, &options)
             .map_err(|error| syntax(error.span.end.col, &error.code))?;
@@ -375,8 +381,8 @@ impl Text {
         })
     }
 
-    /// The value in `world`: an entity is the one with its ID, else a handle naming none; a
-    /// texture the one it names, else `Opaque`, which nothing sets.
+    /// The value in `world`. An entity is the one with its ID, or else a handle naming none. A
+    /// texture is the one it names, or else `Opaque`, which nothing sets.
     pub(crate) fn value(&self, world: &World) -> Value {
         let fields = |given: &[(String, Text)]| {
             let given = given.iter();
@@ -541,7 +547,8 @@ mod tests {
         assert!(!World::seeded(3).contains(Entity::DEAD));
     }
 
-    /// A value nests as deep as a scene's, no deeper, in a Windows-main-thread-sized stack.
+    /// A value nests as deep as a scene's and no deeper, in a stack the size of Windows' main
+    /// thread's.
     #[test]
     fn a_value_nests_as_deep_as_a_scenes() {
         let nested = |levels: usize| {

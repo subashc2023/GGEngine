@@ -39,21 +39,26 @@ use crate::recording::text::{self, Text};
 use crate::reflect::Value;
 use crate::{Context, Sound, Tick, World};
 
-/// The hello's first part: protocol and version, for a lockstep or rollback session. Both peers'
-/// must match; a change to the lines or packets bumps it.
+/// The hello's first part: protocol and version, for a lockstep or rollback session.
+///
+/// Both peers' must match. A change to the lines or packets bumps it.
 pub(super) const LOCKSTEP: &str = "gg-lockstep 9";
 const ROLLBACK: &str = "gg-rollback 9";
 
-/// A tick run on predicted inputs, which rollback reruns if the real ones hold something: the
-/// world as it started, and the sounds its runs played, which a rerun doesn't play again.
+/// A tick run on predicted inputs: the world as it started, and the sounds its runs played.
+///
+/// Rollback reruns the tick if the real inputs hold something. A rerun doesn't play the sounds
+/// again.
 pub(super) struct Predicted {
     start: World,
     played: Vec<Sound>,
 }
 
-/// How a peer finds the other: the host by connections its listener accepts and its relay pairs
-/// it with; the joiner by connecting to the host's address, or its room at the relay by the
-/// session's code, again each time it loses it.
+/// How a peer finds the other.
+///
+/// - The host: by connections its listener accepts and its relay pairs it with.
+/// - The joiner: by connecting to the host's address, or to its room at the relay by the session's
+///   code. It connects again each time it loses the host.
 pub(super) enum Find {
     Host(Accepted),
     Join {
@@ -91,35 +96,43 @@ pub(crate) struct Lockstep {
     /// Where the host listens, for tests.
     #[cfg(test)]
     pub(super) listening: Option<SocketAddr>,
-    /// The session's code as [`Code`]'s `Display` writes it, for [`SessionStatus`]. It's the
-    /// session's key: logged nowhere.
+    /// The session's code as [`Code`]'s `Display` writes it, for [`SessionStatus`].
+    ///
+    /// It's the session's key, so it's logged nowhere.
     pub(super) code: Arc<str>,
     /// The joiner's: why its host last refused it, until the host's world comes.
     refused: Option<Arc<str>>,
-    /// The joiner's: whether its host's world has come: a link lost after is its host lost.
+    /// The joiner's: whether its host's world has come. A link lost after that is its host lost.
     played: bool,
     pub(super) app: &'static str,
-    /// The run's build ([`Build::name`]); both peers' must match. A test's stands for another's.
+    /// The run's build ([`Build::name`]). Both peers' must match. A test's stands for another's.
     pub(super) build: String,
-    /// The layers' names, from the bottom up; both peers' must match.
+    /// The layers' names, from the bottom up. Both peers' must match.
     pub(super) layers: String,
     pub(super) link: Option<Link>,
     /// The joiner's world as it comes: its tick and lines so far.
     coming: Option<(u64, String)>,
     /// Set while the host owes its joiner its world, as it joins or after a desync.
     pub(super) owed: bool,
-    /// Set from a desync until the worlds are made the same again; hashes aren't compared.
+    /// Set from a desync until the worlds are made the same again. Meanwhile hashes aren't
+    /// compared.
     pub(super) parted: bool,
-    /// How many ticks ahead this peer sends its inputs; and the most it runs ahead of the other's
-    /// inputs, on predictions (none for lockstep). A lockstep peer's delay and a rollback peer's
-    /// window follow the link ([`follow_link`](Self::follow_link)).
+    /// How many ticks ahead this peer sends its inputs.
+    ///
+    /// `window` is the most it runs ahead of the other's inputs, on predictions (none for
+    /// lockstep). A lockstep peer's delay and a rollback peer's window follow the link
+    /// ([`follow_link`](Self::follow_link)).
     pub(super) delay: u64,
     pub(super) window: u64,
-    /// The delays or windows needed in the last [`FALLS`], as a sliding-window maximum: each with
-    /// when, each less than those before it, so the first is the most; at most 15, one per value.
+    /// The delays or windows needed in the last [`FALLS`], as a sliding-window maximum.
+    ///
+    /// Each comes with when it was needed. Each is less than those before it, so the first is the
+    /// most. There are at most 15, one per value.
     needs: VecDeque<(Instant, u64)>,
-    /// The least and most delay or window this peer has had with the other there; ticks that
-    /// waited for the other's inputs, and the last; the stalls. `net.delay` logs them at the end.
+    /// The least and most delay or window this peer has had with the other there.
+    ///
+    /// `waits` counts ticks that waited for the other's inputs, and `waited` is the last such tick.
+    /// `stalls` holds the stalls. `net.delay` logs them all at the end.
     ranged: Option<[u64; 2]>,
     pub(super) waits: u64,
     waited: Option<u64>,
@@ -131,8 +144,9 @@ pub(crate) struct Lockstep {
     pub(super) clock: Clock,
     /// The next tick this peer runs, as its packets tell the other.
     next: u64,
-    /// The first tick this peer hasn't made its inputs for; those before have gone out. While its
-    /// delay falls, `held` is a tick's inputs held back to go out with the next tick's.
+    /// The first tick this peer hasn't made its inputs for. Those before have gone out.
+    ///
+    /// While its delay falls, `held` is a tick's inputs held back to go out with the next tick's.
     pub(super) tagged: u64,
     held: Option<Inputs>,
     /// This peer's inputs by tick, kept until the other has them and the tick has run on both
@@ -140,15 +154,18 @@ pub(crate) struct Lockstep {
     ours: BTreeMap<u64, Inputs>,
     /// The other peer's, by tick, kept until the tick has run on them.
     pub(super) theirs: BTreeMap<u64, Inputs>,
-    /// The tick from which the other peer's inputs are needed: before it, they're empty. `None`
-    /// while there's no other peer: the host plays on alone.
+    /// The tick from which the other peer's inputs are needed. Before it, they're empty.
+    ///
+    /// `None` while there's no other peer, and the host plays on alone.
     pub(super) from: Option<u64>,
-    /// The first tick from `from` whose inputs from the other peer haven't come whole; and the
-    /// first of this peer's that the other hasn't said it has.
+    /// The first tick from `from` whose inputs from the other peer haven't come whole.
+    ///
+    /// `acked` is the first tick of this peer's inputs that the other hasn't said it has.
     pub(super) whole: u64,
     pub(super) acked: u64,
-    /// The tick the worlds were last made the same at, as the host's came. Packets name it, so
-    /// those sent before, which may come after, are dropped.
+    /// The tick the worlds were last made the same at, as the host's came.
+    ///
+    /// Packets name it. So packets sent before it, which may come after, are dropped.
     since: u64,
     /// The ticks run on predicted inputs and not since on the real ones, by tick.
     pub(super) predicted: BTreeMap<u64, Predicted>,
@@ -156,10 +173,13 @@ pub(crate) struct Lockstep {
     pub(super) rolled: [u64; 3],
     buffer: Vec<u8>,
     /// What [`send_packets`](Self::send_packets) writes into: a packet's header, the packet, and a
-    /// tick's lines. Kept, so that ticks allocate nothing for packets once as long ones have gone.
+    /// tick's lines.
+    ///
+    /// They're kept, so ticks allocate nothing for packets once packets as long have gone.
     sending: [String; 3],
-    /// What this peer offered since its last tick, an answered one with its ticket; it goes out
-    /// with the next inputs.
+    /// What this peer offered since its last tick, an answered one with its ticket.
+    ///
+    /// It goes out with the next inputs.
     pub(super) offered: Vec<(Option<Ticket>, Outside)>,
     #[cfg(feature = "dev")]
     tickets: Ticket,
@@ -167,42 +187,52 @@ pub(crate) struct Lockstep {
     done: Vec<(Ticket, u64, Result<Done>)>,
     /// The world's hash after each tick, this peer's and the other's, until compared.
     pub(super) hashes: [BTreeMap<u64, WorldHash>; 2],
-    /// A copy of this peer's world after each tick not yet compared, so a desync names where the
-    /// worlds parted: the joiner keeps its copy after the parting tick until its host's comes.
-    /// `spares` are earlier copies, reused by these and the predicted ticks'.
+    /// A copy of this peer's world after each tick not yet compared.
+    ///
+    /// With them, a desync names where the worlds parted. The joiner keeps its copy after the
+    /// parting tick until its host's comes. `spares` are earlier copies, reused by these and by the
+    /// predicted ticks'.
     pub(super) worlds: BTreeMap<u64, World>,
     pub(super) spares: Vec<World>,
-    /// The joiner's: its host's world after the parting tick as it comes: tick and lines so far.
+    /// The joiner's: its host's world after the parting tick as it comes, its tick and lines so
+    /// far.
     parting: Option<(u64, String)>,
     #[cfg(feature = "dev")]
     pub(super) patches: Patches,
-    /// The host's: how many textures, models and fonts there were, the engine's white texture
-    /// among them, when it last told its joiner their names.
+    /// The host's: how many textures, models and fonts there were when it last told its joiner
+    /// their names.
+    ///
+    /// The engine's white texture is among them.
     #[cfg(feature = "dev")]
     named: Counts,
-    /// The joiner's: the names its host gave the textures it added, each with its path, not yet
-    /// taken.
+    /// The joiner's: the names its host gave the textures it added, each with its path.
+    ///
+    /// They're kept until taken.
     #[cfg(feature = "dev")]
     pub(super) names: Vec<(Arc<str>, Arc<str>)>,
 }
 
-/// The patches `gg run` gave a peer since its process started. Both peers get them alike and in
-/// the same order, each built from every edit since the build, so one holds those before it.
+/// The patches `gg run` gave a peer since its process started.
+///
+/// Both peers get them alike and in the same order. Each is built from every edit since the build,
+/// so a patch holds the patches before it.
 #[cfg(feature = "dev")]
 #[derive(Default)]
 pub(super) struct Patches {
     /// Each patch, numbered from 1 by its place, until it applies.
     got: Vec<Option<Got>>,
-    /// How many have applied, from the first: the code the peer runs.
+    /// How many patches have applied, from the first. It gives the code the peer runs.
     applied: usize,
-    /// Each patch that's to apply, by number, with the tick it applies before: the host's choice,
-    /// which its joiner takes. [`UNSENT`] until the host's inputs that carry it go out.
+    /// Each patch that's to apply, by number, with the tick it applies before.
+    ///
+    /// The host chooses the tick, and its joiner takes it. The tick is [`UNSENT`] until the host's
+    /// inputs that carry the patch go out.
     pub(super) due: Vec<(usize, u64)>,
-    /// The joiner's: how many its host had applied, as its world comes.
+    /// The joiner's: how many patches its host had applied, as the host's world comes.
     hosts: usize,
 }
 
-/// A patch `gg run` gave, with its ticket and, for a restart in place, where its snapshot goes.
+/// A patch `gg run` gave, with its ticket. For a restart in place, also where its snapshot goes.
 #[cfg(feature = "dev")]
 struct Got {
     table: subsecond::JumpTable,
@@ -210,8 +240,10 @@ struct Got {
     restart: Option<PathBuf>,
 }
 
-/// A restart in place that falls due before a tick ([`Lockstep::take_restart`]): the patch it
-/// applies, holding every patch before it, its ticket, and where its snapshot goes.
+/// A restart in place that falls due before a tick ([`Lockstep::take_restart`]).
+///
+/// It holds the patch it applies, which holds every patch before it. It also holds its ticket, and
+/// where its snapshot goes.
 #[cfg(feature = "dev")]
 pub(crate) struct DueRestart {
     pub(crate) table: subsecond::JumpTable,
@@ -219,14 +251,16 @@ pub(crate) struct DueRestart {
     pub(crate) snapshot: PathBuf,
 }
 
-/// The tick a host's patch applies before until the inputs that carry it go out: none reaches it.
+/// The tick a host's patch applies before, until the inputs that carry it go out. No run reaches
+/// it.
 #[cfg(feature = "dev")]
 pub(super) const UNSENT: u64 = u64::MAX;
 
 impl Lockstep {
-    /// Starts the session `net` says, keyed by `code`, for `app` of `build` ([`Build::name`]) with
-    /// `layers` from the bottom up. The host listens; the joiner tries to connect in the
-    /// background until it does.
+    /// Starts the session `net` says, keyed by `code`.
+    ///
+    /// The session is for `app` of `build` ([`Build::name`]) with `layers` from the bottom up. The
+    /// host listens. The joiner tries to connect in the background until it does.
     ///
     /// Fails with `net.start` if the host can't listen at its address.
     pub(crate) fn start(
@@ -318,20 +352,21 @@ impl Lockstep {
         })
     }
 
-    /// Has the peer predict the other's inputs, as a rollback session's peers do (`--rollback`).
-    /// Before its first turn.
+    /// Has the peer predict the other's inputs, like a rollback session's peers do (`--rollback`).
+    ///
+    /// Call it before the peer's first turn.
     pub(crate) fn predict(&mut self) {
         self.delay = ROLLBACK_DELAY;
         self.window = PREDICTED;
     }
 
-    /// Whether the peer predicts the other's inputs: a rollback session's.
+    /// Whether the peer predicts the other's inputs, like a rollback session's peer.
     #[cfg(feature = "dev")]
     pub(crate) fn predicts(&self) -> bool {
         self.window > 0
     }
 
-    /// Has the link do to what comes as `conditions` say (`--link`).
+    /// Has the link treat what comes like `conditions` say (`--link`).
     pub(crate) fn condition(&mut self, conditions: Conditions) {
         self.conditions = Some(conditions);
         self.random = RandomState::new().hash_one(0);
@@ -408,18 +443,21 @@ impl Lockstep {
         }
     }
 
-    /// Whether the peer has no world to run: a joiner without the host's yet, or whose host is
-    /// sending it again.
+    /// Whether the peer has no world to run.
+    ///
+    /// That's a joiner without the host's world yet, or whose host is sending it again.
     pub(crate) fn waiting(&self) -> bool {
         !self.hosts()
             && (self.coming.is_some() || !self.link.as_ref().is_some_and(|link| link.joined))
     }
 
-    /// Between ticks, as a frame starts, `next` the next to run: takes the lines, packets and
-    /// connections that came (`--link` holds them until due) and returns what the peer must do:
-    /// send its world, if the host owes one, or restore the host's, if the joiner has one whole.
-    /// Sends its packets again a tick's time after the last, so a peer waiting on the other never
-    /// goes without. Logs a connection lost, a peer refused and a desync.
+    /// Runs the peer's turn between ticks, as a frame starts. `next` is the next tick to run.
+    ///
+    /// Takes the lines, packets and connections that came (`--link` holds them until due). Returns
+    /// what the peer must do: send its world, if the host owes one, or restore the host's, if the
+    /// joiner has one whole. Sends its packets again a tick's time after the last, so a peer
+    /// waiting on the other never goes without. Logs a connection lost, a peer refused and a
+    /// desync.
     pub(crate) fn turn(&mut self, next: u64) -> Turn {
         let now = self.clock.now();
         self.next = next;
@@ -450,8 +488,8 @@ impl Lockstep {
         {
             self.lose(&why);
         }
-        // After the link's lines, so a reconnecting joiner finds the host's place free: the host
-        // has seen the close.
+        // After the link's lines, so the host has seen the close. Then a reconnecting joiner finds
+        // the host's place free.
         self.find_peer();
         let sent = self.link.as_ref().and_then(|link| link.sent);
         if sent.is_some_and(|sent| now.saturating_duration_since(sent) >= Tick::DT) {
@@ -463,8 +501,9 @@ impl Lockstep {
         turn
     }
 
-    /// Takes a connection whose handshake held; logs one whose didn't. A refused joiner tries
-    /// again after [`REFUSED`] ([`Find::again`]).
+    /// Takes a connection whose handshake held, and logs one whose handshake didn't.
+    ///
+    /// A refused joiner tries again after [`REFUSED`] ([`Find::again`]).
     fn find_peer(&mut self) {
         let made = match &mut self.find {
             Find::Host(accepted) => {
@@ -552,8 +591,8 @@ impl Lockstep {
         }
     }
 
-    /// Takes `line` from the other peer. Returns the host's world, its tick and text, once its
-    /// last line has come.
+    /// Takes `line` from the other peer. Returns the host's world's tick and text once its last
+    /// line has come.
     fn read(&mut self, line: &str) -> Option<(u64, String)> {
         let gathering = match (&mut self.coming, &mut self.parting) {
             (Some((_, text)), _) | (None, Some((_, text))) => Some(text),
@@ -630,8 +669,8 @@ impl Lockstep {
                         if let Some(link) = &mut self.link {
                             link.packets_from(port);
                         }
-                        // Inputs go out from the tick the host needs them from: the delay
-                        // reaches it from the host's world's.
+                        // Inputs go out from the tick the host needs them from. The delay
+                        // reaches that tick from the host's world's tick.
                         self.tagged = from;
                         self.delay = self.delay.max(from - tick);
                         self.coming = Some((tick, String::new()));
@@ -667,7 +706,7 @@ impl Lockstep {
                 match (tick, layer, value) {
                     (Some(tick), Some(layer), Some(value)) if self.near(tick) => {
                         let inputs = self.theirs.entry(tick).or_default();
-                        // Already whole, as the world carried them.
+                        // Already whole if the world carried them.
                         if !inputs.whole {
                             match kind {
                                 "c" => inputs.commands.push((layer, value)),
@@ -734,8 +773,10 @@ impl Lockstep {
         self.lose(&format!("the peer sent a line that isn't one: {line}"));
     }
 
-    /// Takes the joiner's hello, `line`: refused unless it names this protocol, app, engine, build
-    /// and layers. Once taken, the host owes it its world.
+    /// Takes the joiner's hello, `line`.
+    ///
+    /// The hello is refused unless it names this protocol, app, engine, build and layers. Once it's
+    /// taken, the host owes the joiner its world.
     fn hello(&mut self, line: &str) {
         let engine = engine();
         let ours = [
@@ -763,12 +804,15 @@ impl Lockstep {
         }
     }
 
-    /// The host, between ticks, `next` the next to run: sends the joiner `world`, a snapshot
-    /// file's text naming its `assets` as the host does, with the tick the joiner's inputs are
-    /// needed from, the patches its code is on and where its packets come from; then the host's
-    /// inputs, whole, patches that are to apply among them, for each tick from `next` to that one.
+    /// The host, between ticks: sends the joiner `world`. `next` is the next tick to run.
+    ///
+    /// `world` is a snapshot file's text, naming its `assets` like the host does. It goes with the
+    /// tick the joiner's inputs are needed from, the patches the host's code is on, and where its
+    /// packets come from. Then come the host's inputs, whole, for each tick from `next` to that
+    /// one. Patches that are to apply are among them.
+    ///
     /// The joiner's inputs are needed from `next` plus the host's delay, which the joiner's delay
-    /// reaches; those before are none: the world replaces them, predicted ones included.
+    /// reaches. Those before are none, because the world replaces them, predicted ones included.
     pub(crate) fn send_world(&mut self, world: &str, assets: Counts, next: u64) {
         self.owed = false;
         #[cfg(feature = "dev")]
@@ -782,7 +826,8 @@ impl Lockstep {
         #[cfg(not(feature = "dev"))]
         let patches = 0;
         let port = self.link.as_ref().map_or(0, Link::port);
-        // As far as its inputs reach between ticks, or will once ticks go on after a restore.
+        // As far as the host's inputs reach between ticks, or will reach once ticks go on after a
+        // restore.
         let from = next + self.delay;
         self.tagged = from;
         let mut text = format!("world {next} {from} {patches} {port}\n{world}");
@@ -806,10 +851,11 @@ impl Lockstep {
         }
     }
 
-    /// The joiner, as its host's world at `tick` has come and replaces its own: refuses the edits
-    /// it offered whose ticks it hasn't run, though its host may have run some (see DEFECTS.md);
-    /// drops the host's inputs and hashes, sent again from `tick`. Patches the host had applied
-    /// apply before `tick`, if they haven't here.
+    /// The joiner, as its host's world at `tick` has come and replaces its own.
+    ///
+    /// Refuses the edits it offered whose ticks it hasn't run, though its host may have run some
+    /// (see DEFECTS.md). Drops the host's inputs and hashes, because they're sent again from
+    /// `tick`. Patches the host had applied apply before `tick`, if they haven't here.
     fn came(&mut self, tick: u64) {
         let ours = mem::take(&mut self.ours)
             .into_values()
@@ -834,8 +880,8 @@ impl Lockstep {
             link.joined = true;
         }
         (self.played, self.refused) = (true, None);
-        // A joiner ahead of its host may have applied a patch after `tick`: the worlds may part
-        // until the host applies it too; a resync fixes it.
+        // A joiner ahead of its host may have applied a patch after `tick`. Then the worlds may
+        // part until the host applies it too. A resync fixes that.
         #[cfg(feature = "dev")]
         {
             let patches = &mut self.patches;
@@ -846,7 +892,7 @@ impl Lockstep {
         }
     }
 
-    /// The joiner's: names its host gave textures it added, with paths.
+    /// The joiner's: the names its host gave textures it added, with paths.
     #[cfg(feature = "dev")]
     pub(crate) fn take_names(&mut self) -> Vec<(Arc<str>, Arc<str>)> {
         mem::take(&mut self.names)
@@ -859,8 +905,9 @@ impl Lockstep {
         }
     }
 
-    /// Offers `edit`, which goes out with this peer's next inputs. Its ticket gets the result
-    /// from [`done`](Self::done).
+    /// Offers `edit`, which goes out with this peer's next inputs.
+    ///
+    /// Its ticket gets the result from [`done`](Self::done).
     #[cfg(feature = "dev")]
     pub(crate) fn offer(&mut self, edit: Edit) -> Ticket {
         self.tickets += 1;
@@ -868,7 +915,7 @@ impl Lockstep {
         self.tickets
     }
 
-    /// Offers `edit` like [`offer`](Self::offer), unanswered: it logs what it did.
+    /// Offers `edit` like [`offer`](Self::offer), but unanswered. The edit logs what it did.
     #[cfg(feature = "dev")]
     pub(crate) fn offer_unanswered(&mut self, edit: Edit) {
         self.offered.push((None, Outside::Edit(edit)));
@@ -898,9 +945,11 @@ impl Lockstep {
         self.done.push((ticket, tick, done));
     }
 
-    /// Whether tick `tick` can run: it has the patches due before it and the other peer's inputs,
-    /// or needs none. In a rollback session it may instead be within its window of the first tick
-    /// lacking them, if it applies no edit or patch of this peer's.
+    /// Whether tick `tick` can run.
+    ///
+    /// It can if it has the patches due before it, and the other peer's inputs or needs none. In a
+    /// rollback session, it may instead be within its window of the first tick lacking those
+    /// inputs, if it applies no edit or patch of this peer's.
     pub(crate) fn ready(&self, tick: u64) -> bool {
         if self.waiting() {
             return false;
@@ -925,17 +974,19 @@ impl Lockstep {
         self.from.is_none_or(|_| tick < self.whole)
     }
 
-    /// As a tick starts, once the other peer has joined and the round trip is timed: has a lockstep
-    /// peer's delay, or a rollback peer's window, follow the link.
-    /// - The delay is the ticks one way takes ([`Trip::ticks`]) and one more, as a tick's inputs go
-    ///   out as it starts: [`LEAST_DELAY`] to [`MOST_DELAY`].
-    /// - The window is those and two more: [`PREDICTED`] to [`MOST_PREDICTED`].
+    /// Has a lockstep peer's delay, or a rollback peer's window, follow the link.
     ///
-    /// Each rises at once and falls to the most needed in the last [`FALLS`], once that's less, so
-    /// jitter doesn't have it fall at each lull and rise again. The value held as the trip was
-    /// first timed counts as needed then. A window falls at once, as it bounds only this peer's
-    /// predictions; a delay a tick at a time, never two ticks running, as the tick it falls holds
-    /// its inputs back for the next's.
+    /// It runs as a tick starts, once the other peer has joined and the round trip is timed.
+    ///
+    /// - The delay is the ticks one way takes ([`Trip::ticks`]) plus one, because a tick's inputs
+    ///   go out as it starts: [`LEAST_DELAY`] to [`MOST_DELAY`].
+    /// - The window is those ticks plus two: [`PREDICTED`] to [`MOST_PREDICTED`].
+    ///
+    /// Each rises at once. Each falls to the most needed in the last [`FALLS`], once that's less,
+    /// so jitter doesn't make it fall at each lull and rise again. The value held as the trip was
+    /// first timed counts as needed then. A window falls at once, because it bounds only this
+    /// peer's predictions. A delay falls a tick at a time, never two ticks running, because the
+    /// tick it falls at holds its inputs back for the next tick's.
     pub(super) fn follow_link(&mut self, now: Instant) {
         let Some(link) = self.link.as_ref().filter(|link| link.joined) else {
             return;
@@ -989,11 +1040,12 @@ impl Lockstep {
         (*least, *most) = ((*least).min(has), (*most).max(has));
     }
 
-    /// The time a frame `dt` after the last owes the peer's ticks, once the other has joined: less
-    /// by [`PACE`] for each tick it's ahead of the other past the first (`Link::ahead`), at most
-    /// [`MOST_PACE`] less, so neither runs far ahead, as one started first or with a faster clock
-    /// would. A rollback peer ahead predicts further; a lockstep peer ahead waits at every jitter,
-    /// then takes the ticks owed at once.
+    /// The time a frame `dt` after the last owes the peer's ticks, once the other has joined.
+    ///
+    /// It's less by [`PACE`] for each tick the peer is ahead of the other past the first
+    /// (`Link::ahead`), and at most [`MOST_PACE`] less. So neither peer runs far ahead, like one
+    /// started first or with a faster clock would. A rollback peer ahead predicts further. A
+    /// lockstep peer ahead waits at every jitter, then takes the ticks owed at once.
     pub(crate) fn pace(&self, dt: Duration) -> Duration {
         let Some(link) = self.link.as_ref().filter(|link| link.joined) else {
             return dt;
@@ -1003,8 +1055,9 @@ impl Lockstep {
     }
 
     /// Counts tick `tick`, once, as waiting for the other's inputs because it isn't
-    /// [`ready`](Self::ready), if the other has joined. The first starts a stall; the next tick to
-    /// run ends it.
+    /// [`ready`](Self::ready), if the other has joined.
+    ///
+    /// The first such count starts a stall. The next tick to run ends it.
     pub(crate) fn waited(&mut self, tick: u64) {
         if self.link.as_ref().is_some_and(|link| link.joined) && self.waited != Some(tick) {
             self.waits += 1;
@@ -1013,13 +1066,18 @@ impl Lockstep {
         }
     }
 
-    /// As tick `tick` starts, once [`ready`](Self::ready): follows the link
-    /// ([`follow_link`](Self::follow_link)); sends this peer's inputs for the tick its delay on:
-    /// `queues`' commands (each layer's by index, written against `world`), what it offered since
-    /// its last tick, emptying them, and, the host's, the patches offered since it last sent
-    /// inputs, which apply before that tick; and lets go of inputs no longer needed. As the delay
-    /// rises, the ticks it passes over go out with none of this peer's inputs; as it falls, this
-    /// tick's inputs are held back, as that tick's have gone, and go out with the next tick's.
+    /// Starts tick `tick`, once [`ready`](Self::ready).
+    ///
+    /// - Follows the link ([`follow_link`](Self::follow_link)).
+    /// - Sends this peer's inputs for the tick its delay on, emptying them: `queues`' commands
+    ///   (each layer's by index, written against `world`), and what it offered since its last
+    ///   tick. The host's inputs also carry the patches offered since it last sent inputs, which
+    ///   apply before that tick.
+    /// - Lets go of inputs no longer needed.
+    ///
+    /// As the delay rises, the ticks it passes over go out with none of this peer's inputs. As it
+    /// falls, that tick's inputs have gone. So this tick's inputs are held back, and go out with
+    /// the next tick's.
     pub(crate) fn start_tick<'q>(
         &mut self,
         tick: u64,
@@ -1031,7 +1089,7 @@ impl Lockstep {
         self.stalls.end(now);
         self.follow_link(now);
         let ahead = tick + self.delay;
-        // At the run's start or after a restore's jump: no inputs went out for the ticks before.
+        // At the run's start or after a restore's jump, no inputs went out for the ticks before.
         if !(tick..=ahead + 1).contains(&self.tagged) {
             self.tagged = ahead;
         }
@@ -1074,7 +1132,8 @@ impl Lockstep {
             }
             inputs.authored |= !inputs.patches.is_empty();
         }
-        // Ours are kept until the other has them and the tick has run on both; theirs until it ran.
+        // Ours are kept until the other has them and the tick has run on both. Theirs are kept
+        // until the tick ran.
         let settled = self
             .predicted
             .first_key_value()
@@ -1100,7 +1159,7 @@ impl Lockstep {
             // Names of assets the host added, before the inputs that may name them.
             #[cfg(feature = "dev")]
             self.write_names(&mut text, world);
-            // Per line: its tick and layer; plus the packet's first and last lines, at most.
+            // At most: per line, its tick and layer, plus the packet's first and last lines.
             let lines = inputs
                 .commands
                 .iter()
@@ -1116,10 +1175,12 @@ impl Lockstep {
         self.send_packets();
     }
 
-    /// What tick `tick` runs on: both peers' inputs, the host's first, the other's predicted to
-    /// hold nothing until they've come. Once they have, also what applies before the tick, once:
-    /// the edits, read once the textures they name are loaded as a run that follows another loads
-    /// them, and the patches due before it.
+    /// What tick `tick` runs on: both peers' inputs, the host's first.
+    ///
+    /// The other's inputs are predicted to hold nothing until they've come. Once they have, it
+    /// also gives what applies before the tick, once. That is the edits and the patches due before
+    /// the tick. The edits are read once the textures they name are loaded, like a run that
+    /// follows another loads them.
     pub(crate) fn inputs(&mut self, tick: u64, cx: &mut Context) -> Merged {
         let (settled, hosts) = (self.settled(tick), self.hosts());
         let ours = self.ours.get_mut(&tick);
@@ -1188,7 +1249,9 @@ impl Lockstep {
     }
 
     /// Keeps a copy of `world` as tick `tick` starts on predicted inputs, for rollback to rerun
-    /// from. Reuses a spare's memory.
+    /// from.
+    ///
+    /// Reuses a spare's memory.
     pub(crate) fn keep(&mut self, tick: u64, world: &World) {
         let spares = &mut self.spares;
         let predicted = self.predicted.entry(tick).or_insert_with(|| Predicted {
@@ -1204,12 +1267,14 @@ impl Lockstep {
         Some(&mut predicted.played)
     }
 
-    /// Between ticks, `next` the next to run, `world` as the last left it: takes, in turn, the
-    /// ticks run on predicted inputs whose real ones have come. One they held nothing for ran as
-    /// it would have on them and ends like [`end_tick`](Self::end_tick). The first they held
-    /// something for, or that a patch falls due by, is returned, for the world to go back to its start
-    /// ([`start_of`](Self::start_of)) and it and the ticks after to run again; only once the
-    /// patches due before `next` have come from `gg run`.
+    /// Takes, in turn, the ticks run on predicted inputs whose real inputs have come.
+    ///
+    /// It runs between ticks. `next` is the next tick to run, and `world` is as the last tick left
+    /// it. A tick whose real inputs held nothing ran like it would have on them, and ends like
+    /// [`end_tick`](Self::end_tick). The first tick whose real inputs held something, or that a
+    /// patch falls due by, is returned. The world goes back to that tick's start
+    /// ([`start_of`](Self::start_of)), and it and the ticks after run again. This happens only once
+    /// the patches due before `next` have come from `gg run`.
     pub(crate) fn settle(&mut self, next: u64, world: &World) -> Option<u64> {
         #[cfg(feature = "dev")]
         {
@@ -1229,7 +1294,7 @@ impl Lockstep {
             }
             let predicted = self.predicted.remove(&tick).expect("it's the first");
             self.spares.push(predicted.start);
-            // The world after it: as the next tick started, or as it is if that's yet to run.
+            // The world after the tick: as the next tick started, or as it is if that's yet to run.
             let after = self.predicted.remove(&(tick + 1));
             self.finish(tick, after.as_ref().map_or(world, |after| &after.start));
             match after {
@@ -1245,9 +1310,11 @@ impl Lockstep {
         None
     }
 
-    /// Whether a patch falls due by tick `tick`, which a run of it on predicted inputs left out:
-    /// only ticks run on both peers' inputs apply patches. The host's come with its inputs, but a
-    /// joiner's catch-up to its host's patches falls due at the host's world's tick alone.
+    /// Whether a patch falls due by tick `tick`, which a run of the tick on predicted inputs left
+    /// out.
+    ///
+    /// Only ticks run on both peers' inputs apply patches. The host's patches come with its inputs.
+    /// A joiner's catch-up to its host's patches falls due only at the host's world's tick.
     fn patch_due(&self, tick: u64) -> bool {
         #[cfg(feature = "dev")]
         return self.patches.due.iter().any(|&(_, at)| at <= tick);
@@ -1258,9 +1325,10 @@ impl Lockstep {
         }
     }
 
-    /// The world as the first tick run on predicted inputs started: the world after the last
-    /// final tick, which no rollback takes back. `None` while no tick runs on predictions: the
-    /// world as it stands is final.
+    /// The world as the first tick run on predicted inputs started.
+    ///
+    /// That is the world after the last final tick, which no rollback takes back. `None` while no
+    /// tick runs on predictions, because then the world as it stands is final.
     pub(crate) fn final_world(&self) -> Option<&World> {
         let (_, first) = self.predicted.first_key_value()?;
         Some(&first.start)
@@ -1275,7 +1343,7 @@ impl Lockstep {
         &self.predicted[&tick].start
     }
 
-    /// Counts a rollback from tick `from` to `next`; the ticks between rerun.
+    /// Counts a rollback from tick `from` to `next`. The ticks between rerun.
     pub(crate) fn rolled_back(&mut self, from: u64, next: u64) {
         let ticks = next - from;
         let [rollbacks, again, most] = &mut self.rolled;
@@ -1285,10 +1353,12 @@ impl Lockstep {
         debug!(tick = from, ticks, "Rolled back");
     }
 
-    /// Logs, as the run ends: the link's traffic ([`Link::ended`]); if the other peer joined, the
-    /// least and most its delay or window were, ticks that waited for the other's inputs and the
-    /// stalls ([`Stalls`]) (`net.delay`); in a rollback session, rollbacks, ticks run again and the
-    /// most at once (`net.rollback`).
+    /// Logs the session's numbers as the run ends.
+    ///
+    /// - The link's traffic ([`Link::ended`]).
+    /// - If the other peer joined (`net.delay`): the least and most its delay or window were, ticks
+    ///   that waited for the other's inputs, and the stalls ([`Stalls`]).
+    /// - In a rollback session (`net.rollback`): rollbacks, ticks run again and the most at once.
     pub(crate) fn ended(&self) {
         if let Some(link) = &self.link {
             link.ended("the other peer");
@@ -1323,8 +1393,9 @@ impl Lockstep {
         );
     }
 
-    /// Tick `tick` has run, once, on both peers' inputs, leaving `world`: lets go of its predicted
-    /// runs and ends it ([`finish`](Self::finish)).
+    /// Ends tick `tick` once it has run on both peers' inputs, leaving `world`.
+    ///
+    /// Lets go of its predicted runs and ends it ([`finish`](Self::finish)).
     pub(crate) fn end_tick(&mut self, tick: u64, world: &World) {
         if let Some(predicted) = self.predicted.remove(&tick) {
             self.spares.push(predicted.start);
@@ -1332,8 +1403,9 @@ impl Lockstep {
         self.finish(tick, world);
     }
 
-    /// Puts the kept and predicted worlds among the spares: the world the peers go on from
-    /// replaces them.
+    /// Puts the kept and predicted worlds among the spares.
+    ///
+    /// The world the peers go on from replaces them.
     fn release(&mut self) {
         let kept = mem::take(&mut self.worlds).into_values();
         self.spares.extend(kept);
@@ -1356,9 +1428,10 @@ impl Lockstep {
         }
     }
 
-    /// Takes `packet` from the other peer, come at `now`, once the link counts: its times, its
-    /// distance in ticks, how far it has this peer's inputs, and its own for each tick not yet
-    /// whole. Loses the peer for an invalid one.
+    /// Takes `packet` from the other peer, come at `now`, once the link counts.
+    ///
+    /// The packet gives its times, its distance in ticks, how far it has this peer's inputs, and
+    /// its own inputs for each tick not yet whole. Loses the peer for an invalid packet.
     fn read_packet(&mut self, packet: &[u8], now: Instant) {
         if !self.link.as_ref().is_some_and(|link| link.joined) {
             return;
@@ -1369,8 +1442,9 @@ impl Lockstep {
         self.came_whole();
     }
 
-    /// Reads `packet`'s lines. Fails at an invalid one, or at inputs past [`AHEAD`]; those before
-    /// are taken.
+    /// Reads `packet`'s lines.
+    ///
+    /// Fails at an invalid line, or at inputs past [`AHEAD`]. The lines before are taken.
     pub(super) fn read_ticks(&mut self, packet: &[u8], now: Instant) -> Option<()> {
         let mut lines = std::str::from_utf8(packet).ok()?.lines();
         let mut words = lines.next()?.strip_prefix("a ")?.split(' ');
@@ -1387,7 +1461,8 @@ impl Lockstep {
         }
         if let Some(link) = &mut self.link {
             link.timed(clock, echo.zip(held), now);
-            // Each count is ticks ahead plus the way's: the difference is twice the ticks ahead.
+            // Each count is the ticks ahead plus the way's ticks. So the difference is twice the
+            // ticks ahead.
             let ours = self.next as i64 - next as i64;
             link.past = Some(ours);
             if let Some(theirs) = past {
@@ -1404,7 +1479,7 @@ impl Lockstep {
         let mut near = true;
         read_batches(lines, |tick, commands| {
             near &= tick < whole + AHEAD;
-            // Came before, or whole on the stream: the same either way.
+            // Inputs that came before, or whole on the stream, are the same either way.
             if tick >= whole && near {
                 let inputs = theirs.entry(tick).or_default();
                 if !inputs.whole {
@@ -1420,11 +1495,13 @@ impl Lockstep {
     }
 
     /// Sends the other peer this peer's packets, once there is one and it has said where its
-    /// packets come from. Each starts with how far this peer has the other's inputs, its next tick,
+    /// packets come from.
+    ///
+    /// Each packet starts with a header: how far this peer has the other's inputs, its next tick,
     /// how far past the other's it was as the other's latest packet came, and the times
-    /// ([`Link::write_times`]); then this peer's inputs not sent on the stream, oldest first, from
-    /// the first tick the other hasn't said it has: as many to a packet as fit
-    /// [`MAX_PACKET_TEXT`], a tick's in one.
+    /// ([`Link::write_times`]). Then come this peer's inputs not sent on the stream, oldest first,
+    /// from the first tick the other hasn't said it has. As many go to a packet as fit
+    /// [`MAX_PACKET_TEXT`], and a tick's inputs go in one packet.
     fn send_packets(&mut self) {
         if self.from.is_none() {
             return;
@@ -1452,7 +1529,7 @@ impl Lockstep {
             }
             packet.push_str(lines);
         }
-        // The last, or the header alone: it says how far this peer has the other's inputs.
+        // The last packet, or only the header. It says how far this peer has the other's inputs.
         link.send_packet(packet.as_bytes());
         link.sent = Some(now);
     }
@@ -1464,8 +1541,9 @@ impl Lockstep {
         }
     }
 
-    /// Loses the other peer for `why`: the host plays on alone, the joiner waits for its host's
-    /// world again.
+    /// Loses the other peer for `why`.
+    ///
+    /// The host plays on alone. The joiner waits for its host's world again.
     pub(crate) fn lose(&mut self, why: &str) {
         if self.link.is_some() {
             warn!(code = "net.lost", "Lost the lockstep peer: {why}");
@@ -1485,7 +1563,7 @@ impl Lockstep {
         self.parted = false;
         self.theirs.clear();
         self.hashes = Default::default();
-        // Their memory too: a host may play on alone, its predicted ticks standing as run.
+        // Their memory too. A host may play on alone, with its predicted ticks standing as run.
         self.worlds.clear();
         self.spares.clear();
         self.predicted.clear();
@@ -1497,18 +1575,22 @@ impl Lockstep {
 
 #[cfg(feature = "dev")]
 impl Lockstep {
-    /// Offers `gg run`'s next patch, `table`; its ticket gets the result from
-    /// [`done`](Self::done). The host applies it before the tick its next inputs go out for, which
-    /// neither peer has run, and tells its joiner among those inputs. A joiner applies it as its
-    /// host says, or before the first tick of its host's world if the host had applied it.
+    /// Offers `gg run`'s next patch, `table`. Its ticket gets the result from
+    /// [`done`](Self::done).
+    ///
+    /// The host applies it before the tick its next inputs go out for, which neither peer has run.
+    /// It tells its joiner among those inputs. A joiner applies it when its host says, or before
+    /// the first tick of its host's world if the host had applied it.
     pub(crate) fn offer_patch(&mut self, table: subsecond::JumpTable) -> Ticket {
         self.offer_got(table, None)
     }
 
-    /// Offers `gg run`'s next patch, `table`, to restart in place with, its snapshot written at
-    /// `snapshot`, like [`offer_patch`](Self::offer_patch): numbered alike, it falls due before
-    /// the tick the host picks, on both peers ([`take_restart`](Self::take_restart)). Only a
-    /// lockstep peer's: a rollback peer may have run past that tick on predictions.
+    /// Offers `gg run`'s next patch, `table`, to restart in place with, like
+    /// [`offer_patch`](Self::offer_patch).
+    ///
+    /// Its snapshot is written at `snapshot`. It's numbered alike, and falls due before the tick
+    /// the host picks, on both peers ([`take_restart`](Self::take_restart)). Only a lockstep peer
+    /// offers one, because a rollback peer may have run past that tick on predictions.
     pub(crate) fn offer_restart(
         &mut self,
         table: subsecond::JumpTable,
@@ -1532,12 +1614,13 @@ impl Lockstep {
         ticket
     }
 
-    /// The restart in place due before tick `tick`, once [`ready`](Self::ready) for it, if one
-    /// is: the patches due before it, of which one at least restarts. It applies the last of
-    /// them, which holds every one before it, so a later patch after a restart restarts too, as
-    /// its layouts are the restart's. The others are answered as applied, as
-    /// [`due_patches`](Self::due_patches) answers held ones. The restart's own ticket is answered
-    /// by the restart, once done.
+    /// The restart in place due before tick `tick`, if one is, once [`ready`](Self::ready) for it.
+    ///
+    /// It's due if at least one of the patches due before the tick restarts. It applies the last of
+    /// them, which holds every one before it. So a later patch after a restart restarts too,
+    /// because its layouts are the restart's. The others are answered as applied, like
+    /// [`due_patches`](Self::due_patches) answers held ones. The restart answers its own ticket,
+    /// once done.
     pub(crate) fn take_restart(&mut self, tick: u64) -> Option<DueRestart> {
         let patches = &mut self.patches;
         let due = patches.due.iter();
@@ -1567,16 +1650,21 @@ impl Lockstep {
         })
     }
 
-    /// As a restart in place tears the layers down, before its patch applies: drops the world
-    /// copies, kept and predicted, and the spares they reuse, which the old code laid out. No
-    /// value it laid out may reach the patch's code (subsecond's rule). A desync on a tick whose
-    /// copy went can't name its field (`net.desync_unnamed`).
+    /// Drops the world copies as a restart in place tears the layers down, before its patch
+    /// applies.
     ///
-    /// The rest stays, as no game type lays it out: inputs, held and offered, are text, or edits
-    /// and scene saves, the engine's types; hashes are numbers; results are the engine's; the
-    /// link, the patches' tables and the asset names are the engine's too. Layers' queued
-    /// commands went with the layers, unsent: a few frames of this peer's own input, lost alike
-    /// for no tick.
+    /// It drops the copies, kept and predicted, and the spares they reuse, because the old code
+    /// laid them out. No value the old code laid out may reach the patch's code (subsecond's rule).
+    /// A desync on a tick whose copy went can't name its field (`net.desync_unnamed`).
+    ///
+    /// The rest stays, because no game type lays it out:
+    ///
+    /// - Inputs, held and offered, are text, or edits and scene saves, the engine's types.
+    /// - Hashes are numbers, and results are the engine's.
+    /// - The link, the patches' tables and the asset names are the engine's too.
+    ///
+    /// Layers' queued commands went with the layers, unsent. They're a few frames of this peer's
+    /// own input, lost alike for no tick.
     pub(crate) fn tear_down(&mut self) {
         self.worlds.clear();
         self.spares = Vec::new();
@@ -1584,7 +1672,9 @@ impl Lockstep {
     }
 
     /// The host's: writes into `text` an `n` line for each asset `world` added since it last told
-    /// its joiner, with its name, and notes them told.
+    /// its joiner.
+    ///
+    /// Each line gives the asset's name. Then it notes them told.
     fn write_names(&mut self, text: &mut String, world: &World) {
         if !self.hosts() {
             return;
@@ -1597,12 +1687,13 @@ impl Lockstep {
         self.named = world.assets().counts();
     }
 
-    /// As a restart in place is about to tear `world` down, its world as the tick before left it.
-    /// The host sends its joiner the names of the assets it added since its last inputs went out,
-    /// as an edit offered meanwhile that names one goes out after the restart, and the restored
-    /// counts can't tell which those were. A joiner keeps the names its host gave it
-    /// (`given`, by path) for the restored context to take again, as a name given for an asset
-    /// not yet loaded isn't in its snapshot.
+    /// Carries asset names across a restart in place that is about to tear `world` down.
+    ///
+    /// `world` is as the tick before left it. The host sends its joiner the names of the assets it
+    /// added since its last inputs went out. It must, because an edit offered meanwhile that names
+    /// one goes out after the restart, and the restored counts can't tell which those were. A
+    /// joiner keeps the names its host gave it (`given`, by path) for the restored context to take
+    /// again. It must, because a name given for an asset not yet loaded isn't in its snapshot.
     pub(crate) fn tearing_down(&mut self, world: &World, given: Vec<(Arc<str>, Arc<str>)>) {
         if self.hosts() {
             if self.from.is_none() {
@@ -1619,11 +1710,13 @@ impl Lockstep {
         }
     }
 
-    /// As a restart in place restored, `layers` its layers' names now, from the bottom up, and
-    /// `assets` the counts the world's assets restored to: a joiner that loses its host rejoins as
-    /// the layers are now, and the host tells its joiner the names of assets added from then on.
-    /// It told those before as the restart began ([`tearing_down`](Self::tearing_down)), and the
-    /// joiner took them again from its snapshot and what it kept.
+    /// Takes the layers and asset counts a restart in place restored to.
+    ///
+    /// `layers` is its layers' names now, from the bottom up. `assets` is the counts the world's
+    /// assets restored to. A joiner that loses its host rejoins as the layers are now. The host
+    /// tells its joiner the names of assets added from then on. It told those before as the
+    /// restart began ([`tearing_down`](Self::tearing_down)). The joiner took them again from its
+    /// snapshot and what it kept.
     pub(crate) fn restarted(&mut self, layers: &[&str], assets: Counts) {
         self.layers = layers.join(" ");
         if self.hosts() {
@@ -1631,8 +1724,9 @@ impl Lockstep {
         }
     }
 
-    /// Moves the patches due before tick `tick` into `merged`, in turn; earlier patches not yet
-    /// applied are answered as applied, since the later one holds them.
+    /// Moves the patches due before tick `tick` into `merged`, in turn.
+    ///
+    /// Earlier patches not yet applied are answered as applied, because the later one holds them.
     fn due_patches(&mut self, tick: u64, merged: &mut Merged) {
         let patches = &mut self.patches;
         while let Some(&(number, at)) = patches.due.first()

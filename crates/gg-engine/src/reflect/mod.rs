@@ -26,8 +26,8 @@ pub use crate::ecs::Digest;
 use crate::{Entity, Font, Model, Prefab, Texture};
 pub(crate) use path::{Resolved, reach, reach_mut, resolve};
 
-/// A type's, field's or variant's name. Borrowed for Rust's types; owned when read from text,
-/// copied or declared by Luau scripts.
+/// A type's, field's or variant's name. It is borrowed for Rust's types, and owned when read from
+/// text, copied or declared by Luau scripts.
 pub type Ident = Cow<'static, str>;
 
 /// A value of a reflected type, without its Rust type. The field's [`Type`] says which variant.
@@ -44,7 +44,7 @@ pub enum Value {
     Vec2(Vec2),
     Vec3(Vec3),
     Vec4(Vec4),
-    /// Kept apart from `Vec3`, as `F64` is from `F32`: an entity's translation keeps its
+    /// Kept apart from `Vec3`, like `F64` from `F32`, so an entity's translation keeps its
     /// precision far from the origin.
     DVec3(DVec3),
     /// A unit quaternion.
@@ -52,11 +52,11 @@ pub enum Value {
     /// The entity's handle in this process. Scenes, recordings, the tool API and replication map
     /// it to its persistent ID where values cross into them.
     Entity(Entity),
-    /// Only the renderer hands out texture handles, so no value makes an index shaders sample
-    /// unchecked. Where values cross out of the process (scenes, recordings, snapshots, the tool
-    /// API) the world's [assets](crate::App::root) map it to an asset ID, else a path.
+    /// Only the renderer hands out texture handles, so no value makes an index that shaders
+    /// sample unchecked. Where values cross out of the process (scenes, recordings, snapshots, the
+    /// tool API), the world's [assets](crate::App::root) map it to an asset ID, or else a path.
     Texture(Texture),
-    /// Only adding a model hands out its handle. Named like a texture where values cross out.
+    /// Only adding a model hands out its handle. Where values cross out, it's named like a texture.
     Model(Model),
     /// Only adding a font hands out its handle. Named like a texture.
     Font(Font),
@@ -69,9 +69,10 @@ pub enum Value {
     Struct(Vec<(Ident, Value)>),
     /// An enum's variant by name, with its fields as a struct's.
     Variant(Ident, Vec<(Ident, Value)>),
-    /// What reflection doesn't read, such as a [`MeshDraw`](crate::MeshDraw). An opaque field
-    /// reads as this, and set to it keeps what it has, so a value read whole sets back whole.
-    /// Anywhere else it's `reflect.wrong_kind`.
+    /// What reflection doesn't read, such as a [`MeshDraw`](crate::MeshDraw).
+    ///
+    /// An opaque field reads as this. Set to this, an opaque field keeps what it has, so a value
+    /// read whole sets back whole. Anywhere else, this value is `reflect.wrong_kind`.
     Opaque,
 }
 
@@ -79,8 +80,8 @@ pub enum Value {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Type {
     Bool,
-    /// An integer of `bits`, 8 to 64. None varies by platform, so values mean the same wherever
-    /// saved or sent.
+    /// An integer of `bits`, 8 to 64. No integer's size varies by platform, so values mean the
+    /// same wherever they're saved or sent.
     Int {
         bits: u8,
         signed: bool,
@@ -94,12 +95,12 @@ pub enum Type {
     DVec3,
     Quat,
     Entity,
-    /// Named by its path. No default, so a field that may show none, as a sprite's does, holds an
-    /// `Option`.
+    /// Named by its path. It has no default, so a field that may show none, like a sprite's, holds
+    /// an `Option`.
     Texture,
     /// Named like a texture. No default.
     Model,
-    /// Named like a texture. No default: a field that may name none, as a text's does for the
+    /// Named like a texture. It has no default: a field that may name none, like a text's for the
     /// engine's font, holds an `Option`.
     Font,
     /// Named like a texture. No default.
@@ -116,7 +117,7 @@ pub enum Type {
 
 impl Type {
     /// Whether values of the type are an opaque field's or type's. Reading one gives
-    /// [`Value::Opaque`]; only that sets one, keeping it.
+    /// [`Value::Opaque`], and only that value sets one, keeping what it holds.
     pub fn is_opaque(&self, types: &Types) -> bool {
         match self {
             Self::Opaque => true,
@@ -155,14 +156,16 @@ pub enum Shape {
 /// A field of a struct or enum variant.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    /// Its identifier, or its tuple index such as `0`: what paths and values name it by.
+    /// Its identifier, or its tuple index such as `0`: the name paths and values use for it.
     pub name: Ident,
     pub ty: Type,
     pub meta: Meta,
-    /// What it is unless something says otherwise, as in a component added: its description's
-    /// (`#[reflect(default = ..)]`), else its type's under its bounds, as
-    /// [`Types::field_default`] makes it. The field's, not its [`Meta`]'s, which reaches its parts
-    /// and elements: a vector's default isn't its components'.
+    /// What the field is unless something says otherwise, as in a component added.
+    ///
+    /// It is the description's default (`#[reflect(default = ..)]`), or else its type's default
+    /// under its bounds, as [`Types::field_default`] makes it. It belongs to the field, not its
+    /// [`Meta`], because the meta reaches the field's parts and elements too: a vector's default
+    /// isn't its components'.
     pub default: Option<Value>,
 }
 
@@ -187,9 +190,10 @@ pub struct Meta {
     pub doc: Cow<'static, str>,
 }
 
-/// A field's `min` or `max` as written. Integers stay apart from floats to compare exactly. An
-/// `f32` or vector component compares with it rounded to `f32`, so `max = 0.1` takes `0.1f32`, a
-/// little more than 0.1.
+/// A field's `min` or `max` as written.
+///
+/// Integers stay apart from floats so they compare exactly. An `f32` or vector component compares
+/// with the bound rounded to `f32`, so `max = 0.1` means `0.1f32`, a little more than 0.1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Bound {
     Int(i128),
@@ -238,7 +242,7 @@ pub enum Show {
 #[derive(Clone, Default)]
 pub struct Types {
     entries: Vec<Entry>,
-    /// Looked up, never iterated, as is `by_type`.
+    /// Looked up, never iterated, like `by_type`.
     by_name: HashMap<Ident, TypeIndex>,
     by_type: HashMap<TypeId, TypeIndex>,
 }
@@ -252,14 +256,20 @@ struct Entry {
 }
 
 impl Types {
-    /// Describes `T`, a struct or enum, under `name`, returning a [`Type::Named`]. Called by
-    /// [`Reflect::describe`]. `describe` describes its fields or variants and their types. A type
-    /// already described isn't again, so a recursive type, such as
+    /// Describes `T`, a struct or enum, under `name`, returning a [`Type::Named`].
+    ///
+    /// [`Reflect::describe`] calls it. `describe` describes `T`'s fields or variants and their
+    /// types. A type already described isn't described again, so a recursive type, such as
     /// `struct Node { kids: Vec<Node> }`, describes itself once.
     ///
-    /// Fails with `reflect.name_taken` if another type has `name`; with `reflect.bad_default` if a
-    /// field's [`default`](Field::default) is outside its bounds or opaque; and as `describe`
-    /// does. Either way the types are left as they were, without `T` or any type described since.
+    /// Fails with:
+    ///
+    /// - `reflect.name_taken` if another type has `name`.
+    /// - `reflect.bad_default` if a field's [`default`](Field::default) is outside its bounds or
+    ///   opaque.
+    /// - What `describe` fails with.
+    ///
+    /// On any failure the types are left as they were, without `T` or any type described since.
     pub fn add<T: ?Sized + 'static>(
         &mut self,
         name: Ident,
@@ -281,7 +291,7 @@ impl Types {
                 ),
             ));
         }
-        // Reserved first, so the fields' types find it and undoing it undoes everything after.
+        // Reserved first, so the fields' types find it, and undoing it undoes everything after.
         let index = TypeIndex(u32::try_from(self.entries.len()).expect("fewer than 2^32 types"));
         self.entries.push(Entry {
             info: TypeInfo {
@@ -294,8 +304,8 @@ impl Types {
         });
         self.by_name.insert(name, index);
         self.by_type.insert(type_id, index);
-        // Every type described since too, now each has its shape: a default holding this type,
-        // in a type it holds, was checked against its placeholder.
+        // Checks every type described since too, now that each has its shape. A default holding
+        // this type, in a type it holds, was checked against its placeholder.
         let described = describe(self).and_then(|shape| {
             self.entries[index.0 as usize].info.shape = shape;
             let len = self.entries.len() as u32;
@@ -317,7 +327,7 @@ impl Types {
     }
 
     /// Checks the defaults of `index`'s fields, and its variants', against their bounds like
-    /// [`check`]. An opaque one is refused: what's opaque is kept, not made.
+    /// [`check`]. An opaque default is refused: what's opaque is kept, not made.
     fn check_defaults(&self, index: TypeIndex) -> Result<()> {
         let info = self.info(index);
         // The fields of the struct, or of its variant `variant`.
@@ -360,49 +370,52 @@ impl Types {
         }
     }
 
-    /// The default of a value of `ty` in a field of hints `meta`, of which only the bounds count,
-    /// for its numbers, vectors' components and elements. [`Meta::default`] gives none. A:
+    /// The default of a value of `ty` in a field of hints `meta`.
     ///
-    /// - number is 0, or the bound nearest 0 if 0 is outside them, rounded to an integer of its
-    ///   type inside them, or for an `f32` to the `f32` it's compared with;
-    /// - bool is false; quaternion the identity; string empty; option `None`; list empty;
-    /// - array is that many of its element's default;
-    /// - struct is each field's [`field_default`](Self::field_default);
-    /// - enum is its first variant's, as [`variant_default`](Self::variant_default);
-    /// - opaque value is [`Value::Opaque`], which keeps what a component's
+    /// Only the bounds of `meta` count, for the value's numbers, vectors' components and elements.
+    /// [`Meta::default`] gives none. The default of:
+    ///
+    /// - a number is 0, or the bound nearest 0 if 0 is outside the bounds. It is rounded to an
+    ///   integer of its type inside the bounds, or for an `f32` to the `f32` it's compared with.
+    /// - a bool is false, and of a quaternion the identity. A string or list defaults to empty,
+    ///   and an option to `None`.
+    /// - an array is that many of its element's default.
+    /// - a struct is each field's [`field_default`](Self::field_default).
+    /// - an enum is its first variant's, as [`variant_default`](Self::variant_default) makes it.
+    /// - an opaque value is [`Value::Opaque`], which keeps what a component's
     ///   [`base`](crate::Component::base) gives.
     ///
     /// Fails with `reflect.no_default` for:
     ///
-    /// - an entity: there's none to name;
-    /// - a number whose bounds leave none of its type between them;
-    /// - an enum without variants;
+    /// - an entity: there's none to name.
+    /// - a number whose bounds leave none of its type between them.
+    /// - an enum without variants.
     /// - a type whose default holds one of its own without end. Only a hand-written description
-    ///   gives one: a derived type holds itself only in an option or a list.
+    ///   gives one, because a derived type holds itself only in an option or a list.
     ///
-    /// The path to where it failed leads the message.
+    /// The message opens with the path to where it failed.
     pub fn default_value(&self, ty: &Type, meta: &Meta) -> Result<Value> {
         self.default_inside(ty, meta, &mut Vec::new())
     }
 
-    /// The default of `field`: its description's, else its type's under its bounds. Fails like
+    /// The default of `field`: its description's, or else its type's under its bounds. Fails like
     /// [`default_value`](Self::default_value).
     pub fn field_default(&self, field: &Field) -> Result<Value> {
         self.field_inside(field, &mut Vec::new())
     }
 
-    /// `variant` with each field's [`field_default`](Self::field_default), as switching an enum to
-    /// it makes it. Fails like `field_default`, at the failing field.
+    /// `variant` with each field's [`field_default`](Self::field_default), the value switching an
+    /// enum to `variant` makes. Fails like `field_default`, at the failing field.
     pub fn variant_default(&self, variant: &Variant) -> Result<Value> {
         self.variant_inside(variant, &mut Vec::new())
     }
 
-    /// [`default_value`](Self::default_value) inside the defaults of `named`, outside in: a cycle
-    /// is found as a type already held, not by depth.
+    /// [`default_value`](Self::default_value) inside the defaults of `named`, from the outside in.
+    /// A cycle is found as a type already held, not by depth.
     fn default_inside(&self, ty: &Type, meta: &Meta, named: &mut Vec<TypeIndex>) -> Result<Value> {
         let none = || no_number(self, ty, meta);
-        // Finite, as `check` takes only finite numbers: a bound beyond `f32`'s range rounds to
-        // infinity.
+        // Finite, because `check` takes only finite numbers: a bound beyond `f32`'s range rounds
+        // to infinity.
         let component = || {
             let x = nearest_zero(meta, Bound::as_f32, Bound::as_f32);
             x.filter(|x| x.is_finite()).ok_or_else(none)
@@ -543,11 +556,13 @@ impl Types {
 
     #[cfg(feature = "dev")]
     /// Types another process described, as the tool API's `types` gives them: name and doc, in
-    /// order. Opaque until [`info_mut`](Self::info_mut) gives each its shape, whose
-    /// [`Type::Named`]s [`find`](Self::find) finds among them. Values are read, drawn and written
-    /// by them, though no Rust type is any of them. A repeated name is skipped.
+    /// order.
+    ///
+    /// Each is opaque until [`info_mut`](Self::info_mut) gives it its shape. [`find`](Self::find)
+    /// finds the shape's [`Type::Named`]s among them. Values are read, drawn and written by these
+    /// types, though no Rust type is any of them. A repeated name is skipped.
     pub(crate) fn described(names: impl IntoIterator<Item = (Ident, Cow<'static, str>)>) -> Self {
-        /// Stands for the Rust type of each, of which there's none.
+        /// Stands in for each one's Rust type, because none of them has one.
         struct Described;
 
         let mut types = Self::default();
@@ -576,8 +591,8 @@ impl Types {
         &mut self.entries[index.0 as usize].info
     }
 
-    /// Describes `info`, a script's struct, which no Rust type is. The caller has checked no type
-    /// has its name.
+    /// Describes `info`, a script's struct. No Rust type is that struct. The caller has checked
+    /// that no type has its name.
     pub(crate) fn declare(&mut self, info: TypeInfo) -> TypeIndex {
         debug_assert!(
             !self.by_name.contains_key(&info.name),
@@ -593,8 +608,8 @@ impl Types {
         index
     }
 
-    /// Describes the struct a script declared at `index` again, its fields changed. The caller has
-    /// checked `info` has its name.
+    /// Describes the struct a script declared at `index` again, with its fields changed. The
+    /// caller has checked that `info` has its name.
     pub(crate) fn redeclare(&mut self, index: TypeIndex, info: TypeInfo) {
         let entry = &mut self.entries[index.0 as usize];
         debug_assert!(
@@ -643,7 +658,7 @@ impl Types {
     }
 }
 
-/// Stands for the Rust type of each type a script declares, of which there's none.
+/// Stands in for the Rust type of each type a script declares, because none has one.
 struct Declared;
 
 /// A type reflection reads and sets without its Rust type: it describes itself to [`Types`].
@@ -653,25 +668,25 @@ struct Declared;
 /// Hints in `#[reflect(...)]`:
 ///
 /// - On a type:
-///   - `name = "..."` replaces its identifier, as two types of one name need.
-///   - `opaque`, on a `Clone` type, keeps its values unread, as for a handle no value may make.
+///   - `name = "..."` replaces its identifier. Two types of one name need it.
+///   - `opaque`, on a `Clone` type, keeps its values unread, such as a handle no value may make.
 /// - On a field:
 ///   - `min = ..`, `max = ..` bound its numbers and its vectors' components, in its own unit,
 ///     such as radians. A value outside them is refused.
 ///   - `default = ..` is its [`default`](Field::default): an expression of its type in its own
-///     unit, run as the type registers. Its bounds must take it, and a field of a type opaque as
-///     a whole takes none (`reflect.bad_default`). Without it, its type's under its bounds,
-///     per [`Types::default_value`].
+///     unit, run as the type registers. Its bounds must take it. A field of a type opaque as a
+///     whole takes none (`reflect.bad_default`). Without it, the default is its type's under its
+///     bounds, per [`Types::default_value`].
 ///   - `degrees` shows an `f32` of radians, or radians a second, in degrees.
 ///   - `color` shows a `Vec3` or `Vec4` as a linear color, alpha not multiplied in.
 ///   - `opaque` keeps a field of a `Clone` type that isn't reflected. It reads as
 ///     [`Value::Opaque`] and takes no other hint.
 ///   - `hashed_when_set`, beside `default = ..`, on a component's own integer or bool field: the
-///     world's hash reads it, after its index, only while it isn't its default. A field added to
-///     a component then leaves the hash of a world that doesn't set it unchanged, as a reference
-///     hash checks. The derive refuses it elsewhere: in a nested type, a field left out can't
-///     be told from the words that follow, as a list's; and a float's default compares equal to
-///     its other zero (0.0 to -0.0), which the hash tells apart.
+///     world's hash reads the field, after its index, only while it isn't its default. A field
+///     added to a component then leaves unchanged the hash of a world that doesn't set it, as a
+///     reference hash checks. The derive refuses the hint elsewhere. In a nested type, a field
+///     left out can't be told from the words that follow, as in a list's. A float's default
+///     compares equal to its other zero (0.0 to -0.0), and the hash tells those apart.
 ///
 /// Each hint is given once. A variant takes none, nor does a field of an opaque type.
 ///
@@ -712,8 +727,8 @@ struct Declared;
 /// struct Speed(#[reflect(default = 1)] f32);
 /// ```
 ///
-/// Implemented by hand, `describe` calls [`Types::add`] for its own type (a struct or enum) only,
-/// and the rest keep to its description:
+/// Implemented by hand, `describe` calls [`Types::add`] only for its own type, a struct or enum.
+/// The other methods keep to its description:
 ///
 /// - `with_value` checks the value's kinds, fields and variants, and makes it whole before
 ///   anything changes, keeping what's opaque.
@@ -740,43 +755,45 @@ pub trait Reflect: std::any::Any + Send + Sync + Swap {
     where
         Self: Sized;
 
-    /// One like this with `value`'s parts, keeping its own opaque ones. A list's are kept by
-    /// element:
+    /// One like this with `value`'s parts, keeping its own opaque ones.
     ///
-    /// - Set to a list of another length, the elements alike (by value) at its start and end keep
-    ///   their own, so an element taken out or put in moves no other's to the wrong one.
-    /// - Set to a list of the same length, each keeps its place's.
+    /// A list keeps its opaque parts by element:
     ///
-    /// Only values tell elements apart: no set says which it took out, moved or changed. So
-    /// swapped elements of a same-length list trade what's opaque; elements alike keep theirs
-    /// first to last; and an element taken out in the same set as one after it changes (`[a, b,
-    /// c]` set to `[a, c2]`) leaves its own to the changed one, whose own is gone.
+    /// - Set to a list of another length, the elements alike by value at its start and end keep
+    ///   their own. So an element taken out or put in moves no other element's to the wrong one.
+    /// - Set to a list of the same length, each element keeps that of the element in its place.
     ///
-    /// A variant switched to, an option's value that was `None`, and a list's new elements are
-    /// made by [`from_value`](Self::from_value): the opaque state of the variant left or the
-    /// element taken out is gone. An operation's undo restores it from the component it keeps.
+    /// Only values tell elements apart: no set says which elements it took out, moved or changed.
+    /// So swapped elements of a same-length list trade what's opaque. Elements alike keep theirs
+    /// first to last. An element taken out in the same set as one after it changes (`[a, b,
+    /// c]` set to `[a, c2]`) leaves its own to the changed one, and the changed one's own is gone.
+    ///
+    /// [`from_value`](Self::from_value) makes a variant switched to, an option's value that was
+    /// `None`, and a list's new elements. The opaque state of the variant left or the element
+    /// taken out is gone. An operation's undo restores it from the component it keeps.
     ///
     /// Fails, at the failing part, with:
     ///
-    /// - `reflect.wrong_kind`: a value of another kind;
-    /// - `reflect.out_of_range`: an integer that doesn't fit;
-    /// - `reflect.not_normalized`: a quaternion that isn't a unit;
+    /// - `reflect.wrong_kind`: a value of another kind.
+    /// - `reflect.out_of_range`: an integer that doesn't fit.
+    /// - `reflect.not_normalized`: a quaternion that isn't a unit.
     /// - `reflect.missing_field`, `reflect.no_field`, `reflect.duplicate_field`: a struct's
-    ///   fields aren't each given once;
-    /// - `reflect.no_variant`: a variant the enum hasn't;
-    /// - `reflect.wrong_length`: an array's elements;
+    ///   fields aren't each given once.
+    /// - `reflect.no_variant`: a variant the enum doesn't have.
+    /// - `reflect.wrong_length`: an array's elements.
     /// - `reflect.opaque`: something opaque set to anything but [`Value::Opaque`].
     fn with_value(&self, value: &Value) -> Result<Self>
     where
         Self: Sized;
 
-    /// Sets this to [`with_value`](Self::with_value)'s result, all or nothing. Fields' bounds are
-    /// [`World::set_field`](crate::World::set_field)'s to check.
+    /// Sets this to [`with_value`](Self::with_value)'s result, all or nothing. Checking fields'
+    /// bounds is [`World::set_field`](crate::World::set_field)'s job.
     fn set_value(&mut self, value: &Value) -> Result<()>;
 
     /// Its part `index`: a struct's field, a vector's component, or a list's or array's element.
-    /// `None` past its parts, for what's opaque, and for enums, options and quaternions, which are
-    /// set whole.
+    ///
+    /// Returns `None` past its parts, for what's opaque, and for enums, options and quaternions,
+    /// because those are set whole.
     fn part(&self, index: u32) -> Option<&dyn Reflect>;
 
     /// [`part`](Self::part), to change.
@@ -791,22 +808,24 @@ pub trait Reflect: std::any::Any + Send + Sync + Swap {
     /// - An option, list and string go with what tells where they end, so values moved from one
     ///   field to the next give another hash.
     ///
-    /// By hand, write its parts' digests as `to_value` reads them, and a variant's index as a
-    /// `u32`: `<u32 as Reflect>::digest(&index, to)`.
+    /// Implemented by hand, it writes its parts' digests as `to_value` reads them, and a variant's
+    /// index as a `u32`: `<u32 as Reflect>::digest(&index, to)`.
     fn digest(&self, to: &mut Digest<'_>);
 
-    /// Calls `each` with each entity it holds, to change: those [`to_value`](Self::to_value) reads
-    /// as [`Value::Entity`], in its order. Code repoints references this way, as a duplicate
-    /// points its copies' at each other. Unlike setting a value again, every other bit stays and
-    /// nothing is re-checked, so what code stored that a set would refuse survives.
+    /// Calls `each` with each entity it holds, to change.
+    ///
+    /// The entities are those [`to_value`](Self::to_value) reads as [`Value::Entity`], in its
+    /// order. Code repoints references this way, as a duplicate points its copies' references at
+    /// each other. Unlike setting a value again, every other bit stays and nothing is re-checked.
+    /// So what code stored that a set would refuse survives.
     fn entities_mut(&mut self, each: &mut dyn FnMut(&mut Entity));
 }
 
-/// Swaps a value with another of its type through `dyn Reflect`, which no generic swap reaches:
-/// an operation's undo puts a field back whole, opaque state too. Every type has it.
+/// Swaps a value with another of its type through `dyn Reflect`, which no generic swap reaches.
+/// An operation's undo uses it to put a field back whole, opaque state too. Every type has it.
 #[doc(hidden)]
 pub trait Swap {
-    /// Swaps this with `other` if it's of this type. Returns whether it was.
+    /// Swaps this with `other` if `other` is of this type. Returns whether it was.
     fn swap_reflected(&mut self, other: &mut dyn std::any::Any) -> bool;
 }
 
@@ -863,7 +882,7 @@ pub fn pick<'v, const N: usize>(
     Ok(found.map(|value| value.expect("every field is found")))
 }
 
-/// [`pick`] into `found`, whose every place is filled.
+/// [`pick`] into `found`. On success, every place of `found` is filled.
 pub(crate) fn pick_into<'v, N: AsRef<str>>(
     given: &'v [(Ident, Value)],
     names: &[N],
@@ -917,7 +936,7 @@ pub fn no_variant(name: &str, names: &[&str]) -> Error {
     )
 }
 
-/// Fails: reflection doesn't make what's opaque. The derives make any opaque field with it.
+/// Fails, because reflection doesn't make what's opaque. The derives make any opaque field with it.
 #[doc(hidden)]
 pub fn make_opaque<T>(value: &Value) -> Result<T> {
     let _ = value;
@@ -927,7 +946,7 @@ pub fn make_opaque<T>(value: &Value) -> Result<T> {
     ))
 }
 
-/// The opaque `current` as `value` sets it: only [`Value::Opaque`] does, keeping it. For the
+/// The opaque `current` as `value` sets it. Only [`Value::Opaque`] sets it, keeping it. For the
 /// derives.
 #[doc(hidden)]
 pub fn keep<T: Clone>(current: &T, value: &Value) -> Result<T> {
@@ -947,8 +966,8 @@ pub(crate) fn not_opaque(value: &Value) -> Error {
     )
 }
 
-/// `error` from part `step` of a value (`rotation`, `[1]`) as from the whole; for the derives.
-/// Its message leads with the path, as `` at `rect[1].y`: ``.
+/// `error` from part `step` of a value (`rotation`, `[1]`), restated as from the whole. For the
+/// derives. Its message leads with the path, as `` at `rect[1].y`: ``.
 #[doc(hidden)]
 pub fn within(error: Error, step: &str) -> Error {
     let (path, what) = located(&error);
@@ -1023,7 +1042,9 @@ pub(crate) fn list<T: fmt::Display>(names: impl IntoIterator<Item = T>) -> Strin
 }
 
 /// Checks `value` of a field of type `ty` and hints `meta` against the bounds only the
-/// description knows: its numbers', and its fields' and elements', which inherit the field's. A
+/// description knows.
+///
+/// The bounds are its numbers', and its fields' and elements', which inherit the field's. A
 /// non-finite number is outside every range. The impls check kinds as they set.
 pub(crate) fn check(types: &Types, ty: &Type, meta: &Meta, value: &Value) -> Result<()> {
     let bounded = meta.min.is_some() || meta.max.is_some();
@@ -1157,8 +1178,9 @@ fn range(meta: &Meta) -> String {
     }
 }
 
-/// The number nearest 0 within `meta`'s bounds, the min as `least` rounds it and the max as `most`
-/// does: 0, or the bound nearest it if 0 is outside; `None` if they leave none.
+/// The number nearest 0 within `meta`'s bounds: 0, or the bound nearest 0 if 0 is outside.
+///
+/// `least` rounds the min and `most` rounds the max. Returns `None` if the bounds leave none.
 fn nearest_zero<T: Copy + Default + PartialOrd>(
     meta: &Meta,
     least: fn(Bound) -> T,
@@ -1183,7 +1205,7 @@ fn ceiled(bound: Bound) -> i128 {
     }
 }
 
-/// The most integer that isn't above `bound`.
+/// The greatest integer that isn't above `bound`.
 fn floored(bound: Bound) -> i128 {
     match bound {
         Bound::Int(n) => n,
@@ -1202,8 +1224,8 @@ fn no_number(types: &Types, ty: &Type, meta: &Meta) -> Error {
     )
 }
 
-/// A vector's component names, in order, as paths, dumps, differences and scenes' errors name
-/// them, and scenes' errors a quaternion's.
+/// A vector's component names, in order. Paths, dumps, differences and scenes' errors name a
+/// vector's components this way, and scenes' errors name a quaternion's too.
 pub(crate) const COMPONENTS: [&str; 4] = ["x", "y", "z", "w"];
 
 /// What a value of `ty` is, as a phrase, such as `an f32` or `a struct, Transform`.

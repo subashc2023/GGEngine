@@ -1,5 +1,5 @@
-//! Compiles VMA, from the sources vendored in `vendor/`. Its Rust declarations are generated once
-//! and checked in, as `src/vma/bindings.rs` says.
+//! Compiles VMA from the sources vendored in `vendor/`. VMA's Rust declarations are generated once
+//! and checked in: see `src/vma/bindings.rs`.
 
 fn main() {
     println!("cargo::rerun-if-changed=src/vma/vma.cpp");

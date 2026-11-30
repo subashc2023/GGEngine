@@ -1,18 +1,20 @@
 //! Screen-space reflections: what the view shows, seen in the mirror of each opaque point.
-//! `shaders/reflections.slang` traces them through the view's depth in compute passes, after the
-//! opaque depth and before shading. Shading takes a reflection in place of the sky's specular light
-//! where a ray found something, blurred by roughness over the surfaces round it that face as its
-//! own does. Rays trace against the view's colors as the frame before showed them, which a pass of
-//! their own keeps each frame, once the view is drawn and resolved.
 //!
-//! Each ray mirrors its point's shading normal, where an earlier pass found it: from the visibility
-//! buffer ([`MeshPass::find_normals`]), or drawn by the model shaders beside their depth
-//! ([`Way::Normals`]). Elsewhere it mirrors the depth's normal.
+//! `shaders/reflections.slang` traces them through the view's depth in compute passes, after the
+//! opaque depth and before shading. Where a ray found something, shading takes a reflection in
+//! place of the sky's specular light. The reflection is blurred by roughness over the surrounding
+//! surfaces that face the same way. Rays trace against the view's colors as the frame before
+//! showed them. A pass of their own keeps those colors each frame, once the view is drawn and
+//! resolved.
+//!
+//! Each ray mirrors its point's shading normal, where an earlier pass found it. That normal comes
+//! from the visibility buffer ([`MeshPass::find_normals`]), or is drawn by the model shaders
+//! beside their depth ([`Way::Normals`]). Elsewhere the ray mirrors the depth's normal.
 //!
 //! A ray hits where it passes between what the depth shows and the depth of the back faces behind
-//! it ([`Way::BackFaces`]), so it finds closed meshes' hidden sides, in their fronts' colors, and
-//! goes on past what it passes behind. Where no back face bounds what shows, as for open or
-//! double-sided meshes, it's taken to be [`Reflections::thickness`] thick.
+//! it ([`Way::BackFaces`]). So it finds closed meshes' hidden sides, in their fronts' colors, and
+//! goes on past what it passes behind. Where no back face bounds what shows, like for open or
+//! double-sided meshes, the surface is taken to be [`Reflections::thickness`] thick.
 //!
 //! [`MeshPass::find_normals`]: crate::mesh::MeshPass::find_normals
 //! [`Way::Normals`]: crate::mesh::Way::Normals
@@ -35,42 +37,51 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reflections.spv"
 /// Pixels across and down per workgroup: `GROUP` in `shaders/reflections.slang`.
 const GROUP: u32 = 8;
 
-/// The depth pyramid's most levels: `MOST_LEVELS` in `shaders/reflections.slang`, enough to halve a
-/// view 2,048 pixels on its longer side to a texel.
+/// The depth pyramid's most levels: `MOST_LEVELS` in `shaders/reflections.slang`.
+///
+/// That is enough to halve a view 2,048 pixels on its longer side to a texel.
 const MOST_LEVELS: usize = 12;
 
-/// The reflections' levels, each half the last: `REFLECTED_LEVELS` in `shaders/shading.slang`. The
-/// last's texels are 64 pixels a side, which blur a point by about 45 pixels (a standard
+/// The reflections' levels, each half the last: `REFLECTED_LEVELS` in `shaders/shading.slang`.
+///
+/// The last level's texels are 64 pixels a side. They blur a point by about 45 pixels (a standard
 /// deviation), as wide as shading blurs a reflection. A wider lobe takes the sky's light, by
 /// [`Reflections::roughness`].
 const LEVELS: u32 = 7;
 
-/// The reflections' images at a view of `size`: its sides rounded up to the last level's texel, so
-/// each level halves the one before exactly and its texels cover whole squares of pixels, as
+/// The reflections' images' size at a view of `size`: its sides rounded up to the last level's
+/// texel.
+///
+/// So each level halves the one before exactly, and its texels cover whole squares of pixels, as
 /// shading samples them. A side whose halving drops a texel would shift the levels after it.
 fn padded(size: [u32; 2]) -> [u32; 2] {
     size.map(|side| side.next_multiple_of(1 << (LEVELS - 1)))
 }
 
 /// How the view reflects what it shows, as
-/// [`RenderData::reflections`](crate::RenderData::reflections) has it.
+/// [`RenderData::reflections`](crate::RenderData::reflections) gives it.
 ///
-/// Each opaque point's ray, traced through the view's depth, replaces the sky's specular light
-/// where it finds something, blurred by the point's roughness, and leaves the sky's where it finds
-/// nothing.
+/// Each opaque point's ray is traced through the view's depth. Where it finds something, it
+/// replaces the sky's specular light, blurred by the point's roughness. Where it finds nothing, it
+/// leaves the sky's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reflections {
-    /// How far a ray reaches, in world units, fading over its last quarter. 100 by default. Not
-    /// positive and finite: nothing reflects, and none of it runs.
+    /// How far a ray reaches, in world units, fading over its last quarter.
+    ///
+    /// 100 by default. If it isn't positive and finite, nothing reflects, and none of it runs.
     pub distance: f32,
     /// How far behind the depth a ray may pass and still hit, in world units, where no back face
-    /// bounds it: how thick open and double-sided meshes are taken to be, fading with distance.
-    /// One-sided meshes are taken to be as thick as their back faces show. 0.25 by default. Not
-    /// positive and finite: nothing reflects, and none of it runs.
+    /// bounds it.
+    ///
+    /// It is how thick open and double-sided meshes are taken to be, fading with distance.
+    /// One-sided meshes are taken to be as thick as their back faces show. 0.25 by default. If it
+    /// isn't positive and finite, nothing reflects, and none of it runs.
     pub thickness: f32,
-    /// The roughness past which a surface takes the sky's specular light alone, fading over the
-    /// last quarter. 0.6 by default, past which a reflection would blur wider than shading blurs
-    /// it. Not positive and finite: nothing reflects, and none of it runs.
+    /// The roughness past which a surface takes only the sky's specular light, fading over the
+    /// last quarter.
+    ///
+    /// 0.6 by default. Past that, a reflection would blur wider than shading blurs it. If it isn't
+    /// positive and finite, nothing reflects, and none of it runs.
     pub roughness: f32,
 }
 
@@ -150,16 +161,18 @@ fn level_size(size: [u32; 2], level: usize) -> [u32; 2] {
     size.map(|side| side.div_ceil(1 << level))
 }
 
-/// The depth pyramid at `size`: levels halving the view, rounded up, until one is a texel or there
-/// are [`MOST_LEVELS`], of two floats a texel. Returns their count, where each starts in texels,
-/// and their total bytes.
+/// The depth pyramid at `size`: returns its levels' count, where each starts in texels, and their
+/// total bytes.
+///
+/// Each level halves the one before, rounded up, until one is a texel or there are
+/// [`MOST_LEVELS`]. A texel is two floats.
 fn pyramid(size: [u32; 2]) -> (usize, [u32; MOST_LEVELS], u64) {
     let mut starts = [0; MOST_LEVELS];
     let mut start = 0;
     let mut count = 0;
     for (level, at) in starts.iter_mut().enumerate() {
         let [width, height] = level_size(size, level);
-        // Within a texture's largest size squared, plus a third, which a u32 holds.
+        // Within a texture's largest size squared, plus a third. A u32 holds that.
         *at = start as u32;
         start += u64::from(width) * u64::from(height);
         count = level + 1;
@@ -170,19 +183,24 @@ fn pyramid(size: [u32; 2]) -> (usize, [u32; MOST_LEVELS], u64) {
     (count, starts, start * 8)
 }
 
-/// The reflections' images, kept from frame to frame: the view's colors as the last reflecting
-/// frame kept them, and the view's reflections and their surfaces, in levels, [`padded`]. Remade
-/// when the view's size changes, dropped by a frame without reflections; either forgets how the
-/// last frame drew the kept colors. Apart from [`ReflectionPass`] because a frame takes them as
-/// targets while recording.
+/// The reflections' images, kept from frame to frame.
+///
+/// - The view's colors, as the last reflecting frame kept them.
+/// - The view's reflections and their surfaces, in levels, [`padded`].
+///
+/// They are remade when the view's size changes, and dropped by a frame without reflections.
+/// Either forgets how the last frame drew the kept colors. They are apart from [`ReflectionPass`]
+/// because a frame takes them as targets while recording.
 #[derive(Default)]
 pub(crate) struct Images {
     images: Option<[StorageImage; 3]>,
     last: Option<Kept>,
 }
 
-/// The last frame that kept the view's colors: its number, the view's size, its world-to-clip
-/// matrix without antialiasing's offset (as resolved), and its exposure scale.
+/// The last frame that kept the view's colors.
+///
+/// It holds the frame's number, the view's size, its world-to-clip matrix without antialiasing's
+/// offset (as resolved), and its exposure scale.
 #[derive(Clone, Copy)]
 struct Kept {
     frame: u64,
@@ -192,8 +210,9 @@ struct Kept {
 }
 
 impl Images {
-    /// Moves what it keeps into the space of a frame whose origin is `by` further along: what was
-    /// at `p` is at `p - by`, as [`RenderData::origin`](crate::RenderData::origin) says.
+    /// Moves what it keeps into the space of a frame whose origin is `by` further along.
+    ///
+    /// What was at `p` is at `p - by`, as [`RenderData::origin`](crate::RenderData::origin) says.
     pub(crate) fn moved(&mut self, by: Vec3) {
         if let Some(last) = &mut self.last {
             let along = Mat4::from_translation(by);
@@ -201,8 +220,9 @@ impl Images {
         }
     }
 
-    /// Makes its images at `size` if there are none or they're another size, forgetting the kept
-    /// colors.
+    /// Makes its images at `size` if there are none or they're another size.
+    ///
+    /// Making them forgets the kept colors.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<()> {
         if (self.images.as_ref()).is_some_and(|images| images[0].size() == size) {
             return Ok(());
@@ -215,25 +235,28 @@ impl Images {
         Ok(())
     }
 
-    /// Drops its images and the kept colors, as a frame without reflections does. Images made again
-    /// hold none until a frame keeps some.
+    /// Drops its images and the kept colors, like a frame without reflections does.
+    ///
+    /// Images made again hold no colors until a frame keeps some.
     pub(crate) fn forget(&mut self) {
         // They retire once the GPU is done with them.
         self.images = None;
         self.last = None;
     }
 
-    /// What frame `frame` traces against: the world-to-clip matrix (without antialiasing's offset)
-    /// and exposure of the colors the frame before kept, if it did, at `size`.
+    /// What frame `frame` traces against, if the frame before kept colors at `size`.
+    ///
+    /// It is the world-to-clip matrix (without antialiasing's offset) and exposure of those colors.
     pub(crate) fn traced_against(&self, frame: u64, size: [u32; 2]) -> Option<(Mat4, f32)> {
         (self.last)
             .filter(|last| last.frame + 1 == frame && last.size == size)
             .map(|last| (last.clip_from_world, last.exposure))
     }
 
-    /// Notes that submitted frame `frame` kept the view's colors at `size`, drawn by
-    /// `clip_from_world` (without antialiasing's offset) at `exposure`, for the next frame's
+    /// Notes that submitted frame `frame` kept the view's colors at `size`, for the next frame's
     /// reflections.
+    ///
+    /// The colors were drawn by `clip_from_world` (without antialiasing's offset) at `exposure`.
     pub(crate) fn kept(
         &mut self,
         frame: u64,
@@ -249,9 +272,10 @@ impl Images {
         });
     }
 
-    /// Notes that submitted frame `frame` reflected the kept colors but kept none, as a frame that
-    /// shows something in place of the view's light doesn't. The next frame then takes the same
-    /// colors, which nothing has overwritten.
+    /// Notes that submitted frame `frame` reflected the kept colors but kept none.
+    ///
+    /// A frame that shows something in place of the view's light keeps none. The next frame then
+    /// takes the same colors, which nothing has overwritten.
     pub(crate) fn carry(&mut self, frame: u64) {
         if let Some(last) = &mut self.last {
             last.frame = frame;
@@ -265,8 +289,9 @@ impl Images {
     }
 }
 
-/// Traces the view's reflections and keeps its colors: depth pyramid (first level and the rest),
-/// trace, blur, and keep.
+/// Traces the view's reflections and keeps its colors.
+///
+/// Its pipelines are the depth pyramid (first level and the rest), trace, blur, and keep.
 pub(crate) struct ReflectionPass {
     depth: ComputePipeline,
     reduce: ComputePipeline,
@@ -296,8 +321,9 @@ impl Plan {
         [self.reflected, self.surfaces]
     }
 
-    /// The reflections' part of the frame's data, for `settings`, through the indices `sampled`
-    /// gives (a sampling pass's).
+    /// The reflections' part of the frame's data, for `settings`.
+    ///
+    /// It uses the indices `sampled` gives (a sampling pass's).
     pub(crate) fn data(
         &self,
         sampled: impl Fn(ImageId) -> u32,
@@ -320,10 +346,13 @@ pub(crate) struct Keep {
     size: [u32; 2],
 }
 
-/// How a frame draws the view, for its reflections: `clip_from_view` is a perspective, with
-/// antialiasing's offset. Also the kept colors' clip space, from [`Images::traced_against`], and
-/// their rescale to this frame's exposure (its exposure over theirs). `rays`: whether the trace
-/// writes each ray's outcome in place of what it found, for [`crate::Channel::ReflectionRays`].
+/// How a frame draws the view, for its reflections.
+///
+/// - `clip_from_view` is a perspective, with antialiasing's offset.
+/// - `kept_clip_from_world` is the kept colors' clip space, from [`Images::traced_against`].
+/// - `kept_scale` rescales the kept colors to this frame's exposure (its exposure over theirs).
+/// - `rays` says whether the trace writes each ray's outcome in place of what it found, for
+///   [`crate::Channel::ReflectionRays`].
 pub(crate) struct Seen {
     pub(crate) clip_from_view: Mat4,
     pub(crate) world_from_view: Mat4,
@@ -345,12 +374,19 @@ impl ReflectionPass {
         })
     }
 
-    /// Declares in `graph` the reflections at `size`, from `depths` (the nearest is what's opaque,
-    /// the first the visibility buffer's where there is one), the depth of what's opaque's nearest
-    /// back faces ([`Way::BackFaces`](crate::mesh::Way::BackFaces)), and the shading `normals` an
-    /// earlier pass found. They trace against the colors the frame before kept in the [`Images`]'
-    /// first, at target `first`, into its second and third, at `first + 1` and `first + 2`. The
-    /// passes:
+    /// Declares the reflections at `size` in `graph`.
+    ///
+    /// They come from:
+    ///
+    /// - `depths`: the nearest is what's opaque, and the first is the visibility buffer's where
+    ///   there is one;
+    /// - `back`: the depth of what's opaque's nearest back faces
+    ///   ([`Way::BackFaces`](crate::mesh::Way::BackFaces));
+    /// - the shading `normals` an earlier pass found.
+    ///
+    /// They trace against the colors the frame before kept in the [`Images`]' first, at target
+    /// `first`. They trace into its second and third, at `first + 1` and `first + 2`. The passes:
+    ///
     /// - the depth pyramid's levels, in a buffer of the graph's;
     /// - the trace, into the first level of the reflections and of their surfaces;
     /// - the blurs of the levels after.
@@ -406,8 +442,10 @@ impl ReflectionPass {
         }
     }
 
-    /// Declares in `graph` the keeping of `shown`, the view's drawn and resolved colors at `size`,
-    /// into the [`Images`]' first, at target `first`, for the next frame's reflections.
+    /// Declares in `graph` the keeping of `shown` for the next frame's reflections.
+    ///
+    /// `shown` is the view's drawn and resolved colors at `size`. They are kept in the [`Images`]'
+    /// first, at target `first`.
     pub(crate) fn plan_keep(
         graph: &mut Graph,
         first: usize,
@@ -427,7 +465,7 @@ impl ReflectionPass {
         }
     }
 
-    /// Records `plan`'s passes, the frame's next, as `seen` says the frame draws the view.
+    /// Records `plan`'s passes as the frame's next, for the view as `seen` says the frame draws it.
     pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan, seen: &Seen) -> Result<()> {
         let (count, starts, _) = pyramid(plan.size);
         let dispatch = |size: [u32; 2]| [size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1];
@@ -468,7 +506,7 @@ impl ReflectionPass {
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.dispatch(dispatch(size));
         }
-        // The shader's view space has Z ahead; the world's views look down -Z.
+        // The shader's view space has Z ahead. The world's views look down -Z.
         let ahead = Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0));
         let mut pass = frame.compute(plan.trace);
         let normals =
@@ -503,7 +541,7 @@ impl ReflectionPass {
         };
         pass.set_pipeline(&self.trace);
         pass.push_constants(bytemuck::bytes_of(&push));
-        // Over the padding too, which it clears.
+        // Over the padding too, because the trace clears it.
         let [width, height] = padded(plan.size);
         pass.dispatch(dispatch([width, height]));
         drop(pass);
@@ -528,8 +566,9 @@ impl ReflectionPass {
         Ok(())
     }
 
-    /// Records `keep`'s pass, the frame's next. Once submitted, the frame notes it with
-    /// [`Images::kept`].
+    /// Records `keep`'s pass as the frame's next.
+    ///
+    /// Once submitted, the frame notes it with [`Images::kept`].
     pub(crate) fn keep(&self, frame: &mut Frame<'_>, keep: &Keep) {
         let mut pass = frame.compute(keep.pass);
         let push = Push {
@@ -574,7 +613,7 @@ mod tests {
         assert!(is.abs_diff_eq(was, 1e-4), "{is}, not {was}");
     }
 
-    /// Back to back, as the shader reads them, no more than its most.
+    /// Levels lie back to back, as the shader reads them, and are no more than its most.
     #[test]
     fn the_pyramid_halves_the_view_to_a_texel() {
         let (count, starts, bytes) = pyramid([5, 3]);
@@ -592,7 +631,8 @@ mod tests {
         assert_eq!(level_size([1281, 721], 4), [81, 46]);
     }
 
-    /// To whole texels of the last level, which a view a few pixels across still has.
+    /// The padding reaches whole texels of the last level. A view a few pixels across still has
+    /// one.
     #[test]
     fn the_reflections_pad_the_view_to_their_last_levels_texels() {
         assert_eq!(padded([1280, 720]), [1280, 768]);
@@ -600,9 +640,10 @@ mod tests {
         assert_eq!(padded([4, 16]), [64, 64]);
     }
 
-    /// Only at the same size, with the exposure they were kept at. Not once the images go, as for a
-    /// frame without reflections or a resize, even if the next frame number comes: images made
-    /// again hold nothing.
+    /// Kept colors are traced against only at the same size, with the exposure they were kept at.
+    ///
+    /// They aren't once the images go, like for a frame without reflections or a resize, even if
+    /// the next frame number comes. Images made again hold nothing.
     #[test]
     fn colors_are_traced_against_by_the_next_frame_alone_until_their_images_go() {
         let mut images = Images::default();

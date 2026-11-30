@@ -1,126 +1,134 @@
-//! The editor's game layer: the project's game, run as an agent runs it, and every panel, menu and
-//! control. The keys are in [`SHORTCUTS`](crate::shortcuts::SHORTCUTS).
+//! The editor's game layer: the project's game, run like an agent runs it, and every panel, menu
+//! and control. The keys are in [`SHORTCUTS`](crate::shortcuts::SHORTCUTS).
 //!
 //! # The run
 //!
-//! - `gg run --embedded` in the project's directory, by the gg of the editor's engine
-//!   ([`crate::gg`]): it builds the game, patches in code edits, and restarts after other changes.
-//!   With `--release-game`, `gg run --release --embedded`: optimized, without patches.
-//! - The editor closes `gg run`'s stdin as it ends, which ends the run.
+//! - The editor runs `gg run --embedded` in the project's directory, with the gg of the editor's
+//!   engine ([`crate::gg`]). It builds the game, patches in code edits, and restarts after other
+//!   changes. With `--release-game`, it runs `gg run --release --embedded`: optimized, without
+//!   patches.
+//! - The editor closes `gg run`'s stdin as it ends, and that ends the run.
 //! - The game starts stopped (`--stopped`). Until Play, only edits, scene saves and File > New and
 //!   Open change its world, the world as edited.
-//! - It renders offscreen. The Viewport shows its view from memory they share, as the tool API's
-//!   `view` asks.
+//! - The game renders offscreen. The Viewport shows the game's view from memory they share, as the
+//!   tool API's `view` asks.
 //!
 //! # Panels and the title bar
 //!
 //! - Entities and Inspector show and edit the game's world through the API, as a remote
 //!   [`Inspector`].
-//! - Logs: `gg run`'s events, build errors among them; the game's events, as the API's `logs`
+//! - Logs shows `gg run`'s events, build errors among them; the game's events, as the API's `logs`
 //!   follows them; and what the game and the build print.
-//! - Assets: the asset root's files. [Scenes](crate::scenes). [Debugger](crate::debugger): the
-//!   scripts.
-//! - The title bar shows how the run goes, and while a game serves, whether it's stopped, playing
-//!   or simulating, and paused. It learns that from the game's answers and a `status` every quarter
-//!   second, which catches other clients' changes and a wait at a script's stop.
-//! - Its middle holds Play, Simulate, Stop and Step, then Render, which path traces the view
-//!   ([`overlay::show_run`]).
+//! - Assets shows the asset root's files. [Scenes](crate::scenes). [Debugger](crate::debugger)
+//!   shows the scripts.
+//! - The title bar shows how the run goes. While a game serves, it also shows whether the game is
+//!   stopped, playing or simulating, and paused. It learns that from the game's answers and from a
+//!   `status` every quarter second. The `status` catches other clients' changes and a wait at a
+//!   script's stop.
+//! - The title bar's middle holds Play, Simulate, Stop and Step, then Render. Render path traces
+//!   the view ([`overlay::show_run`]).
 //!
 //! # The hub
 //!
 //! - Started outside a project, the editor shows the [`hub`] over its panels, unless it opens the
-//!   latest at start. File > Open Project shows it over the open project; Back returns.
-//! - A project picked replaces the open one as a close does, asking first to save unsaved edits.
-//!   The old run goes on ending as the new one starts; in the same project, the new one waits for
-//!   it. The view is empty until the new game's first frame.
+//!   latest project at start. File > Open Project shows the hub over the open project. Back
+//!   returns.
+//! - A project picked replaces the open one like a close does, asking first to save unsaved edits.
+//!   The old run goes on ending as the new one starts. In the same project, the new run waits for
+//!   the old one. The view is empty until the new game's first frame.
 //!
 //! # Play, Simulate and Stop
 //!
-//! They're Unreal's Play and Simulate In Editor; switching between them is its Possess and Eject.
+//! They're Unreal's Play and Simulate In Editor. Switching between them is Unreal's Possess and
+//! Eject.
 //!
-//! - Play plays a copy of the world as edited in its place, as the API's `play` does, through the
-//!   game's camera. The game gets all the view's input; the view's tools get only what lets go of
+//! - Play plays a copy of the world as edited in its place, like the API's `play`, through the
+//!   game's camera. The game gets all the view's input. The view's tools get only what lets go of
 //!   what they hold.
-//! - Simulate plays it through the editor's camera; the game gets no input.
-//! - While the game plays, Simulate and the toolbar's camera switch swap the two, carrying on: the
-//!   camera and the input move over, the game letting go of what's held.
-//! - Play from stopped plays a game paused before its stop in real time. Playing, Play is Pause;
-//!   paused, Resume.
-//! - Step runs a tick while paused. Stopped, it first plays the game paused, through the camera the
-//!   view shows.
-//! - Stop ends the input at once and brings back the world as edited with its edits' history, as
-//!   `stop` does. The view goes to the editor's camera, as at any client's `stop` that no Play
-//!   clicked since follows.
-//! - A game's Quit ([`Context::exit`]) in Play or Simulate stops it, as Stop does.
-//! - Stopped, the camera switch shows the game's camera, as at start and after a New or an Open.
-//!   The input stays the editor's; the view turns to the editor's camera once that takes some.
+//! - Simulate plays the copy through the editor's camera. The game gets no input.
+//! - While the game plays, Simulate and the toolbar's camera switch swap the two, carrying on. The
+//!   camera and the input move over, and the game lets go of what's held.
+//! - Play from stopped plays a game paused before its stop in real time. While playing, Play is
+//!   Pause. While paused, it is Resume.
+//! - Step runs a tick while paused. While stopped, Step first plays the game paused, through the
+//!   camera the view shows.
+//! - Stop ends the input at once and brings back the world as edited with its edits' history, like
+//!   `stop`. The view goes to the editor's camera. The same happens at any client's `stop` with no
+//!   Play clicked since.
+//! - A game's Quit ([`Context::exit`]) in Play or Simulate stops the game, like Stop.
+//! - While stopped, the camera switch shows the game's camera, as at start and after a New or an
+//!   Open. The input stays the editor's. The view turns to the editor's camera once the editor's
+//!   camera takes some input.
 //!
 //! # The cursor and the keys
 //!
-//! - In Play, a game that asks for the cursor grabbed, as the view's memory says, has the editor
-//!   grab it while the view has the keys. The mouse's raw motion goes to the game.
-//! - Shift+F1 lets go, as in Unreal: a game may not let go itself. The game never gets F1's press.
-//!   Escape is the game's, as for its menu. A press in the view grabs again. Simulate and Stop let
-//!   go.
-//! - Play, and Resume in Play, give the view the keys their click took, and grab again what
-//!   Shift+F1 let go of. A game that doesn't ask keeps a free cursor, as for a menu it clicks.
+//! - In Play, a game can ask for the cursor grabbed, as the view's memory says. The editor then
+//!   grabs the cursor while the view has the keys. The mouse's raw motion goes to the game.
+//! - Shift+F1 lets go, as in Unreal, because a game may not let go itself. The game never gets
+//!   F1's press. Escape is the game's, for example for its menu. A press in the view grabs again.
+//!   Simulate and Stop let go.
+//! - Play, and Resume in Play, give the view the keys their click took. They also grab again what
+//!   Shift+F1 let go of. A game that doesn't ask keeps a free cursor, for example for a menu it
+//!   clicks.
 //! - In Play, an outline round the view says it has the keys.
 //! - The editor's camera grabs the cursor while it looks about, orbits or dollies
 //!   ([`camera`](crate::camera)).
 //!
 //! # Picking and handles
 //!
-//! - A click in the view, but in Play, picks what the game's view shows there, as the API's `pick`
-//!   finds it. With Ctrl (Cmd on macOS) or Shift, it adds it to what's picked, or takes it out.
-//! - A click on a model picks its root. While the root or one of its nodes was picked last, it
-//!   picks the node there, so a second click goes into a model.
-//! - Through the editor's camera, the [handles](crate::handles) at the entity picked last move,
-//!   turn and scale all those picked, each about its own origin; one under another picked is
-//!   carried by its drag. Move's and Rotate's go along the toolbar's space; Scale's along the
-//!   entity's own axes.
-//! - A drag is one edit, through the Inspector's link, which its Edit menu undoes. No handles show
-//!   while one they'd move is a model's node, which the game refuses to change.
+//! - A click in the view picks what the game's view shows there, as the API's `pick` finds it,
+//!   except in Play. With Ctrl (Cmd on macOS) or Shift, the click adds it to what's picked, or
+//!   takes it out.
+//! - A click on a model picks its root. While the root or one of its nodes was picked last, a click
+//!   picks the node there. So a second click goes into a model.
+//! - Through the editor's camera, the [handles](crate::handles) at the entity picked last act on
+//!   all those picked. They move, turn and scale each about its own origin. An entity under another
+//!   picked one is carried by that one's drag. Move's and Rotate's handles go along the toolbar's
+//!   space. Scale's go along the entity's own axes.
+//! - A drag is one edit, through the Inspector's link, and the Inspector's Edit menu undoes it. No
+//!   handles show while an entity they'd move is a model's node, because the game refuses to change
+//!   one.
 //! - The view's bottom left names what's under the cursor.
 //! - Probe reads what shading took and made at the pixel clicked, through [`probe`](gg_api::probe),
-//!   as `gg probe` does, pausing a playing game for its captures. The numbers show beside the pixel
+//!   like `gg probe`. It pauses a playing game for its captures. The numbers show beside the pixel
 //!   until Escape, another probe or another tool.
 //!
 //! # The look and frame rate limits
 //!
-//! - The editor's camera, the pick's outline, the grid, the colliders' switch, what the view shows
-//!   in place of its light, and the passes left out go to the game as parts of its
-//!   [`look`](crate::look) as the user changes them. The editor takes the parts another client,
-//!   such as an agent, sets.
-//! - The view's list shows, after shading's parts, the images the game's frame makes, as the API's
-//!   `images` answers as the list opens.
-//! - The title bar's settings limit the editor's frame rate, at the display's by default, and the
-//!   game's, as the look's `max_fps`, and its render scale, as the look's `render_scale`: the
-//!   editor takes both from another client too.
+//! - Some editor state goes to the game as parts of its [`look`](crate::look) as the user changes
+//!   it: the editor's camera, the pick's outline, the grid, the colliders' switch, what the view
+//!   shows in place of its light, and the passes left out. The editor takes the parts another
+//!   client, such as an agent, sets.
+//! - The view's list shows the images the game's frame makes, after shading's parts. They come
+//!   from the API's `images`, asked as the list opens.
+//! - The title bar's settings limit the editor's frame rate, at the display's by default. They also
+//!   limit the game's frame rate, as the look's `max_fps`, and set its render scale, as the look's
+//!   `render_scale`. The editor takes both from another client too.
 //! - The Performance panel shows the game's frames first, as each frame's memory carries them.
 //!
 //! # Drag and drop
 //!
-//! A texture, model, font or prefab dragged from Assets outlines the view while it's over it. Let
-//! go there, it's an edit through the Inspector's link, by asset ID, and the panels show the result
-//! picked.
+//! A texture, model, font or prefab dragged from Assets outlines the view while it's over the view.
+//! Let go there, it makes an edit through the Inspector's link, by asset ID. The panels then show
+//! the result picked.
 //!
-//! - A texture sets the texture of the sprite there, as `pick` finds it; a font, the font of the
-//!   text there. The Inspector shows a refusal, as for an entity without one.
-//! - A model is a root named after its file, where the cursor shows the grid's plane
+//! - A texture sets the texture of the sprite there, as `pick` finds it. A font sets the font of
+//!   the text there. The Inspector shows a refusal, for example for an entity without one.
+//! - A model becomes a root named after its file, where the cursor shows the grid's plane
 //!   ([`landing`](Game::landing)).
-//! - A prefab is a linked instance's root there; the game spawns its entities under it.
+//! - A prefab becomes a linked instance's root there. The game spawns its entities under it.
 //!
 //! # The File menu
 //!
-//! - It acts on the game's open scene through the API's `scene`, never touching a scene file
+//! - It acts on the game's open scene through the API's `scene`. It never touches a scene file
 //!   itself. Each request, and a close's status, goes once the Inspector has nothing waiting, so
 //!   the game has the edits first.
-//! - New empties the scene. Open opens one the OS's dialog picks, as a click in Scenes does. Save
-//!   and Save As save the world as edited to its file, or to one the dialog picks, which becomes
-//!   its file.
+//! - New empties the scene. Open opens one the OS's dialog picks, like a click in Scenes. Save
+//!   saves the world as edited to its file. Save As saves it to one the dialog picks, and that file
+//!   becomes the scene's file.
 //! - The title bar names the open scene's file, marked while the game says it has unsaved edits.
-//!   New, Open, Quit and the window's close then ask whether to save, discard, or cancel. A close
-//!   asks the game for a status first while one serves, and otherwise goes by the last.
+//!   New, Open, Quit and the window's close then ask whether to save, discard, or cancel. While a
+//!   game serves, a close first asks it for a status. Otherwise a close goes by the last status.
 //! - A refusal shows in a message and in the Logs.
 
 mod controls;
@@ -171,9 +179,11 @@ use project::{Folders, folders};
 use run::{ENDING, Line, PLACES, RunState, STATUS_EVERY, Talker};
 use scene::{Action, Closing, Request};
 
-/// The editor of project `dir`, or else of the one the hub picks, finding projects in `workspace`,
-/// the engine's, if it runs in one. Its game is optimized if `release`. The side panels' widths fit
-/// the Inspector's vectors and the Entities header in a 1920 by 1080 point window.
+/// Makes the editor of project `dir`, or else of the project the hub picks.
+///
+/// The hub finds projects in `workspace`, the engine's, if the editor runs in one. The game is
+/// optimized if `release`. The side panels' widths fit the Inspector's vectors and the Entities
+/// header in a 1920 by 1080 point window.
 pub(crate) fn app(dir: Option<PathBuf>, workspace: Option<PathBuf>, release: bool) -> App {
     let app = App::new("Editor")
         .embeds_game()
@@ -195,11 +205,12 @@ pub(crate) fn app(dir: Option<PathBuf>, workspace: Option<PathBuf>, release: boo
     app.layer(game).overlay(PerfPanel).overlay(inspector)
 }
 
-/// The client the editor is to the game, the author of its edits.
+/// The client name the editor uses with the game, and the author of its edits.
 const CLIENT: &str = "editor";
 
-/// What the Entities and Inspector panels say while no project is open, in place of waiting for
-/// its game.
+/// What the Entities and Inspector panels say while no project is open.
+///
+/// It replaces the message about waiting for the project's game.
 const NO_PROJECT: &str = "No project is open: the hub opens one";
 
 /// The editor's layer: the project's `gg run`, its connection to the game, and everything the
@@ -207,26 +218,28 @@ const NO_PROJECT: &str = "No project is open: the hub opens one";
 struct Game {
     dir: Option<PathBuf>,
     release: bool,
-    /// `gg run`, until it ends, with its stdin, which the editor closes as it ends.
+    /// `gg run`, until it ends, with its stdin. The editor closes the stdin as the editor ends.
     run: Option<(Child, ChildStdin)>,
     /// The `gg run`s of earlier projects, each with its directory, until they've ended.
     ending: Vec<(PathBuf, Child)>,
-    /// Whether this project's run waits to start until the one in its directory has ended, as
-    /// [`start`](Self::start) says.
+    /// Whether this project's run waits to start until the run in its directory has ended.
+    ///
+    /// See [`start`](Self::start).
     waiting: bool,
     hub: Hub,
-    /// The project a close under way opens instead of closing the editor, as
-    /// [`switch_to`](Self::switch_to) says.
+    /// The project a close under way opens instead of closing the editor.
+    ///
+    /// See [`switch_to`](Self::switch_to).
     switching: Option<PathBuf>,
     lines: Receiver<Line>,
     /// The sender the threads reading `gg run`'s output share, until the run starts.
     send: Option<Sender<Line>>,
     talker: Option<Talker>,
-    /// The view's tools, whose link is the Inspector's. Each pick's ticket is the next of
+    /// The view's tools. Their link is the Inspector's. Each pick's ticket is the next of
     /// `tickets`.
     view: ViewTools<u64, Found>,
     tickets: u64,
-    /// The ticket of the pick at the cursor that waits for its answer: one at a time.
+    /// The ticket of the pick at the cursor that waits for its answer. Only one waits at a time.
     hovering: Option<u64>,
     /// The latest texture or font let go over the view whose pick waits for its answer.
     dropping: Option<Dropping>,
@@ -235,50 +248,61 @@ struct Game {
     /// The answers to picks that came back since the last update, each with its ticket.
     answered: Vec<(u64, Option<Found>)>,
     looking: Looking,
-    /// What the editor's wanted parts of the look went by as the last update left them, and the
-    /// picks that update asked the Inspector for as the look's outline: none unpicks.
+    /// What the editor's wanted parts of the look depended on as the last update left them, and the
+    /// picks that update asked the Inspector for as the look's outline. A pick of none unpicks.
     wants: Wants,
     took_pick: Option<Vec<EntityId>>,
-    /// The entity the Entities panel asked to frame, while the link doesn't place it yet, as it
-    /// doesn't a pick just made until a read of it comes.
+    /// The entity the Entities panel asked to frame, while the link doesn't place it yet.
+    ///
+    /// The link doesn't place a pick just made until a read of it comes.
     framing: Option<EntityId>,
-    /// Whether the view's input went to the game as the game was last told, as
-    /// [`through`](Self::through) says: as it stops, the game lets go of what's held, and as it
-    /// starts, it gets the cursor.
+    /// Whether the view's input went to the game, as the game was last told.
+    ///
+    /// See [`through`](Self::through). As the input stops going, the game lets go of what's held.
+    /// As it starts, the game gets the cursor.
     told: bool,
     /// The last frame of the game's view the editor showed: its size, and what it was drawn from,
     /// if that projects.
     size: Option<[u32; 2]>,
     seen: Option<Viewpoint>,
-    /// Whether the view sees through the game's camera only for the editor's to adopt its
-    /// viewpoint, at start and after a New or an Open, so the view frames the game's scene. In
-    /// Edit, the first frame drawn through it turns the view to the editor's camera. Any other turn
-    /// of the view, or a Play or Simulate, ends it.
+    /// Whether the view sees through the game's camera only for the editor's camera to adopt its
+    /// viewpoint.
+    ///
+    /// This happens at start and after a New or an Open, so the view frames the game's scene. In
+    /// Edit, the first frame drawn through the game's camera turns the view to the editor's camera.
+    /// Any other turn of the view, or a Play or Simulate, ends it.
     adopting: bool,
-    /// The memory the game's view is shared through, and memory a `view` asked the game to share it
-    /// through instead, until the game answers.
+    /// The memory the game's view is shared through. Also, memory a `view` asked the game to share
+    /// the view through instead, until the game answers.
     reader: Option<Reader>,
     asked: Option<Reader>,
-    /// Whether the game refused a `view`: the editor asks for none until another game serves.
+    /// Whether the game refused a `view`. The editor asks for none until another game serves.
     refused: bool,
-    /// The input the view got for the game since the last `input` sent, and whether that's still
-    /// to be answered: one at a time, as the game answers one a frame.
+    /// The input the view got for the game since the last `input` sent, and whether that `input`
+    /// is still to be answered.
+    ///
+    /// Only one `input` waits at a time, because the game answers one a frame.
     input: Vec<InputEvent>,
     inputting: bool,
     grab: Grab,
     run_state: RunState,
-    /// As the game last answered: stopped until a game that serves answers, so that nothing goes
-    /// to it before.
+    /// The game's state as it last answered.
+    ///
+    /// The game counts as stopped until a game that serves answers, so nothing goes to it before.
     paused: bool,
     stopped: bool,
-    /// Whether the editor's Stop waits for the game's answer, whatever it is: until it comes, the
-    /// view's input doesn't go to the game.
+    /// Whether the editor's Stop waits for the game's answer, whatever it is.
+    ///
+    /// Until the answer comes, the view's input doesn't go to the game.
     stopping: bool,
-    /// The `play`s the editor asked that the game hasn't answered yet: a stop answered meanwhile,
-    /// to a request before them, leaves the view where the last click turned it.
+    /// The `play`s the editor asked that the game hasn't answered yet.
+    ///
+    /// A stop answered meanwhile, to a request before them, leaves the view where the last click
+    /// turned it.
     playing: u32,
-    /// Whether a `status` waits for its answer, one at a time, and when the last was asked, the
-    /// next waiting until [`STATUS_EVERY`] after.
+    /// Whether a `status` waits for its answer, and when the last was asked.
+    ///
+    /// Only one waits at a time. The next waits until [`STATUS_EVERY`] after the last.
     statusing: bool,
     polled: Option<Instant>,
     logs: VecDeque<Logged>,
@@ -287,23 +311,30 @@ struct Game {
     scenes: Option<Scenes>,
     folders: Option<Folders>,
     debugger: Debugger,
-    /// Whether a game has served since the editor started, from when a close asks whether to save.
+    /// Whether a game has served since the editor started.
+    ///
+    /// From then on, a close asks whether to save.
     served: bool,
-    /// The open scene's file, as the asset root names it (`None` while untitled), and whether it
-    /// has unsaved edits, as the game last answered. Kept while no game serves, as `gg run`
-    /// restarts it.
+    /// The open scene's file, as the asset root names it, and whether it has unsaved edits.
+    ///
+    /// The file is `None` while untitled. Both are as the game last answered. They are kept while
+    /// no game serves, because `gg run` restarts the game.
     scene: Option<String>,
     unsaved: bool,
-    /// Whether the game's world has cells, as its last status said, which a `cells` asked with
-    /// each status reads; and its cells, as the last `cells` answered, for the Scenes panel.
+    /// Whether the game's world has cells, as its last status said, and its cells.
+    ///
+    /// When the world has cells, a `cells` asked with each status reads them. The cells are as the
+    /// last `cells` answered, for the Scenes panel.
     streams: bool,
     cells: Option<gg_api::WorldCells>,
     /// The File menu's `scene` request, until the game answers it.
     request: Option<Request>,
-    /// What the prompt asks whether to save unsaved edits before, while it shows; what the save
-    /// its Save chose goes on to once the game has saved them; and the File menu's item that the
-    /// next UI chooses, as Save As for a Save the game refused for an untitled scene, since its
-    /// dialog shows from the UI.
+    /// Three steps of the save-first prompt.
+    ///
+    /// - `prompt`: while the prompt shows, what it asks whether to save unsaved edits before.
+    /// - `then`: what the save its Save chose goes on to, once the game has saved the edits.
+    /// - `due`: the File menu's item that the next UI chooses. An example is Save As for a Save the
+    ///   game refused for an untitled scene, because Save As's dialog shows from the UI.
     prompt: Option<Action>,
     then: Option<Action>,
     due: Option<Item>,
@@ -311,11 +342,13 @@ struct Game {
     /// Why the game, or the editor, refused the File menu's last request, until it's dismissed.
     message: Option<Message>,
     measures: Measures,
-    /// The cap on the game's frames, as the settings' game frame rate limit last said or another
-    /// client set it.
+    /// The cap on the game's frames.
+    ///
+    /// It is what the settings' game frame rate limit last said, or what another client set.
     max_fps: Option<NonZeroU32>,
-    /// The game's render scale, as the settings' game render scale last said or another client set
-    /// it; `None` for the game's own.
+    /// The game's render scale, or `None` for the game's own.
+    ///
+    /// It is what the settings' game render scale last said, or what another client set.
     render_scale: Option<f32>,
 }
 
@@ -324,14 +357,18 @@ struct Game {
 enum Grab {
     /// Grabbed as the game asks, as the view's memory says.
     Asks,
-    /// Shift+F1 let go of the cursor, until a press in the view, a click of Play or of Resume in
-    /// Play, or the input stopping going to the game.
+    /// Shift+F1 let go of the cursor.
+    ///
+    /// This lasts until a press in the view, a click of Play or of Resume in Play, or until the
+    /// input stops going to the game.
     Released,
 }
 
 impl Game {
-    /// The layer of the project in directory `dir`, or of none, seeing through the game's camera
-    /// until the editor's adopts where it sees from. Its tools pick and edit through `inspector`.
+    /// Makes the layer of the project in directory `dir`, or of no project.
+    ///
+    /// The view sees through the game's camera until the editor's camera adopts where it sees from.
+    /// The tools pick and edit through `inspector`.
     fn new(dir: Option<PathBuf>, inspector: InspectorLink) -> Self {
         let (send, lines) = mpsc::channel();
         let toolbar = Toolbar {
@@ -409,8 +446,10 @@ impl Game {
 }
 
 impl Layer for Game {
-    /// Reads the hub's projects and the toolbar's state, then opens the project the editor was
-    /// started in, or else the latest if the hub skips to it, or none, the hub showing.
+    /// Reads the hub's projects and the toolbar's state, then opens a project.
+    ///
+    /// The project is the one the editor was started in, or else the latest if the hub skips to
+    /// it. Otherwise no project opens, and the hub shows.
     fn attach(&mut self, cx: &mut Context) {
         self.hub.read(cx);
         self.view.toolbar.read(cx);
@@ -433,16 +472,17 @@ impl Layer for Game {
         if self.waiting {
             self.start();
         }
-        // Before `gg run`'s lines, which may say the game has gone, letting go of what it logged.
+        // The game's logs come before `gg run`'s lines. A line may say the game has gone, which
+        // lets go of what it logged.
         self.take_logged();
         self.take_lines();
-        // The user's changes, before the game's answers change them and before the camera
-        // settles, which changes nothing the view shows.
+        // The user's changes come before the game's answers change them, and before the camera
+        // settles. Settling changes nothing the view shows.
         self.view.camera.update(dt);
         self.frame_asked();
         self.changes(wants(&self.view));
-        // The settings' game frame rate limit caps the game, and its game render scale scales it;
-        // ones another client set show there.
+        // The settings' game frame rate limit caps the game, and their game render scale scales
+        // it. Values another client set show in the settings.
         let max_fps = cx.game_max_fps();
         if max_fps != self.max_fps {
             self.max_fps = max_fps;
@@ -463,7 +503,7 @@ impl Layer for Game {
         if let Some(view) = cx.view() {
             self.fit(view.size);
         }
-        // The game's grab, in Play alone: Stop or Simulate end what Shift+F1 did. Also the editor's
+        // The game's grab, only in Play: Stop or Simulate end what Shift+F1 did. Also the editor's
         // camera's grab.
         let through = self.through();
         if !through {
@@ -482,7 +522,7 @@ impl Layer for Game {
                 talker.ask("look", json!(look));
             }
         }
-        // The images the game's frame makes, as the list of what the view shows opens.
+        // Ask for the images the game's frame makes as the list of what the view shows opens.
         if mem::take(&mut self.view.toolbar.ask_images)
             && let Some(talker) = &self.talker
         {
@@ -496,15 +536,15 @@ impl Layer for Game {
             talker.ask("input", json!({ "events": events }));
             self.inputting = true;
         }
-        // After the look and the input: the game starts its next frame as the editor takes this
-        // one, and draws it with what came before. Sent after the take, a steadily moving camera
-        // showed the previous frame's viewpoint in a third of the game's frames, and twice the
-        // step in the next.
+        // Take the frame after sending the look and the input. The game starts its next frame as
+        // the editor takes this one, and draws it with what came before. When they were sent after
+        // the take, a steadily moving camera showed the previous frame's viewpoint in a third of
+        // the game's frames, and twice the step in the next.
         self.take_frame(cx);
         let driving = !self.view.toolbar.world_camera;
         self.view.shown = self.seen.filter(|_| driving);
         // The File menu's request and a close's status wait for the game to answer the Inspector's
-        // edits, which go on a connection of their own, so that the game has them first.
+        // edits, so the game has the edits first. The edits go on a connection of their own.
         let idle = self.view.link.idle();
         if let Some(talker) = &self.talker
             && let Some(request) = &mut self.request
@@ -535,8 +575,10 @@ impl Layer for Game {
         }
     }
 
-    /// Routes events as [`route`](Game::route) says, and vetoes a close of the editor until it's
-    /// granted, as [`close`](Game::close) says. A switch under way becomes the close.
+    /// Routes events as [`route`](Game::route) says.
+    ///
+    /// It vetoes a close of the editor until the close is granted, as [`close`](Game::close) says.
+    /// A switch under way becomes the close.
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         if *event == Event::CloseRequested {
             self.switching = None;
@@ -573,7 +615,7 @@ impl Layer for Game {
         if to_hub {
             self.hub.asked = true;
         }
-        // The hub, over the panels, which go on showing the open project behind it.
+        // The hub shows over the panels. They go on showing the open project behind it.
         if self.hub_shows() {
             let current = self.dir.clone();
             let hub = &mut self.hub;
@@ -586,8 +628,9 @@ impl Layer for Game {
             }
             self.hub.save(cx);
         }
-        // The shortcuts, whichever panel has the keys. What's chosen is done once the menu is
-        // drawn: Open and Save As show a dialog, which takes the context and blocks the frame.
+        // The shortcuts work whichever panel has the keys. What's chosen is done once the menu is
+        // drawn, because Open and Save As show a dialog. The dialog takes the context and blocks
+        // the frame.
         let pressed = ui
             .egui()
             .input_mut(|input| file::shortcut(&mut input.events));
@@ -610,7 +653,7 @@ impl Layer for Game {
         });
         let (paused, serves) = (self.paused, self.talker.is_some());
         let traced = self.view.toolbar.show == Some(gg_api::Shown::PathTraced);
-        // None over the hub, where the bar shows the title.
+        // None of this shows over the hub, where the bar shows the title.
         let bar = !self.hub_shows();
         let title_bar = |ui: &mut egui::Ui| {
             if let Some((scene, tip)) = scene {
@@ -628,7 +671,7 @@ impl Layer for Game {
         {
             ui.focus_view();
         }
-        // A click on a scene, after the menus' choices, as a File menu New.
+        // A click on a scene is handled after the menus' choices, like a File menu New.
         let (open, unsaved, enabled) = (self.scene.clone(), self.unsaved, self.files());
         let (scenes, cells) = (&mut self.scenes, self.cells.as_ref());
         let mut chosen = None;
@@ -656,7 +699,7 @@ impl Layer for Game {
         let debugger = &mut self.debugger;
         ui.panel("Debugger", |ui| debugger.show(ui));
         // What's held over the view counts as over it, unlike egui's hover while another widget
-        // drags, so that the corner names what would take it.
+        // drags. So the corner names what would take the drop.
         let view = ui.view();
         let held = self.talker.is_some()
             && (view.as_ref()).is_some_and(|view| view.dnd_hover_payload::<Dragged>().is_some());
@@ -665,8 +708,8 @@ impl Layer for Game {
         }
         let logs = &self.logs;
         ui.panel("Logs", |ui| show_logs(ui, logs));
-        // What the game's view shows under the cursor: a pick as each comes back, the latest
-        // answer's find painted over the handles.
+        // What the game's view shows under the cursor. A pick is asked as each comes back, and the
+        // latest answer's find is painted over the handles.
         let origin = cx.view().map_or([0, 0], |view| view.origin);
         let over = view.filter(|view| view.hovered() || held);
         let at = over.and(cx.input().cursor());
@@ -674,7 +717,7 @@ impl Layer for Game {
         if let Some(at) = at
             && self.hovering.is_none()
         {
-            // As a click there would pick.
+            // Pick like a click there would.
             self.hovering = self.ask_pick(at, origin, self.view.link.picked());
             self.view.hover.ask(self.hovering);
         }
@@ -705,7 +748,7 @@ impl Layer for Game {
         }
         self.view.overlay(ui, self.screen(cx.view()));
         self.view.toolbar.save(cx);
-        // As Play, Simulate, Stop and the toolbar's switch went.
+        // Tell the game how Play, Simulate, Stop and the toolbar's switch went.
         self.tell(cx.input().cursor(), cx.view());
         if let Some(action) = &self.prompt {
             let (title, text) = self.asks(action);
@@ -719,8 +762,8 @@ impl Layer for Game {
         {
             self.message = None;
         }
-        // A close granted: a switch to another project goes now; the editor's close is made again
-        // to go ahead.
+        // A close granted: a switch to another project goes now. Otherwise the editor's close is
+        // made again to go ahead.
         if self.closing == Closing::Granted {
             match self.switching.take() {
                 Some(dir) => self.switch(cx, dir),
@@ -731,9 +774,11 @@ impl Layer for Game {
         }
     }
 
-    /// Closes `gg run`'s stdin, which ends the game and the run. While a game serves, waits for the
-    /// end for at most [`ENDING`], but not for a build under way, which `gg run` finishes first.
-    /// Then logs what it measured of the view's frames.
+    /// Closes `gg run`'s stdin, and that ends the game and the run.
+    ///
+    /// While a game serves, waits for the end for at most [`ENDING`]. It doesn't wait for a build
+    /// under way, because `gg run` finishes the build first. Then logs what it measured of the
+    /// view's frames.
     fn detach(&mut self, _: &mut Context) {
         let serves = self.talker.is_some();
         self.disconnect();

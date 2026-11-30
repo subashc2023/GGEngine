@@ -5,7 +5,9 @@ use winit::event::{DeviceEvent, ElementState, Modifiers, MouseScrollDelta, Windo
 use winit::keyboard::{KeyCode, ModifiersKeyState, PhysicalKey};
 
 /// Something that happened to the window, or came from the keyboard, mouse or a gamepad.
-/// Positions and sizes are in physical pixels; [`Window::scale`](crate::Window::scale) converts.
+///
+/// Positions and sizes are in physical pixels. [`Window::scale`](crate::Window::scale) converts
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event<'a> {
     /// The user asked to close the window. Unless a layer handles it, the app exits.
@@ -15,15 +17,17 @@ pub enum Event<'a> {
     /// The window has no area to draw into (minimized). Rendering pauses until
     /// [`Event::Restored`].
     Minimized,
-    /// The window has an area again, after [`Event::Minimized`]: rendering resumes.
+    /// The window has an area again, after [`Event::Minimized`], and rendering resumes.
     Restored,
     /// The window gained or lost keyboard focus.
     Focused(bool),
     /// Physical pixels per logical pixel changed, as when the window moves to another display.
     ScaleChanged(f64),
-    /// A key went down or up. `repeat` marks a held key's repeated presses. A layer can get a
-    /// release without its press: the press went to the UI, or the key was already down as the
-    /// window gained focus.
+    /// A key went down or up.
+    ///
+    /// `repeat` marks a held key's repeated presses. A layer can get a release without its press.
+    /// That happens when the press went to the UI, or when the key was already down as the window
+    /// gained focus.
     Key {
         key: Key,
         pressed: bool,
@@ -32,9 +36,10 @@ pub enum Event<'a> {
     /// Text a key press typed, after its [`Event::Key`]. Backspace, Enter and Tab type none. IME
     /// composition isn't carried.
     Text(&'a str),
-    /// Clipboard text pasted by Ctrl+V (Cmd+V on macOS), after the key's [`Event::Key`], in a
-    /// windowed run where the clipboard holds text. A focused game text field takes its first line
-    /// at its caret, as it takes typing.
+    /// Clipboard text pasted by Ctrl+V (Cmd+V on macOS), after the key's [`Event::Key`].
+    ///
+    /// It comes in a windowed run where the clipboard holds text. A focused game text field takes
+    /// its first line at its caret, like it takes typing.
     Paste(&'a str),
     /// The cursor moved within the window, to `x` and `y` from its top left.
     CursorMoved { x: f64, y: f64 },
@@ -42,21 +47,23 @@ pub enum Event<'a> {
     CursorEntered,
     /// The cursor went out of the window.
     CursorLeft,
-    /// The mouse moved `x` and `y` in its own units, positive right and down. Raw motion: without
-    /// the OS's acceleration where the platform reports it so (as on Windows), and past the
-    /// window's and screen's edges, for looking about with the cursor grabbed
-    /// ([`Context::set_cursor_grabbed`](crate::Context::set_cursor_grabbed)). It comes beside
-    /// [`Event::CursorMoved`] while the window has focus, and in a dockspace while the view has
-    /// the keys.
+    /// The mouse moved `x` and `y` in its own units, positive right and down.
+    ///
+    /// This is raw motion, for looking about with the cursor grabbed
+    /// ([`Context::set_cursor_grabbed`](crate::Context::set_cursor_grabbed)). It has no OS
+    /// acceleration where the platform reports it so (as on Windows), and it goes past the
+    /// window's and screen's edges. It comes beside [`Event::CursorMoved`] while the window has
+    /// focus, and in a dockspace while the view has the keys.
     MouseMotion { x: f64, y: f64 },
     /// A mouse button went down or up. As with keys, a release can come without its press.
     MouseButton { button: MouseButton, pressed: bool },
     /// The mouse wheel or a touchpad scrolled.
     Scroll(Scroll),
-    /// A gamepad's button went down or up. A trigger is a button too: pressed at 0.75 of its
-    /// travel, released at 0.65 (about 0.81 and 0.69 after the dead zone an
-    /// [`Event::PadTrigger`]'s value goes through). As with keys, a release can come without its
-    /// press.
+    /// A gamepad's button went down or up.
+    ///
+    /// A trigger is a button too: pressed at 0.75 of its travel, released at 0.65. These are about
+    /// 0.81 and 0.69 after the dead zone that an [`Event::PadTrigger`]'s value goes through. As
+    /// with keys, a release can come without its press.
     PadButton {
         pad: Pad,
         button: PadButton,
@@ -77,11 +84,11 @@ pub enum Event<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Pad(pub usize);
 
-/// A gamepad's button, by position as keys are.
+/// A gamepad's button, by position, like keys are.
 ///
-/// `South` is Xbox's A and PlayStation's Cross, `Select` View and Create, `Start` Menu and Options.
-/// Shoulders are the bumpers above the triggers; thumbs are the sticks pressed in. Windows doesn't
-/// report `Mode`.
+/// `South` is Xbox's A and PlayStation's Cross. `Select` is View and Create, and `Start` is Menu
+/// and Options. Shoulders are the bumpers above the triggers, and thumbs are the sticks pressed
+/// in. Windows doesn't report `Mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PadButton {
     South,
@@ -133,16 +140,19 @@ pub enum Stick {
     Right,
 }
 
-/// A gamepad's trigger, as [`Event::PadTrigger`] names it; as a button, [`PadButton::LeftTrigger`]
-/// or [`PadButton::RightTrigger`].
+/// A gamepad's trigger, as [`Event::PadTrigger`] names it.
+///
+/// As a button, it is [`PadButton::LeftTrigger`] or [`PadButton::RightTrigger`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Trigger {
     Left,
     Right,
 }
 
-/// A mouse button: `Back` and `Forward` are the side buttons; `Other` is one beyond them, by
-/// winit's number, which differs by platform.
+/// A mouse button.
+///
+/// `Back` and `Forward` are the side buttons. `Other` is one beyond them, by winit's number, which
+/// differs by platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseButton {
     Left,
@@ -153,8 +163,9 @@ pub enum MouseButton {
     Other(u16),
 }
 
-/// A scroll's distance: lines from a mouse wheel, pixels from a touchpad. Positive `y` scrolls
-/// up, positive `x` left.
+/// A scroll's distance: lines from a mouse wheel, pixels from a touchpad.
+///
+/// Positive `y` scrolls up, and positive `x` scrolls left.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Scroll {
     Lines { x: f32, y: f32 },
@@ -162,8 +173,9 @@ pub enum Scroll {
 }
 
 impl Scroll {
-    /// A wheel line in points, for touchpad pixel scrolls: 40, as egui counts it on the desktop
-    /// (`InputOptions::line_scroll_speed`).
+    /// A wheel line in points, for touchpad pixel scrolls.
+    ///
+    /// It is 40, like egui counts it on the desktop (`InputOptions::line_scroll_speed`).
     pub const POINTS_PER_LINE: f64 = 40.0;
 
     /// Lines scrolled up. A touchpad's pixels convert through `scale` pixels a point and
@@ -177,8 +189,9 @@ impl Scroll {
 }
 
 /// The modifier keys `modifiers` holds, a bit each as
-/// [`modifier_bit`](crate::input::modifier_bit) gives: a family's left
-/// where winit doesn't say which.
+/// [`modifier_bit`](crate::input::modifier_bit) gives.
+///
+/// Where winit doesn't say which side of a family is held, the bit is the family's left one.
 pub(crate) fn modifier_bits(modifiers: &Modifiers) -> u8 {
     let state = modifiers.state();
     let families = [
@@ -216,9 +229,10 @@ pub(crate) fn modifier_bits(modifiers: &Modifiers) -> u8 {
     bits
 }
 
-/// Turns a winit event into the engine's, calling `emit` for each; a key press that types text
-/// gives two. Unused events and unidentified keys give none. The caller handles minimizing and
-/// restoring, as it tracks the window's area.
+/// Turns a winit event into the engine's events, calling `emit` for each.
+///
+/// A key press that types text gives two events. Unused events and unidentified keys give none.
+/// The caller handles minimizing and restoring, because it tracks the window's area.
 pub(crate) fn convert<'a>(event: &'a WindowEvent, mut emit: impl FnMut(Event<'a>)) {
     match event {
         WindowEvent::CloseRequested => emit(Event::CloseRequested),
@@ -231,9 +245,9 @@ pub(crate) fn convert<'a>(event: &'a WindowEvent, mut emit: impl FnMut(Event<'a>
             is_synthetic,
             ..
         } => {
-            // winit makes up presses for keys held as the window gains focus (Alt after Alt+Tab)
-            // that weren't pressed in it; egui ignores them too. Its made-up releases on losing
-            // focus stay, so no key is left held.
+            // winit makes up presses for keys held as the window gains focus (Alt after Alt+Tab).
+            // Those keys weren't pressed in the window, and egui ignores the presses too. winit's
+            // made-up releases on losing focus stay, so no key is left held.
             if *is_synthetic && event.state == ElementState::Pressed {
                 return;
             }
@@ -301,9 +315,10 @@ pub(crate) fn device(event: &DeviceEvent) -> Option<Event<'static>> {
 /// Defines [`Key`] and its conversion from winit's `KeyCode` from one list, so they can't drift.
 macro_rules! keys {
     ($($name:ident)*) => {
-        /// A key by position, not label: the key labeled `Q` on a US keyboard is `KeyQ` on a French
-        /// one too, where it types `A`. Names are the W3C UI Events `code` values.
-        /// [`Event::Text`] carries what a key types.
+        /// A key by position, not label.
+        ///
+        /// The key labeled `Q` on a US keyboard is `KeyQ` on a French one too, where it types `A`.
+        /// Names are the W3C UI Events `code` values. [`Event::Text`] carries what a key types.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Key {
             $($name,)*
@@ -318,16 +333,20 @@ macro_rules! keys {
                 }
             }
 
-            /// Its name as the tool API's `input` uses: the W3C `code` value, such as `KeyW`,
-            /// except `SuperLeft` and `SuperRight` (winit's names for `MetaLeft` and `MetaRight`).
+            /// Its name as the tool API's `input` uses it.
+            ///
+            /// The name is the W3C `code` value, such as `KeyW`, except `SuperLeft` and
+            /// `SuperRight` (winit's names for `MetaLeft` and `MetaRight`).
             pub fn name(self) -> &'static str {
                 match self {
                     $(Self::$name => stringify!($name),)*
                 }
             }
 
-            /// The key named `name` by [`name`](Self::name) or its W3C `code` value (`MetaLeft` and
-            /// `MetaRight` included); `None` for no key's name.
+            /// The key named `name` by [`name`](Self::name) or by its W3C `code` value (`MetaLeft`
+            /// and `MetaRight` included).
+            ///
+            /// Returns `None` if `name` is no key's name.
             pub fn from_name(name: &str) -> Option<Self> {
                 match name {
                     "MetaLeft" => Some(Self::SuperLeft),

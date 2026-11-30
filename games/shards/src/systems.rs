@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Builds what the arena's scene doesn't hold: the camera, the match, the players and the first
-/// shards. No gravity, as the arena is seen from above.
+/// shards. It turns gravity off, because the arena is seen from above.
 pub(crate) fn build(world: &mut World) {
     let mut physics = Physics2D::default();
     physics.gravity = Vec2::ZERO;
@@ -81,7 +81,7 @@ pub(crate) fn build(world: &mut World) {
             ..Sprite::default()
         };
         let shard = world.spawn((at, sprite, Shard { angle: 0.0 }));
-        // Its spin, which its script declares.
+        // The shard's spin. Its script declares the `Spin` component.
         world
             .add_default(shard, "Spin")
             .expect("the game's scripts loaded");
@@ -99,7 +99,7 @@ fn place(world: &mut World, shard: Entity) {
         return;
     };
     let mut at = Vec2::ZERO;
-    // Up to 8 tries for a place clear of the players, then the last.
+    // Up to 8 tries for a place clear of the players. After that, the last try stands.
     for _ in 0..8 {
         let inside = ARENA - Vec2::splat(1.0);
         let x = (unit(&mut found.random) * 2.0 - 1.0) * inside.x;
@@ -114,7 +114,7 @@ fn place(world: &mut World, shard: Entity) {
     }
 }
 
-/// The next of `random`'s numbers, SplitMix64's, from 0 up to 1, in steps of 2⁻²⁴.
+/// The next of `random`'s SplitMix64 numbers, from 0 up to 1, in steps of 2⁻²⁴.
 fn unit(random: &mut u64) -> f32 {
     *random = random.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *random;
@@ -124,8 +124,8 @@ fn unit(random: &mut u64) -> f32 {
     (z >> 40) as f32 / (1 << 24) as f32
 }
 
-/// Moves each player's velocity, over `dt`, toward its heading at its speed, faster while it
-/// dashes, and counts its dash down.
+/// Moves each player's velocity over `dt` toward its heading at its speed, and counts its dash
+/// down. The speed is faster while the player dashes.
 pub(crate) fn steer(world: &mut World, dt: Duration) {
     let dt = dt.as_secs_f32();
     for (player, body) in world.query_mut::<(&mut Player, &mut RigidBody2D)>() {
@@ -135,7 +135,7 @@ pub(crate) fn steer(world: &mut World, dt: Duration) {
             SPEED
         };
         let wanted = player.heading * speed;
-        // A dash goes at once; otherwise the disc slides toward where it's steered.
+        // A dash goes at once. Otherwise the disc slides toward where it's steered.
         let grip = if player.dash > 0 {
             1.0
         } else {
@@ -147,9 +147,11 @@ pub(crate) fn steer(world: &mut World, dt: Duration) {
     }
 }
 
-/// Scores each shard a player touches and places it again, chiming `sounds`' collect where it was.
-/// The shard that wins a match gives it to its player and starts another, with the players back at
-/// their starts, the rest touched that tick left, and `sounds`' fanfare.
+/// Scores each shard a player touches and places it again.
+///
+/// It chimes `sounds`' collect where the shard was. The shard that wins a match gives the match to
+/// its player and starts another: the players go back to their starts, the rest of the shards
+/// touched that tick are left, and `sounds`' fanfare plays.
 pub(crate) fn collect(world: &mut World, sounds: Option<Sounds>) {
     let players: Vec<(u8, Vec2)> = world
         .query::<(&Player, &Transform)>()

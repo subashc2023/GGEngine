@@ -1,10 +1,11 @@
-//! SMAA 1x (`shaders/smaa.slang`), in TAA's place before bloom, the grade and the canvas. It finds
-//! edges, measures their lines through `lookup`'s textures, and blends each pixel with its neighbor
-//! across the edge by the share the line cuts off.
+//! SMAA 1x (`shaders/smaa.slang`), in TAA's place before bloom, the grade and the canvas.
 //!
-//! It blends colors as the tonemapper will show them, not weighed by 1 / (1 + luminance) as TAA's
-//! resolve does. That would darken every edge's blend and squash bright edges' contrast under the
-//! threshold.
+//! It finds edges, measures their lines through `lookup`'s textures, and blends each pixel with its
+//! neighbor across the edge by the share the line cuts off.
+//!
+//! It blends colors as the tonemapper will show them. It doesn't weigh them by 1 / (1 + luminance)
+//! like TAA's resolve does, because that would darken every edge's blend and squash bright edges'
+//! contrast under the threshold.
 
 mod lookup;
 
@@ -36,8 +37,10 @@ struct SmaaPush {
 }
 
 /// Where SMAA's view of light starts rolling off toward 1 under `tonemapper` (`seen` in
-/// `shaders/smaa.slang`). PBR Neutral's 0.76 serves ACES and AgX too, which roll off sooner and
-/// more gently. Under none, which clamps at 1, it's 1 − 1/256: all but the clamp, yet invertible.
+/// `shaders/smaa.slang`).
+///
+/// PBR Neutral's 0.76 serves ACES and AgX too. They roll off sooner and more gently. Under
+/// no tonemapper, which clamps at 1, it's 1 − 1/256: nearly the clamp, yet invertible.
 fn shoulder(tonemapper: Tonemapper) -> f32 {
     match tonemapper {
         Tonemapper::None => 255.0 / 256.0,
@@ -45,7 +48,8 @@ fn shoulder(tonemapper: Tonemapper) -> f32 {
     }
 }
 
-/// A pipeline per pass, and the lookup textures, which the first frame to record SMAA writes.
+/// A pipeline per pass, and the lookup textures. The first frame to record SMAA writes the
+/// textures.
 pub(crate) struct SmaaPass {
     edges: ComputePipeline,
     weights: ComputePipeline,
@@ -55,8 +59,8 @@ pub(crate) struct SmaaPass {
     written: bool,
 }
 
-/// A frame's SMAA in its graph: its edges, weights and antialiased `target`, images of the graph's
-/// own.
+/// A frame's SMAA in its graph. Its edges, weights and antialiased `target` are images of the
+/// graph's own.
 pub(crate) struct Plan {
     size: [u32; 2],
     colors: ImageId,
@@ -95,8 +99,8 @@ impl SmaaPass {
         })
     }
 
-    /// Writes the lookup textures in `frame`, before its passes, unless a frame has. They take a
-    /// millisecond or so to make.
+    /// Writes the lookup textures in `frame`, before its passes, unless a frame has written them.
+    /// They take a millisecond or so to make.
     pub(crate) fn write_textures(&mut self, frame: &mut Frame<'_>) -> Result<()> {
         if self.written {
             return Ok(());
@@ -109,8 +113,8 @@ impl SmaaPass {
         Ok(())
     }
 
-    /// Declares in `graph` the SMAA of the view's HDR `colors`, `size` pixels, that an earlier pass
-    /// wrote.
+    /// Declares in `graph` the SMAA of the view's HDR `colors`, `size` pixels. An earlier pass
+    /// wrote `colors`.
     pub(crate) fn plan(graph: &mut Graph, colors: ImageId, size: [u32; 2]) -> Plan {
         let edges = graph.hdr("smaa edges", size);
         let weights = graph.hdr("smaa weights", size);

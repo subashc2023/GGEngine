@@ -1,6 +1,7 @@
-//! The debugger of a run's scripts, shared by the main thread (which runs and stops in them) and
-//! the tool API's connection threads (gg-api's `debug`), and what each host's VM keeps for it. See
-//! [`Scripts`](super::Scripts).
+//! The debugger of a run's scripts, and what each host's VM keeps for it.
+//!
+//! The main thread runs the scripts and stops in them. It shares the debugger with the tool API's
+//! connection threads (gg-api's `debug`). See [`Scripts`](super::Scripts).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,28 +19,32 @@ use tracing::{debug, info, warn};
 use super::hooks::{self, Frame, Seen};
 use crate::{Entity, World};
 
-/// How long a stop waits at a time for what to do. Between waits, on Windows, it answers what other
-/// threads send the game's windows and dispatches at most `PUMPED` posted messages
-/// (`windows_wait::pump`), so Windows sees a window that waits, not one that hangs.
+/// How long a stop waits at a time for what to do.
+///
+/// On Windows, between waits, it answers what other threads send the game's windows. It also
+/// dispatches at most `PUMPED` posted messages (`windows_wait::pump`). So Windows sees a window
+/// that waits, not one that hangs.
 const LOOK: Duration = Duration::from_millis(15);
 #[cfg(target_os = "windows")]
 const PUMPED: usize = 64;
 
-/// How long a stop waits with no `debug` asked before it goes on, the breakpoints cleared: the
-/// client that stopped it may have ended. The editor's debugger asks four times a second.
+/// How long a stop waits with no `debug` asked before it goes on, with the breakpoints cleared.
+///
+/// The client that stopped it may have ended. The editor's debugger asks four times a second.
 const LEASE: Duration = Duration::from_secs(120);
 
-/// The debugger of a run's scripts: the context gives it to each host, and the tool API's
-/// connection threads ask it (gg-api's `debug`).
+/// The debugger of a run's scripts.
+///
+/// The context gives it to each host. The tool API's connection threads ask it (gg-api's `debug`).
 #[derive(Default)]
 pub(crate) struct Debugger {
     state: Mutex<State>,
     /// Notified when a script stops, a stop is told what to do, or the breakpoints change.
     changed: Condvar,
-    /// Whether a pause is asked; interrupts and calls into scripts read it without the lock.
+    /// Whether a pause is asked. Interrupts and calls into scripts read it without the lock.
     pausing: AtomicBool,
-    /// The breakpoints' revision, moved on by each change; hosts read it without the lock to see
-    /// whether to place them again.
+    /// The breakpoints' revision, moved on by each change. Hosts read it without the lock to see
+    /// whether to place the breakpoints again.
     revision: AtomicU64,
     /// Set when a script stops, until the main loop takes it to restart its clock.
     stopped: AtomicBool,
@@ -47,7 +52,7 @@ pub(crate) struct Debugger {
 
 #[derive(Default)]
 struct State {
-    /// By script: each line asked, in order, and where it's placed.
+    /// Each script's breakpoints: each line asked, in order, and where it's placed.
     breakpoints: BTreeMap<String, Vec<(u32, Option<u32>)>>,
     scripts: BTreeSet<String>,
     stop: Option<Stop>,
@@ -57,7 +62,7 @@ struct State {
     go: Option<DebugAction>,
     /// When a client last asked `debug`, if one has.
     heard: Option<Instant>,
-    /// Whether the last stop went on unattended, as [`LEASE`] says.
+    /// Whether the last stop went on unattended; see [`LEASE`].
     lapsed: bool,
     /// [`LEASE`], or a test's.
     lease: Option<Duration>,
@@ -65,17 +70,18 @@ struct State {
 
 /// What a stop does next.
 enum At {
-    /// Places the breakpoints again: they changed.
+    /// Places the breakpoints again, because they changed.
     Place,
-    /// Goes on, as `debug`'s action says.
+    /// Goes on, the way `debug`'s action says.
     Go(DebugAction),
-    /// Goes on with the breakpoints cleared, no client having asked for [`LEASE`].
+    /// Goes on with the breakpoints cleared, because no client has asked for [`LEASE`].
     Lapsed,
 }
 
 impl Debugger {
-    /// Replaces `script`'s breakpoints with `lines`; hosts place them when next they look, as a
-    /// frame starts and at a stop.
+    /// Replaces `script`'s breakpoints with `lines`.
+    ///
+    /// Hosts place them when they next look: as a frame starts, and at a stop.
     pub(crate) fn set(&self, script: String, mut lines: Vec<u32>) {
         lines.sort_unstable();
         lines.dedup();
@@ -90,8 +96,9 @@ impl Debugger {
         self.changed.notify_all();
     }
 
-    /// Does `action` (gg-api's `debug`): a pause stops at the next line a script runs; anything
-    /// else has the stop go on.
+    /// Does `action` (gg-api's `debug`).
+    ///
+    /// A pause stops at the next line a script runs. Any other action has the stop go on.
     ///
     /// Fails with `script.not_stopped` for a continue or a step while no script has stopped.
     pub(crate) fn act(&self, action: DebugAction) -> Result<()> {
@@ -128,18 +135,19 @@ impl Debugger {
         Ok(())
     }
 
-    /// Notes that a client asked `debug`, which keeps a stop waiting for [`LEASE`] from then.
+    /// Notes that a client asked `debug`. That keeps a stop waiting for [`LEASE`] from then.
     pub(crate) fn heard(&self) {
         self.lock().heard = Some(Instant::now());
     }
 
-    /// Has stops wait `lease` in place of [`LEASE`].
+    /// Makes stops wait `lease` in place of [`LEASE`].
     #[cfg(test)]
     pub(crate) fn lease(&self, lease: Duration) {
         self.lock().lease = Some(lease);
     }
 
     /// The debugger's state once a script has stopped or `wait` has passed, whichever is first.
+    ///
     /// The client is [`heard`](Self::heard) as it's answered.
     pub(crate) fn answer(&self, wait: Duration) -> Debugging {
         let until = Instant::now() + wait;
@@ -169,14 +177,14 @@ impl Debugger {
         }
     }
 
-    /// Whether a script has stopped since this last answered. The main loop asks, so no frame's
-    /// time counts the stop.
+    /// Whether a script has stopped since this last answered. The main loop asks, so that no
+    /// frame's time counts the stop.
     pub(crate) fn took_stop(&self) -> bool {
         self.stopped.swap(false, Ordering::Relaxed)
     }
 
-    /// Whether a script has stopped and waits. `ping` says so, so a tool doesn't take the game for
-    /// hung.
+    /// Whether a script has stopped and waits. `ping` says so, so that a tool doesn't treat the
+    /// game as hung.
     pub(crate) fn stopped(&self) -> bool {
         self.lock().stop.is_some()
     }
@@ -213,10 +221,12 @@ impl Debugger {
         self.lock().scripts.insert(script.to_owned());
     }
 
-    /// Stops a script at `frames` for `why`: answers the requests waiting for a stop, then waits
-    /// for a client to say what to do next, placing the breakpoints again through `place` as they
-    /// change meanwhile. Returns that action, or a continue once no client has asked `debug` for
-    /// [`LEASE`], the breakpoints and any pause cleared (`script.unattended`).
+    /// Stops a script at `frames` for `why`.
+    ///
+    /// It answers the requests waiting for a stop, then waits for a client to say what to do next.
+    /// If the breakpoints change meanwhile, it places them again through `place`. Returns the
+    /// client's action. Once no client has asked `debug` for [`LEASE`], it returns a continue
+    /// instead, with the breakpoints and any pause cleared (`script.unattended`).
     fn stop(&self, why: StopReason, frames: Vec<StackFrame>, place: impl Fn()) -> DebugAction {
         let (script, line) = (frames.first()).map_or((String::new(), 0), |frame| {
             (frame.script.clone(), frame.line)
@@ -276,9 +286,12 @@ impl Debugger {
         go
     }
 
-    /// Waits for what a stop that started at `since` does next: placing the breakpoints again once
-    /// their revision isn't `placed`, going on once a client has said, or, once no client has asked
-    /// `debug` for [`LEASE`] since then, clearing the breakpoints and going on.
+    /// Waits for what a stop that started at `since` does next.
+    ///
+    /// - It places the breakpoints again once their revision isn't `placed`.
+    /// - It goes on once a client has said.
+    /// - Once no client has asked `debug` for [`LEASE`] since then, it clears the breakpoints and
+    ///   goes on.
     fn wait(&self, placed: u64, since: Instant) -> At {
         let mut state = self.lock();
         loop {
@@ -315,15 +328,18 @@ impl Debugger {
     }
 }
 
-/// What a host's VM keeps for the debugger: the run's debugger, once the context gives one (a run
-/// serving the tool API); a handle on the VM, to place breakpoints; each script's chunk with its
-/// placed breakpoints; and the step under way.
+/// What a host's VM keeps for the debugger.
+///
+/// - The run's debugger, once the context gives one: a run serving the tool API gives one.
+/// - A handle on the VM, to place breakpoints.
+/// - Each script's chunk with its placed breakpoints.
+/// - The step under way.
 ///
 /// Luau calls its hook before each instruction only in a call that entered stepping. A call into a
-/// script enters stepping while the debugger is armed (a breakpoint placed, or a pause or step
-/// asked), so a stop in it can step on. A step from a pause that broke into a call that entered
-/// otherwise (one already running when asked) goes on to the next line a script runs after that
-/// call.
+/// script enters stepping while the debugger is armed: a breakpoint placed, or a pause or step
+/// asked. So a stop in that call can step on. A pause can break into a call that didn't enter
+/// stepping, because the call was already running when the pause was asked. A step from that pause
+/// goes on to the next line a script runs after that call.
 pub(super) struct Hooked {
     debugger: OnceCell<Arc<Debugger>>,
     lua: Lua,
@@ -331,7 +347,8 @@ pub(super) struct Hooked {
     /// The breakpoints' revision as last placed, and whether any is placed.
     placed: Cell<u64>,
     breaks: Cell<bool>,
-    /// The calls into scripts made (ticks and chunks); tells a step its starting call has ended.
+    /// The calls into scripts made, ticks and chunks. It tells a step that its starting call has
+    /// ended.
     calls: Cell<u64>,
     stepping: Cell<Option<Stepping>>,
     /// Whether the VM's main thread enters calls stepping, as last set.
@@ -368,8 +385,8 @@ impl Hooked {
         }
     }
 
-    /// Takes the run's `debugger` unless it has one, telling it of the loaded scripts and placing
-    /// their breakpoints.
+    /// Takes the run's `debugger` unless it has one. Tells the debugger of the loaded scripts and
+    /// places their breakpoints.
     pub(super) fn give(&self, debugger: &Arc<Debugger>) {
         if self.debugger.set(debugger.clone()).is_err() {
             return;
@@ -382,8 +399,8 @@ impl Hooked {
         self.count();
     }
 
-    /// Keeps `chunk`, just loaded for the script at `path`, in place of its old one, placing its
-    /// breakpoints in it.
+    /// Keeps `chunk`, just loaded for the script at `path`, in place of its old chunk. Places the
+    /// script's breakpoints in it.
     pub(super) fn loaded(&self, path: &str, chunk: Function) {
         let mut chunks = self.chunks.borrow_mut();
         let at = match chunks.iter().position(|chunked| chunked.path == path) {
@@ -447,9 +464,10 @@ impl Hooked {
             .set(chunks.iter().any(|chunked| !chunked.lines.is_empty()));
     }
 
-    /// Counts a call into a script. If a pause is asked, and none is under way, the call stops at
-    /// its first line. While the debugger is armed, the VM's main thread enters it stepping, as
-    /// [`Hooked`] says.
+    /// Counts a call into a script.
+    ///
+    /// If a pause is asked, and none is under way, the call stops at its first line. While the
+    /// debugger is armed, the VM's main thread enters the call stepping; see [`Hooked`].
     pub(super) fn call(&self) {
         self.calls.set(self.calls.get() + 1);
         let pausing = self.pausing();
@@ -475,8 +493,8 @@ impl Hooked {
             .is_some_and(|debugger| debugger.pausing())
     }
 
-    /// Whether the step under way ends at `line` and stack `depth`, before its instruction runs,
-    /// and why it stops there if so:
+    /// Whether the step under way ends at `line` and stack `depth`, before its instruction runs.
+    /// If so, why it stops there:
     ///
     /// - Step into: at any other line or depth.
     /// - Step over: at another line of its function, or once it has returned.
@@ -503,7 +521,7 @@ impl Hooked {
     }
 
     /// Stops the script at `frames`, stack `depth`, for `why`, until a client says what to do next
-    /// ([`Debugger::stop`]), then starts the step it says, if any.
+    /// ([`Debugger::stop`]). Then starts the step the client asked for, if any.
     pub(super) fn stop(&self, why: StopReason, depth: c_int, frames: Vec<StackFrame>) {
         self.stepping.set(None);
         let Some(debugger) = self.debugger.get() else {
@@ -559,7 +577,8 @@ fn json(seen: Seen, world: &World) -> Json {
     }
 }
 
-/// `x` as JSON: a number, or `NaN`, `inf` or `-inf` as a string, which JSON has no number for.
+/// `x` as JSON: a number, or `NaN`, `inf` or `-inf` as a string, because JSON has no number for
+/// those.
 fn float(x: f64) -> Json {
     serde_json::Number::from_f64(x).map_or_else(
         || {

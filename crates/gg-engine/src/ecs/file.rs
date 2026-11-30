@@ -1,20 +1,22 @@
-//! The world saved whole as text and loaded back, so a restart in another process goes on where
-//! the world was. A snapshot holds:
+//! The world saved whole as text and loaded back.
+//!
+//! So a restart in another process goes on where the world was. A snapshot holds:
 //!
 //! - Each slot with its generation: the free ones in the order they're taken, and every other
-//!   entity-less slot (kept vacant by a log, or retired), so a load makes no more slots than lines
+//!   entity-less slot (kept vacant by a log, or retired). So a load makes no more slots than lines
 //!   name.
-//! - Each table in creation order, empty ones too, with its rows in order: the entity's slot, ID
-//!   and component values, written as a recording writes values, by field names.
+//! - Each table in creation order, empty ones too, with its rows in order. A row holds the entity's
+//!   slot, ID and component values. Values are written like a recording writes them, by field
+//!   names.
 //! - Each parent's children in order.
 //! - The ID stream.
 //! - The resources that save themselves ([`Saved`](super::Saved)).
 //!
 //! A load is the world saved, hash for hash, except:
 //!
-//! - Slots a log kept vacant are freed: no log in another process gives them back.
+//! - Slots a log kept vacant are freed, because no log in another process gives them back.
 //! - What's opaque comes back only into a process whose layers added the same assets in the same
-//!   order; otherwise it's left out.
+//!   order. Otherwise it's left out.
 //!
 //! A component whose type changed since is matched to the new type by field names
 //! ([`World::load_whole`]).
@@ -36,13 +38,14 @@ use crate::cells::Seen;
 use crate::recording::text::Text;
 use crate::reflect::{Field, Ident, Meta as Hints, Shape, Type, Value};
 
-/// What a load changed to match the types as they are: each change once, with its count, for
-/// warnings about what a restart gave up.
+/// What a load changed to match the types as they are: each change once, with its count.
+///
+/// It is for warnings about what a restart gave up.
 #[derive(Debug, Default)]
 pub(crate) struct Changes {
     noted: BTreeMap<String, u64>,
     /// Models' nodes whose draws named other assets, given their parts' draws again. They draw as
-    /// before, so they aren't warned of, but where the world holds them can differ.
+    /// before, so they aren't warned of. Where the world holds them can differ.
     redrawn: u64,
 }
 
@@ -91,16 +94,17 @@ impl World {
     ///
     /// - `snapshot.bad_name`: a component's or saved resource's type name isn't a word, so its line
     ///   wouldn't read back.
-    /// - `snapshot.too_deep`: a value nests deeper than a scene's limit, which no load reads.
+    /// - `snapshot.too_deep`: a value nests deeper than a scene's limit, so no load would read it.
     /// - `snapshot.line_break`: opaque state or a resource's text breaks its line.
     pub(crate) fn save_whole(&self, out: &mut String) -> Result<()> {
         self.save_seen(out, None)
     }
 
     /// Like [`save_whole`](Self::save_whole), but only what `seen` sees: a server's client's state.
-    /// Hidden entities' slots are written retired at the highest generation, so a load spawns
-    /// nothing there and later spawns take the same slots as here. In a world with cells, their
-    /// state replaces the world's. `None` sees everything.
+    ///
+    /// Hidden entities' slots are written retired at the highest generation. So a load spawns
+    /// nothing there, and later spawns take the same slots as here. In a world with cells, `seen`'s
+    /// cell state replaces the world's. `None` sees everything.
     ///
     /// Fails like `save_whole`.
     pub(crate) fn save_seen(&self, out: &mut String, seen: Option<&Seen>) -> Result<()> {
@@ -119,9 +123,10 @@ impl World {
         Ok(())
     }
 
-    /// Writes [`save_seen`](Self::save_seen)'s lines before the tables: the stream, slots,
-    /// generations, and free and vacant slots, with the entities `hidden` marks hidden as
-    /// [`Seen`]'s do.
+    /// Writes [`save_seen`](Self::save_seen)'s lines before the tables.
+    ///
+    /// They are the stream, slots, generations, and free and vacant slots. The entities `hidden`
+    /// marks are hidden like [`Seen`]'s.
     pub(crate) fn save_head(&self, out: &mut String, hidden: &[bool]) {
         use std::fmt::Write as _;
 
@@ -212,7 +217,7 @@ impl World {
 
         let text = "a string takes any text";
         let id = |entity: Entity| self.id(entity).expect("a row's entity is alive");
-        // A view hides an entity with its subtree, so a shown parent has all its children.
+        // A view hides an entity with its subtree, so a shown parent has all its children shown.
         for table in &self.tables {
             let shown = |&&entity: &&Entity| !super::hash::hidden(hidden, entity);
             for &entity in table.entities().iter().filter(shown) {
@@ -230,11 +235,15 @@ impl World {
     }
 
     /// The text of each self-saving resource, by name, for [`save_seen`](Self::save_seen)'s
-    /// `resource` lines, in the order their types first came. Each shows what `seen` sees
+    /// `resource` lines.
+    ///
+    /// They come in the order their types first came. Each shows what `seen` sees
     /// ([`Saved::save_seen`](super::Saved::save_seen)), with cells' state replacing the world's.
     ///
-    /// Fails like a resource's `save_seen`; `snapshot.bad_name` for a name that isn't a word,
-    /// `snapshot.line_break` for text with a line break.
+    /// Fails like a resource's `save_seen`, and with:
+    ///
+    /// - `snapshot.bad_name` for a name that isn't a word;
+    /// - `snapshot.line_break` for text with a line break.
     pub(crate) fn save_resources(
         &self,
         seen: Option<&Seen>,
@@ -242,29 +251,33 @@ impl World {
         self.resources.save(self, seen)
     }
 
-    /// Replaces this world's entities, resources and ID stream with the world `lines` give (each
-    /// with its file line number, as [`save_whole`](Self::save_whole) wrote them), keeping its
-    /// component types and assets. Returns what it changed to match the types as they are, so the
-    /// world may differ from what was saved.
+    /// Replaces this world's entities, resources and ID stream with the world `lines` give.
+    ///
+    /// Each line comes with its file line number, as [`save_whole`](Self::save_whole) wrote them.
+    /// The world keeps its component types and assets. Returns what the load changed to match the
+    /// types as they are, so the world may differ from what was saved.
     ///
     /// A component whose type changed is matched by field and variant names:
     ///
-    /// - A field the type lacks is dropped; one the value lacks takes its default.
-    /// - A number of another kind is taken where it's exactly a number of the field's.
-    /// - A texture is found by name or file path; an entity by ID.
-    /// - A component whose value can't be given, or whose type is gone, is left out; its entity
+    /// - A field the type lacks is dropped. A field the value lacks takes its default.
+    /// - A number of another kind is taken where it's exactly a number of the field's kind.
+    /// - A texture is found by name or file path, and an entity by ID.
+    /// - A component whose value can't be given, or whose type is gone, is left out. Its entity
     ///   goes on without it.
     ///
-    /// A component opaque as a whole is left out too, unless `opaque` says the process's layers
-    /// added the same assets in the same order, so its state names them. Models' nodes then take
-    /// their parts' draws again, unwarned ([`Changes::redrawn`]). A resource is made by the
-    /// [`Saved`](super::Saved) type of its name, and left out if there's none. A held resource
-    /// whose type the file lacks stays as the layers made it.
+    /// A component opaque as a whole is left out too. The exception is when `opaque` says the
+    /// process's layers added the same assets in the same order, so the component's state names
+    /// them. When opaque state is left out, models' nodes take their parts' draws again, unwarned
+    /// ([`Changes::redrawn`]). A resource is made by the [`Saved`](super::Saved) type of its name,
+    /// and left out if there's none. A held resource whose type the file lacks stays as the layers
+    /// made it.
     ///
-    /// Fails, changing nothing, with `snapshot.syntax` for a line that isn't one, and with
-    /// `snapshot.bad` for lines that don't make a world: a slot count other than the slots named,
-    /// a slot past the count or given twice, an ID given twice, a child with two parents, a parent
-    /// its child doesn't name, or an entity among its own ancestors.
+    /// Fails, changing nothing, with:
+    ///
+    /// - `snapshot.syntax` for a line that isn't one;
+    /// - `snapshot.bad` for lines that don't make a world: a slot count other than the slots
+    ///   named, a slot past the count or given twice, an ID given twice, a child with two parents,
+    ///   a parent its child doesn't name, or an entity among its own ancestors.
     pub(crate) fn load_whole<'t>(
         &mut self,
         lines: impl IntoIterator<Item = (usize, &'t str)>,
@@ -380,7 +393,7 @@ impl World {
                 "it has no `stream` or no `slots`",
             ));
         };
-        // The slots are as many as the lines name, checked before any is made.
+        // Checks that the slots are as many as the lines name, before any slot is made.
         let rows: usize = tables.iter().map(|table| table.rows.len()).sum();
         let named = free.len() + vacant.len() + rows;
         if named != slots {
@@ -425,7 +438,8 @@ impl World {
         for (line, index, generation) in generations {
             world.meta[slot(line, index)? as usize].generation = generation;
         }
-        // Free, vacant or a row's: each slot is one at most, and so, as they're as many, one.
+        // Each slot is at most one of free, vacant or a row's. The counts match, so each slot is
+        // exactly one.
         let mut taken = vec![false; slots];
         for (line, index) in free {
             let index = slot(line, index)?;
@@ -457,10 +471,11 @@ impl World {
                 return Err(bad(row.line, format!("entity {} is given twice", row.id)));
             }
         }
-        // Each table in place, empty ones too, so tables made later (of rows that lost a component)
-        // come after.
+        // Makes each table in place, empty ones too, so tables made later (of rows that lost a
+        // component) come after.
         let mut changes = Changes::default();
-        // Opaque state left out as its indices would name other assets, or misread its bytes.
+        // Opaque state left out, because its indices would name other assets, or its bytes would
+        // be misread.
         let mut unnamed: Vec<(Entity, ComponentId, &str)> = Vec::new();
         let mut mapped = Vec::with_capacity(tables.len());
         for table in &tables {
@@ -547,8 +562,8 @@ impl World {
                 }
             }
         }
-        // Each entity's parents must end at one without a parent, or a walk up would never end:
-        // each slot is unseen (0), on the current walk (1), or known to reach the top (2).
+        // Each entity's parents must end at one without a parent, or a walk up would never end.
+        // Each slot is unseen (0), on the current walk (1), or known to reach the top (2).
         let (mut walked, mut walk) = (vec![0u8; slots], Vec::new());
         for &entity in world.tables.iter().flat_map(|table| table.entities()) {
             let mut at = Some(entity);
@@ -568,7 +583,8 @@ impl World {
                 walked[up.slot()] = 2;
             }
         }
-        // Log-vacant slots are freed in order, as no log here gives them back; retired ones stay.
+        // Log-vacant slots are freed in order, because no log here gives them back. Retired slots
+        // stay retired.
         vacant.sort_unstable();
         for index in vacant {
             world.free_slot(index);
@@ -588,8 +604,9 @@ impl World {
             }
         }
         world.resources.keep(std::mem::take(&mut self.resources));
-        // Models' nodes as kept, code's changes included, but not their draws: a run of other
-        // assets leaves those out, like other opaque state, and they take their parts' again.
+        // Models' nodes stay as kept, code's changes included, except their draws. A run of other
+        // assets leaves the draws out, like other opaque state, and the nodes take their parts'
+        // draws again.
         if !opaque {
             world.redraw_nodes();
         }
@@ -608,8 +625,10 @@ impl World {
         Ok(changes)
     }
 
-    /// The `T` that `text` gives: a recording-style value written for `T` as it was, matched to `T`
-    /// as it is, like [`load_whole`](Self::load_whole). For a resource that keeps components, as
+    /// The `T` that `text` gives.
+    ///
+    /// `text` is a recording-style value written for `T` as it was. It is matched to `T` as it is,
+    /// like [`load_whole`](Self::load_whole). This is for a resource that keeps components, like
     /// physics keeps what its last step left in them.
     ///
     /// Fails with `snapshot.syntax` for text that isn't a value, and `snapshot.changed` if it no
@@ -629,13 +648,14 @@ impl World {
     }
 }
 
-/// The value of type `ty` (under its field's `hints`) that `text`, written for the type as it was,
-/// gives as the type is, matched as [`World::load_whole`] does, in `world`, whose entities are all
-/// there. Notes each change in `changes` at `path`. A note names the value's kind, never the value,
-/// and list or array elements share `[..]`, so one change to a type is noted once however many
-/// values it changed.
+/// The value of type `ty` (under its field's `hints`) that `text` gives as the type is now.
 ///
-/// Fails, saying why, where it gives none, as for a variant the type no longer has.
+/// `text` was written for the type as it was. It is matched like [`World::load_whole`] does, in
+/// `world`, whose entities are all there. Each change is noted in `changes` at `path`. A note
+/// names the value's kind, never the value, and list or array elements share `[..]`. So one change
+/// to a type is noted once, however many values it changed.
+///
+/// Fails, saying why, where `text` gives no value, such as for a variant the type no longer has.
 fn migrate(
     world: &World,
     ty: &Type,
@@ -646,8 +666,8 @@ fn migrate(
 ) -> Result<Value, String> {
     let types = world.components.types();
     let unheld = || "it's no longer a number its type holds".to_owned();
-    // A number taken as another kind hashes differently, so it's noted: a restore otherwise equal
-    // isn't mistaken for a lossy one.
+    // A number taken as another kind hashes differently, so it's noted. Then a restore that is
+    // otherwise equal isn't mistaken for a lossy one.
     let mut converted = |to: &str| {
         changes.note(format!("`{path}`: its `{}` taken as {to}", text.kind()));
     };
@@ -686,7 +706,7 @@ fn migrate(
         }
         (Type::F32, &Text::F32(x)) => Value::F32(x),
         (Type::F64, &Text::F64(x)) => Value::F64(x),
-        // Compared in `i128`, which holds every 64-bit integer and a float's cast back, so a
+        // Compared in `i128`, because it holds every 64-bit integer and a float's cast back. So a
         // saturating cast isn't taken for exact.
         (Type::F32, Text::F64(_) | Text::Int(_) | Text::UInt(_)) => {
             let x = match *text {
@@ -715,7 +735,7 @@ fn migrate(
         (Type::Vec3, &Text::Vec3(x, y, z)) => Value::Vec3([x, y, z].into()),
         (Type::Vec4, &Text::Vec4(x, y, z, w)) => Value::Vec4([x, y, z, w].into()),
         (Type::DVec3, &Text::DVec3(x, y, z)) => Value::DVec3([x, y, z].into()),
-        // As a translation was before it was `f64`, widened exactly.
+        // Like a translation was before it was `f64`, widened exactly.
         (Type::DVec3, &Text::Vec3(x, y, z)) => {
             converted("a `DVec3`");
             Value::DVec3([x, y, z].map(f64::from).into())
@@ -726,8 +746,8 @@ fn migrate(
             if rotation.is_normalized() {
                 Value::Quat(rotation)
             } else if length.is_finite() && length > 0.0 {
-                // Rounding takes a rotation off unit length as it's multiplied tick after tick,
-                // which a rotation can't be set to.
+                // Rounding takes a rotation off unit length as it's multiplied tick after tick.
+                // A rotation can't be set to such a value.
                 changes.note(format!(
                     "`{path}`: it wasn't a unit quaternion, so it's normalized"
                 ));
@@ -791,7 +811,7 @@ fn migrate(
                 let value = items
                     .get(i)
                     .map(|item| migrate(world, inner, hints, item, &at, changes));
-                // Under the field's bounds, as a new component's elements are.
+                // Defaults are under the field's bounds, like a new component's elements.
                 let value = match value {
                     Some(Ok(value)) => value,
                     Some(Err(why)) => {
@@ -831,8 +851,9 @@ fn migrate(
     Ok(value)
 }
 
-/// The values of `fields` that `given` gives, matched by name as [`migrate`] does; each field
-/// `given` lacks, or whose value gives none, takes its default.
+/// The values of `fields` that `given` gives, matched by name like [`migrate`] does.
+///
+/// Each field `given` lacks, or whose value gives none, takes its default.
 ///
 /// Fails, saying why, if such a field has no default.
 fn fields_of(
@@ -872,7 +893,7 @@ fn fields_of(
             ));
         }
     }
-    // The fields both have, in another order, which the hash digests otherwise.
+    // Notes the fields both have in another order, because the hash digests them otherwise.
     if !given_names.clone().eq(names.clone()) {
         let theirs = given_names.filter(|&name| names.clone().any(|field| field == name));
         let ours = (names.clone()).filter(|&field| given.iter().any(|(name, _)| name == field));
@@ -889,13 +910,13 @@ fn default(made: Result<Value>) -> Result<Value, String> {
     made.map_err(|error| format!("{error:#}"))
 }
 
-/// `x` as an integer, if it's exactly one: a cast that rounds or saturates gives another.
+/// `x` as an integer, if it's exactly one. A cast that rounds or saturates gives another integer.
 fn whole(x: f64) -> Option<i128> {
     let n = x as i128;
     (n as f64 == x).then_some(n)
 }
 
-/// Refuses a type's `name` unless it's a word: a snapshot's lines split at whitespace.
+/// Refuses a type's `name` unless it's a word, because a snapshot's lines split at whitespace.
 pub(super) fn one_word(name: &str) -> Result<()> {
     if !name.is_empty() && !name.contains(char::is_whitespace) {
         return Ok(());
@@ -906,7 +927,7 @@ pub(super) fn one_word(name: &str) -> Result<()> {
     ))
 }
 
-/// Refuses `text`, which `what` keeps on a snapshot's line, if it breaks the line.
+/// Refuses `text` if it breaks the line. `what` keeps `text` on a snapshot's line.
 pub(super) fn one_line(text: &str, what: &str) -> Result<()> {
     if !text.contains(['\n', '\r']) {
         return Ok(());
@@ -931,7 +952,7 @@ fn depth(value: &Value) -> u32 {
     1 + inner
 }
 
-// They save worlds, which only development builds do.
+// The tests save worlds, and only development builds do.
 #[cfg(all(test, feature = "dev"))]
 mod tests {
     use gg_core::math::{DVec3, Vec2, Vec3};
@@ -983,13 +1004,14 @@ mod tests {
         }
     }
 
-    /// A loaded world equals the saved one: slots, generations, free order, handles, IDs, tables,
-    /// rows, values, hierarchy, ID stream, saved resources, hash. Later spawns give the same
-    /// handles and IDs.
+    /// A loaded world equals the saved one.
+    ///
+    /// The slots, generations, free order, handles, IDs, tables, rows, values, hierarchy, ID
+    /// stream, saved resources and hash match. Later spawns give the same handles and IDs.
     #[test]
     fn a_world_loaded_from_its_file_is_the_world_saved() {
         let mut x = fixture();
-        // Opaque whole, which keeps nothing.
+        // Opaque as a whole, and keeps nothing.
         x.world.despawn(x.g).expect("alive");
         // Slots freed, and one taken again, at its next generation.
         let [one, two] = [0, 1].map(|_| x.world.spawn(Transform::IDENTITY));
@@ -1001,7 +1023,8 @@ mod tests {
         let mut text = String::new();
         x.world.save_whole(&mut text).expect("saved");
         let mut loaded = fixture_types(99, &x.world);
-        // As layers make them: the file's resource replaces the world's of its type; others stay.
+        // Resources as layers make them. The file's resource replaces the world's of its type, and
+        // others stay.
         loaded.insert_resource(Count(0));
         loaded.insert_resource("loaded");
         let changes = loaded.load_whole(lines(&text), true).expect("loaded");
@@ -1037,7 +1060,8 @@ mod tests {
         assert_eq!(loaded.entity_ids, x.world.entity_ids, "a spawn after");
     }
 
-    /// Slots a log keeps vacant for undo are freed: no log in the loaded world gives them back.
+    /// Slots a log keeps vacant for undo are freed, because no log in the loaded world gives them
+    /// back.
     #[test]
     fn the_slots_a_log_kept_are_freed() {
         let mut x = fixture();
@@ -1079,10 +1103,16 @@ mod tests {
         Gone(u8),
     }
 
-    /// [`Before`] as its type changed: its fields reordered, one dropped, one added, a number
-    /// widened, a variant gone, an array longer, under bounds, a list's elements of another kind,
-    /// a number taken by a type that can't hold it exactly, and a vector widened, as a
-    /// translation was; its rotation as it was, but written off unit length.
+    /// [`Before`] as its type changed.
+    ///
+    /// - its fields reordered, one dropped and one added;
+    /// - a number widened;
+    /// - a variant gone;
+    /// - an array longer, under bounds;
+    /// - a list's elements of another kind;
+    /// - a number taken by a type that can't hold it exactly;
+    /// - a vector widened, like a translation was;
+    /// - its rotation as it was, but written off unit length.
     #[derive(Clone, Debug, PartialEq, crate::Component)]
     #[reflect(name = "Shape")]
     struct After {
@@ -1106,8 +1136,9 @@ mod tests {
         Kept,
     }
 
-    /// A component whose type changed is matched by field and variant names, each change said once
-    /// with its count whatever the values; one whose type is gone is left out, its entity going on.
+    /// A component whose type changed is matched by field and variant names. Each change is said
+    /// once with its count, at any values. A component whose type is gone is left out, and its
+    /// entity goes on.
     #[test]
     fn a_component_whose_type_changed_is_matched_by_its_fields_names() {
         let mut saved = World::seeded(3);
@@ -1223,7 +1254,7 @@ mod tests {
     impl Writable for Kept {}
 
     /// An opaque component comes back from what it keeps only into a world with the assets it was
-    /// saved with; otherwise it's left out, as one that keeps nothing is.
+    /// saved with. Otherwise it's left out, like one that keeps nothing.
     #[test]
     fn what_is_opaque_comes_back_only_where_the_assets_are_the_same() {
         let mut saved = World::seeded(6);
@@ -1279,12 +1310,13 @@ mod tests {
             .expect("children");
         let id = |entity| saved.id(entity).expect("alive").to_string();
         let entity = |entity| format!("Entity(\"{}\")", id(entity));
-        // The child its own parent, its line and its row agreeing.
+        // The child made its own parent, with its line and its row agreeing.
         let looped = (text.replace(&entity(parent), &entity(child)))
             .replace(children, &format!("children {} {}", id(child), id(child)));
         for (text, code) in [
             (text.replace("slots 2", "slots 1"), "snapshot.bad"),
-            // More slots than it names, as many as an index takes: refused before they're made.
+            // More slots than it names, as many as an index takes, are refused before they're
+            // made.
             (text.replace("slots 2", "slots 4294967295"), "snapshot.bad"),
             (text.replace("slots 2", "slots 3"), "snapshot.bad"),
             (text.replacen("free", "free 0", 1), "snapshot.bad"),
@@ -1334,8 +1366,8 @@ mod tests {
         kids: Vec<Nest>,
     }
 
-    /// A world no load could read isn't saved: a type whose name isn't a word, opaque state that
-    /// breaks its line, a value nested deeper than a load reads.
+    /// A world no load could read isn't saved. The cases are a type whose name isn't a word,
+    /// opaque state that breaks its line, and a value nested deeper than a load reads.
     #[test]
     fn a_world_no_load_could_read_is_refused() {
         let mut nest = Nest { kids: Vec::new() };

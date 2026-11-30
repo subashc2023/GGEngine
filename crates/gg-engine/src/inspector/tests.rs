@@ -22,23 +22,24 @@ fn id(world: &World, entity: Entity) -> EntityId {
 type Text = (String, egui::Rect);
 
 thread_local! {
-    /// The run's side of a test's Inspector: the authors' logs of the world it edits, and the queue
-    /// its edits go in.
+    /// The run's side of a test's Inspector.
+    ///
+    /// It holds the authors' logs of the world the Inspector edits, and the queue its edits go in.
     static RUN: RefCell<(Authors, Authored)> = RefCell::default();
 }
 
-/// Sends `pass` as the panels do, then applies what it sent as the run does.
+/// Sends `pass` like the panels, then applies what it sent like the run.
 fn make(inspector: &mut Inspector, world: &mut World, pass: Pass) {
     send(inspector, world, pass);
     apply(inspector, world);
 }
 
-/// Sends `pass` as the panels do, for the run to apply.
+/// Sends `pass` like the panels, for the run to apply.
 fn send(inspector: &mut Inspector, world: &World, pass: Pass) {
     RUN.with_borrow_mut(|(_, authored)| inspector.queue(world, pass, authored));
 }
 
-/// Applies the edits sent, as the run does as a frame starts, then updates the Inspector.
+/// Applies the edits sent, like the run as a frame starts, then updates the Inspector.
 fn apply(inspector: &mut Inspector, world: &mut World) {
     RUN.with_borrow_mut(|(authors, authored)| {
         authored.done.clear();
@@ -50,8 +51,10 @@ fn apply(inspector: &mut Inspector, world: &mut World) {
     update(inspector, world);
 }
 
-/// Has the Inspector go to `world` if another, and take what the run did with the edits sent, as
-/// it does as it updates.
+/// Updates the Inspector as it updates itself.
+///
+/// The Inspector goes to `world` if it is another world, and takes what the run did with the
+/// edits sent.
 fn update(inspector: &mut Inspector, world: &World) {
     inspector.follow_world(world.serial());
     RUN.with_borrow_mut(|(_, authored)| inspector.answered(world, authored));
@@ -59,8 +62,9 @@ fn update(inspector: &mut Inspector, world: &World) {
 }
 
 impl Inspector {
-    /// Sets the field `edit` names of the entity with ID `id`, if any, as part of the edit going
-    /// on, as the panels do, and applies it.
+    /// Sets the field `edit` names of the entity with ID `id`, if any, and applies it.
+    ///
+    /// Like the panels, the set is part of the edit going on.
     fn set_now(&mut self, world: &mut World, id: Option<EntityId>, edit: Edit) {
         if let Some(id) = id {
             RUN.with_borrow_mut(|(_, authored)| self.set(world, authored, id, edit, false));
@@ -74,8 +78,11 @@ fn none_sent() -> bool {
     RUN.with_borrow(|(_, authored)| authored.edits.is_empty())
 }
 
-/// The edits sent and not yet applied, in order: a set as `Set` and its gesture's place among
-/// theirs, an undo as `Undo`, a create as `Create`.
+/// Names the edits sent and not yet applied, in order.
+///
+/// - A set is `Set` and its gesture's place among the sets' gestures.
+/// - An undo is `Undo`.
+/// - A create is `Create`.
 fn sent_names() -> Vec<String> {
     RUN.with_borrow(|(_, authored)| {
         let mut gestures = Vec::new();
@@ -121,8 +128,10 @@ fn pending(inspector: &Inspector, world: &World) -> Pending {
     RUN.with_borrow(|(authors, _)| inspector.pending(log_of(authors, world)))
 }
 
-/// Draws both panels side by side, each in its own half of `ui` as the dock does; the Entities
-/// panel takes the rest of its half below its rows. First it makes the link's pick, as a pass does.
+/// Draws both panels side by side, each in its own half of `ui`, like the dock.
+///
+/// First it makes the link's pick, like a pass. The Entities panel takes the rest of its half
+/// below its rows.
 fn panels(inspector: &mut Inspector, world: &World, ui: &mut egui::Ui, pass: &mut Pass) {
     inspector.follow(world);
     let (left, right) = ui.max_rect().split_left_right_at_fraction(0.5);
@@ -133,7 +142,7 @@ fn panels(inspector: &mut Inspector, world: &World, ui: &mut egui::Ui, pass: &mu
     ui.scope_builder(inspect, |ui| inspector.inspect(world, ui, pass, &pending));
 }
 
-/// Returns the texts and the edit count; the run then applies the edits.
+/// Returns the texts and the edit count. The run then applies the edits.
 fn frame(
     inspector: &mut Inspector,
     world: &mut World,
@@ -144,8 +153,9 @@ fn frame(
     frame_ticking(inspector, world, ctx, time, events, true)
 }
 
-/// Like [`frame`], but the run applies its edits only if `tick`: else they wait, as for a lockstep
-/// tick.
+/// Like [`frame`], but the run applies its edits only if `tick`.
+///
+/// Otherwise the edits wait, as for a lockstep tick.
 fn frame_ticking(
     inspector: &mut Inspector,
     world: &mut World,
@@ -169,8 +179,10 @@ fn texts_in(shapes: &[egui::epaint::ClippedShape]) -> Vec<Text> {
     texts.collect()
 }
 
-/// The component menus' buttons in `shapes`, in painting order: each frame, and the bounds of
-/// its dots (three circles of [`DOT`]'s radius painted just after it).
+/// The component menus' buttons in `shapes`, in painting order.
+///
+/// Each button is its frame and the bounds of its dots. The dots are three circles of [`DOT`]'s
+/// radius, painted just after the frame.
 fn find_menus(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Rect, egui::Rect)> {
     let mut frame = egui::Rect::NOTHING;
     let mut dots = Vec::new();
@@ -231,7 +243,7 @@ fn frame_shapes(
     (output.shapes, made)
 }
 
-/// Three frames, the last's text: a grid lays out unseen in its first.
+/// Runs three frames and returns the last one's text. A grid lays out unseen in its first frame.
 fn frames(inspector: &mut Inspector, world: &mut World, ctx: &egui::Context) -> Vec<String> {
     let mut texts = Vec::new();
     for time in 0..3 {
@@ -418,8 +430,10 @@ fn find(texts: &[Text], after: &str, name: &str) -> egui::Rect {
     found.unwrap_or_else(|| panic!("no {name}: {texts:?}")).1
 }
 
-/// Where the last of `names` is, each the first at or after the previous: `["rect", "[1]", "X"]`
-/// finds the x button of a field's second element.
+/// Where the last of `names` is.
+///
+/// Each name found is the first at or after the previous one. So `["rect", "[1]", "X"]` finds the
+/// x button of a field's second element.
 fn find_after(texts: &[Text], names: &[&str]) -> egui::Rect {
     let mut at = 0;
     for name in names {
@@ -505,8 +519,9 @@ fn row_text(world: &World, entity: Entity) -> String {
     row_label(world, id(world, entity)).text().to_owned()
 }
 
-/// A name with line breaks shows on one line in its row, as the rows' heights take each for one;
-/// its `Name` keeps them.
+/// A name with line breaks shows on one line in its row, and its `Name` keeps the breaks.
+///
+/// It shows on one line because the rows' heights assume each row is one line.
 #[test]
 fn a_row_shows_a_name_with_line_breaks_on_one_line() {
     let mut world = World::default();
@@ -522,8 +537,10 @@ fn a_row_shows_a_name_with_line_breaks_on_one_line() {
     }
 }
 
-/// Names in a field and in an option: a one-field tuple struct shows alone and sets at its path
-/// or whole. An enum variant's field keeps its label.
+/// Names in a field and in an option.
+///
+/// A one-field tuple struct shows alone, and sets at its path or whole. An enum
+/// variant's field keeps its label.
 #[derive(Clone, Component)]
 struct Shaped {
     name: Name,
@@ -602,7 +619,7 @@ fn a_tuple_of_one_field_shows_its_field_without_a_label() {
     }
 }
 
-/// Paths: `0` as a component, `name.0` in a field.
+/// The paths are `0` as a component, and `name.0` in a field.
 #[test]
 fn a_tuple_of_one_field_is_set_at_its_own_path_or_whole() {
     let mut world = World::default();
@@ -685,7 +702,7 @@ fn widgets_set_the_fields_they_show() {
             size: Vec2::ONE,
             turn: 0.5,
         },
-        // Infinite, as code may leave it; a typed number sets it back.
+        // Infinite, as code may leave it. A typed number sets it back.
         offset: Vec3::new(f32::INFINITY, -0.0, 3.0),
         ..everything()
     };
@@ -757,7 +774,7 @@ fn widgets_set_the_fields_they_show() {
         find(&texts, "Sprite", "color").center().y,
     );
     let opened = run(&mut inspector, &mut world, click(Primary, at));
-    // Open a while: egui passes it through gamma each frame.
+    // Kept open a while, because egui passes it through gamma each frame.
     for _ in 0..3 {
         run(&mut inspector, &mut world, Vec::new());
     }
@@ -779,8 +796,8 @@ fn widgets_set_the_fields_they_show() {
 
 #[test]
 fn a_gray_keeps_the_hue_picked_for_it() {
-    // White (untinted) and a gray gamma's round trip moves; with a tick each frame, and with
-    // frames whose sets wait for one.
+    // White (untinted), and a gray that gamma's round trip moves. Each runs with a tick each
+    // frame, and with frames whose sets wait for a tick.
     for gray in [Vec4::ONE, Vec4::new(0.9, 0.9, 0.9, 1.0)] {
         for every_frame in [true, false] {
             a_gray_keeps_its_hue(gray, every_frame);
@@ -828,12 +845,12 @@ fn a_gray_keeps_its_hue(gray: Vec4, every_frame: bool) {
     run(&mut inspector, &mut world, click(Primary, hue));
     let color = world.get::<Sprite>(sprite).expect("a sprite").color;
     let still = color.x == color.y && color.y == color.z;
-    // A hue alone leaves it gray, though gamma may move its last bits.
+    // Picking only a hue leaves it gray, though gamma may move its last bits.
     assert!(
         still && (color - gray).abs().max_element() < 1e-6,
         "{color}"
     );
-    // Saturated from the square above the slider: it takes the picked hue, not red.
+    // Saturated from the square above the slider, it takes the picked hue, not red.
     let square = egui::pos2(x, hue.y - 250.0);
     for events in drag(square, square + egui::vec2(5.0, 0.0)) {
         run(&mut inspector, &mut world, events);
@@ -858,7 +875,7 @@ fn angles_typed_stay_while_a_system_renormalizes_the_rotation() {
     let ctx = crate::egui_context();
     let mut inspector = Inspector::default();
     inspector.pick(id(&world, entity));
-    // The widget keeps the typed 200°; from the rotation alone, it shows -160°.
+    // The widget keeps the typed 200°. From only the rotation, it shows -160°.
     let id = egui::Id::unique(("inspector rotation", "Transform", "rotation"));
     ctx.data_mut(|data| data.insert_temp(id, (typed, [0.0f32, 0.0, 200.0])));
     // A bit off in each component, as renormalizing each tick leaves it.
@@ -978,7 +995,7 @@ fn the_despawned_are_named_by_what_they_were_shown_by() {
     let mut world = World::default();
     let gone = world.spawn(Transform::IDENTITY);
     world.despawn(gone).expect("alive");
-    // Takes the slot `gone` left: the last freed is reused first.
+    // Takes the slot `gone` left, because the last slot freed is reused first.
     let occupant = world.spawn(Transform::IDENTITY);
     let holder = world.spawn(Everything {
         target: Some(gone),
@@ -1040,7 +1057,7 @@ fn a_drag_is_one_edit_which_the_keys_undo_and_redo() {
         time += 1.0;
         frame(inspector, world, &ctx, time, events)
     };
-    // Shown above the fields until the drag's first set, so they move as it goes on.
+    // Shown above the fields until the drag's first set, so the fields move as the drag goes on.
     inspector.not_done = Some("can't undo it".to_owned());
     let mut texts = Vec::new();
     for _ in 0..3 {
@@ -1066,8 +1083,9 @@ fn a_drag_is_one_edit_which_the_keys_undo_and_redo() {
     }
 }
 
-/// An undo over another author's later set is refused, and the refusal offers Undo anyway,
-/// which undoes it over theirs.
+/// An undo over another author's later set is refused, and the refusal offers Undo anyway.
+///
+/// Undo anyway undoes the edit over the other author's set.
 #[test]
 fn an_undo_refused_for_another_authors_set_offers_undo_anyway() {
     let mut world = World::default();
@@ -1169,8 +1187,11 @@ fn frames_that_change_nothing_send_nothing() {
 }
 
 /// A pass's sets, steps and operations go to the run's queue in order, as edits of the Inspector's
-/// author: a gesture's sets as amends of one gesture, a step as an undo or redo, forced or not,
-/// and each operation an apply of its own.
+/// author.
+///
+/// - A gesture's sets go as amends of one gesture.
+/// - A step goes as an undo or redo, forced or not.
+/// - Each operation goes as an apply of its own.
 #[test]
 fn a_pass_sends_the_authors_edits_in_order() {
     let mut world = World::default();
@@ -1276,9 +1297,9 @@ fn a_pass_sends_the_authors_edits_in_order() {
     inspector.sent.clear();
 }
 
-/// - Adds and removes apply as the run applies the Inspector's edits; undo takes them back.
+/// - Adds and removes apply when the run applies the Inspector's edits. Undo takes them back.
 /// - A remove, like an add, forgets what its component refused.
-/// - Either clears a refusal shown above the components. One refused shows there too.
+/// - Either clears a refusal shown above the components. A refused add or remove shows there too.
 #[test]
 fn components_are_added_and_removed_as_the_run_applies_them() {
     let mut world = World::default();
@@ -1293,7 +1314,7 @@ fn components_are_added_and_removed_as_the_run_applies_them() {
         path: path.to_owned(),
         value,
     };
-    // Above its bounds, on a component it lacks.
+    // Refused sets: one above its bounds, one on a component the entity lacks.
     let count = refused("Everything", "count", Value::UInt(200));
     inspector.set_now(&mut world, Some(picked), count);
     let tint = refused("Sprite", "color", Value::F32(1.0));
@@ -1322,7 +1343,7 @@ fn components_are_added_and_removed_as_the_run_applies_them() {
     assert_eq!(color, sprite.color);
     assert!(inspector.refusals.is_empty() && inspector.not_done.is_none());
     assert_eq!(logged(&world), 2);
-    // Refused (it has one), and said so above its components.
+    // Refused, because the entity has one, and said so above its components.
     let again = Command::Add(
         picked,
         "Transform".to_owned(),
@@ -1361,10 +1382,11 @@ fn components_are_added_and_removed_as_the_run_applies_them() {
     assert!(world.get::<Sprite>(entity).is_none());
 }
 
-/// - An entity from an instance's prefab says which instance it's of and marks fields that
-///   differ from the prefab. Their context menu reverts one at the next tick, as an edit the
-///   Edit menu undoes.
-/// - An instance's root says its prefab, beside Unlink: one edit, which an undo reverses.
+/// - An entity from an instance's prefab says which instance it's of, and marks fields that
+///   differ from the prefab. A marked field's context menu reverts it at the next tick, as an
+///   edit the Edit menu undoes.
+/// - An instance's root says its prefab, beside Unlink. Unlink is one edit, and an undo reverses
+///   it.
 #[test]
 fn an_instances_overrides_are_marked_and_reverted_and_its_root_unlinked() {
     let mut world = World::default();
@@ -1475,7 +1497,8 @@ fn an_instances_overrides_are_marked_and_reverted_and_its_root_unlinked() {
 
 #[test]
 fn a_number_typed_is_one_edit() {
-    // With a tick each frame, and every other (the others draw sets waiting for one).
+    // With a tick each frame, and with a tick every other frame. The other frames draw sets that
+    // wait for a tick.
     for every in [1, 2] {
         a_number_is_typed(every);
     }
@@ -1522,8 +1545,10 @@ struct Window {
     texts: Vec<Text>,
 }
 
-/// Runs `ctx`'s windows as the engine runs a torn-off panel's: each in its own pass inside the
-/// main window's, with its own input (the returned `Window`'s).
+/// Runs `ctx`'s windows like the engine runs a torn-off panel's window.
+///
+/// Each window runs in its own pass inside the main window's pass, with its own input: the
+/// returned `Window`'s.
 fn in_window(ctx: &egui::Context) -> Rc<RefCell<Window>> {
     ctx.set_embed_viewports(false);
     let window = Rc::new(RefCell::new(Window::default()));
@@ -1675,8 +1700,10 @@ fn each_click_is_an_edit_and_a_text_field_keeps_its_keys() {
     assert_eq!(logged(&world), 3);
 }
 
-/// A frame of the open Edit and Entity menus' items alone, then the tick that makes the clicked
-/// item's choice. Returns its texts.
+/// Runs a frame of only the open Edit and Entity menus' items, then the tick that makes the
+/// clicked item's choice.
+///
+/// Returns the frame's texts.
 fn menu(
     inspector: &mut Inspector,
     world: &mut World,
@@ -1767,10 +1794,13 @@ fn the_edit_menu_names_its_steps_and_a_refused_one_says_why() {
     assert!(said, "{texts:?}");
 }
 
-/// A world cleared, replaced or restored by a lower layer is another; the Inspector's next update
-/// finds it and unpicks, closes every row, and forgets refusals and what it sent. Undo names
-/// nothing: the run's log of the author's edits is the world's. An answer of what it sent before
-/// shows nothing. Edits from then on are this world's.
+/// A world cleared, replaced or restored by a lower layer is another world.
+///
+/// - The Inspector's next update finds it, unpicks, closes every row, and forgets refusals and
+///   what it sent.
+/// - Undo names nothing, because the run's log of the author's edits belongs to the world.
+/// - An answer to what it sent before shows nothing.
+/// - Edits from then on are this world's.
 #[test]
 fn another_world_unpicks_and_drops_what_was_sent_to_the_one_before() {
     let ctx = crate::egui_context();
@@ -1802,7 +1832,7 @@ fn another_world_unpicks_and_drops_what_was_sent_to_the_one_before() {
         assert!(named, "{case}: {texts:?}");
         inspector.not_done = Some("can't undo it".to_owned());
         inspector.not_found = Some("no entity has ID 0123456789abcdef".to_owned());
-        // Sent, unanswered as a lockstep tick's would be: a delete, then a set of a gesture.
+        // A delete, then a set of a gesture: sent, and unanswered as a lockstep tick's would be.
         let delete = Pass {
             operations: vec![Command::Delete(vec![picked])],
             ..Pass::default()
@@ -1866,8 +1896,10 @@ fn another_world_unpicks_and_drops_what_was_sent_to_the_one_before() {
     }
 }
 
-/// When a layer swaps a copy in to play and back to stop, the returning world finds its pick and
-/// open rows as they were. The copy's go, and so do an earlier world's, which never returns.
+/// A world that comes back finds its pick and open rows as they were.
+///
+/// A layer swaps a copy in to play, and swaps the world back to stop. The copy's pick and rows go.
+/// So do an earlier world's, because an earlier world never returns.
 #[test]
 fn the_world_left_coming_back_finds_its_pick_and_rows() {
     let mut world = World::default();
@@ -1895,9 +1927,11 @@ fn the_world_left_coming_back_finds_its_pick_and_rows() {
     assert_eq!(inspector.picked, None);
 }
 
-/// Through `restored`, as the tool API's `stop` brings back the world as edited with no update
-/// between, the returning world finds its pick and open rows as they were. So it does after
-/// another copy has played, and in a run whose edited world never updated.
+/// A world that comes back through `restored` finds its pick and open rows as they were.
+///
+/// The tool API's `stop` brings back the world as edited this way, with no update between. The
+/// world also finds them after another copy has played, and in a run whose edited world never
+/// updated.
 #[test]
 fn the_world_left_coming_back_through_restored_finds_its_pick_and_rows() {
     let mut cx = Context::seeded(1);
@@ -1910,7 +1944,7 @@ fn the_world_left_coming_back_through_restored_finds_its_pick_and_rows() {
     inspector.pick(picked);
     inspector.expanded.insert(parent);
     for play in 1..=2 {
-        // A copy plays in its place, which its next update finds.
+        // A copy plays in the world's place, and the Inspector's next update finds the copy.
         let copy = cx.world().clone();
         let edited = mem::replace(cx.world_mut(), copy);
         Layer::update(&mut inspector, &mut cx, Duration::ZERO);
@@ -1921,8 +1955,8 @@ fn the_world_left_coming_back_through_restored_finds_its_pick_and_rows() {
         assert_eq!(inspector.picked, Some(picked), "play {play}");
         assert!(inspector.expanded.contains(&parent), "play {play}");
     }
-    // A run restored from a snapshot starts stopped: its edited world never updates, yet is picked
-    // and opened in after the Inspector attached or was restored.
+    // A run restored from a snapshot starts stopped, so its edited world never updates. The world
+    // is still picked and opened in after the Inspector attached or was restored.
     for start in ["attached", "restored"] {
         let mut inspector = Inspector::default();
         match start {
@@ -1942,9 +1976,11 @@ fn the_world_left_coming_back_through_restored_finds_its_pick_and_rows() {
     }
 }
 
-/// With ticks rerun on a copy of the world (`--sync-test`), the Inspector's sets, undos and redos
-/// apply between ticks, before the copy is taken: the copy never parts from the world, which keeps
-/// its serial, and the Inspector its pick.
+/// With ticks rerun on a copy of the world (`--sync-test`), the Inspector's edits apply between
+/// ticks.
+///
+/// The sets, undos and redos apply before the copy is taken. So the copy never parts from the
+/// world: the world keeps its serial, and the Inspector keeps its pick.
 #[test]
 fn a_sync_tests_copy_takes_the_world_as_the_inspectors_edits_left_it() {
     let mut cx = Context::seeded(1);
@@ -1999,7 +2035,9 @@ fn a_sync_tests_copy_takes_the_world_as_the_inspectors_edits_left_it() {
     assert!(!stack.failed());
 }
 
-/// Every row of the tree, the naive way: each root, then if open each child's rows in turn.
+/// Every row of the tree, listed the naive way.
+///
+/// Each root comes first, then, if the root is open, each child's rows in turn.
 fn flatten(world: &World, expanded: &HashSet<EntityId>) -> Vec<(EntityId, usize)> {
     fn rows(
         world: &World,
@@ -2021,7 +2059,7 @@ fn flatten(world: &World, expanded: &HashSet<EntityId>) -> Vec<(EntityId, usize)
     out
 }
 
-/// `n` children of `parent`, each spawned a root then parented.
+/// Makes `n` children of `parent`. Each is spawned as a root, then parented.
 fn children_of(world: &mut World, parent: Entity, n: usize) -> Vec<Entity> {
     let made = (0..n).map(|_| {
         let child = world.spawn(Transform::IDENTITY);
@@ -2031,9 +2069,15 @@ fn children_of(world: &mut World, parent: Entity, n: usize) -> Vec<Entity> {
     made.collect()
 }
 
-/// A page of the tree's rows matches the full listing wherever it starts. Covers 50,000+ roots
-/// in several tables, open ones (open children among them), an open root without children, an
-/// open child under a closed parent (adds no rows) and an open entity despawned.
+/// A page of the tree's rows matches the full listing wherever it starts.
+///
+/// The test covers:
+///
+/// - 50,000+ roots in several tables;
+/// - open ones, open children among them;
+/// - an open root without children;
+/// - an open child under a closed parent, which adds no rows;
+/// - an open entity despawned.
 #[test]
 fn the_tree_finds_a_page_as_a_listing_of_every_row_does() {
     let mut world = World::default();
@@ -2113,7 +2157,7 @@ fn a_frame_scrolled_over_thousands_of_roots_draws_the_rows_in_view() {
         texts
     };
     run(&mut inspector, &mut world, Vec::new());
-    // As a trackpad scrolls, which egui doesn't smooth.
+    // Scrolled like a trackpad, because egui doesn't smooth a trackpad's scroll.
     let wheel = |phase, y| egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, y),
@@ -2149,9 +2193,10 @@ fn arrows_in(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
     arrows.collect()
 }
 
-/// Only rows of entities with children have arrows; they show and hide the children's rows
-/// (indented under theirs) rather than pick. A list of the entities with a component has
-/// neither arrows nor indents.
+/// Only rows of entities with children have arrows.
+///
+/// An arrow shows and hides the children's rows, indented under the parent's, rather than pick. A
+/// list of the entities with a component has neither arrows nor indents.
 #[test]
 fn rows_with_children_alone_have_arrows() {
     let mut world = World::default();
@@ -2227,13 +2272,15 @@ fn creating() -> World {
     world
 }
 
-/// The Entities panel's context menus (a secondary click opens each; egui sizes it in a frame
-/// of its own):
+/// The Entities panel's context menus create and delete entities.
+///
+/// A secondary click opens each menu, and egui sizes it in a frame of its own.
+///
 /// - Below the rows: make a root.
 /// - On a row: make a child of its entity, duplicate it or delete it, descendants included.
 ///
-/// Each is made at the next tick, which picks what a create made, or the copy, and shows its
-/// row. Each is undone; the creates and the delete are redone.
+/// Each choice is made at the next tick. The tick picks what a create made, or the copy, and shows
+/// its row. Each choice is undone. The creates and the delete are redone.
 #[test]
 fn context_menus_create_and_delete_entities() {
     let mut world = creating();
@@ -2336,8 +2383,9 @@ fn context_menus_create_and_delete_entities() {
     }
 }
 
-/// A context menu left open acts on the entity it opened on, though its row moves and another
-/// entity's takes its place.
+/// A context menu left open acts on the entity it opened on.
+///
+/// This holds though the entity's row moves and another entity's row takes its place.
 #[test]
 fn a_context_menu_acts_on_its_entity_as_its_row_moves() {
     let mut world = World::default();
@@ -2357,7 +2405,7 @@ fn a_context_menu_acts_on_its_entity_as_its_row_moves() {
     let texts = run(&mut inspector, &mut world, Vec::new());
     let first = find(&texts, &row(&world, a), &row(&world, a));
     run(&mut inspector, &mut world, click(Secondary, first.center()));
-    // Moves it to the end of another table; the last of its own takes its row.
+    // Moves `a` to the end of another table. The last of its own table takes its row.
     world.insert(a, Sprite::default()).expect("alive");
     let texts = run(&mut inspector, &mut world, Vec::new());
     let moved_in = find(&texts, &row(&world, c), &row(&world, c));
@@ -2371,15 +2419,17 @@ fn a_context_menu_acts_on_its_entity_as_its_row_moves() {
     assert!(world.contains(b) && world.contains(c));
 }
 
-/// The Entity menu makes a root. While the picked entity is alive it makes a child, duplicates
-/// it (like Ctrl+D) picking the copy, and deletes it; a despawned pick is unpicked.
+/// The Entity menu makes a root.
+///
+/// While the picked entity is alive, the menu makes a child of it, duplicates it (like Ctrl+D)
+/// picking the copy, and deletes it. A despawned pick is unpicked.
 #[test]
 fn the_entity_menu_creates_duplicates_deletes_and_unpicks() {
     let mut world = creating();
     let ctx = crate::egui_context();
     let mut inspector = Inspector::default();
     let mut time = 0.0;
-    // One settling frame only: egui finds a click among the last frame's widgets.
+    // Only one settling frame, because egui finds a click among the last frame's widgets.
     let mut run = |inspector: &mut Inspector, world: &mut World, events| {
         let mut texts = Vec::new();
         for events in [events, Vec::new()] {
@@ -2409,7 +2459,7 @@ fn the_entity_menu_creates_duplicates_deletes_and_unpicks() {
     let child_id = id(&world, child);
     assert_eq!(inspector.picked, Some(child_id));
     assert!(inspector.expanded.contains(&id(&world, root)));
-    // Each copy is the root's last child and picked; the second copies the first.
+    // Each copy is the root's last child, and picked. The second copies the first.
     for events in [item("Duplicate"), duplicate] {
         run(&mut inspector, &mut world, events);
         let children: Vec<Entity> = world.children(root).expect("alive").collect();
@@ -2420,12 +2470,12 @@ fn the_entity_menu_creates_duplicates_deletes_and_unpicks() {
     assert_eq!(world.children(root).expect("alive").count(), 3);
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
     assert_eq!(world.children(root).expect("alive").count(), 2, "undone");
-    // Drawn picked first: Delete must be enabled in the frame before the click.
+    // Drawn picked first, because Delete must be enabled in the frame before the click.
     inspector.pick(child_id);
     run(&mut inspector, &mut world, Vec::new());
     run(&mut inspector, &mut world, item("Delete"));
     assert!(!world.contains(child));
-    // Still picked, for an undo to bring it back; a despawned pick unpicks too.
+    // Still picked, for an undo to bring it back. A despawned pick unpicks too.
     assert_eq!(inspector.picked, Some(child_id));
     run(&mut inspector, &mut world, item("Unpick"));
     assert_eq!(inspector.picked, None);
@@ -2459,9 +2509,10 @@ fn a_click_below_the_rows_unpicks() {
     assert!(texts.iter().any(|(text, _)| text == nothing), "{texts:?}");
 }
 
-/// A click across a row, well right of its label, picks its entity, in the tree and in the
-/// component list. Each row is a line tall, as paging assumes, even with a label wider than the
-/// panel.
+/// A click across a row, well right of its label, picks its entity.
+///
+/// This holds in the tree and in the component list. Each row is a line tall, as paging assumes,
+/// even with a label wider than the panel.
 #[test]
 fn a_click_across_a_row_picks_its_entity() {
     let mut world = World::default();
@@ -2490,7 +2541,8 @@ fn a_click_across_a_row_picks_its_entity() {
         let rows = [a, b, c].map(row);
         let wide = rows[1];
         assert!(wide.width() > 800.0 && wide.height() < line, "{wide:?}");
-        // Neighbors' texts end two lines apart (none hangs below the line, as the g of "long").
+        // Neighbors' texts end two lines apart, because none hangs below the line like the g of
+        // "long".
         let apart = rows[2].max.y - rows[0].max.y;
         assert!((apart - 2.0 * line).abs() < 1.0, "{with:?}: {apart}");
         for (entity, label) in [(c, rows[2]), (a, rows[0])] {
@@ -2539,7 +2591,7 @@ fn finding_an_entity_opens_the_rows_above_it() {
     assert!(texts.iter().any(|(text, _)| *text == found), "{texts:?}");
 }
 
-/// `key` pressed alone.
+/// `key` pressed without modifiers.
 fn press(key: egui::Key) -> Vec<egui::Event> {
     vec![egui::Event::Key {
         key,
@@ -2558,13 +2610,16 @@ fn in_entities(texts: &[Text], name: &str) -> egui::Rect {
     found.unwrap_or_else(|| panic!("no {name}: {texts:?}")).1
 }
 
-/// How far left of a header text button's text the preceding glyph button's middle is, in
-/// egui's default spacing: the text button's padding 8 points, the widget gap 8, and half the
-/// glyph button (square, as tall as a text's) 10.
+/// How far left of a header text button's text the preceding glyph button's middle is.
+///
+/// In egui's default spacing it is the sum of the text button's padding (8 points), the widget gap
+/// (8), and half the glyph button (10). The glyph button is square, as tall as a text's.
 const GLYPH_BEFORE: f32 = 26.0;
 
-/// The Entities panel's magnifier, which opens its Find field: at the start of the header,
-/// before the component filter.
+/// Where the Entities panel's magnifier is: at the start of the header, before the component
+/// filter.
+///
+/// The magnifier opens the panel's Find field.
 fn magnifier(texts: &[Text]) -> egui::Pos2 {
     let filter = in_entities(texts, "All");
     egui::pos2(filter.min.x - GLYPH_BEFORE, filter.center().y)
@@ -2575,10 +2630,10 @@ fn find_field(texts: &[Text]) -> egui::Pos2 {
     in_entities(texts, "ID or name").center()
 }
 
-/// - The Find field matches part of a name, ignoring case: each Enter finds the next match,
+/// - The Find field matches part of a name, ignoring case. Each Enter finds the next match,
 ///   wrapping, and opens the rows above it.
-/// - It says so when no name matches and the text isn't an ID.
-/// - The magnifier opens it in place of the rest of the header; × closes it, emptied.
+/// - The field says so when no name matches and the text isn't an ID.
+/// - The magnifier opens the field in place of the rest of the header. × closes it, emptied.
 #[test]
 fn the_find_field_finds_the_next_entity_whose_name_has_whats_typed() {
     let mut world = World::default();
@@ -2605,7 +2660,7 @@ fn the_find_field_finds_the_next_entity_whose_name_has_whats_typed() {
     let filter = |(text, rect): &Text| text == "All" && rect.max.x < 800.0;
     assert!(!texts.iter().any(filter), "covered: {texts:?}");
     let field = find_field(&texts);
-    // Open, it has the keys.
+    // Once open, the field has the keys.
     run(
         &mut inspector,
         &mut world,
@@ -2634,9 +2689,10 @@ fn the_find_field_finds_the_next_entity_whose_name_has_whats_typed() {
     in_entities(&texts, "All");
 }
 
-/// F2 (while the panel has the keys) and a row's Rename rename its entity in its row. Typing
-/// replaces the selected name; Enter applies it at the next tick, as a set or an add, which an
-/// undo takes back. Escape leaves it as it was.
+/// F2 (while the panel has the keys) and a row's Rename rename the row's entity in its row.
+///
+/// Typing replaces the selected name. Enter applies it at the next tick, as a set or an add, and an
+/// undo takes it back. Escape leaves the name as it was.
 #[test]
 fn f2_and_a_rows_rename_name_its_entity_in_its_row() {
     let mut world = creating();
@@ -2681,11 +2737,11 @@ fn f2_and_a_rows_rename_name_its_entity_in_its_row() {
     assert_eq!(world.get::<Name>(nameless), None, "undone");
 }
 
-/// - While the panel has the keys (from a press in it until a press elsewhere), Delete deletes
-///   the picked entity and F asks the link to frame it.
-/// - A double click on a row frames and picks its entity, as does its menu's Frame in View,
+/// - While the panel has the keys, Delete deletes the picked entity and F asks the link to frame
+///   it. The panel has the keys from a press in it until a press elsewhere.
+/// - A double click on a row frames and picks its entity. So does the row's menu's Frame in View,
 ///   which shows once a layer takes frames.
-/// - Its Copy ID copies its ID.
+/// - The row's menu's Copy ID copies its entity's ID.
 #[test]
 fn the_panels_keys_its_double_clicks_and_its_menus_delete_and_frame() {
     let mut world = World::default();
@@ -2744,7 +2800,7 @@ fn the_panels_keys_its_double_clicks_and_its_menus_delete_and_frame() {
     .concat();
     run(&mut inspector, &mut world, twice);
     assert_eq!((inspector.picked, link.framed()), (Some(c_id), Some(c_id)));
-    // Frame in View shows once a layer takes frames, as it has.
+    // Frame in View shows once a layer takes frames, and one has.
     inspector.pick(b_id);
     let menu = run(
         &mut inspector,
@@ -2778,12 +2834,12 @@ fn the_panels_keys_its_double_clicks_and_its_menus_delete_and_frame() {
     assert_ne!(a_id, c_id);
 }
 
-/// - Ctrl-click (Cmd on macOS) adds a row's entity to the picks as the active one, or takes it
-///   out, the previous pick becoming active.
-/// - Shift-click picks the rows from the active one's to it.
+/// - Ctrl-click (Cmd on macOS) adds a row's entity to the picks as the active one. On a picked
+///   row it takes the entity out, and the previous pick becomes active.
+/// - Shift-click picks the rows from the active one's to the clicked one.
 /// - The Inspector panel says how many are picked.
-/// - Delete deletes them all; a picked row's Duplicate Entity copies them all, picking the
-///   copies. Each is one edit, one undo; a pick under another picked goes with it.
+/// - Delete deletes them all. A picked row's Duplicate Entity copies them all and picks the
+///   copies. Each is one edit and one undo. A pick under another pick goes with it.
 #[test]
 fn clicks_with_ctrl_and_shift_pick_several_which_delete_and_copy_as_one_edit() {
     let mut world = World::default();
@@ -2840,7 +2896,7 @@ fn clicks_with_ctrl_and_shift_pick_several_which_delete_and_copy_as_one_edit() {
     assert_eq!(picks(&inspector), ids, "the rows from a's to d's");
     let said = "4 entities picked: the last one picked is below";
     assert!(texts.iter().any(|(text, _)| text == said), "{texts:?}");
-    // The clicks gave the panel the keys; d goes with c.
+    // The clicks gave the panel the keys. d, a pick under c, goes with c.
     run(&mut inspector, &mut world, press(egui::Key::Delete), none);
     assert!([a, b, c, d].iter().all(|&entity| !world.contains(entity)));
     run(
@@ -2875,8 +2931,11 @@ fn clicks_with_ctrl_and_shift_pick_several_which_delete_and_copy_as_one_edit() {
     assert_ne!(b_id, d_id);
 }
 
-/// A row dragged onto another makes its entity that one's last child, opening its row; onto the
-/// space below the rows, a root; onto one of its descendants, nothing.
+/// A row dragged and dropped moves its entity in the tree.
+///
+/// - Onto another row: its entity becomes that row's entity's last child, and that row opens.
+/// - Onto the space below the rows: a root.
+/// - Onto one of its descendants: nothing.
 #[test]
 fn a_row_dragged_onto_another_makes_its_entity_that_ones_child() {
     let mut world = World::default();
@@ -2922,8 +2981,9 @@ fn a_row_dragged_onto_another_makes_its_entity_that_ones_child() {
     assert_eq!(parent(&world, b), None);
 }
 
-/// The + menu creates an empty root, or an empty child of the entity picked, picking it; and
-/// Collapse All hides the rows under every root.
+/// The + menu creates an empty root, or an empty child of the entity picked, and picks it.
+///
+/// The menu's Collapse All hides the rows under every root.
 #[test]
 fn the_plus_menu_creates_and_collapse_all_hides_every_roots_rows() {
     let mut world = creating();
@@ -2973,7 +3033,7 @@ fn the_plus_menu_creates_and_collapse_all_hides_every_roots_rows() {
     }
 }
 
-/// A component that follows an entity: it holds its handle, which has no default.
+/// A component that follows an entity. It holds the entity's handle, which has no default.
 #[derive(Clone, Component)]
 struct Follower(Entity);
 
@@ -2982,10 +3042,11 @@ struct Follower(Entity);
 #[reflect(opaque)]
 struct Sealed;
 
-/// The Add Component menu lists, in registration order, the types the picked entity can be
-/// given: not those it has, a parent, or those opaque as a whole. A pick is added at the next
-/// tick as its type's default; undo removes it. A type without a default shows disabled,
-/// saying why on hover, and adds nothing.
+/// The Add Component menu lists the types the picked entity can be given, in registration order.
+///
+/// It doesn't list the types the entity has, a parent, or types opaque as a whole. A pick is added
+/// at the next tick as its type's default, and undo removes it. A type without a default shows
+/// disabled, says why on hover, and adds nothing.
 #[test]
 fn add_component_adds_a_types_default() {
     let mut world = creating();
@@ -2997,7 +3058,7 @@ fn add_component_adds_a_types_default() {
     let mut inspector = Inspector::default();
     inspector.pick(id(&world, entity));
     let mut time = 0.0;
-    // Two settling frames: a popup draws unseen in its first.
+    // Two settling frames, because a popup draws unseen in its first frame.
     let mut run = |inspector: &mut Inspector, world: &mut World, events| {
         let mut texts = Vec::new();
         for events in [events, Vec::new(), Vec::new()] {
@@ -3050,8 +3111,9 @@ fn add_component_adds_a_types_default() {
     assert_eq!(world.get::<Camera>(entity), None);
 }
 
-/// The menu beside a component's header removes it at the next tick; undo gives it back. A
-/// parent, which the world gives, has no menu.
+/// The menu beside a component's header removes the component at the next tick.
+///
+/// Undo gives it back. A parent, which the world gives, has no menu.
 #[test]
 fn a_components_menu_removes_it() {
     let mut world = World::default();
@@ -3099,9 +3161,11 @@ fn a_components_menu_removes_it() {
     assert_eq!(back, Some(color));
 }
 
-/// A component's header is framed, as wide as the Inspector panel. A click on it, however far
-/// right of its name, closes and opens it; its menu (over the right end, dots mid-button) opens
-/// from its button without toggling it.
+/// A component's header is framed, as wide as the Inspector panel.
+///
+/// A click on the header, at any distance right of its name, closes and opens it. The header's
+/// menu sits over the right end, with its dots mid-button. The menu opens from its button without
+/// toggling the header.
 #[test]
 fn a_header_spans_its_panel_under_its_menu() {
     let mut world = World::default();
@@ -3137,9 +3201,11 @@ fn a_header_spans_its_panel_under_its_menu() {
     assert!(open(&texts), "left open: {texts:?}");
 }
 
-/// In an Inspector panel narrower and shorter than its contents, rows run past the right edge,
-/// cut off, and the scroll bar floats along it. A component's menu still shows, at the end of
-/// the visible header short of the bar, and opens from a click anywhere on its button.
+/// In an Inspector panel narrower and shorter than its contents, a component's menu still shows.
+///
+/// Rows run past the right edge, cut off, and the scroll bar floats along that edge. The menu
+/// shows at the end of the visible header, short of the bar. It opens from a click anywhere on its
+/// button.
 #[test]
 fn a_components_menu_opens_in_a_panel_smaller_than_its_contents() {
     let mut world = World::default();
@@ -3150,7 +3216,8 @@ fn a_components_menu_opens_in_a_panel_smaller_than_its_contents() {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
     let panel = egui::Rect::from_min_max(egui::pos2(1380.0, 0.0), egui::pos2(1600.0, 150.0));
     let mut time = 0.0;
-    // The panel is drawn as the dock does: cut off at its edges, in the Inspector's scroll area.
+    // The panel is drawn like the dock draws it: cut off at its edges, in the Inspector's scroll
+    // area.
     let mut run = |events: Vec<egui::Event>| {
         let mut shapes = Vec::new();
         for events in [events, Vec::new(), Vec::new()] {
@@ -3178,7 +3245,7 @@ fn a_components_menu_opens_in_a_panel_smaller_than_its_contents() {
         (texts_in(&shapes), find_menus(&shapes))
     };
     let (texts, menus) = run(Vec::new());
-    // Axis rows run past the edge: translation's Z button is cut off, undrawn.
+    // Axis rows run past the edge, so translation's Z button is cut off, undrawn.
     let row = |name: &str| texts.iter().position(|(text, _)| text == name);
     let (translation, rotation) = (row("translation").unwrap(), row("rotation").unwrap());
     let z = texts[translation..rotation]
@@ -3202,9 +3269,11 @@ fn a_components_menu_opens_in_a_panel_smaller_than_its_contents() {
     in_menu(&ctx, &texts, "Remove Component");
 }
 
-/// An enum with fields switches variant from a choice: to one it had while the entity was
-/// drawn, with the fields it had then; to a new one, with defaults; on another entity, with
-/// defaults again.
+/// An enum with fields switches variant from a choice.
+///
+/// - To a variant it had while the entity was drawn: with the fields it had then.
+/// - To a new variant: with defaults.
+/// - On another entity: with defaults again.
 #[test]
 fn variants_switch_to_the_fields_they_had_or_their_defaults() {
     let mut world = World::default();
@@ -3269,7 +3338,8 @@ fn variants_switch_to_the_fields_they_had_or_their_defaults() {
 }
 
 /// An environment's sky switches between its clear color and Earth's atmosphere in its choice.
-/// An image sky, whose texture has no default, shows disabled there, saying why on hover.
+///
+/// An image sky shows disabled in the choice, and says why on hover: its texture has no default.
 #[test]
 fn an_environments_sky_switches_to_the_atmosphere() {
     let mut world = World::default();
@@ -3310,10 +3380,13 @@ fn an_environments_sky_switches_to_the_atmosphere() {
     assert_eq!(sky(&world), crate::Sky::ClearColor);
 }
 
-/// An option's checkbox turns it on and off, each an edit undo reverses. An environment's
-/// reflections turn on with defaults; after tuning and an off-on cycle, with what they last
-/// held; on another entity, with defaults. A sprite's texture, with no default, shows its
-/// checkbox disabled, saying why on hover, and stays off.
+/// An option's checkbox turns it on and off, each time as an edit that undo reverses.
+///
+/// - An environment's reflections turn on with defaults.
+/// - After tuning and an off-on cycle, they turn on with what they last held.
+/// - On another entity, they turn on with defaults.
+/// - A sprite's texture has no default, so its checkbox shows disabled, says why on hover, and
+///   stays off.
 #[test]
 fn options_turn_on_with_what_they_last_held_or_their_defaults() {
     let mut world = World::default();
@@ -3376,10 +3449,11 @@ fn options_turn_on_with_what_they_last_held_or_their_defaults() {
     assert_eq!(logged(&world), edits);
 }
 
-/// An option that's on, holding a struct, keeps its fields within its row: with every option
-/// on, each of an environment's rows ends above the next one's start. Regression: a grid
-/// centered the content in the previous frame's row height, putting its last field on the next
-/// row.
+/// An option that's on and holds a struct keeps its fields within its row.
+///
+/// With every option on, each of an environment's rows ends above the next row's start.
+/// Regression: a grid centered the content in the previous frame's row height, which put its last
+/// field on the next row.
 #[test]
 fn options_holding_structs_keep_within_their_rows() {
     let mut world = World::default();
@@ -3432,8 +3506,9 @@ fn options_holding_structs_keep_within_their_rows() {
     }
 }
 
-/// A variant holding opaque state, which no value makes, shows disabled in its enum's choice,
-/// saying why on hover, and can't be switched to.
+/// A variant holding opaque state shows disabled in its enum's choice, and can't be switched to.
+///
+/// No value makes opaque state. The variant says why on hover.
 #[test]
 fn a_variant_that_holds_whats_opaque_shows_disabled() {
     let mut world = World::default();
@@ -3464,7 +3539,8 @@ fn a_variant_that_holds_whats_opaque_shows_disabled() {
     assert_eq!(logged(&world), 0);
 }
 
-/// An axis button resets its component alone to the default, a click an edit:
+/// An axis button resets only its component to the default. Each click is an edit.
+///
 /// - a translation's x to 0 (its type's default);
 /// - a scale's y to 1 (the transform's);
 /// - the x of a sprite rect's bottom right to 1 (the sprite's);
@@ -3519,9 +3595,10 @@ fn axis_buttons_set_their_component_to_its_default() {
     assert_eq!(logged(&world), 4);
 }
 
-/// Axis button labels draw in [`crate::BOLD`]'s family where the context binds it (the
-/// engine's does), else in egui's proportional one (egui's own fonts, or a game's); never in an
-/// unbound family.
+/// Axis button labels never draw in an unbound family.
+///
+/// They draw in [`crate::BOLD`]'s family where the context binds it, as the engine's context does.
+/// Otherwise they draw in egui's proportional family (egui's own fonts, or a game's).
 #[test]
 fn axis_buttons_are_bold_where_the_family_is_bound() {
     fn families(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::FontFamily)> {
@@ -3561,8 +3638,10 @@ fn axis_buttons_are_bold_where_the_family_is_bound() {
     }
 }
 
-/// An axis drag sets that component alone, at its own path, so a system moving another between
-/// frames keeps its move. The drag is one edit; undo takes back that component alone.
+/// An axis drag sets only that component, at its own path.
+///
+/// So a system that moves another component between frames keeps its move. The drag is one edit,
+/// and undo takes back only that component.
 #[test]
 fn an_axis_drag_sets_its_component_alone() {
     let mut world = World::default();
@@ -3606,8 +3685,9 @@ fn an_axis_drag_sets_its_component_alone() {
     assert_eq!(translation(&world), DVec3::new(0.0, 5.0, 0.0));
 }
 
-/// Sets of a vector and its components waiting for a tick draw it as they'll make it, in order;
-/// the tick then makes it so.
+/// Sets of a vector and its components that wait for a tick draw the vector as they'll make it.
+///
+/// They apply in order. The tick then makes the vector so.
 #[test]
 fn sets_of_a_vector_and_of_its_components_draw_in_order() {
     let mut world = World::default();
@@ -3665,9 +3745,11 @@ fn sets_of_a_vector_and_of_its_components_draw_in_order() {
     }
 }
 
-/// A vector's numbers keep their places as they change. Each axis field takes an equal share of
-/// the row; its centered number keeps its width as digits change and the sign comes and goes
-/// (a minus sign or a figure space). A number showing as zero shows no minus.
+/// A vector's numbers keep their places as they change.
+///
+/// Each axis field takes an equal share of the row. Its centered number keeps its width as digits
+/// change and the sign comes and goes (a minus sign or a figure space). A number showing as zero
+/// shows no minus.
 #[test]
 fn a_vectors_numbers_hold_still_as_they_change() {
     let mut world = World::default();
@@ -3681,7 +3763,7 @@ fn a_vectors_numbers_hold_still_as_they_change() {
     for (x, shown) in [
         (0.0, "\u{2007}0.00"),
         (-1.5, "\u{2212}1.50"),
-        // Same last digit as the first two: where their ink ends compares widths.
+        // Same last digit as the first two, so where their ink ends compares widths.
         (9.5, "\u{2007}9.50"),
         (-12345.5, "\u{2212}12345.50"),
         (-1e-9, "\u{2007}0.00"),
@@ -3695,7 +3777,7 @@ fn a_vectors_numbers_hold_still_as_they_change() {
         }
         let (number, at) = next_to(&texts, find_after(&texts, &["translation", "X"]));
         assert_eq!(number, shown, "{x}");
-        // Where ink ends: a start would include a figure space's blank.
+        // Where ink ends, because a start would include a figure space's blank.
         numbers.push(at.max.x);
         ys.push(find_after(&texts, &["translation", "Y"]).min.x);
     }
@@ -3706,9 +3788,11 @@ fn a_vectors_numbers_hold_still_as_they_change() {
     assert!(ys.iter().all(|&y| y == ys[0]), "{ys:?}");
 }
 
-/// In a panel as narrow as the editor's first Inspector, cut off in its scroll area as the dock
-/// draws it, a vector's axes share what shows of their row: the last ends within the panel,
-/// short of the scroll bar, and stays put whatever the first shows.
+/// In a panel as narrow as the editor's first Inspector, a vector's axes share what shows of their
+/// row.
+///
+/// The panel is cut off in its scroll area, like the dock draws it. The last axis ends within the
+/// panel, short of the scroll bar. It stays put at any value the first axis shows.
 #[test]
 fn a_vectors_axes_fit_a_panel_as_narrow_as_the_editors() {
     let mut world = World::default();
@@ -3794,10 +3878,12 @@ fn a_value_refused_for_a_component_shows_under_its_vector() {
     assert!(message.min.y > offset.max.y, "{texts:?}");
 }
 
-/// A link gesture is one edit, whatever the panels' input says meanwhile (a drag in the game's
-/// view doesn't pass through it). Across passes whose cues let go, press and release, its sets
-/// are amends of one gesture, which its seal ends, and one undo reverses it. Its first set ends an
-/// ongoing panel edit; a panel set ends the gesture.
+/// A link gesture is one edit, at any input the panels see meanwhile.
+///
+/// A drag in the game's view doesn't pass through the panels' input. Across passes whose cues let
+/// go, press and release, the gesture's sets are amends of one gesture. The gesture's seal ends it,
+/// and one undo reverses it. Its first set ends an ongoing panel edit, and a panel set ends the
+/// gesture.
 #[test]
 fn a_gesture_of_the_links_is_one_edit_whatever_the_panels_cues() {
     let mut world = World::default();
@@ -3884,8 +3970,9 @@ fn a_gesture_of_the_links_is_one_edit_whatever_the_panels_cues() {
     assert_eq!(sent_names(), ["Set 0", "Set 1"]);
 }
 
-/// A link set belongs to its entity, whatever's picked as it's queued: here, one picked through
-/// the link in the same pass.
+/// A link set belongs to its entity, at any pick when it's queued.
+///
+/// Here the pick is an entity picked through the link in the same pass.
 #[test]
 fn a_set_through_the_link_is_its_entitys_whatever_is_picked() {
     let mut world = World::default();
@@ -3902,8 +3989,10 @@ fn a_set_through_the_link_is_its_entitys_whatever_is_picked() {
     assert_eq!((inspector.picked, link.picked()), (Some(b_id), Some(b_id)));
 }
 
-/// Link sets wait from their frame until a tick makes them. A drag's sets and the undo after
-/// them in one queue leave the world as it was, nothing waiting. A refused set is dropped.
+/// Link sets wait from their frame until a tick makes them.
+///
+/// A drag's sets and the undo after them in one queue leave the world as it was, with nothing
+/// waiting. A refused set is dropped.
 #[test]
 fn the_links_sets_wait_until_a_tick_makes_them() {
     let mut world = World::default();
@@ -3937,8 +4026,9 @@ fn the_links_sets_wait_until_a_tick_makes_them() {
     assert_eq!(world.get::<Transform>(entity), Some(&Transform::IDENTITY));
 }
 
-/// The panel draws a field as the link's waiting set will make it, from the set's frame, after
-/// earlier queued sets.
+/// The panel draws a field as the link's waiting set will make it, from the set's frame.
+///
+/// The set applies after earlier queued sets.
 #[test]
 fn the_panel_draws_the_links_sets_from_the_frame_theyre_made() {
     let mut world = World::default();
@@ -3981,8 +4071,9 @@ fn the_panel_draws_the_links_sets_from_the_frame_theyre_made() {
     assert_eq!(held, Some(42), "until a tick");
 }
 
-/// The link picks a living entity as the next pass starts, opening the rows above it. It
-/// unpicks for a despawned entity's ID, an ID no entity had, or none. With no pick asked for,
+/// The link picks a living entity as the next pass starts, and opens the rows above it.
+///
+/// It unpicks for a despawned entity's ID, an ID no entity had, or none. With no pick asked for,
 /// the pick stays.
 #[test]
 fn the_link_picks_a_living_entity_and_unpicks_for_any_other() {
@@ -4019,8 +4110,10 @@ fn the_link_picks_a_living_entity_and_unpicks_for_any_other() {
     assert_eq!(link.picked(), Some(child_id));
 }
 
-/// A restored world, being another, drops the link's sets no pass has taken and the pick it asked
-/// for. Those a pass took applied to the world they were made in.
+/// A restored world is another world, so it drops the link's sets no pass has taken.
+///
+/// It also drops the pick the link asked for. The sets a pass took applied to the world they were
+/// made in.
 #[test]
 fn another_world_drops_what_the_link_asked_of_the_one_before() {
     let mut world = World::default();
@@ -4089,8 +4182,9 @@ fn the_link_counts_the_undos_and_redos_asked_for() {
     assert_eq!(link.stepped(), 3);
 }
 
-/// Between passes the link keeps only the latest value of each field of its gesture; a seal
-/// keeps earlier ones apart. A second seal ends nothing more.
+/// Between passes the link keeps only the latest value of each field of its gesture.
+///
+/// A seal keeps earlier values apart. A second seal ends nothing more.
 #[test]
 fn the_link_keeps_the_latest_value_of_each_field_between_passes() {
     let link = Inspector::default().link();
@@ -4123,8 +4217,9 @@ fn the_link_keeps_the_latest_value_of_each_field_between_passes() {
     );
 }
 
-/// A debug build refuses a link set of a whole component, or inside a non-vector field: the
-/// panel couldn't draw it as it'll be.
+/// A debug build refuses a link set of a whole component, or inside a non-vector field.
+///
+/// The panel couldn't draw such a set as it'll be.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "a link sets a field of a component's own")]
@@ -4134,8 +4229,10 @@ fn a_link_refuses_a_set_inside_another_kind_of_field() {
     link.set(id, "Everything", "maybe.level", Value::UInt(1));
 }
 
-/// A debug build refuses, as the next pass takes it, a link set of a field whose insides the
-/// panels set at their own paths (a struct's): the panel couldn't draw it beside theirs.
+/// A debug build refuses a link set of a field whose insides the panels set at their own paths.
+///
+/// A struct's field is one. The refusal comes as the next pass takes the set. The panel couldn't
+/// draw the set beside the panels' sets.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "got `inner` of `Everything`")]
@@ -4149,8 +4246,9 @@ fn a_link_refuses_a_set_of_a_struct_whole() {
     inspector.follow(&world);
 }
 
-/// A field's latest link set goes after sets made since its last, so a vector set whole and
-/// then one component still apply in that order.
+/// A field's latest link set goes after the sets made since the field's last link set.
+///
+/// So a vector set whole and then one component still apply in that order.
 #[test]
 fn the_links_latest_set_of_a_field_comes_after_those_made_since() {
     let link = Inspector::default().link();
@@ -4167,9 +4265,11 @@ fn the_links_latest_set_of_a_field_comes_after_those_made_since() {
     assert_eq!(link.pending(), expected);
 }
 
-/// A link create queues after earlier link sets, ending their gesture, and makes a root at the
-/// next tick, which the Inspector picks; one undo takes it back alone. A refused create (a
-/// type the world lacks) shows above the components, as the menu's does.
+/// A link create queues after earlier link sets, ends their gesture, and makes a root at the
+/// next tick.
+///
+/// The Inspector picks the root, and one undo takes back only the create. A refused create (of a
+/// type the world lacks) shows above the components, like the menu's.
 #[test]
 fn a_create_through_the_link_makes_a_root_and_picks_it() {
     let mut world = World::default();
@@ -4226,8 +4326,9 @@ fn a_create_through_the_link_makes_a_root_and_picks_it() {
     assert!(texts.iter().any(|(text, _)| *text == said), "{texts:?}");
 }
 
-/// A link set of a component the picked entity lacks (no field drawn) is refused above its
-/// components, like an operation, not beside a field.
+/// A link set of a component the picked entity lacks is refused above its components.
+///
+/// No field is drawn for it, so the refusal shows like an operation's, not beside a field.
 #[test]
 fn a_links_set_of_a_component_the_entity_hasnt_shows_above_its_components() {
     let mut world = World::default();
@@ -4263,10 +4364,11 @@ mod remote {
     use crate::layer::Stack;
     use crate::main_loop::Stepper;
 
-    /// How long a test waits for what should come in a few frames, before it fails, not hangs.
+    /// How long a test waits for what should come in a few frames, before it fails instead of
+    /// hanging.
     const DEADLINE: Duration = Duration::from_secs(20);
 
-    /// A game whose world its API serves on this thread, as its frames would.
+    /// A game whose API serves its world on this thread, like its frames would.
     struct Game {
         api: Api,
         cx: Context,
@@ -4282,9 +4384,10 @@ mod remote {
         }
     }
 
-    /// A frame of a remote Inspector's panels, drawn as [`panels`] does: its `ui` takes in the
-    /// game's answers first, then sends the pass and tells its link the pick and its place.
-    /// `give` adds to the pass before it's sent. Returns the texts.
+    /// Draws a frame of a remote Inspector's panels, like [`panels`].
+    ///
+    /// The frame's `ui` takes in the game's answers first. Then it sends the pass and tells its
+    /// link the pick and its place. `give` adds to the pass before it's sent. Returns the texts.
     fn frame(
         inspector: &mut Inspector,
         ctx: &egui::Context,
@@ -4327,8 +4430,9 @@ mod remote {
             .collect()
     }
 
-    /// Runs frames of `game` and `inspector`, the first given `give`, until `until` holds of the
-    /// texts and the game. Returns the texts.
+    /// Runs frames of `game` and `inspector` until `until` holds of the texts and the game.
+    ///
+    /// The first frame is given `give`. Returns the texts.
     fn until(
         inspector: &mut Inspector,
         game: &mut Game,
@@ -4361,6 +4465,7 @@ mod remote {
     }
 
     /// A remote Inspector, through a game's API:
+    ///
     /// - lists the game's entities as they come and go;
     /// - shows the pick, its components in registration order;
     /// - sets a field in a gesture one undo reverses, its Edit menu naming the edit;
@@ -4563,15 +4668,15 @@ mod remote {
             |_| {},
             |texts, _| has(texts, "Entity"),
         );
-        // The hero is away from the origin, turned and scaled; the rock stays clear as its child.
+        // The hero is away from the origin, turned and scaled. The rock stays clear as its child.
         let away = Transform {
             translation: DVec3::new(10.0, 0.0, -2.0),
             rotation: Quat::from_rotation_z(0.5),
             scale: Vec3::splat(2.0),
         };
         game.cx.world_mut().insert(hero, away).expect("alive");
-        // The rock renamed, made the hero's last child and a root again (kept in place in the
-        // world); the nameless one named. Each as the game takes it.
+        // The rock is renamed, made the hero's last child, and made a root again, kept in place in
+        // the world. The nameless entity is named. Each step waits until the game takes it.
         let entity = |game: &Game, id| game.cx.world().entity(id).expect("alive");
         let name = |game: &Game, id| game.cx.world().get::<Name>(entity(game, id)).cloned();
         let parent = |game: &Game, id| game.cx.world().parent(entity(game, id)).expect("alive");

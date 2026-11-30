@@ -1,8 +1,8 @@
 //! GPU tests, on whatever GPU the loader offers: lavapipe in Linux CI.
 //!
-//! They run in one process with a main of their own, which turns off the Vulkan loader's
+//! They run in one process with a main of their own. The main turns off the Vulkan loader's
 //! implicit layers before any thread exists, then runs the tests one after another. An argument
-//! that isn't a flag picks those whose names contain it, as libtest does.
+//! that isn't a flag picks the tests whose names contain it, like libtest does.
 
 // For setting the environment, and for breaking a Vulkan rule on purpose: see the SAFETY comments.
 #![allow(unsafe_code)]
@@ -76,8 +76,9 @@ fn main() -> ExitCode {
     tests.finish()
 }
 
-/// What `tried` returns, or its panic's message. The panic hook is set aside meanwhile, so the
-/// panic isn't logged as a failing test's is.
+/// What `tried` returns, or its panic's message.
+///
+/// The panic hook is set aside meanwhile, so the panic isn't logged like a failing test's.
 fn tries<T>(tried: impl FnOnce() -> T) -> Result<T, String> {
     let hook = panic::take_hook();
     panic::set_hook(Box::new(|_| {}));
@@ -111,7 +112,7 @@ fn instance() -> Arc<Instance> {
     instance
 }
 
-/// A device of the best GPU, as it draws best.
+/// A device of the GPU that draws best.
 fn device(instance: &Arc<Instance>) -> Arc<Device> {
     Device::new(instance, None, None, None, None, None).expect("a GPU that supports Vulkan 1.4")
 }
@@ -123,7 +124,7 @@ struct Probe {
     expected: [u8; 4],
 }
 
-/// White, which a stand-in made with [`stand_in`] reads as, at each of `probes`.
+/// White at each of `probes`, the color a stand-in made with [`stand_in`] reads as.
 fn white_probes(probes: &[Probe]) -> Vec<Probe> {
     probes
         .iter()
@@ -135,8 +136,9 @@ fn white_probes(probes: &[Probe]) -> Vec<Probe> {
         .collect()
 }
 
-/// A color for block or level `n` of a texture, distinct among 128 of them. Its channels share a
-/// low bit, `n`'s, which BC7's mode 6 needs to hold it exactly.
+/// A color for block or level `n` of a texture, distinct among 128 of them.
+///
+/// Its channels share a low bit, `n`'s. BC7's mode 6 needs that to hold the color exactly.
 fn color_of(n: u32) -> [u8; 4] {
     let low = (n % 2) as u8;
     // Each step is odd, so that its channel takes all 128 values in turn.
@@ -144,9 +146,11 @@ fn color_of(n: u32) -> [u8; 4] {
     [channel(53, 0), channel(91, 17), channel(29, 101), 254 | low]
 }
 
-/// A BC7 block of mode 6 that holds `color` in all 16 pixels. The mode gives each endpoint's
-/// channels 7 bits and the endpoint one more, the low bit of all four, so `color`'s channels must
-/// share one. Both endpoints are `color`, so every pixel is, whatever weight its index picks.
+/// A BC7 block of mode 6 that holds `color` in all 16 pixels.
+///
+/// The mode gives each endpoint's channels 7 bits, and the endpoint one more bit: the low bit of
+/// all four channels. So `color`'s channels must share a low bit. Both endpoints are `color`, so
+/// every pixel is `color`, at any weight its index picks.
 fn bc7_solid(color: [u8; 4]) -> [u8; 16] {
     let low = color[0] & 1;
     assert!(color.iter().all(|&channel| channel & 1 == low), "{color:?}");
@@ -165,8 +169,10 @@ fn bc7_solid(color: [u8; 4]) -> [u8; 16] {
 }
 
 /// The BC7 pixels of a `size` texture, each block solid in a color of its own, and a probe per
-/// block: at its middle, or its level's last row or column if that ends first. A block in the
-/// wrong place or level shows.
+/// block.
+///
+/// A probe is at its block's middle, or at its level's last row or column if that ends first. A
+/// block in the wrong place or level shows.
 fn bc7_blocks(size: [u32; 2], mipmapped: bool) -> (Vec<u8>, Vec<Probe>) {
     let mut pixels = Vec::new();
     let mut probes = Vec::new();
@@ -209,9 +215,11 @@ fn rgba8_levels(size: [u32; 2], mipmapped: bool) -> (Vec<u8>, Vec<Probe>) {
     (pixels, probes)
 }
 
-/// The SPIR-V of `tests/shaders/sample.slang`, compiled as the renderer's build compiles its
-/// shaders, with the slangc that `SLANGC` names, else the Vulkan SDK's, under `VULKAN_SDK`, else
-/// the first on the path.
+/// The SPIR-V of `tests/shaders/sample.slang`, compiled like the renderer's build compiles its
+/// shaders.
+///
+/// The compiler is the slangc that `SLANGC` names, else the Vulkan SDK's, under `VULKAN_SDK`,
+/// else the first on the path.
 fn sampling_spirv() -> Vec<u8> {
     spirv(
         "sample",
@@ -219,8 +227,10 @@ fn sampling_spirv() -> Vec<u8> {
     )
 }
 
-/// The SPIR-V of `tests/shaders/<shader>.slang`'s `entries`, each an entry point and its stage,
-/// compiled as [`sampling_spirv`] says.
+/// The SPIR-V of `tests/shaders/<shader>.slang`'s `entries`, compiled like [`sampling_spirv`]
+/// says.
+///
+/// Each entry is an entry point and its stage.
 fn spirv(shader: &str, entries: &[(&str, &str)]) -> Vec<u8> {
     let exe = if cfg!(windows) {
         "slangc.exe"
@@ -285,9 +295,11 @@ fn sampling_pipeline(device: &Arc<Device>, spirv: &[u8]) -> Pipeline {
     Pipeline::graphics(device, &desc).expect("a pipeline")
 }
 
-/// Records `pass`, which clears its target, an image a pixel across per probe. The GPU samples
-/// `texture` at each probe into its own pixel, by three vertices, or by the first three of
-/// `indices`, a buffer frames have taken, if given.
+/// Records `pass`, which clears its target and samples `texture` at each probe.
+///
+/// The target is an image a pixel across per probe. The GPU samples each probe into its own pixel,
+/// by three vertices. If `indices` is given, it draws by the first three of `indices`, a buffer
+/// frames have taken.
 fn draw_probes(
     frame: &mut Frame<'_>,
     pass: PassId,
@@ -302,7 +314,7 @@ fn draw_probes(
     pass.set_pipeline(pipeline);
     for (x, probe) in (0..).zip(probes) {
         pass.set_viewport([x, 0], [1, 1]);
-        // As `sample.slang` takes them.
+        // In the order `sample.slang` takes them.
         let words = [
             texture.index(),
             Sampler::NearestClamp.index(),
@@ -318,8 +330,9 @@ fn draw_probes(
     }
 }
 
-/// Checks `image`'s pixels against `probes`, within the 1 that sRGB's encoding may round by. `what`
-/// names the texture.
+/// Checks `image`'s pixels against `probes`.
+///
+/// Each may differ by 1, the most that sRGB's encoding may round by. `what` names the texture.
 fn check_probes(image: &mut ColorImage, probes: &[Probe], what: &str) {
     let pixels = image.read_back().expect("the image's pixels");
     for (pixel, probe) in pixels.as_chunks::<4>().0.iter().zip(probes) {
@@ -336,8 +349,10 @@ fn check_probes(image: &mut ColorImage, probes: &[Probe], what: &str) {
     }
 }
 
-/// A texture a pixel across, in a free slot, for placed textures' slots to show until they have
-/// images of their own: white, once the first frame has written it ([`write_stand_in`]).
+/// A texture a pixel across, in a free slot, that placed textures' slots show until they have
+/// images of their own.
+///
+/// It is white once the first frame has written it ([`write_stand_in`]).
 fn stand_in(device: &Arc<Device>, name: &str) -> Texture {
     let format = TextureFormat::Rgba8Srgb;
     Texture::new(device, 1, 1, format, false, name).expect("a texture")
@@ -360,8 +375,9 @@ fn stream_whole(frame: &mut Frame<'_>, texture: &mut Texture, pixels: &[u8]) {
     );
 }
 
-/// A graph of a pass for each of the frame's first `targets` targets, in order, that clears it to
-/// `color` and draws whatever the frame draws there.
+/// A graph with a pass for each of the frame's first `targets` targets, in order.
+///
+/// Each pass clears its target to `color` and draws whatever the frame draws there.
 fn clearing(targets: usize, color: [f32; 4]) -> (Graph, Vec<PassId>) {
     let mut graph = Graph::default();
     let passes = (0..targets)
@@ -373,8 +389,10 @@ fn clearing(targets: usize, color: [f32; 4]) -> (Graph, Vec<PassId>) {
     (graph, passes)
 }
 
-/// Clears two offscreen images in the same frames, each to a color of its own, over more frames
-/// than are in flight, then reads the colors back.
+/// Clears two offscreen images in the same frames, each to a color of its own, then reads the
+/// colors back.
+///
+/// It runs over more frames than are in flight.
 fn clear_reads_back() {
     let instance = instance();
     let validation = instance.validation();
@@ -386,7 +404,7 @@ fn clear_reads_back() {
     let mut frames = Frames::new(&device).expect("frames");
 
     let srgb = [[64, 128, 192, 255], [200, 30, 90, 255]];
-    // The sRGB encoding's inverse; alpha isn't encoded.
+    // The sRGB encoding's inverse. Alpha isn't encoded.
     let linear = |byte: u8| {
         let c = f32::from(byte) / 255.0;
         if c <= 0.04045 {
@@ -433,8 +451,10 @@ fn clear_reads_back() {
     check(&validation);
 }
 
-/// The arenas' peak is the most a frame's uploads took, each from a multiple of 16 bytes, and a
-/// frame taking less leaves it. They hold at least that, in buffers of 1 MiB at least, kept.
+/// The arenas' peak is the most a frame's uploads took, each upload from a multiple of 16 bytes.
+///
+/// A frame taking less leaves the peak as it is. The arenas hold at least the peak, in buffers of
+/// at least 1 MiB, and keep them.
 fn arenas_hold_more_than_a_frame_took() {
     let instance = instance();
     let validation = instance.validation();
@@ -461,9 +481,11 @@ fn arenas_hold_more_than_a_frame_took() {
     check(&validation);
 }
 
-/// Clears an image, then samples it from a pass into another, in more frames than are in flight,
-/// and reads it back. The read-back's barrier starts from the layout the frames recorded, so
-/// validation reports sampling that didn't change the image's layout, or didn't record the change.
+/// Clears an image, samples it from a pass into another, and reads it back.
+///
+/// It runs in more frames than are in flight. The read-back's barrier starts from the layout the
+/// frames recorded. So validation reports sampling that didn't change the image's layout, or
+/// didn't record the change.
 fn sampled_images_keep_their_layout() {
     let instance = instance();
     let validation = instance.validation();
@@ -489,7 +511,7 @@ fn sampled_images_keep_their_layout() {
         let pass = frame
             .render(sample)
             .expect("an offscreen image is always there");
-        // The same slot whichever frame samples it.
+        // The same slot in any frame that samples it.
         assert_eq!(pass.sampled(sampled), pass.sampled(sampled));
         drop(pass);
         frame.submit().expect("the frame's submission");
@@ -503,11 +525,17 @@ fn sampled_images_keep_their_layout() {
     check(&validation);
 }
 
-/// A compute pass writes each face of a cube's first level, another halves it into the second, and
-/// a render pass samples both levels of each face by direction. The next frame samples them again
-/// without declaring the cube, as a frame whose last use sampled it may. Synchronization validation
-/// sees each use wait for the write before it. A storage image's slot to sample through comes only
-/// once a frame has left it sampled, and an offscreen image written as storage is refused.
+/// Compute passes write a cube's two levels, and a render pass samples them by direction.
+///
+/// - A compute pass writes each face of the cube's first level, and another halves it into the
+///   second.
+/// - A render pass samples both levels of each face by direction.
+/// - The next frame samples them again without declaring the cube. A frame may do that when the
+///   cube's last use sampled it.
+///
+/// Synchronization validation sees each use wait for the write before it. A storage image's slot
+/// to sample through comes only once a frame has left it sampled. An offscreen image written as
+/// storage is refused.
 fn compute_passes_write_cubes_that_passes_sample() {
     let instance = instance();
     let validation = instance.validation();
@@ -552,7 +580,8 @@ fn compute_passes_write_cubes_that_passes_sample() {
         [0.0, 0.0, 1.0],
         [0.0, 0.0, -1.0],
     ];
-    // As `cube.slang` takes them: the cube's slot, the sampler's, the level and the direction.
+    // In the order `cube.slang` takes them: the cube's slot, the sampler's, the level and the
+    // direction.
     let sample = |pass: &mut Pass<'_, '_>, index: u32| {
         pass.set_pipeline(&draw);
         let probes = (0..2u32)
@@ -588,7 +617,8 @@ fn compute_passes_write_cubes_that_passes_sample() {
         .begin(targets, &graph)
         .expect("a frame")
         .expect("an offscreen image can always be rendered into");
-    // As `cube.slang` takes them: the level's slot, the next's when halving, and its side.
+    // In the order `cube.slang` takes them: the level's slot, the next's when halving, and its
+    // side.
     let mut pass = frame.compute(filled);
     pass.set_pipeline(&fill);
     let words = [pass.storage(written, 0), 0, 4, 0, 0, 0, 0, 0];
@@ -658,12 +688,16 @@ fn compute_passes_write_cubes_that_passes_sample() {
     check(&validation);
 }
 
-/// A compute pass writes two indirect draw commands into a graph buffer, the instances' colors into
-/// another, and two counts into a third, the second by an atomic add. A render pass draws by the
-/// commands, the first two instances from the second, the other none, each instance over its own
-/// pixel in the color it reads. The counts and colors come back by their buffers' names as the
-/// frame two later begins. Three frames, so synchronization validation sees each frame's writes
-/// wait for the frame before's reads of the commands and the copies.
+/// A compute pass writes graph buffers that a render pass draws by.
+///
+/// - The compute pass writes two indirect draw commands into a graph buffer, the instances' colors
+///   into another, and two counts into a third. It writes the second count by an atomic add.
+/// - The render pass draws by the commands. The first command draws two instances from the second,
+///   and the other draws none. Each instance covers its own pixel in the color it reads.
+/// - The counts and colors come back by their buffers' names as the frame two later begins.
+///
+/// It runs three frames, so synchronization validation sees each frame's writes wait for the
+/// frame before's reads of the commands and the copies.
 fn compute_passes_write_buffers_that_draws_take_commands_from() {
     let instance = instance();
     let validation = instance.validation();
@@ -770,7 +804,7 @@ fn compute_passes_write_buffers_that_draws_take_commands_from() {
     let pixels = image.read_back().expect("the image's pixels");
     assert_eq!(pixels, [255, 0, 0, 255, 0, 255, 0, 255], "red, then green");
 
-    // What no pass wrote isn't read, nor read back, and a command past its buffer isn't drawn.
+    // What no pass wrote isn't read or read back. A command past its buffer isn't drawn.
     let refused = panics(|| {
         let mut graph = Graph::default();
         let unwritten = graph.buffer("unwritten", 4);
@@ -820,8 +854,10 @@ fn compute_passes_write_buffers_that_draws_take_commands_from() {
     check(&validation);
 }
 
-/// A graph buffer holds zeros where no frame has written, even in memory that buffers written over
-/// and dropped held: the frames fill each they make before its first use.
+/// A graph buffer holds zeros where no frame has written.
+///
+/// That holds even in memory that dropped buffers held and wrote over. The frames fill each buffer
+/// they make before its first use.
 fn graph_buffers_hold_zeros_where_nothing_wrote() {
     let instance = instance();
     let validation = instance.validation();
@@ -830,7 +866,7 @@ fn graph_buffers_hold_zeros_where_nothing_wrote() {
     let write = ComputePipeline::new(&device, "write commands", &spirv, c"write_main").expect("a");
     let mut image = ColorImage::new(&device, 1, 1, "zeros").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
-    // Each the size of the buffer read back.
+    // Each buffer is the size of the buffer read back.
     let mut dirtied = Graph::default();
     let dirt = ["test dirt 0", "test dirt 1", "test dirt 2"].map(|name| dirtied.buffer(name, 48));
     let dirty = (dirtied.compute(label!("dirty")))
@@ -846,7 +882,8 @@ fn graph_buffers_hold_zeros_where_nothing_wrote() {
         .add();
     let read = fresh.read_back(label!("read zeros"), zeros);
     let mut read_last = Vec::new();
-    // Dirt, then frames enough for its buffers to be freed, then three for the read to come back.
+    // Dirt first, then enough frames for its buffers to be freed, then three frames for the read
+    // to come back.
     for i in 0..8 {
         let graph = match i {
             0 => &dirtied,
@@ -885,10 +922,12 @@ fn graph_buffers_hold_zeros_where_nothing_wrote() {
     check(&validation);
 }
 
-/// Rays from a compute shader (`tests/shaders/trace.slang`) find a BLAS of a quad packed as
-/// models pack it, read in place, through a TLAS of two instances, one hidden by its mask. The
-/// TLAS is rebuilt every frame, the shown instance moved from the second on, and each frame's hits
-/// come back two frames later. Under synchronization validation.
+/// Rays from a compute shader (`tests/shaders/trace.slang`) find a BLAS of a quad through a TLAS.
+///
+/// The quad is packed like models pack it, and read in place. The TLAS has two instances, one
+/// hidden by its mask. The TLAS is rebuilt every frame, and the shown instance moves from the
+/// second frame on. Each frame's hits come back two frames later. It runs under synchronization
+/// validation.
 fn rays_find_a_blas_of_packed_vertices() {
     const RAYS: usize = 8;
     let instance = instance();
@@ -907,8 +946,9 @@ fn rays_find_a_blas_of_packed_vertices() {
     let traced = graph.compute(label!("trace")).write_buffer(hits).add();
     let read = graph.read_back(label!("read hits"), hits);
 
-    // Vertices of 24 bytes, as models' are: a position's counts, then the bitangent's sign, which
-    // builds ignore, then bytes they don't read. One before the quad's four, which isn't its.
+    // Vertices of 24 bytes, like models' are: a position's counts, then the bitangent's sign, then
+    // bytes builds don't read. Builds ignore the sign too. One vertex before the quad's four isn't
+    // the quad's.
     let vertex = |x: u16, y: u16, sign: u16| {
         let mut vertex = [0xff; 24];
         vertex[..8].copy_from_slice(bytemuck::cast_slice(&[x, y, 0, sign]));
@@ -923,7 +963,7 @@ fn rays_find_a_blas_of_packed_vertices() {
         vertex(0, full, full),
     ]
     .concat();
-    // Three indices before the quad's, which aren't its.
+    // Three indices before the quad's, which aren't the quad's.
     let indices: &[u32] = &[9, 9, 9, 0, 1, 2, 0, 2, 3];
     let indices: &[u8] = bytemuck::cast_slice(indices);
     let buffer =
@@ -934,8 +974,9 @@ fn rays_find_a_blas_of_packed_vertices() {
     let mut tlas = Tlas::new(&device, "test TLAS").expect("a TLAS");
     assert_eq!(tlas.address(), 0, "no build, no address");
     let mut blas = None;
-    // The shown instance, custom index 5, at `shown`; the hidden, 6, at x = 10. Each takes the
-    // quad's counts, 0 to 1, to -1 to 1 across and down, at z = 2, then moves it there.
+    // The shown instance, custom index 5, is at `shown`. The hidden one, 6, is at x = 10. Each
+    // maps the quad's counts, 0 to 1, to -1 to 1 across and down, at z = 2, then moves the quad to
+    // its place.
     let placed = |shown: [f32; 3], blas: u64| {
         let at = |[x, y, z]: [f32; 3], index: u32, mask: u32| TlasInstance {
             transform: [
@@ -1006,9 +1047,9 @@ fn rays_find_a_blas_of_packed_vertices() {
     }
 
     // Each ray's custom index, triangle, distance and second and third corners' weights; `None`
-    // for a miss. A point (x, y) of the quad is in its first triangle, (-1, -1), (1, -1), (1, 1),
-    // below the diagonal, with weights ((x - y) / 2, (y + 1) / 2); in its second, (-1, -1), (1, 1),
-    // (-1, 1), above it, with weights ((x + 1) / 2, (y - x) / 2).
+    // for a miss. Below the diagonal, a point (x, y) of the quad is in its first triangle,
+    // (-1, -1), (1, -1), (1, 1), with weights ((x - y) / 2, (y + 1) / 2). Above the diagonal, it
+    // is in its second, (-1, -1), (1, 1), (-1, 1), with weights ((x + 1) / 2, (y - x) / 2).
     type Hit = Option<(u32, u32, f32, f32, f32)>;
     let hit = |primitive, t, u, v| Some((5, primitive, t, u, v));
     let expected: [[Hit; RAYS]; 2] = [
@@ -1063,13 +1104,15 @@ fn rays_find_a_blas_of_packed_vertices() {
 }
 
 /// The compute pass of [`compute_passes_write_buffers_that_draws_take_commands_from`] on the
-/// compute queue: apart from graphics on the RTX 4090 and AMD's GPUs, the graphics queue on
-/// lavapipe.
-/// Beside a graphics pass that clears the image, it writes the commands, and the colors it reads
-/// from a buffer each frame writes before its passes, two colors that swap each frame. Read-backs
-/// and draws wait for it, and the next frame's pass waits for them before writing over it, as
-/// synchronization validation sees across the queues. Four frames, so two begin after the first
-/// with what another frame left in each graph buffer.
+/// compute queue.
+///
+/// That queue is apart from graphics on the RTX 4090 and AMD's GPUs, and the graphics queue on
+/// lavapipe. The pass runs beside a graphics pass that clears the image. It writes the commands,
+/// and the colors it reads from a buffer that each frame writes before its passes. The two colors
+/// swap each frame. Read-backs and draws wait for the pass. The next frame's pass waits for them
+/// before writing over its output. Synchronization validation sees these waits across the queues.
+/// It runs four frames, so two begin after the first with what another frame left in each graph
+/// buffer.
 fn compute_queue_passes_run_beside_the_graphics_queues() {
     let instance = instance();
     let validation = instance.validation();
@@ -1172,7 +1215,7 @@ fn compute_queue_passes_run_beside_the_graphics_queues() {
     let pixels = image.read_back().expect("the image's pixels");
     assert_eq!(pixels, [0, 255, 0, 255, 255, 0, 0, 255], "green, then red");
 
-    // A pass on the compute queue uses no images, and what a frame writes comes before its passes.
+    // A pass on the compute queue uses no images. What a frame writes comes before its passes.
     let refused = panics(|| {
         let mut graph = Graph::default();
         let target = graph.target(0);
@@ -1198,10 +1241,13 @@ fn compute_queue_passes_run_beside_the_graphics_queues() {
     check(&validation);
 }
 
-/// Clears an image, passes over it drawing nothing, then samples it into another, over more frames
-/// than are in flight; it reads back as the clear left it. Synchronization validation sees the
-/// second pass's load wait for the first's writes, and the next frame's clear wait for the
-/// sampling. A pass over the image before anything drew into it is refused before it's recorded.
+/// A pass over an image that draws nothing keeps what the image holds.
+///
+/// It clears an image, passes over it drawing nothing, then samples it into another, over more
+/// frames than are in flight. The image reads back like the clear left it. Synchronization
+/// validation sees the second pass's load wait for the first's writes, and the next frame's clear
+/// wait for the sampling. A pass over the image before anything drew into it is refused before
+/// it's recorded.
 fn passes_over_keep_what_their_target_holds() {
     let instance = instance();
     let validation = instance.validation();
@@ -1248,10 +1294,12 @@ fn passes_over_keep_what_their_target_holds() {
     check(&validation);
 }
 
-/// Clears images a color per frame and reads them back, finding each frame's pixels once it has
-/// finished, until the frame two later reads into its slot's buffer. A frame reads a larger image
-/// than its slot read before, whole, and samples it after. Synchronization validation checks the
-/// copies' barriers and the sampling after.
+/// Clears images a color per frame and reads them back.
+///
+/// Each frame's pixels can be found once the frame has finished, until the frame two later reads
+/// into its slot's buffer. A frame reads a larger image than its slot read before, whole, and
+/// samples it after. Synchronization validation checks the copies' barriers and the sampling
+/// after.
 fn images_read_back_once_their_frame_has_finished() {
     let instance = instance();
     let validation = instance.validation();
@@ -1272,7 +1320,7 @@ fn images_read_back_once_their_frame_has_finished() {
     let red = [1.0, 0.0, 0.0, 1.0];
     let green = [0.0, 1.0, 0.0, 1.0];
     let blue = [0.0, 0.0, 1.0, 1.0];
-    // A graph for each color, whose frames read back what it clears, and sample it after.
+    // A graph for each color. Its frames read back what it clears, and sample it after.
     let reading = |color| {
         let mut graph = Graph::default();
         let (read, into) = (graph.target(0), graph.target(1));
@@ -1290,7 +1338,7 @@ fn images_read_back_once_their_frame_has_finished() {
         reading(blue),
         clearing(1, red),
     ];
-    // The image, small or large, of each graph's frame, which reads it back or doesn't.
+    // The image, small or large, of each graph's frame. The frame may or may not read it back.
     for (image, (graph, passes)) in [0, 0, 1, 0].into_iter().zip(&graphs) {
         let targets = [Target::Image(&mut images[image]), Target::Image(&mut drawn)];
         let mut frame = frames
@@ -1320,8 +1368,10 @@ fn images_read_back_once_their_frame_has_finished() {
     check(&validation);
 }
 
-/// Makes and drops, one at a time, more images than the bindless sets' 4,096 slots past the placed
-/// ones, which works only if each gives its slot back.
+/// Makes and drops more images, one at a time, than the bindless sets' 4,096 slots past the placed
+/// ones.
+///
+/// This works only if each image gives its slot back.
 fn dropped_images_free_their_slots() {
     let instance = instance();
     let validation = instance.validation();
@@ -1335,10 +1385,12 @@ fn dropped_images_free_their_slots() {
     check(&validation);
 }
 
-/// Clears an image and the graph's own depth in two passes a frame, over more frames than are in
-/// flight, so every pass but the first follows another's use of the depth, in its submission or the
-/// last. Synchronization validation reports a barrier that doesn't wait for that use, and core
-/// validation a pass that leaves the depth in the wrong layout.
+/// Clears an image and the graph's own depth in two passes a frame.
+///
+/// It runs over more frames than are in flight. So every pass except the first follows another's
+/// use of the depth, in its submission or the last. Synchronization validation reports a barrier
+/// that doesn't wait for that use. Core validation reports a pass that leaves the depth in the
+/// wrong layout.
 fn depth_clears_in_every_pass() {
     let instance = instance();
     let validation = instance.validation();
@@ -1372,16 +1424,20 @@ fn depth_clears_in_every_pass() {
     check(&validation);
 }
 
-/// Draws three triangles' depth alone into a 16x16 shadow map, each over its own viewport, and
-/// samples the map by comparison in a later pass, over three frames. The left half is flat at 0.5;
-/// the top right is at 1.5, past the near plane, which depth clamp holds at 1; the bottom right
-/// slopes 0.0375 a texel, which a slope-scaled depth bias of 2 takes back by twice that.
+/// Draws only three triangles' depth into a 16x16 shadow map, then samples it by comparison.
 ///
-/// A depth as near as the map's or nearer reads 1, a farther one 0. So half the bias nearer than
-/// the slope reads 1, as it wouldn't without the bias or with its sign wrong. Synchronization
-/// validation sees the sampling wait for the depth, and the next frame's depth wait for it. A
-/// pipeline without a fragment shader draws depth alone; one clamps or biases depth only where its
-/// targets have it, and draws IDs only beside a color target.
+/// Each triangle covers its own viewport. A later pass samples the map, over three frames.
+///
+/// - The left half is flat at 0.5.
+/// - The top right is at 1.5, past the near plane. Depth clamp holds it at 1.
+/// - The bottom right slopes 0.0375 a texel. A slope-scaled depth bias of 2 takes that back by
+///   twice the slope.
+///
+/// A depth as near as the map's or nearer reads 1, and a farther one 0. So half the bias nearer
+/// than the slope reads 1. It wouldn't without the bias, or with the bias's sign wrong.
+/// Synchronization validation sees the sampling wait for the depth, and the next frame's depth
+/// wait for the sampling. A pipeline without a fragment shader draws only depth. A pipeline clamps
+/// or biases depth only where its targets have depth, and draws IDs only beside a color target.
 fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
     let instance = instance();
     let validation = instance.validation();
@@ -1444,8 +1500,8 @@ fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
     });
     assert!(ids_alone.contains("IDs only beside a color"), "{ids_alone}");
 
-    // Each of the triangles over its viewport, its corners' depths, as one that covers it, and a
-    // point of it to compare there: a texel's center, which the filter takes alone.
+    // Each triangle's viewport, its corners' depths as a triangle that covers the viewport, and a
+    // point to compare there. The point is a texel's center, so the filter takes only that texel.
     let corners = |z: [f32; 2]| {
         [
             [-1.0, -1.0, z[0], 1.0],
@@ -1486,7 +1542,7 @@ fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
             .expect("the graph's own images are always there");
         assert_eq!(pass.format(), Format::DEPTH);
         pass.set_pipeline(&depth);
-        // As `shadow.slang` takes them, the corners first.
+        // In the order `shadow.slang` takes them, the corners first.
         let push = |pass: &mut Pass<'_, '_>, words: [u32; 17]| {
             pass.push_constants(&words.map(u32::to_ne_bytes).concat());
         };
@@ -1538,12 +1594,14 @@ fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
 ///   leaves, then none;
 /// - frames 6 and 7: none.
 ///
-/// Each frame finds what the one two before read, by its number, and none after a frame that read
-/// none, as the first two find of frame 0. Each then samples the IDs from the layout its reads
-/// left, frame 5 between its reads too. Synchronization validation sees each copy wait for the
-/// pass before it, a pass for the copies and sampling before it, and the host for the copies. A
-/// pixel outside the IDs is refused before anything is recorded, and a read of IDs no pass renders
-/// as the graph is built.
+/// Each frame finds what the frame two before read, by its number. It finds none after a frame that
+/// read none, like the first two frames find of frame 0. Each frame then samples the IDs from the
+/// layout its reads left; frame 5 also samples between its reads.
+///
+/// Synchronization validation sees each copy wait for the pass before it, a pass wait for the
+/// copies and sampling before it, and the host wait for the copies. A pixel outside the IDs is
+/// refused before anything is recorded. A read of IDs that no pass renders is refused as the graph
+/// is built.
 fn ids_read_back_two_frames_later() {
     let instance = instance();
     let validation = instance.validation();
@@ -1558,8 +1616,8 @@ fn ids_read_back_two_frames_later() {
         unread.read_ids(label!("too soon"), unrendered);
     });
     assert!(message.contains("before any pass writes it"), "{message}");
-    // A pass that renders IDs, one that reads them, and one that samples them, as often as given,
-    // then two more reads after the last, if `twice`.
+    // A pass that renders IDs, one that reads them, and one that samples them, as often as given.
+    // With `twice`, two more reads follow the last.
     let graph_of = |times: usize, twice: bool| {
         let mut graph = Graph::default();
         let (target, ids) = (graph.target(0), graph.ids("read test IDs", [8, 4]));
@@ -1643,12 +1701,13 @@ fn ids_read_back_two_frames_later() {
     check(&validation);
 }
 
-/// A graph's own images whose uses in a frame don't overlap share memory, and keep what each pass
-/// left for the next, over more frames than are in flight. A color image cleared red and read
-/// back, then another cleared blue and sampled into the target after the first's last use, take
-/// no more memory than the larger; used together, they take more. Synchronization validation,
-/// which tracks the shared memory, sees each first use wait for the memory's last use before it,
-/// in its frame or the one before.
+/// A graph's own images share memory where their uses in a frame don't overlap.
+///
+/// They keep what each pass left for the next, over more frames than are in flight. A color image
+/// is cleared red and read back. After its last use, another is cleared blue and sampled into the
+/// target. The two take no more memory than the larger. Used together, they take more.
+/// Synchronization validation tracks the shared memory. It sees each first use wait for the
+/// memory's last use before it, in its frame or the one before.
 fn the_graphs_own_images_share_memory_where_their_uses_dont_overlap() {
     let instance = instance();
     let validation = instance.validation();
@@ -1658,7 +1717,7 @@ fn the_graphs_own_images_share_memory_where_their_uses_dont_overlap() {
     let mut image = ColorImage::new(&device, 2, 1, "shared test target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
     let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
-    // The red image read back, then the blue sampled; with `together`, the red sampled with it.
+    // The red image read back, then the blue sampled. With `together`, the red is sampled with it.
     let graph_of = |together: bool| {
         let mut graph = Graph::default();
         let target = graph.target(0);
@@ -1692,7 +1751,8 @@ fn the_graphs_own_images_share_memory_where_their_uses_dont_overlap() {
             pass.set_pipeline(&pipeline);
             for x in 0..2 {
                 pass.set_viewport([x, 0], [1, 1]);
-                // As `sample.slang` takes them: the image, a sampler, its level and a point of it.
+                // In the order `sample.slang` takes them: the image, a sampler, its level and a
+                // point of it.
                 let words = [
                     pass.sampled(second),
                     Sampler::NearestClamp.index(),
@@ -1727,10 +1787,12 @@ fn the_graphs_own_images_share_memory_where_their_uses_dont_overlap() {
     check(&validation);
 }
 
-/// Depth a pass tests and writes, then colors a later pass clears blue and the last samples into
-/// the target, in the depth's memory, over more frames than are in flight. Synchronization
-/// validation sees each first use wait for what the other image left in the memory, and for what
-/// its own uses left a frame before, of other stages and accesses than the other's.
+/// Depth and colors take turns in the same memory, over more frames than are in flight.
+///
+/// A pass tests and writes depth. A later pass clears colors blue in the depth's memory, and the
+/// last samples them into the target. Synchronization validation sees each first use wait for what
+/// the other image left in the memory. It also sees each first use wait for what its own uses left
+/// a frame before, of other stages and accesses than the other's.
 fn depth_and_colors_take_turns_in_memory() {
     let instance = instance();
     let validation = instance.validation();
@@ -1764,7 +1826,8 @@ fn depth_and_colors_take_turns_in_memory() {
         drop(frame.render(blue));
         let mut pass = (frame.render(sample)).expect("an offscreen image is always there");
         pass.set_pipeline(&pipeline);
-        // As `sample.slang` takes them: the image, a sampler, its level and a point of it.
+        // In the order `sample.slang` takes them: the image, a sampler, its level and a point of
+        // it.
         let words = [
             pass.sampled(colors),
             Sampler::NearestClamp.index(),
@@ -1784,8 +1847,10 @@ fn depth_and_colors_take_turns_in_memory() {
     check(&validation);
 }
 
-/// The frame two later, which reuses a frame's resources, finds how long its passes took on the
-/// GPU, from the first's beginning to the last's end; none before.
+/// The frame two later finds how long a frame's passes took on the GPU.
+///
+/// That later frame reuses the frame's resources. The time runs from the first pass's beginning to
+/// the last's end. No time is found before then.
 fn frames_time_their_passes_on_the_gpu() {
     let instance = instance();
     let validation = instance.validation();
@@ -1822,12 +1887,16 @@ fn frames_time_their_passes_on_the_gpu() {
     check(&validation);
 }
 
-/// For each upload path the GPU has, streams a texture, one with mip levels and a buffer in a
-/// frame, each whole in one part. It then writes over a pixel of the texture in each of the two
-/// frames after the one that shows it, more frames than are in flight. Validation checks the layout
-/// each path leaves the texture in against the one the write starts from, which it doesn't for
-/// what the bindless sets sample, and the levels' copies against each level's size and the staged
-/// bytes. A write to a texture whose slot shows a stand-in is refused before anything is recorded.
+/// Streamed textures can be written over on every upload path the GPU has.
+///
+/// For each path, it streams a texture, one with mip levels and a buffer in a frame, each whole in
+/// one part. It then writes over a pixel of the texture in each of the two frames after the one
+/// that shows it, more frames than are in flight.
+///
+/// - Validation checks the layout each path leaves the texture in against the one the write starts
+///   from. It doesn't check that for what the bindless sets sample.
+/// - Validation checks the levels' copies against each level's size and the staged bytes.
+/// - A write to a texture whose slot shows a stand-in is refused before anything is recorded.
 fn streamed_textures_can_be_written_over_on_every_path() {
     let instance = instance();
     let validation = instance.validation();
@@ -1896,12 +1965,18 @@ fn streamed_textures_can_be_written_over_on_every_path() {
     check(&validation);
 }
 
-/// For each upload path the GPU has, streams BC7 textures in a frame, each whole in one part: one
-/// of 13x5 pixels, whose 4 by 2 blocks reach past its sides; one of 13x5 with its mip levels,
-/// 6x2, 3x1 and 1x1, which copies and validation check against each level's blocks and the staged
-/// bytes; and one of a pixel. Each block is solid in a color of its own. The GPU samples each in
-/// the frame that shows them and the two after, finding each block decoded in its level and place.
-/// A write to a BC7 texture is refused before anything is recorded.
+/// BC7 textures stream and decode on every upload path the GPU has.
+///
+/// For each path, it streams BC7 textures in a frame, each whole in one part:
+///
+/// - One of 13x5 pixels, whose 4 by 2 blocks reach past its sides.
+/// - One of 13x5 with its mip levels, 6x2, 3x1 and 1x1. Copies and validation check these against
+///   each level's blocks and the staged bytes.
+/// - One of a pixel.
+///
+/// Each block is solid in a color of its own. The GPU samples each texture in the frame that shows
+/// them and the two after. It finds each block decoded in its level and place. A write to a BC7
+/// texture is refused before anything is recorded.
 fn bc7_textures_stream_and_decode_on_every_path() {
     let instance = instance();
     let validation = instance.validation();
@@ -1990,10 +2065,12 @@ fn bc7_textures_stream_and_decode_on_every_path() {
     check(&validation);
 }
 
-/// For each upload path the GPU has, refills one texture in turn, each streamed whole in a frame:
-/// RGBA8 of 2x2, BC7 of 13x5 with mip levels, RGBA8 of 5x3 with its, then BC7 of 4x4 and of a
-/// pixel. Each refill makes the image anew in its format, which validation checks the copies
-/// against. The GPU samples the image before until the frame that shows the new one, and the new
+/// A texture refills between RGBA8 and BC7 on every upload path the GPU has.
+///
+/// For each path, it refills one texture in turn, each image streamed whole in a frame: RGBA8 of
+/// 2x2, BC7 of 13x5 with mip levels, RGBA8 of 5x3 with mip levels, then BC7 of 4x4 and of a pixel.
+/// Each refill makes the image anew in its format, and validation checks the copies against that
+/// format. The GPU samples the image before until the frame that shows the new one, and the new
 /// one from then. Pixels of another format's size are refused before anything changes.
 fn textures_refill_between_rgba8_and_bc7_on_every_path() {
     let instance = instance();
@@ -2045,7 +2122,7 @@ fn textures_refill_between_rgba8_and_bc7_on_every_path() {
                     write_stand_in(&mut frame, &mut stand_in);
                 }
                 if frame_in_step == 0 {
-                    // Pixels of RGBA8's size for BC7's, and of BC7's for RGBA8's; a 2x2 texture
+                    // Pixels of RGBA8's size for BC7's, and of BC7's for RGBA8's. A 2x2 texture
                     // takes 16 bytes in both.
                     let other = if format == bc7 { rgba8 } else { bc7 };
                     let wrong = vec![0; other.bytes(size, mipmapped) as usize];
@@ -2085,18 +2162,18 @@ fn textures_refill_between_rgba8_and_bc7_on_every_path() {
 /// For each upload path the GPU has, streams a 64x64 texture with mip levels, 21,844 bytes, and a
 /// buffer of 4,096 bytes of indices, a part a frame, within budgets of 4 KiB and 1 KiB.
 ///
-/// - Each part keeps within its budget, in whole rows. The texture takes six: four of 16 rows of
-///   its first level, its second whole, and its five smaller levels together, which validation
-///   checks against the levels and the staged bytes.
+/// - Each part keeps within its budget, in whole rows. The texture takes six parts: four of 16
+///   rows of its first level, its second level whole, and its five smaller levels together.
+///   Validation checks the parts against the levels and the staged bytes.
 /// - The GPU samples the slot's white stand-in until the frame that shows the texture, then its
-///   levels. That frame is the last part's on the graphics queue or the host, and a later one on a
-///   transfer queue, whose copies no frame waits for.
-/// - The buffer draws the probes by its indices from the frame that takes it, at the earliest with
-///   its last part, as the texture's.
+///   levels. On the graphics queue or the host, that frame is the last part's. On a transfer
+///   queue, it is a later one, because no frame waits for the transfer queue's copies.
+/// - The buffer draws the probes by its indices from the frame that takes it. Like the texture,
+///   that frame is at the earliest the last part's.
 /// - Then the texture is hidden behind the stand-in, which the next frames sample. An image is
 ///   streamed into it again and hidden after its first part, whose copies may still run. Another
 ///   is streamed whole, handed over on the transfer queue, and discarded in the next frame before
-///   it's shown. The frames go on, validation silent.
+///   it's shown. The frames go on, with validation silent.
 fn textures_and_buffers_stream_by_parts_on_every_path() {
     const BUDGET: u64 = 4096;
     let instance = instance();
@@ -2177,7 +2254,8 @@ fn textures_and_buffers_stream_by_parts_on_every_path() {
                 taken_at = Some(i);
                 assert_eq!(buffer_copied, 4096, "taken before its last part, by {path}");
             }
-            // Once shown and sampled, hidden; then streamed into again and hidden mid-stream.
+            // Once shown and sampled, it is hidden. Then it is streamed into again and hidden
+            // mid-stream.
             let hide = shown_at.is_some_and(|at| i == at + 2);
             if hide {
                 frame.hide_texture(&mut texture, &stand_in);
@@ -2239,10 +2317,12 @@ fn textures_and_buffers_stream_by_parts_on_every_path() {
     check(&validation);
 }
 
-/// Streams an image into a texture, then in each frame after, begins a pass before finishing it.
-/// Once its copies are done, the frame refuses to show the image after the pass, which would
-/// sample it before it's ready, before anything changes. The frame still submits, and the next
-/// shows it before its passes.
+/// A frame shows a streamed texture's image only before its passes.
+///
+/// It streams an image into a texture, then in each frame after, begins a pass before finishing
+/// the texture. Once the copies are done, the frame refuses to show the image after the pass,
+/// because the pass would sample it before it's ready. The refusal comes before anything changes.
+/// The frame still submits, and the next frame shows the image before its passes.
 fn textures_come_to_show_images_before_the_frames_passes() {
     let instance = instance();
     let validation = instance.validation();
@@ -2293,11 +2373,14 @@ fn textures_come_to_show_images_before_the_frames_passes() {
     check(&validation);
 }
 
-/// Drops a placed texture's stand-in a frame after writing it, and a hidden texture's in the frame
-/// that hides it. Each slot holds its stand-in's image, drawing white in every frame after, with
-/// validation silent, until it shows an image of its own and the stand-in's goes. Blue textures of
-/// the stand-ins' size are made once each stand-in's frames finish, so memory freed too soon is
-/// taken and written over rather than left reading white.
+/// Stand-ins' images live while slots show them.
+///
+/// It drops a placed texture's stand-in a frame after writing it, and a hidden texture's stand-in
+/// in the frame that hides it. Each slot holds its stand-in's image and draws white in every frame
+/// after, with validation silent. That lasts until the slot shows an image of its own, and the
+/// stand-in's image goes. Blue textures of the stand-ins' size are made once each stand-in's
+/// frames finish. So memory freed too soon is taken and written over, rather than left reading
+/// white.
 fn stand_ins_live_while_slots_show_them() {
     let instance = instance();
     let validation = instance.validation();
@@ -2338,7 +2421,7 @@ fn stand_ins_live_while_slots_show_them() {
         if i >= 6 && hidden_at.is_none() {
             shown = frame.finish_texture(&mut placed).expect("a finish");
         }
-        // Two frames after it shows its own image, hidden behind a stand-in dropped at once.
+        // Two frames after it shows its own image, it is hidden behind a stand-in dropped at once.
         if shown && hidden_at.is_none() && i >= 8 {
             let mut again = stand_in(&device, "hiding stand-in");
             write_stand_in(&mut frame, &mut again);
@@ -2386,8 +2469,10 @@ fn stand_ins_live_while_slots_show_them() {
     check(&validation);
 }
 
-/// An offscreen image and a graph's own image with a side past any device's limit are refused with
-/// `gpu.image_too_large` before Vulkan is asked, and the frames go on with a graph that fits.
+/// Images with a side past any device's limit are refused with `gpu.image_too_large`.
+///
+/// Both an offscreen image and a graph's own image are refused before Vulkan is asked. The frames
+/// go on with a graph that fits.
 fn images_past_the_devices_most_are_refused() {
     let instance = instance();
     let validation = instance.validation();
@@ -2419,15 +2504,21 @@ fn images_past_the_devices_most_are_refused() {
     check(&validation);
 }
 
-/// Forgets a frame, which the next frame catches, and a pass, which the frame's next call catches,
-/// its submission among them, after which no frame begins again. Each reaches the JSON log as an
-/// error with its code: the frame's as the frames drop, the pass's as the frame does. Nothing
-/// forgotten reaches the GPU, so validation is silent.
+/// Forgotten frames and passes are caught.
+///
+/// - A forgotten frame is caught by the next frame.
+/// - A forgotten pass is caught by the frame's next call, its submission among them. After that,
+///   no frame begins again.
+///
+/// Each reaches the JSON log as an error with its code. The frame's error comes as the frames
+/// drop, and the pass's as the frame drops. Nothing forgotten reaches the GPU, so validation is
+/// silent.
 fn forgotten_frames_and_passes_are_caught(log: &Path) {
     let instance = instance();
     let validation = instance.validation();
     let (graph, _) = clearing(1, [0.0, 0.0, 0.0, 1.0]);
-    // Each on a device of its own, since a device has one `Frames`, and a caught leak ends it.
+    // Each case is on a device of its own, because a device has one `Frames`, and a caught leak
+    // ends it.
     {
         let device = device(&instance);
         let mut image = ColorImage::new(&device, 4, 4, "forgotten frame target").expect("an image");
@@ -2445,7 +2536,7 @@ fn forgotten_frames_and_passes_are_caught(log: &Path) {
         drop(frame.render(cleared));
         frame.read_image(read).expect("a read");
         mem::forget(frame);
-        // What it read is never waited for, as the GPU never gets the frame.
+        // What it read is never waited for, because the GPU never gets the frame.
         let read = frames.image_read(1).expect("no wait");
         assert!(read.is_none(), "a frame never submitted read nothing");
         let message = panics(|| {
@@ -2472,7 +2563,7 @@ fn forgotten_frames_and_passes_are_caught(log: &Path) {
             let _ = frame.submit();
         });
         assert!(message.contains("a pass was forgotten"), "{message}");
-        // The frame's drop, as the submission unwound, failed it instead of submitting it.
+        // The frame's drop failed the frame instead of submitting it, as the submission unwound.
         let error = frames
             .begin([Target::Image(&mut image)], &graph)
             .err()
@@ -2493,10 +2584,11 @@ fn forgotten_frames_and_passes_are_caught(log: &Path) {
     }
 }
 
-/// Gives one device's frame objects another device made: a target, textures to write, stream,
-/// finish and hide, a stand-in, a buffer to stream and finish, and an upload's indices. Each is
-/// refused before anything is recorded, so the frame still submits. The graph's own images are the
-/// frame's device's.
+/// Gives one device's frame objects that another device made.
+///
+/// The objects are a target, textures to write, stream, finish and hide, a stand-in, a buffer to
+/// stream and finish, and an upload's indices. Each is refused before anything is recorded, so
+/// the frame still submits. The graph's own images are the frame's device's.
 fn another_devices_objects_are_refused() {
     let instance = instance();
     let validation = instance.validation();
@@ -2568,9 +2660,10 @@ fn another_devices_objects_are_refused() {
     check(&validation);
 }
 
-/// A device has one `Frames` at a time, and once one has begun a frame, no other, whose frame
-/// numbers would repeat. One dropped before beginning any, as a failed one is, leaves the device to
-/// another.
+/// A device has one `Frames` at a time.
+///
+/// Once one has begun a frame, the device has no other, because its frame numbers would repeat. A
+/// `Frames` dropped before beginning any, like a failed one, leaves the device to another.
 fn frames_that_began_none_leave_the_device_to_another() {
     let instance = instance();
     let validation = instance.validation();
@@ -2596,8 +2689,9 @@ fn frames_that_began_none_leave_the_device_to_another() {
 }
 
 /// Makes a texture in a placed slot, then asks for that slot again and for one that isn't placed.
-/// Both are refused before anything is made, so dropping the device leaks nothing, which VMA would
-/// abort on. A stand-in without an image of its own is refused too.
+///
+/// Both are refused before anything is made, so dropping the device leaks nothing. VMA would abort
+/// on a leak. A stand-in without an image of its own is refused too.
 fn refused_texture_slots_leak_nothing() {
     let instance = instance();
     let validation = instance.validation();
@@ -2632,8 +2726,10 @@ fn refused_texture_slots_leak_nothing() {
     check(&validation);
 }
 
-/// Asks a pass for a viewport wider than the limit, one past the bounds, and indices from a buffer
-/// no frame has taken. Each is refused before it's recorded, so the pass goes on.
+/// Asks a pass for what the device can't draw; each is refused before it's recorded.
+///
+/// It asks for a viewport wider than the limit, one past the bounds, and indices from a buffer no
+/// frame has taken. Because each is refused before it's recorded, the pass goes on.
 fn passes_refuse_what_the_device_cant_draw() {
     let instance = instance();
     let validation = instance.validation();
@@ -2662,10 +2758,11 @@ fn passes_refuse_what_the_device_cant_draw() {
     check(&validation);
 }
 
-/// Saves a device's pipeline cache and loads it into other devices of the same GPU. Whole, it
-/// loads; changed or cut short, it doesn't, and no driver is given it, so validation is silent. A
-/// device loads one cache. The header's unit tests cover another GPU's data, and the renderer's GPU
-/// tests drivers filling caches as pipelines are made.
+/// Saves a device's pipeline cache and loads it into other devices of the same GPU.
+///
+/// A whole cache loads. A changed or cut-short cache doesn't, and no driver is given it, so
+/// validation is silent. A device loads one cache. The header's unit tests cover another GPU's
+/// data. The renderer's GPU tests cover drivers filling caches as pipelines are made.
 fn pipeline_caches_load_what_this_gpu_saved_whole(log: &Path) {
     let instance = instance();
     let validation = instance.validation();
@@ -2714,8 +2811,9 @@ fn pipeline_caches_load_what_this_gpu_saved_whole(log: &Path) {
     );
 }
 
-/// Asks a device to capture its work, which only RenderDoc's layer does: the tests turn it off
-/// with the other implicit layers, so the device refuses.
+/// Asks a device to capture its work, which the device refuses without RenderDoc.
+///
+/// Only RenderDoc's layer captures. The tests turn it off with the other implicit layers.
 fn captures_are_refused_without_renderdoc() {
     let instance = instance();
     let validation = instance.validation();
@@ -2749,9 +2847,10 @@ fn validation_errors_reach_the_json_log(log: &Path) {
             base_array_layer: 0,
             layer_count: 1,
         });
-    // SAFETY: deliberately invalid: the view's format differs from the image's, which wasn't
-    // made with a mutable format. Validation reports it before the driver sees it; both formats
-    // are 32 bits a texel, so the driver makes the view regardless, and it's destroyed unused.
+    // SAFETY: deliberately invalid: the view's format differs from the image's, and the image
+    // wasn't made with a mutable format. Validation reports it before the driver sees it. Both
+    // formats are 32 bits a texel, so the driver makes the view regardless. The view is destroyed
+    // unused.
     unsafe {
         let view = device
             .raw()

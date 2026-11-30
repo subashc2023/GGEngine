@@ -15,8 +15,8 @@ pub struct DepthOfField {
     /// Distance ahead of the view that's in focus, in meters: 3 by default.
     #[reflect(min = 0.0, default = gg_renderer::DepthOfField::default().focus_distance)]
     pub focus_distance: f32,
-    /// Focal length over aperture diameter: 1.4 by default, a fast lens's widest. Each stop up, by
-    /// √2, halves the aperture's area and narrows the blur by √2.
+    /// Focal length over aperture diameter: 1.4 by default, a fast lens's widest. Each stop up
+    /// multiplies it by √2, halves the aperture's area and narrows the blur by √2.
     #[reflect(min = 0.5, default = gg_renderer::DepthOfField::default().f_number)]
     pub f_number: f32,
 }
@@ -35,7 +35,7 @@ impl Default for DepthOfField {
 }
 
 impl DepthOfField {
-    /// It as the renderer takes it.
+    /// The effect as the renderer takes it.
     pub(crate) fn rendered(&self) -> gg_renderer::DepthOfField {
         let &Self {
             focus_distance,
@@ -50,12 +50,12 @@ impl DepthOfField {
 
 /// Motion blur along how far things moved while the shutter was open.
 ///
-/// Models blur by their own motion; particles and a layer's own draws by the camera's alone; a
-/// skinned model by its parts' transforms, not its joints'.
+/// Models blur by their own motion. Particles and a layer's own draws blur only by the camera's
+/// motion. A skinned model blurs by its parts' transforms, not its joints'.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct MotionBlur {
-    /// The share of the frame the shutter is open: 0.5 by default, film's 180° shutter; 0 blurs
-    /// nothing.
+    /// The share of the frame the shutter is open: 0.5 by default, like film's 180° shutter. 0
+    /// blurs nothing.
     #[reflect(min = 0.0, max = 1.0, default = gg_renderer::MotionBlur::default().shutter)]
     pub shutter: f32,
 }
@@ -68,7 +68,7 @@ impl Default for MotionBlur {
 }
 
 impl MotionBlur {
-    /// It as the renderer takes it.
+    /// The effect as the renderer takes it.
     pub(crate) fn rendered(&self) -> gg_renderer::MotionBlur {
         gg_renderer::MotionBlur {
             shutter: self.shutter,
@@ -76,20 +76,23 @@ impl MotionBlur {
     }
 }
 
-/// What a camera's lens and film do to the view. Each is 0 for none; [`Lens::NONE`], the default,
-/// sets all to 0 and costs nothing.
+/// What a camera's lens and film do to the view.
+///
+/// Each effect is 0 for none. [`Lens::NONE`], the default, sets all to 0 and costs nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 pub struct Lens {
     /// How much the view darkens toward its corners: 1 leaves them a quarter as bright, 0.5 about
     /// two thirds.
     #[reflect(min = 0.0)]
     pub vignette: f32,
-    /// How far red and blue part toward the view's edges, red outward and blue inward: 1 parts them
-    /// by a hundredth of the way from the view's middle.
+    /// How far red and blue part toward the view's edges, red outward and blue inward.
+    ///
+    /// 1 parts them by a hundredth of the way from the view's middle.
     #[reflect(min = 0.0)]
     pub chromatic_aberration: f32,
-    /// The most film grain scales each pixel's light up or down, as a share. The noise changes each
-    /// frame, so two captures of a paused game differ where there's grain. 0.1 is subtle.
+    /// The most that film grain scales each pixel's light up or down, as a share. 0.1 is subtle.
+    ///
+    /// The noise changes each frame, so two captures of a paused game differ where there's grain.
     #[reflect(min = 0.0, max = 1.0)]
     pub grain: f32,
 }
@@ -102,7 +105,7 @@ impl Lens {
         grain: 0.0,
     };
 
-    /// It as the renderer takes it.
+    /// The effect as the renderer takes it.
     pub(crate) fn rendered(&self) -> gg_renderer::Lens {
         let &Self {
             vignette,

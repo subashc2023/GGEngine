@@ -7,8 +7,10 @@ use super::lockstep::Lockstep;
 use crate::World;
 
 impl Lockstep {
-    /// Ends tick `tick`, run on both peers' inputs, leaving `world`. With another peer: sends the
-    /// hash, keeps the world until it's compared (unless the peers have parted), and compares.
+    /// Ends tick `tick`, run on both peers' inputs, leaving `world`.
+    ///
+    /// With another peer, it sends the hash and compares. It keeps the world until the world is
+    /// compared, unless the peers have parted.
     pub(super) fn finish(&mut self, tick: u64, world: &World) {
         if self.from.is_none() {
             return;
@@ -24,9 +26,11 @@ impl Lockstep {
         self.compare();
     }
 
-    /// Compares both peers' hashes after the same tick, dropping them and our kept worlds (unless
-    /// the peers have parted). A pair that differs logs `net.desync`; the host sends its joiner its
-    /// world after that tick, and the joiner keeps its own until it comes.
+    /// Compares both peers' hashes after the same tick.
+    ///
+    /// It drops them and our kept worlds, unless the peers have parted. A pair that
+    /// differs logs `net.desync`. Then the host sends its joiner its world after that tick, and the
+    /// joiner keeps its own until the host's comes.
     pub(super) fn compare(&mut self) {
         if self.parted {
             self.hashes = Default::default();
@@ -80,7 +84,8 @@ impl Lockstep {
         match (parted, kept) {
             (Some(tick), Some(world)) => {
                 if hosts {
-                    // Dropped after: sending may lose the joiner, and its spares.
+                    // `world` is dropped after sending, because sending may lose the joiner and its
+                    // spares.
                     self.send_parted(tick, &world);
                 } else {
                     self.worlds.insert(tick, world);
@@ -113,20 +118,22 @@ impl Lockstep {
         }
     }
 
-    /// Joiner: the host's world after `tick`, where the hashes parted, has come as `text`. Logs
-    /// the first entity, component and field where ours differs ([`World::difference`],
-    /// `net.desync_field`). If a cell's file differs from the host's
-    /// ([`World::cell_file_parted`]), names it (`net.cell_file`) and leaves the session to try
-    /// again later, as after a refusal.
+    /// Joiner: names where the worlds parted, once the host's world after `tick` has come as
+    /// `text`.
+    ///
+    /// `tick` is where the hashes parted. Logs the first entity, component and field where ours
+    /// differs ([`World::difference`], `net.desync_field`). If a cell's file differs from the
+    /// host's ([`World::cell_file_parted`]), names it (`net.cell_file`) and leaves the session to
+    /// try again later, like after a refusal.
     pub(super) fn name_parting(&mut self, tick: u64, text: &str) {
-        // None after a tick it kept no world after, as one it didn't part at.
+        // None after a tick it kept no world after, such as one it didn't part at.
         let Some(ours) = self.worlds.remove(&tick) else {
             return;
         };
         // Loaded into a copy of ours, with the same types and assets. What's opaque comes back as
         // the host's world names it, as in a world never drawn and compared as the same.
         let mut theirs = ours.clone();
-        // Numbered as the message's lines, after its `parted`.
+        // Numbered like the message's lines, after its `parted`.
         let lines = (2..).zip(text.lines().take_while(|line| *line != "end"));
         match theirs.load_whole(lines, true) {
             Ok(_) => {
@@ -157,10 +164,11 @@ impl Lockstep {
     }
 }
 
-/// Logs where `ours` (the joiner's world after `tick`) first differs from `theirs` (the host's)
-/// (`net.desync_field`): the entity, the component's field and each world's value as recordings
-/// write them, `none` where a world lacks the component. An entity only one world has is `alive`
-/// or `none`, its field empty.
+/// Logs where `ours` (the joiner's world after `tick`) first differs from `theirs` (the host's).
+///
+/// The log (`net.desync_field`) names the entity, the component's field, and each world's value as
+/// recordings write them. A value is `none` where a world lacks the component. An entity only one
+/// world has is `alive` or `none`, with its field empty.
 fn log_parting(tick: u64, ours: &World, theirs: &World) {
     let Some(difference) = ours.difference(theirs) else {
         error!(

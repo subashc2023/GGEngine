@@ -25,8 +25,8 @@ use crate::{Reflect, World};
 /// How an animation goes on once it reaches its end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 pub enum Playback {
-    /// Stops there: a flipbook on its last cell, a tween with its field at its end (it leaves its
-    /// entity's [`Tweens`]), a clip on its last pose.
+    /// Stops at the end. A flipbook stays on its last cell, and a clip on its last pose. A tween
+    /// leaves its field at its end and leaves its entity's [`Tweens`].
     #[default]
     Once,
     /// Starts again from the start.
@@ -37,9 +37,10 @@ pub enum Playback {
 
 /// Steps `world`'s animation one [`Tick::DT`](crate::Tick::DT), as a system in a layer's tick.
 ///
-/// Run it after what starts tweens, plays clips and sets state machines' parameters (scripts, say),
-/// and before physics, which takes in bodies where animation put them. Order: [`Flipbook`]s,
-/// [`Tweens`], [`AnimationStates`] (which set their animators' plays), then [`Animator`]s.
+/// Run it after what starts tweens, plays clips and sets state machines' parameters, such as
+/// scripts. Run it before physics, because physics takes in bodies where animation put them. It
+/// steps [`Flipbook`]s, then [`Tweens`], then [`AnimationStates`] (which set their animators'
+/// plays), then [`Animator`]s.
 pub fn step_animation(world: &mut World) {
     let _zone = gg_core::zone!();
     flipbook::step(world);
@@ -55,9 +56,11 @@ mod tests {
     use super::*;
     use crate::{Sprite, Transform};
 
-    /// The world's hash after four seconds of flipbooks of each playback and tweens of each curve
-    /// and ease (positions, rotations, a sprite's alpha): a reference CI checks on every platform,
-    /// as curves reach libm and rotations glam's slerp. A difference on some platforms only is a
+    /// The world's hash after four seconds of flipbooks and tweens.
+    ///
+    /// The flipbooks play each playback. The tweens play each curve and ease on positions,
+    /// rotations and a sprite's alpha. The hash is a reference CI checks on every platform, because
+    /// curves reach libm and rotations reach glam's slerp. A difference on only some platforms is a
     /// determinism bug, not a value to change.
     #[test]
     fn animation_hashes_as_its_reference_says() {

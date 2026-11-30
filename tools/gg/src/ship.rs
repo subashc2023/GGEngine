@@ -1,9 +1,14 @@
-//! `gg ship`: the game built as it ships, with its cooked package and the notices of what it's made
-//! from, in a folder named for the game (gg-api's `Project::name`). On Windows and Linux, whose GPU
-//! drivers install the Vulkan loader, that's the executable and package side by side, on Windows
-//! with the Visual C++ runtime. On macOS it's an app bundle with the Vulkan SDK's loader,
-//! KosmicKrisp (its Vulkan driver over Metal) and the icon, signed ad hoc. The symbols go in a
-//! folder beside it, to turn a panic's logged frames into lines (ARCHITECTURE.md's Diagnostics).
+//! `gg ship`: the game built as it ships, in a folder named for the game.
+//!
+//! The folder is named by gg-api's `Project::name`. It holds the game with its cooked package and
+//! the notices of what it's made from.
+//! - On Windows and Linux, the GPU drivers install the Vulkan loader. The folder holds the
+//!   executable and package side by side. On Windows it also holds the Visual C++ runtime.
+//! - On macOS, the folder holds an app bundle, signed ad hoc. The bundle holds the Vulkan SDK's
+//!   loader, KosmicKrisp (its Vulkan driver over Metal) and the icon.
+//!
+//! The symbols go in a folder beside it. They turn a panic's logged frames into lines
+//! (ARCHITECTURE.md's Diagnostics).
 
 use std::ffi::OsString;
 use std::fs;
@@ -22,10 +27,11 @@ pub(crate) struct Ship {
     pub(crate) project: Option<Scope>,
 }
 
-/// Cargo's flags for a build as it ships; the `shipping` profile is in `.cargo/config.toml`.
+/// Cargo's flags for a build as it ships. The `shipping` profile is in `.cargo/config.toml`.
 ///
 /// On macOS rustc packs the debug info as it links, while the C and C++ objects the debug map names
-/// still exist: dsymutil run afterwards can't open them. Elsewhere the profile's setting stands.
+/// still exist. A dsymutil run afterwards can't open those objects. Elsewhere the profile's setting
+/// stands.
 fn shipping() -> Vec<&'static str> {
     let mut args = vec!["--no-default-features", "--profile", "shipping"];
     if cfg!(target_os = "macos") {
@@ -34,60 +40,66 @@ fn shipping() -> Vec<&'static str> {
     args
 }
 
-/// The loader's name, in a bundle's `Contents/Frameworks` (gg-gpu loads it by it) and as the SDK's
-/// link.
+/// The loader's name in a bundle's `Contents/Frameworks`, and the name of the SDK's link to it.
+/// gg-gpu loads the loader by this name.
 const LOADER: &str = "libvulkan.1.dylib";
 
 /// KosmicKrisp's library and manifest, by the Vulkan SDK's names.
 const DRIVER: &str = "libvulkan_kosmickrisp.dylib";
 const DRIVER_MANIFEST: &str = "libkosmickrisp_icd.json";
 
-/// The oldest loader a bundle holds, SDK 1.4.363.0's: the first with a conformant Vulkan 1.4
-/// KosmicKrisp and a loader that honors `VK_LOADER_SEARCH_ONLY_IN_BUNDLE`.
+/// The oldest loader a bundle holds: SDK 1.4.363.0's. That SDK is the first with a conformant
+/// Vulkan 1.4 KosmicKrisp and a loader that honors `VK_LOADER_SEARCH_ONLY_IN_BUNDLE`.
 const OLDEST_LOADER: [u32; 3] = [1, 4, 363];
 
 /// The loader's and KosmicKrisp's licenses at SDK 1.4.363, with the copyright holders their
-/// sources name. A later SDK's need reading again.
+/// sources name. A later SDK's licenses need reading again.
 const BUNDLED_NOTICES: [&str; 2] = [
     include_str!("../notices/vulkan-loader.txt"),
     include_str!("../notices/kosmickrisp.txt"),
 ];
 
-/// Cargo-about's template, embedded: an installed gg runs without its sources.
+/// Cargo-about's template, embedded because an installed gg runs without its sources.
 const LICENSES_TEMPLATE: &str = include_str!("../notices.hbs");
 
-/// The Visual C++ runtime DLLs the executable imports, for Luau's and VMA's C++. Beside it they
-/// let it start without the Redistributable (Microsoft documents local deployment).
+/// The Visual C++ runtime DLLs the executable imports, for Luau's and VMA's C++. Beside the
+/// executable, they let it start without the Redistributable. Microsoft documents this local
+/// deployment.
 const RUNTIME: [&str; 3] = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"];
 
-/// The redist folder for the architecture gg runs on, which builds the game.
+/// The redist folder for the architecture gg runs on. gg builds the game.
 const RUNTIME_ARCH: &str = if cfg!(target_arch = "aarch64") {
     "arm64"
 } else {
     "x64"
 };
 
-/// Builds `ship`'s package as it ships, cooks its project into the package beside the executable
-/// (where a build without `dev` finds it) with the engine's [`cooker`], and lays both out in
-/// `ship/<package>` of the target directory ([`files`]) with the [`notices`], plus on Windows the
-/// [`runtime`], on macOS the SDK's loader and KosmicKrisp (from `VULKAN_SDK`) and the icon,
-/// [`sign`]ed. Lays the symbols out in `ship/<package>-symbols` ([`symbols`]). Prints a line of
-/// JSON naming each folder and each file in it, with its size. A folder that fails is removed, so
-/// none looks shipped that isn't.
+/// Builds and lays out `ship`'s package as it ships.
+///
+/// - Builds the package as it ships.
+/// - Cooks its project into the package beside the executable, with the engine's [`cooker`]. A
+///   build without `dev` finds the package there.
+/// - Lays both out in `ship/<package>` of the target directory ([`files`]) with the [`notices`].
+///   On Windows it adds the [`runtime`]. On macOS it adds the SDK's loader and KosmicKrisp (from
+///   `VULKAN_SDK`) and the icon, [`sign`]ed.
+/// - Lays the symbols out in `ship/<package>-symbols` ([`symbols`]).
+/// - Prints a line of JSON naming each folder and each file in it, with its size.
+///
+/// A folder that fails is removed, so none looks shipped that isn't.
 ///
 /// # Errors
 ///
-/// - As [`run::check_game`] does.
+/// - See [`run::check_game`].
 /// - `project.read` or `project.bad`: the package's directory holds no project that reads.
 /// - `gg.project`: the project names another game.
 /// - `gg.cook`: the package doesn't build with gg-engine.
-/// - Before building, `gg.notices` if cargo-about can't run; as [`redist`] and [`runtime`] do on
-///   Windows; as [`sdk`] does on macOS; `gg.ship` if the icon can't be read.
+/// - Before building: `gg.notices` if cargo-about can't run; on Windows, see [`redist`] and
+///   [`runtime`]; on macOS, see [`sdk`]; `gg.ship` if the icon can't be read.
 /// - `gg.build`: the package is missing, has no binary or doesn't build.
 /// - `gg.cook`: its project doesn't cook.
 /// - `gg.cargo`: cargo can't say what the workspace holds.
-/// - As [`licenses`] does; `gg.symbols` ([`pdb`], [`strip`], [`dsym`]); `gg.ship`: a folder can't
-///   be laid out; as `sign` does.
+/// - See [`licenses`]; `gg.symbols` ([`pdb`], [`strip`], [`dsym`]); `gg.ship`: a folder can't be
+///   laid out; see `sign`.
 pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     let dir = ship.project.as_ref().map(Scope::dir);
     run::check_game(&ship.package, ship.project.as_ref())?;
@@ -110,7 +122,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         );
         Failure::new("gg.cook", message)
     })?;
-    // Before the build, which takes minutes.
+    // Checked before the build, because the build takes minutes.
     about(&package.root)?;
     let bundle = if cfg!(target_os = "macos") {
         let sdk = sdk(std::env::var_os("VULKAN_SDK"))?;
@@ -214,9 +226,11 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Cargo's arguments that run the cooker of the engine at `engine`, up to the cooker's own: its
-/// `tools/cook` manifest and, for an engine outside the game's workspace `root`, `target/gg-cook`
-/// (the engine's own may sit in cargo's git checkout).
+/// Cargo's arguments that run the cooker of the engine at `engine`, up to the cooker's own.
+///
+/// They name the cooker's `tools/cook` manifest. For an engine outside the game's workspace
+/// `root`, they also name `target/gg-cook`, because the engine's own may sit in cargo's git
+/// checkout.
 fn cooker(engine: &Path, root: &Path, target: &Path) -> Vec<OsString> {
     let manifest = engine.join("tools").join("cook").join("Cargo.toml");
     let mut args: Vec<OsString> = vec!["run".into(), "--manifest-path".into(), manifest.into()];
@@ -263,7 +277,7 @@ enum Content {
 }
 
 struct Folder<'a> {
-    /// The game's package, and its `Project::name`, which its files take.
+    /// The game's package, and its `Project::name`. The files take that name.
     game: &'a str,
     name: &'a str,
     version: &'a str,
@@ -284,12 +298,17 @@ struct Bundle {
     icon: Option<Vec<u8>>,
 }
 
-/// The files of `folder`, by `/`-separated path, named for the game, the executable keeping its
-/// extension (`Shards.exe`). Without a bundle, all side by side. With one (macOS), as Apple lays
-/// it out: the executable in `Contents/MacOS`; the package, being data, in `Contents/Resources`
-/// with the [`icns`]; the loader and KosmicKrisp in `Contents/Frameworks`; the manifest in
-/// `Contents/Resources/vulkan/icd.d`, where a bundled loader looks; the [`info_plist`]. NOTICES.txt
-/// sits beside the bundle, outside its seal.
+/// The files of `folder`, by `/`-separated path, named for the game.
+///
+/// The executable keeps its extension (`Shards.exe`). Without a bundle, all files sit side by side.
+/// With one (macOS), they're laid out the way Apple lays out a bundle:
+/// - the executable in `Contents/MacOS`;
+/// - the package, being data, in `Contents/Resources` with the [`icns`];
+/// - the loader and KosmicKrisp in `Contents/Frameworks`;
+/// - the manifest in `Contents/Resources/vulkan/icd.d`, where a bundled loader looks;
+/// - the [`info_plist`].
+///
+/// NOTICES.txt sits beside the bundle, outside its seal.
 fn files(folder: &Folder) -> Vec<(String, Content)> {
     let name = folder.name;
     let extension = (folder.exe.extension())
@@ -354,11 +373,14 @@ fn icns(png: &[u8]) -> Vec<u8> {
     icns
 }
 
-/// The Info.plist of the app bundle of `game`, named `name`, with executable `exe`. The identifier
-/// is `com.ggengine.<game>`, `-` for `_` (identifiers can't hold it). The name is cut to the 15
-/// characters macOS shows; the versions are `version`'s `MAJOR.MINOR.PATCH`. macOS 26, for
-/// KosmicKrisp. `LSEnvironment` keeps the loader to the bundle's own driver, but Launch Services
-/// sets it for Finder and `open` launches alone.
+/// The Info.plist of the app bundle of `game`, named `name`, with executable `exe`.
+///
+/// - The identifier is `com.ggengine.<game>`, with `-` for `_`, because identifiers can't hold `_`.
+/// - The name is cut to the 15 characters macOS shows.
+/// - The versions are `version`'s `MAJOR.MINOR.PATCH`.
+/// - It needs macOS 26, for KosmicKrisp.
+/// - `LSEnvironment` keeps the loader to the bundle's own driver. Launch Services sets it only for
+///   Finder and `open` launches.
 fn info_plist(game: &str, name: &str, version: &str, exe: &str, icon: bool) -> String {
     let identifier = format!("com.ggengine.{}", game.replace('_', "-"));
     let escaped = |text: &str| {
@@ -423,9 +445,11 @@ struct Sdk {
     manifest: String,
 }
 
-/// What a bundle holds of the SDK whose `macOS` folder is `dir` (`VULKAN_SDK`): the loader (the
-/// file `lib/libvulkan.1.dylib` links to, whose name gives its release), and KosmicKrisp's library
-/// in `lib` and manifest in `share/vulkan/icd.d`.
+/// What a bundle holds of the SDK whose `macOS` folder is `dir` (`VULKAN_SDK`).
+///
+/// - The loader: the file `lib/libvulkan.1.dylib` links to. The file's name gives its release.
+/// - KosmicKrisp's library, in `lib`.
+/// - KosmicKrisp's manifest, in `share/vulkan/icd.d`.
 ///
 /// # Errors
 ///
@@ -490,8 +514,10 @@ fn bundled_manifest(shipped: &str) -> Option<String> {
     Some(text + "\n")
 }
 
-/// The Visual C++ runtime's redist folder: `var` (`VCToolsRedistDir`, set by a developer prompt),
-/// else the newest Visual Studio's, previews included, by vswhere, at the version
+/// The Visual C++ runtime's redist folder.
+///
+/// It is `var` (`VCToolsRedistDir`, set by a developer prompt). Else it is the newest Visual
+/// Studio's, previews included, found by vswhere, at the version
 /// `VC/Auxiliary/Build/Microsoft.VCRedistVersion.default.txt` names. A newer runtime runs older
 /// builds.
 ///
@@ -561,7 +587,7 @@ fn runtime(redist: &Path, arch: &str) -> Result<Vec<PathBuf>, Failure> {
 ///
 /// # Errors
 ///
-/// - `gg.notices`: it doesn't, saying how to install it.
+/// - `gg.notices`: cargo-about doesn't run. The message says how to install it.
 fn about(root: &Path) -> Result<(), Failure> {
     let ran = (build::cargo(Some(root)).args(["about", "--version"]))
         .stdout(Stdio::null())
@@ -576,14 +602,17 @@ fn about(root: &Path) -> Result<(), Failure> {
 }
 
 /// The licenses of the crates the game at `manifest` (workspace `root`) ships with, for gg's OS and
-/// architecture, by cargo-about into `out`, with `about.toml` and [`LICENSES_TEMPLATE`] (written
-/// beside `out`: it reads templates from files alone). It runs offline with `Cargo.lock` as is: an
-/// earlier build fetched what it names. Its log goes to stderr.
+/// architecture.
+///
+/// cargo-about writes them into `out`, with `about.toml` and [`LICENSES_TEMPLATE`]. The template is
+/// written beside `out`, because cargo-about reads templates only from files. cargo-about runs
+/// offline with `Cargo.lock` as is, because an earlier build fetched what the lock names. Its log
+/// goes to stderr.
 ///
 /// # Errors
 ///
 /// - `gg.notices`: rustc can't say what it builds for, the template can't be written, cargo-about
-///   fails (as for a license `about.toml` doesn't accept) or its output can't be read.
+///   fails (for example for a license `about.toml` doesn't accept) or its output can't be read.
 fn licenses(root: &Path, manifest: &Path, out: &Path) -> Result<String, Failure> {
     let failed = |what: String| Failure::new("gg.notices", what);
     let rustc = (Command::new("rustc").arg("-vV").current_dir(root))
@@ -595,7 +624,8 @@ fn licenses(root: &Path, manifest: &Path, out: &Path) -> Result<String, Failure>
     let template = out.with_extension("hbs");
     fs::write(&template, LICENSES_TEMPLATE)
         .map_err(|error| failed(format!("can't write {}: {error}", template.display())))?;
-    // To a file: cargo-about refuses a pipe where it finds PowerShell, which would re-encode it.
+    // To a file, because cargo-about refuses a pipe where it finds PowerShell. PowerShell would
+    // re-encode the output.
     let status = (build::cargo(Some(root)).args(["about", "generate", "--fail", "--frozen"]))
         .args(["--no-default-features", "--target", host])
         .arg("--config")
@@ -620,8 +650,11 @@ fn licenses(root: &Path, manifest: &Path, out: &Path) -> Result<String, Failure>
         .map_err(|error| failed(format!("can't read {}: {error}", out.display())))
 }
 
-/// NOTICES.txt for game `name` of `version`: its `credits` (`CREDITS.txt` beside its manifest), if
-/// any; the crates' `licenses`; with `bundled`, the loader's and KosmicKrisp's.
+/// NOTICES.txt for game `name` of `version`.
+///
+/// - Its `credits` (`CREDITS.txt` beside its manifest), if any.
+/// - The crates' `licenses`.
+/// - With `bundled`, the loader's and KosmicKrisp's licenses.
 fn notices(
     name: &str,
     version: &str,
@@ -654,9 +687,11 @@ enum Kept {
     Dsym,
 }
 
-/// The files of game `name`'s symbols folder: `build.txt`, and, per `kept`, `exe` named as
-/// players' and its PDB on Windows, `exe` on Linux, nothing more on macOS: the dSYM is made in the
-/// folder once laid out.
+/// The files of game `name`'s symbols folder: `build.txt`, and more per `kept`.
+///
+/// - Windows: `exe`, named as players' is, and its PDB.
+/// - Linux: `exe`.
+/// - macOS: nothing more, because the dSYM is made in the folder once it's laid out.
 fn symbols(name: &str, exe: &Path, kept: &Kept, build: String) -> Vec<(String, Content)> {
     let mut files = Vec::new();
     let extension = (exe.extension())
@@ -675,8 +710,8 @@ fn symbols(name: &str, exe: &Path, kept: &Kept, build: String) -> Vec<(String, C
     files
 }
 
-/// `build.txt`, saying which build the symbols are of, as a log's `Starting GGEngine` line does:
-/// the `source` digest if any, and gg's OS and architecture.
+/// `build.txt`, saying which build the symbols are of: the `source` digest if any, and gg's OS and
+/// architecture. A log's `Starting GGEngine` line says the same.
 fn build_text(game: &str, version: &str, source: Option<&str>) -> String {
     let mut text = format!("game {game}\nversion {version}\n");
     if let Some(source) = source {
@@ -687,7 +722,7 @@ fn build_text(game: &str, version: &str, source: Option<&str>) -> String {
     text
 }
 
-/// The PDB beside `exe`, named after the crate with `_` for `-`, as rustc does.
+/// The PDB beside `exe`, which rustc names after the crate with `_` for `-`.
 ///
 /// # Errors
 ///
@@ -702,8 +737,8 @@ fn pdb(exe: &Path) -> Result<PathBuf, Failure> {
     Ok(pdb)
 }
 
-/// A copy of `exe` beside it, `gg-shards-stripped`, without debug info, which players get. Its
-/// symbols stay, naming functions in a panic's backtrace.
+/// A copy of `exe` beside it without debug info, which players get: `gg-shards-stripped`. Its
+/// symbols stay, and name functions in a panic's backtrace.
 ///
 /// # Errors
 ///
@@ -719,8 +754,8 @@ fn strip(exe: &Path) -> Result<PathBuf, Failure> {
 
 /// A copy at `out` of the dSYM rustc made beside `exe` as it linked ([`shipping`]).
 ///
-/// Its dsymutil ran while the objects of Luau, VMA and zstd still existed; a run afterwards finds
-/// them removed and leaves their lines out.
+/// Its dsymutil ran while the objects of Luau, VMA and zstd still existed. A dsymutil run
+/// afterwards finds those objects removed, and leaves their lines out.
 ///
 /// # Errors
 ///
@@ -742,7 +777,7 @@ fn dsym(exe: &Path, out: &Path) -> Result<(), Failure> {
     })
 }
 
-/// Copies directory `from`, through links, to `to`, which it makes.
+/// Copies directory `from` to `to`, following links. It makes `to`.
 fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
@@ -777,7 +812,8 @@ fn at(dir: &Path, path: &str) -> PathBuf {
         .fold(dir.to_owned(), |at, part| at.join(part))
 }
 
-/// Lays `files` out in `out`, emptied first and nothing else; returns each path and size.
+/// Lays `files` out in `out`, and returns each path and size. It empties `out` first, so `out`
+/// holds nothing else.
 ///
 /// # Errors
 ///
@@ -806,9 +842,11 @@ fn lay_out(out: &Path, files: &[(String, Content)]) -> Result<Vec<Value>, Failur
     Ok(laid)
 }
 
-/// Signs the app bundle `app` ad hoc, inside out (`--deep` is deprecated for signing): each of its
-/// `libraries`, then the bundle. No hardened runtime: the app would load no library a team of its
-/// own didn't sign. Then verifies strictly, as Gatekeeper does.
+/// Signs the app bundle `app` ad hoc, then verifies it strictly, like Gatekeeper does.
+///
+/// It signs inside out, because `--deep` is deprecated for signing: each of its `libraries`, then
+/// the bundle. It uses no hardened runtime, because with one the app would load no library a team
+/// of its own didn't sign.
 ///
 /// # Errors
 ///
@@ -997,7 +1035,7 @@ mod tests {
                            <key>VK_LOADER_SEARCH_ONLY_IN_BUNDLE</key>\n        \
                            <string>1</string>\n    </dict>\n";
         assert!(plist.contains(environment), "{plist}");
-        // A version's numbers alone, an identifier without `_`, a name cut to 15 characters, and
+        // Only a version's numbers, an identifier without `_`, a name cut to 15 characters, and
         // an executable's name escaped.
         let plist = info_plist(
             "a_very_long_game_name",
@@ -1061,7 +1099,8 @@ mod tests {
         assert!(refused.iter().all(no_sdk), "{refused:?}");
     }
 
-    /// The loader is the file the link names, whose name gives its release; older is refused.
+    /// The loader is the file the link names, and that file's name gives its release. An older
+    /// release is refused.
     #[cfg(unix)]
     #[test]
     fn an_sdks_loader_is_the_file_its_link_names_of_a_release_new_enough() {
@@ -1201,7 +1240,8 @@ mod tests {
         assert_eq!(held.expect("copied"), b"dwarf");
     }
 
-    /// The cooker is built with the workspace's in the engine's workspace, apart outside it.
+    /// In the engine's workspace, the cooker is built with the workspace's. Outside it, the cooker
+    /// is built apart.
     #[test]
     fn the_cooker_is_the_engines_built_apart_for_an_engine_outside() {
         let args = |engine: &str, root: &str| -> Vec<PathBuf> {

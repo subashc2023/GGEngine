@@ -1,5 +1,7 @@
-//! A game's project manifest, `project.ron`, beside its crate's `Cargo.toml`: how tools find the
-//! game from where they run, and where its development build reads its asset root and start scene.
+//! A game's project manifest, `project.ron`, beside its crate's `Cargo.toml`.
+//!
+//! Tools find the game from where they run by the manifest. The game's development build reads its
+//! asset root and start scene from it.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -10,36 +12,42 @@ use serde::Deserialize;
 
 use crate::Failure;
 
-/// The directories at a package's root that no build of it reads, which `gg run`'s watcher and the
-/// asset [`scan`](crate::asset::scan) skip there.
+/// The directories at a package's root that no build of it reads.
+///
+/// `gg run`'s watcher and the asset [`scan`](crate::asset::scan) skip them there.
 pub const UNBUILT: [&str; 4] = ["target", "tests", "benches", "examples"];
 
-/// A game's project, as its manifest gives it (ARCHITECTURE.md's Project state). Its paths are
-/// relative to the manifest's directory, `/` between parts.
+/// A game's project, as its manifest gives it. See ARCHITECTURE.md's Project state.
 ///
-/// Its text is canonical: [`text`](Self::text) writes it a part to a line, `gg new` alone writes
-/// one, and tools never rewrite it. Every string is printable ASCII without `"` or `\`, so that
-/// none needs an escape.
+/// Its paths are relative to the manifest's directory, `/` between parts.
+///
+/// Its text is canonical. [`text`](Self::text) writes it a part to a line. Only `gg new` writes a
+/// manifest, and tools never rewrite it. Every string is printable ASCII without `"` or `\`, so no
+/// string needs an escape.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     /// The game's package, which `gg run` and `gg check` build inside the project.
     pub game: String,
-    /// The directory the game names its assets' files from, as `App::root` says: `.` for the
-    /// manifest's own.
+    /// The directory the game names its assets' files from; see `App::root`. `.` for the
+    /// manifest's own directory.
     pub assets: String,
     /// The folders inside `assets` holding the game's scenes.
     pub scenes: Vec<String>,
     /// The scene the game starts in, a `.ron` file in a scenes folder.
     pub start: String,
-    /// The relay the game's own sessions meet through, `host:port`, as `relay.example.com:7800`,
-    /// unless a build is given `--relay`; its package holds it for builds without `dev`. `None`,
-    /// left out of the manifest, for none.
+    /// The relay the game's own sessions meet through, `host:port`, such as
+    /// `relay.example.com:7800`.
+    ///
+    /// A build given `--relay` uses that relay instead. The game's package holds this one for
+    /// builds without `dev`. `None`, left out of the manifest, for no relay.
     #[serde(default)]
     pub relay: Option<String>,
-    /// The game's icon, a 256 by 256 PNG, by its path from the manifest's directory, as `icon.png`:
-    /// the Windows executable's, the window's (gg-api's `build`) and a macOS bundle's. `None`, left
-    /// out of the manifest, for none. Its package doesn't hold it.
+    /// The game's icon, a 256 by 256 PNG, by its path from the manifest's directory, such as
+    /// `icon.png`.
+    ///
+    /// It's the icon of the Windows executable, of the window (gg-api's `build`) and of a macOS
+    /// bundle. `None`, left out of the manifest, for no icon. The game's package doesn't hold it.
     #[serde(default)]
     pub icon: Option<String>,
 }
@@ -48,10 +56,11 @@ impl Project {
     /// The manifest's file name.
     pub const FILE: &str = "project.ron";
 
-    /// Reads a manifest's text, and checks it as [`check`](Self::check) does.
+    /// Reads a manifest's text, and checks it like [`check`](Self::check).
     ///
-    /// Fails with `project.bad`, starting with the line and column where ron stopped, for text that
-    /// isn't a project's, as one with an unknown field or missing one; and as `check` does.
+    /// Fails with `project.bad` for text that isn't a project's, such as text with an unknown
+    /// field or a missing one. The message starts with the line and column where ron stopped. Also
+    /// fails as `check` fails.
     pub fn parse(text: &str) -> Result<Self, Failure> {
         let project: Self = ron::from_str(text).map_err(|error| {
             let at = error.span.end;
@@ -62,10 +71,10 @@ impl Project {
         Ok(project)
     }
 
-    /// Reads the manifest in directory `dir`, as [`parse`](Self::parse) does.
+    /// Reads the manifest in directory `dir`, like [`parse`](Self::parse).
     ///
-    /// Fails with `project.read` if the file can't be read, naming its path, and as `parse` does,
-    /// the path starting its message.
+    /// Fails with `project.read`, naming the file's path, if the file can't be read. Also fails as
+    /// `parse` fails, with the path starting the message.
     pub fn read(dir: &Path) -> Result<Self, Failure> {
         let path = dir.join(Self::FILE);
         let text = fs::read_to_string(&path).map_err(|error| {
@@ -80,17 +89,17 @@ impl Project {
 
     /// Checks the project's fields:
     ///
-    /// - `game`, a package's name as Cargo takes it, ASCII letters, digits, `-` and `_`, starting
-    ///   with a letter or `_`; and one a folder may have on every OS, not a Windows device's, as
-    ///   `gg new` makes the game's folder of that name in the workspace, every member of which
-    ///   Cargo reads;
-    /// - each path relative, its parts named, neither `.` nor `..`, `/` between them; but
+    /// - `game`: a package's name as Cargo takes it, ASCII letters, digits, `-` and `_`, starting
+    ///   with a letter or `_`. It's also a name a folder may have on every OS, not a Windows
+    ///   device's, because `gg new` makes the game's folder of that name in the workspace, and
+    ///   Cargo reads every member of the workspace;
+    /// - each path relative, its parts named, neither `.` nor `..`, `/` between them, except that
     ///   `assets` may be `.`;
-    /// - `scenes`, at least one folder, each once and inside `assets`; `start`, a `.ron` file in
+    /// - `scenes`: at least one folder, each once and inside `assets`. `start`: a `.ron` file in
     ///   one of them;
-    /// - `relay`, if any, `host:port`: its host letters, digits, `.` and `-`, or an IPv6 address
+    /// - `relay`, if any: `host:port`, its host letters, digits, `.` and `-`, or an IPv6 address
     ///   in brackets, and its port 1 to 65535;
-    /// - `icon`, if any, a relative path ending in `.png`;
+    /// - `icon`, if any: a relative path ending in `.png`;
     /// - every string printable ASCII without `"` or `\`.
     ///
     /// Fails with `project.bad`, naming the field.
@@ -166,17 +175,20 @@ impl Project {
         Ok(())
     }
 
-    /// The game's name as a player sees it: its package's, capitalized, as `Shards`, which names a
-    /// shipped folder's executable, package and macOS bundle.
+    /// The game's name as a player sees it: its package's name, capitalized, such as `Shards`.
+    ///
+    /// It names a shipped folder's executable, package and macOS bundle.
     pub fn name(&self) -> String {
         let mut chars = self.game.chars();
         let first = chars.next().map(|first| first.to_ascii_uppercase());
         first.into_iter().chain(chars).collect()
     }
 
-    /// The manifest's canonical text, which reads back as it is for a project
-    /// [`check`](Self::check) passes: a part to a line, four spaces to a level, a comma after each
-    /// part, lines ending in `\n`, and no line for a relay or an icon it hasn't.
+    /// The manifest's canonical text.
+    ///
+    /// For a project [`check`](Self::check) passes, the text reads back unchanged. It has a part to
+    /// a line, four spaces to a level, a comma after each part, and lines ending in `\n`. It has no
+    /// line for a relay or an icon the project doesn't have.
     pub fn text(&self) -> String {
         let (game, assets, start) = (&self.game, &self.assets, &self.start);
         let mut text =
@@ -195,9 +207,11 @@ impl Project {
         text
     }
 
-    /// The directory of the project `from` is in: `from` or its nearest ancestor holding a
-    /// manifest and a `Cargo.toml`, the game crate's, so that a stray manifest isn't taken for one;
-    /// `None` if none does.
+    /// The directory of the project `from` is in.
+    ///
+    /// It's `from` or its nearest ancestor holding a manifest and a `Cargo.toml`, the game crate's.
+    /// Requiring the `Cargo.toml` keeps a stray manifest from being taken for a project. `None` if
+    /// no such directory exists.
     pub fn find(from: &Path) -> Option<PathBuf> {
         let project = (from.ancestors())
             .find(|dir| dir.join(Self::FILE).is_file() && dir.join("Cargo.toml").is_file());
@@ -225,8 +239,9 @@ impl Project {
     }
 }
 
-/// Checks that field `field`'s `path` [`is_relative`], failing with `project.bad`, naming the
-/// field.
+/// Checks that field `field`'s `path` [`is_relative`].
+///
+/// Fails with `project.bad`, naming the field.
 fn relative(field: &str, path: &str) -> Result<(), Failure> {
     if is_relative(path) {
         return Ok(());
@@ -238,11 +253,15 @@ fn relative(field: &str, path: &str) -> Result<(), Failure> {
     Err(Failure::new("project.bad", message))
 }
 
-/// Whether `path` is inside a directory, relative to it: its parts named, neither `.` nor `..`, `/`
-/// between them, each one [`Component::Normal`] as the OS reads it. It has no `\`, `:` or control
-/// character on any OS, as Windows reads `\` as a separator and `:` as a drive's, so that a path
-/// written on one OS, as a fetch list on Linux, stays inside on every other. No part ends in `.`
-/// or a space, or is a device's name (`CON`, `nul.txt`), which name another file on Windows.
+/// Whether `path` is inside a directory, relative to it.
+///
+/// - Its parts are named, neither `.` nor `..`, with `/` between them. Each part is one
+///   [`Component::Normal`] as the OS reads it.
+/// - It has no `\`, `:` or control character on any OS, because Windows reads `\` as a separator
+///   and `:` as a drive's. So a path written on one OS, such as a fetch list on Linux, stays
+///   inside on every other.
+/// - No part ends in `.` or a space, or is a device's name (`CON`, `nul.txt`). On Windows such a
+///   part names another file.
 pub(crate) fn is_relative(path: &str) -> bool {
     let named = |part: &str| {
         let mut components = Path::new(part).components();
@@ -256,9 +275,11 @@ pub(crate) fn is_relative(path: &str) -> bool {
     !path.contains(refused) && path.split('/').all(named)
 }
 
-/// Whether Windows takes `part` for a device, whatever its case and extension: `CON`, `PRN`, `AUX`,
-/// `NUL`, `CONIN$`, `CONOUT$`, and `COM` and `LPT` with a digit 1 to 9 or a superscript ¹, ² or ³,
-/// before a `.` or spaces, as `nul.txt` or `aux .png`.
+/// Whether Windows treats `part` as a device, in any case and with any extension.
+///
+/// The devices are `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, and `COM` and `LPT` with a
+/// digit 1 to 9 or a superscript ¹, ² or ³. The name may come before a `.` or spaces, as in
+/// `nul.txt` or `aux .png`.
 fn is_device(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
     let stem = stem.to_ascii_uppercase();
@@ -274,8 +295,10 @@ fn is_device(part: &str) -> bool {
         )
 }
 
-/// Whether `address` is a relay's `host:port`: the host letters, digits, `.` and `-`, a name or an
-/// IPv4 address, or an IPv6 address in brackets; the port 1 to 65535 in digits alone.
+/// Whether `address` is a relay's `host:port`.
+///
+/// The host is letters, digits, `.` and `-`, a name or an IPv4 address, or an IPv6 address in
+/// brackets. The port is 1 to 65535, in only digits.
 fn is_relay(address: &str) -> bool {
     let Some((host, port)) = address.rsplit_once(':') else {
         return false;
@@ -293,8 +316,9 @@ fn is_relay(address: &str) -> bool {
     port && host
 }
 
-/// Whether `name` is a Windows device's, in any case, as `CON` or `com1`, which no file or folder
-/// there may have.
+/// Whether `name` is a Windows device's name, in any case, such as `CON` or `com1`.
+///
+/// No file or folder on Windows may have such a name.
 fn device(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let numbered = |prefix: &str| {
@@ -304,14 +328,16 @@ fn device(name: &str) -> bool {
     matches!(name.as_str(), "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
 }
 
-/// Whether `path` is inside directory `dir`, both relative paths: every path is inside `.`.
+/// Whether `path` is inside directory `dir`, both relative paths. Every path is inside `.`.
 fn inside(path: &str, dir: &str) -> bool {
     dir == "." || (path.strip_prefix(dir)).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Relative `path` joined to `dir` a part at a time, so its separators are the OS's; `dir` itself
-/// for `.`. A path [`is_relative`] passes, as a manifest's and a fetch list's checks keep theirs,
-/// joins only named parts, which no join takes outside `dir`.
+/// Relative `path` joined to `dir` a part at a time, so its separators are the OS's.
+///
+/// `dir` itself for `.`. A path [`is_relative`] passes joins only named parts, and no join of a
+/// named part goes outside `dir`. A manifest's checks and a fetch list's checks keep their paths
+/// that way.
 pub(crate) fn under(dir: &Path, path: &str) -> PathBuf {
     let parts = path.split('/').filter(|&part| part != ".");
     parts.fold(dir.to_owned(), |under, part| under.join(part))
@@ -451,8 +477,8 @@ mod tests {
             (|p| p.scenes.push("scenes".to_owned()), "scenes"),
             (|p| p.game = "2shards".to_owned(), "game"),
             (|p| p.game = "sh ards".to_owned(), "game"),
-            // Which Cargo refuses, and every command in the workspace with it, as the folder `gg
-            // new` makes of it is a member; and names a folder can't have on Windows.
+            // A name Cargo refuses, and every command in the workspace fails with it, because the
+            // folder `gg new` makes of it is a member. Then names a folder can't have on Windows.
             (|p| p.game = "-shards".to_owned(), "game"),
             (|p| p.game = "nul".to_owned(), "game"),
             (|p| p.game = "Con".to_owned(), "game"),
@@ -465,7 +491,7 @@ mod tests {
                 assert!(failure.message.contains(field), "{project:?}: {failure:?}");
             }
         }
-        // Names that start as a device's do, or that start with `_`, are a game's.
+        // Names that start like a device's, or that start with `_`, are valid game names.
         for game in ["console", "com10", "lpt", "_nul"] {
             let project = Project {
                 game: game.to_owned(),
@@ -473,7 +499,7 @@ mod tests {
             };
             assert_eq!(project.check(), Ok(()), "{game}");
         }
-        // Strings that would need escapes, which reach a project only through ron's.
+        // Strings that would need escapes. They reach a project only through ron's escapes.
         for (from, to, field) in [
             ("\"shards\"", r#""sh\"ards""#, "game"),
             ("\"scenes\",", r#""scenes\\levels","#, "scenes"),
@@ -487,8 +513,9 @@ mod tests {
     }
 
     /// Each part must be one named part on every OS, wherever its manifest or fetch list was
-    /// written: no `\`, a drive, NUL or another control character, no trailing `.` or space, and
-    /// no device's name, which Windows reads as another file. `under` keeps it inside.
+    /// written. So it has no `\`, drive, NUL or other control character, no trailing `.` or
+    /// space, and no device's name, which Windows reads as another file. `under` keeps the path
+    /// inside.
     #[test]
     fn a_relative_path_stays_inside_its_directory_on_every_os() {
         for path in [

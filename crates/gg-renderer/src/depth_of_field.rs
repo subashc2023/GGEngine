@@ -1,5 +1,7 @@
-//! Depth of field: a thin lens's blur, gathered at half size into near and far fields and
-//! composited by their circles of confusion (`shaders/depth_of_field.slang`).
+//! Depth of field: a thin lens's blur.
+//!
+//! The blur is gathered at half size into near and far fields, then composited by their circles of
+//! confusion (`shaders/depth_of_field.slang`).
 
 use std::sync::Arc;
 
@@ -18,24 +20,27 @@ const GROUP: u32 = 8;
 /// Texels at half size per tile, each way: `TILE` in `shaders/depth_of_field.slang`.
 const TILE: u32 = 8;
 
-/// The sensor height in meters: full frame's 24 mm, which focal lengths and f-numbers are quoted
-/// for.
+/// The sensor height in meters: full frame's 24 mm. Focal lengths and f-numbers are quoted for
+/// full frame.
 const SENSOR: f32 = 0.024;
 
 /// The largest circle's radius, as a share of the view's height. Past it the gather's rings can't
 /// blend.
 const LARGEST: f32 = 0.02;
 
-/// Depth of field, as [`RenderData::depth_of_field`](crate::RenderData::depth_of_field) gives it: a
-/// thin lens of the focal length the field of view takes on a 24 mm sensor. World units are meters.
+/// Depth of field, given by [`RenderData::depth_of_field`](crate::RenderData::depth_of_field).
+///
+/// It's a thin lens of the focal length the field of view takes on a 24 mm sensor. World units are
+/// meters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DepthOfField {
-    /// The focus's distance ahead, in world units: 3 by default. At least twice the focal length, a
-    /// lens's closest.
+    /// The focus's distance ahead, in world units: 3 by default. It's at least twice the focal
+    /// length, a lens's closest.
     pub focus_distance: f32,
-    /// Focal length over aperture: 1.4 by default, a fast lens's widest. At 50° focused at 3, the
-    /// far blur's radius is a third of a percent of the view's height; each stop (×√2) divides it
-    /// by √2.
+    /// Focal length over aperture: 1.4 by default, a fast lens's widest.
+    ///
+    /// At 50° focused at 3, the far blur's radius is a third of a percent of the view's height.
+    /// Each stop (×√2) divides it by √2.
     pub f_number: f32,
 }
 
@@ -55,8 +60,9 @@ impl DepthOfField {
     }
 }
 
-/// The circle's radius in pixels at reversed depth `z`: `add + mul × z`, positive past the focus,
-/// within `largest`.
+/// The circle's radius in pixels at reversed depth `z`: `add + mul × z`.
+///
+/// It's positive past the focus, and within `largest`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Circle {
     add: f32,
@@ -65,12 +71,13 @@ pub(crate) struct Circle {
 }
 
 impl Circle {
-    /// The circles of a view `size` pixels from `viewpoint`: none without perspective (no lens) or
-    /// a focus that doesn't blur.
+    /// Returns the circles of a view `size` pixels from `viewpoint`.
+    ///
+    /// None without perspective (no lens) or a focus that doesn't blur.
     ///
     /// A thin lens of focal length `f` and aperture `A = f / N` focused at `S` spreads a point at
     /// distance `d` over a circle `A f (d - S) / (d (S - f))` across on its sensor. Reversed depth
-    /// is `near / d`, so the radius is linear in it: `K (1 - S z / near)`, `K` the radius at
+    /// is `near / d`, so the radius is linear in it: `K (1 - S z / near)`. `K` is the radius at
     /// infinity, `A f / (S - f) / 2`, in the view's pixels.
     pub(crate) fn new(focus: DepthOfField, viewpoint: &Viewpoint, size: [u32; 2]) -> Option<Self> {
         let Projection::Perspective { fov, near } = viewpoint.projection else {
@@ -291,16 +298,17 @@ mod tests {
         }
     }
 
-    /// A thin lens's circle: none at the focus, half the farthest's at twice its distance,
-    /// unbounded nearer but for the largest. The farthest's is `A f / (S - f)` on a 24 mm sensor,
-    /// doubling at half the f-number. None without perspective or a blurring focus.
+    /// A thin lens's circle is none at the focus, and half the farthest's at twice the focus's
+    /// distance. Nearer, it's unbounded except for the largest. The farthest's is `A f / (S - f)`
+    /// on a 24 mm sensor, and doubles at half the f-number. There's none without perspective or a
+    /// blurring focus.
     #[test]
     fn circles_are_a_thin_lenss() {
         let focus = DepthOfField {
             focus_distance: 4.0,
             f_number: 2.0,
         };
-        // A field of view whose focal length is 50 mm, as tan(fov / 2) = 12 / 50.
+        // A field of view whose focal length is 50 mm, because tan(fov / 2) = 12 / 50.
         let fov = 2.0 * gg_core::math::libm::atanf(12.0 / 50.0);
         let size = [1280, 720];
         let circle = Circle::new(focus, &seen(fov, 0.1), size).expect("blurs");
@@ -330,7 +338,8 @@ mod tests {
             ..focus
         };
         assert_eq!(Circle::new(still, &seen(fov, 0.1), size), None);
-        // A focus nearer than twice the focal length is taken as that, short of infinite circles.
+        // A focus nearer than twice the focal length is treated as twice the focal length. That
+        // stops short of infinite circles.
         let close = DepthOfField {
             focus_distance: 0.0001,
             ..focus

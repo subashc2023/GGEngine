@@ -1,12 +1,15 @@
-//! The editor's side of a game's look: the view settings the game keeps. They are the viewpoint, an
-//! outline, a grid, colliders' outlines, what the view shows in place of its light, the passes it
-//! leaves out, the cap on its frame rate and its render scale. Any client sets them part by part,
-//! the last to set a part winning, as the tool API's `look` says.
+//! The editor's side of a game's look: the view settings the game keeps.
 //!
-//! A part goes to the game only as the user changes it, or as it follows one the editor took, as
-//! the grid follows the camera driving the view. Every answer is a read of the look. The editor
-//! takes the parts another client set since, except those changed since it asked, which it sends
-//! next. It talks to no game itself: the layer sends its asks and hands it the answers.
+//! The look's parts are the viewpoint, an outline, a grid, colliders' outlines, what the view shows
+//! in place of its light, the passes it leaves out, the cap on its frame rate and its render scale.
+//! Any client sets them part by part, and the last client to set a part wins. See the tool API's
+//! `look`.
+//!
+//! A part goes to the game only when the user changes it, or when it follows a part the editor
+//! took. For example, the grid follows the camera driving the view. Every answer is a read of the
+//! look. The editor takes the parts another client set since, except those changed since it asked.
+//! It sends those next. The editor talks to no game itself: the layer sends its asks and hands it
+//! the answers.
 
 use std::mem;
 use std::num::NonZeroU32;
@@ -25,8 +28,8 @@ pub enum Part {
     RenderScale,
 }
 
-/// The look's parts, each `None` where it's the game's own: what the editor wants, or knows the
-/// game holds.
+/// The look's parts: what the editor wants, or what it knows the game holds.
+/// Each part is `None` where it's the game's own.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parts {
     pub viewpoint: Option<Viewpoint>,
@@ -34,7 +37,7 @@ pub struct Parts {
     pub grid: Option<Plane>,
     pub colliders: Option<bool>,
     pub show: Option<Shown>,
-    /// In [`Pass::ALL`]'s order, each once, never empty, as the game answers it.
+    /// In [`Pass::ALL`]'s order, each pass once, never empty, like the game answers it.
     pub skip: Option<Vec<Pass>>,
     pub max_fps: Option<NonZeroU32>,
     pub render_scale: Option<f32>,
@@ -42,20 +45,21 @@ pub struct Parts {
 
 /// What the editor knows of a game's look, and asks of it.
 pub struct Looking {
-    /// The editor's client name, as the game names a part's setter.
+    /// The editor's client name, which the game gives as a part's setter.
     client: &'static str,
     known: Parts,
     by: By,
     revision: u64,
     drawn: u64,
-    /// Per [`Part`], whether it changed since the last ask, by the user or following one taken.
+    /// Per [`Part`], whether the part changed since the last ask, by the user or by following a
+    /// part taken.
     changed: [bool; 8],
     /// The look asked for, until answered. A read sets no part.
     asked: Option<Look>,
 }
 
 impl Looking {
-    /// For a game the editor is `client` to, as [`reset`](Self::reset) leaves it.
+    /// Starts for a game the editor is `client` to, in the state [`reset`](Self::reset) leaves.
     pub fn new(client: &'static str) -> Self {
         Self {
             client,
@@ -68,9 +72,10 @@ impl Looking {
         }
     }
 
-    /// Forgets the look and what was asked, for a game serving anew, whose run starts with none, or
-    /// as the game goes. The parts the editor wants that aren't the game's own then go to the next
-    /// to serve.
+    /// Forgets the look and what was asked.
+    ///
+    /// It's for a game that serves anew, whose run starts with no look, or for a game that goes.
+    /// The parts the editor wants that aren't the game's own then go to the next game to serve.
     pub fn reset(&mut self) {
         *self = Self::new(self.client);
     }
@@ -81,9 +86,10 @@ impl Looking {
         self.changed[part as usize] = true;
     }
 
-    /// Sends `part` as it follows another part the editor took, such as the grid following the
-    /// camera driving the view, like [`change`](Self::change). Not if another client set it last:
-    /// it stays theirs.
+    /// Sends `part` like [`change`](Self::change), because it follows another part the editor took.
+    ///
+    /// For example, the grid follows the camera driving the view. `part` isn't sent if another
+    /// client set it last: the part stays theirs.
     pub fn follow(&mut self, part: Part) {
         let by = match part {
             Part::Viewpoint => &self.by.viewpoint,
@@ -100,16 +106,22 @@ impl Looking {
         }
     }
 
-    /// Notes that a frame drew with look `revision`. One past what the editor knows has it read the
-    /// look.
+    /// Notes that a frame drew with look `revision`. A revision past the one the editor knows makes
+    /// it read the look.
     pub fn drew(&mut self, revision: u64) {
         self.drawn = revision;
     }
 
     /// Whether a frame drawn with look revision `drawn` drew through the game's own camera, as far
-    /// as the editor knows. It did if the look last read, the frame's, has no viewpoint, and the
-    /// editor hasn't changed the viewpoint since or asked to set it in a look awaiting its answer.
-    /// A frame of a later look waits for the editor to read it.
+    /// as the editor knows.
+    ///
+    /// It did if all of these hold:
+    ///
+    /// - The look last read is the frame's, and it has no viewpoint.
+    /// - The editor hasn't changed the viewpoint since.
+    /// - The editor hasn't asked to set the viewpoint in a look that awaits its answer.
+    ///
+    /// A frame of a later look waits for the editor to read that look.
     pub fn through_games_camera(&self, drawn: u64) -> bool {
         let asked = (self.asked.as_ref()).is_some_and(|look| look.viewpoint.is_some());
         drawn == self.revision
@@ -118,9 +130,11 @@ impl Looking {
             && !asked
     }
 
-    /// The look to send, while none awaits its answer: the parts changed since the last that the
-    /// look doesn't hold as `wanted`, as wanted now. Else, if a frame drew with a later look than
-    /// the editor knows, a read, which sets nothing.
+    /// The look to send, while no look awaits its answer.
+    ///
+    /// The look holds the parts changed since the last ask that the game's look doesn't hold as
+    /// `wanted`, with their values as wanted now. If no part goes, and a frame drew with a later
+    /// look than the editor knows, the look is a read, which sets nothing.
     pub fn ask(&mut self, wanted: &Parts) -> Option<Look> {
         if self.asked.is_some() {
             return None;
@@ -153,10 +167,12 @@ impl Looking {
         Some(look)
     }
 
-    /// Takes `looked`, the game's answer, and returns what the editor takes of it, as a [`Look`]
-    /// sets parts: each part another client set or gave back since the editor knew it. The parts
-    /// the user changed since the look went out go next instead. The parts the editor set, in that
-    /// look or before, are its own.
+    /// Reads `looked`, the game's answer, and returns what the editor takes of it, as a [`Look`]
+    /// that sets parts.
+    ///
+    /// The editor takes each part another client set or gave back since the editor knew it. It
+    /// doesn't take the parts the user changed since the look went out: those go next instead. The
+    /// parts the editor set, in that look or before, are its own.
     pub fn read(&mut self, looked: Looked) -> Look {
         let asked = self.asked.take().unwrap_or_default();
         let Looked {
@@ -229,15 +245,15 @@ impl Looking {
         taken
     }
 
-    /// Notes that the game refused the look, or answered with what isn't one: the look stays as the
-    /// editor knew it.
+    /// Notes that the game refused the look, or answered with something that isn't a look. The look
+    /// stays as the editor knew it.
     pub fn failed(&mut self) {
         self.asked = None;
     }
 }
 
-/// The part to send, if the user `changed` it and the `known` look doesn't hold what's `wanted`: a
-/// value sets it, `None` gives it back to the game.
+/// The part to send, if the user `changed` it and the `known` look doesn't hold what's `wanted`.
+/// A value sets the part, and `None` gives it back to the game.
 fn sent<T: Clone + PartialEq>(
     changed: bool,
     wanted: &Option<T>,
@@ -246,9 +262,11 @@ fn sent<T: Clone + PartialEq>(
     (changed && wanted != known).then(|| wanted.clone())
 }
 
-/// What the editor takes of a part the game answered, `value` set `by`, in place of the `known`
-/// one. It takes the part if another client set it or gave it back since, but not if `kept`: set by
-/// the look asked for, or changed by the user since. A part `client`, the editor, set is its own.
+/// What the editor takes of a part the game answered, in place of the `known` one.
+///
+/// The answer is `value`, set `by` a client. The editor takes the part if another client set it or
+/// gave it back since. It doesn't take a part that is `kept`: set by the look asked for, or changed
+/// by the user since. A part that `client`, the editor, set is its own.
 fn take<T: Clone + PartialEq>(
     (known, setter): (&mut Option<T>, &mut Option<String>),
     (value, by): (Option<T>, Option<String>),
@@ -285,8 +303,8 @@ mod tests {
         }
     }
 
-    /// Who set `viewpoint`, the outline, the grid and the colliders. None set what the view shows,
-    /// the passes it leaves out, the cap or the render scale.
+    /// Who set `viewpoint`, the outline, the grid and the colliders. No one set what the view
+    /// shows, the passes it leaves out, the cap or the render scale.
     fn by(setters: [Option<&str>; 4]) -> By {
         let [viewpoint, outline, grid, colliders] = setters.map(|by| by.map(str::to_owned));
         By {
@@ -309,7 +327,7 @@ mod tests {
         }
     }
 
-    /// A look the editor serves anew, its colliders' outlines set: wanted, and the game's.
+    /// A look for a game served anew, with colliders' outlines set as wanted and in the game's.
     fn served(wanted: &Parts) -> Looking {
         let mut looking = Looking::new(CLIENT);
         let sent = looking.ask(wanted).expect("the parts not the game's own");
@@ -328,10 +346,11 @@ mod tests {
         looking
     }
 
-    /// A part goes only as the user changes it, and only while the look doesn't hold it; a look at
-    /// a time, the latest wanted as the last is answered. While nothing goes, a frame drawn with a
-    /// later look than known has it read. A game serving anew again gets the parts wanted that
-    /// aren't its own.
+    /// A part goes only when the user changes it, and only while the look doesn't hold it.
+    ///
+    /// One look goes at a time. When the last look is answered, the latest wanted value goes. While
+    /// nothing goes, a frame drawn with a later look than known makes the editor read the look. A
+    /// game serving anew again gets the parts wanted that aren't its own.
     #[test]
     fn a_part_goes_only_as_the_user_changes_it() {
         let mut wanted = Parts {
@@ -395,9 +414,11 @@ mod tests {
         assert_eq!(again.grid, None, "the game's own");
     }
 
-    /// Every answer is a read: each part another client set or gave back since is taken, the
-    /// viewpoint and the outline as the grid and the colliders. Not taken: a part unchanged since,
-    /// one the editor set, or one the user changed since the look went out, which goes next.
+    /// Every answer is a read: the editor takes each part another client set or gave back since.
+    ///
+    /// The viewpoint and the outline are taken like the grid and the colliders. A part isn't taken
+    /// if it's unchanged since, if the editor set it, or if the user changed it since the look went
+    /// out. The user's change goes next.
     #[test]
     fn the_parts_others_set_are_taken() {
         let wanted = Parts {
@@ -439,7 +460,7 @@ mod tests {
             render_scale: None,
         };
         assert_eq!(taken, expected);
-        // As the editor's wanted parts follow what it took, the agent's colliders are kept: the
+        // The editor's wanted parts follow what it took, so the agent's colliders are kept: the
         // editor wants none.
         let wanted = Parts {
             viewpoint: Some(viewpoint),
@@ -490,8 +511,11 @@ mod tests {
         assert_eq!(read, Look::default(), "its own grid");
     }
 
-    /// What the view shows goes as the other parts do: once as the user picks it, null as they give
-    /// it back. An agent's is taken, null too, but not over the user's pick since, which goes next.
+    /// What the view shows goes like the other parts: once when the user picks it, null when they
+    /// give it back.
+    ///
+    /// An agent's pick is taken, null too, except over the user's pick since. The user's pick goes
+    /// next.
     #[test]
     fn what_the_view_shows_goes_and_is_taken_as_the_others_parts() {
         let mut wanted = Parts {
@@ -564,8 +588,8 @@ mod tests {
         assert_eq!(taken.show, Some(None), "the agent's null");
     }
 
-    /// The passes left out go as the other parts do: once as the user changes them, null as every
-    /// pass draws again. An agent's are taken, and its null too.
+    /// The passes left out go like the other parts: once when the user changes them, null when
+    /// every pass draws again. An agent's passes are taken, and its null too.
     #[test]
     fn the_passes_left_out_go_and_are_taken_as_the_others_parts() {
         let mut wanted = Parts {

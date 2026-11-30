@@ -1,11 +1,13 @@
-//! The Vulkan layer, built on `ash`: instance and device setup, memory, buffers and images,
-//! bindless descriptors, pipelines, acceleration structures, swapchains, synchronization and
-//! submission, RenderDoc captures, and the render graph, which places a frame's barriers and makes
-//! its own images and buffers.
+//! The Vulkan layer, built on `ash`.
 //!
-//! `gg-renderer` is its only client; the engine reaches the GPU through the renderer.
+//! It owns instance and device setup, memory, buffers and images, bindless descriptors,
+//! pipelines, acceleration structures, swapchains, synchronization and submission, and RenderDoc
+//! captures. It also owns the render graph, which places a frame's barriers and makes its own
+//! images and buffers.
+//!
+//! `gg-renderer` is its only client. The engine reaches the GPU through the renderer.
 
-// Vulkan through ash is an unsafe API; wrapping it in safe types is this crate's job.
+// Vulkan through ash is an unsafe API. Wrapping it in safe types is this crate's job.
 #![allow(unsafe_code)]
 
 mod accel;
@@ -14,8 +16,8 @@ mod buffer;
 mod capture;
 mod device;
 mod frame;
-// Public for the GPU tests' mains alone, gg-gpu's and gg-renderer's. A feature would have to be on
-// for gg-gpu's own tests, which Cargo does only by skipping them while it's off.
+// Public only for the GPU tests' mains, gg-gpu's and gg-renderer's. A feature would have to be on
+// for gg-gpu's own tests, and Cargo does that only by skipping the tests while it's off.
 #[doc(hidden)]
 pub mod harness;
 mod image;
@@ -63,7 +65,7 @@ const COLOR_RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     layer_count: 1,
 };
 
-/// Mip level `level` of a color image, in its one layer: what a copy writes or reads.
+/// Mip level `level` of a color image, in its one layer, as a copy writes or reads it.
 const fn color_layers(level: u32) -> vk::ImageSubresourceLayers {
     vk::ImageSubresourceLayers {
         aspect_mask: vk::ImageAspectFlags::COLOR,
@@ -73,9 +75,10 @@ const fn color_layers(level: u32) -> vk::ImageSubresourceLayers {
     }
 }
 
-/// A copy of `size` pixels between `offset` in a buffer and mip level `level` of a color image, at
-/// `origin`. The buffer's rows are tightly packed (row length and image height 0), in whole blocks
-/// for a compressed image.
+/// A copy of `size` pixels between `offset` in a buffer and mip level `level` of a color image.
+///
+/// The copy is at `origin` in the image. The buffer's rows are tightly packed (row length and
+/// image height 0), in whole blocks for a compressed image.
 fn copy_region(offset: u64, origin: [u32; 2], size: [u32; 2], level: u32) -> vk::BufferImageCopy {
     vk::BufferImageCopy::default()
         .buffer_offset(offset)
@@ -92,14 +95,16 @@ fn copy_region(offset: u64, origin: [u32; 2], size: [u32; 2], level: u32) -> vk:
         })
 }
 
-/// The whole of a depth image, as [`COLOR_RANGE`] is of a color one.
+/// The whole of a depth image, like [`COLOR_RANGE`] for a color one.
 const DEPTH_RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     aspect_mask: vk::ImageAspectFlags::DEPTH,
     ..COLOR_RANGE
 };
 
-/// The engine error for a failed Vulkan `call` for `subject`: the object's debug name, and what
-/// was asked of it. Failures callers react to have codes of their own.
+/// The engine error for a failed Vulkan `call` for `subject`.
+///
+/// `subject` is the object's debug name and what was asked of it. Failures that callers react to
+/// have codes of their own.
 fn vk_error(call: &str, subject: impl fmt::Display, result: vk::Result) -> Error {
     let code = match result {
         vk::Result::ERROR_DEVICE_LOST => "gpu.device_lost",
@@ -109,8 +114,9 @@ fn vk_error(call: &str, subject: impl fmt::Display, result: vk::Result) -> Error
         vk::Result::ERROR_SURFACE_LOST_KHR => "gpu.surface_lost",
         _ => "gpu.vulkan",
     };
-    // The result by its name alone, not as the error's source too: ash 0.38 describes Vulkan 1.0's
-    // results and ERROR_UNKNOWN alone, and names the rest, which would then show twice.
+    // The message gives the result only by its name, not also as the error's source. ash 0.38
+    // describes only Vulkan 1.0's results and ERROR_UNKNOWN, and names the rest. As a source, the
+    // name of the rest would show twice.
     let message = format!("{call} failed with {result:?} for {subject}");
     Error::new(code, message)
 }

@@ -1,9 +1,13 @@
-//! Luau's hooks, reached through mlua's raw API alone: the interrupt, which holds each call into a
-//! script to its budget (and, in development builds, stops it on a pause), and, in development
-//! builds, breakpoints, steps and the stack a stop reads. What to do at each is [`super`]'s.
+//! Luau's hooks, reached only through mlua's raw API.
 //!
-//! It also reads function upvalues for [`super`]'s check of what a chunk keeps, and checks the
-//! integers Luau's libraries read ([`CHECKED`]).
+//! - The interrupt holds each call into a script to its budget. In development builds, it also
+//!   stops the call on a pause.
+//! - In development builds: breakpoints, steps and the stack a stop reads.
+//!
+//! [`super`] decides what to do at each.
+//!
+//! This module also reads function upvalues for [`super`]'s check of what a chunk keeps. It checks
+//! the integers Luau's libraries read ([`CHECKED`]).
 
 use std::ffi::{CStr, c_int};
 #[cfg(feature = "dev")]
@@ -17,17 +21,18 @@ use mlua::{Function, Lua, Value, Variadic, ffi};
 
 use super::Interrupt;
 
-/// How a library function makes an integer of a number: a C cast (Luau's `luai_num2int` and
-/// `luai_num2unsigned`), undefined past the type's range. x86-64 and ARM64 give other integers,
-/// and NaN others again.
+/// How a library function makes an integer of a number.
+///
+/// It is a C cast (Luau's `luai_num2int` and `luai_num2unsigned`), undefined past the type's range.
+/// There, x86-64 and ARM64 give different integers, and NaN gives others again.
 #[derive(Clone, Copy)]
 enum Cast {
-    /// To `int`, as `luaL_checkinteger`; a string is converted to a number first.
+    /// To `int`, like `luaL_checkinteger`. A string is converted to a number first.
     Int,
-    /// To `long long`, as `luaL_checkunsigned` before it keeps the low 32 bits; a string is
+    /// To `long long`, like `luaL_checkunsigned` before it keeps the low 32 bits. A string is
     /// converted first.
     Long,
-    /// To `long long`, as `string.pack`'s integer options; a string isn't converted.
+    /// To `long long`, like `string.pack`'s integer options. A string isn't converted.
     LongNumber,
 }
 
@@ -46,8 +51,10 @@ impl Cast {
 
 /// What of its arguments a [`Checked`] function reads as integers.
 enum Reads {
-    /// The arguments at `at` (positions from 1) and from `rest`'s position on, each with its cast;
-    /// only with `least` arguments (`table.insert`'s second is a value when there are two).
+    /// The arguments at `at` (positions from 1) and from `rest`'s position on, each with its cast.
+    ///
+    /// They are read only when there are at least `least` arguments. `table.insert`'s second
+    /// argument is a value when there are two.
     Args {
         at: &'static [(c_int, Cast)],
         rest: Option<(c_int, Cast)>,
@@ -75,8 +82,10 @@ const fn from(from: c_int, cast: Cast) -> Reads {
     }
 }
 
-/// A library function whose integer arguments are checked before it runs. `library` is `None` for
-/// a global. `builtin`: the compiler may still call it as one (its fast path casts nothing).
+/// A library function whose integer arguments are checked before it runs.
+///
+/// `library` is `None` for a global. `builtin` means the compiler may still call it as a builtin,
+/// because its fast path casts nothing.
 struct Checked {
     library: Option<&'static CStr>,
     name: &'static CStr,
@@ -93,12 +102,14 @@ const fn checked(library: Option<&'static CStr>, name: &'static CStr, reads: Rea
     }
 }
 
-/// The library functions scripts reach that cast a number to an integer. Each fails on an
-/// argument that wouldn't cast alike everywhere ([`Cast::defined`]), as `^` is refused. The other
-/// casting functions are iterators, which [`super::Scripts`] lists.
+/// The library functions scripts reach that cast a number to an integer.
 ///
-/// The compiler calls none as a builtin (its fast path would skip the check), except
-/// `table.insert` and `tonumber`, whose fast paths take only calls that cast nothing.
+/// Each fails on an argument that wouldn't cast alike everywhere ([`Cast::defined`]), like `^` is
+/// refused. The other casting functions are iterators, which [`super::Scripts`] lists.
+///
+/// The compiler calls none as a builtin, because a builtin's fast path would skip the check. The
+/// exceptions are `table.insert` and `tonumber`: their fast paths take only calls that cast
+/// nothing.
 static CHECKED: [Checked; 64] = [
     Checked {
         builtin: true,
@@ -215,16 +226,16 @@ pub(super) fn not_builtins() -> impl Iterator<Item = String> {
         })
 }
 
-/// Replaces each [`CHECKED`] function in `lua`'s libraries with a C closure ([`refusing`]) that
-/// checks its integer arguments and then calls it.
+/// Replaces each [`CHECKED`] function in `lua`'s libraries with a C closure ([`refusing`]). The
+/// closure checks the function's integer arguments and then calls it.
 ///
 /// Fails if one isn't a C function in its library.
 pub(super) fn check_integers(lua: &Lua) -> mlua::Result<()> {
     // SAFETY: `exec_raw` runs the closure on a state of `lua`'s VM with an empty stack. The
-    // closure keeps to three values (library table, function, number), for which
-    // `lua_rawcheckstack` makes room, and returns the index of a function that isn't there, or
-    // nothing. Each closure made holds the function and its index in `CHECKED`, a static, as
-    // upvalues, and a static name, which Luau keeps.
+    // closure keeps to three values: library table, function, number. `lua_rawcheckstack` makes
+    // room for them. The closure returns the index of a function that isn't there, or nothing.
+    // Each C closure made holds two upvalues: the function, and its index in `CHECKED`, a static.
+    // It also holds a static name, which Luau keeps.
     let missing = unsafe {
         lua.exec_raw::<Option<u32>>((), |state| {
             ffi::lua_rawcheckstack(state, 3);
@@ -259,17 +270,19 @@ pub(super) fn check_integers(lua: &Lua) -> mlua::Result<()> {
     }
 }
 
-/// A [`CHECKED`] function's replacement: fails on an integer argument that wouldn't cast alike
-/// everywhere, else calls the function. Its upvalues are the function and its index in `CHECKED`.
+/// A [`CHECKED`] function's replacement.
+///
+/// It fails on an integer argument that wouldn't cast alike everywhere, else calls the function.
+/// Its upvalues are the function and its index in `CHECKED`.
 unsafe extern "C-unwind" fn refusing(state: *mut ffi::lua_State) -> c_int {
-    // SAFETY: Luau calls the closure `check_integers` made, with its two upvalues, the second an
-    // index in `CHECKED`. The function it calls is a library's and reads no upvalue of its own, so
-    // it runs in the closure's frame as in its own. An error raised leaves nothing of Rust's in
-    // this frame that needs dropping.
+    // SAFETY: Luau calls the closure `check_integers` made, with its two upvalues. The second
+    // upvalue is an index in `CHECKED`. The function the closure calls is a library's and reads no
+    // upvalue of its own, so it runs in the closure's frame like in its own. An error raised leaves
+    // nothing of Rust's in this frame that needs dropping.
     unsafe {
         let index = ffi::lua_tonumberx(state, ffi::lua_upvalueindex(2), std::ptr::null_mut());
         let Some(checked) = CHECKED.get(index as usize) else {
-            // `check_integers` made it with its place.
+            // `check_integers` made the closure with the function's place in `CHECKED`.
             process::abort()
         };
         let refused = match checked.reads {
@@ -288,7 +301,7 @@ unsafe extern "C-unwind" fn refusing(state: *mut ffi::lua_State) -> c_int {
             ffi::lua_error(state);
         }
         let Some(function) = ffi::lua_tocfunction(state, ffi::lua_upvalueindex(1)) else {
-            // `check_integers` made it of a C function.
+            // `check_integers` made the closure of a C function.
             process::abort()
         };
         function(state)
@@ -300,14 +313,14 @@ unsafe extern "C-unwind" fn refusing(state: *mut ffi::lua_State) -> c_int {
 ///
 /// # Safety
 ///
-/// `state` runs a C function, whose arguments these are.
+/// `state` runs a C function, and these are its arguments.
 unsafe fn args(
     state: *mut ffi::lua_State,
     at: &[(c_int, Cast)],
     rest: Option<(c_int, Cast)>,
     least: c_int,
 ) -> Option<(c_int, String)> {
-    // SAFETY: as the caller promises.
+    // SAFETY: the caller promises it.
     unsafe {
         let top = ffi::lua_gettop(state);
         if top < least {
@@ -336,8 +349,8 @@ unsafe fn args(
 ///
 /// `state` runs a C function.
 unsafe fn number(state: *mut ffi::lua_State, arg: c_int, cast: Cast) -> Option<f64> {
-    // SAFETY: as the caller promises; `arg` is one of its arguments, and `lua_tonumberx` converts
-    // nothing on the stack.
+    // SAFETY: the caller promises it. `arg` is one of the function's arguments, and
+    // `lua_tonumberx` converts nothing on the stack.
     unsafe {
         if arg > ffi::lua_gettop(state)
             || (matches!(cast, Cast::LongNumber) && ffi::lua_type(state, arg) != ffi::LUA_TNUMBER)
@@ -353,21 +366,21 @@ unsafe fn number(state: *mut ffi::lua_State, arg: c_int, cast: Cast) -> Option<f
 /// The first `string.format` argument that would be written differently on another platform, and
 /// why:
 ///
-/// - an integer conversion's argument that doesn't cast alike everywhere: `%c` casts to `int`,
-///   `%d` and `%i` to `long long`, `%o`, `%u`, `%x` and `%X` to `long long` if negative, else
-///   `unsigned long long`;
-/// - a float conversion's (`%e`, `%E`, `%f`, `%g`, `%G`) argument that isn't finite: C libraries
-///   write it each their own way.
+/// - an integer conversion's argument that doesn't cast alike everywhere. `%c` casts to `int`.
+///   `%d` and `%i` cast to `long long`. `%o`, `%u`, `%x` and `%X` cast to `long long` if
+///   negative, else to `unsigned long long`;
+/// - a float conversion's (`%e`, `%E`, `%f`, `%g`, `%G`) argument that isn't finite, because C
+///   libraries each write it their own way.
 ///
-/// The format string is read as Luau's `str_format` does, skipping flags, width and precision.
-/// A `%*` argument is first replaced by what the scripts' `tostring` writes ([`named`]); Luau's
-/// would write an address.
+/// The format string is read like Luau's `str_format` reads it, skipping flags, width and
+/// precision. A `%*` argument is first replaced by what the scripts' `tostring` writes
+/// ([`named`]), because Luau's would write an address.
 ///
 /// # Safety
 ///
 /// `state` runs a C function.
 unsafe fn formatted(state: *mut ffi::lua_State) -> Option<(c_int, String)> {
-    // SAFETY: as the caller promises; the format string's bytes live while it's on the stack, and
+    // SAFETY: the caller promises it. The format string's bytes live while it's on the stack, and
     // `lua_tolstring` converts nothing of a string.
     unsafe {
         if ffi::lua_type(state, 1) != ffi::LUA_TSTRING {
@@ -444,18 +457,21 @@ unsafe fn formatted(state: *mut ffi::lua_State) -> Option<(c_int, String)> {
     }
 }
 
-/// Replaces argument `arg`, if it's a table or userdata without `__tostring`, a function, a
-/// thread or a buffer, with what the scripts' `tostring` writes: userdata's metatable's `__type`
-/// if a string, else its type's name. Luau's own, which `%*` calls, writes the address;
-/// [`super`]'s `written` says why that's replaced.
+/// Replaces argument `arg` with what the scripts' `tostring` writes, if it's opaque.
+///
+/// Opaque is a table or userdata without `__tostring`, a function, a thread or a buffer. The
+/// scripts' `tostring` writes userdata's metatable's `__type` if a string, else the type's name.
+/// Luau's own `tostring`, which `%*` calls, writes the address. [`super`]'s `written` says why
+/// that's replaced.
 ///
 /// # Safety
 ///
 /// `state` runs a C function.
 unsafe fn named(state: *mut ffi::lua_State, arg: c_int) {
-    // SAFETY: as the caller promises; `arg` is checked to be one of its arguments;
-    // `lua_rawcheckstack` makes room for the metafield `luaL_getmetafield` pushes, which is popped
-    // or, a `__type` string, takes the argument's place, as does a type name, a static string.
+    // SAFETY: the caller promises it. `arg` is checked to be one of the function's arguments.
+    // `lua_rawcheckstack` makes room for the metafield `luaL_getmetafield` pushes. The metafield
+    // is popped, or, if a `__type` string, takes the argument's place. A type name, a static
+    // string, takes the argument's place the same way.
     unsafe {
         if arg > ffi::lua_gettop(state) {
             return;
@@ -493,9 +509,9 @@ unsafe fn named(state: *mut ffi::lua_State, arg: c_int) {
 
 /// Installs the hooks in `lua`'s VM.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    // SAFETY: `exec_raw` runs the closure on a state of `lua`'s VM, whose callbacks every state of
-    // the VM shares. mlua sets only the interrupt, through `Lua::set_interrupt`, which the engine
-    // never calls.
+    // SAFETY: `exec_raw` runs the closure on a state of `lua`'s VM. Every state of the VM shares
+    // its callbacks. mlua sets only the interrupt, through `Lua::set_interrupt`, and the engine
+    // never calls that.
     unsafe {
         lua.exec_raw::<()>((), |state| {
             let callbacks = ffi::lua_callbacks(state);
@@ -509,9 +525,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     }
 }
 
-/// Luau's interrupt, at each call and each loop turn: counts against the budget of the call into a
-/// script it comes in, failing the call past it, and stops there if a pause is asked
-/// ([`super::interrupted`]). The GC's interrupts, during collection, count for nothing.
+/// Luau's interrupt, at each call and each loop turn.
+///
+/// It counts against the budget of the call into a script it comes in, and fails the call past the
+/// budget. It stops there if a pause is asked ([`super::interrupted`]). The GC's interrupts, during
+/// collection, count for nothing.
 unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
     if gc >= 0 {
         return;
@@ -522,8 +540,8 @@ unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
         // SAFETY: Luau calls the interrupt with the state that runs, between its instructions.
         Interrupt::Pause => unsafe { stop(state, StopReason::Pause) },
         Interrupt::Over => {
-            // SAFETY: as above. The error unwinds to the call into the script, which mlua catches;
-            // nothing of Rust's that needs dropping is left in this frame when it's raised.
+            // SAFETY: as above. The error unwinds to the call into the script, which mlua catches.
+            // Nothing of Rust's that needs dropping is left in this frame when it's raised.
             unsafe {
                 let (script, line) = position(state);
                 let message = guarded(|| super::over_budget(&script, line));
@@ -544,12 +562,12 @@ unsafe extern "C-unwind" fn debugbreak(state: *mut ffi::lua_State, _: *mut ffi::
     unsafe { stop(state, StopReason::Breakpoint) }
 }
 
-/// Luau's hook before each instruction while the state steps: stops where the step ends
+/// Luau's hook before each instruction while the state steps. Stops where the step ends
 /// ([`super::stepped`]).
 #[cfg(feature = "dev")]
 unsafe extern "C-unwind" fn debugstep(state: *mut ffi::lua_State, ar: *mut ffi::lua_Debug) {
-    // SAFETY: Luau calls the hook with the state that runs, before an instruction, and `ar` with
-    // its line.
+    // SAFETY: Luau calls the hook before an instruction, with the state that runs and with `ar`
+    // holding its line.
     unsafe {
         let line = (*ar).currentline;
         let depth = ffi::lua_stackdepth(state);
@@ -574,13 +592,13 @@ unsafe fn stop(state: *mut ffi::lua_State, why: StopReason) {
     }
 }
 
-/// The script and line the running function is at, as a stop or an error names them.
+/// The script and line the running function is at, the way a stop or an error names them.
 ///
 /// # Safety
 ///
 /// `state` runs, stopped between two instructions in a hook.
 unsafe fn position(state: *mut ffi::lua_State) -> (String, u32) {
-    // SAFETY: as the caller promises. `ar` is Luau's to fill; its strings live as long as the
+    // SAFETY: the caller promises it. `ar` is Luau's to fill. Its strings live as long as the
     // running function.
     unsafe {
         let mut ar = std::mem::zeroed::<ffi::lua_Debug>();
@@ -602,7 +620,7 @@ pub(super) struct Frame {
     pub(super) upvalues: Vec<(String, Seen)>,
 }
 
-/// A value a stop reads without calling into Luau (no metamethods).
+/// A value a stop reads without calling into Luau, so without metamethods.
 #[cfg(feature = "dev")]
 pub(super) enum Seen {
     Nil,
@@ -617,8 +635,8 @@ pub(super) enum Seen {
     Other(&'static str),
 }
 
-/// The stack of the script `state` runs, from the running function to the call into the script:
-/// Luau functions only, with their locals and upvalues.
+/// The stack of the script `state` runs, from the running function to the call into the script.
+/// It holds only Luau functions, with their locals and upvalues.
 ///
 /// # Safety
 ///
@@ -626,9 +644,9 @@ pub(super) enum Seen {
 #[cfg(feature = "dev")]
 unsafe fn frames(state: *mut ffi::lua_State) -> Vec<Frame> {
     let mut frames = Vec::new();
-    // SAFETY: as the caller promises. Each value read is pushed, read and popped, a function
-    // whose upvalues are read popped after them; `ar`'s strings live as long as their function,
-    // which is on the stack.
+    // SAFETY: the caller promises it. Each value read is pushed, read and popped. A function whose
+    // upvalues are read is popped after them. `ar`'s strings live as long as their function, which
+    // is on the stack.
     unsafe {
         // At most the function and a value.
         ffi::lua_rawcheckstack(state, 2);
@@ -694,8 +712,8 @@ unsafe fn frames(state: *mut ffi::lua_State) -> Vec<Frame> {
 /// `state`'s stack holds a value.
 #[cfg(feature = "dev")]
 unsafe fn seen(state: *mut ffi::lua_State) -> Seen {
-    // SAFETY: as the caller promises. Each read is of the type `lua_type` gives and converts
-    // nothing; the string's bytes live while it's on the stack.
+    // SAFETY: the caller promises it. Each read is of the type `lua_type` gives and converts
+    // nothing. The string's bytes live while it's on the stack.
     unsafe {
         match ffi::lua_type(state, -1) {
             ffi::LUA_TNIL => Seen::Nil,
@@ -729,14 +747,16 @@ unsafe fn seen(state: *mut ffi::lua_State) -> Seen {
     }
 }
 
-/// Sets, or clears if not `on`, a breakpoint at `line` of a script's `chunk`, or at the next line
-/// with code, in the chunk or its functions. Returns the line it's at, or `None` if there's none.
+/// Sets, or clears if not `on`, a breakpoint at `line` of a script's `chunk`.
+///
+/// If `line` has no code, the breakpoint goes at the next line with code, in the chunk or its
+/// functions. Returns the line it's at, or `None` if there's none.
 #[cfg(feature = "dev")]
 pub(super) fn breakpoint(lua: &Lua, chunk: &Function, line: u32, on: bool) -> Option<u32> {
     let line = c_int::try_from(line).ok()?;
     let mut placed = -1;
     // SAFETY: `exec_raw` runs the closure with `chunk`, a function Luau compiled, alone on the
-    // stack, where `lua_breakpoint` reads it; Luau allows this inside a hook.
+    // stack, where `lua_breakpoint` reads it. Luau allows this inside a hook.
     let ran = unsafe {
         lua.exec_raw::<()>(chunk, |state| {
             placed = ffi::lua_breakpoint(state, 1, line, c_int::from(on));
@@ -746,12 +766,13 @@ pub(super) fn breakpoint(lua: &Lua, chunk: &Function, line: u32, on: bool) -> Op
     u32::try_from(placed).ok()
 }
 
-/// The values `function`'s upvalues hold, in order. A C function's are only coroutines and
-/// buffers (`coroutine.wrap` holds its coroutine); mlua's functions hold values of its own.
+/// The values `function`'s upvalues hold, in order.
+///
+/// Of a C function's upvalues, only coroutines and buffers are kept; `coroutine.wrap` holds its
+/// coroutine. mlua's functions hold values of mlua's own.
 pub(super) fn upvalues(lua: &Lua, function: &Function) -> mlua::Result<Variadic<Value>> {
-    // SAFETY: `exec_raw` runs the closure with `function` alone on the stack and returns what the
-    // stack holds after: each upvalue `lua_getupvalue` pushed and kept, once the function is
-    // removed.
+    // SAFETY: `exec_raw` runs the closure with `function` alone on the stack. It returns what the
+    // stack holds after the function is removed: each upvalue `lua_getupvalue` pushed and kept.
     unsafe {
         lua.exec_raw(function, |state| {
             let c = ffi::lua_iscfunction(state, 1) != 0;
@@ -770,12 +791,14 @@ pub(super) fn upvalues(lua: &Lua, function: &Function) -> mlua::Result<Variadic<
     }
 }
 
-/// Sets whether the VM's main thread, which runs the scripts, enters calls into them stepping
-/// ([`debugstep`] before each instruction). Luau steps only in a call it entered so.
+/// Sets whether the VM's main thread, which runs the scripts, enters calls into them stepping.
+///
+/// Stepping calls [`debugstep`] before each instruction. Luau steps only in a call it entered
+/// stepping.
 #[cfg(feature = "dev")]
 pub(super) fn singlestep(lua: &Lua, on: bool) {
     // SAFETY: `exec_raw` runs the closure on a state of `lua`'s VM, from which `lua_mainthread`
-    // finds the main thread; it runs between calls into scripts.
+    // finds the main thread. The closure runs between calls into scripts.
     let _ = unsafe {
         lua.exec_raw::<()>((), |state| {
             ffi::lua_singlestep(ffi::lua_mainthread(state), c_int::from(on));
@@ -783,8 +806,10 @@ pub(super) fn singlestep(lua: &Lua, on: bool) {
     };
 }
 
-/// Runs `f`, the engine's side of a hook, aborting the process if it panics (a broken invariant,
-/// message printed): a panic would unwind into Luau's C++, which doesn't expect one.
+/// Runs `f`, the engine's side of a hook, and aborts the process if `f` panics.
+///
+/// A panic is a broken invariant, and its message is printed. A panic would unwind into Luau's
+/// C++, which doesn't expect one.
 fn guarded<R>(f: impl FnOnce() -> R) -> R {
     panic::catch_unwind(panic::AssertUnwindSafe(f)).unwrap_or_else(|_| process::abort())
 }

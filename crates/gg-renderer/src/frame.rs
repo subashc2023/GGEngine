@@ -40,8 +40,10 @@ use crate::{
     mesh, motion_blur, reflections, show, sky, smaa, taa, ui,
 };
 
-/// Warns that the view shows image `name`, which the frame doesn't make, unless it's `found`.
-/// `missing` names the last image warned of, so it warns once while frames go on asking.
+/// Warns that the view shows image `name`, unless the frame makes it (`found`).
+///
+/// `missing` names the last image warned of. So the function warns once while frames go on asking
+/// for the same image.
 fn show_missing(missing: &mut Option<String>, name: &str, found: bool) {
     if found {
         *missing = None;
@@ -55,9 +57,10 @@ fn show_missing(missing: &mut Option<String>, name: &str, found: bool) {
     }
 }
 
-/// From the canvas's space ([`RenderData::canvas`]) of a view `size` pixels across and down to
-/// Vulkan's clip space, Y down: every point at the near plane, where reversed depth is 1, so every
-/// depth test passes.
+/// Maps the canvas's space ([`RenderData::canvas`]) of a view `size` pixels across and down to
+/// Vulkan's clip space, Y down.
+///
+/// Every point lands at the near plane, where reversed depth is 1, so every depth test passes.
 pub(crate) fn canvas_projection(size: [u32; 2]) -> Mat4 {
     let [width, height] = size.map(|side| side as f32);
     Mat4::from_cols(
@@ -78,14 +81,15 @@ struct ViewPasses {
     shadows: Option<ShadowPasses>,
     /// What the view draws into, in HDR.
     hdr: ImageId,
-    /// What it shows, tonemapped.
+    /// What the view shows, tonemapped.
     color: ImageId,
-    /// How far what's opaque in it moved in the world since the frame before.
+    /// How far what's opaque in the view moved in the world since the frame before.
     motion: ImageId,
-    /// Draws what the culling's first pass keeps, or everything if it culls nothing; into the
-    /// visibility buffer if there is one.
+    /// Draws what the culling's first pass keeps, or everything if nothing is culled. It draws into
+    /// the visibility buffer if there is one.
     first: PassId,
-    /// Draws the rest over that, if it culls; into the visibility buffer if there is one.
+    /// Draws the rest over the first pass's draws, if the frame culls. It draws into the visibility
+    /// buffer if there is one.
     second: Option<PassId>,
     /// Shades the view from its visibility buffer, if it has one, and draws the rest over that.
     shaded: Option<ShadedPasses>,
@@ -95,20 +99,23 @@ struct ViewPasses {
     fog: Option<FogPasses>,
     taa: Option<taa::Plan>,
     smaa: Option<smaa::Plan>,
-    /// Keeps its colors, drawn and antialiased, for the next frame's reflections.
+    /// Keeps the view's colors, drawn and antialiased, for the next frame's reflections.
     keep: Option<reflections::Keep>,
-    /// Meters it, if its exposure adapts.
+    /// Meters the view, if its exposure adapts.
     exposure: Option<exposure::Plan>,
     focus: Option<depth_of_field::Plan>,
     blur: Option<motion_blur::Plan>,
-    /// Blooms and grades it, if it does either.
+    /// Blooms and grades the view, if it does either.
     bloom: Option<bloom::Plan>,
     lens: Option<lens::Plan>,
-    /// Upscales it to its own size, if it renders below, and draws the canvas there.
+    /// Upscales the view to its own size, if it renders below that size, and draws the canvas
+    /// there.
     upscale: Option<Upscale>,
-    /// Draws the canvas in its own pass if antialiasing, keeping for reflections, metering, blurs,
-    /// bloom, the grade or a lens follow the view's last pass, and it isn't upscaled. Otherwise
-    /// that pass, or the upscale's, draws it.
+    /// Draws the canvas in its own pass, if the view isn't upscaled and something follows the
+    /// view's last pass.
+    ///
+    /// That something is antialiasing, keeping for reflections, metering, blurs, bloom, the grade
+    /// or a lens. Otherwise the view's last pass, or the upscale's, draws the canvas.
     canvas: Option<PassId>,
     /// Shows an image the frame makes in the view's place, or black for paths traced without ray
     /// queries.
@@ -147,12 +154,13 @@ struct ShadedPasses {
 /// The game's view's ambient occlusion and reflections, in a frame's graph. They need the depth of
 /// what's opaque before any of it shades.
 ///
-/// - Beside a visibility buffer, which has its draws' depth, the culled runs drawn otherwise, if
-///   any may be, draw their depth alone into an image of their own.
-/// - Reflecting, a compute pass finds the visibility buffer's normals, as its shading turns them,
-///   and the depth-only runs draw theirs where they're nearest. The rays are traced about these.
-/// - Reflecting, the culled runs draw the depth of their far sides ([`Way::BackFaces`]).
-/// - Without a visibility buffer, the view's two passes draw every culled run's depth alone, and a
+/// - With a visibility buffer, which has its draws' depth, the culled runs drawn otherwise draw
+///   only their depth into an image of their own, if any such runs may be drawn.
+/// - When reflecting, a compute pass finds the visibility buffer's normals, as its shading turns
+///   them. The depth-only runs draw their normals where they're nearest. The rays are traced about
+///   these normals.
+/// - When reflecting, the culled runs draw the depth of their far sides ([`Way::BackFaces`]).
+/// - Without a visibility buffer, the view's two passes draw only every culled run's depth, and a
 ///   pass after draws the view shaded.
 struct EarlyPasses {
     depth: Option<PassId>,
@@ -173,10 +181,12 @@ impl EarlyPasses {
     }
 }
 
-/// The game's view's fog, in a frame's graph: a pass fogging what's opaque, the sky or clear color
-/// included, from the view's depth, then a pass drawing what blends, and the canvas where the
-/// view's last pass draws it. What blends fogs itself, as a pass over the colors would fog it as
-/// though it were as far as what's behind it.
+/// The game's view's fog, in a frame's graph.
+///
+/// A pass fogs what's opaque, the sky or clear color included, from the view's depth. A pass after
+/// it draws what blends, and the canvas where the view's last pass draws it. What blends fogs
+/// itself, because a pass over the colors would fog it as though it were as far as what's behind
+/// it.
 struct FogPasses {
     plan: fog::Plan,
     blended: PassId,
@@ -196,8 +206,8 @@ enum Shown {
     Texture(u32),
 }
 
-/// What a frame decided of the game's view before planning its passes. Each field is the local of
-/// its name in [`Renderer::render_frame`].
+/// What a frame decided about the game's view before planning its passes. Each field is the local
+/// of the same name in [`Renderer::render_frame`].
 #[derive(Clone, Copy)]
 struct Viewing<'a> {
     /// What the view renders at before upscaling: `view_size` by the render scale.
@@ -233,8 +243,10 @@ struct Viewing<'a> {
     occlusion_first: usize,
 }
 
-/// The renderer's passes that record the game's view, borrowed apart from its frames, graph and
-/// targets, as the frame being recorded holds those.
+/// The renderer's passes that record the game's view.
+///
+/// They're borrowed apart from the renderer's frames, graph and targets, because the frame being
+/// recorded holds those.
 struct Recorder<'a> {
     meshes: &'a mut MeshPass,
     bloom: &'a BloomPass,
@@ -306,12 +318,12 @@ impl Renderer {
     ) -> Result<bool> {
         let _zone = gg_core::zone!();
         let data = show::showing(data);
-        // From here on, the world is relative to the frame's origin, as are its draws, the
-        // viewpoint and fog's height. Only the atmosphere reads the viewpoint's altitude, the
-        // world's.
+        // From here on, the world is relative to the frame's origin. So are its draws, the
+        // viewpoint and fog's height. Only the atmosphere reads the viewpoint's altitude, which is
+        // the world's.
         let altitude = data.viewpoint;
-        // What's kept from the frame before, moved into this one's origin, before this frame's
-        // changes to the scene; once, whether or not the frame renders.
+        // Moves what's kept from the frame before into this frame's origin. This runs before this
+        // frame's changes to the scene, and once, whether or not the frame renders.
         let moved = (data.origin - self.origin).as_vec3();
         self.origin = data.origin;
         if moved != Vec3::ZERO {
@@ -338,14 +350,14 @@ impl Renderer {
         // The frame about to begin. One with nothing to render into begins none, and the next has
         // the same number.
         let number = self.frames.submitted() + 1;
-        // Before the frame begins: a failure after would present it unrendered.
+        // This runs before the frame begins, because a failure after would present it unrendered.
         self.meshes.add_shaders(data.uploads, number)?;
         // Every frame, rendered or not, so a viewpoint that can't project always panics. A view
         // without an area draws nothing, so its aspect ratio doesn't matter.
         let [width, height] = data.viewport.size;
         let unjittered = data.viewpoint.view_projection(data.viewport.aspect());
-        // A view without an area renders nothing, nor does one showing pixels, which go into a
-        // texture of their size, remade as that changes.
+        // A view without an area renders nothing. Neither does a view showing pixels. The pixels
+        // go into a texture of their size, remade as that size changes.
         let has_view = width > 0 && height > 0;
         let pixels = data.pixels.filter(|_| has_view);
         if let Some(Pixels {
@@ -373,8 +385,8 @@ impl Renderer {
         if upscaled && self.upscale.is_none() {
             self.upscale = Some(UpscalePass::new(&self.device)?);
         }
-        // Antialiased temporally, the view but its canvas is drawn off by the frame's offset, and
-        // culled as drawn. By SMAA, it's drawn as it is.
+        // Antialiased temporally, the view except its canvas is drawn off by the frame's offset,
+        // and culled as drawn. Antialiased by SMAA, the view is drawn as it is.
         let antialiased = renders_view && data.antialiasing == Antialiasing::Taa;
         let smaa = renders_view && data.antialiasing == Antialiasing::Smaa;
         if smaa && self.smaa.is_none() {
@@ -390,7 +402,8 @@ impl Renderer {
         if image_shown.is_none() {
             self.missing = None;
         }
-        // Paths traced on a device with ray queries; else black, warned of once while frames ask.
+        // Paths are traced on a device with ray queries. Otherwise the view shows black, warned of
+        // once while frames ask.
         let samples = match data.show {
             Some(Show::PathTraced { samples }) if renders_view => Some(samples),
             _ => None,
@@ -430,9 +443,10 @@ impl Renderer {
         // The atmosphere shown in place of an image sky, if any.
         let atmosphere = (data.atmosphere.filter(|_| renders_view))
             .map(|atmosphere| atmosphere::Seen::new(atmosphere, data.lights, &altitude));
-        // What the sky's light is prefiltered from, and what a texel of 1 stands for: the
-        // atmosphere, of a sun of illuminance 1; or the image sky, while its slot shows its own
-        // image, with that image's size and how many times the slot has changed image.
+        // What the sky's light is prefiltered from, and what a texel of 1 stands for. The source is
+        // the atmosphere, for a sun of illuminance 1, or the image sky while its slot shows its own
+        // image. The image sky comes with that image's size and how many times the slot has
+        // changed image.
         let sky = match &atmosphere {
             Some(seen) => Some((Source::Atmosphere(seen.lit()), seen.illuminance())),
             None => data.sky.filter(|_| renders_view).and_then(|sky| {
@@ -440,9 +454,9 @@ impl Renderer {
                 Some((Source::Image { sky, size, shown }, sky.luminance))
             }),
         };
-        // The frame's lights: the atmosphere's sun dimmed by the air toward the viewer; or the
-        // image sky's sun, once read back, in place of the directional lights, shadowing as far as
-        // the brightest of them would.
+        // The frame's lights. Under an atmosphere, its sun is dimmed by the air toward the viewer.
+        // Otherwise the image sky's sun, once read back, replaces the directional lights. That sun
+        // shadows as far as the brightest of them would.
         let image_sun = sky.and_then(|(source, luminance)| {
             let reach = shadow::caster(data.lights).map(|(_, _, distance)| distance);
             Some(self.sky_sun.of(&source)?.light(luminance, reach))
@@ -470,14 +484,14 @@ impl Renderer {
         if atmosphere.is_some() && self.atmosphere.is_none() {
             self.atmosphere = Some(AtmospherePass::new(&self.device)?);
         }
-        // Ambient occlusion darkens only light from all around, which only a sky gives, under a
-        // perspective, whose depth it reads.
+        // Ambient occlusion darkens only light from all around, and only a sky gives that light.
+        // It needs a perspective, because it reads the perspective's depth.
         let perspective = matches!(data.viewpoint.projection, Projection::Perspective { .. });
         let occluded = (data.ambient_occlusion)
             .filter(|occlusion| occlusion.darkens() && sky.is_some() && perspective);
-        // Averaged over frames in a history of the occlusion's size, let go by a frame rendering
-        // the view without it. Against what the frame before accumulated, if it did at this size
-        // and the view isn't cut.
+        // The occlusion is averaged over frames in a history of the occlusion's size. A frame
+        // rendering the view without occlusion lets the history go. The average is against what
+        // the frame before accumulated, if it did at this size and the view isn't cut.
         let occlusion_size = ao::occlusion_size(rendered, self.half_size_occlusion);
         if occluded.is_some() {
             self.ao_history.prepare(&self.device, occlusion_size)?;
@@ -486,8 +500,8 @@ impl Renderer {
         }
         let occluded_against = (self.ao_history).against(number, rendered, data.cut);
         // Under a perspective, reflections trace through its depth against the colors the frame
-        // before kept. Each reflecting frame keeps them for the next, in images of the view's size,
-        // let go by a frame rendering the view without reflections.
+        // before kept. Each reflecting frame keeps its colors for the next, in images of the view's
+        // size. A frame rendering the view without reflections lets the images go.
         let reflected = (data.reflections)
             .filter(|reflections| reflections.reflects() && sky.is_some() && perspective);
         if reflected.is_some() {
@@ -495,18 +509,18 @@ impl Renderer {
         } else if renders_view {
             self.reflected.forget();
         }
-        // Against the colors the frame before kept, if it kept them at this size, and how it drew
-        // them.
+        // Reflections trace against the colors the frame before kept, if it kept them at this
+        // size. They also take how that frame drew the colors.
         let traced = reflected.zip(self.reflected.traced_against(number, rendered));
         if renders_view {
             self.lighting.order(shining, &data.viewpoint);
         } else {
-            // The pool goes undeclared, which the graph lets go of.
+            // The pool goes undeclared, so the graph lets go of it.
             self.particles.forget();
         }
         // The frame's passes. The view's images are its own, at its size, so it never shows
-        // stretched. A resizing drag remakes them every frame, which growing them in steps and
-        // rendering into part of them wouldn't.
+        // stretched. A resizing drag remakes them every frame. Growing them in steps and rendering
+        // into part of them would avoid that.
         let has_ui = |key: &u64| windows.iter().any(|(drawn, _)| drawn == key);
         let windows_drawn = self.window_keys.iter().filter(|key| has_ui(key)).count();
         let graph = &mut self.graph;
@@ -527,13 +541,14 @@ impl Renderer {
         let reflects = if reflected.is_some() { 3 } else { 0 };
         let occlusion_first = reflections_first + reflects;
         let occludes = if occluded.is_some() { 2 } else { 0 };
-        // First the atmosphere's tables, if the frame shows one, which the view samples and its
-        // sky's cube is made from.
+        // First come the atmosphere's tables, if the frame shows an atmosphere. The view samples
+        // the tables, and the sky's cube is made from them.
         let tables = atmosphere.as_ref().map(|_| AtmospherePass::plan(graph));
-        // Then the sky's prefiltering, in the first frame to render the view since: its texture
-        // came to show its image, or it turned; or, for the atmosphere, its sun turned or the
-        // viewer rose or fell past what the light holds. Its images are the targets after those.
-        // Other frames reuse the light.
+        // Then comes the sky's prefiltering, in the first frame to render the view since a change.
+        // The change is the sky's texture coming to show its image, or the sky turning. For the
+        // atmosphere, it's the sun turning, or the viewer rising or falling past what the light
+        // holds. The prefiltering's images are the targets after those. Other frames reuse the
+        // light.
         let plan = match sky {
             Some((source, _)) if !self.sky_light.holds(&source) => {
                 let first = occlusion_first + occludes;
@@ -610,7 +625,8 @@ impl Renderer {
             .map(|(_, swapchain)| Target::Swapchain(swapchain));
         let history = antialiased.then(|| self.history.targets());
         let kept = reflected.is_some().then(|| self.reflected.targets());
-        // Which noise the occlusion takes, as the history says, before the frame takes its images.
+        // The noise the occlusion uses, from the history. It's read before the frame takes the
+        // history's images.
         let occlusion_noise = self.ao_history.noise(unjittered);
         let accumulated = occluded.is_some().then(|| self.ao_history.targets());
         let lit = (plan.is_some()).then(|| self.sky_light.targets());
@@ -636,14 +652,15 @@ impl Renderer {
                 self.drawn += culled;
             }
         }
-        // What the meter found in that frame, for the view it metered, the game's or a look's; and
-        // what lit shading multiplies light by in this frame, as its view's exposure adapts.
+        // Reads what the meter found in that frame, for the view it metered: the game's or a
+        // look's. Then finds what lit shading multiplies light by in this frame, as its view's
+        // exposure adapts.
         for (adapting, name) in self.adapting.iter_mut().zip(exposure::METERED) {
             if let Some((metered, mean)) = exposure::metered(frame.buffer_read(name)) {
                 adapting.meter(metered, mean);
             }
         }
-        // The image sky's sun that frame found, which lights from the next frame on.
+        // Reports the image sky's sun that frame found. That sun lights from the next frame on.
         if let (Some(sun), Some((_, luminance))) = (self.sky_sun.read(&frame), sky) {
             sky::report(sun, luminance, data.lights);
         }
@@ -670,7 +687,8 @@ impl Renderer {
         if let Some(smaa) = &mut self.smaa {
             smaa.write_textures(&mut frame)?;
         }
-        // The atmosphere's tables, and where its data is, which its sky's draw and cube read too.
+        // Records the atmosphere's tables, and finds where its data is. The sky's draw and cube
+        // read that data too.
         let air = match (&atmosphere, &tables) {
             (Some(seen), Some(tables)) => {
                 let pass = self
@@ -696,8 +714,9 @@ impl Renderer {
             }
             pass.prefilter(&mut frame, plan);
         }
-        // Whether the frame keeps the view's colors for the next frame's reflections and
-        // accumulates its ambient occlusion for the next's, noted once it's submitted.
+        // Whether the frame keeps the view's colors for the next frame's reflections, and whether
+        // it accumulates its ambient occlusion for the next frame. Both are noted once it's
+        // submitted.
         let keeps = (view.as_ref()).is_some_and(|view| view.keep.is_some());
         let accumulates = (view.as_ref())
             .and_then(|view| view.early.as_ref())
@@ -780,7 +799,7 @@ impl Renderer {
             };
             (image, size)
         });
-        // Under the whole UI, unless it paints the view among its own shapes.
+        // The view draws under the whole UI, unless the UI paints the view among its own shapes.
         if let Some((image, size)) = view
             && !ui::draws_view(ui.primitives)
         {
@@ -807,7 +826,7 @@ impl Renderer {
             .iter()
             .filter_map(|key| windows.iter().find(|(drawn, _)| drawn == key));
         for (&window, (_, ui)) in self.window_passes.iter().zip(drawn) {
-            // The view shows in the main window alone.
+            // The view shows only in the main window.
             if let Some(mut pass) = frame.render(window) {
                 self.ui
                     .draw(&mut pass, ui.primitives, ui.pixels_per_point, None)?;
@@ -875,17 +894,18 @@ fn plan_view(
         occlusion_first,
         ..
     } = *viewing;
-    // Before the view's first pass: the skinning and the particles' births, which the drawing
-    // passes read; the culling of the view's opaque runs and the cascades' casters; the shadows;
-    // then the lights' binning. The culling and the binning run on the compute queue where there's
-    // one, the binning beside the shadows.
+    // Before the view's first pass come, in order: the skinning and the particles' births, which
+    // the drawing passes read; the culling of the view's opaque runs and the cascades' casters; the
+    // shadows; then the lights' binning. The culling and the binning run on the compute queue where
+    // there's one. The binning runs beside the shadows.
     let skin_plan = skinning.plan(graph, data.draws, meshes);
     let skin = skin_plan.as_ref();
     let particle_plan = particles.plan(graph, data.draws);
     let born = particle_plan.as_ref();
     let aspect = data.viewport.aspect();
-    // From the lights as they shine, an image sky's sun among them, but outside a risen
-    // atmosphere, so its sun casts shadows while it's up however dim, and none once it's set.
+    // Shadows are cast from the lights as they shine, an image sky's sun among them. Under a risen
+    // atmosphere they're cast from the lights before dimming instead. So the atmosphere's sun casts
+    // shadows while it's up, however dim, and none once it's set.
     let casters = match &atmosphere {
         Some(seen) if !seen.set() => data.lights,
         _ => shining,
@@ -920,8 +940,8 @@ fn plan_view(
     let clusters = lighting.plan(graph);
     let hdr = graph.hdr("view colors", size);
     let ids = graph.ids("view ids", size);
-    // Drawn every frame, antialiased or not, as the IDs are, so one pipeline draws each shader:
-    // ARCHITECTURE.md's Rendering says why.
+    // Motion is drawn every frame, antialiased or not, like the IDs, so one pipeline draws each
+    // shader. ARCHITECTURE.md's Rendering says why.
     let motion = graph.motion("view motion", size);
     let depth = graph.depth("view depth", size);
     // What the draws light by: the sky's light as its prefiltering frame left it, the atmosphere's
@@ -934,9 +954,10 @@ fn plan_view(
             .chain(tables)
             .chain(maps)
     };
-    // A view pass named `label`, drawing over those before it and shading as it draws, with all
-    // that needs: `kept`'s culled runs, the skinned vertices, the particles' pool, the lights'
-    // clusters, what the draws light by, and `early`'s ambient occlusion and reflections.
+    // Adds a view pass named `label` that draws over those before it and shades as it draws. The
+    // pass takes all that shading needs: `kept`'s culled runs, the skinned vertices, the particles'
+    // pool, the lights' clusters, what the draws light by, and `early`'s ambient occlusion and
+    // reflections.
     let shading =
         |graph: &mut Graph, label, kept: Option<&CullPlan>, early: [Option<ImageId>; 3]| {
             let pass = particled(born, culled(kept, skinned(skin, graph.render(label))));
@@ -974,9 +995,10 @@ fn plan_view(
         }
     };
     let first = first.add();
-    // Where the view culls, its second pass, over its first: once the depth pyramid is built from
-    // the first's depth and the culling's second pass has culled against it, what that kept, and,
-    // without a visibility buffer, the runs it doesn't cull.
+    // Where the view culls, its second pass draws over its first. It runs once the depth pyramid
+    // is built from the first pass's depth and the culling's second pass has culled against the
+    // pyramid. It draws what the culling's second pass kept. Without a visibility buffer, it also
+    // draws the runs the culling doesn't cull.
     let second = cull.as_mut().map(|cull| {
         cull.second_pass(graph, forward_depth.unwrap_or(depth), size);
         match (visibility, forward_depth) {
@@ -1086,16 +1108,16 @@ fn plan_view(
     });
     // The passes after the draws, in `RenderData`'s order, and what each writes into:
     //
-    // - TAA: one of its images, and the view's colors apart if what follows writes over them in
-    //   place, as the next frame resolves against what the resolve alone wrote. SMAA: colors of its
-    //   own, with no history.
-    // - Depth of field: those colors. Motion blur and the lens: their own, as they read the pixels
-    //   round each.
+    // - TAA: one of its images. It also writes the view's colors apart if what follows writes over
+    //   them in place, because the next frame resolves against what only the resolve wrote. SMAA:
+    //   colors of its own, with no history.
+    // - Depth of field: those colors. Motion blur and the lens: their own, because they read the
+    //   pixels round each.
     // - Bloom and the grade: the colors the view shows.
     // - The canvas: its own pass over what the view shows, unless the view's last pass draws it.
     //
     // Reflections keep the colors before all of these, so a reflection holds none of them. Depth of
-    // field and motion blur come before bloom, as Unreal orders them.
+    // field and motion blur come before bloom, like Unreal orders them.
     let blooms = bloom::blooms(data.bloom, size);
     let grades = !data.grade.is_identity();
     let circle = (data.depth_of_field)
@@ -1107,9 +1129,9 @@ fn plan_view(
     // what a show finds.
     let unlisted_from = data.list_images.then(|| graph.images().count());
     let taa = antialiased.then(|| {
-        // Apart where what follows writes the resolved colors in place: depth of field; or bloom,
-        // the grade or the canvas, unless motion blur or the lens wrote colors of their own before
-        // them.
+        // The resolve writes apart when what follows writes the resolved colors in place. That's
+        // depth of field, or bloom, the grade or the canvas, unless motion blur or the lens wrote
+        // colors of their own before them.
         let over = blooms || grades || (!lensed && !upscaled && !data.canvas.is_empty());
         let apart = circle.is_some() || (blur.is_none() && over);
         let drawn = [hdr, depth, motion];
@@ -1124,9 +1146,9 @@ fn plan_view(
     let keep = (reflected)
         .filter(|_| data.show.is_none())
         .map(|_| ReflectionPass::plan_keep(graph, reflections_first, shown, size));
-    // Metered as resolved, before the camera's passes, bloom and the canvas, whose UI isn't lit:
-    // blurring keeps about the mean of what it blurs, and a lens's vignette and grain shouldn't
-    // move the exposure.
+    // The view is metered as resolved, before the camera's passes, bloom and the canvas. The
+    // reasons: the canvas's UI isn't lit, blurring keeps about the mean of what it blurs, and a
+    // lens's vignette and grain shouldn't move the exposure.
     let looked = data.looked;
     let metered = data.adaptation.is_some() && data.show.is_none();
     let exposure = metered.then(|| ExposurePass::plan(graph, shown, size, looked));
@@ -1136,8 +1158,8 @@ fn plan_view(
     let bloom = (blooms || grades).then(|| BloomPass::plan(graph, shown, size, blooms, grades));
     let lens = lensed.then(|| LensPass::plan(graph, data.lens, shown, size));
     let shown = lens.as_ref().map_or(shown, lens::Plan::lensed);
-    // Upscaled to the view's size, with IDs, motion and depth of its own for the canvas, which
-    // draws in the same pass.
+    // The view is upscaled to its own size, with IDs, motion and depth of its own for the canvas.
+    // The canvas draws in the same pass.
     let upscale = upscaled.then(|| {
         let colors = graph.hdr("view upscaled", view_size);
         let ids_upscaled = graph.ids("view ids upscaled", view_size);
@@ -1176,8 +1198,9 @@ fn plan_view(
     if data.list_images {
         show::list(images, graph, unlisted);
     }
-    // An image the frame makes in place of all that, the last of its name added so far; or paths
-    // traced, sampling the sky's light where the frame prefilters it, or black without ray queries.
+    // In place of all that, the view may show an image the frame makes: the last of its name added
+    // so far. Or it shows paths traced, sampling the sky's light where the frame prefilters it, or
+    // black without ray queries.
     let show = match (image_shown, path_traced) {
         (Some(name), _) => {
             let found = graph.image_named(name);
@@ -1203,8 +1226,8 @@ fn plan_view(
         .clear(color, data.clear_color)
         .sample(shown)
         .add();
-    // Into the view's image, from the picks' IDs, so the view shows outlined wherever it shows and
-    // as it's read back.
+    // The outline draws into the view's image, from the picks' IDs. So the view shows outlined
+    // wherever it shows, and as it's read back.
     let outline = (data.outline.as_ref().is_some_and(Outline::shows))
         .then(|| OutlinePass::plan(graph, color, ids, view_size));
     let read_view = (data.read_view).then(|| graph.read_image(label!("read view"), color));
@@ -1276,7 +1299,7 @@ impl Recorder<'_> {
             traced,
             ..
         } = *viewing;
-        // The skinned meshes moved, and the particles born, before anything draws them.
+        // Moves the skinned meshes and bears the particles before anything draws them.
         let (skinning, meshes) = (&self.skinning, &mut self.meshes);
         skinning.record(frame, view.skin.as_ref(), data.draws, meshes)?;
         let emitted = (view.particles.as_ref())
@@ -1350,8 +1373,8 @@ impl Recorder<'_> {
             aerial: AerialData::default(),
             reflections: ReflectionData::default(),
         };
-        // What the casters and the visibility buffer's draws read of the frame's data: all but what
-        // the view alone samples.
+        // The part of the frame's data that the casters and the visibility buffer's draws read:
+        // all except what only the view samples.
         let partial = frame.upload(bytemuck::bytes_of(&shared))?.address();
         // The casters, each cascade's from the light.
         if let Some(shadows) = &view.shadows {
@@ -1373,7 +1396,7 @@ impl Recorder<'_> {
         let (binning, viewpoint) = (view.clusters.as_ref(), &data.viewpoint);
         let (view_lights, clusters) =
             (self.lighting).bin(frame, binning, lights, viewpoint, aspect);
-        // The view's data, as its shading pass samples the sky's light, the shadows' maps, the
+        // The view's data. Its shading pass samples the sky's light, the shadows' maps, the
         // ambient occlusion and the reflections through `sampled`'s indices.
         let early = view.early.as_ref();
         let occlusion = early
@@ -1411,10 +1434,10 @@ impl Recorder<'_> {
             };
             (shared, lit)
         };
-        // The path tracer's: of what the view samples, the sky's light alone, which its pass
-        // samples. Paths find shadows, occlusion and reflections by their rays, and leave the haze
-        // out. The lights as uploaded, not as the binning pass copies them, which it doesn't wait
-        // for.
+        // The path tracer's data. Of what the view samples, it holds only the sky's light, which
+        // the tracer's pass samples. Paths find shadows, occlusion and reflections by their rays,
+        // and leave the haze out. The data holds the lights as uploaded, not as the binning pass
+        // copies them, because the tracer doesn't wait for the binning pass.
         let traced_data = |sampled: &dyn Fn(ImageId) -> u32| FrameData {
             sky: sky_data(sampled).unwrap_or_default(),
             ..shared
@@ -1443,7 +1466,7 @@ impl Recorder<'_> {
                     rays: matches!(data.show, Some(Show::Shading(Channel::ReflectionRays))),
                 },
             );
-        // The occlusion and reflections `early` has: the frame's next passes.
+        // Records the occlusion and reflections `early` has, as the frame's next passes.
         let (ao_pass, reflection_pass) = (&self.ao, &self.reflections);
         let record_early = |frame: &mut gg_gpu::Frame<'_>, early: &EarlyPasses| {
             if let (Some(plan), Some(seen)) = (&early.ao, &occlusion_seen) {
@@ -1454,8 +1477,8 @@ impl Recorder<'_> {
             }
             Ok::<_, Error>(())
         };
-        // The depth alone of the culled runs `runs` keeps, for the ambient occlusion and
-        // reflections, or their normals, as `way` says.
+        // Draws only the depth of the culled runs `runs` keeps, for the ambient occlusion and
+        // reflections, or the runs' normals, as `way` says.
         let meshes = &self.meshes;
         let draw_alone = |pass: &mut gg_gpu::Pass<'_, '_>, runs: Runs<'_>, way| {
             let (draws, at) = (data.draws, view_projection);
@@ -1464,8 +1487,8 @@ impl Recorder<'_> {
         let draw_depth = |pass: &mut gg_gpu::Pass<'_, '_>, runs: Runs<'_>, beside_visibility| {
             draw_alone(pass, runs, Way::Depth { beside_visibility })
         };
-        // Reflecting, in `pass`, the culled runs `plan` kept in both view passes, as `way` draws
-        // them: their normals or their far sides' depth.
+        // When reflecting, draws in `pass` the culled runs `plan` kept in both view passes. `way`
+        // says what's drawn: their normals or their far sides' depth.
         let draw_kept = |frame: &mut gg_gpu::Frame<'_>, pass, plan: &CullPlan, way| {
             let mut pass = (frame.render(pass)).expect("the graph's own images are always there");
             for slot in [FIRST, plan.second()] {
@@ -1473,8 +1496,9 @@ impl Recorder<'_> {
             }
             Ok::<_, Error>(())
         };
-        // The normals of the culled runs whose depth alone was drawn, where they're nearest: all of
-        // them, or, `beside_visibility`, those drawn other than into it; then the far sides.
+        // Draws the normals of the culled runs whose depth only was drawn, where they're nearest,
+        // then the far sides. It draws all those runs, or, with `beside_visibility`, those drawn
+        // other than into the visibility buffer.
         let draw_reflected = |frame: &mut gg_gpu::Frame<'_>,
                               early: &EarlyPasses,
                               plan: &CullPlan,
@@ -1488,9 +1512,9 @@ impl Recorder<'_> {
             Ok::<_, Error>(())
         };
         let shades = view.shaded.as_ref().zip(view.cull.as_ref());
-        // Beside a visibility buffer, as ShadedPasses says; else with ambient occlusion or
-        // reflections, as EarlyPasses says; else the view's first pass alone, taking the culled
-        // runs it kept.
+        // With a visibility buffer, the passes run as ShadedPasses says. Otherwise, with ambient
+        // occlusion or reflections, they run as EarlyPasses says. Otherwise only the view's first
+        // pass runs, taking the culled runs it kept.
         let (mut pass, shared, frame_data, lit) = if let Some((shaded, plan)) = shades {
             let mut pass =
                 (frame.render(view.first)).expect("the graph's own images are always there");
@@ -1591,8 +1615,8 @@ impl Recorder<'_> {
             let shared = pass.upload(bytemuck::bytes_of(&frame_data))?.address();
             (pass, shared, frame_data, lit)
         };
-        // Behind everything, in place of the clear color: the atmosphere's sky or the image sky,
-        // unless the view shows a part of shading.
+        // Draws the atmosphere's sky or the image sky behind everything, in place of the clear
+        // color, unless the view shows a part of shading.
         let aspect = data.viewport.aspect();
         let draws_sky = !matches!(data.show, Some(Show::Shading(_)));
         if draws_sky && let (Some(seen), Some(tables), Some(air)) = (&atmosphere, &tables, air) {
@@ -1618,8 +1642,8 @@ impl Recorder<'_> {
         let way = Way::Shaded {
             beside_visibility: shades.is_some(),
         };
-        // In fog, a view that culls nothing has nothing opaque to draw before the fog but the sky,
-        // as all it draws blends.
+        // In fog, a view that culls nothing has nothing opaque to draw before the fog except the
+        // sky, because all it draws blends.
         let mut counts = if view.fog.is_some() && view.cull.is_none() {
             DrawCounts::default()
         } else {
@@ -1635,9 +1659,10 @@ impl Recorder<'_> {
                 born,
             )?
         };
-        // What the first pass didn't draw, over it: in its own pass, after the depth pyramid from
-        // the first's depth and the culling's second pass against it; or in the same pass, beside a
-        // visibility buffer or after the ambient occlusion, as its culling has run.
+        // Draws what the first pass didn't draw, over the first pass. It draws in its own pass,
+        // after the depth pyramid from the first pass's depth and the culling's second pass against
+        // the pyramid. With a visibility buffer or after the ambient occlusion, it draws in the
+        // same pass, because its culling has run.
         if let (Some(plan), Some(second)) = (&view.cull, view.second) {
             if shades.is_none() && view.early.is_none() {
                 drop(pass);
@@ -1662,8 +1687,8 @@ impl Recorder<'_> {
                 born,
             )?;
         }
-        // In fog, what's opaque is fogged, the sky included, then what blends draws over it in its
-        // own pass, fogging itself.
+        // In fog, what's opaque is fogged, the sky included. Then what blends draws over it in its
+        // own pass, and fogs itself.
         if let Some(fog) = &view.fog {
             drop(pass);
             self.fog.record(frame, &fog.plan, view_projection, shared);
@@ -1684,9 +1709,9 @@ impl Recorder<'_> {
                 born,
             )?;
         }
-        // The canvas, over the view's last pass, or in its own pass over what the view shows, after
-        // what follows. It has no ambient occlusion or reflections, which are of the view's own
-        // depth, and no fog or haze, as it's in the view's own space.
+        // The canvas draws over the view's last pass, or in its own pass over what the view shows,
+        // after what follows. It has no ambient occlusion or reflections, because those are of the
+        // view's own depth. It has no fog or haze, because it's in the view's own space.
         let canvas_data = if frame_data.ambient_occlusion == 0
             && view.fog.is_none()
             && frame_data.aerial == AerialData::default()
@@ -1722,7 +1747,7 @@ impl Recorder<'_> {
             pass.end_label();
             drawn
         };
-        // Else the canvas draws after the resolve or the upscale.
+        // Otherwise the canvas draws after the resolve or the upscale.
         let canvas_later = view.taa.is_some() || view.smaa.is_some() || view.upscale.is_some();
         if !canvas_later && view.canvas.is_none() {
             counts += draw_canvas(&mut pass)?;

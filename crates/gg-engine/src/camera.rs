@@ -1,6 +1,8 @@
-//! Cameras: the component the game's view sees the world through, and which of the world's cameras
-//! it uses; and the camera controllers, which steer a layer's own viewpoint from the keyboard,
-//! mouse and gamepads: an orthographic one for 2D games, and a flying one for 3D.
+//! Cameras and the camera controllers.
+//!
+//! A camera is the component the game's view sees the world through. This module also covers which
+//! of the world's cameras the view uses. The camera controllers steer a layer's own viewpoint from
+//! the keyboard, mouse and gamepads: an orthographic one for 2D games, and a flying one for 3D.
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use std::fmt::Display;
@@ -25,20 +27,22 @@ use crate::{
 
 /// The game's view, while [`primary`](Self::primary) and no layer sets a viewpoint.
 ///
-/// A layer sets one with [`Context::set_viewpoint`]. The entity needs a [`Transform`]. It sees from
-/// where the entity draws, between ticks too: ancestors carry and turn it, their scales don't
-/// count. That position is drawing's alone: no hash, scene or recording holds it, only the
+/// A layer sets one with [`Context::set_viewpoint`]. The entity needs a [`Transform`]. The camera
+/// sees from where the entity draws, between ticks too. Ancestors carry and turn it; their scales
+/// don't count. Only drawing uses that position: no hash, scene or recording holds it, only the
 /// component.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Camera {
     /// How it projects what's in front of it onto the view, fitted to the view's aspect ratio.
     pub projection: Projection,
-    /// Whether the view uses it. Making one primary (Inspector checkbox, other operations)
-    /// unmakes the rest; undo restores them. An undo bringing back a primary camera unmakes those
-    /// made primary since, and a scene, prefab or cell that loads holding one unmakes the others.
-    /// If code sets several primary, or one scene holds several, the lowest ID wins with a
-    /// warning (`engine.camera_tie`), as scenes keep no order. None primary: the default
-    /// viewpoint.
+    /// Whether the view uses it.
+    ///
+    /// Making one camera primary (Inspector checkbox, other operations) unmakes the rest, and undo
+    /// restores them. An undo that brings back a primary camera unmakes those made primary since.
+    /// A scene, prefab or cell that loads holding a primary camera unmakes the others. If code sets
+    /// several primary, or one scene holds several, the lowest ID wins with a warning
+    /// (`engine.camera_tie`), because scenes keep no order. With none primary, the view uses the
+    /// default viewpoint.
     pub primary: bool,
 }
 
@@ -51,10 +55,12 @@ impl Component for Camera {
 
 impl Writable for Camera {}
 
-/// An enum of `Orthographic { height, near, far }` and `Perspective { fov, near }`, field of view
-/// in degrees, set whole. It refuses a projection that can't project (`engine.bad_projection`),
-/// so scenes, operations and the Inspector can't panic the render thread. Defaults are Hazel's
-/// scene camera's: 10 units high, 1 behind to 1 in front; 45°, from 0.01.
+/// An enum of `Orthographic { height, near, far }` and `Perspective { fov, near }`.
+///
+/// The field of view is in degrees. A projection is set whole. It refuses a projection that can't
+/// project (`engine.bad_projection`), so scenes, operations and the Inspector can't panic the
+/// render thread. Defaults are Hazel's scene camera's: 10 units high, 1 behind to 1 in front; 45°,
+/// from 0.01.
 impl Reflect for Projection {
     fn describe(types: &mut Types) -> Result<Type> {
         let field = |name: &'static str, show, default: f32, doc: &'static str| Field {
@@ -229,8 +235,9 @@ pub(crate) struct Tie {
 }
 
 impl Tie {
-    /// Whether `now`, this frame's tie if any, differs from `warned`, the last one warned of.
-    /// `warned` then holds `now`.
+    /// Whether `now` differs from `warned`.
+    ///
+    /// `now` is this frame's tie, if any. `warned` is the last tie warned of, and then holds `now`.
     fn news(now: Option<Self>, warned: &mut Option<Self>) -> bool {
         let news = now.is_some() && now != *warned;
         *warned = now;
@@ -258,11 +265,13 @@ impl<S> Default for Projected<S> {
     }
 }
 
-/// `viewpoint` from `source`, as drawn. Code can set a projection that can't project (reflection
-/// refuses it) and the renderer panics on it, so such a viewpoint keeps its place but takes
-/// `source`'s last good projection, else the default's, and warns once (`engine.bad_projection`)
-/// until one projects. `projected` holds one source; another resets it, so projections don't cross
-/// sources and each warns.
+/// Returns `viewpoint` from `source`, as drawn.
+///
+/// Code can set a projection that can't project, even though reflection refuses one, and the
+/// renderer panics on it. So such a viewpoint keeps its place but takes `source`'s last good
+/// projection, else the default's. It warns once (`engine.bad_projection`) until one projects.
+/// `projected` holds one source. Another source resets it, so projections don't cross sources and
+/// each source warns.
 pub(crate) fn checked<S: Display + PartialEq + Copy>(
     viewpoint: Viewpoint,
     source: S,
@@ -295,9 +304,11 @@ pub(crate) fn checked<S: Display + PartialEq + Copy>(
     }
 }
 
-/// The primary camera's ID and viewpoint, as `world` draws `alpha` on from `past` with `placed`,
-/// when no layer sets one; the lowest ID of several, `None` without. Ties warn
-/// (`engine.camera_tie`) when they arise or change, not every frame; `warned` tracks it.
+/// Returns the primary camera's ID and viewpoint, for when no layer sets one.
+///
+/// The viewpoint is as `world` draws `alpha` on from `past` with `placed`. Of several primary
+/// cameras, it returns the lowest ID; without one, `None`. Ties warn (`engine.camera_tie`) when
+/// they arise or change, not every frame. `warned` tracks the tie.
 pub(crate) fn seen(
     world: &World,
     past: &Past,
@@ -325,7 +336,7 @@ pub(crate) fn seen(
         );
     }
     let (table, row, id, camera) = best?;
-    // Where it is alone, which no origin changes.
+    // Only where it is, unchanged by any origin.
     let poses = Poses::new(world, past, placed, alpha, DVec3::ZERO)?;
     let (position, rotation) = poses.pose(table, row);
     let viewpoint = Viewpoint {
@@ -374,7 +385,7 @@ const MAX_PITCH: f32 = 89.0 * PI / 180.0;
 pub enum CameraAction {
     /// A pair of axes along the camera's own: right and up the view.
     Move,
-    /// An axis: counterclockwise as the camera sees it while positive.
+    /// An axis: positive turns counterclockwise, as the camera sees it.
     Turn,
 }
 
@@ -386,7 +397,7 @@ pub enum CameraAction {
 /// 1.1 times a line, between a hundredth and a hundred times the starting height.
 ///
 /// A layer keeps one, and calls [`update`](Self::update) and [`event`](Self::event) from its own,
-/// as `self.camera.event(cx, event)?`.
+/// like `self.camera.event(cx, event)?`.
 pub struct OrthographicCameraController {
     /// The viewpoint it steers; the layer can place, turn or zoom it too.
     pub viewpoint: Viewpoint,
@@ -419,7 +430,7 @@ impl OrthographicCameraController {
             negative: key(Key::KeyE),
             positive: key(Key::KeyQ),
         };
-        // The left trigger counterclockwise, as Q.
+        // The left trigger turns counterclockwise, like Q.
         let triggers = Binding::Axis {
             negative: Source::PadTrigger(Trigger::Right),
             positive: Source::PadTrigger(Trigger::Left),
@@ -435,8 +446,8 @@ impl OrthographicCameraController {
             viewpoint,
             rotation: false,
             actions,
-            // Positive normal numbers, as rendering requires, however near the height is to either
-            // end of them.
+            // Rendering requires positive normal numbers. These stay positive normal numbers even
+            // for a height near either end of their range.
             heights: [
                 (height / 100.0).max(f32::MIN_POSITIVE),
                 (height * 100.0).min(f32::MAX),
@@ -454,13 +465,13 @@ impl OrthographicCameraController {
         let seconds = dt.as_secs_f32();
         if self.rotation {
             let turn = self.actions.axis(CameraAction::Turn);
-            // About its look axis, counterclockwise as it sees it; normalized so rounding doesn't
-            // build up.
+            // Turns about its look axis, counterclockwise as it sees it. Normalized so rounding
+            // doesn't build up.
             let by = Quat::from_rotation_z(turn * TURN_SPEED * seconds);
             self.viewpoint.rotation = (self.viewpoint.rotation * by).normalize();
         }
-        // Along its own axes, so W moves up the screen however it's turned; a pair of axes goes no
-        // further than 1, so diagonals are no faster.
+        // Moves along its own axes, so W moves up the screen however it's turned. A pair of axes
+        // goes no further than 1, so diagonals are no faster.
         let along = self.actions.axis2(CameraAction::Move).extend(0.0);
         let height = *height(&mut self.viewpoint.projection);
         let by = self.viewpoint.rotation * along * height * SPEED * seconds;
@@ -468,8 +479,10 @@ impl OrthographicCameraController {
         cx.set_viewpoint(self.viewpoint);
     }
 
-    /// Feeds its actions `event`, and zooms on a wheel or touchpad scroll, setting the viewpoint
-    /// as the game's view. `Break` when it zoomed, so layers below skip the scroll.
+    /// Feeds its actions `event`, and zooms on a wheel or touchpad scroll.
+    ///
+    /// A zoom sets the viewpoint as the game's view. Returns `Break` when it zoomed, so layers
+    /// below skip the scroll.
     ///
     /// # Panics
     ///
@@ -513,7 +526,7 @@ fn height(projection: &mut Projection) -> &mut f32 {
 pub enum FlyAction {
     /// A pair of axes: right, and forward where it looks.
     Move,
-    /// An axis: up along the world's +Y while positive.
+    /// An axis: positive rises along the world's +Y.
     Rise,
     /// A pair of axes: right, and up.
     Look,
@@ -523,16 +536,16 @@ pub enum FlyAction {
 
 /// Steers a flying viewpoint, under either projection.
 ///
-/// W, A, S and D, or a gamepad's left stick, move it forward, where it looks, and sideways, 2 units
+/// W, A, S and D, or a gamepad's left stick, move it forward (where it looks) and sideways, 2 units
 /// a second at first. E and Q, or the triggers, raise and lower it along the world's up. The right
 /// stick, or the mouse moved with its right button held, looks about: half a turn a second at full
-/// tilt, or 0.003 radians a point. Looking keeps it level, its right along the horizon, and no more
-/// than 89° up or down.
+/// tilt, or 0.003 radians a point. Looking keeps it level: its right lies along the horizon, and it
+/// looks no more than 89° up or down.
 ///
-/// A layer keeps one and calls [`update`](Self::update) and [`event`](Self::event) as for the
-/// orthographic controller. It keeps nothing of the viewpoint but [`viewpoint`](Self::viewpoint),
-/// which the layer can place and turn; a viewpoint rolled about its look axis levels at the next
-/// look.
+/// A layer keeps one and calls [`update`](Self::update) and [`event`](Self::event), the same way as
+/// for the orthographic controller. It keeps nothing of the viewpoint except
+/// [`viewpoint`](Self::viewpoint), which the layer can place and turn. A viewpoint rolled about its
+/// look axis levels at the next look.
 pub struct FlyCameraController {
     pub viewpoint: Viewpoint,
     /// How fast it moves, in world units a second.
@@ -594,9 +607,11 @@ impl FlyCameraController {
     }
 
     /// Feeds its actions `event`, and looks about on a cursor move while [`FlyAction::Drag`] is
-    /// held, setting the viewpoint as the game's view. Always `Continue`.
+    /// held.
+    ///
+    /// A look sets the viewpoint as the game's view. Always returns `Continue`.
     pub fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Polled in update, except the drag, which must be held before the move is read.
+        // Actions are polled in update, except the drag: it must be held before the move is read.
         self.actions.event(event, |_| {});
         match *event {
             Event::CursorMoved { x, y } => {
@@ -618,11 +633,13 @@ impl FlyCameraController {
         ControlFlow::Continue(())
     }
 
-    /// Turns the viewpoint `by` radians: right about the world's up by `x`, up about its own right
-    /// by `y`, to at most [`MAX_PITCH`]. The result is level, with no roll.
+    /// Turns the viewpoint `by` radians.
+    ///
+    /// `x` turns it right about the world's up. `y` turns it up about its own right, to at most
+    /// [`MAX_PITCH`]. The result is level, with no roll.
     fn look(&mut self, by: Vec2) {
         let forward = self.viewpoint.rotation * Vec3::NEG_Z;
-        // Facing -Z unturned, so a turn to its left is positive about +Y.
+        // Unturned, it faces -Z, so a turn to its left is positive about +Y.
         let yaw = math::libm::atan2f(-forward.x, -forward.z) - by.x;
         let pitch = math::libm::asinf(forward.y.clamp(-1.0, 1.0)) + by.y;
         let pitch = pitch.clamp(-MAX_PITCH, MAX_PITCH);
@@ -737,8 +754,8 @@ mod tests {
         assert_eq!(warned, None);
     }
 
-    /// Making a camera primary by an operation, as the Inspector's checkbox does, unmakes the
-    /// previous one; undoing it restores that one.
+    /// Making a camera primary by an operation, like the Inspector's checkbox, unmakes the
+    /// previous one. Undoing it restores that one.
     #[test]
     fn a_camera_made_primary_by_an_operation_is_the_only_one() {
         let mut world = World::seeded(1);
@@ -788,9 +805,9 @@ mod tests {
         assert_eq!(news, [false, true, false, true, true, false, true]);
     }
 
-    /// A child camera sees, bit for bit, from where a sprite with the same parent and transform
-    /// draws: halfway between ticks, and in a headless frame (alpha 1) where the tick left it. It
-    /// faces by its rotation and its parent's.
+    /// A child camera sees from where a sprite with the same parent and transform draws, bit for
+    /// bit. That holds halfway between ticks, and in a headless frame (alpha 1) where the tick
+    /// left it. It faces by its rotation and its parent's.
     #[test]
     fn a_camera_sees_from_where_it_draws_between_ticks() {
         let mut world = World::seeded(1);
@@ -896,8 +913,9 @@ mod tests {
         assert_eq!(tick(&mut world, 9.0, true), 9.0);
     }
 
-    /// A camera sees as though unscaled: from its translation, turned by its rotation; under a
-    /// scaled and mirrored parent, from where the parent carries it, facing by their rotations.
+    /// A camera sees as though unscaled: from its translation, turned by its rotation. Under a
+    /// scaled and mirrored parent, it sees from where the parent carries it, facing by their
+    /// rotations.
     #[test]
     fn a_camera_sees_as_though_unscaled() {
         let mut world = World::seeded(1);
@@ -1014,7 +1032,7 @@ mod tests {
         assert_eq!(perspective, expected);
     }
 
-    /// A named camera saves as its fields, its name as `Name: ("Camera")`; saving what a load
+    /// A named camera saves as its fields, and its name as `Name: ("Camera")`. Saving what a load
     /// made gives the same bytes.
     #[test]
     fn a_named_camera_saves_and_loads_as_it_was() {
@@ -1044,7 +1062,7 @@ mod tests {
         assert_eq!(loaded, Some(&camera));
     }
 
-    /// What can't project, as rendering's own test has it, plus a non-finite far.
+    /// Projections that can't project: those of rendering's own test, plus a non-finite far.
     const UNPROJECTABLE: [Projection; 14] = [
         Projection::Orthographic {
             height: -2.0,
@@ -1112,9 +1130,10 @@ mod tests {
         result.err().map(|error| error.code().to_owned())
     }
 
-    /// A projection that can't project is refused however reflection would make it: from a value,
-    /// set by name, created or added by an operation, saved, loaded from a scene. The camera set
-    /// keeps its projection.
+    /// A projection that can't project is refused however reflection would make it.
+    ///
+    /// That covers from a value, set by name, created or added by an operation, saved, and loaded
+    /// from a scene. The camera set keeps its projection.
     #[test]
     fn a_projection_that_cant_project_is_refused_however_it_comes() {
         let refused = Some("engine.bad_projection".to_owned());
@@ -1345,7 +1364,7 @@ mod tests {
 
     /// A height that can't project, such as an upside-down one, is refused. The wheel zooms any
     /// projecting height to one that projects, near either float extreme and however far it
-    /// scrolls; a NaN scroll passes by.
+    /// scrolls. A NaN scroll passes by.
     #[test]
     fn the_orthographic_controller_zooms_only_heights_that_project() {
         let seeing = |height| Viewpoint {
@@ -1492,8 +1511,8 @@ mod tests {
             button: MouseButton::Right,
             pressed,
         };
-        // Without the button, nothing; with it, from the last cursor position, 0.003 radians a
-        // point (a pixel without window scaling).
+        // Without the button, nothing. With it, it looks from the last cursor position, 0.003
+        // radians a point (a pixel without window scaling).
         send(
             &mut controller,
             &mut cx,

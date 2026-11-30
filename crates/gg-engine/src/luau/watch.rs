@@ -1,5 +1,6 @@
-//! Development builds' watch of the layers' script files, which reloads one as it's saved,
-//! through an edit, as scene files are.
+//! Development builds' watch of the layers' script files.
+//!
+//! The watch reloads a script as it's saved, through an edit, like scene files.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use tracing::warn;
 use crate::Context;
 use crate::layer::Stack;
 
-/// The least time between looks, as scene files' is.
+/// The least time between looks, the same as scene files'.
 const LOOK: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
@@ -22,7 +23,7 @@ pub(crate) struct Files {
 }
 
 struct File {
-    /// Its path from the project's root, which its edits name it by.
+    /// Its path from the project's root. Its edits name it by this path.
     name: String,
     path: PathBuf,
     stamp: Option<(SystemTime, u64)>,
@@ -42,9 +43,11 @@ impl Files {
         });
     }
 
-    /// Has each watched script of `applied`, a path and text, count that text as last read, and
-    /// its file as not yet: the next look offers the file if it holds another, as a save. For a
-    /// lockstep host restarted in place, which took its scripts from its snapshot.
+    /// Counts each text of `applied` (a path and text) as last read for its watched script.
+    ///
+    /// The script's file counts as not yet read. The next look offers the file as a save if it
+    /// holds another text. This is for a lockstep host restarted in place, which took its scripts
+    /// from its snapshot.
     pub(crate) fn applied(&mut self, applied: &[(String, String)]) {
         for (name, text) in applied {
             for file in self.files.iter_mut().filter(|file| file.name == *name) {
@@ -54,8 +57,9 @@ impl Files {
         }
     }
 
-    /// When the last look that read every script saved before it started, by the wall clock:
-    /// each of those has reloaded, or warned why not, since. `None` before one.
+    /// When the last look that read every script saved before it started, by the wall clock.
+    ///
+    /// Each of those scripts has reloaded since, or warned why not. `None` before such a look.
     pub(crate) fn looked_at(&self) -> Option<SystemTime> {
         self.looked_at
     }
@@ -67,11 +71,12 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
         .ok()
 }
 
-/// Between ticks, as a frame starts, reloads the scripts saved since the last look, each through
-/// an edit that a recording keeps (so a replay reloads it there) and a lockstep host offers for a
-/// tick both peers apply it before ([`Stack::offer_script`]). A script that doesn't
-/// [`compile`](super::compiles) warns and runs as it did. A lockstep joiner doesn't look: it runs
-/// its host's scripts.
+/// Reloads the scripts saved since the last look, between ticks, as a frame starts.
+///
+/// Each reload goes through an edit. A recording keeps the edit, so a replay reloads the script at
+/// the same point. A lockstep host offers the edit for a tick, and both peers apply it before that
+/// tick ([`Stack::offer_script`]). A script that doesn't [`compile`](super::compiles) warns and
+/// runs as it did. A lockstep joiner doesn't look, because it runs its host's scripts.
 pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
     let now = Instant::now();
     let files = &mut cx.dev.scripts;
@@ -90,7 +95,8 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
         if stamp.is_none() || stamp == file.stamp {
             continue;
         }
-        // Being written, or held by its writer: a later look reads it, its stamp unchanged.
+        // The file is being written, or held by its writer. A later look reads it, because its
+        // kept stamp stays unchanged.
         let Ok(text) = fs::read_to_string(&file.path) else {
             read_all = false;
             continue;

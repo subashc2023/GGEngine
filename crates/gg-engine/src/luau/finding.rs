@@ -1,7 +1,7 @@
 //! `gg.each`, `gg.has` and `gg.find` (docs/LUAU.md): which entities have a component, or a name.
 //!
-//! What they find goes by entity ID, as `gg.contacts` does, so every peer, replay and restored run
-//! finds alike, whatever tables the entities moved between. A mod needs `read` of the component
+//! What they find goes by entity ID, like `gg.contacts` does. So every peer, replay and restored
+//! run finds alike, at any tables the entities moved between. A mod needs `read` of the component
 //! it asks about, and `read:Name` to find by name.
 
 use std::sync::Arc;
@@ -46,7 +46,7 @@ fn each(lua: &Lua, component: Lua_) -> mlua::Result<Table> {
 }
 
 /// `gg.has(entity, component)`: false for a despawned entity, `gg.entity`, nil and a field's
-/// handle, as `gg.alive` says of them. Allocates nothing once its VM has been given the name.
+/// handle, like `gg.alive` says of them. Allocates nothing once its VM has been given the name.
 fn has(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<bool> {
     shared(|shared| {
         let entity = match entity {
@@ -66,8 +66,10 @@ fn has(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<bool> {
     })
 }
 
-/// `gg.find(name)`: the living entity whose [`Name`] is `name`, the least ID's of several, or nil.
-/// Allocates nothing once its VM has been given the name.
+/// `gg.find(name)`: the living entity whose [`Name`] is `name`, or nil.
+///
+/// Of several, it gives the one with the least ID. Allocates nothing once its VM has been given
+/// the name.
 fn find(_: &Lua, name: Lua_) -> mlua::Result<Lua_> {
     shared(|shared| {
         let Lua_::String(name) = name else {
@@ -76,7 +78,7 @@ fn find(_: &Lua, name: Lua_) -> mlua::Result<Lua_> {
         let name = text_of(shared, &name)?;
         reads(shared, "Name", "finding an entity by its")?;
         let world = shared.world.borrow();
-        // Registered as an entity first has one: without it, none has.
+        // `Name` is registered when an entity first has one. Unregistered, no entity has one.
         if world.component_named("Name").is_none() {
             return Ok(Lua_::Nil);
         }
@@ -94,10 +96,10 @@ fn find(_: &Lua, name: Lua_) -> mlua::Result<Lua_> {
     })
 }
 
-/// The component type's name `value` is, argument `what`.
+/// The component type's name that argument `what`, `value`, is.
 ///
-/// Fails with `script.bad_argument` for a value that isn't a string, and as mlua does for one that
-/// isn't UTF-8.
+/// Fails with `script.bad_argument` for a value that isn't a string, and like mlua does for one
+/// that isn't UTF-8.
 fn type_arg(shared: &Shared, what: &str, value: &Lua_) -> mlua::Result<Arc<str>> {
     match value {
         Lua_::String(name) => text_of(shared, name),
@@ -142,7 +144,7 @@ mod tests {
     #[derive(Clone, Component)]
     struct Boss;
 
-    /// Runs `text` in `host`'s VM with `args` and `world` lent, as a tick does.
+    /// Runs `text` in `host`'s VM with `args` and `world` lent, like a tick does.
     fn call<R: FromLuaMulti>(
         host: &mut Host,
         world: &mut World,
@@ -169,9 +171,12 @@ mod tests {
         handle(entity.to_bits())
     }
 
-    /// A world with `Enemy` and `Boss` registered: three enemies, by ID, two named "Gate" (moving
-    /// them to another table), as was one despawned; the least ID's of those two; and the keep,
-    /// named and no enemy.
+    /// A world with `Enemy` and `Boss` registered, and what it holds.
+    ///
+    /// - Three enemies, by ID. Two are named "Gate", which moves them to another table. A despawned
+    ///   entity was named "Gate" too.
+    /// - The one of those two with the least ID.
+    /// - The keep: named, and no enemy.
     fn world() -> (World, [Entity; 3], Entity, Entity) {
         let mut world = World::default();
         world.register_all::<(Enemy, Boss)>().expect("described");
@@ -189,8 +194,8 @@ mod tests {
         (world, enemies, gated.expect("two"), keep)
     }
 
-    /// `gg.each` lists the entities with a component by ID, whatever their tables; `gg.has` says
-    /// whether one has it; `gg.find` gives the least ID's of those with a name, or nil.
+    /// `gg.each` lists the entities with a component by ID, at any of their tables. `gg.has` says
+    /// whether one has it. `gg.find` gives the one with the least ID of those with a name, or nil.
     #[test]
     fn a_script_finds_entities_by_component_and_by_name() {
         let (mut world, enemies, gate, keep) = world();
@@ -217,8 +222,8 @@ mod tests {
         assert_eq!(after, (2, false));
     }
 
-    /// A type there isn't, or a value that isn't a name, fails with a code; a mod finds only what
-    /// its grant lets it read; a world where no entity has a name finds none.
+    /// A type there isn't, or a value that isn't a name, fails with a code. A mod finds only what
+    /// its grant lets it read. A world where no entity has a name finds none.
     #[test]
     fn finding_refuses_what_it_can_t_ask_about() {
         let (mut world, enemies, ..) = world();
@@ -254,8 +259,8 @@ mod tests {
         assert_eq!(found, None);
     }
 
-    /// `gg.play_sound` queues a sound by name from an entity, a point or nowhere, allocating
-    /// nothing for a name its VM has been given; anything else is refused.
+    /// `gg.play_sound` queues a sound by name from an entity, a point or nowhere. It allocates
+    /// nothing for a name its VM has been given. Any other place is refused.
     #[test]
     fn a_script_queues_a_sound_by_name() {
         let (mut world, enemies, ..) = world();

@@ -1,11 +1,14 @@
-//! The loader decodes the images of the textures layers add (models' too) and makes their mip
-//! levels, several at once on `gg-load` threads off the main thread. An add hands out the
-//! texture's handle once its header has read (which gives its size); the texture shows its
-//! stand-in until its pixels have come and frames have streamed them to the GPU. In a test's or a
-//! replay's context, which draws nothing, each image decodes on the calling thread as it's added.
+//! The loader decodes the images of the textures layers add, models' too, and makes their mip
+//! levels.
+//!
+//! It decodes several at once on `gg-load` threads, off the main thread. An add hands out the
+//! texture's handle once the image's header has read, because the header gives its size. The
+//! texture shows its stand-in until its pixels have come and frames have streamed them to the GPU.
+//! A test's or a replay's context draws nothing: there, each image decodes on the calling thread
+//! as it's added.
 //!
 //! Either way, an image whose header read but whose pixels don't decode warns and keeps its
-//! texture's stand-in: the add succeeded, so a replay's adds go as its run's did. One that
+//! texture's stand-in. The add succeeded, so a replay's adds go like its run's did. An image that
 //! decodes logs `asset.texture_decoded` with its time at the debug level, from its thread.
 
 use std::collections::HashSet;
@@ -23,25 +26,30 @@ use tracing::{debug, warn};
 use crate::image::{self, Format, Image};
 use crate::perf;
 
-/// The most threads that decode images. Each holds its image whole, with its levels and the
-/// floats they're made from: some 150 MiB for 4,096 pixels square. A scene's large images all come
-/// at once, so they could hold over a GiB.
+/// The most threads that decode images.
+///
+/// Each thread holds its image whole, with its levels and the floats they're made from: some
+/// 150 MiB for 4,096 pixels square. A scene's large images all come at once, so the threads could
+/// hold over a GiB.
 const MOST_THREADS: usize = 8;
 
-/// Decodes textures' images (see the module) in the order added, as many at a time as it has
-/// threads, and fills each texture as its image is done.
+/// Decodes textures' images in the order added and fills each texture as its image is done.
+///
+/// It decodes as many at a time as it has threads. See the module.
 pub(crate) struct Loader {
     kind: Kind,
-    /// The textures whose images it's decoding, by index; they take their pixels as they come.
-    /// One forgotten (removed, or given another image meanwhile) takes none. Handles are never
-    /// reused, so an index names one texture for good.
+    /// The textures whose images it's decoding, by index. They take their pixels as they come.
+    ///
+    /// A forgotten texture takes none: one removed, or given another image meanwhile. Handles are
+    /// never reused, so an index names one texture for good.
     pending: HashSet<u32>,
 }
 
 enum Kind {
-    /// Decodes each image on the calling thread as its texture is added, after its handle, and
-    /// leaves its levels to the streaming frames: a test's or a replay's context (which renders
-    /// none), or a run whose threads couldn't start.
+    /// Decodes each image on the calling thread as its texture is added, after its handle.
+    ///
+    /// It leaves the image's levels to the streaming frames. It serves a test's or a replay's
+    /// context, which renders none, and a run whose threads couldn't start.
     Inline,
     /// Decodes on `count` threads, started by the first image (`None` until then).
     Threads {
@@ -50,9 +58,11 @@ enum Kind {
     },
 }
 
-/// The threads, from the main thread's side. Dropped, it lets them go unjoined: each ends once its
-/// current decode is done (it finds no one to send to) and holds no file or GPU object meanwhile,
-/// so a run's end doesn't wait for a long decode.
+/// The threads, from the main thread's side.
+///
+/// Dropping it lets the threads go unjoined. Each thread ends once its current decode is done,
+/// because it finds no one to send to. Meanwhile it holds no file or GPU object, so a run's end
+/// doesn't wait for a long decode.
 struct Workers {
     jobs: Sender<Job>,
     done: Receiver<Done>,
@@ -60,9 +70,10 @@ struct Workers {
     threads: Vec<JoinHandle<()>>,
 }
 
-/// An image to decode: `texture`'s, `name`'s from `path`, read as far as its header. If given,
-/// `levels` says which mip levels to make ([`add_levels`]); the texture was reserved for them.
-/// `normals` widens them, as [`Loader::load_paired`] says.
+/// An image to decode: `texture`'s, `name`'s from `path`, read as far as its header.
+///
+/// If given, `levels` says which mip levels to make ([`add_levels`]). The texture was reserved for
+/// them. `normals` widens them; see [`Loader::load_paired`].
 struct Job {
     texture: Texture,
     name: String,
@@ -89,9 +100,11 @@ impl Loader {
         }
     }
 
-    /// A loader with threads the first image starts: half the hardware's (the rest are for the
-    /// main, render and game threads), at least one, at most [`MOST_THREADS`]. If they can't
-    /// start, decoding falls to the main thread, warning `engine.loader`.
+    /// A loader with threads the first image starts.
+    ///
+    /// It has half the hardware's threads, at least one and at most [`MOST_THREADS`]. The rest are
+    /// for the main, render and game threads. If its threads can't start, decoding falls to the
+    /// main thread, warning `engine.loader`.
     pub(crate) fn threaded() -> Self {
         let count = thread::available_parallelism().map_or(1, |count| count.get() / 2);
         Self::on_threads(count.clamp(1, MOST_THREADS))
@@ -108,18 +121,20 @@ impl Loader {
         }
     }
 
-    /// Hands out a texture of `textures` for `image` (`name`'s from `path`, read as far as its
-    /// header by [`image::load_image`]) and decodes its pixels as [`image::decode_texture`] does,
-    /// as `texels` ([`Texels::Color`] or [`Texels::Map`]) with mip levels per [`Image::texels`].
+    /// Hands out a texture of `textures` for `image` and decodes its pixels.
     ///
-    /// - On a thread: the texture shows its stand-in until [`take`](Self::take) fills it; levels
-    ///   are made there too.
-    /// - Inline: filled at once; levels are left to the streaming frames.
+    /// `image` is `name`'s from `path`, read as far as its header by [`image::load_image`]. Its
+    /// pixels decode like [`image::decode_texture`] does, as `texels` ([`Texels::Color`] or
+    /// [`Texels::Map`]), with mip levels per [`Image::texels`].
     ///
-    /// Pixels that don't decode warn `engine.bad_texture`, when taken or at once; the texture
+    /// - On a thread: the texture shows its stand-in until [`take`](Self::take) fills it. Levels
+    ///   are made on the thread too.
+    /// - Inline: the texture is filled at once. Levels are left to the streaming frames.
+    ///
+    /// Pixels that don't decode warn `engine.bad_texture`, when taken or at once. The texture
     /// keeps its stand-in and the handle stays its own.
     ///
-    /// Fails as [`Textures::reserve`] does.
+    /// Fails like [`Textures::reserve`] does.
     pub(crate) fn load(
         &mut self,
         textures: &mut Textures,
@@ -131,9 +146,11 @@ impl Loader {
         self.load_paired(textures, name, path, image, texels.into(), None)
     }
 
-    /// As [`load`](Self::load), with `normals`, for a surface map: its material's normal map,
-    /// read as far as its header, and normal scale. On a thread, its levels' roughness widens by
-    /// their spread ([`widen_by_normals`]); inline, frames make them plainly.
+    /// Like [`load`](Self::load), with `normals` for a surface map.
+    ///
+    /// `normals` is the material's normal map, read as far as its header, and its normal scale.
+    /// On a thread, the levels' roughness widens by the normals' spread ([`widen_by_normals`]).
+    /// Inline, frames make the levels plainly.
     pub(crate) fn load_paired(
         &mut self,
         textures: &mut Textures,
@@ -162,8 +179,8 @@ impl Loader {
                 }
             };
         }
-        // On a thread, colors and maps get their levels with their pixels (cooked ones bring
-        // their own); inline, the streaming frames make them, as no frame waits for these threads.
+        // On a thread, colors and maps get their levels with their pixels. Cooked ones bring their
+        // own. Inline, the streaming frames make them, because no frame waits for these threads.
         let threaded = matches!(self.kind, Kind::Threads { .. });
         let texels = image.texels(texels);
         let (reserved, levels) = if threaded {
@@ -186,7 +203,7 @@ impl Loader {
                 ..
             } => {
                 self.pending.insert(texture.index());
-                // Fails only once every thread has panicked, whose panics `take` resumes.
+                // Fails only once every thread has panicked. `take` resumes their panics.
                 let _ = workers.jobs.send(job);
             }
             Kind::Inline => fill(textures, decode(job)),
@@ -195,9 +212,10 @@ impl Loader {
         Ok(texture)
     }
 
-    /// Fills each texture whose image the threads have decoded since the last call, warning
-    /// `engine.bad_texture` of each that didn't (it keeps its stand-in). Called as a frame is
-    /// handed off. A call that finds none allocates nothing.
+    /// Fills each texture whose image the threads have decoded since the last call.
+    ///
+    /// It warns `engine.bad_texture` of each image that didn't decode, and that texture keeps its
+    /// stand-in. It is called as a frame is handed off. A call that finds none allocates nothing.
     ///
     /// # Panics
     ///
@@ -225,7 +243,8 @@ impl Loader {
         }
     }
 
-    /// Has `texture` (removed, or given another image) take nothing of its decoding image.
+    /// Makes `texture` take nothing of its decoding image, because it was removed or given another
+    /// image.
     pub(crate) fn forget(&mut self, texture: Texture) {
         self.pending.remove(&texture.index());
     }
@@ -237,8 +256,9 @@ impl Loader {
 }
 
 impl Workers {
-    /// Starts `count` threads that decode jobs and send them back until the loader lets go. Fails
-    /// with `engine.loader` if one can't start.
+    /// Starts `count` threads that decode jobs and send them back until the loader lets go.
+    ///
+    /// Fails with `engine.loader` if one can't start.
     fn start(count: usize) -> Result<Self> {
         let (jobs, to_decode) = mpsc::channel::<Job>();
         let to_decode = Arc::new(Mutex::new(to_decode));
@@ -251,7 +271,8 @@ impl Workers {
                     .name("gg-load".to_owned())
                     .spawn(move || {
                         loop {
-                            // Held only while waiting for a job, so the others decode meanwhile.
+                            // The lock is held only while waiting for a job, so the others decode
+                            // meanwhile.
                             let queue = to_decode.lock().unwrap_or_else(PoisonError::into_inner);
                             let Ok(job) = queue.recv() else {
                                 return;
@@ -276,9 +297,11 @@ impl Workers {
     }
 }
 
-/// Decodes `job`'s image and makes the mip levels its texture was reserved for (PNG or JPEG;
-/// cooked images bring their own), widened by its normal map's spread if paired with one. Logs
-/// `asset.texture_decoded` with how long it took, and how much of that the levels took, if made.
+/// Decodes `job`'s image and makes the mip levels its texture was reserved for.
+///
+/// Levels are made for PNG or JPEG; cooked images bring their own. Levels widen by the normal
+/// map's spread if the image is paired with one. Logs `asset.texture_decoded` with how long the
+/// decode took, and how much of that the levels took, if made.
 fn decode(job: Job) -> Done {
     let _zone = gg_core::zone!("decode an image");
     let started = Instant::now();
@@ -336,8 +359,8 @@ fn decode(job: Job) -> Done {
     }
 }
 
-/// Fills `done`'s texture with its pixels, or warns with the decode's error; the texture keeps its
-/// stand-in.
+/// Fills `done`'s texture with its pixels, or warns with the decode's error. On an error, the
+/// texture keeps its stand-in.
 fn fill(textures: &mut Textures, done: Done) {
     let Done {
         texture,
@@ -384,8 +407,10 @@ mod tests {
         }
     }
 
-    /// Whether `texture` has its pixels: filling it again (a bug) panics, while a reserved one
-    /// still refuses pixels of no bytes, which no texture has.
+    /// Whether `texture` has its pixels.
+    ///
+    /// Filling a filled texture again is a bug, so it panics. A texture that is still only reserved
+    /// refuses pixels of no bytes instead, because no texture has pixels of no bytes.
     fn filled(textures: &mut Textures, texture: Texture) -> bool {
         let fill = AssertUnwindSafe(|| {
             let _ = textures.fill(texture, &[0u8; 0][..]);
@@ -393,8 +418,10 @@ mod tests {
         panic::catch_unwind(fill).is_err()
     }
 
-    /// Handles come at once, before the images decode on one or several threads and are filled as
-    /// taken (a model's image with its levels, colors or a map). Inline, each fills as added.
+    /// Handles come at once, before the images decode on one or several threads.
+    ///
+    /// The images are filled as taken: colors, a model's image with its levels, or a map. Inline,
+    /// each fills as added.
     #[test]
     fn textures_decode_off_the_main_thread_and_fill_as_taken() {
         let mut textures = Textures::default();
@@ -456,8 +483,10 @@ mod tests {
         }
     }
 
-    /// A texture whose header reads but whose rows don't decode still loads: handle handed out, a
-    /// warning (when taken, or at once inline), stand-in kept, unfilled.
+    /// A texture whose header reads but whose rows don't decode still loads.
+    ///
+    /// Its handle is handed out. It warns when taken, or at once inline. It keeps its stand-in and
+    /// stays unfilled.
     #[test]
     fn pixels_that_dont_decode_warn_and_keep_the_stand_in() {
         let logged = crate::testing::logged();
@@ -491,9 +520,11 @@ mod tests {
         assert!(!filled(&mut textures, forgotten), "no late pixels");
     }
 
-    /// A decoding thread's panic resumes on the main thread when frames take, even with several
-    /// threads, whose others keep the channel open. Here levels are made of one pixel said to be
-    /// 4 pixels square: a broken invariant no file's image breaks.
+    /// A decoding thread's panic resumes on the main thread when frames take.
+    ///
+    /// It does so even with several threads, where the other threads keep the channel open. Here
+    /// levels are made of one pixel said to be 4 pixels square. That is a broken invariant that no
+    /// file's image breaks.
     #[test]
     fn a_decode_that_panics_resumes_on_the_main_thread() {
         let mut textures = Textures::default();

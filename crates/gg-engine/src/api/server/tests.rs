@@ -40,7 +40,7 @@ use crate::{
     Viewport,
 };
 
-/// Pruning keeps only the newest engine-named files; client-named files, other kinds and
+/// Pruning keeps only the newest engine-named files. Client-named files, other kinds and
 /// directories stay.
 #[test]
 fn the_newest_captures_alone_are_kept() {
@@ -96,13 +96,14 @@ const DEADLINE: Duration = Duration::from_secs(20);
 /// Manifest of the project [`started`]'s game belongs to.
 const PROJECT: &str = "games/tested/project.ron";
 
-/// Starts the API for app `app` (unique per test, so concurrent tests write their own session
-/// files), for a game of [`PROJECT`] keeping no events.
+/// Starts the API for app `app`, for a game of [`PROJECT`] keeping no events.
+///
+/// `app` is unique per test, so concurrent tests write their own session files.
 fn started(app: &str) -> (Api, Session) {
     started_keeping(app, Box::leak(Box::default()))
 }
 
-/// As [`started`], the run's events kept in `events`.
+/// Like [`started`], but keeps the run's events in `events`.
 fn started_keeping(app: &str, events: &'static Events) -> (Api, Session) {
     let project = Some(Path::new(PROJECT));
     let api = Api::start(app, (false, None), None, events, None, project).expect("the API starts");
@@ -112,7 +113,9 @@ fn started_keeping(app: &str, events: &'static Events) -> (Api, Session) {
     (api, serde_json::from_slice(&text).expect("a session"))
 }
 
-/// Where request `id`'s answer goes: `to`, read by the test, with an in-flight place of its own.
+/// Where request `id`'s answer goes.
+///
+/// It goes to `to`, which the test reads, with an in-flight place of its own.
 fn reply(id: u64, to: &Sender<Answer>) -> Reply {
     Reply {
         id,
@@ -136,8 +139,9 @@ fn said_hello(session: &Session) -> (TcpStream, BufReader<TcpStream>) {
     (stream, reader)
 }
 
-/// Runs `client` against `session`'s API on its own thread while this one serves `api` as frames
-/// would (a tick each), then returns `client`'s result.
+/// Runs `client` against `session`'s API on its own thread, then returns `client`'s result.
+///
+/// Meanwhile this thread serves `api` as frames would, a tick each.
 fn serving<T: Send + 'static>(
     api: &mut Api,
     cx: &mut Context,
@@ -289,7 +293,7 @@ fn a_client_pauses_and_steps_the_simulation_and_reads_the_world() {
     assert_eq!(read.entity["children"], json!([kid]));
     let translation = &read.entity["components"]["Transform"]["translation"];
     assert_eq!(*translation, json!([1.0, 2.0, 3.0]));
-    // Root: world space; kid: the hero's space.
+    // The root's space is world space; the kid's is the hero's space.
     let space = |translation: [f32; 3]| {
         let matrix = Mat4::from_translation(Vec3::from_array(translation));
         json!({"matrix": matrix.to_cols_array(), "rotation": [0.0, 0.0, 0.0, 1.0]})
@@ -297,7 +301,7 @@ fn a_client_pauses_and_steps_the_simulation_and_reads_the_world() {
     assert_eq!(read.entity["space"], space([0.0; 3]));
     assert_eq!(read.kid["space"], space([1.0, 2.0, 3.0]));
     assert_eq!(read.field, 2.0);
-    // `bounds` (world space) only where something draws, here or below.
+    // `bounds` (world space) appears only where something draws, here or below.
     let bounds = &read.sprite["bounds"];
     assert_eq!(bounds["center"], json!([1.0, 2.0, 3.0]));
     let radius = bounds["radius"].as_f64().expect("a radius") as f32;
@@ -344,7 +348,7 @@ fn a_client_pauses_and_steps_the_simulation_and_reads_the_world() {
     assert_eq!(read.refused, codes);
 }
 
-/// Where a request takes an entity's ID it takes the name of the one entity with it.
+/// A request that takes an entity's ID also takes the name of the one entity with that name.
 #[test]
 fn an_entity_is_named_by_its_id_or_by_the_one_entity_with_its_name() {
     let (mut api, session) = started("Api Names");
@@ -369,7 +373,7 @@ fn an_entity_is_named_by_its_id_or_by_the_one_entity_with_its_name() {
             .expect("a field by name");
         let none = entity(&mut client, "Nobody").expect_err("no such name");
         let two = entity(&mut client, "Twin").expect_err("two with the name");
-        // A path may follow the type and `.`, as `entities` takes fields.
+        // A path may follow the type and `.`, like the fields `entities` takes.
         let set = json!({"operations": [{"set": {"id": "Hero",
             "component": "Transform.translation", "path": "y", "value": 5.0}}]});
         let applied = client.call("apply", set).is_ok();
@@ -402,18 +406,19 @@ fn an_entity_is_named_by_its_id_or_by_the_one_entity_with_its_name() {
     );
 }
 
-/// Held by the tests that set or read what the run waits on, which `ping` says: it's the
-/// process's, as a window's is ([`Waiting`]).
+/// Held by the tests that set or read what the run waits on, which `ping` says.
+///
+/// What the run waits on is the process's, like a window's ([`Waiting`]).
 static WAITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// [`WAITS`], held until dropped, though a test that held it panicked.
+/// Holds [`WAITS`] until dropped, even if a test that held it panicked.
 fn waits() -> std::sync::MutexGuard<'static, ()> {
     WAITS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The first request is `hello` with the token; the connection's thread answers `ping` while no
+/// The first request is `hello` with the token. The connection's thread answers `ping` while no
 /// frame serves.
 #[test]
 fn a_connection_says_hello_with_the_token_and_pings_without_frames() {
@@ -439,8 +444,8 @@ fn a_connection_says_hello_with_the_token_and_pings_without_frames() {
     drop(waiting);
 }
 
-/// `ping` says `loading` while a load is under way, on any thread, as the render thread's uploads
-/// are; a wait that's the user's doing comes first.
+/// `ping` says `loading` while a load is under way, on any thread, like the render thread's
+/// uploads. A wait that's the user's doing comes first.
 #[test]
 fn ping_says_loading_while_a_load_is_under_way() {
     let _waits = waits();
@@ -457,8 +462,8 @@ fn ping_says_loading_while_a_load_is_under_way() {
     drop((menu, loads));
 }
 
-/// `hello` grants a connection its capabilities: its thread refuses requests beyond them with
-/// `api.ungranted`, and an unknown capability with `grant.unknown`.
+/// `hello` grants a connection its capabilities. The connection's thread refuses requests beyond
+/// them with `api.ungranted`, and an unknown capability with `grant.unknown`.
 #[test]
 fn a_connection_is_kept_to_what_its_hello_grants() {
     let (_api, session) = started("Api Grants");
@@ -486,8 +491,9 @@ fn a_connection_is_kept_to_what_its_hello_grants() {
     assert_eq!(pulse.frames, 0);
 }
 
-/// Whether the game closed `stream`: its read ends or resets, well before it would drop a silent
-/// connection.
+/// Whether the game closed `stream`.
+///
+/// The game did if the read ends or resets, well before the game would drop a silent connection.
 fn closed(stream: &mut TcpStream) -> bool {
     stream
         .set_read_timeout(Some(HELLO_TIMEOUT / 2))
@@ -501,7 +507,7 @@ fn closed(stream: &mut TcpStream) -> bool {
     }
 }
 
-/// A `hello` of [`gg_api::MAX_HELLO`] bytes is welcomed; a longer one is refused at once, not after
+/// A `hello` of [`gg_api::MAX_HELLO`] bytes is welcomed. A longer one is refused at once, not after
 /// the rest arrives.
 #[test]
 fn a_hello_longer_than_its_bound_is_refused_unread() {
@@ -527,8 +533,8 @@ fn a_hello_longer_than_its_bound_is_refused_unread() {
     assert!(closed(&mut stream), "the game waited for the rest");
 }
 
-/// A `hello` trickling in a byte at a time is cut off at its deadline, though each byte comes in
-/// time.
+/// A `hello` trickling in a byte at a time is cut off at its deadline, even though each byte comes
+/// in time.
 #[test]
 fn a_hello_dripped_a_byte_at_a_time_is_cut_off_at_its_deadline() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("it listens");
@@ -562,8 +568,9 @@ fn a_hello_dripped_a_byte_at_a_time_is_cut_off_at_its_deadline() {
     );
 }
 
-/// At [`MOST_SAYING_HELLO`] unfinished hellos, the game closes the next unread connection until one
-/// has gone.
+/// At [`MOST_SAYING_HELLO`] unfinished hellos, the game closes the next unread connection.
+///
+/// It does so until one of those hellos has gone.
 #[test]
 fn connections_past_the_most_saying_hello_are_refused() {
     let (_api, session) = started("Api Hellos");
@@ -588,9 +595,10 @@ fn connections_past_the_most_saying_hello_are_refused() {
     assert_eq!(client.welcome().app, "Api Hellos");
 }
 
-/// A client sending faster than requests are answered (no frame here) is held back at
-/// [`gg_api::MOST_IN_FLIGHT`]: the game stops reading, so the client's writes block once the
-/// loopback's buffers fill.
+/// A client sending faster than requests are answered is held back at [`gg_api::MOST_IN_FLIGHT`].
+///
+/// No frame serves here. The game stops reading, so the client's writes block once the loopback's
+/// buffers fill.
 #[test]
 fn a_client_that_sends_faster_than_its_answers_go_is_held_back() {
     let (_api, session) = started("Api In Flight");
@@ -619,8 +627,10 @@ fn a_client_that_sends_faster_than_its_answers_go_is_held_back() {
     );
 }
 
-/// Hands events to `events`; until `most` came, has its client send another `input` once the game
-/// has passed it to the main loop (`wakes`).
+/// Hands events to `events`.
+///
+/// Until `most` came, has its client send another `input` once the game has passed it to the main
+/// loop (`wakes`).
 struct Sending {
     stream: TcpStream,
     wakes: Receiver<()>,
@@ -642,8 +652,9 @@ impl crate::Layer for Sending {
     }
 }
 
-/// A frame answers requests that came before it started; later ones wait for the next, so a client
-/// that keeps sending can't stall it.
+/// A frame answers requests that came before it started.
+///
+/// Later requests wait for the next frame, so a client that keeps sending can't stall a frame.
 #[test]
 fn a_frame_answers_the_requests_that_came_before_it_started() {
     let (mut api, session) = started("Api Frames Go On");
@@ -745,8 +756,11 @@ struct Debugged {
     refused: Vec<String>,
 }
 
-/// A client sets a script breakpoint, waits for the game to stop there (`ping` says so while the
-/// main thread waits in the tick), steps a line, clears it and resumes. Wrong requests get a code.
+/// A client sets a script breakpoint, waits for the game to stop there, steps a line, clears the
+/// breakpoint and resumes.
+///
+/// `ping` says the game stopped while the main thread waits in the tick. Wrong requests get a
+/// code.
 #[test]
 fn a_client_debugs_a_script_while_the_game_waits_at_its_stop() {
     let _waits = waits();
@@ -830,8 +844,9 @@ fn a_client_debugs_a_script_while_the_game_waits_at_its_stop() {
     );
 }
 
-/// A context rooted in `dir` whose host runs `scripts/count.luau` for an entity, counting at line
-/// 4 each tick, its stops `api`'s debugger's.
+/// A context rooted in `dir` whose host runs `scripts/count.luau` for an entity.
+///
+/// The script counts at line 4 each tick. Its stops are `api`'s debugger's.
 fn counting(api: &Api, dir: &Scratch) -> (Context, crate::Scripts) {
     fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
     let path = dir.0.join("scripts/count.luau");
@@ -862,9 +877,11 @@ struct Unattended {
     refused: gg_api::Failure,
 }
 
-/// A client sets a breakpoint, sees the game stop there, and asks nothing more, as one that ended:
-/// once the lease passes, the script goes on and every breakpoint is cleared. `ping` stops saying
-/// it waits, frames count on, and a continue says why nothing has stopped.
+/// A client sets a breakpoint, sees the game stop there, and asks nothing more, like a client that
+/// ended.
+///
+/// Once the lease passes, the script goes on and every breakpoint is cleared. `ping` stops saying
+/// the game waits, frames count on, and a continue says why nothing has stopped.
 #[test]
 fn a_stop_no_client_asks_about_goes_on_with_its_breakpoints_cleared() {
     let _waits = waits();
@@ -920,8 +937,10 @@ fn a_stop_no_client_asks_about_goes_on_with_its_breakpoints_cleared() {
     );
 }
 
-/// A request with a key is done once: sent again with that key, from another connection too, it
-/// gets the first's answer, and nothing more is done. Another key is done again.
+/// A request with a key is done once.
+///
+/// Sent again with that key, even from another connection, it gets the first's answer, and nothing
+/// more is done. A request with another key is done again.
 #[test]
 fn a_request_sent_again_with_its_key_is_answered_not_done_again() {
     let (mut api, session) = started("Api Keyed");
@@ -969,9 +988,11 @@ fn a_request_sent_again_with_its_key_is_answered_not_done_again() {
     assert_eq!(last, before + 4, "another key steps again");
 }
 
-/// A request whose key is under way waits for that one's answer, and gets it too; one of another
-/// method with the key is apart. The oldest answered key goes once [`gg_api::KEPT_KEYS`] more are
-/// answered, one under way staying: sent again then, it's refused, doing nothing.
+/// A request whose key is under way waits for that request's answer, and gets it too.
+///
+/// A request of another method with the key is apart. The oldest answered key goes once
+/// [`gg_api::KEPT_KEYS`] more are answered, while a key under way stays. A request sent again with
+/// the gone key is refused, doing nothing.
 #[test]
 fn a_request_whose_key_is_under_way_gets_that_ones_answer() {
     let keyed = Arc::new(Mutex::new(Keyed::default()));
@@ -1014,8 +1035,8 @@ fn a_request_whose_key_is_under_way_gets_that_ones_answer() {
     drop(waiting);
 }
 
-/// A token matches only if every byte does: not with a differing first or last byte, a prefix,
-/// extra bytes or nothing.
+/// A token matches only if every byte does. It doesn't match with a differing first or last byte,
+/// a prefix, extra bytes or nothing.
 #[test]
 fn a_token_given_is_the_token_only_if_every_byte_is() {
     let token = "0123456789abcdef0123456789abcdef";
@@ -1041,9 +1062,10 @@ fn numbers(read: &LogEvents) -> Vec<u64> {
     events.collect()
 }
 
-/// Following logs while no frame serves: events at a level and above, from the oldest or last few,
-/// plus new ones as they arrive. Another run's cursor reads from the oldest. Wrong requests get a
-/// code.
+/// Following logs works while no frame serves.
+///
+/// It reads events at a level and above, from the oldest or the last few, plus new ones as they
+/// arrive. Another run's cursor reads from the oldest. Wrong requests get a code.
 #[test]
 fn a_client_follows_the_logs_without_frames() {
     let events: &'static Events = Box::leak(Box::default());
@@ -1091,8 +1113,9 @@ fn a_client_follows_the_logs_without_frames() {
     }
 }
 
-/// A note is answered by the connection's thread while no frame serves. Non-notes get a code: an
-/// error's level, another code shape, no message, or too long.
+/// The connection's thread answers a note while no frame serves.
+///
+/// Non-notes get a code: an error's level, another code shape, no message, or too long.
 #[test]
 fn a_client_notes_an_event_without_frames_or_is_refused() {
     let (_api, session) = started("Api Notes");
@@ -1156,8 +1179,10 @@ impl std::io::Write for Written {
     }
 }
 
-/// A note is logged like any event: level, code, message, the client, and its fields (if any) as
-/// one JSON text field.
+/// A note is logged like any event.
+///
+/// Its event has the level, code, message, the client, and the note's fields (if any) as one JSON
+/// text field.
 #[test]
 fn a_note_is_logged_at_its_level_as_its_clients() {
     use tracing_subscriber::layer::SubscriberExt;
@@ -1205,8 +1230,9 @@ fn a_note_is_logged_at_its_level_as_its_clients() {
     assert_eq!(field(&lines[1], "fields"), Value::Null, "none given");
 }
 
-/// One gesture's sets of one field undo as one edit, of one or several entities; a gesture holds
-/// sets of one field, never two of one entity.
+/// One gesture's sets of one field undo as one edit, of one or several entities.
+///
+/// A gesture holds sets of one field, never two sets of one entity.
 #[test]
 fn a_gestures_sets_undo_as_one_edit() {
     let (mut api, session) = started("Api Gestures");
@@ -1291,8 +1317,10 @@ fn a_gestures_sets_undo_as_one_edit() {
     assert_eq!([x(hero), x(foe)], [0.0, 0.0], "both gestures undone whole");
 }
 
-/// An edit naming a texture no layer loaded has it loaded from its file under the root before the
-/// edit's read; one that can't load is refused with why.
+/// An edit naming a texture no layer loaded has the texture loaded before the edit's read.
+///
+/// The texture loads from its file under the root. An edit whose texture can't load is refused
+/// with why.
 #[test]
 fn an_edit_loads_the_textures_it_names() {
     let (mut api, session) = started("Api Textures");
@@ -1344,8 +1372,10 @@ fn an_edit_loads_the_textures_it_names() {
     assert_eq!(cx.world().assets().path(texture), Some("assets/stone.png"));
 }
 
-/// An edit naming a built-in shape has it made before the edit's read, as a file's model is
-/// loaded: a created root spawns its node. A `gg:` name that's no shape's is refused with why.
+/// An edit naming a built-in shape has the shape made before the edit's read, like a file's model
+/// is loaded.
+///
+/// A created root spawns its node. A `gg:` name that's no shape's is refused with why.
 #[test]
 fn an_edit_makes_the_shapes_it_names() {
     let (mut api, session) = started("Api Shapes");
@@ -1403,8 +1433,10 @@ struct Edited {
     nothing: Option<gg_api::Edit>,
 }
 
-/// Edits apply while paused, each all or nothing. Another client undoes only its own, except for an
-/// author it names. Undo and redo step through an edit's operations together.
+/// Edits apply while paused, each all or nothing.
+///
+/// Each client undoes only its own edits, except those of an author it names. Undo and redo step
+/// through an edit's operations together.
 #[test]
 fn clients_apply_edits_and_each_undoes_its_own() {
     let (mut api, session) = started("Api Edits");
@@ -1547,7 +1579,10 @@ fn quit_is_answered_and_ends_the_run() {
 }
 
 /// `snapshot` writes the whole world from its own thread, answering path, ticks, entities and
-/// bytes; a run restores from it. A relative path or a snapshot before the first tick is refused.
+/// bytes.
+///
+/// A run restores from the snapshot. A relative path or a snapshot before the first tick is
+/// refused.
 #[test]
 fn a_snapshot_is_written_where_its_asked() {
     let (mut api, session) = started("Api Snapshots");
@@ -1595,9 +1630,10 @@ fn a_snapshot_is_written_where_its_asked() {
     assert_eq!(restored.world().hash(), cx.world().hash());
 }
 
-/// A `snapshot` with `quit` is written and answered before the frame ends the run; what follows it
-/// in that frame is refused, applying nothing, so a restart loses no answered edit. It takes the
-/// pause again.
+/// A `snapshot` with `quit` is written and answered before the frame ends the run.
+///
+/// What follows it in that frame is refused, applying nothing, so a restart loses no answered edit.
+/// It takes the pause again.
 #[test]
 fn a_snapshot_that_quits_is_written_first_and_nothing_after_it_applies() {
     let (mut api, session) = started("Api Snapshot Quits");
@@ -1653,8 +1689,8 @@ fn a_snapshot_that_quits_is_written_first_and_nothing_after_it_applies() {
     .expect("restored");
     assert!(restored.paused() && !restored.stopped());
     assert_eq!(restored.ticks, 1);
-    // Restored paused, it runs no tick yet is snapshotted, as it attached nothing its first tick
-    // would apply.
+    // Restored paused, the run runs no tick yet is snapshotted, because it attached nothing its
+    // first tick would apply.
     drop(api);
     let (mut api, session) = started("Api Snapshot Quits Again");
     let again_path = dir.0.join("again.snapshot");
@@ -1673,9 +1709,11 @@ fn a_snapshot_that_quits_is_written_first_and_nothing_after_it_applies() {
     assert_eq!(restored.ran(), 0, "no tick ran");
 }
 
-/// The run's first frame, before any layer's update, answers nothing, though `ping` counts it. A
-/// request that came as the run started is answered as the second starts, with what the first
-/// update made: a restarted game's HUD as its restored world has it, not as its file does.
+/// The run's first frame, before any layer's update, answers nothing, though `ping` counts it.
+///
+/// A request that came as the run started is answered as the second frame starts, with what the
+/// first update made. A restarted game's HUD is answered as its restored world has it, not as its
+/// file does.
 #[test]
 fn the_runs_first_frame_answers_nothing_and_the_second_reads_its_update() {
     let (api, session) = started("Api First Frame");
@@ -1743,12 +1781,17 @@ struct Stopped {
     undone: Option<gg_api::Edit>,
 }
 
-/// `stop` halts ticks (paused or not), refuses `step` and an edit of the copy alone, and allows a
-/// snapshot. `play` runs a copy of the world as edited, which a snapshot may take before its first
-/// tick and a client's edits pass through to, but those of the copy alone (`play`, which takes no
-/// gesture); the next `stop` fails waiting `step`s, leaves the game paused and restores the world
-/// as edited (same ticks, with both edits passed, which `undo` takes back). Every answer says
-/// whether the game is stopped.
+/// `stop` halts the game, and `play` runs a copy of the world as edited.
+///
+/// - `stop` halts ticks (paused or not), refuses `step` and an edit of only the copy, and allows a
+///   snapshot.
+/// - `play` runs a copy of the world as edited. A snapshot may take the copy before its first
+///   tick. A client's edits pass through to the copy, except those of only the copy (`play`,
+///   which takes no gesture).
+/// - The next `stop` fails waiting `step`s, leaves the game paused and restores the world as
+///   edited. It keeps the same ticks, with both edits passed, which `undo` takes back.
+///
+/// Every answer says whether the game is stopped.
 #[test]
 fn stop_brings_back_the_world_as_edited_that_play_copied() {
     let (mut api, session) = started("Api Play And Stop");
@@ -1883,9 +1926,11 @@ fn stop_brings_back_the_world_as_edited_that_play_copied() {
     assert!(cx.dev.edited.is_none());
 }
 
-/// A client saves the open scene (the watch's next look applies nothing), saves it elsewhere, opens
-/// one in its place (unsaved edits discarded once refused, named textures loaded) and empties it.
-/// Each answers with the status: open scene, unsaved or not. What can't be done gets a code.
+/// A client saves the open scene, saves it elsewhere, opens one in its place and empties it.
+///
+/// After the save, the watch's next look applies nothing. Opening discards unsaved edits once
+/// refused, and loads named textures. Each answers with the status: open scene, unsaved or not.
+/// What can't be done gets a code.
 #[test]
 fn a_client_saves_opens_and_empties_the_open_scene() {
     let logged = crate::testing::logged();
@@ -1982,8 +2027,9 @@ fn a_client_saves_opens_and_empties_the_open_scene() {
     assert!(scenes_dir.join("copy.ron").is_file());
 }
 
-/// `scene`'s `new` while a copy plays stops it, empties the scene and plays a copy of that, the
-/// run's ticks going on.
+/// `scene`'s `new` while a copy plays stops the copy, empties the scene and plays a copy of that.
+///
+/// The run's ticks go on.
 #[test]
 fn a_scene_emptied_while_a_copy_plays_keeps_the_runs_ticks() {
     let (mut api, session) = started("Api Scene Playing");
@@ -2020,9 +2066,10 @@ fn a_scene_emptied_while_a_copy_plays_keeps_the_runs_ticks() {
     assert!(cx.dev.edited.is_some(), "a copy of the empty scene plays");
 }
 
-/// `cells` reads a world's cells: those whose files the folder holds, those in, their streamed
-/// roots, and the viewers (the look's viewpoint among them while stopped). A world without `Cells`
-/// has none.
+/// `cells` reads a world's cells.
+///
+/// It reads those whose files the folder holds, those in, their streamed roots, and the viewers.
+/// The viewers include the look's viewpoint while stopped. A world without `Cells` has none.
 #[test]
 fn a_client_reads_the_worlds_cells() {
     let (mut api, session) = started("Api Cells");
@@ -2122,9 +2169,11 @@ fn a_client_reads_the_worlds_cells() {
     assert_eq!(all.viewers, [viewer, looked]);
 }
 
-/// `scene` is refused with `api.no_scene` where it can't work: `open` and `new` in a recorded run
-/// (they save) and a lockstep host (it saves through its watch), everything in a lockstep joiner;
-/// with `engine.no_project` outside a project's game.
+/// `scene` is refused where it can't work.
+///
+/// It's refused with `api.no_scene` for `open` and `new` in a recorded run (they save) and a
+/// lockstep host (it saves through its watch), and for everything in a lockstep joiner. It's
+/// refused with `engine.no_project` outside a project's game.
 #[test]
 fn scenes_are_refused_where_the_run_cant_have_them() {
     let (mut api, session) = started("Api No Scenes");
@@ -2201,11 +2250,14 @@ struct Prefabbed {
     again: SavedPrefab,
 }
 
-/// A client saves an entity's subtree as a prefab, written with its ID file in `prefabs` and named
-/// after the entity. The entity links to it under the subtree's IDs, as an edit `undo` unlinks.
-/// `entity` answers how an instance differs from its prefab; `revert` sets it back. Refused with a
-/// code: an instance's entity or root, an existing file, a path outside the root or not a prefab's.
-/// A taken name is numbered.
+/// A client saves an entity's subtree as a prefab.
+///
+/// - The prefab is written with its ID file in `prefabs`, named after the entity. A taken name is
+///   numbered.
+/// - The entity links to the prefab under the subtree's IDs, as an edit that `undo` unlinks.
+/// - `entity` answers how an instance differs from its prefab. `revert` sets it back.
+/// - Refused with a code: an instance's entity or root, an existing file, a path outside the root
+///   or not a prefab's.
 #[test]
 fn a_client_saves_an_entity_as_a_prefab_linked_in_its_place() {
     let (mut api, session) = started("Api Prefabs");
@@ -2332,9 +2384,11 @@ fn a_client_saves_an_entity_as_a_prefab_linked_in_its_place() {
     assert!(text.contains("Name: (\"bulb\")"), "{text}");
 }
 
-/// A client lists the assets under the root: a page of a kind or all, each with its ID (written
-/// where missing, as it scans first) and whether a layer added it; plus ID files whose assets are
-/// missing. Refused with a code without a root or where it's missing.
+/// A client lists the assets under the root.
+///
+/// It gets a page of a kind or of all, each asset with its ID and whether a layer added it. The
+/// listing writes missing IDs, because it scans first. It also gets ID files whose assets are
+/// missing. It's refused with a code without a root or where the root is missing.
 #[test]
 fn a_client_lists_the_assets_under_the_root_with_their_ids() {
     use gg_api::asset::{AssetId, Meta};
@@ -2425,8 +2479,9 @@ fn a_client_lists_the_assets_under_the_root_with_their_ids() {
     );
     assert_eq!(again, all, "the same IDs");
 
-    // With a thread watching the root, each answers once it has looked since it came: a renamed
-    // asset is listed at its new path with its ID, still loaded; a new one has its ID written.
+    // With a thread watching the root, each answers once the thread has looked since it came. A
+    // renamed asset is listed at its new path with its ID, still loaded. A new one has its ID
+    // written.
     cx.start_assets(true, true);
     assert!(cx.watches_assets());
     let [b, c, d] = ["b", "c", "d"].map(|name| dir.0.join(format!("assets/{name}.png")));
@@ -2508,9 +2563,10 @@ fn an_assets_waiting_for_a_look_is_answered_as_frames_pause() {
     assert!(api.listing.is_empty());
 }
 
-/// A patch that can't apply is answered with `api.patch`: here, a table reference past any `main`,
-/// refused by a test's build either way, as `patch`'s tests say. A recording holds no patch that
-/// didn't apply.
+/// A patch that can't apply is answered with `api.patch`.
+///
+/// Here the patch is a table reference past any `main`, which a test's build refuses either way
+/// (see `patch`'s tests). A recording holds no patch that didn't apply.
 #[test]
 fn a_patch_that_cant_apply_is_refused() {
     let (mut api, session) = started("Api Patches");
@@ -2551,9 +2607,11 @@ fn a_patch_that_cant_apply_is_refused() {
 }
 
 /// A `patch` that restarts the game in place is refused with `api.restart`, writing nothing,
-/// unless the run can: its app names its function, and it's neither recorded nor networked. Then,
-/// if the process takes the table, it writes the snapshot with the code the run runs, holds the
-/// restart for the main loop, and answers with how the restart went.
+/// unless the run can restart.
+///
+/// The run can if its app names its function, and it's neither recorded nor networked. Then, if
+/// the process takes the table, the patch writes the snapshot with the code the run runs, holds
+/// the restart for the main loop, and answers with how the restart went.
 #[test]
 fn a_restart_in_place_snapshots_first_and_is_refused_unless_the_game_can() {
     let (mut api, session) = started("Api Restarts");
@@ -2639,8 +2697,9 @@ fn a_restart_in_place_snapshots_first_and_is_refused_unless_the_game_can() {
     assert_eq!((restarted.build_ms, restarted.restore_ms), (3, 4));
 }
 
-/// A capture rides with handed-off frames until one that rendered brings the view back: an error,
-/// or the view, written as a PNG.
+/// A capture rides with handed-off frames until one that rendered brings the view back.
+///
+/// What comes back is an error, or the view, which is written as a PNG.
 #[test]
 fn a_capture_rides_with_frames_until_one_brings_the_view_back() {
     let (mut api, session) = started("Api Captures");
@@ -2718,10 +2777,12 @@ fn at_z(z: f32) -> gg_api::Viewpoint {
     }
 }
 
-/// A film: refused as its docs say. Frames draw from the first viewpoint while what's on its way
-/// delays them, then are read back in turn, none skipped, from the next viewpoint (the last held),
-/// cropped to the rect and written as numbered PNGs. The answer waits for all; the look's viewpoint
-/// draws again after.
+/// A film is refused as its docs say.
+///
+/// Frames draw from the first viewpoint while what's on its way delays them. Then they are read
+/// back in turn, none skipped, from the next viewpoint (the last held). They are cropped to the
+/// rect and written as numbered PNGs. The answer waits for all frames. The look's viewpoint draws
+/// again after.
 #[test]
 fn frames_are_captured_in_a_row_from_their_viewpoints() {
     let (mut api, session) = started("Api Frames");
@@ -2764,7 +2825,7 @@ fn frames_are_captured_in_a_row_from_their_viewpoints() {
         session,
         client,
         |api, cx, stepper| {
-            // The last frame comes back, drawn from the look's viewpoint as made; each pixel is its
+            // The last frame comes back, drawn from the look's viewpoint as made. Each pixel is its
             // place and the frame's number.
             frame.viewpoint = drawn_from;
             if frame.capture {
@@ -2862,9 +2923,10 @@ fn frames_fail_at_a_frame_back_without_its_view() {
     assert!(!fs::exists(dir.0.join("frame-0001.png")).expect("a look"));
 }
 
-/// A client's input reaches the layers as the window's would, in order, with the cursor over the
-/// view taken to window pixels. Each answer, and the status, says what the client's inputs hold
-/// down; a press of what's down already is named, as it changes nothing.
+/// A client's input reaches the layers as the window's would, in order.
+///
+/// The cursor over the view is taken to window pixels. Each answer, and the status, says what the
+/// client's inputs hold down. A press of what's down already is named, because it changes nothing.
 #[test]
 fn input_reaches_the_layers_as_the_windows_would() {
     let (mut api, session) = started("Api Input");
@@ -2917,8 +2979,8 @@ fn input_reaches_the_layers_as_the_windows_would() {
     assert_eq!(input.cursor(), Some([13.0, 24.5]));
 }
 
-/// A focus loss lets go of every key and button a client's input held, as the layers' input does,
-/// so the next press is one.
+/// A focus loss lets go of every key and button a client's input held, like the layers' input
+/// does, so the next press is one.
 #[test]
 fn a_focus_loss_lets_go_of_what_input_held() {
     let (mut api, session) = started("Api Input Focus");
@@ -2950,10 +3012,11 @@ fn a_focus_loss_lets_go_of_what_input_held() {
     assert!(again.already_down.is_empty(), "a press again");
 }
 
-/// A held `input` lets go of what it pressed and left down after exactly its ticks, though each
-/// frame owes three: the frame before the release runs fewer. Paused, the hold steps its ticks,
-/// and a click's, leaving nothing down, only steps them. Each answers the status as it lets go,
-/// with whether layers want the cursor grabbed.
+/// A held `input` lets go of what it pressed and left down after exactly its ticks.
+///
+/// This holds even though each frame owes three ticks: the frame before the release runs fewer.
+/// Paused, the hold steps its ticks, and a click's, leaving nothing down, only steps them. Each
+/// answers the status as it lets go, with whether layers want the cursor grabbed.
 #[test]
 fn a_held_input_lets_go_after_exactly_its_ticks() {
     let (mut api, session) = started("Api Held Input");
@@ -3022,10 +3085,12 @@ fn a_held_input_lets_go_after_exactly_its_ticks() {
     assert!(!cx.input().button_down(MouseButton::Left));
 }
 
-/// An `input`'s waits hand each run of events after exactly its ticks, though each frame owes
-/// three, and a wait of 0 waits for none. An aim moves the cursor to where the view shows its
-/// entity or point as its run is handed. An aim the view doesn't show fails, handing nothing after
-/// it, and a hold lets go of what came before. An aim needs `view` and `read`, as `project` does.
+/// An `input`'s waits hand each run of events after exactly its ticks.
+///
+/// This holds even though each frame owes three ticks. A wait of 0 waits for none. An aim moves
+/// the cursor to where the view shows its entity or point, as its run is handed. An aim the view
+/// doesn't show fails, handing nothing after it, and a hold lets go of what came before. An aim
+/// needs `view` and `read`, like `project`.
 #[test]
 fn waits_hand_each_run_after_its_ticks_and_aims_find_their_entity() {
     use std::f32::consts::FRAC_PI_2;
@@ -3042,7 +3107,7 @@ fn waits_hand_each_run_after_its_ticks_and_aims_find_their_entity() {
     };
     world.spawn((at(3.0, -10.0), Name("Target".to_owned())));
     world.spawn((at(0.0, 5.0), Name("Behind".to_owned())));
-    // As the cast's test: three across at 10 deep is at (57.5, 25) of the view.
+    // Like the cast's test: three across at 10 deep is at (57.5, 25) of the view.
     cx.set_viewpoint(Viewpoint {
         position: DVec3::ZERO,
         rotation: Quat::IDENTITY,
@@ -3157,7 +3222,7 @@ enum Act {
     Move,
 }
 
-/// Binds actions to keys and a gamepad and keeps each change they give, as a game's layer does.
+/// Binds actions to keys and a gamepad and keeps each change they give, like a game's layer.
 struct Controlled {
     actions: crate::Actions<Act>,
     changes: Rc<std::cell::RefCell<Vec<crate::Change<Act>>>>,
@@ -3177,10 +3242,12 @@ impl crate::Layer for Controlled {
 }
 
 /// `actions` lists the layers' actions with their bindings and what they do, and the controls read
-/// apart from them. `input` sets an action by name through the first binding that gives its value,
-/// letting go of the others: keys for -1, 0 and 1, the stick between. A name no layer binds, or a
-/// value of another kind or that no binding gives, fails, handing nothing, even past a wait. A hold
-/// brings a stick back to rest, and a gamepad's own events reach the actions too.
+/// apart from them.
+///
+/// `input` sets an action by name through the first binding that gives its value, letting go of
+/// the others: keys for -1, 0 and 1, the stick between. A name no layer binds fails, handing
+/// nothing, even past a wait. So does a value of another kind, or one that no binding gives. A
+/// hold brings a stick back to rest. A gamepad's own events reach the actions too.
 #[test]
 fn actions_are_listed_and_set_by_name_through_their_bindings() {
     use crate::{Binding, Change, Control, MouseButton, PadButton, Source, Stick, Toward};
@@ -3332,7 +3399,7 @@ fn actions_are_listed_and_set_by_name_through_their_bindings() {
     );
 }
 
-/// Hands its UI each event and keeps the buttons it pressed, as a game's menu does.
+/// Hands its UI each event and keeps the buttons it pressed, like a game's menu.
 struct Menu {
     ui: crate::GameUi,
     pressed: Rc<std::cell::RefCell<Vec<String>>>,
@@ -3347,8 +3414,10 @@ impl crate::Layer for Menu {
     }
 }
 
-/// `press` clicks a UI's button or widget by name, answering what the UIs gave their layers, and
-/// with `ticks` steps after it. It refuses, clicking nothing, what a click wouldn't press.
+/// `press` clicks a UI's button or widget by name, answering what the UIs gave their layers.
+///
+/// With `ticks`, it steps after the click. It refuses, clicking nothing, what a click wouldn't
+/// press.
 #[test]
 fn a_press_clicks_a_ui_node_by_name_and_says_what_the_ui_gave() {
     let scratch = Scratch::new("api-press");
@@ -3450,9 +3519,10 @@ fn a_press_clicks_a_ui_node_by_name_and_says_what_the_ui_gave() {
     assert_eq!(*pressed.borrow(), ["play", "play"]);
 }
 
-/// Publishing the view to memory the client made: the next frame back takes it to the render thread
-/// with what paces frames by it. A name that opens no memory is refused, leaving publishing as it
-/// was; `null` stops it.
+/// The view publishes to memory the client made.
+///
+/// The next frame back takes the memory to the render thread with what paces frames by it. A name
+/// that opens no memory is refused, leaving publishing as it was. `null` stops publishing.
 #[test]
 fn the_view_is_published_to_the_memory_a_client_names() {
     let (mut api, session) = started("Api View");
@@ -3525,9 +3595,11 @@ struct Looks {
     run: u64,
 }
 
-/// Clients set the look part by part. A part stays until a client sets it again (last setter wins);
-/// `null` gives it back to the game. A `look` changing no value or setter counts no revision.
-/// Frames get the look as answered.
+/// Clients set the look part by part.
+///
+/// A part stays until a client sets it again: the last setter wins. `null` gives the part back to
+/// the game. A `look` changing no value or setter counts no revision. Frames get the look as
+/// answered.
 #[test]
 fn clients_set_the_look_part_by_part_the_last_setter_winning() {
     let (mut api, session) = started("Api Looks");
@@ -3630,8 +3702,10 @@ fn clients_set_the_look_part_by_part_the_last_setter_winning() {
     assert_eq!(look.revision, 3);
 }
 
-/// A look's render scale, from the least to 1, replaces the game's own while set; `null` gives it
-/// back. One outside that range is refused, the look as it was. Frames get the scale as answered.
+/// A look's render scale, from the least to 1, replaces the game's own while set.
+///
+/// `null` gives it back. A scale outside that range is refused, leaving the look as it was. Frames
+/// get the scale as answered.
 #[test]
 fn a_looks_render_scale_replaces_the_games_own_until_given_back() {
     for scale in [json!(gg_renderer::MIN_RENDER_SCALE), json!(0.5), json!(1)] {
@@ -3689,9 +3763,10 @@ fn a_looks_render_scale_replaces_the_games_own_until_given_back() {
     assert_eq!((cx.dev.look.render_scale, cx.dev.look.revision), (None, 2));
 }
 
-/// `overlays` turns debug overlays on and off by name, in any case, and answers each with the
-/// Render menu's choices. A name no overlay has waits; one both on and off is refused, the
-/// overlays as they were.
+/// `overlays` turns debug overlays on and off by name, in any case.
+///
+/// It answers each with the Render menu's choices. A name no overlay has waits. A name both on and
+/// off is refused, leaving the overlays as they were.
 #[test]
 fn overlays_turn_on_and_off_by_name_and_answer_each() {
     let (mut api, session) = started("Api Overlays");
@@ -3731,9 +3806,10 @@ fn overlays_turn_on_and_off_by_name_and_answer_each() {
     );
 }
 
-/// A look's left-out passes are a set: any order or repeats answer once each in
-/// [`gg_api::Pass::ALL`]'s order, and the same set again is no revision. An empty list gives the
-/// part back, as `null` does. Frames get the set as answered.
+/// A look's left-out passes are a set.
+///
+/// Any order or repeats answer once each in [`gg_api::Pass::ALL`]'s order, and the same set again
+/// is no revision. An empty list gives the part back, like `null`. Frames get the set as answered.
 #[test]
 fn the_passes_a_look_leaves_out_are_a_set() {
     use gg_api::Pass;
@@ -3777,9 +3853,11 @@ fn the_passes_a_look_leaves_out_are_a_set() {
     );
 }
 
-/// The look draws as a layer that set it would: its viewpoint and outline replace a layer's, its
-/// colliders' outlines the game's, and its grid draws before the world. Layers' own calls still say
-/// they set; a bare frame draws as the layers set.
+/// The look draws as a layer that set it would.
+///
+/// Its viewpoint and outline replace a layer's, and its colliders' outlines replace the game's. Its
+/// grid draws before the world. Layers' own calls still say they set. A bare frame draws as the
+/// layers set.
 #[test]
 fn the_look_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     let (mut api, session) = started("Api Look Draws");
@@ -3843,7 +3921,7 @@ fn the_look_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     };
     set(&mut cx);
     let frame = drawn(&mut cx);
-    // As a layer that set the look's parts itself.
+    // Like a layer that set the look's parts itself.
     let viewpoint = engine_viewpoint(&looked);
     let (mut twin, _) = world(9);
     twin.extract(&mut Extracted::default(), view);
@@ -3873,7 +3951,7 @@ fn the_look_draws_over_what_the_layers_set_but_in_a_bare_frame() {
         "what the capture shows"
     );
     cx.dev.look.captured = None;
-    // Bare, as the layers set alone.
+    // Bare, as only the layers set.
     cx.dev.look.bare = true;
     set(&mut cx);
     let frame = drawn(&mut cx);
@@ -3944,10 +4022,14 @@ fn the_looks_outline_covers_the_subtree_of_each_entity() {
     assert_eq!(drawn(&mut cx), (Some((red, 2.0)), vec![]));
 }
 
-/// Captures of the game's own view ride with a bare frame (not published, paced for, or asking a
-/// client's pick); of the view as shown, with a non-bare one; of a part of shading, with a frame
-/// showing it (also not published or paced for). Captures asked together go oldest first, each with
-/// a frame of its kind.
+/// Each capture rides with a frame of its kind.
+///
+/// - Captures of the game's own view ride with a bare frame, which isn't published, paced for, or
+///   asking a client's pick.
+/// - Captures of the view as shown ride with a non-bare frame.
+/// - Captures of a part of shading ride with a frame showing it, also not published or paced for.
+///
+/// Captures asked together go oldest first, each with a frame of its kind.
 #[test]
 fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
     let (mut api, session) = started("Api Bare Captures");
@@ -4049,9 +4131,11 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
     drop(reader);
 }
 
-/// A capture rides on with frames showing a texture still decoding or meshes or textures streaming,
-/// until one shows everything, saying nothing was on its way. One that has waited past its bound
-/// takes the next frame that brings the view back, saying something was.
+/// A capture rides on with frames that show a texture still decoding, or meshes or textures
+/// streaming, until one shows everything.
+///
+/// That capture says nothing was on its way. A capture that has waited past its bound takes the
+/// next frame that brings the view back, saying something was.
 #[test]
 fn a_capture_waits_within_its_bound_for_assets_to_stream() {
     let (mut api, _) = started("Api Streaming Captures");
@@ -4110,8 +4194,10 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
 }
 
 /// A capture of paths traced rides on while the frames' pixels have taken fewer than
-/// [`gg_api::PATH_SAMPLES`], and takes the first that has taken them all. One that has waited past
-/// its bound fails, saying how many they took.
+/// [`gg_api::PATH_SAMPLES`].
+///
+/// It takes the first frame whose pixels have taken them all. A capture that has waited past its
+/// bound fails, saying how many samples the pixels took.
 #[test]
 fn a_capture_of_paths_traced_waits_for_their_samples() {
     let (mut api, _) = started("Api Traced Captures");
@@ -4170,8 +4256,10 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
     assert!(!frame.capture, "nothing rides once both are answered");
 }
 
-/// An `images` has frames list their images, riding on past a frame that didn't render until one
-/// brings its images back and answers it as the API names them. Then no frame lists.
+/// An `images` has frames list their images until one frame brings its images back.
+///
+/// It rides on past a frame that didn't render. The frame that brings its images back answers it,
+/// as the API names them. Then no frame lists.
 #[test]
 fn images_ride_with_frames_until_one_brings_them_back() {
     let (mut api, _) = started("Api Images");
@@ -4206,7 +4294,9 @@ fn images_ride_with_frames_until_one_brings_them_back() {
 }
 
 /// A capture with `at` and no path answers the shot's bytes at that pixel (`None` outside the
-/// view), writing no PNG and numbering no engine one. With a path it writes it too.
+/// view).
+///
+/// It writes no PNG and numbers no engine one. With a path, it writes the PNG too.
 #[test]
 fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
     let (mut api, _) = started("Api Probes");
@@ -4262,9 +4352,10 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
     assert!(written.is_file(), "a path asked for is written");
 }
 
-/// A pick answers the entity drawn at its pixel, named, and its parent; none where nothing is or
-/// outside the view. An entity gone by the answer, or any for a client with `view` but not `read`
-/// of `Name`, is given by ID alone.
+/// A pick answers the entity drawn at its pixel, named, and its parent.
+///
+/// It answers none where nothing is, or outside the view. An entity gone by the answer is given
+/// only by ID. So is any entity for a client with `view` but not `read` of `Name`.
 #[test]
 fn a_pick_is_answered_with_the_entity_drawn_there() {
     let (mut api, session) = started("Api Picks");
@@ -4347,9 +4438,12 @@ fn a_pick_is_answered_with_the_entity_drawn_there() {
 }
 
 /// A cast from the view's middle hits the nearest 3D collider, past the one the camera is inside,
-/// or the next past one excluded, named for a client that reads names; through a pixel beside them, or outside the view, it hits
-/// nothing. A projection gives an entity's pixel, the camera's turn to it and its distance; a point
-/// behind the camera has no pixel. Both fail before a frame has drawn the view.
+/// or the next past one excluded.
+///
+/// The hit is named for a client that reads names. Through a pixel beside the colliders, or outside
+/// the view, the cast hits nothing. A projection gives an entity's pixel, the camera's turn to it
+/// and its distance. A point behind the camera has no pixel. Both fail before a frame has drawn
+/// the view.
 #[test]
 fn a_cast_hits_the_collider_through_a_pixel_and_a_projection_finds_a_point() {
     use std::f32::consts::FRAC_PI_2;
@@ -4494,9 +4588,11 @@ fn a_cast_hits_the_collider_through_a_pixel_and_a_projection_finds_a_point() {
     );
 }
 
-/// A cast meets a 2D collider where it holds the point the ray crosses z = 0, facing the camera.
-/// `entity` answers what an entity touched at the last step, each way, and the box along the
-/// world's axes round what it draws.
+/// A cast meets a 2D collider where the collider holds the point the ray crosses z = 0, facing the
+/// camera.
+///
+/// `entity` answers what an entity touched at the last step, each way. It also answers the box
+/// along the world's axes round what the entity draws.
 #[test]
 fn a_cast_hits_2d_colliders_and_an_entity_says_what_it_touches_and_its_box() {
     use gg_core::math::{Quat, Vec2};
@@ -4562,7 +4658,7 @@ fn a_cast_hits_2d_colliders_and_an_entity_says_what_it_touches_and_its_box() {
     );
     assert!(middle.distance.is_some_and(|distance| distance > 0.0));
     assert_eq!(cast(None, Some("Ground")).id, None, "past it, nothing");
-    // A unit up, over the crate alone.
+    // A unit up, over only the crate.
     let above = cast(Some([50.0, 20.0]), None);
     assert_eq!(above.id, Some(crate_.to_string()));
     let answer = |id| {
@@ -4582,9 +4678,11 @@ fn a_cast_hits_2d_colliders_and_an_entity_says_what_it_touches_and_its_box() {
     assert!(answer(crate_).get("box").is_none(), "nothing drawn");
 }
 
-/// A pick of a model's node is answered with the model's root, but within the model: the node drawn
-/// there, however deep, named as `entities` and `entity` name it. Within another entity or one
-/// gone, it gives the root still; an entity in no model gives itself.
+/// A pick of a model's node is answered with the model's root.
+///
+/// Within the model, the pick answers the node drawn there, however deep, named as `entities` and
+/// `entity` name it. Within another entity or one gone, it still gives the root. An entity in no
+/// model gives itself.
 #[test]
 fn a_pick_within_a_model_is_answered_with_its_node_drawn_there() {
     let (mut api, session) = started("Api Picks Within");
@@ -5039,8 +5137,10 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
     }
 }
 
-/// `METHODS`, which `api.unknown_method` lists, matches the methods there are: none is unknown to a
-/// connection, and it holds each one the parser matches or the connection answers itself.
+/// `METHODS`, which `api.unknown_method` lists, matches the methods there are.
+///
+/// No method is unknown to a connection. `METHODS` holds each one the parser matches or the
+/// connection answers itself.
 #[test]
 fn each_method_is_listed_and_each_one_listed_is_answered() {
     let (_api, session) = started("Api Methods");

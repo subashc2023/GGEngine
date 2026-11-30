@@ -15,14 +15,14 @@ use crate::{
 /// parameters, a transform and an ID.
 ///
 /// - Opaque draws come first, in any order, each hiding what's behind it. Those that blend follow
-///   in order, over those before and over what's opaque where it isn't nearer.
+///   in order. They draw over those before, and over what's opaque where it isn't nearer.
 /// - Each run of consecutive draws of one mesh and shader, with the same [`Faces`] and
-///   [`clip`](Self::clip), renders as one instanced draw, whatever their transforms, IDs and
+///   [`clip`](Self::clip), renders as one instanced draw. That holds at any transforms, IDs and
 ///   parameters, textures among them. A mesh with levels of detail draws once per level its
 ///   instances draw at.
-/// - Draws draw both faces, but a material's that isn't double-sided.
-/// - An ID is a 64-bit number the view writes where the draw shows, which [picks](crate::Pick) read
-///   back: an entity's for a draw of the world's, 0 for none, as [`push`](Self::push),
+/// - Draws draw both faces, except those of a material that isn't double-sided.
+/// - An ID is a 64-bit number the view writes where the draw shows, and [picks](crate::Pick) read
+///   it back. It's an entity's for a draw of the world's, and 0 for none, as [`push`](Self::push),
 ///   [`push_sprite`](Self::push_sprite) and [`push_circle`](Self::push_circle) give.
 /// - The renderer's [`Scene`](crate::Scene) draws where [`draw_scene`](Self::draw_scene) says, or
 ///   else first. Skinned meshes draw where the frame's skins move them ([`skin`](Self::skin)).
@@ -44,7 +44,7 @@ pub struct Draws {
     pub(crate) joints: Vec<Mat4>,
     /// Every emitter's particles, each drawn in its run's place.
     pub(crate) particles: Vec<Particles>,
-    /// The clip of the draws pushed from here on ([`clip`](Self::clip)), and whether the next
+    /// The clip of the draws pushed from here on ([`clip`](Self::clip)), and whether the next draw
     /// starts a run of its own.
     clip: Option<[Vec2; 2]>,
     split: bool,
@@ -63,15 +63,18 @@ pub(crate) struct Run {
     pub(crate) instances: Range<usize>,
     /// Their range in `Draws::params`.
     pub(crate) params: Range<usize>,
-    /// For an emitter's particles, drawn in place of the run's draws, of which it has none, of the
-    /// engine's quad with the sprite shader: their index in `Draws::particles`.
+    /// For an emitter's particles: their index in `Draws::particles`.
+    ///
+    /// The particles draw in place of the run's draws, and the run has none. They draw on the
+    /// engine's quad with the sprite shader.
     pub(crate) particles: Option<usize>,
 }
 
 impl Draws {
-    /// Draws `mesh` with `shader`, which reads its vertex type and takes `params`: among the
-    /// opaque, first, or in its turn if it blends. `transform` takes the mesh's space to the
-    /// world's. Its ID is 0.
+    /// Draws `mesh` with `shader`, which reads its vertex type and takes `params`.
+    ///
+    /// It draws among the opaque, first, or in its turn if it blends. `transform` takes the mesh's
+    /// space to the world's. Its ID is 0.
     pub fn push<V, P: NoUninit>(
         &mut self,
         mesh: Mesh<V>,
@@ -98,9 +101,11 @@ impl Draws {
         self.extend_run(mesh.index, shader.index, Faces::Both, instance, start);
     }
 
-    /// Draws `draw`'s mesh with its shader and parameters, as [`push`](Self::push) does, with the
-    /// ID `id`. A material that isn't double-sided draws its mesh's fronts: triangles winding
-    /// counterclockwise, as glTF's do, or clockwise where `transform` mirrors them.
+    /// Draws `draw`'s mesh with its shader and parameters, like [`push`](Self::push), with the ID
+    /// `id`.
+    ///
+    /// A material that isn't double-sided draws only its mesh's fronts. Fronts are triangles
+    /// winding counterclockwise, like glTF's, or clockwise where `transform` mirrors them.
     pub fn push_draw(&mut self, transform: Mat4, draw: &MeshDraw, id: u64) {
         let (instance, start) = (self.transforms.len(), self.params.len());
         self.transforms.push(transform);
@@ -122,22 +127,23 @@ impl Draws {
         self.push(sprite::QUAD, sprite::SHADER, transform, sprite.params());
     }
 
-    /// Draws each of `sprites`, a transform, a sprite and an ID, as
-    /// [`push_sprite`](Self::push_sprite) does, making room and joining a run once for all.
+    /// Draws each of `sprites`, a transform, a sprite and an ID, like
+    /// [`push_sprite`](Self::push_sprite). It makes room and joins a run once for all.
     pub fn extend_sprites(&mut self, sprites: impl ExactSizeIterator<Item = (Mat4, Sprite, u64)>) {
         let sprites = sprites.map(|(transform, sprite, id)| (transform, sprite.params(), id));
         self.extend_quads(sprite::SHADER, sprites);
     }
 
-    /// Draws `circle` among those that blend ([`Circle`]), with the engine's circle shader, which
-    /// `shaders` adds when first asked. `transform` takes its space, where it fills a unit square
-    /// round the origin, to the world's. Its ID is 0.
+    /// Draws `circle` among those that blend ([`Circle`]), with the engine's circle shader.
+    ///
+    /// `shaders` adds the shader when first asked. `transform` takes the circle's space, where it
+    /// fills a unit square round the origin, to the world's. Its ID is 0.
     pub fn push_circle(&mut self, shaders: &mut Shaders, transform: Mat4, circle: Circle) {
         self.push(sprite::QUAD, shaders.circle(), transform, circle.params());
     }
 
-    /// Draws each of `circles` as [`push_circle`](Self::push_circle) does, with its ID, making room
-    /// and joining a run once for all.
+    /// Draws each of `circles` like [`push_circle`](Self::push_circle), with its ID. It makes room
+    /// and joins a run once for all.
     pub fn extend_circles(
         &mut self,
         shaders: &mut Shaders,
@@ -151,9 +157,10 @@ impl Draws {
         self.extend_quads(shaders.circle(), circles);
     }
 
-    /// Draws each of `glyphs`, a transform, a glyph and an ID, among those that blend ([`Glyph`]),
-    /// with the engine's text shader, which `shaders` adds when first asked, making room and
-    /// joining a run once for all. Each transform takes the glyph's unit square round the origin to
+    /// Draws each of `glyphs`, a transform, a glyph and an ID, among those that blend ([`Glyph`]).
+    ///
+    /// It uses the engine's text shader, which `shaders` adds when first asked. It makes room and
+    /// joins a run once for all. Each transform takes the glyph's unit square round the origin to
     /// the world.
     pub fn extend_glyphs(
         &mut self,
@@ -168,18 +175,20 @@ impl Draws {
         self.extend_quads(shaders.text(), glyphs);
     }
 
-    /// Draws `line` among those that blend ([`Line`]), with the engine's line shader, which
-    /// `shaders` adds when first asked, and the ID `id`: an entity's, or 0. `transform` takes its
-    /// points' space to the world's; its width stays in the view's pixels.
+    /// Draws `line` among those that blend ([`Line`]), with the ID `id`: an entity's, or 0.
+    ///
+    /// It uses the engine's line shader, which `shaders` adds when first asked. `transform` takes
+    /// the line's points' space to the world's. Its width stays in the view's pixels.
     pub fn push_line(&mut self, shaders: &mut Shaders, transform: Mat4, line: Line, id: u64) {
         self.push_with_id(sprite::QUAD, shaders.line(), transform, line.params(), id);
     }
 
-    /// Draws `grid` among those that blend ([`Grid`]), with the engine's grid mesh and shader,
-    /// which `meshes` and `shaders` add when first asked. `transform` takes the grid's unit square
-    /// round the origin in its XY plane to the world's: its first two columns are the square's
-    /// sides, its translation the square's center. It has no ID and leaves what's under it, so
-    /// picks see through it.
+    /// Draws `grid` among those that blend ([`Grid`]), with the engine's grid mesh and shader.
+    ///
+    /// `meshes` and `shaders` add the mesh and shader when first asked. `transform` takes the
+    /// grid's unit square round the origin in its XY plane to the world's. Its first two columns
+    /// are the square's sides, and its translation is the square's center. The grid has no ID and
+    /// leaves what's under it, so picks see through it.
     pub fn push_grid(
         &mut self,
         meshes: &mut Meshes,
@@ -190,9 +199,10 @@ impl Draws {
         self.push(meshes.grid(), shaders.grid(), transform, grid.params());
     }
 
-    /// Draws the outline of a sprite's unit square that `transform` places: four lines meeting at
-    /// its corners, in `color`, `width` pixels wide, drawn as [`push_line`](Self::push_line) does
-    /// with the ID `id`.
+    /// Draws the outline of a sprite's unit square that `transform` places.
+    ///
+    /// The outline is four lines meeting at the square's corners, in `color`, `width` pixels wide.
+    /// They draw like [`push_line`](Self::push_line), with the ID `id`.
     pub fn push_rect(
         &mut self,
         shaders: &mut Shaders,
@@ -215,7 +225,7 @@ impl Draws {
     }
 
     /// Draws each of `quads`, a transform, parameters and an ID, on the engine's quad with
-    /// `shader`, making room and joining a run once for all.
+    /// `shader`. It makes room and joins a run once for all.
     fn extend_quads<P: NoUninit>(
         &mut self,
         shader: Shader<sprite::Corner, P>,
@@ -237,11 +247,12 @@ impl Draws {
         }
     }
 
-    /// Draws an emitter's `particles` among those that blend ([`Particles`]): each facing the view,
-    /// alive at the frame's time, in its ring's order from the oldest, testing depth without
-    /// writing it, and writing the emitter's ID. A frame that doesn't draw an emitter, or doesn't
-    /// render the view, lets go of its particles. A second draw of one emitter in a frame draws
-    /// nothing. The canvas draws no particles.
+    /// Draws an emitter's `particles` among those that blend ([`Particles`]).
+    ///
+    /// It draws the particles alive at the frame's time, each facing the view, in the ring's order
+    /// from the oldest. They test depth without writing it, and write the emitter's ID. A frame
+    /// that doesn't draw an emitter, or doesn't render the view, lets go of its particles. A second
+    /// draw of one emitter in a frame draws nothing. The canvas draws no particles.
     pub fn push_particles(&mut self, particles: Particles) {
         self.particles.push(particles);
         let (instance, start) = (self.transforms.len(), self.params.len());
@@ -263,12 +274,14 @@ impl Draws {
         &self.particles
     }
 
-    /// Has the frame draw skinned `mesh`, packed by
-    /// [`pack_skinned`](crate::ModelMesh::pack_skinned), wherever it draws, with its vertices where
-    /// `joints` carry them. In skin order, each joint's matrix takes the mesh's space as the joint
-    /// was bound to its space as the joint is drawn now; each vertex blends them by its weights, as
-    /// glTF's skins do. A frame that doesn't, or gives a mesh not skinned or not yet drawable,
-    /// draws it as bound. A joint past those given counts as the last.
+    /// Has the frame draw skinned `mesh` wherever it draws, with its vertices where `joints` carry
+    /// them.
+    ///
+    /// The mesh is packed by [`pack_skinned`](crate::ModelMesh::pack_skinned). In skin order, each
+    /// joint's matrix takes the mesh's space as the joint was bound to its space as the joint is
+    /// drawn now. Each vertex blends the matrices by its weights, like glTF's skins. A frame that
+    /// doesn't skin the mesh, or gives a mesh not skinned or not yet drawable, draws it as bound. A
+    /// joint past those given counts as the last.
     pub fn skin<V>(&mut self, mesh: Mesh<V>, joints: impl IntoIterator<Item = Mat4>) {
         let start = self.joints.len();
         self.joints.extend(joints);
@@ -283,8 +296,8 @@ impl Draws {
         (self.skins.iter()).map(|(mesh, joints)| (*mesh, &self.joints[joints.clone()]))
     }
 
-    /// Moves `other`'s draws after these, in order, as though drawn here, leaving it empty with its
-    /// memory.
+    /// Moves `other`'s draws after these, in order, as though drawn here. It leaves `other` empty
+    /// with its memory.
     pub fn append(&mut self, other: &mut Draws) {
         let joint = self.joints.len();
         self.joints.append(&mut other.joints);
@@ -308,9 +321,9 @@ impl Draws {
             let particles = run.particles.map(|index| emitter + index);
             let scene_last = self.scene_at == Some(self.runs.len());
             match self.runs.last_mut() {
-                // Its first run goes on from these' last if it's of the same mesh, shader, faces
-                // and clip, neither is particles, the scene doesn't draw between them, and no clip
-                // was set since.
+                // `other`'s first run continues the last run here if both share mesh, shader,
+                // faces and clip, neither is particles, the scene doesn't draw between them, and
+                // no clip was set since.
                 Some(last)
                     if (last.mesh, last.shader, last.faces, last.clip)
                         == (run.mesh, run.shader, run.faces, run.clip)
@@ -337,7 +350,9 @@ impl Draws {
     }
 
     /// Adds the draws from `instance` on, their parameters from `start`, of `mesh` with `shader`
-    /// drawing `faces`: to the last run if it's of them and of the clip set before it, or else as a
+    /// drawing `faces`.
+    ///
+    /// They join the last run if it's of them and of the clip set before it. Otherwise they form a
     /// run of their own.
     fn extend_run(&mut self, mesh: u32, shader: u32, faces: Faces, instance: usize, start: usize) {
         let scene_last = self.scene_at == Some(self.runs.len());
@@ -365,21 +380,22 @@ impl Draws {
         self.split = false;
     }
 
-    /// Has the draws pushed from here on show only within `clip` until the next call: a rectangle
-    /// in the XY plane their transforms take them to, least corner then greatest. What falls
-    /// outside the box round where the view shows it isn't drawn, as a scrolling list hides what's
-    /// scrolled out. `None` clips nothing.
+    /// Has the draws pushed from here on show only within `clip` until the next call.
     ///
-    /// Each call starts a run, so [`place`](Self::place) can place the clip with its draws. It's a
-    /// scissor on the run, not a rectangle in each instance that every canvas shader would test, so
-    /// a UI's list or text field is one scissored instanced draw per mesh and shader. The view's
-    /// culling ignores clips.
+    /// `clip` is a rectangle in the XY plane their transforms take them to, least corner then
+    /// greatest. What falls outside the box round where the view shows the rectangle isn't drawn,
+    /// like a scrolling list hides what's scrolled out. `None` clips nothing.
+    ///
+    /// Each call starts a run, so [`place`](Self::place) can place the clip with its draws. The
+    /// clip is a scissor on the run, not a rectangle in each instance that every canvas shader
+    /// would test. So a UI's list or text field is one scissored instanced draw per mesh and
+    /// shader. The view's culling ignores clips.
     pub fn clip(&mut self, clip: Option<[Vec2; 2]>) {
         (self.clip, self.split) = (clip, true);
     }
 
     /// Has the renderer's [`Scene`](crate::Scene) draw here: over the draws so far and under those
-    /// after, but where what's opaque is nearer. The last place called is the scene's.
+    /// after, except where what's opaque is nearer. The last place called is the scene's.
     pub fn draw_scene(&mut self) {
         self.scene_at = Some(self.runs.len());
     }
@@ -389,10 +405,11 @@ impl Draws {
         self.transforms.len()
     }
 
-    /// Places draws `draws`, counted from the first, in the space `transform` takes theirs to: each
-    /// transform becomes `transform` times its own, and the clip of each run starting among them
-    /// the box round its corners, transformed. Runs don't change otherwise, so a mirroring
-    /// `transform` leaves a culling draw culling the faces it did.
+    /// Places draws `draws`, counted from the first, in the space `transform` takes theirs to.
+    ///
+    /// Each draw's transform becomes `transform` times its own. The clip of each run starting among
+    /// them becomes the box round its corners, transformed. Runs don't change otherwise, so a
+    /// mirroring `transform` leaves a culling draw culling the faces it did.
     ///
     /// # Panics
     ///
@@ -472,7 +489,7 @@ mod tests {
         draws.push_sprite(at(7.0), Sprite::default());
         let more = [(8.0, 8), (9.0, 9 | 1 << 32)].map(|(x, id)| (at(x), Sprite::default(), id));
         draws.extend_sprites(more.into_iter());
-        // A draw without its types joins a run of its mesh and shader, as one with them does.
+        // A draw without its types joins a run of its mesh and shader, like one with them does.
         draws.push(triangle, other, at(10.0), green);
         draws.push_draw(at(11.0), &MeshDraw::new(triangle, other, blue), u64::MAX);
         draws.push(triangle, other, at(12.0), red);
@@ -522,10 +539,10 @@ mod tests {
         assert_eq!(draws.ids, [[0; 2]]);
     }
 
-    /// Circles and lines are runs of the engine's quad with their own shaders, which `Shaders` adds
-    /// when first asked, and no circles ask for none. Appended draws go on in order with their IDs,
-    /// the first joining the last run of the same mesh, shader and faces; those appended from keep
-    /// their memory alone.
+    /// Circles and lines are runs of the engine's quad with their own shaders. `Shaders` adds those
+    /// shaders when first asked, and no circles ask for none. Appended draws go on in order with
+    /// their IDs, the first joining the last run of the same mesh, shader and faces. The draws
+    /// appended from keep only their memory.
     #[test]
     fn appended_draws_go_on_after_the_rest() {
         let mut shaders = Shaders::default();
@@ -564,7 +581,7 @@ mod tests {
         assert_eq!([over.transforms.capacity(), over.ids.capacity()], held);
     }
 
-    /// Placing draws moves those alone, across their runs, which stay as they were.
+    /// Placing draws moves only those draws, across their runs, and the runs stay as they were.
     #[test]
     fn placed_draws_go_where_a_transform_takes_them() {
         let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
@@ -614,7 +631,7 @@ mod tests {
         over.push_sprite(at(5.0), Sprite::default());
         draws.append(&mut over);
         assert_eq!(draws.runs[4].clip, Some(clip), "appended with its clip");
-        // Mirrored and doubled, from the second draw to the third: the second run's clip alone.
+        // Mirrored and doubled, from the second draw to the third: only the second run's clip.
         let mirrored = Mat4::from_scale(Vec3::new(-2.0, 2.0, 1.0));
         draws.place(1..3, mirrored);
         let placed = [Vec2::new(-20.0, 0.0), Vec2::new(0.0, 10.0)];

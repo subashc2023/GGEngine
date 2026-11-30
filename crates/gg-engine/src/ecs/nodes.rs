@@ -1,5 +1,7 @@
-//! A model's nodes in a world: the entities spawned under each [`ModelRoot`]. Their IDs mix from
-//! the root's, so its ID gives them wherever it's loaded, made or restored.
+//! A model's nodes in a world: the entities spawned under each [`ModelRoot`].
+//!
+//! Each node's ID is mixed from the root's ID. So the root's ID gives the same node IDs wherever
+//! the root is loaded, made or restored.
 
 use std::sync::Arc;
 
@@ -17,7 +19,7 @@ impl World {
         let nodes = assets.nodes(model).expect(
             "a model spawns into a world that shares the assets of the context that added it",
         );
-        // Drawn until its nodes' IDs are free too, as a prefab's copy's are.
+        // The root's ID is drawn until its nodes' IDs are free too, like a prefab copy's IDs.
         let id = loop {
             let id = self.stream.draw();
             let free = |id| !self.reserved(id);
@@ -38,11 +40,12 @@ impl World {
     }
 
     /// Makes `root`'s nodes those of its [`ModelRoot`]'s model, or takes them away without one.
-    /// Called when a root is loaded, made, or gains or loses a `ModelRoot`, or its model's nodes
+    ///
+    /// Called when a root is loaded or made, gains or loses a `ModelRoot`, or its model's nodes
     /// change from `was`.
     ///
-    /// Nodes that keep their places in the model's hierarchy stay, with what code gave them, but
-    /// take the model's draw and light and, given `was`, its changed transforms. Others are
+    /// Nodes that keep their places in the model's hierarchy stay, with what code gave them. They
+    /// take the model's draw and light and, given `was`, its changed transforms. Other nodes are
     /// spawned again.
     pub(crate) fn fit_nodes(&mut self, root: Entity, was: Option<&Nodes>) {
         let model = self.get::<ModelRoot>(root).map(|&ModelRoot(model)| model);
@@ -92,7 +95,8 @@ impl World {
         }
     }
 
-    /// Runs [`fit_nodes`] on each root of `model`; `was` is its nodes before its file was reread.
+    /// Runs [`fit_nodes`] on each root of `model`. `was` is the model's nodes before its file was
+    /// reread.
     ///
     /// [`fit_nodes`]: Self::fit_nodes
     #[cfg(feature = "dev")]
@@ -105,8 +109,10 @@ impl World {
         }
     }
 
-    /// Gives each model node without a draw its part's. A snapshot leaves out opaque data, draws
-    /// included, so a world restored from a run with other assets needs it.
+    /// Gives each model node without a draw its part's draw.
+    ///
+    /// A world restored from a run with other assets needs this, because a snapshot leaves out
+    /// opaque data, draws included.
     pub(crate) fn redraw_nodes(&mut self) {
         let roots = self.query::<(Entity, &ModelRoot)>();
         let roots: Vec<(Entity, Model)> = roots
@@ -144,8 +150,8 @@ impl World {
         }
     }
 
-    /// Fails with `ecs.model_node` if `entity` is a model's node: tools can't change it or give
-    /// it a child.
+    /// Fails with `ecs.model_node` if `entity` is a model's node, because tools can't change a node
+    /// or give it a child.
     pub(crate) fn not_a_node(&self, entity: Entity) -> Result<()> {
         let Some(&ModelNode(part)) = self.get::<ModelNode>(entity) else {
             return Ok(());
@@ -165,8 +171,10 @@ impl World {
         ))
     }
 
-    /// What the Entities panel and tool API call `entity`: its [`Name`], or for a model node
-    /// without one, its name in the model's file, which follows rereads. `None` if unnamed or dead.
+    /// What the Entities panel and tool API call `entity`.
+    ///
+    /// That is its [`Name`], or for a model node without one, its name in the model's file. The
+    /// name in the file follows rereads. `None` if unnamed or dead.
     pub fn name(&self, entity: Entity) -> Option<&str> {
         if let Some(Name(name)) = self.get::<Name>(entity) {
             return Some(name);
@@ -177,7 +185,8 @@ impl World {
         nodes.parts.get(part as usize)?.name.as_deref()
     }
 
-    /// The root of `entity`'s model, which tools change in its place; `entity` if it's no node.
+    /// The root of `entity`'s model, or `entity` if it's no node. Tools change the root in place
+    /// of a node.
     pub(crate) fn node_root(&self, entity: Entity) -> Entity {
         let mut at = entity;
         while self.get::<ModelNode>(at).is_some() {
@@ -190,9 +199,10 @@ impl World {
     }
 
     /// Spawns `nodes` under `root` (ID `id`), each with an ID mixed from the root's and its place.
-    /// A node whose ID a living entity has, as a scene's entity might, is skipped with those under
-    /// it, warning `ecs.id_taken`. It allocates nothing once the world has spawned as many, as a
-    /// game spawning a model each tick needs.
+    ///
+    /// A node whose ID a living entity has is skipped with the nodes under it, warning
+    /// `ecs.id_taken`. A scene's entity might have such an ID. This allocates nothing once the
+    /// world has spawned as many nodes, because a game spawning a model each tick needs that.
     fn spawn_nodes(&mut self, root: Entity, id: EntityId, nodes: &Nodes) {
         // Each part's node, or `Entity::DEAD` for one that goes without.
         let mut spawned = self.take_list();
@@ -247,8 +257,8 @@ impl World {
     }
 }
 
-/// The ID of node `part` under `root`, mixed from it as a prefab copy's. `None` for the one part
-/// that mixes to zero.
+/// The ID of node `part` under `root`, mixed from `root` like a prefab copy's ID. `None` for the
+/// one part that mixes to zero.
 pub(crate) fn node_id(root: EntityId, part: usize) -> Option<EntityId> {
     id::placed(root, EntityId::new(part as u64 + 1)?)
 }
@@ -282,8 +292,8 @@ mod tests {
             .collect()
     }
 
-    /// A scene saves a root alone; loading respawns its nodes under the same IDs. Saving a node,
-    /// or a root with a child the game gave a node, is refused.
+    /// A scene saves only a root, and loading respawns its nodes under the same IDs. Saving a
+    /// node, or a root with a child the game gave a node, is refused.
     #[test]
     fn a_scene_saves_a_models_root_alone_and_its_load_spawns_the_nodes() {
         let (mut cx, model, root) = spawned();
@@ -320,8 +330,10 @@ mod tests {
         assert_eq!(error.code(), "reflect.read_only", "{error:#}");
     }
 
-    /// Tools give, change and remove a root's model, its nodes following, with exact undo and
-    /// redo, and copy a root with nodes under IDs mixed from the copy's. They can't change a node,
+    /// Tools give, change and remove a root's model, with exact undo and redo, and its nodes
+    /// follow.
+    ///
+    /// Tools copy a root with nodes under IDs mixed from the copy's ID. They can't change a node,
     /// put anything under one, or give an entity a `ModelNode`.
     #[test]
     fn tools_change_a_models_root_and_never_its_nodes() {
@@ -398,7 +410,7 @@ mod tests {
             first,
             "its own again, under their IDs"
         );
-        // Rolled back, as a refused edit is: the same.
+        // Rolled back, like a refused edit: the same result.
         let (_, mut inverse) = apply(world, set).expect("set");
         world.roll_back(&mut inverse).expect("rolled back");
         assert_eq!(node_ids(world, root), first);
@@ -433,7 +445,7 @@ mod tests {
         assert_eq!(after, entities - 5, "the root and its nodes");
         world.undo(&mut inverse).expect("made again");
         assert_eq!(node_ids(world, made).len(), 4);
-        // Unmade with whatever nodes its model has by then, as after its file changed.
+        // Unmade with any nodes its model has by then, like after its file changed.
         #[cfg(feature = "dev")]
         {
             let was = world.assets().nodes(model).expect("added").clone();
@@ -451,7 +463,7 @@ mod tests {
             world.fit_model(model, &world.assets().nodes(model).expect("added").clone());
         }
 
-        // A copy has its own nodes; `copies` names the root alone, as a scene does.
+        // A copy has its own nodes. `copies` names only the root, like a scene does.
         let duplicate = Operation::Duplicate {
             entity: root_id,
             copies: Vec::new(),
@@ -471,7 +483,7 @@ mod tests {
         assert_eq!(world.entity(copy_id), None);
         world.undo(&mut inverse).expect("copied again");
         assert_eq!(node_ids(world, copy), mixed);
-        // Applied again under the IDs it was given, as a replay does, once its undo let them go.
+        // Once its undo let its IDs go, it's applied again under them, like a replay does.
         world.undo(&mut inverse).expect("uncopied");
         world.release(inverse);
         let mut again = duplicate.clone();
@@ -482,13 +494,13 @@ mod tests {
         );
     }
 
-    /// A duplicate's given IDs go to their copies alone: a node copy whose mixed ID is one of them
-    /// draws another, as when the mix is taken.
+    /// A duplicate's given IDs go only to their copies. A node copy whose mixed ID is one of them
+    /// draws another ID, like when the mixed ID is taken.
     #[test]
     fn a_duplicates_given_ids_go_to_their_copies_alone() {
         let (mut cx, _, root) = spawned();
         let world = cx.world_mut();
-        // The root and s under e, q under s: copied breadth-first, the nodes before q.
+        // The root and s are under e, and q under s. Copies go breadth-first, the nodes before q.
         let [e, s, q] = [(); 3].map(|()| world.spawn(Transform::IDENTITY));
         for (child, parent) in [(root, e), (s, e), (q, s)] {
             world.set_parent(child, Some(parent)).expect("no cycle");
@@ -513,8 +525,10 @@ mod tests {
     }
 
     /// As its model changes, nodes keep what code gave them but take the model's draws and changed
-    /// transforms; nodes in other places respawn under the same IDs. Draws a restore left out come
-    /// back, even where code took one; a node code despawned stays gone.
+    /// transforms.
+    ///
+    /// Nodes in other places respawn under the same IDs. Draws a restore left out come back, even
+    /// where code took one. A node code despawned stays gone.
     #[cfg(feature = "dev")]
     #[test]
     fn nodes_fit_their_model_as_it_changes_keeping_what_code_gave_them() {
@@ -555,7 +569,7 @@ mod tests {
         let hidden = world.take::<MeshDraw>(nodes[2].1).expect("alive");
         assert!(hidden.is_some(), "code may take a node's draw away");
         world.despawn(mirror).expect("code may");
-        // As a restore leaves the draws out.
+        // Left out, like a restore leaves the draws out.
         world.take::<MeshDraw>(nodes[1].1).expect("alive");
         world.redraw_nodes();
         let draw = |node: usize| world.get::<MeshDraw>(nodes[node].1).copied();
@@ -578,7 +592,8 @@ mod tests {
         assert_eq!(node_ids(world, root), ids[..2]);
     }
 
-    /// A scene edit moving a model's root moves it alone; its nodes, absent from the file, stay.
+    /// A scene edit moving a model's root moves only the root. Its nodes, absent from the file,
+    /// stay.
     #[cfg(feature = "dev")]
     #[test]
     fn a_scene_edit_leaves_a_models_nodes_alone() {
@@ -600,8 +615,8 @@ mod tests {
         assert_eq!(ids, [Some(root_id)], "{operations:?}");
     }
 
-    /// A node is called by its model name or a `Name` code gives it; an unnamed node, an entity
-    /// with neither and a dead one by nothing.
+    /// A node is called by its model name or a `Name` code gives it. An unnamed node, an entity
+    /// with neither, and a dead entity are called nothing.
     #[test]
     fn a_models_node_is_called_by_its_name_in_the_model() {
         let mut cx = Context::seeded(1);

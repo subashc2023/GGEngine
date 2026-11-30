@@ -1,7 +1,8 @@
-//! The main loop's frame, which windowed and headless runs share: run the ticks the frame's time
-//! owes at a fixed rate whatever the frame rate, update the layers and have them draw their UI,
-//! and hand the frame to the render thread. Also headless runs, which render offscreen, and what a
-//! run reports as it has loaded and as it ends.
+//! The main loop's frame, which windowed and headless runs share.
+//!
+//! A frame runs the ticks its time owes, at a fixed rate at any frame rate. It updates the layers
+//! and has them draw their UI, then hands the frame to the render thread. This module also holds
+//! headless runs, which render offscreen, and what a run reports as it has loaded and as it ends.
 
 use std::mem;
 use std::process::ExitCode;
@@ -34,15 +35,15 @@ use crate::{App, BUILD};
 /// Renders offscreen at 1280 by 720 or `--size`, as fast as the GPU allows, one tick per frame, so
 /// a set number of frames runs as many ticks on any machine.
 ///
-/// `api` serves tools as each frame starts; while it has paused or stopped the simulation with
-/// nothing asked of the frames, each waits up to a tick for a request. The run starts as [`start`]
-/// says and ends at `--frames`, Ctrl+C, or, under `--supervised`, stdin's end. A server's client
-/// (`--connect`) and `--real-time` runs step in real time, frames a tick apart.
+/// `api` serves tools as each frame starts. While `api` has paused or stopped the simulation with
+/// nothing asked of the frames, each frame waits up to a tick for a request. The run starts as
+/// [`start`] says. It ends at `--frames`, Ctrl+C, or, under `--supervised`, stdin's end. A server's
+/// client (`--connect`) and `--real-time` runs step in real time, frames a tick apart.
 ///
-/// Embedded (`--embedded`), it also steps in real time, with no UI, playing sound and keeping the
-/// pipeline cache. Its view fills its image at the size its client asks for. Each frame waits for
-/// the client to take it ([`api::pace`]), and none comes faster than a client's look caps it
-/// ([`api::max_fps`]); until one has it published, frames come a tick apart or more. A layer's exit
+/// Embedded (`--embedded`), the run also steps in real time, with no UI, playing sound and keeping
+/// the pipeline cache. Its view fills its image at the size its client asks for. Each frame waits
+/// for the client to take it ([`api::pace`]). No frame comes faster than a client's look caps it
+/// ([`api::max_fps`]). Until one has it published, frames come a tick apart or more. A layer's exit
 /// while a copy plays stops the copy ([`api::stop_at_exit`]).
 pub(crate) fn run_headless(
     app: &mut App,
@@ -51,12 +52,13 @@ pub(crate) fn run_headless(
     snapshot: Option<Snapshot>,
 ) -> Result<Ran> {
     let embedded = args.embedded;
-    // A client's ticks keep pace with its server's. `--real-time` paces a headless run so, for an
-    // agent watching it play; a peer then waits for the other's inputs, its ticks owed meanwhile.
+    // A client's ticks keep pace with its server's. `--real-time` paces a headless run the same
+    // way, for an agent watching it play. A peer then waits for the other's inputs, and its ticks
+    // are owed meanwhile.
     let real_time = embedded || args.real_time || matches!(args.net, Some(Net::Connect(_)));
     let [mut width, mut height] = args.size.unwrap_or([1280, 720]);
-    // An embedded run keeps the pipeline cache, as a tool restarts it at each change it can't patch
-    // in; the rest keep none (`pipeline_cache`).
+    // An embedded run keeps the pipeline cache, because a tool restarts it at each change it can't
+    // patch in. Other runs keep none (`pipeline_cache`).
     let pipelines = embedded
         .then(|| {
             pipeline_cache::path(app.name, std::env::consts::OS, |name| {
@@ -71,7 +73,7 @@ pub(crate) fn run_headless(
         ..settings(app, args)
     };
     let renderer = Renderer::headless(&settings, width, height)?;
-    // The device holds what it loaded of it.
+    // The device holds what it loaded of the cache.
     drop(cached);
     let mut render = RenderThread::start(renderer)?;
     // An embedded run is the game a tool shows, as the editor plays it, sounds included.
@@ -122,7 +124,7 @@ pub(crate) fn run_headless(
                 debug!("A tool asked the run to end");
                 break;
             }
-            // As `restart::Restart` says: the renderer, the context and egui's state go too.
+            // The renderer, the context and egui's state go too, as `restart::Restart` says.
             #[cfg(feature = "dev")]
             if let Some(restart) = api::take_restart(&mut api) {
                 let _loading = api::loading();
@@ -270,7 +272,7 @@ pub(crate) fn run_headless(
         }
         Ok(())
     });
-    // The last frame ends here; the frame handed over last renders before the run's end is timed.
+    // The last frame ends here. The frame handed over last renders before the run's end is timed.
     cx.perf.finish(clock.since_last(Instant::now()));
     let (renderer, last) = render.stop();
     let rendered = rendered.and_then(|()| {
@@ -299,8 +301,10 @@ pub(crate) fn run_headless(
     ))
 }
 
-/// A headless run's stepper: in real time for a client's, `--real-time` or an embedded run, or
-/// with frames spaced by [`App::headless_step`]; else a tick a frame.
+/// A headless run's stepper.
+///
+/// It steps in real time for a client's, `--real-time` or an embedded run, or with frames spaced by
+/// [`App::headless_step`]. Otherwise it steps a tick a frame.
 fn headless_stepper(app: &App, real_time: bool) -> Stepper {
     match app.headless_step {
         Some(_) => Stepper::default(),
@@ -315,11 +319,12 @@ fn millis(started: Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
 
-/// Runs a server (`--serve`) with no window, GPU or tool API, which looks at frames. Frames come a
-/// tick apart, each taking what clients sent ([`Stack::net_turn`]) and running the ticks owed in
-/// real time ([`Stepper::step`]), until `--frames` frames, Ctrl+C, stdin's end under
-/// `--supervised` or a layer's [`Context::exit`]. Layers load their assets and run ticks, but not
-/// updates, as nothing takes their drawing. The run starts as [`start`] says.
+/// Runs a server (`--serve`) with no window, GPU or tool API, which looks at frames.
+///
+/// Frames come a tick apart. Each takes what clients sent ([`Stack::net_turn`]) and runs the ticks
+/// owed in real time ([`Stepper::step`]). Frames go on until `--frames` frames, Ctrl+C, stdin's end
+/// under `--supervised` or a layer's [`Context::exit`]. Layers load their assets and run ticks, but
+/// not updates, because nothing takes their drawing. The run starts as [`start`] says.
 pub(crate) fn run_server(app: &mut App, args: &Args, snapshot: Option<Snapshot>) -> Result<Ran> {
     let mut cx = Context::of_run(None, app, false);
     let mut clock = Clock::default();
@@ -372,19 +377,20 @@ pub(crate) fn run_server(app: &mut App, args: &Args, snapshot: Option<Snapshot>)
 
 /// Starts the run in `cx`, windowed or not.
 ///
-/// With a `snapshot`, it starts from the snapshot's world at its ticks, not the world the layers
-/// attach, stopped or playing as the snapshot's run was ([`Stack::restore`], given whether a tool
-/// API `serves` the run), and paused if it was (development builds only). Without one, it starts
-/// from the attached world, stopped if `stopped` (`--stopped`) and paused if `paused` (`--paused`).
-/// A project's game the API serves, which can stop, plays a copy of that world, held aside as the
-/// world as edited ([`Stack::play`]).
+/// With a `snapshot`, the run starts from the snapshot's world at its ticks, not the world the
+/// layers attach. It is stopped or playing as the snapshot's run was ([`Stack::restore`], given
+/// whether a tool API `serves` the run). It is paused if the snapshot's run was (development builds
+/// only). Without a snapshot, the run starts from the attached world, stopped if `stopped`
+/// (`--stopped`) and paused if `paused` (`--paused`). A project's game the API serves, which can
+/// stop, plays a copy of that world. That world is held aside as the world as edited
+/// ([`Stack::play`]).
 ///
 /// A development build first scans the assets under the app's root, before the layers load
-/// (`Context::start_assets`), and has a thread watch them if the API serves the run. Then, unless
+/// (`Context::start_assets`). It has a thread watch them if the API serves the run. Then, unless
 /// the run joins a lockstep session, it writes the missing ID files and moves those renames left
-/// behind; a joiner's host alone writes them, and its textures go by its host's names, by path
-/// until the host's world comes. The snapshot's textures are found where the run's database has
-/// their IDs, as after a rename (`Snapshot::follow`).
+/// behind. For a joiner, only its host writes them. A joiner's textures go by its host's names,
+/// and by path until the host's world comes. The snapshot's textures are found where the run's
+/// database has their IDs, as after a rename (`Snapshot::follow`).
 ///
 /// Fails as `Stack::attach` and `Stack::restore` do.
 pub(crate) fn start(
@@ -400,7 +406,7 @@ pub(crate) fn start(
     let mut snapshot = snapshot;
     #[cfg(feature = "dev")]
     {
-        // Hosts or plays alone, rather than joins.
+        // The run hosts or plays alone, rather than joins.
         let own = stack.watches_files();
         cx.start_assets(serves, serves && own);
         if own && let Some(snapshot) = &mut snapshot {
@@ -448,7 +454,7 @@ pub(crate) fn start(
 }
 
 /// The most pixels a side of egui's textures may have: what every supported device takes. Every
-/// window's pass says so alike, as egui remakes its font atlas when the limit changes.
+/// window's pass gives the same limit, because egui remakes its font atlas when the limit changes.
 #[cfg(feature = "dev")]
 pub(crate) const MAX_TEXTURE_SIDE: usize = gg_renderer::MAX_TEXTURE_SIZE as usize;
 
@@ -471,12 +477,13 @@ pub(crate) type Passed = std::convert::Infallible;
 ///
 /// 1. Starts the frame, for Tracy and the frame's measure.
 /// 2. Takes what the session sent ([`Stack::net_turn`]).
-/// 3. Runs the ticks the time owes, as `stepper` steps them: a peer's a little fewer, a client's a
-///    little more or fewer ([`Stack::paced`]), and only those a lockstep peer's inputs have come
-///    for. Each copies where the world's entities are as it starts.
+/// 3. Runs the ticks the time owes, as `stepper` steps them. A peer runs a little fewer, and a
+///    client a little more or fewer ([`Stack::paced`]). It runs only the ticks a lockstep peer's
+///    inputs have come for. Each tick copies where the world's entities are as it starts.
 /// 4. Updates the layers.
-/// 5. Draws the world after them, as far on from where the last tick found it to where it left it
-///    as the frame is past the tick, a client's other players by [`Stack::interpolate`].
+/// 5. Draws the world after them, between where the last tick found it and where it left it, as
+///    far on as the frame is past the tick. A client's other players are drawn by
+///    [`Stack::interpolate`].
 /// 6. Given egui, the dock and egui's input in `ui`, adds the engine's settings (the frame rate
 ///    limits and an embedded game's render scale, [`frame_rate::settings`]) and has the layers
 ///    draw their UI in the dock.
@@ -485,7 +492,7 @@ pub(crate) type Passed = std::convert::Infallible;
 /// half.
 ///
 /// egui allocates here and in [`tessellate`], so frames running its pass allocate. An app that
-/// draws no UI stops running it ([`keeps_egui`]); a build without `dev` runs none.
+/// draws no UI stops running it ([`keeps_egui`]). A build without `dev` runs none.
 pub(crate) fn run_frame(
     stack: &mut Stack,
     cx: &mut Context,
@@ -572,10 +579,12 @@ fn run_ui(_: &mut Stack, _: &mut Context, (never, _): EguiPass<'_>) -> Passed {
     match never {}
 }
 
-/// Whether egui runs from the next frame on, after a pass where `layers_draw` says whether any of
-/// `stack`'s layers draw UI. If none does, the OS frames the windows (`chrome`) and the game's view
-/// isn't in `dock`'s panel, egui would show nothing, so it stops for the run: whether a layer draws
-/// UI is its type's, which never changes.
+/// Whether egui runs from the next frame on.
+///
+/// `layers_draw` says whether any of `stack`'s layers drew UI in the pass. egui would show nothing
+/// if no layer draws UI, the OS frames the windows (`chrome`) and the game's view isn't in `dock`'s
+/// panel. Then egui stops for the run, because whether a layer draws UI is its type's, which never
+/// changes.
 #[cfg(feature = "dev")]
 pub(crate) fn keeps_egui(stack: &Stack, layers_draw: bool, chrome: Chrome, dock: &Dock) -> bool {
     let keeps = layers_draw || chrome != Chrome::Os || dock.is_dockspace();
@@ -607,8 +616,11 @@ impl MainUi {
     }
 }
 
-/// The second half of a main-loop turn, while the frame before renders: tessellates the main
-/// window's UI, taking it and its texture changes from `output`. Returns it and the time taken.
+/// Tessellates the main window's UI: the second half of a main-loop turn, while the frame before
+/// renders.
+///
+/// Takes the UI and its texture changes from `output`. Returns the tessellated UI and the time
+/// taken.
 #[cfg(feature = "dev")]
 pub(crate) fn tessellate(
     egui: &egui::Context,
@@ -626,10 +638,12 @@ pub(crate) fn tessellate(
     (ui, start.elapsed())
 }
 
-/// Takes the renderer back from rendering the frame before, measured with this frame's
-/// `tessellated` time. Gives `cx` the answers to picks that came in meanwhile, replacing the last,
-/// and what was left streaming to the GPU ([`Context::streaming`]), logging `engine.loaded` once
-/// nothing is ([`loaded`]). Returns whether that frame presented: `None` if none was rendering.
+/// Takes the renderer back from rendering the frame before.
+///
+/// The frame is measured with this frame's `tessellated` time. Gives `cx` the answers to picks
+/// that came in meanwhile, replacing the last answers. Also gives `cx` what was left streaming to
+/// the GPU ([`Context::streaming`]), and logs `engine.loaded` once nothing is ([`loaded`]). Returns
+/// whether that frame presented, or `None` if none was rendering.
 pub(crate) fn take_back<R: Render>(
     render: &mut RenderThread<R>,
     cx: &mut Context,
@@ -652,10 +666,11 @@ pub(crate) fn take_back<R: Render>(
     rendered.map(|rendered| rendered.presented).transpose()
 }
 
-/// Logs `engine.loaded` once a run, at the first frame back after the layers attach with nothing
-/// decoding or streaming: milliseconds since the engine `started`, the process's resident memory
-/// and peak, and the GPU's memory in use and budget (`gpu`). Counts the OS or GPU doesn't give are
-/// left out.
+/// Logs `engine.loaded` once a run.
+///
+/// It logs at the first frame back after the layers attach with nothing decoding or streaming. It
+/// logs milliseconds since the engine `started`, the process's resident memory and peak, and the
+/// GPU's memory in use and budget (`gpu`). Counts the OS or GPU doesn't give are left out.
 fn loaded(started: Instant, gpu: Option<MemoryBudget>) {
     let memory = memory::resident();
     info!(
@@ -695,8 +710,8 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
-    /// Starts a frame; returns the time since the last, zero for the first and the first after
-    /// [`Clock::resume`].
+    /// Starts a frame. Returns the time since the last, or zero for the first frame and the first
+    /// after [`Clock::resume`].
     pub(crate) fn start_frame(&mut self) -> Duration {
         let now = Instant::now();
         let dt = self.last.map_or(Duration::ZERO, |last| now - last);
@@ -706,18 +721,18 @@ impl Clock {
     }
 
     /// Has the next frame count from its own start. Call as a pause without frames, such as a
-    /// minimized window, starts and ends; else the layers and frame times see one long frame.
+    /// minimized window, starts and ends. Otherwise the layers and frame times see one long frame.
     pub(crate) fn resume(&mut self) {
         self.last = None;
     }
 
-    /// The time since the first frame started, which is egui's time; zero before it.
+    /// The time since the first frame started, which is egui's time. Zero before it.
     #[cfg(any(feature = "dev", test))]
     fn elapsed(&self) -> Duration {
         self.first.map_or(Duration::ZERO, |first| first.elapsed())
     }
 
-    /// The time from the last frame's start to `at`; zero before the first frame.
+    /// The time from the last frame's start to `at`. Zero before the first frame.
     pub(crate) fn since_last(&self, at: Instant) -> Duration {
         self.last
             .map_or(Duration::ZERO, |last| at.saturating_duration_since(last))
@@ -728,8 +743,8 @@ impl Clock {
 /// real time instead of dragging the frame rate down.
 const MOST_TICKS: u64 = 8;
 
-/// Turns frames' time into as many ticks as it owes, so the simulation steps at its fixed rate
-/// whatever the frame rate; or, paused or stopped, as the tool API asks.
+/// Turns frames' time into as many ticks as it owes, so the simulation steps at its fixed rate at
+/// any frame rate. Paused or stopped, it steps as the tool API asks.
 #[derive(Default)]
 pub(crate) struct Stepper {
     /// The time not yet simulated: less than a tick, between frames.
@@ -777,8 +792,10 @@ impl Stepper {
         self.restored = true;
     }
 
-    /// Numbers the ticks on from `ticks`, a world that replaced the world mid-run: a joiner's
-    /// giving way to its host's, or the world as edited returning at `stop`. Owes no time.
+    /// Numbers the ticks on from `ticks`, those of a world that replaced the world mid-run.
+    ///
+    /// That happens when a joiner's world gives way to its host's, or the world as edited returns
+    /// at `stop`. Owes no time.
     pub(crate) fn jump_to(&mut self, ticks: u64) {
         self.ticks = ticks;
         self.owed = Duration::ZERO;
@@ -799,18 +816,18 @@ impl Stepper {
     /// Runs through `tick` the ticks a frame `dt` after the last owes, numbered on from the last.
     /// Returns how many ran.
     ///
-    /// - Normally, one per whole tick owed, at most [`MOST_TICKS`], and none more once `took`
-    ///   (the frame's ticks' time so far) exceeds the time they've simulated, so a slow simulation
-    ///   slows down instead of catching up every frame. Whole ticks not run are dropped; the
-    ///   fraction carries to the next frame.
+    /// - Normally, one per whole tick owed, at most [`MOST_TICKS`]. None more run once `took` (the
+    ///   frame's ticks' time so far) exceeds the time they've simulated. So a slow simulation slows
+    ///   down instead of catching up every frame. Whole ticks not run are dropped, and the fraction
+    ///   carries to the next frame.
     /// - In lockstep, exactly one.
-    /// - Paused, the steps asked for, whatever the time, as many as their time allows; the rest
+    /// - Paused, the steps asked for at any frame time, as many as their time allows. The rest
     ///   wait for the next frame.
     /// - If `tick` returns `false` (waiting for a lockstep peer's inputs), the frame's ticks stop
     ///   and those owed stay owed, up to [`MOST_TICKS`].
     /// - Stopped, none, owing and dropping none.
-    /// - None numbered from the barrier [`stop_before`](Self::stop_before) sets on; those it holds
-    ///   back stay owed.
+    /// - None numbered from the barrier [`stop_before`](Self::stop_before) sets on. Ticks the
+    ///   barrier holds back stay owed.
     pub(crate) fn step(
         &mut self,
         dt: Duration,
@@ -859,9 +876,11 @@ impl Stepper {
         ran
     }
 
-    /// How far the frame is past its last tick, from 0 to less than 1 of a tick; the world draws
-    /// that far on from where the tick found it to where it left it. 1 in lockstep, and while
-    /// paused or stopped, so a frame draws the world as its tick left it or the tool API reads it.
+    /// How far the frame is past its last tick, from 0 to less than 1 of a tick.
+    ///
+    /// The world draws that far on from where the tick found it to where it left it. It is 1 in
+    /// lockstep, and while paused or stopped, so a frame draws the world as its tick left it or the
+    /// tool API reads it.
     fn alpha(&self) -> f32 {
         if self.lockstep || self.paused || self.stopped {
             return 1.0;
@@ -871,8 +890,8 @@ impl Stepper {
     }
 
     /// The simulation's time in seconds as a frame draws the world `alpha` of the way through the
-    /// latest tick; 0 before any. It goes by the world's ticks, so it stops with the simulation and
-    /// a replay's frames draw at their run's times.
+    /// latest tick. It is 0 before any tick. It goes by the world's ticks, so it stops with the
+    /// simulation and a replay's frames draw at their run's times.
     fn time(&self, alpha: f32) -> f32 {
         let ticks = (self.ticks as f64 - 1.0 + f64::from(alpha)).max(0.0);
         (ticks * Tick::DT.as_secs_f64()) as f32
@@ -912,7 +931,7 @@ impl Stepper {
         self.steps
     }
 
-    /// Has frames run no tick numbered `until` or later, until it's changed; `None` lifts it.
+    /// Has frames run no tick numbered `until` or later, until it's changed. `None` lifts it.
     #[cfg(feature = "dev")]
     pub(crate) fn stop_before(&mut self, until: Option<u64>) {
         self.barrier = until;
@@ -928,7 +947,7 @@ impl Stepper {
     }
 
     /// Runs the simulation again after [`stop`](Self::stop) (the tool API's `play`): in real time,
-    /// or paused if it was, the first frame owing only its own time.
+    /// or paused if it was. The first frame owes only its own time.
     #[cfg(feature = "dev")]
     pub(crate) fn play(&mut self) {
         self.stopped = false;
@@ -979,7 +998,7 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
 /// What a run did, reported when it ends.
 pub(crate) struct Ran {
     frames: u64,
-    /// The ticks run, in whichever world; past a snapshot's, if restored from one.
+    /// The ticks run, in whichever world. Counted past a snapshot's, if restored from one.
     ticks: u64,
     /// The whole ticks the frames' time held that they didn't run: how far the simulation fell
     /// behind.
@@ -989,8 +1008,8 @@ pub(crate) struct Ran {
     validation: Option<Validation>,
     gpu: Option<String>,
     gpu_memory: Option<u64>,
-    /// Whether its windows presented at the display's refresh rate as it ended, which the title
-    /// bar's settings switch.
+    /// Whether its windows presented at the display's refresh rate as it ended. The title bar's
+    /// settings switch it.
     vsync: bool,
     /// What the frames' arenas held as the run ended, and the most a frame took.
     arenas: Arenas,
@@ -1006,9 +1025,11 @@ pub(crate) struct Ran {
 
 impl Ran {
     /// Shuts the renderer down, if any (a server has none), after reading the GPU's memory in use
-    /// and the frames' arenas, so validation's reports on the way, such as objects left
-    /// undestroyed, count too. `stopping` is when the run began to end, after its last frame
-    /// rendered; `perf` is what it measured of its frames, the last finished.
+    /// and the frames' arenas.
+    ///
+    /// So validation's reports on the way count too, such as objects left undestroyed. `stopping`
+    /// is when the run began to end, after its last frame rendered. `perf` is what it measured of
+    /// its frames, the last one finished.
     pub(crate) fn finish(
         renderer: Option<Renderer>,
         frames: u64,
@@ -1047,9 +1068,10 @@ impl Ran {
         }
     }
 
-    /// Logs `engine.perf` (times in milliseconds) first, so a run that fails validation, or
-    /// `failed` through [`Context::fail`] (which logged why), has it too; then how the run ended.
-    /// `started` is when the engine started.
+    /// Logs `engine.perf` (times in milliseconds), then how the run ended.
+    ///
+    /// `engine.perf` comes first, so a run that fails validation has it too. So does a run that
+    /// `failed` through [`Context::fail`], which logged why. `started` is when the engine started.
     pub(crate) fn report(self, started: Instant, args: &Args, failed: bool) -> ExitCode {
         let perf = &self.perf;
         info!(
@@ -1135,7 +1157,7 @@ impl Ran {
         ExitCode::SUCCESS
     }
 
-    /// Whether the run ran under Vulkan's validation layer; a server's didn't.
+    /// Whether the run ran under Vulkan's validation layer. A server's didn't.
     fn validated(&self) -> bool {
         self.validation.as_ref().is_some_and(Validation::enabled)
     }
@@ -1186,9 +1208,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Spawns two sprites as it attaches: the slider, at x 0, moving 1 in x each tick, and the
-    /// jumper, at x 10, jumping 90 at tick 3 and resetting its interpolation; and spawns one at x 5
-    /// at tick 2. Each has its own z, so they draw in that order.
+    /// Spawns two sprites as it attaches, and one at x 5 at tick 2.
+    ///
+    /// - The slider starts at x 0 and moves 1 in x each tick.
+    /// - The jumper starts at x 10, jumps 90 at tick 3 and resets its interpolation.
+    ///
+    /// Each has its own z, so they draw in that order.
     #[derive(Default)]
     struct Slider {
         slider: Option<Entity>,
@@ -1233,7 +1258,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Runs a frame of a 640 by 360 view; returns what it drew.
+    /// Runs a frame of a 640 by 360 view. Returns what it drew.
     fn drawn(stack: &mut Stack, cx: &mut Context, dt: Duration, stepper: &mut Stepper) -> Draws {
         assert!(run_frame(stack, cx, dt, stepper, None).is_none());
         let mut frame = render_thread::Extracted::default();
@@ -1374,8 +1399,8 @@ pub(crate) mod tests {
         assert_eq!(stepper.dropped, 2 * (MOST_TICKS - 1));
     }
 
-    /// A tick waiting for a lockstep peer stops the frame's ticks; time owed stays owed up to 8
-    /// ticks, drawn as the last tick left the world.
+    /// A tick waiting for a lockstep peer stops the frame's ticks. Time owed stays owed up to 8
+    /// ticks, and the frame draws the world as the last tick left it.
     #[test]
     fn ticks_waiting_for_a_peer_stay_owed() {
         let mut stepper = Stepper::default();
@@ -1392,8 +1417,8 @@ pub(crate) mod tests {
         assert_eq!((stepper.ticks, stepper.dropped), (2 + MOST_TICKS, 0));
     }
 
-    /// A barrier, as a held `input` sets, stops a frame's ticks before it; those held back stay
-    /// owed, none dropped, and run once it lifts.
+    /// A barrier, like the one a held `input` sets, stops a frame's ticks before it. Ticks held
+    /// back stay owed, none dropped, and run once the barrier lifts.
     #[cfg(feature = "dev")]
     #[test]
     fn ticks_held_back_by_a_barrier_stay_owed() {
@@ -1488,8 +1513,9 @@ pub(crate) mod tests {
     }
 
     /// A development build's run scans the assets under its root as it starts, before its layers
-    /// load. One serving the tool API writes the missing ID files; one that doesn't, or joins a
-    /// lockstep session whose host writes them, writes none and warns of each asset without one.
+    /// load. A run serving the tool API writes the missing ID files. A run that doesn't, or that
+    /// joins a lockstep session whose host writes them, writes none and warns of each asset without
+    /// one.
     #[cfg(feature = "dev")]
     #[test]
     fn a_run_writes_missing_id_files_as_it_starts_only_if_it_serves_the_api() {
@@ -1508,7 +1534,7 @@ pub(crate) mod tests {
         std::fs::write(scratch.0.join("a.png"), "").expect("an asset");
         let meta = scratch.0.join("a.png.meta");
         let logged = crate::testing::logged();
-        // Whether the run serves the API and whether it joins; the writing case is last.
+        // Whether the run serves the API and whether it joins. The writing case is last.
         for (serves, joins) in [(false, false), (true, true), (true, false)] {
             let found = Rc::new(Cell::new(None));
             let mut stack = Stack::default();
@@ -1612,7 +1638,7 @@ pub(crate) mod tests {
         let mut clock = Clock::default();
         let mut stepper = Stepper::default();
         stepper.stop();
-        // One frame notes the cells coming and prepares them, the next brings them in.
+        // One frame notes the cells coming and prepares them. The next frame brings them in.
         for _ in 0..2 {
             let (cx, clock, stepper) = (&mut cx, &mut clock, &mut stepper);
             let dt = clock.start_frame();
@@ -1711,9 +1737,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The view sees from the default without a camera; through the world's camera in frames where
-    /// no layer sets a viewpoint; and from a layer's viewpoint in the frame it sets it, that frame
-    /// alone.
+    /// The view sees from the default, the world's camera or a layer's viewpoint.
+    ///
+    /// - Without a camera, it sees from the default.
+    /// - In frames where no layer sets a viewpoint, it sees through the world's camera.
+    /// - In the frame a layer sets its viewpoint, it sees from that viewpoint, only in that frame.
     #[test]
     fn the_view_sees_from_a_layers_viewpoint_for_its_frame_and_else_through_the_worlds_camera() {
         let viewport = Viewport {
@@ -1743,9 +1771,11 @@ pub(crate) mod tests {
     }
 
     /// Frames between ticks draw the world part way from where the latest tick found it to where it
-    /// left it. Pinned for frames a quarter tick apart and two and a half (two or three ticks). A
-    /// frame before the first tick draws the world as attached; an entity reset or spawned at a
-    /// tick draws where it left them.
+    /// left it.
+    ///
+    /// The test pins frames a quarter tick apart, and frames two and a half ticks apart (two or
+    /// three ticks). A frame before the first tick draws the world as attached. An entity reset or
+    /// spawned at a tick draws where the tick left it.
     #[test]
     fn frames_draw_between_the_ticks_around_them() {
         let mut stack = Stack::default();
@@ -1764,7 +1794,7 @@ pub(crate) mod tests {
         for (frame, (dt, alpha)) in (1..).zip(dts.zip(alphas)) {
             let draws = drawn(&mut stack, &mut cx, dt, &mut stepper);
             // Each tick moves the slider 1. Frames 2.5 ticks apart run two or three, fewer on a
-            // stalled machine; the stepper counts.
+            // stalled machine. The stepper counts.
             let slider = match stepper.ticks {
                 0 => 0.0,
                 ticks => (ticks - 1) as f32 + alpha,

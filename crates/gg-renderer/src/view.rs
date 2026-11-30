@@ -17,9 +17,11 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/view.spv"));
 static OUTLINE_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/outline.spv"));
 static DISTANCES_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/outline_distances.spv"));
 
-/// The widest an [`Outline`]'s band is, in pixels; the glow reaches as far again. Each pixel looks
-/// `2 * MAX_OUTLINE + 1` pixels along its row and column, so the cost grows with the width, not its
-/// square. The distances' shader holds [`MAX_REACH`] pixels of a row in groupshared memory.
+/// The widest an [`Outline`]'s band is, in pixels.
+///
+/// The glow reaches as far again. Each pixel looks `2 * MAX_OUTLINE + 1` pixels along its row and
+/// column, so the cost grows with the width, not its square. The distances' shader holds
+/// [`MAX_REACH`] pixels of a row in groupshared memory.
 const MAX_OUTLINE: f32 = 8.0;
 
 /// The most a pixel looks along a row for the outline's IDs, for a band of [`MAX_OUTLINE`]:
@@ -33,9 +35,9 @@ const GROUP_Y: u32 = 4;
 
 /// Shows the game's view where the main window's UI paints it, as an egui `PaintCallback`.
 ///
-/// It's at the callback's rect's top left, the view's size, clipped as the UI clips the callback,
-/// in the UI's order. So the view can be a panel among the UI's, under some and over others, rather
-/// than at [`RenderData::viewport`]'s origin under the whole UI.
+/// The view sits at the callback's rect's top left, at the view's size. It is clipped like the UI
+/// clips the callback, and drawn in the UI's order. So the view can be a panel among the UI's,
+/// under some and over others, rather than at [`RenderData::viewport`]'s origin under the whole UI.
 ///
 /// [`RenderData::viewport`]: crate::RenderData::viewport
 #[derive(Debug)]
@@ -44,19 +46,19 @@ pub struct ViewCallback;
 /// An outline round what the game's view shows of a set of IDs' draws, such as an entity's and its
 /// descendants'.
 ///
-/// It's drawn into the view so it shows wherever the view does, and as it's read back. It rings the
-/// shape their pixels on top make together, inside it too where another ID's draw covers part, but
-/// not what's hidden. A solid band `width` pixels past their edge, its outer edge smoothed, then a
-/// glow fading over as far again.
+/// It's drawn into the view, so it shows wherever the view does, and as the view is read back. It
+/// rings the shape that the IDs' pixels on top make together. It rings inside that shape too, where
+/// another ID's draw covers part, but not what's hidden. It is a solid band `width` pixels past
+/// their edge, with its outer edge smoothed, then a glow fading over as far again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Outline<'a> {
-    /// Sorted, without 0 (draws of no entity) or repeats. None outlines nothing. The renderer
-    /// searches them as they are and checks them only in debug builds.
+    /// Sorted, without 0 (draws of no entity) or repeats. An empty slice outlines nothing. The
+    /// renderer searches them as they are and checks them only in debug builds.
     pub ids: &'a [u64],
-    /// The band's color, in linear RGBA, alpha not premultiplied. The glow's is the same at up to
-    /// half the alpha.
+    /// The band's color, in linear RGBA, alpha not premultiplied. The glow's color is the same at
+    /// up to half the alpha.
     pub color: Vec4,
-    /// The band's width, in the view's pixels: at most 8, wider drawing 8. 0 or less, or NaN,
+    /// The band's width, in the view's pixels: at most 8. A wider band draws 8. 0 or less, or NaN,
     /// outlines nothing. The glow reaches as far again.
     pub width: f32,
 }
@@ -94,8 +96,10 @@ impl ViewPass {
         Ok(Self { pipeline })
     }
 
-    /// Draws the view's image, whose index [`Pass::sampled`] gave this pass, into `viewport` of the
-    /// pass's target, at the image's size, within `clip` of the target if given.
+    /// Draws the view's image into `viewport` of the pass's target, at the image's size.
+    ///
+    /// [`Pass::sampled`] gave this pass the image's index. If `clip` is given, the draw stays
+    /// within `clip` of the target.
     ///
     /// # Panics
     ///
@@ -109,7 +113,7 @@ impl ViewPass {
         clip: Option<Viewport>,
     ) {
         pass.set_viewport(viewport.origin, viewport.size);
-        // After the viewport, which sets the scissor to itself.
+        // After the viewport, because setting the viewport sets the scissor to it.
         if let Some(clip) = clip {
             pass.set_scissor(clip.origin, clip.size);
         }
@@ -124,8 +128,10 @@ impl ViewPass {
 }
 
 /// Draws an outline into the view's image, of [`ColorImage::FORMAT`], from the IDs its draws wrote
-/// beside it: a pass finds how far along its row each pixel is from the nearest of the outline's
-/// IDs, then a pass draws.
+/// beside it.
+///
+/// One pass finds how far along its row each pixel is from the nearest of the outline's IDs. A
+/// second pass then draws.
 pub(crate) struct OutlinePass {
     distances: ComputePipeline,
     pipeline: Pipeline,
@@ -237,8 +243,10 @@ impl OutlinePass {
     }
 }
 
-/// How far along a row the outline looks for its IDs, in pixels, for a band `width` wide: as far as
-/// its glow reaches, and one more, so the distances' end isn't an edge of the outline.
+/// How far along a row the outline looks for its IDs, in pixels, for a band `width` wide.
+///
+/// It looks as far as its glow reaches, plus one pixel, so the distances' end isn't an edge of the
+/// outline.
 fn reach(width: f32) -> u32 {
     let reach = (2.0 * width).ceil() as u32 + 1;
     debug_assert!(
@@ -263,8 +271,8 @@ struct ViewPush {
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct DistancePush {
-    /// The IDs' address, each uploaded as little-endian halves, low first, as the view's IDs hold
-    /// them.
+    /// The IDs' address. Each ID is uploaded as little-endian halves, low first, like the view's
+    /// IDs hold them.
     list: u64,
     size: [u32; 2],
     /// The view's IDs' index among the bindless set's textures, and the distances' among its

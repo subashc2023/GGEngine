@@ -1,34 +1,43 @@
-//! Steady-state frames of an app whose layers draw no development UI (egui's allocates) allocate
-//! nothing, on any thread.
+//! Steady-state frames allocate nothing, on any thread, in an app whose layers draw no development
+//! UI (egui's allocates).
 //!
-//! The app draws what games draw: sprites, circles, meshes, glTF models and a skinned Fox; a
-//! turning hierarchy and wrapping drifters whose ticks despawn and spawn entities; colliders'
-//! outlines; text, also on the canvas; a UI from its file, laid out again each frame, with input
-//! that changes nothing, and a second one with a list scrolled and a drop-down open; particles;
-//! and an outline. A camera that a pivot carries round sees it under an environment with every
+//! The app draws what games draw:
+//!
+//! - Sprites, circles, meshes, glTF models and a skinned Fox.
+//! - A turning hierarchy, and wrapping drifters whose ticks despawn and spawn entities.
+//! - Colliders' outlines.
+//! - Text, also on the canvas.
+//! - A UI from its file, laid out again each frame, with input that changes nothing.
+//! - A second UI with a list scrolled and a drop-down open.
+//! - Particles, and an outline.
+//!
+//! A pivot carries a camera round. The camera sees the scene under an environment with every
 //! effect on: temporal antialiasing, bloom, grade, ambient occlusion, fog, reflections, adapting
-//! exposure, depth of field, motion blur, lens, and an atmosphere whose sun the ticks raise, its
-//! light prefiltered again each degree. Then the environment switches to SMAA, and frames are
-//! counted again once the switch has settled.
+//! exposure, depth of field, motion blur, lens, and an atmosphere. The ticks raise the
+//! atmosphere's sun, and its light is prefiltered again each degree. Then the environment switches
+//! to SMAA, and frames are counted again once the switch has settled.
 //!
-//! The run is the engine's main loop headless, without the tool API (development runs' watchers of
-//! the assets' files allocate as they look), three fifths of a tick per frame so frames draw
-//! between ticks. Counting starts after the first frames, by which every image the attach added has
-//! decoded off the main thread and streamed to the GPU.
+//! The run is the engine's main loop, headless and without the tool API. Development runs'
+//! watchers of the assets' files allocate as they look. Each frame steps three fifths of a tick, so
+//! frames draw between ticks. Counting starts after the first frames. By then every image the
+//! attach added has decoded off the main thread and streamed to the GPU.
 //!
 //! Every frame picks at the view's middle, as the frame before had it, and outside the view.
-//! Headless, each answer comes back in the frame it's due: four frames after the ask, two for the
-//! pick outside, which finds nothing.
+//! Headless, each answer comes back in the frame it's due: four frames after the ask, or two for
+//! the pick outside. The pick outside finds nothing.
 //!
-//! It runs in one process with a main of its own, so no other test's threads run beside it. It
-//! counts every allocation through Rust's allocator, on any thread; the Vulkan loader, driver,
-//! validation layer and VMA go uncounted. It needs a GPU like the GPU tests; `GG_SKIP_GPU_TESTS`
-//! skips it. `--windowed` runs the app in a window, for hand checks of frames the mouse moves and
-//! clicks over: `cargo test -p gg-engine --test frames -- --windowed`, without `dev` (its watcher
-//! of the assets' files allocates) and with no gamepad connected (gilrs allocates).
+//! The test runs in one process with a main of its own, so no other test's threads run beside it.
+//! It counts every allocation through Rust's allocator, on any thread. The Vulkan loader, driver,
+//! validation layer and VMA go uncounted. It needs a GPU like the GPU tests, and
+//! `GG_SKIP_GPU_TESTS` skips it.
+//!
+//! `--windowed` runs the app in a window, for hand checks of frames the mouse moves and clicks
+//! over: `cargo test -p gg-engine --test frames -- --windowed`. Run it without `dev`, because its
+//! watcher of the assets' files allocates. Run it with no gamepad connected, because gilrs
+//! allocates.
 
-// For the allocator that counts, in `common`, and for setting the environment; see the SAFETY
-// comments.
+// Unsafe code is for the allocator that counts, in `common`, and for setting the environment. See
+// the SAFETY comments.
 #![allow(unsafe_code)]
 
 mod common;
@@ -60,16 +69,16 @@ use crate::common::Counted;
 
 /// Seeds the world's IDs, so every run draws its entities in one order.
 const SEED: u64 = 0x5eed_f2a3;
-/// Frames run before counting: a run's first frames size what the engine and the app keep. Three
-/// periods of what the ticks move, and many turns of every pool.
+/// Frames run before counting. A run's first frames size what the engine and the app keep. These
+/// cover three periods of what the ticks move, and many turns of every pool.
 const WARM_UP: u64 = 320;
 /// Frames counted: more than a period of every motion.
 const COUNTED: u64 = 160;
-/// Frames run after the switch to SMAA before counting again, as its first frame makes its passes
-/// and images; then those counted.
+/// Frames run after the switch to SMAA before counting again, because SMAA's first frame makes its
+/// passes and images. Then the frames counted after the switch.
 const SMAA_WARM_UP: u64 = 32;
 const SMAA_COUNTED: u64 = 64;
-/// Every frame the app runs, the last after the last counted.
+/// Every frame the app runs. The last frame comes after the last counted.
 const FRAMES: u64 = WARM_UP + COUNTED + SMAA_WARM_UP + SMAA_COUNTED + 1;
 /// Ticks a drifter takes to return to its start, the parent to turn round, and the camera to go
 /// round.
@@ -77,24 +86,27 @@ const PERIOD: u64 = 64;
 const DRIFTERS: usize = 2_000;
 /// The drifters' field, around the origin.
 const FIELD: Vec2 = Vec2::new(16.0, 9.0);
-/// A pool of sprites with colliders and their children; each tick replaces the oldest `REPLACED`,
-/// as a game's bullets and particles come and go.
+/// A pool of sprites with colliders and their children. Each tick replaces the oldest `REPLACED`,
+/// like a game's bullets and particles come and go.
 const SUBTREES: usize = 256;
 const REPLACED: usize = 16;
-/// A pool of model copies; each tick replaces the oldest.
+/// A pool of model copies. Each tick replaces the oldest.
 const COPIES: usize = 8;
 /// Frames whose picks the app keeps: more than an answer takes to come back.
 const ASKED: usize = 8;
-/// Ticks the sun takes to rise a degree, past which its light is prefiltered again: a few times in
-/// the frames counted, as prefiltering is slow on lavapipe.
+/// Ticks the sun takes to rise a degree. Past each degree, its light is prefiltered again. That
+/// happens only a few times in the frames counted, because prefiltering is slow on lavapipe.
 const SUN_TICKS: u64 = 16;
-/// A headless run's view, in pixels: small, as allocations are alike at any size, and lavapipe
-/// drew 1280 by 720 on CI's two CPUs in about 820 ms a frame, which made this the longest test.
+/// A headless run's view, in pixels. It is small because allocations are alike at any size.
+/// lavapipe drew 1280 by 720 on CI's two CPUs in about 820 ms a frame, which made this the
+/// longest test.
 const SIZE: [u32; 2] = [320, 180];
 
-/// Answers that came back: to picks at the view's middle, those that found an entity and those
-/// that found none; to picks outside the view, which find none; and those in the wrong frame or
-/// finding an entity outside the view.
+/// Answers that came back:
+///
+/// - To picks at the view's middle: those that found an entity, and those that found none.
+/// - To picks outside the view, which find none.
+/// - Answers in the wrong frame, or finding an entity outside the view.
 static FOUND: AtomicU64 = AtomicU64::new(0);
 static MISSED: AtomicU64 = AtomicU64::new(0);
 static OUTSIDE: AtomicU64 = AtomicU64::new(0);
@@ -103,8 +115,8 @@ static ASTRAY: AtomicU64 = AtomicU64::new(0);
 /// What the counted frames allocated: antialiased temporally, then by SMAA.
 static ALLOCATED: Mutex<[Option<Counted>; 2]> = Mutex::new([None, None]);
 
-/// A drifter: where it starts, how far it goes a tick (a whole number of fields in `PERIOD` ticks,
-/// so it's back each period), and its z.
+/// A drifter: where it starts, how far it goes a tick, and its z. It goes a whole number of fields
+/// in `PERIOD` ticks, so it's back each period.
 #[derive(Clone, Component)]
 struct Drifter {
     start: Vec2,
@@ -157,8 +169,8 @@ struct Assets {
     font: Font,
     /// In the view's bottom left corner.
     ui: GameUi,
-    /// Another UI of the same file, over it, its list scrolled to its last button and its
-    /// drop-down's options open.
+    /// Another UI of the same file, over the first. Its list is scrolled to its last button, and
+    /// its drop-down's options are open.
     open: GameUi,
 }
 
@@ -181,12 +193,12 @@ struct Scene {
     /// The drifters that wrapped at a tick: empty between ticks.
     wrapped: Mutex<Vec<Entity>>,
     actions: Actions<Act>,
-    /// What the actions did since the last tick, as a game's commands: plain data the tick
-    /// applies, here by forgetting.
+    /// What the actions did since the last tick, like a game's commands: plain data the tick
+    /// applies. Here the tick applies it by forgetting.
     commands: Vec<Change<Act>>,
     frames: u64,
-    /// Tickets of the last frames' picks, by frame number modulo `ASKED`: at the view's middle,
-    /// then outside it.
+    /// Tickets of the last frames' picks, by frame number modulo `ASKED`. Each holds the pick at
+    /// the view's middle, then the pick outside it.
     asked: [Option<[Pick; 2]>; ASKED],
     /// Written again in its memory each frame.
     text: String,
@@ -206,8 +218,8 @@ impl Scene {
         self.assets.as_ref().expect("attached")
     }
 
-    /// Spawns the pool's newest subtree: a sprite with a box collider and a sprite child, or in
-    /// every eighth `slot` a circle child with a circle collider, disc and ring by turns.
+    /// Spawns the pool's newest subtree: a sprite with a box collider and a sprite child. In every
+    /// eighth `slot`, the child is a circle with a circle collider instead, disc and ring by turns.
     fn spawn_subtree(&mut self, world: &mut World, slot: usize) {
         let assets = self.assets.as_ref().expect("attached");
         let at = Transform {
@@ -282,7 +294,7 @@ impl Layer for Scene {
             repeat: false,
         };
         assert_eq!(open.event(cx, &enter), None, "opened");
-        // The open options take the down arrow, lighting the second; the focus stays.
+        // The open options take the down arrow and light the second option. The focus stays.
         let down = Event::Key {
             key: Key::ArrowDown,
             pressed: true,
@@ -379,9 +391,9 @@ impl Layer for Scene {
         ));
         world.set_parent(camera, Some(pivot)).expect("both alive");
         self.pivot = Some(pivot);
-        // Every effect on, each in passes of its own: the grade bakes its table each frame, the
-        // occlusion needs the atmosphere as a sky, reflections trace the view's depth against the
-        // colors each frame keeps for the next, and exposure is metered and read back each frame.
+        // Every effect is on, each in passes of its own. The grade bakes its table each frame. The
+        // occlusion needs the atmosphere as a sky. Reflections trace the view's depth against the
+        // colors each frame keeps for the next. Exposure is metered and read back each frame.
         self.environment = Some(world.spawn(Environment {
             adaptation: Some(Adaptation::default()),
             sky: Sky::Atmosphere(Atmosphere::default()),
@@ -486,7 +498,8 @@ impl Layer for Scene {
         let assets = self.assets();
         let (quad, opaque) = (assets.quad, assets.opaque);
         let cell = assets.sheet.sprite([1, 0], [1, 1]);
-        // Away from the view's middle, where these entity-less draws would hide what picks find.
+        // These entity-less draws stay away from the view's middle, where they'd hide what picks
+        // find.
         let below = Mat4::from_translation(Vec3::new(0.0, -5.0, 0.0));
         cx.draw(quad, opaque, below, Vec4::new(0.5, 0.5, 0.5, 1.0));
         let (left, right) = (Vec3::new(-2.0, -5.0, 0.0), Vec3::new(2.0, -5.0, 0.0));
@@ -511,7 +524,7 @@ impl Layer for Scene {
         };
         let corner = Mat4::from_translation(Vec3::new(-6.0, -6.0, 0.0));
         cx.draw_text(corner, &self.text, &style);
-        // Away from the view's middle; the cursor is found too, as a menu finds what it's over.
+        // Away from the view's middle. The cursor is found too, like a menu finds what it's over.
         let mut canvas = cx.canvas([Align::End, Align::Start]);
         let backing = Mat4::from_translation(Vec3::new(-200.0, -80.0, 0.0))
             * Mat4::from_scale(Vec3::new(360.0, 120.0, 1.0));
@@ -529,7 +542,8 @@ impl Layer for Scene {
         canvas.draw_text(inset, &self.text, &on_canvas);
         let _ = canvas.cursor();
         // Shape and lay out the UI's text again: a title set to what it says, and keys that change
-        // nothing (a letter the text field takes no text for, a step down from the last field).
+        // nothing. The keys are a letter the text field takes no text for, and a step down from
+        // the last field.
         let ui = self.assets().ui;
         ui.set_text(cx, "frame", &self.text).expect("a text");
         ui.set_text(cx, "title", "CORNER").expect("a text");
@@ -563,8 +577,8 @@ impl Layer for Scene {
             };
             counted.fetch_add(1, Ordering::Relaxed);
         }
-        // The view's middle as the last frame had it (a headless run's at first), and a point left
-        // of the window.
+        // The view's middle as the last frame had it, or a headless run's at first. Also a point
+        // left of the window.
         let middle = cx
             .view()
             .map_or(SIZE.map(|side| f64::from(side) / 2.0), |view| {
@@ -614,8 +628,8 @@ fn write_png(path: &Path, size: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 4]) {
     written.expect("the PNG's pixels are written");
 }
 
-/// Writes the app's assets to `dir`: a checker, a sheet of 2 by 2 cells, and two quad models
-/// sharing a buffer and the checker. The pair is an opaque, double-sided, textured quad and a
+/// Writes the app's assets to `dir`: a checker, a sheet of 2 by 2 cells, and two quad models. The
+/// models share a buffer and the checker. The pair is an opaque, double-sided, textured quad and a
 /// blended one; the plain model is opaque.
 fn write_assets(dir: &Path) {
     fs::create_dir_all(dir).expect("the test's directory is made");
@@ -682,7 +696,7 @@ fn write_assets(dir: &Path) {
 }
 
 /// A UI in the view's bottom left corner, away from its middle, where the picks look. Its list has
-/// more buttons than it shows, and its text field is focused, its caret and text drawn.
+/// more buttons than it shows. Its text field is focused, with its caret and text drawn.
 const CORNER: &str = r#"(
     focus: "typed",
     nodes: [
@@ -754,9 +768,10 @@ fn main() {
         return;
     }
     // Overlays such as Steam's and OBS's load into every instance as implicit layers and can add
-    // validation errors. The loader warns of each layer it disables, a general message that
-    // `RUST_LOG` quiets by naming that target alone, so the rest keeps the default filter: an
-    // environment's could log, and so allocate, as the frames run (trace level logs every event).
+    // validation errors. The loader warns of each layer it disables, in a general message.
+    // `RUST_LOG` quiets that message by naming only its target, so the rest keeps the default
+    // filter. An environment's filter could log, and so allocate, as the frames run (trace level
+    // logs every event).
     // SAFETY: no other thread exists yet to read the environment.
     unsafe {
         std::env::set_var("VK_LOADER_LAYERS_DISABLE", "~implicit~");
@@ -777,8 +792,8 @@ fn main() {
     let size = format!("{}x{}", SIZE[0], SIZE[1]);
     let mut args = vec!["--frames", &frames, "--threads", "4"];
     if !windowed {
-        // No tool API: in a development build its runs watch the assets' files on threads that
-        // allocate as they look, as docs/PLAN.md's Deferred says.
+        // No tool API: in a development build, its runs watch the assets' files on threads that
+        // allocate as they look. See docs/PLAN.md's Deferred.
         args.extend(["--headless", "--no-api", "--size", &size]);
     }
     assert_eq!(
@@ -801,9 +816,9 @@ fn main() {
         }
         println!("{frames} frames {how}, {antialiased}, allocated nothing");
     }
-    // Headless, every frame renders, so each answer comes back when due: all but the last four
-    // frames' picks at the middle and the last two's outside. A window's may not (minimized, it
-    // doesn't render).
+    // Headless, every frame renders, so each answer comes back when due. That is all but the last
+    // four frames' picks at the middle, and all but the last two's outside. A window's answers may
+    // not come back, because a minimized window doesn't render.
     if !windowed {
         let frames = FRAMES;
         let [found, missed, outside, astray] =

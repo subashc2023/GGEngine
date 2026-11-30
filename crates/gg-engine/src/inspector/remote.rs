@@ -1,25 +1,26 @@
-//! A remote Inspector's world: a game's in another process, as the tool API gives it. The panels
-//! show it as they show their own and edit it through the API, as the game's client.
+//! A remote Inspector's world: a game's world in another process, as the tool API gives it.
 //!
-//! One connection, on a thread of its own, carries one request at a time, each answered in turn,
-//! so that a read after an edit's answer shows the edit. Requests go in this order:
+//! The panels show it like their own world, and edit it through the API as the game's client.
+//!
+//! One connection, on a thread of its own, carries one request at a time, each answered in turn.
+//! So a read after an edit's answer shows the edit. Requests go in this order:
 //!
 //! 1. The types: first, once, and again if a type not described comes. Values are read and
 //!    written by them.
-//! 2. Edits. A read of the picked entity due goes between two of them, as during a drag. The sets
+//! 2. Edits. A due read of the picked entity goes between two of them, as during a drag. The sets
 //!    of one field of several entities in a gesture go in one apply.
 //! 3. The active pick, every 50 ms.
 //! 4. The others picked, every 250 ms.
 //! 5. The list of entities, 10,000 a page, every 250 ms.
 //! 6. The client's edits in words, for the Edit menu, after each edit and each list.
 //!
-//! A set waits, drawn as it will be, until an `entity` answer after its own; an add or remove
-//! likewise. The game answers a request as its frame starts, so a request takes a frame of the
-//! game's and of the editor's, which a game run `--embedded` paces its frames by.
+//! A set waits, drawn as it will be, until an `entity` answer after its own. An add or remove
+//! waits the same way. The game answers a request as its frame starts. So a request takes a frame
+//! of the game's and of the editor's, and a game run `--embedded` paces its frames by that.
 //!
-//! The panels read the game's whole list of entities every 250 ms. That costs its main thread a
-//! few steps an entity and keeps the list in memory. Reading only the rows a panel shows would
-//! bound both by its height, which a game of tens of thousands of entities would want.
+//! The panels read the game's whole list of entities every 250 ms. That costs the game's main
+//! thread a few steps an entity and keeps the list in memory. Reading only the rows a panel shows
+//! would bound both by the panel's height. A game of tens of thousands of entities would want that.
 
 pub(super) use imp::Remote;
 
@@ -49,16 +50,17 @@ mod imp {
     use crate::reflect::{Reflect, Type, Types, Value};
     use crate::{EntityId, Name, Transform};
 
-    /// How long the connection waits to connect. It waits for each answer as long as it takes: a
-    /// script stopped in the game holds answers while debugged, and `gg run` ends a game that
-    /// hangs, closing the connection.
+    /// How long the connection waits to connect.
+    ///
+    /// It waits for each answer as long as it takes. A script stopped in the game holds answers
+    /// while debugged, and `gg run` ends a game that hangs, closing the connection.
     const CONNECT: Duration = Duration::from_secs(10);
 
     /// How often the picked entity and the list are read again.
     pub(super) const ENTITY_EVERY: Duration = Duration::from_millis(50);
     pub(super) const LIST_EVERY: Duration = Duration::from_millis(250);
 
-    /// The most entities a page of the list asks for: the most `entities` lists.
+    /// The most entities a page of the list asks for, which is the most `entities` lists.
     pub(super) const PAGE: usize = 10_000;
 
     /// A game's world, as the tool API gives it, with what's been asked of it.
@@ -66,53 +68,68 @@ mod imp {
         /// The client it is to the game, the author of its edits.
         client: String,
         connection: Option<Connection>,
-        /// Why the world isn't shown (`None` once connected), and why the last read of each
-        /// [`Of`] kind failed, until one of that kind doesn't.
+        /// Why the world isn't shown (`None` once connected).
+        ///
+        /// `troubles` holds why the last read of each [`Of`] kind failed, until one of that kind
+        /// doesn't.
         state: Option<String>,
         troubles: [Option<String>; 3],
-        /// The game's types, and its component types in registration order, each with what an add
-        /// gives or why nothing; `typed` once read.
+        /// The game's types.
+        ///
+        /// `components` holds its component types in registration order, each with what an add
+        /// gives or why it gives nothing. `typed` is true once they're read.
         types: Types,
         components: Vec<(String, Result<Value, String>)>,
         typed: bool,
         /// The entities of the last list read, and the pages of the one being read.
         list: List,
         reading: Option<Vec<gg_api::Listed>>,
-        /// The picked entity as the last `entity` answer gave it while picked; the panels' pick as
-        /// of the last pass, whose answer may not have come; and the link's asked-for picks as of
-        /// this update, which the list may not have yet.
+        /// The picked entity as the last `entity` answer gave it while picked.
+        ///
+        /// - `wanted`: the panels' pick as of the last pass. Its answer may not have come.
+        /// - `linking`: the link's asked-for picks as of this update. The list may not have them
+        ///   yet.
         picked: Option<(EntityId, Option<Known>)>,
         wanted: Option<EntityId>,
         linking: Vec<EntityId>,
         /// The other picked entities, as of the last pass, each with where it is.
         others: Vec<Other>,
-        /// The copies a duplicate of several made (with descendants) and the active pick as
-        /// answered. The copies with no parent among them are picked once the list has them all,
-        /// unless the pick changes first.
+        /// The copies a duplicate of several made (with descendants), and the active pick as
+        /// answered.
+        ///
+        /// The copies with no parent among them are picked once the list has them all, unless the
+        /// pick changes first.
         copied: Option<(Vec<EntityId>, Option<EntityId>)>,
         /// The edits to send, in order, and the request waiting for its answer.
         queued: VecDeque<Ask>,
         sent: Option<Ask>,
-        /// Whether the last request sent was an edit; a due read of the picked entity then goes
-        /// first.
+        /// Whether the last request sent was an edit.
+        ///
+        /// If so, a due read of the picked entity goes first.
         edited: bool,
-        /// When the picked entity and the list were last asked for; `None` asks at once.
+        /// When the picked entity and the list were last asked for. `None` asks at once.
         entity_at: Option<Instant>,
         list_at: Option<Instant>,
-        /// When the types were last asked for; a failed read asks again no sooner than a list.
+        /// When the types were last asked for.
+        ///
+        /// After a failed read, it asks again no sooner than a list.
         types_at: Option<Instant>,
         /// Whether the types, or the client's edits in words, are to be asked for.
         types_due: bool,
         edits_due: bool,
-        /// The types' revision last read; a list of another (a script's reload) has them re-asked.
+        /// The types' revision last read.
+        ///
+        /// A list with another revision (a script's reload) has the types asked for again.
         revision: u64,
-        /// Whose gesture goes on, and its number. Numbers start from a random draw, so another
-        /// connection of the client's name (after a game restart) never continues one.
+        /// Whose gesture goes on, and its number.
+        ///
+        /// Numbers start from a random draw. So another connection of the client's name (after a
+        /// game restart) never continues one.
         open: Option<(Gesture, u64)>,
         gestures: u64,
         /// The sets made, numbered, until an `entity` answer after their own shows them.
         waiting: Vec<Waiting>,
-        /// The adds and removes asked for, likewise.
+        /// The adds and removes asked for, until an `entity` answer after their own shows them.
         changes: Vec<Changing>,
         made: u64,
         /// The edits in words that the client's `undo` and `redo` would step through next.
@@ -143,9 +160,11 @@ mod imp {
         Entity,
     }
 
-    /// An entity picked beside the active one. `read` is its place by the last `entity` answer
-    /// while picked: `None` until one comes, `Some(None)` for none (no transform, or gone).
-    /// `asked`: when last asked for; `None` asks at once.
+    /// An entity picked beside the active one.
+    ///
+    /// - `read`: its place by the last `entity` answer while picked. `None` until one comes,
+    ///   `Some(None)` for no place (no transform, or gone).
+    /// - `asked`: when it was last asked for. `None` asks at once.
     struct Other {
         id: EntityId,
         read: Option<Option<Placed>>,
@@ -170,15 +189,18 @@ mod imp {
         Edits,
         /// A save of this entity as a prefab, which the Entities panel chose.
         SavePrefab(EntityId),
-        /// Sets of a gesture, each waiting by number. Queued singly, sent in one apply with the
-        /// sets queued just after of the same field of other entities in the gesture (a drag of
-        /// several handles).
+        /// Sets of a gesture, each waiting by number.
+        ///
+        /// A set is queued singly. It is sent in one apply with the sets queued just after it of
+        /// the same field of other entities in the gesture (a drag of several handles).
         Set {
             sets: Vec<Made>,
             gesture: u64,
         },
-        /// An operation the menus chose, the entity picked then, the parent of the entity it may
-        /// make (whose rows open as it's picked), and its change's number.
+        /// An operation the menus chose.
+        ///
+        /// It holds the entity picked then, the parent of the entity it may make, and its change's
+        /// number. The parent's rows open as the made entity is picked.
         Operation {
             command: Command,
             picked: Option<EntityId>,
@@ -205,7 +227,7 @@ mod imp {
         applied: bool,
     }
 
-    /// An add, or a remove, of a component, as [`Waiting`] is a set.
+    /// An add, or a remove, of a component, like [`Waiting`] for a set.
     struct Changing {
         number: u64,
         id: EntityId,
@@ -226,9 +248,14 @@ mod imp {
     }
 
     /// An entity as the game gave it: name, parent, children, component types in registration
-    /// order. The picked entity also has values (or why one can't be read), its transform's space
-    /// if given and finite, its bounding sphere if given, and for an instance what differs from
-    /// its prefab.
+    /// order.
+    ///
+    /// The picked entity also has:
+    ///
+    /// - values, or why one can't be read;
+    /// - its transform's space, if given and finite;
+    /// - its bounding sphere, if given;
+    /// - for an instance, what differs from its prefab.
     struct Known {
         id: EntityId,
         name: Option<String>,
@@ -284,7 +311,7 @@ mod imp {
                 edits_due: true,
                 revision: 0,
                 open: None,
-                // std seeds its hashers' keys from the OS's randomness, as the API's token is
+                // std seeds its hashers' keys from the OS's randomness, like the API's token is
                 // drawn.
                 gestures: RandomState::new().hash_one(0),
                 waiting: Vec::new(),
@@ -296,8 +323,10 @@ mod imp {
             }
         }
 
-        /// Shows the game `session` names, connecting to it, or none. What was known of the game
-        /// goes, but the gesture numbers go on and the count of reaches goes up.
+        /// Shows the game `session` names, connecting to it, or no game.
+        ///
+        /// What was known of the game goes. The gesture numbers go on, and the count of reaches
+        /// goes up.
         fn reach(&mut self, session: Option<Session>) {
             let fresh = Self::new(&self.client);
             let (gestures, generation) = (self.gestures, self.generation);
@@ -310,12 +339,14 @@ mod imp {
             }
         }
 
-        /// Takes in the game's answers since the last pass, updating `inspector`'s pick, open rows
-        /// and refusals, and picking a duplicate of several's copies once the list has them.
+        /// Takes in the game's answers since the last pass.
+        ///
+        /// It updates `inspector`'s pick, open rows and refusals. It picks a duplicate of
+        /// several's copies once the list has them.
         ///
         /// First it reaches the game its link has named since. It drops the picked entity's read
-        /// if the pick changed in the last pass (so a stale read never shows once the pick is
-        /// back) and the reads of others no longer picked.
+        /// if the pick changed in the last pass, so a stale read never shows once the pick is
+        /// back. It also drops the reads of others no longer picked.
         pub(in super::super) fn update(&mut self, inspector: &mut Inspector) {
             let reach = inspector.link.borrow_mut().reach.take();
             if let Some(session) = reach {
@@ -327,7 +358,7 @@ mod imp {
             if inspector.picked != self.wanted {
                 self.picked = None;
             }
-            // Those still picked keep their reads.
+            // Others still picked keep their reads.
             let ids = self.others.iter().map(|other| other.id);
             if !ids.eq(inspector.others.iter().copied()) {
                 let mut kept = mem::take(&mut self.others);
@@ -395,7 +426,7 @@ mod imp {
             }
             if ask.edits() {
                 inspector.forcible = None;
-                // What the edit changed, read at once.
+                // Reads what the edit changed at once.
                 self.entity_at = None;
                 self.list_at = None;
                 self.edits_due = true;
@@ -413,7 +444,7 @@ mod imp {
                             self.types_due = false;
                             self.revision = given.revision;
                             self.troubles[Of::Types as usize] = None;
-                            // Read again, by these.
+                            // Reads the entity again, by these types.
                             self.entity_at = None;
                         }
                         Err(error) => {
@@ -433,9 +464,9 @@ mod imp {
                     };
                     let first = !read(&self.picked);
                     self.entity(id, answer, inspector.picked);
-                    // The rows above the pick, which a pick of an entity the list hadn't yet (the
-                    // link's of one just made) couldn't open. Only at its first read, so that
-                    // they close later.
+                    // Opens the rows above the pick. A pick of an entity the list didn't have yet
+                    // (the link's pick of one just made) couldn't open them. This happens only at
+                    // the pick's first read, so that the rows close later.
                     if first && read(&self.picked) {
                         inspector.open_ancestors(&*self, id);
                     }
@@ -450,7 +481,7 @@ mod imp {
                     self.undo = authored.as_ref().and_then(|a| first(a.done.last()));
                     self.redo = authored.as_ref().and_then(|a| first(a.undone.last()));
                 }
-                // All of them or none, as an apply is.
+                // All of the sets apply or none, like an apply.
                 Ask::Set { sets, .. } => {
                     inspector.not_done = None;
                     for Made { number, id, edit } in sets {
@@ -510,13 +541,14 @@ mod imp {
                         let kept = inspector.picked == picked;
                         let several = matches!(&command, Command::Duplicate(ids) if ids.len() > 1);
                         if kept && several {
-                            // Copies of several, among their descendants', which the list tells
-                            // apart.
+                            // Copies of several, among the copies of their descendants. The list
+                            // tells them apart.
                             self.copied = Some((made, picked));
                         } else if let Some(&made) = made.first().filter(|_| kept) {
                             // The entity made, picked unless the pick changed since.
                             inspector.pick(made);
-                            // From the parent it was made under; the list may not have it yet.
+                            // Opens rows from the parent it was made under, because the list may
+                            // not have the entity yet.
                             if let Some(parent) = parent {
                                 inspector.expanded.insert(parent);
                                 inspector.open_ancestors(&*self, parent);
@@ -525,7 +557,8 @@ mod imp {
                     }
                     Err(failure) => {
                         self.changes.retain(|change| change.number != number);
-                        // What it was of, as the local Inspector logs an operation refused.
+                        // What the operation was of, logged like the local Inspector logs a
+                        // refused operation.
                         let (operation, entity, component) = match &command {
                             Command::Create { .. } => ("create", None, None),
                             Command::Duplicate(ids) => ("duplicate", ids.first().copied(), None),
@@ -574,8 +607,9 @@ mod imp {
             }
         }
 
-        /// Takes in a page of the list, from the entity at `skip`; the list is complete once the
-        /// page's count is reached.
+        /// Takes in a page of the list, from the entity at `skip`.
+        ///
+        /// The list is complete once the page's count is reached.
         fn listed(&mut self, skip: usize, answer: Result<String, Failure>) {
             let page = match answer.and_then(|json| read::<gg_api::EntityList>(&json)) {
                 Ok(page) => page,
@@ -634,9 +668,12 @@ mod imp {
             self.edits_due = true;
         }
 
-        /// Takes in entity `id`: its values, read by the game's types, if it's still `picked`; its
-        /// place if another still picked. Drops the applied sets and changes of it and of any
-        /// unpicked entity, which now show; another picked entity's wait for its own read.
+        /// Takes in entity `id`.
+        ///
+        /// If `id` is still `picked`, it takes its values, read by the game's types. If `id` is
+        /// another still picked, it takes its place. It drops the applied sets and changes of `id`
+        /// and of any unpicked entity, because they now show. Another picked entity's applied sets
+        /// and changes wait for its own read.
         fn entity(
             &mut self,
             id: EntityId,
@@ -738,9 +775,11 @@ mod imp {
             })
         }
 
-        /// [`InspectorLink::along`] for `picks` (the active one last): those with a place, by
-        /// their last reads and the sets waiting for the game, but those under another. `None`
-        /// until a read of each, the active one too, has come since it was picked.
+        /// [`InspectorLink::along`] for `picks` (the active one last).
+        ///
+        /// Gives the picks with a place, by their last reads and the sets waiting for the game,
+        /// except those under another pick. `None` until a read of each pick, the active one too,
+        /// has come since it was picked.
         ///
         /// [`InspectorLink::along`]: crate::inspector::InspectorLink::along
         pub(in super::super) fn along(&self, picks: &[EntityId]) -> Option<Vec<Placed>> {
@@ -750,7 +789,7 @@ mod imp {
                 let placed = match self.others.iter().find(|other| other.id == id) {
                     Some(other) => other.read?,
                     None if id == active => Some(self.placed(Some(id))?),
-                    // Picked since the last update, which hasn't read it.
+                    // Picked since the last update, so no read of it has come.
                     None => return None,
                 };
                 if self.under_one_of(id, picks) {
@@ -761,8 +800,10 @@ mod imp {
             Some(along)
         }
 
-        /// Whether an ancestor of `id` is in `picks`. The walk stops at an ancestor met again,
-        /// which a hierarchy built from reads at two moments may hold.
+        /// Whether an ancestor of `id` is in `picks`.
+        ///
+        /// The walk stops at an ancestor met again. A hierarchy built from reads at two moments
+        /// may hold one.
         fn under_one_of(&self, id: EntityId, picks: &[EntityId]) -> bool {
             let mut met = HashSet::from([id]);
             let mut up = self.parent(id);
@@ -775,8 +816,9 @@ mod imp {
             false
         }
 
-        /// `placed`, with the waiting sets of its transform's fields applied in order, whole or by
-        /// vector component, as a link sets them.
+        /// `placed`, with the waiting sets of its transform's fields applied in order.
+        ///
+        /// Each applies whole or by vector component, like a link sets them.
         fn waited(&self, mut placed: Placed) -> Placed {
             /// A transform's vector a set reaches: its translation, of `f64`s, or its scale.
             enum Axes<'a> {
@@ -821,8 +863,10 @@ mod imp {
             placed
         }
 
-        /// What waits for the game: the sets of `picked`'s fields, the adds and removes, and the
-        /// client's edits Undo and Redo would step through.
+        /// What waits for the game.
+        ///
+        /// That is the sets of `picked`'s fields, the adds and removes, and the client's edits Undo
+        /// and Redo would step through.
         pub(in super::super) fn pending(&self, picked: Option<EntityId>) -> Pending {
             let waiting = self.waiting.iter().filter(|set| Some(set.id) == picked);
             let changes = self.changes.iter();
@@ -836,7 +880,10 @@ mod imp {
             }
         }
 
-        /// Sends the game what a pass did, queued like [`Inspector::queue`], in order:
+        /// Sends the game what a pass did, queued like [`Inspector::queue`].
+        ///
+        /// It queues, in order:
+        ///
         /// 1. the link's sets, creates and seals;
         /// 2. the pass's sets of the picked entity's fields (a gesture's sets of one field join
         ///    as one edit);
@@ -864,7 +911,7 @@ mod imp {
                     Linking::Seal => self.end(Gesture::Link),
                 }
             }
-            // Kept for its memory.
+            // The emptied list is kept for its memory.
             inspector.link.borrow_mut().pending = linked;
             if cues.pressed {
                 self.end(Gesture::Panels);
@@ -889,19 +936,20 @@ mod imp {
                 self.open = None;
                 inspector.link.borrow_mut().stepped += 1;
             }
-            // Until a read shows each, so that a tool drawing a field as it set it doesn't revert
-            // to the earlier read's value.
+            // The link counts as queued until a read shows each set. So a tool drawing a field as
+            // it set it doesn't revert to the earlier read's value.
             let link = &mut *inspector.link.borrow_mut();
             link.queued = !self.waiting.is_empty();
             self.ask_next(inspector.picked);
-            // Edits it can't send, with no connection, never reach the game.
+            // With no connection, edits can't be sent and never reach the game.
             let sent = self.sent.as_ref().is_some_and(Ask::edits);
             link.unanswered = self.connection.is_some() && (sent || !self.queued.is_empty());
         }
 
-        /// Sets the field `edit` changes of `id`, in `gesture`'s edit, which it begins if another
-        /// or none goes on. Only the latest set of a field in the gesture waits to be sent, after
-        /// those made since its last.
+        /// Sets the field `edit` changes of `id`, in `gesture`'s edit.
+        ///
+        /// It begins that edit if another edit or none goes on. Only the latest set of a field in
+        /// the gesture waits to be sent, after those made since its last.
         fn set(&mut self, id: EntityId, edit: Edit, gesture: Gesture) {
             let number = match self.open {
                 Some((open, number)) if open == gesture => number,
@@ -911,7 +959,7 @@ mod imp {
                     self.gestures
                 }
             };
-            // Queued one at a time, as `ask_next` sends them.
+            // Sets are queued one at a time, like `ask_next` sends them.
             let same = self.queued.iter().position(|ask| {
                 matches!(ask, Ask::Set { sets, gesture }
                     if *gesture == number && sets.iter().any(|set| set.id == id
@@ -939,8 +987,10 @@ mod imp {
             });
         }
 
-        /// The next queued request `ask`; a set takes with it the sets queued just after of the
-        /// same field of other entities in the same gesture, in one apply.
+        /// The next queued request `ask`.
+        ///
+        /// A set takes with it, in one apply, the sets queued just after it of the same field of
+        /// other entities in the same gesture.
         fn with_its_gesture(&mut self, mut ask: Ask) -> Ask {
             let Ask::Set { sets, gesture } = &mut ask else {
                 return ask;
@@ -1016,7 +1066,7 @@ mod imp {
                 self.types_at = Some(Instant::now());
                 Ask::Types
             } else if !self.typed {
-                // Nothing is read or written but by them.
+                // Nothing is read or written except by the types.
                 return;
             } else if !self.queued.is_empty() && !(self.edited && entity_due) {
                 let ask = self.queued.pop_front().expect("one queued");
@@ -1042,7 +1092,7 @@ mod imp {
             };
             let request = match self.request(&ask) {
                 Some(request) => request,
-                // A value that can't be written, as by types not yet read, isn't sent.
+                // A value that can't be written, as with types not yet read, isn't sent.
                 None => return,
             };
             self.edited = ask.edits();
@@ -1052,7 +1102,7 @@ mod imp {
             }
         }
 
-        /// The method and parameters of `ask`; `None` for a set whose value can't be written.
+        /// The method and parameters of `ask`. `None` for a set whose value can't be written.
         fn request(&self, ask: &Ask) -> Option<(String, JsonValue)> {
             let names = Names(&self.types);
             let value = |value: &Value| {
@@ -1140,7 +1190,7 @@ mod imp {
                             parent: parent.as_ref().map(id),
                             in_place: true,
                         },
-                        // A set of the name it has, as the list has it, or an add of one.
+                        // A set of the name it has, by the list, or an add of one.
                         Command::Rename(of, name) => match self.name(*of) {
                             Some(_) => gg_api::Operation::Set {
                                 id: id(of),
@@ -1168,8 +1218,9 @@ mod imp {
             }
         }
 
-        /// Says `message`, of code `code`, as why a read of kind `of` failed, until one of that
-        /// kind doesn't; logs it when new.
+        /// Says `message`, of code `code`, as why a read of kind `of` failed.
+        ///
+        /// The message stays until a read of that kind doesn't fail. It is logged when new.
         fn trouble(&mut self, of: Of, code: &str, message: String) {
             let kept = &mut self.troubles[of as usize];
             if kept.as_ref() != Some(&message) {
@@ -1209,9 +1260,12 @@ mod imp {
             Box::new(self.components.iter().map(|(name, _)| name.as_str()))
         }
 
-        /// Alive if the picked entity's answer or the list has it; not if the answer says it's
-        /// gone or the list lacks it. `None` for the picked entity until its answer comes and for
-        /// one the link asks to pick (just made, say), which the list may not have yet.
+        /// Whether `id` is alive, by the picked entity's answer or the list.
+        ///
+        /// - Alive if the picked entity's answer or the list has it.
+        /// - Not alive if the answer says it's gone or the list lacks it.
+        /// - `None` for the picked entity until its answer comes. Also `None` for one the link
+        ///   asks to pick (just made, say), because the list may not have it yet.
         fn alive(&self, id: EntityId) -> Option<bool> {
             match &self.picked {
                 Some((of, entity)) if *of == id => Some(entity.is_some()),
@@ -1302,7 +1356,7 @@ mod imp {
             }
         }
 
-        /// As the last read of the picked entity gave it, while it's picked.
+        /// The instance as the last read of the picked entity gave it, while it's picked.
         fn instance(&self, id: EntityId) -> Option<Cow<'_, gg_api::Instanced>> {
             match &self.picked {
                 Some((of, Some(entity))) if *of == id => {
@@ -1330,9 +1384,10 @@ mod imp {
     const READING: &str = "Reading the game's world";
     const CLOSED: &str = "The connection to the game closed";
 
-    /// Connects to the game `session` names as client `client`, on a thread of its own. It sends
-    /// each request in turn and passes each answer on, until the connection breaks or its
-    /// listener goes.
+    /// Connects to the game `session` names as client `client`, on a thread of its own.
+    ///
+    /// The thread sends each request in turn and passes each answer on. It stops when the
+    /// connection breaks or its listener goes.
     fn connect(session: Session, client: String) -> Connection {
         let (asks, asked) = mpsc::channel::<(String, JsonValue)>();
         let (hear, heard) = mpsc::channel();
@@ -1359,7 +1414,7 @@ mod imp {
                 }
             }
         };
-        // A thread that doesn't start drops its sender, which the Inspector takes for the
+        // A thread that doesn't start drops its sender. The Inspector treats that as the
         // connection closed.
         let thread = thread::Builder::new()
             .name("gg-inspector".to_owned())
@@ -1373,8 +1428,9 @@ mod imp {
         Connection { asks, heard }
     }
 
-    /// The pose `space` of an `entity` answer gives, its floats read as `names` reads values';
-    /// `None` unless it gives a finite one.
+    /// The pose `space` of an `entity` answer gives.
+    ///
+    /// Its floats are read like `names` reads values. `None` unless `space` gives a finite pose.
     fn space_of(space: &JsonValue, names: &Names) -> Option<Pose> {
         let matrix = space.get("matrix")?;
         let matrix = json::read(matrix, &Type::Array(Box::new(Type::F64), 16), names).ok()?;
@@ -1438,8 +1494,9 @@ mod imp {
             Ok(serde_json::to_string(&list).expect("a list serializes"))
         }
 
-        /// Left without a game for a reason the caller gives, the panels say it, until a game is
-        /// reached or left without one.
+        /// The panels say why no game shows, when the caller gives a reason.
+        ///
+        /// They say it until a game is reached, or the Inspector is left without one.
         #[test]
         fn the_panels_say_why_no_game_shows_where_told() {
             let mut inspector = Inspector::remote("test");
@@ -1453,8 +1510,9 @@ mod imp {
             assert_eq!(remote.waiting(), Some(NOT_SERVING));
         }
 
-        /// A list read in pages is whole once it has the page's count; an entity on two pages (one
-        /// spawned ahead of it moved it) is listed once.
+        /// A list read in pages is whole once it has the page's count.
+        ///
+        /// An entity on two pages (one spawned ahead of it moved it) is listed once.
         #[test]
         fn a_list_read_in_pages_lists_each_entity_once() {
             let mut remote = Remote::new("editor");
@@ -1466,8 +1524,9 @@ mod imp {
             assert_eq!(remote.roots_page(0..3), [id(1), id(2), id(3)]);
         }
 
-        /// A list of another revision of the types (a script's reload changes them) has them asked
-        /// for again; one of the same revision doesn't.
+        /// A list of another revision of the types has the types asked for again.
+        ///
+        /// A script's reload changes the revision. A list of the same revision doesn't ask.
         #[test]
         fn a_list_of_another_revision_of_the_types_has_them_asked_for_again() {
             let listed = |types: u64| {
@@ -1484,8 +1543,10 @@ mod imp {
             assert!(remote.types_due);
         }
 
-        /// A cycle in a hierarchy built from reads at two moments (an answer names a parent whose
-        /// listing names the entity as its parent) leaves the tree and ancestor walks finite.
+        /// A cycle in a hierarchy built from reads at two moments leaves the tree and ancestor
+        /// walks finite.
+        ///
+        /// In such a cycle, an answer names a parent whose listing names the entity as its parent.
         #[test]
         fn a_cycle_between_reads_ends_the_walks() {
             let mut remote = Remote::new("editor");
@@ -1550,8 +1611,10 @@ mod imp {
             assert_eq!(remote.alive(a), Some(false), "despawned");
         }
 
-        /// The link's pick of an entity the list lacks (one just made) picks it. Its first read
-        /// opens the rows above it, later reads leave them be, and a read finding it gone unpicks.
+        /// The link's pick of an entity the list lacks (one just made) picks it.
+        ///
+        /// Its first read opens the rows above it. Later reads leave them be. A read finding it
+        /// gone unpicks.
         #[test]
         fn the_links_pick_of_an_entity_the_list_hasnt_yet_picks_it() {
             let mut remote = Remote::new("editor");
@@ -1581,9 +1644,11 @@ mod imp {
             assert_eq!(inspector.picked, None, "found gone");
         }
 
-        /// A read places the picked entity by its transform and space (floats read as values').
-        /// No space, or a non-finite one, places nothing; each reach counts a generation; a read
-        /// from before the pick went elsewhere doesn't place it once back.
+        /// A read places the picked entity by its transform and space (floats read like values).
+        ///
+        /// - No space, or a non-finite one, places nothing.
+        /// - Each reach counts a generation.
+        /// - A read from before the pick went elsewhere doesn't place it once back.
         #[test]
         fn a_pick_is_placed_by_a_read_of_it_alone() {
             let mut remote = Remote::new("editor");
@@ -1660,9 +1725,11 @@ mod imp {
             assert_eq!(remote.placed(Some(a)), None, "back, until a read of it");
         }
 
-        /// The others picked are placed by reads of their own, as the waiting sets will leave
-        /// them, but those under another picked, whose drag carries them. Nothing is placed until
-        /// a read of each, the active one too, has come; one found gone isn't.
+        /// The others picked are placed by reads of their own, as the waiting sets will leave them.
+        ///
+        /// Those under another pick aren't placed, because that pick's drag carries them. Nothing
+        /// is placed until a read of each, the active one too, has come. One found gone isn't
+        /// placed.
         #[test]
         fn the_others_picked_are_placed_by_reads_of_their_own() {
             let mut remote = Remote::new("editor");
@@ -1728,7 +1795,10 @@ mod imp {
         }
 
         /// A gesture's sets of one field of several entities (a drag of several handles) go in one
-        /// apply; another field's in another. A delete or duplicate of several is one apply too.
+        /// apply.
+        ///
+        /// Another field's sets go in another apply. A delete or duplicate of several is one apply
+        /// too.
         #[test]
         fn a_gestures_sets_of_one_field_of_several_entities_go_as_one_apply() {
             let mut remote = Remote::new("editor");
@@ -1788,9 +1858,10 @@ mod imp {
             }
         }
 
-        /// A read of the picked entity gives what differs from its prefab. A save as a prefab, an
-        /// unlink and a revert go as the API's `save_prefab` and `apply` take them, each an edit
-        /// after which the entity is read again.
+        /// A read of the picked entity gives what differs from its prefab.
+        ///
+        /// A save as a prefab, an unlink and a revert go as the API's `save_prefab` and `apply`
+        /// take them. Each is an edit, and the entity is read again after it.
         #[test]
         fn an_instances_read_and_its_prefabs_edits_go_as_the_api_has_them() {
             let mut remote = Remote::new("editor");
@@ -1865,7 +1936,7 @@ mod imp {
             };
             let rename = || Command::Rename(a, "Lamp".to_owned());
             remote.entity(a, read("null"), Some(a));
-            // Whole, as a create's components go.
+            // The name goes whole, like a create's components.
             let add = json!({"add": {"id": a_id, "component": "Name", "value": {"0": "Lamp"}}});
             assert_eq!(ask(&remote, rename()), apply(add));
             remote.entity(a, read(r#""Old""#), Some(a));
@@ -1904,8 +1975,10 @@ mod imp {
             assert_eq!(waits, [true, true, false]);
         }
 
-        /// A forced step asks the game to force it. A step refused for another author's later set
-        /// offers the forced one; another refusal offers none.
+        /// A forced step asks the game to force it.
+        ///
+        /// A step refused for another author's later set offers the forced step. Another refusal
+        /// offers none.
         #[test]
         fn a_step_refused_for_another_authors_set_offers_it_forced() {
             let mut remote = Remote::new("editor");
@@ -1927,9 +2000,12 @@ mod imp {
             }
         }
 
-        /// The link is idle once the game has answered every edit, operations as sets: not while a
-        /// set waits for the pass, an edit waits to be sent, or its answer hasn't come; but before
-        /// a read shows it. Edits that can't be sent, with no connection, keep nothing waiting.
+        /// The link is idle once the game has answered every edit, operations like sets.
+        ///
+        /// - It isn't idle while a set waits for the pass, an edit waits to be sent, or an edit's
+        ///   answer hasn't come.
+        /// - It is idle before a read shows the edit.
+        /// - Edits that can't be sent, with no connection, keep nothing waiting.
         #[test]
         fn the_link_is_idle_once_the_game_has_answered_every_edit() {
             let mut remote = Remote::new("editor");

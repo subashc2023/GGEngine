@@ -1,12 +1,13 @@
-//! The World menu's overlays: lines and labels drawn with the world, over the rest, as colliders'
-//! outlines are, so a capture shows them. Colliders, navigation and cells draw as the frame draws
-//! them for the game and the look.
+//! The World menu's overlays: lines and labels drawn with the world, over the rest.
+//!
+//! They draw like colliders' outlines, so a capture shows them. Colliders, navigation and cells
+//! draw the way the frame draws them for the game and the look.
 //!
 //! Lines are [`WIDTH`] points wide and carry their entity's ID, so a pick of a line finds the
-//! entity. Like colliders', they show except where an opaque mesh is nearer, so a skeleton inside
-//! its mesh shows only where the mesh doesn't hide it. A shape holding the eye of a viewpoint with
-//! perspective, such as a first-person player's own box, is left out: from inside it would span
-//! the view.
+//! entity. Like colliders' lines, they show except where an opaque mesh is nearer. So a skeleton
+//! inside its mesh shows only where the mesh doesn't hide it. A shape holding the eye of a
+//! viewpoint with perspective is left out, because from inside it would span the view. A
+//! first-person player's own box is one such shape.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Write;
@@ -34,7 +35,7 @@ const VELOCITIES: Vec4 = Vec4::new(1.0, 0.95, 0.15, 1.0);
 const SPINS: Vec4 = Vec4::new(1.0, 1.0, 0.6, 1.0);
 /// Bounding boxes' color: violet.
 const BOUNDS: Vec4 = Vec4::new(0.6, 0.4, 1.0, 1.0);
-/// Axes' colors, X, Y and Z: red, green and blue, as the grid's axes and gizmos have them.
+/// Axes' colors, X, Y and Z: red, green and blue, like the grid's axes and gizmos.
 const AXES: [Vec4; 3] = [
     Vec4::new(1.0, 0.15, 0.15, 1.0),
     Vec4::new(0.2, 0.9, 0.2, 1.0),
@@ -51,33 +52,35 @@ const LIGHTS: Vec4 = Vec4::new(1.0, 0.8, 0.35, 1.0);
 /// Sounds' color: rose.
 const SOUNDS: Vec4 = Vec4::new(1.0, 0.45, 0.55, 1.0);
 
-/// How wide lines draw, in points: pixels of a window at a scale of 1, as colliders' outlines.
+/// How wide lines draw, in points, like colliders' outlines. A point is a pixel of a window at a
+/// scale of 1.
 const WIDTH: f32 = 2.0;
-/// How far ahead a velocity looks, in seconds: the arrow and the arc reach as far as the body
-/// goes in it.
+/// How far ahead a velocity looks, in seconds. The arrow and the arc reach as far as the body goes
+/// in that time.
 const LOOK_AHEAD: f32 = 0.25;
 /// The least turn an arc shows, in radians: less is a dot.
 const MIN_SPIN: f32 = 0.02;
-/// How far a cross reaches each way of its middle, in units, for lights and sounds.
+/// How far a cross reaches each way from its middle, in units, for lights and sounds.
 const CROSS: f32 = 0.1;
-/// How far a contact's cross reaches each way of its middle, and how long its normal's arrow is,
-/// in points: the same size near and far.
+/// How far a contact's cross reaches each way from its middle, and how long its normal's arrow is.
+/// It is in points, so contacts are the same size near and far.
 const CONTACT_POINTS: f32 = 5.0;
 const NORMAL_POINTS: f32 = 28.0;
-/// An axis's least and most length, in units: half its entity's scale along it, between them.
+/// An axis's least and most length, in units. Between them, an axis is half its entity's scale
+/// along it.
 const AXIS: [f32; 2] = [0.15, 2.0];
 /// How tall names' text is, and how far above what its entity draws it sits, in points.
 const NAME_POINTS: f32 = 12.0;
 const NAME_GAP: f32 = 4.0;
 /// How far a perspective camera's frustum reaches, in units: its projection has no far plane.
 const FRUSTUM: f32 = 5.0;
-/// How far in front of the viewpoint a directional light's arrow shows, in units, and how long it
-/// is, in points: such a light is everywhere, so it shows where it's seen.
+/// How far in front of the viewpoint a directional light's arrow shows, in units, and its length,
+/// in points. Such a light is everywhere, so its arrow shows where it's seen.
 const AHEAD: f32 = 2.0;
 const DIRECTION_POINTS: f32 = 80.0;
 /// How far a spot light's cone reaches without a range, in units.
 const SPOT: f32 = 3.0;
-/// Lines in a circle: round to within a pixel up to some 500 pixels across.
+/// Lines in a circle: enough to be round to within a pixel up to some 500 pixels across.
 const SEGMENTS: usize = 48;
 
 /// What the frame has beyond the world, for the overlays that read it.
@@ -87,7 +90,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) audio: &'a Audio,
     /// What the frame draws from, if it knows yet.
     pub(crate) viewpoint: Option<Viewpoint>,
-    /// The camera the viewpoint comes from, if it does, which has no frustum to show.
+    /// The camera the viewpoint comes from, if any. That camera has no frustum to show.
     pub(crate) from: Option<EntityId>,
     /// Where the game's view was in the last frame handed off.
     pub(crate) view: Option<Viewport>,
@@ -96,12 +99,15 @@ pub(crate) struct Frame<'a> {
 /// What each overlay drew in a frame, lines and labels, by [`Overlay`] as a number.
 pub(crate) type Drew = [u32; Overlay::ALL.len()];
 
-/// Draws the World menu's overlays `state` has on, but those the frame draws itself: colliders,
-/// navigation and cells. `scale` is the window's points to pixels. Returns what each drew.
+/// Draws the World menu's overlays `state` has on, except those the frame draws itself.
+///
+/// The frame draws colliders, navigation and cells. `scale` is the window's points to pixels.
+/// Returns what each overlay drew.
 ///
 /// - Bounds and Sounds draw flat where the viewpoint has no perspective (a 2D game's).
 /// - Contacts, names and a directional light's arrow keep their size in points wherever they are.
-/// - Bounds and names' places read where the latest tick left entities; the rest, where they draw.
+/// - Bounds and names' places read where the latest tick left entities. The rest read where
+///   entities draw.
 pub(crate) fn draw(
     state: &State,
     world: &World,
@@ -193,10 +199,12 @@ struct Look {
     viewpoint: Viewpoint,
     /// Whether the viewpoint has no perspective.
     flat: bool,
-    /// The plane arrows' heads lie in, by its normal: Z's where the viewpoint looks along it with
-    /// no perspective, as a 2D game's does; else none, and heads have four barbs.
+    /// The plane arrows' heads lie in, by its normal.
+    ///
+    /// It is Z's when the viewpoint looks along Z with no perspective, like a 2D game's does. Else
+    /// it is none, and heads have four barbs.
     plane: Option<Vec3>,
-    /// Where the viewpoint is, if it has perspective: what holds it isn't drawn.
+    /// Where the viewpoint is, if it has perspective. What holds the viewpoint isn't drawn.
     eye: Option<DVec3>,
     /// The view's width over its height.
     aspect: f32,
@@ -234,7 +242,7 @@ struct Posed {
     id: EntityId,
     table: usize,
     row: usize,
-    /// From the frame's origin, as [`Poses::matrix`] has it.
+    /// From the frame's origin, like [`Poses::matrix`] gives it.
     matrix: Mat4,
 }
 
@@ -248,8 +256,8 @@ impl Posed {
         self.id.get()
     }
 
-    /// How far its arcs reach, in units: half its largest scale, so they read at its size, but
-    /// not past what's seen or so small it's a dot.
+    /// How far its arcs reach, in units. It is half its largest scale, so arcs read at its size.
+    /// It is never past what's seen, nor so small an arc is a dot.
     fn size(&self) -> f32 {
         let axes = [self.matrix.x_axis, self.matrix.y_axis, self.matrix.z_axis];
         let scale = axes.map(|axis| axis.truncate().length());
@@ -354,8 +362,8 @@ impl<'a> Out<'a> {
         }
     }
 
-    /// The edges of the box from `low` to `high` that `placed` places, in the world's space: each
-    /// once, so a flat box has four and a line one.
+    /// The edges of the box from `low` to `high` that `placed` places in the world's space. Each
+    /// edge draws once, so a flat box has four and a line one.
     fn cuboid(&mut self, placed: DAffine3, [low, high]: [DVec3; 2], color: Vec4, id: u64) {
         let corner = |bits: usize| {
             let pick = |bit: usize, axis: usize| match bits & bit {
@@ -378,8 +386,8 @@ impl<'a> Out<'a> {
         }
     }
 
-    /// A line from `from` to `to` ending in a head, which is two barbs in the plane `plane` is
-    /// the normal of, else four. Nothing for one too short to show.
+    /// A line from `from` to `to` ending in a head. The head is two barbs in the plane whose normal
+    /// is `plane`, else four. Nothing draws for an arrow too short to show.
     fn arrow(&mut self, from: Vec3, to: Vec3, plane: Option<Vec3>, color: Vec4, id: u64) {
         let length = (to - from).length();
         if !(length > 1e-4 && length.is_finite()) {
@@ -412,9 +420,10 @@ impl<'a> Out<'a> {
         }
     }
 
-    /// An arc round `axis`, a unit vector, through the turn `angle` (counterclockwise seen from
-    /// the axis's tip if positive), at `radius` from `center`, ending in a head. A turn of less
-    /// than [`MIN_SPIN`] shows nothing.
+    /// An arc round `axis`, a unit vector, through the turn `angle`, ending in a head.
+    ///
+    /// The arc is at `radius` from `center`. A positive `angle` turns counterclockwise seen from
+    /// the axis's tip. A turn of less than [`MIN_SPIN`] shows nothing.
     fn spin(&mut self, center: Vec3, axis: Vec3, angle: f32, radius: f32, color: Vec4, id: u64) {
         let angle = angle.clamp(-TAU, TAU);
         if angle.is_nan() || angle.abs() <= MIN_SPIN {
@@ -436,8 +445,8 @@ impl<'a> Out<'a> {
     }
 }
 
-/// Contacts: a cross at each point where colliders touch, characters among them, and an arrow
-/// along its normal, [`CONTACT_POINTS`] and [`NORMAL_POINTS`] points long.
+/// Contacts: a cross at each point where colliders touch, characters included, and an arrow along
+/// its normal. They are [`CONTACT_POINTS`] and [`NORMAL_POINTS`] points long.
 fn contacts(world: &World, look: &Look, out: &mut Out<'_>) {
     crate::physics::contact_points(world, &mut |entity, at, normal| {
         let Some(per_point) = look.per_point(at) else {
@@ -453,8 +462,8 @@ fn contacts(world: &World, look: &Look, out: &mut Out<'_>) {
     });
 }
 
-/// Velocities: an arrow from each body or character as far as it goes in [`LOOK_AHEAD`] seconds,
-/// and an arc round a body as far as it turns, 2D's about Z.
+/// Velocities: an arrow from each body or character, as far as it goes in [`LOOK_AHEAD`] seconds.
+/// A body also gets an arc as far as it turns, about Z in 2D.
 fn velocity(world: &World, posed: &Posed, out: &mut Out<'_>) {
     let (at, id, radius) = (posed.at(), posed.pick(), posed.size());
     if let Some(body) = world.get::<RigidBody2D>(posed.entity) {
@@ -477,8 +486,8 @@ fn velocity(world: &World, posed: &Posed, out: &mut Out<'_>) {
     }
 }
 
-/// Bounds: the box round what each root draws, in its space ([`bounds::boxed`]), but one holding
-/// the eye.
+/// Bounds: the box round what each root draws, in its space ([`bounds::boxed`]), except a box
+/// holding the eye.
 fn bounds(world: &World, meshes: &Meshes, look: &Look, out: &mut Out<'_>) {
     for (root, _) in world.query::<(Entity, &Transform)>() {
         if world.get::<Parent>(root).is_some() {
@@ -500,9 +509,11 @@ fn bounds(world: &World, meshes: &Meshes, look: &Look, out: &mut Out<'_>) {
     }
 }
 
-/// Axes: an arrow along each of an entity's axes as it draws, half its scale along it long,
-/// within [`AXIS`], but the camera's the view sees from. A 2D game's view leaves out Z, which
-/// points along it.
+/// Axes: an arrow along each of an entity's axes as it draws, except the camera's the view sees
+/// from.
+///
+/// Each arrow is half the entity's scale along it long, within [`AXIS`]. A 2D game's view leaves
+/// out Z, because Z points along the view.
 fn axes(posed: &Posed, look: &Look, out: &mut Out<'_>) {
     if look.from == Some(posed.id) {
         return;
@@ -521,9 +532,11 @@ fn axes(posed: &Posed, look: &Look, out: &mut Out<'_>) {
     }
 }
 
-/// Names: a root entity's name, else its ID, centered [`NAME_GAP`] points above what it and its
-/// descendants draw, else above it, facing the viewpoint. Parts have none: a part's label would
-/// land on its root's, as a unit's shape or a model's nodes would.
+/// Names: a root entity's name, else its ID, facing the viewpoint.
+///
+/// The label is centered [`NAME_GAP`] points above what the entity and its descendants draw, else
+/// above the entity. Parts have none, because a part's label would land on its root's. A unit's
+/// shape or a model's nodes would do the same.
 fn name(
     world: &World,
     meshes: &Meshes,
@@ -612,10 +625,11 @@ fn skeletons(world: &World, poses: &Poses<'_>, out: &mut Out<'_>) {
     }
 }
 
-/// The corners of a frustum's near and far planes, in its camera's space (looking along -Z, +X
-/// right), for a view `aspect` across to 1 up: each four around from the lower left.
+/// The corners of a frustum's near and far planes, in its camera's space.
 ///
-/// A perspective one goes [`FRUSTUM`] units, or twice its near plane, if that's more.
+/// The camera looks along -Z, with +X right. The view is `aspect` across to 1 up. Each plane's four
+/// corners go around from the lower left. A perspective frustum reaches [`FRUSTUM`] units, or
+/// twice its near plane if that's more.
 fn frustum(projection: Projection, aspect: f32) -> [[Vec3; 4]; 2] {
     let (planes, half) = match projection {
         Projection::Orthographic { height, near, far } => ([near, far], [height / 2.0; 2]),
@@ -633,7 +647,7 @@ fn frustum(projection: Projection, aspect: f32) -> [[Vec3; 4]; 2] {
     })
 }
 
-/// Cameras: the frustum of each camera but the one the view sees from.
+/// Cameras: the frustum of each camera except the one the view sees from.
 fn camera(world: &World, poses: &Poses<'_>, posed: &Posed, look: &Look, out: &mut Out<'_>) {
     let Some(camera) = world.get::<Camera>(posed.entity) else {
         return;
@@ -654,9 +668,12 @@ fn camera(world: &World, poses: &Poses<'_>, posed: &Posed, look: &Look, out: &mu
     }
 }
 
-/// Lights: a cross at each; a directional light's arrow along its direction, [`AHEAD`] units in
-/// front of the viewpoint; a point light's sphere of its range, but one holding the eye; a spot
-/// light's cone to its range, or [`SPOT`] units without one.
+/// Lights, drawn as:
+///
+/// - a cross at each light;
+/// - a directional light's arrow along its direction, [`AHEAD`] units in front of the viewpoint;
+/// - a point light's sphere of its range, except a sphere holding the eye;
+/// - a spot light's cone to its range, or [`SPOT`] units without one.
 fn light(world: &World, poses: &Poses<'_>, posed: &Posed, look: &Look, out: &mut Out<'_>) {
     let Some(light) = world.get::<Light>(posed.entity) else {
         return;
@@ -700,8 +717,10 @@ fn light(world: &World, poses: &Poses<'_>, posed: &Posed, look: &Look, out: &mut
     }
 }
 
-/// Sounds: a cross where each sound playing from a place in the world is, and circles round it
-/// as far as it's heard at full volume and at all, but those holding the eye.
+/// Sounds: a cross at each sound playing from a place in the world, and circles round it.
+///
+/// The circles reach as far as the sound is heard at full volume and at all. Circles holding the
+/// eye are left out.
 fn sounds(world: &World, audio: &Audio, look: &Look, out: &mut Out<'_>) {
     audio.places(world, &mut |entity, at| {
         let id = entity
@@ -712,7 +731,7 @@ fn sounds(world: &World, audio: &Audio, look: &Look, out: &mut Out<'_>) {
     });
 }
 
-/// A sound's marks at `at`, picked as `id`, `eye` as far from it as the eye is, if it's known.
+/// A sound's marks at `at`, picked as `id`. `eye` is how far the eye is from it, if known.
 fn sound(at: Vec3, id: u64, look: &Look, eye: Option<f32>, out: &mut Out<'_>) {
     out.cross(at, CROSS, SOUNDS, id);
     for heard in HEARD
@@ -765,7 +784,7 @@ mod tests {
         on - off
     }
 
-    /// Spawns a camera of `projection` at `at`, which sees the frame.
+    /// Spawns a camera of `projection` at the origin. The frame is seen from it.
     fn seen_from(cx: &mut Context, projection: Projection) {
         let camera = Camera {
             projection,
@@ -796,7 +815,7 @@ mod tests {
         let report = cx.dev.overlays.report();
         let drew = |name: &str| report.overlays.iter().find(|o| o.name == name)?.drew;
         assert_eq!((drew("Axes"), drew("Bounds")), (Some(6), None));
-        // With perspective, Z too, and four barbs each; none for the camera seen from.
+        // With perspective, Z shows too, with four barbs each. The camera seen from has none.
         seen_from(
             &mut cx,
             Projection::Perspective {
@@ -912,7 +931,7 @@ mod tests {
                 near: 0.1,
             },
         );
-        // A cube and a collider round the camera, as a first-person player's own.
+        // A cube and a collider round the camera, like a first-person player's own.
         let cube = cx.shape(Shape::Cube);
         let round = cube.spawn(cx.world_mut(), Transform::IDENTITY);
         cx.world_mut()
@@ -944,8 +963,8 @@ mod tests {
         let part = cx.world_mut().spawn(Transform::IDENTITY);
         cx.world_mut().set_parent(part, Some(root)).expect("alive");
         assert_eq!(adds_lines(&mut cx, Overlay::Names), both, "a part has none");
-        // A unit's shape, named, and its model's nodes, named in the model's file: on the unit's
-        // label, so none.
+        // A unit's shape, named, and its model's nodes, named in the model's file. Their labels
+        // would land on the unit's label, so none show.
         let mut shapes = crate::model::tests::imported();
         for node in &mut shapes.parts {
             node.name = Some("Cube".into());
@@ -980,7 +999,7 @@ mod tests {
             ..Transform::IDENTITY
         };
         let capsule = CapsuleCollider3D::default();
-        // Walking: one standing still moves by nothing, touching nothing.
+        // Walking: a character standing still moves by nothing and touches nothing.
         let walking = CharacterController3D {
             velocity: Vec3::new(1.0, 0.0, 0.0),
             ..CharacterController3D::default()
@@ -1093,7 +1112,7 @@ mod tests {
         assert_eq!(out.draws.len(), 3 + 2 * SEGMENTS);
         sound(Vec3::ONE, 7, &look(false), None, &mut out);
         assert_eq!(out.draws.len(), 2 * (3 + 2 * SEGMENTS) + 4 * SEGMENTS);
-        // Heard where the eye is, a sound has no circle round it there.
+        // A sound heard where the eye is has no circle round it there.
         let before = out.draws.len();
         sound(Vec3::ONE, 7, &look(false), Some(HEARD[0] + 0.5), &mut out);
         assert_eq!(

@@ -1,20 +1,22 @@
-//! The path tracer: a reference for the light the view shades, which [`Show::PathTraced`] shows on
-//! a device with ray queries. `shaders/trace.slang` says what it computes; this keeps what it
-//! traces and plans its pass.
+//! The path tracer: a reference for the light the view shades.
 //!
-//! - A BLAS per drawable model mesh's level 0, the raster's own triangles up close, built by the
-//!   first frame that traces the mesh, and kept until the mesh goes or its buffers change.
-//! - A TLAS over the opaque and masked model instances, the scene's and the frame's draws', beside a
-//!   table of what hits on each read. Both are written, and the TLAS built, as they change.
-//! - Each pixel's light, summed unexposed over its paths in a graph buffer frames keep by name: up
-//!   to [`PER_FRAME`] paths a pixel a frame, until the samples asked for, after which the image
-//!   holds.
+//! [`Show::PathTraced`] shows it on a device with ray queries. `shaders/trace.slang` says what it
+//! computes. This module keeps what it traces and plans its pass.
+//!
+//! - A BLAS per drawable model mesh's level 0: the raster's own triangles up close. The first frame
+//!   that traces the mesh builds it. It is kept until the mesh goes or its buffers change.
+//! - A TLAS over the opaque and masked model instances, the scene's and the frame's draws'. Beside
+//!   it sits a table of what hits on each read. Both are written, and the TLAS built, as they
+//!   change.
+//! - Each pixel's light, summed unexposed over its paths in a graph buffer that frames keep by
+//!   name. A pixel takes up to [`PER_FRAME`] paths a frame, until the samples asked for. After
+//!   that, the image holds.
 //! - Tracing starts over as what it reads changes: the viewpoint or the view's size, the
 //!   instances, the lights, the sky, the exposure, a mesh, texture or material coming, changing or
 //!   going, or a frame that didn't trace.
 //!
-//! The instances are gathered again in each frame that traces, which costs the CPU what the scene
-//! and the frame's draws hold: it's a reference mode, and a frame that doesn't trace costs nothing.
+//! The instances are gathered again in each frame that traces. That costs the CPU what the scene
+//! and the frame's draws hold. It's a reference mode, and a frame that doesn't trace costs nothing.
 //!
 //! [`Show::PathTraced`]: crate::Show::PathTraced
 
@@ -74,7 +76,9 @@ struct TracePush {
     sums: u64,
 }
 
-/// What a frame that traces reads besides its instances, by which it starts over or goes on.
+/// What a frame that traces reads besides its instances.
+///
+/// The tracer starts over or goes on by it.
 pub(crate) struct Seen<'a> {
     pub(crate) number: u64,
     pub(crate) size: [u32; 2],
@@ -93,8 +97,10 @@ pub(crate) struct Seen<'a> {
     pub(crate) samples: u32,
 }
 
-/// The tracer's pass in a frame's graph: the view's size, the light it sums into and the colors
-/// it writes, which the view shows.
+/// The tracer's pass in a frame's graph.
+///
+/// It holds the view's size, the light the pass sums into, and the colors it writes. The view shows
+/// those colors.
 pub(crate) struct Plan {
     pass: PassId,
     size: [u32; 2],
@@ -167,8 +173,9 @@ impl TracePass {
         self.taken
     }
 
-    /// Declares in `graph` the pass tracing the view, of `size` pixels, which samples `sky`, the
-    /// sky's light if the frame prefilters it.
+    /// Declares in `graph` the pass tracing the view, of `size` pixels.
+    ///
+    /// The pass samples `sky`, the sky's light, if the frame prefilters it.
     pub(crate) fn plan(
         graph: &mut Graph,
         size: [u32; 2],
@@ -186,9 +193,11 @@ impl TracePass {
         }
     }
 
-    /// Readies the frame's tracing, before its passes: builds the BLASes of meshes newly drawn,
-    /// writes the instances and builds the TLAS if they changed, and starts over if what it reads
-    /// did, as `seen` says.
+    /// Readies the frame's tracing, before its passes.
+    ///
+    /// - Builds the BLASes of meshes newly drawn.
+    /// - Writes the instances and builds the TLAS if the instances changed.
+    /// - Starts over if what it reads changed, as `seen` says.
     pub(crate) fn prepare(
         &mut self,
         frame: &mut Frame<'_>,
@@ -241,8 +250,8 @@ impl TracePass {
             }
             let (_, blas) = self.blases[index].as_ref().expect("just built");
             let row = self.next_traced.len() as u32;
-            // Its BLAS holds the counts read as UNORM (`Triangles`): to the mesh's space, as
-            // `unpack` takes them, then to the world.
+            // Its BLAS holds the counts read as UNORM (`Triangles`). This maps them to the mesh's
+            // space, as `unpack` takes them, then to the world.
             let mesh_from_counts = Mat4::from_translation(mesh.positions.offset)
                 * Mat4::from_scale(Vec3::splat(mesh.positions.step * 65535.0));
             let [x, y, z, w] = (found.transform * mesh_from_counts).to_cols_array_2d();
@@ -303,9 +312,11 @@ impl TracePass {
         Ok(())
     }
 
-    /// Writes the instances and what hits on them read into their tables, made anew as they
-    /// outgrow them, and builds the TLAS over them. A table holds a row however few there are, as
-    /// builds take only buffers frames have written.
+    /// Writes the instances, and what hits on them read, into their tables, and builds the TLAS
+    /// over them.
+    ///
+    /// The tables are made anew as the instances outgrow them. A table holds a row however few
+    /// instances there are, because builds take only buffers frames have written.
     fn write_tables(&mut self, frame: &mut Frame<'_>) -> Result<()> {
         let count = self.instances.len();
         if self
@@ -332,8 +343,10 @@ impl TracePass {
         frame.build_tlas(&mut self.tlas, instances, 0, count as u32)
     }
 
-    /// Records `plan`'s pass, which reads the frame's data `frame_data` gives, from the indices of
-    /// the images it samples.
+    /// Records `plan`'s pass.
+    ///
+    /// The pass reads the frame's data that `frame_data` gives from the indices of the images it
+    /// samples.
     pub(crate) fn record(
         &mut self,
         frame: &mut Frame<'_>,

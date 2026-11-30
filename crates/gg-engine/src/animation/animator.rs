@@ -14,7 +14,7 @@ use crate::{Component, Entity, ModelRoot, Reflect, Tick, Transform, World};
 /// What a model's root plays on its parts: clips of its model, each at a weight.
 ///
 /// Plays that move the same part blend by [`weight`](Play::weight), so a walk and a run make a
-/// jog, and cross-fade as their weights ease ([`World::play`]). A part no play moves keeps its
+/// jog. They cross-fade as their weights ease ([`World::play`]). A part no play moves keeps its
 /// transform, as spawned or set by code. A part whose node has a skin's joints moves the skinned
 /// mesh's vertices with it. An entity without a [`ModelRoot`] plays nothing.
 #[derive(Clone, Debug, Default, PartialEq, Component)]
@@ -23,11 +23,11 @@ pub struct Animator(pub Vec<Play>);
 /// A clip an [`Animator`] plays.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct Play {
-    /// The clip's name among its model's: its glTF animation's name, or for one without, its
-    /// index as text, such as `"0"`.
+    /// The clip's name among its model's clips. It's the glTF animation's name, or for an
+    /// animation without one, its index as text, such as `"0"`.
     pub clip: String,
-    /// Seconds played. Each tick advances it by `speed`; looping wraps it within a round, and
-    /// playing once stops it at the end. Negative, playing forward, it waits that long at the
+    /// Seconds played. Each tick advances it by `speed`. Looping wraps it within a round, and
+    /// playing once stops it at the end. A negative time, playing forward, waits that long at the
     /// start.
     pub time: f32,
     /// Playback rate: 1 as the clip goes, 2 twice as fast, backward below 0.
@@ -36,8 +36,8 @@ pub struct Play {
     /// Plays once and holds the last pose, loops, or goes back and forth.
     #[reflect(default = Playback::Loop)]
     pub playback: Playback,
-    /// Its share of the pose of each part it moves, among the plays that move it: two at 1 and 3
-    /// give a quarter and three quarters.
+    /// The play's share of the pose of each part it moves, among the plays that move that part.
+    /// Two plays at 1 and 3 give a quarter and three quarters.
     #[reflect(min = 0.0, default = 1.0)]
     pub weight: f32,
     /// The weight it eases to, at a steady rate set by `fade`. A play that has eased to 0 leaves
@@ -103,8 +103,8 @@ impl Play {
         };
     }
 
-    /// Its place in a clip of `duration` seconds: the start while waiting, counting back from the
-    /// end on a ping-pong's way back.
+    /// The play's place in a clip of `duration` seconds. It's the start while waiting, and it
+    /// counts back from the end on a ping-pong's way back.
     fn clip_time(&self, duration: f32) -> f32 {
         let time = self.time.max(0.0);
         match self.playback {
@@ -126,12 +126,13 @@ fn moving(clip: &Clip, part: u32, path: Path) -> Option<&Channel> {
 
 /// Steps each animator one [`Tick::DT`].
 ///
-/// Each play advances and eases its weight. A play of a clip its model lacks is warned of
-/// (`animation.no_clip`) and leaves, as does one eased to 0. Then each part a play moves takes the
-/// plays' poses blended by weight: translation or scale as their weighted mean, rotation as their
-/// normalized sum, each the same way round as the first. A part is written only where it changed.
-/// Its node is found by the ID [`node_id`] mixes from the root's, without a map, so a tick
-/// allocates nothing.
+/// Each play advances and eases its weight. A play of a clip its model lacks leaves with a warning
+/// (`animation.no_clip`). A play eased to 0 leaves too.
+///
+/// Then each part a play moves takes the plays' poses blended by weight. Translation or scale is
+/// their weighted mean. Rotation is their normalized sum, each the same way round as the first.
+/// A part is written only where it changed. Its node is found by the ID [`node_id`] mixes from the
+/// root's ID, without a map, so a tick allocates nothing.
 pub(super) fn step(world: &mut World) {
     let dt = Tick::DT.as_secs_f32();
     let mut roots = world.take_list();
@@ -173,7 +174,7 @@ pub(super) fn step(world: &mut World) {
             let clip = named(&clips, &play.clip).expect("kept for its clip");
             for channel in &clip.channels {
                 let (part, path) = (channel.part, channel.path);
-                // Blended at the first play that moves it.
+                // The part is blended at the first play that moves it.
                 let earlier = plays[..i].iter().filter(|play| shown(play));
                 if earlier
                     .filter_map(|play| named(&clips, &play.clip))
@@ -205,8 +206,9 @@ pub(super) fn step(world: &mut World) {
     world.keep_list(roots);
 }
 
-/// The pose of `part`'s `path` blended by weight from `plays` whose clips move it, as [`step`]
-/// says. A lone play's sample is used as it is.
+/// The pose of `part`'s `path`, blended by weight from the `plays` whose clips move it.
+///
+/// [`step`] says how. A lone play's sample is used as it is.
 fn blend(clips: &[Clip], plays: &[Play], part: u32, path: Path) -> Vec4 {
     let mut first: Option<Vec4> = None;
     let (mut sum, mut total, mut count) = (Vec4::ZERO, 0.0, 0);
@@ -235,10 +237,12 @@ fn blend(clips: &[Clip], plays: &[Play], part: u32, path: Path) -> Vec4 {
 }
 
 impl World {
-    /// Has `entity`, a model's root, play its model's `clip`, cross-fading over `fade` seconds
-    /// from what its [`Animator`] plays: every other play eases to weight 0 and leaves there, and
-    /// `clip` eases to 1 from where it is, or from its start at weight 0, looping, if not playing.
-    /// A fade of 0 cuts at once. Gives the entity an animator if it has none.
+    /// Has `entity`, a model's root, play its model's `clip`, cross-fading over `fade` seconds.
+    ///
+    /// The cross-fade starts from what the entity's [`Animator`] plays. Every other play eases to
+    /// weight 0 and leaves there. `clip` eases to 1 from where it is. If `clip` isn't playing, it
+    /// starts from its start at weight 0, looping. A fade of 0 cuts at once. Gives the entity an
+    /// animator if it has none.
     ///
     /// # Errors
     ///
@@ -304,10 +308,12 @@ pub(crate) mod tests {
     use crate::model::tests::added;
     use crate::{Context, Model};
 
-    /// A model of a root part and its child, with clips: "Slide", the root along X from 0 to 2 in
-    /// a second, linearly, and the child a quarter turn about Z; "Lift", the root along Y to 4 in
-    /// two seconds, in steps of a second; "Swing", the child about Z on a cubic spline with 0
-    /// tangents, so it eases in and out.
+    /// A model of a root part and its child, with three clips.
+    ///
+    /// - "Slide": the root along X from 0 to 2 in a second, linearly, and the child a quarter turn
+    ///   about Z.
+    /// - "Lift": the root along Y to 4 in two seconds, in steps of a second.
+    /// - "Swing": the child about Z on a cubic spline with 0 tangents, so it eases in and out.
     pub(crate) fn clips() -> Imported {
         let part = |parent| Part {
             name: None,
@@ -399,9 +405,11 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// Channels sample along their keys: a line between them, rotation the shorter way, steps held
-    /// until the next, a cubic spline through the values with its tangents. Before the first key
-    /// the first holds, after the last the last.
+    /// Channels sample along their keys.
+    ///
+    /// A line goes between keys, with rotation the shorter way. A step is held until the next key.
+    /// A cubic spline goes through the values with its tangents. Before the first key the first
+    /// key holds, and after the last key the last key holds.
     #[test]
     fn channels_sample_along_their_keys() {
         let clips = clips().clips;
@@ -432,8 +440,10 @@ pub(crate) mod tests {
         assert!((angle(1.0) - quarter).abs() < 1e-5, "{}", angle(1.0));
     }
 
-    /// A play moves its model's parts as its clip samples at its time: looping restarts, once holds
-    /// the last pose, a ping-pong comes back. A part it doesn't move keeps its transform.
+    /// A play moves its model's parts as its clip samples at the play's time.
+    ///
+    /// Looping restarts, once holds the last pose, and a ping-pong comes back. A part the play
+    /// doesn't move keeps its transform.
     #[test]
     fn a_play_moves_its_parts_through_its_clip_as_its_playback_says() {
         for (playback, ticks, x) in [
@@ -460,7 +470,7 @@ pub(crate) mod tests {
                 "{playback:?} after {ticks} ticks"
             );
         }
-        // Lift moves the root alone: the child keeps its spawned transform.
+        // Lift moves only the root, so the child keeps its spawned transform.
         let (mut cx, root) = spawned();
         let world = cx.world_mut();
         world
@@ -478,9 +488,10 @@ pub(crate) mod tests {
         assert_eq!(at(world, child), rest);
     }
 
-    /// Plays on the same part blend by weight; one eased to 0 leaves; `World::play` cross-fades,
-    /// its clip easing to 1 as the others ease to 0, then alone; a clip not playing joins at 0,
-    /// from its start.
+    /// Plays on the same part blend by weight, and a play eased to 0 leaves.
+    ///
+    /// `World::play` cross-fades: its clip eases to 1 as the others ease to 0, then plays alone.
+    /// A clip not playing joins at 0, from its start.
     #[test]
     fn plays_blend_by_their_weights_and_cross_fade() {
         let (mut cx, root) = spawned();
@@ -523,8 +534,8 @@ pub(crate) mod tests {
         assert_eq!(joined[1], ("Swing".to_owned(), 2.0 / 64.0), "{joined:?}");
     }
 
-    /// A play of a clip its model lacks is warned of and leaves, the others going on;
-    /// `World::play` refuses one, a root without a model, and a fade under 0 or NaN.
+    /// A play of a clip its model lacks leaves with a warning, and the others go on.
+    /// `World::play` refuses such a clip, a root without a model, and a fade under 0 or NaN.
     #[test]
     fn a_clip_its_model_hasnt_is_refused_or_left_out() {
         let logged = crate::testing::logged();
@@ -552,9 +563,11 @@ pub(crate) mod tests {
         assert_eq!(fade.code(), "reflect.out_of_range");
     }
 
-    /// The world's hash after roots play each clip (looping, once, ping-pong, at their own speeds),
-    /// blended and cross-faded midway: a reference CI checks on every platform, as sampled and
-    /// blended clips must match for lockstep peers and replays.
+    /// The world's hash after roots play each clip, blended and cross-faded midway.
+    ///
+    /// The roots play looping, once and ping-pong, at their own speeds. The hash is a reference CI
+    /// checks on every platform, because sampled and blended clips must match for lockstep peers
+    /// and replays.
     #[test]
     fn skeletal_animation_hashes_as_its_reference_says() {
         let logged = crate::testing::logged();

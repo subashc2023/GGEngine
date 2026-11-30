@@ -1,7 +1,8 @@
-//! Whether a game's test code builds, which `gg run`'s builds leave out: `cargo check --tests` of
-//! the game, in the background while the run builds nothing. A change or a build stops it; it starts
-//! again once the run is idle on sources it hasn't checked. At the lowest priority, as its first
-//! run checks every dependency.
+//! Checks whether a game's test code builds, which `gg run`'s builds leave out.
+//!
+//! The check is `cargo check --tests` of the game. It runs in the background while the run builds
+//! nothing. A change or a build stops it. It starts again once the run is idle on sources it hasn't
+//! checked. It runs at a low priority, because its first run checks every dependency.
 
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ pub(crate) struct TestCode {
     package: String,
     release: bool,
     dir: Option<PathBuf>,
-    /// What the check under way, or the last to finish, checked: the sources as
+    /// The sources that the check under way, or the last to finish, checked, as
     /// [`tend`](Self::tend)'s caller hashed them.
     checked: Option<u64>,
     running: Option<Running>,
@@ -35,7 +36,8 @@ struct Running {
 }
 
 impl Running {
-    /// Ends cargo. A rustc it started may finish its crate alone: cargo doesn't stop its children.
+    /// Ends cargo. A rustc that cargo started may finish its crate on its own, because cargo
+    /// doesn't stop its children.
     fn stop(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -54,11 +56,15 @@ impl TestCode {
         }
     }
 
-    /// A turn of the run's loop. `idle`: the hash of the sources, while the run builds nothing and
-    /// its game's code holds every edit to them; `None` stops the check under way. An idle turn
-    /// starts a check of sources not yet checked. Returns the outcome of a check that finished, if
-    /// it changed what the last said: `tests_broken` with its `error`, or `tests_fixed`, each with
-    /// `check_ms`. The first to find the test code building says nothing.
+    /// Runs one turn of the run's loop.
+    ///
+    /// `idle` is the hash of the sources while the run builds nothing and its game's code holds
+    /// every edit to them. `None` stops the check under way. An idle turn starts a check of sources
+    /// not yet checked.
+    ///
+    /// Returns the outcome of a check that finished, if it differs from what the last check said:
+    /// `tests_broken` with its `error`, or `tests_fixed`. Each has `check_ms`. The first check to
+    /// find the test code building says nothing.
     pub(crate) fn tend(&mut self, idle: Option<u64>) -> Option<Value> {
         let Some(sources) = idle else {
             self.stop();
@@ -85,7 +91,7 @@ impl TestCode {
         self.finished(status, errors, millis(started.elapsed()))
     }
 
-    /// Stops the check under way, if one is: the sources it checked count as unchecked.
+    /// Stops the check under way, if there is one. The sources it checked then count as unchecked.
     pub(crate) fn stop(&mut self) {
         if let Some(running) = self.running.take() {
             running.stop();
@@ -118,8 +124,10 @@ impl TestCode {
         });
     }
 
-    /// Cargo's check of the game's test code; `lowered`, at the lowest priority the OS gives, which
-    /// its compilers inherit.
+    /// Cargo's check of the game's test code.
+    ///
+    /// With `lowered`, cargo runs at a low priority, and its compilers inherit it: `nice -n 19` on
+    /// Unix, and the below-normal priority class on Windows.
     fn command(&self, lowered: bool) -> Command {
         let cargo = build::cargo_program();
         let mut command = if cfg!(unix) && lowered {
@@ -240,7 +248,7 @@ mod tests {
             "the same errors, told once"
         );
 
-        // A turn that isn't idle stops a check, whose sources count as unchecked.
+        // A turn that isn't idle stops a check. The check's sources count as unchecked.
         fs::write(dir.join("src/main.rs"), main("")).unwrap();
         assert_eq!(test_code.tend(Some(4)), None);
         assert!(test_code.running.is_some());

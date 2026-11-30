@@ -6,8 +6,8 @@ use gg_api::{OverlayGroup, Pass};
 
 use super::state::{CHANNELS, Overlay, PASSES, State};
 
-/// Shows the bar over the top of the view, its menus changing `state`. Returns how far down from
-/// the window's top it reaches, in points.
+/// Shows the bar over the top of the view. Its menus change `state`. Returns how far down from the
+/// window's top the bar reaches, in points.
 pub(super) fn show(state: &mut State, egui: &egui::Context) -> f32 {
     let area = Area::new(Id::unique("gg debug overlays bar"))
         .anchor(Align2::CENTER_TOP, [0.0, 6.0])
@@ -31,7 +31,7 @@ pub(super) fn show(state: &mut State, egui: &egui::Context) -> f32 {
     shown.response.rect.bottom()
 }
 
-/// A menu of the bar's, which stays open as its boxes are ticked.
+/// A menu of the bar's. It stays open while its boxes are ticked.
 fn menu(ui: &mut egui::Ui, name: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
     let config = MenuConfig::new()
         .style(crate::menu_style)

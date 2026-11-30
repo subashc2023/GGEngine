@@ -13,7 +13,7 @@ use crate::{Device, GpuBuffer, Tlas};
 const TRACERS: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::COMPUTE_SHADER;
 
 impl Frame<'_> {
-    /// Builds a BLAS of `triangles` before the frame's passes, whose shaders then find it.
+    /// Builds a BLAS of `triangles` before the frame's passes, so the passes' shaders find it.
     ///
     /// # Panics
     ///
@@ -91,7 +91,7 @@ impl Frame<'_> {
         let blas = Blas {
             structure: Structure::new(&device, ty, sizes.acceleration_structure_size, name)?,
         };
-        // Dropped once recorded: it retires until the frame has finished.
+        // The scratch is dropped once recorded, and it retires until the frame has finished.
         let scratch = Scratch::new(&device, sizes.build_scratch_size, name)?;
         let info = info
             .dst_acceleration_structure(blas.structure.raw)
@@ -99,9 +99,9 @@ impl Frame<'_> {
                 device_address: scratch.address,
             });
         // SAFETY: the commands are recording outside a pass. The structure, scratch and buffers
-        // live until the frame has finished, as they retire by frames; their addresses are
-        // aligned and the ranges fit, as checked above. The structure and scratch are new, and
-        // what wrote the buffers made its writes visible to builds, as `buffer_readers` has them.
+        // live until the frame has finished, because they retire by frames. Their addresses are
+        // aligned and the ranges fit, as checked above. The structure and scratch are new. What
+        // wrote the buffers made its writes visible to builds, because `buffer_readers` has them.
         unsafe {
             device.begin_label(commands, c"build BLAS");
             record_build(&device, commands, &info, count);
@@ -111,9 +111,10 @@ impl Frame<'_> {
         Ok(blas)
     }
 
-    /// Builds `tlas` over the `count` [`TlasInstance`]s from byte `first` of `instances`, before
-    /// the frame's passes, after what earlier frames traced of it. Grows its room as needed, to
-    /// the next power of two instances.
+    /// Builds `tlas` over the `count` [`TlasInstance`]s from byte `first` of `instances`.
+    ///
+    /// The build runs before the frame's passes and after earlier frames' traces of `tlas`. It
+    /// grows the TLAS's room as needed, to the next power of two instances.
     ///
     /// # Panics
     ///
@@ -166,7 +167,7 @@ impl Frame<'_> {
             let size = sizes.acceleration_structure_size;
             let structure = Structure::new(&device, ty, size, &tlas.name)?;
             let scratch = Scratch::new(&device, sizes.build_scratch_size, &tlas.name)?;
-            // The old one retires until the frames that traced it have finished.
+            // The old structure retires until the frames that traced it have finished.
             tlas.built = Some(Built {
                 structure,
                 scratch,
@@ -179,8 +180,8 @@ impl Frame<'_> {
             .scratch_data(vk::DeviceOrHostAddressKHR {
                 device_address: built.scratch.address,
             });
-        // After earlier frames' traces of it and builds into it and its scratch, and this frame's
-        // builds of the BLASes it holds.
+        // The build follows earlier frames' traces of the TLAS and builds into it and its scratch.
+        // It also follows this frame's builds of the BLASes the TLAS holds.
         let before = vk::MemoryBarrier2::default()
             .src_stage_mask(TRACERS | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
             .src_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR)
@@ -189,7 +190,7 @@ impl Frame<'_> {
                 vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR
                     | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR,
             );
-        // SAFETY: as in `build_blas`, the barrier ordering the build after what else used the
+        // SAFETY: as in `build_blas`. The barrier orders the build after what else used the
         // structure and its scratch.
         unsafe {
             device.begin_label(commands, c"build TLAS");
@@ -204,8 +205,10 @@ impl Frame<'_> {
         Ok(())
     }
 
-    /// Makes what the frame built visible to the ray queries of its passes and later frames' once
-    /// a build has been recorded: before the first pass, or as the frame is submitted without one.
+    /// Makes what the frame built visible to the ray queries of its passes and of later frames.
+    ///
+    /// It acts only if a build has been recorded. It runs before the first pass, or as the frame
+    /// is submitted if the frame has no pass.
     pub(super) fn finish_builds(&mut self) {
         if !self.built {
             return;
@@ -241,15 +244,15 @@ fn build_info<'a>(
         .geometries(slice::from_ref(geometry))
 }
 
-/// The sizes of the structure and scratch `info` builds of up to `count` primitives need.
+/// The sizes of the structure and scratch that `info`'s builds of up to `count` primitives need.
 fn build_sizes(
     device: &Device,
     info: &vk::AccelerationStructureBuildGeometryInfoKHR<'_>,
     count: u32,
 ) -> vk::AccelerationStructureBuildSizesInfoKHR<'static> {
     let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-    // SAFETY: the device has acceleration structures, and `info` has one geometry, which a count
-    // is given for; the query reads no addresses.
+    // SAFETY: the device has acceleration structures. `info` has one geometry, and a count is
+    // given for that geometry. The query reads no addresses.
     unsafe {
         device
             .acceleration_structure_fn()
@@ -280,8 +283,8 @@ unsafe fn record_build(
         ..Default::default()
     };
     let ranges = [&raw const range];
-    // SAFETY: the caller guarantees the build; one info, with one geometry and its one range.
-    // ash's wrapper would allocate.
+    // SAFETY: the caller guarantees the build. There is one info, with one geometry and its one
+    // range. ash's wrapper isn't used because it would allocate.
     unsafe {
         (device
             .acceleration_structure_fn()

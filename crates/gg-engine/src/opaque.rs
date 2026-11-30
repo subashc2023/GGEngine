@@ -1,6 +1,7 @@
-//! The world's opaque meshes in the renderer's scene: each entity with a transform and a
-//! [`MeshDraw`] whose shader writes depth has a scene slot, set as its draw, place, tint or table
-//! changes and cleared as it goes, so drawing costs what changed.
+//! The world's opaque meshes in the renderer's scene, kept so drawing costs what changed.
+//!
+//! Each entity with a transform and a [`MeshDraw`] whose shader writes depth has a scene slot. The
+//! slot is set as the entity's draw, place, tint or table changes, and cleared as the entity goes.
 
 use gg_core::math::{DVec3, Vec4};
 use gg_renderer::{MeshDraw, Scene, Shaders};
@@ -10,38 +11,42 @@ use crate::skins::Skins;
 use crate::transform::from_origin;
 use crate::{Entity, Transform, World};
 
-/// What the scene holds of the world's opaque meshes, by entity slot. Kept from frame to frame, so
-/// it allocates nothing once grown.
+/// What the scene holds of the world's opaque meshes, by entity slot.
+///
+/// It is kept from frame to frame, so it allocates nothing once grown.
 #[derive(Default)]
 pub(crate) struct OpaqueMeshes {
-    /// The world held (by serial) with its version and change tick then; the changes after them
-    /// are what it holds again. `None` before it holds one.
+    /// The world held (by serial), with its version and change tick at that time.
+    ///
+    /// The changes after them are what it holds again. `None` before it holds one.
     seen: Option<(u64, u64, u64)>,
     /// The frame's origin the scene's matrices are from.
     origin: DVec3,
     /// By slot: the entity whose mesh the scene holds there, [`Entity::DEAD`] for none.
     held: Vec<Entity>,
-    /// Entities drawn between ticks last frame; set again where the tick left them once they
-    /// aren't.
+    /// Entities drawn between ticks last frame.
+    ///
+    /// Once one isn't drawn between ticks, it is set again where the tick left it.
     moved: Vec<Entity>,
-    /// By slot: the last pass that set it, so a pass sets each once.
+    /// By slot: the last pass that set the slot, so a pass sets each slot once.
     set_in: Vec<u32>,
     pass: u32,
 }
 
 impl OpaqueMeshes {
-    /// Has `scene` hold `world`'s opaque meshes as `placed` has them draw this frame (a skinned
-    /// entity's with `skins`' mesh of its own), tinted as `placed` says through `shaders`' model
-    /// shaders, setting and removing what changed since the last call: everything, in another
-    /// world; else each entity
+    /// Has `scene` hold `world`'s opaque meshes as `placed` has them draw this frame.
     ///
-    /// - whose mesh changed or that joined a table (spawned, or given a mesh or transform);
-    /// - that `placed` placed again (its tint among what it places), or that draws between ticks or
-    ///   did last frame and doesn't now;
-    /// - that `skins` gave a mesh of its own this frame;
-    /// - held that went, lost its transform or mesh, or whose mesh no longer writes depth (found
-    ///   by looking over all held, once entities' rows changed);
-    /// - held, from `origin` (the frame's), once it differs from the last frame's.
+    /// A skinned entity draws with `skins`' mesh of its own. Meshes are tinted as `placed` says,
+    /// through `shaders`' model shaders. It sets and removes only what changed since the last call.
+    /// In another world, that is everything. Else it is each entity that:
+    ///
+    /// - had its mesh change, or joined a table (spawned, or given a mesh or transform);
+    /// - `placed` placed again (its tint is among what it places), or draws between ticks, or did
+    ///   last frame and doesn't now;
+    /// - `skins` gave a mesh of its own this frame;
+    /// - is held and went, lost its transform or mesh, or has a mesh that no longer writes depth.
+    ///   These are found by looking over all held entities, once entities' rows changed;
+    /// - is held, set from `origin` (the frame's) once `origin` differs from the last frame's.
     ///
     /// Called once a frame, after `placed` has drawn the world and `skins` found its entities.
     pub(crate) fn hold(
@@ -176,7 +181,8 @@ impl OpaqueMeshes {
             self.held.resize(slots, Entity::DEAD);
             self.set_in.resize(slots, 0);
         }
-        // Numbered from 1, so 0 means none; after 2^32 passes, from 1 again with none counted.
+        // Passes are numbered from 1, so 0 means none. After 2^32 passes, numbering restarts from 1
+        // with no slot counted as set.
         self.pass = self.pass.checked_add(1).unwrap_or_else(|| {
             self.set_in.fill(0);
             1
@@ -221,9 +227,10 @@ mod tests {
     /// What a scene holds: each slot's transform, ID and draw.
     type Held = BTreeMap<u32, (Mat4, u64, MeshDraw)>;
 
-    /// Draws a frame as the app does, `alpha` of the way on from `past` (the latest tick started
-    /// at change tick `started`), applies the scene's changes to `held`, and returns the slots
-    /// changed.
+    /// Draws a frame like the app does, and returns the slots changed.
+    ///
+    /// The frame is `alpha` of the way on from `past` (the latest tick started at change tick
+    /// `started`). It applies the scene's changes to `held`.
     fn frame(
         world: &mut World,
         (placed, opaque, scene, shaders): &mut (Placed, OpaqueMeshes, Scene, Shaders),
@@ -254,9 +261,13 @@ mod tests {
         changed
     }
 
-    /// The scene holds each opaque mesh with a transform, placed, with its ID, and changes only
-    /// what changed: a mesh placed again (its parent moved), one that came, went or blends now,
-    /// everything in a restored world, one between ticks each frame and once more as it stops.
+    /// The scene holds each placed opaque mesh with a transform, with its ID, and changes only what
+    /// changed.
+    ///
+    /// - A mesh placed again, because its parent moved.
+    /// - A mesh that came, went or blends now.
+    /// - Everything, in a restored world.
+    /// - A mesh between ticks, each frame and once more as it stops.
     #[test]
     fn the_scene_holds_the_opaque_meshes_as_they_change() {
         let mut world = World::default();
@@ -343,10 +354,13 @@ mod tests {
         assert_eq!(after, [0; 0]);
     }
 
-    /// A model's draw takes its entity's tint times its ancestors': a tinted root (as a model's)
-    /// tints what it carries, a tinted child under it multiplies, and changing or removing a tint
-    /// sets what it tints again the next frame. Untinted draws stay white; a draw through another
-    /// shader takes none.
+    /// A model's draw takes its entity's tint times its ancestors' tints.
+    ///
+    /// - A tinted root (like a model's) tints what it carries.
+    /// - A tinted child under it multiplies.
+    /// - Changing or removing a tint sets what it tints again the next frame.
+    ///
+    /// Untinted draws stay white. A draw through another shader takes no tint.
     #[test]
     fn model_draws_take_the_tints_they_inherit() {
         let mut shaders = Shaders::default();
@@ -407,8 +421,10 @@ mod tests {
         assert_eq!(frame(&mut world, &mut state, still, &mut held), [0; 0]);
     }
 
-    /// A moved frame origin has the scene hold every opaque mesh again from it, though none moved
-    /// (a child where its parent carries it); a later frame from that origin changes nothing.
+    /// A moved frame origin has the scene hold every opaque mesh again from that origin.
+    ///
+    /// It does so though none moved, including a child where its parent carries it. A later frame
+    /// from that origin changes nothing.
     #[test]
     fn the_scene_holds_every_mesh_again_from_a_moved_origin() {
         let mut world = World::default();

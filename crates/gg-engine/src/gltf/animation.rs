@@ -11,14 +11,17 @@ use super::{Imported, Reader};
 use crate::Transform;
 use crate::animation::{Channel, Clip, Influences, Interpolation, Path as Moved, Skin, place};
 
-/// The most steps (a part placed, an [`Influences`] leaf posed or a channel set, per clip pose)
-/// finding skinned meshes' reach may take, so a small file can't take minutes. It's some seconds
-/// in a debug build at fifty clips of 64 poses, two hundred parts and 50,000 skinned vertices.
+/// The most steps finding skinned meshes' reach may take, so a small file can't take minutes.
+///
+/// A step is a part placed, an [`Influences`] leaf posed or a channel set, per clip pose. The limit
+/// is some seconds in a debug build at fifty clips of 64 poses, two hundred parts and 50,000
+/// skinned vertices.
 const MAX_POSE_WORK: u64 = 1 << 27;
 
 impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
-    /// Skin `index`: its joints' parts (each joint node must be in the scene) and inverse bind
-    /// matrices, identities without them.
+    /// Skin `index`: its joints' parts and inverse bind matrices.
+    ///
+    /// Each joint node must be in the scene. Without inverse bind matrices, they are identities.
     pub(super) fn skin(&mut self, index: u32) -> Result<Skin> {
         let (model, gltf) = (self.model, self.gltf);
         let skin = model.item(&gltf.skins, "skin", index)?;
@@ -66,9 +69,15 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
     }
 
     /// Reads each animation into a clip, in the file's order, with its channels of nodes in the
-    /// scene. Checks glTF's rules: times rise from 0; as many values as the interpolation takes;
-    /// rotations made unit. Channels of morph weights or of nodes outside the scene go to
-    /// `imported.ignored`.
+    /// scene.
+    ///
+    /// It checks glTF's rules:
+    ///
+    /// - Times rise from 0.
+    /// - There are as many values as the interpolation takes.
+    /// - Rotations are made unit.
+    ///
+    /// Channels of morph weights or of nodes outside the scene go to `imported.ignored`.
     pub(super) fn animations(&mut self) -> Result<()> {
         let (model, gltf) = (self.model, self.gltf);
         for (i, animation) in gltf.animations.iter().enumerate() {
@@ -158,8 +167,8 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                     )));
                 }
                 if rotation {
-                    // A cubic spline's values run in tangent, value, tangent; only values are
-                    // rotations.
+                    // A cubic spline's values run in tangent, value, tangent order. Only the values
+                    // are rotations.
                     for (v, value) in values.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                         if keys == 3 && v % 3 != 1 {
                             continue;
@@ -189,14 +198,17 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         Ok(())
     }
 
-    /// Gives each primitive a skinned part draws its reach: the box its vertices span as the skin
-    /// moves them, at rest and posed at each clip's key times (or [`Clip::pose_times`]'), each
-    /// clip from the model at rest. The box grows a tenth of its longest side each way, for poses
-    /// between those times and clips blended. A pose bounds the vertices by the leaves
-    /// [`Influences`] parts each joint's into, so it costs some of the vertices. Poses are found
-    /// one at a time, of the parts placing the joints alone, in counted memory, so many clips and
-    /// parts can't ask for their product. Past [`MAX_POSE_WORK`] steps a model is refused, like
-    /// one taking too much memory.
+    /// Gives each primitive that a skinned part draws its reach.
+    ///
+    /// The reach is the box its vertices span as the skin moves them. It covers them at rest and
+    /// posed at each clip's key times (or [`Clip::pose_times`]'), each clip from the model at rest.
+    /// The box grows a tenth of its longest side each way, for poses between those times and for
+    /// clips blended.
+    ///
+    /// A pose bounds the vertices by the leaves [`Influences`] parts each joint's into, so it costs
+    /// some of the vertices. Poses are found one at a time, of only the parts placing the joints,
+    /// in counted memory. So many clips and parts can't ask for their product. Past
+    /// [`MAX_POSE_WORK`] steps, a model is refused like one taking too much memory.
     pub(super) fn reach(&mut self) -> Result<()> {
         let Self {
             model,
@@ -219,7 +231,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             return Ok(());
         }
         // Held while posing: each part's rest, posed and placed transforms, parent, needed flag
-        // and order; each skinned part's leaves and box; a clip's key times.
+        // and order. Also each skinned part's leaves and box, and a clip's key times.
         let each_part = 2 * size_of::<Transform>()
             + size_of::<Option<usize>>()
             + size_of::<bool>()

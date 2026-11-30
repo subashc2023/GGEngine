@@ -1,5 +1,7 @@
-//! The layers' actions as the tool API lists them, and an `input` action handed as the events of a
-//! binding that gives its value, as a player's keys or stick would.
+//! The layers' actions as the tool API lists them, and an `input` action handed as events.
+//!
+//! An `input` action is handed as the events of a binding that gives its value, like a player's
+//! keys or stick would hand it.
 
 use gg_api::{ActionKind, ActionList, ActionValue, Failure, InputEvent, Pointer, Reads};
 use gg_core::math::Vec2;
@@ -73,7 +75,7 @@ pub(super) fn list(stack: &Stack) -> ActionList {
 }
 
 /// Each binding of the layers' actions, from the top layer down, with its layer's name and its
-/// action's.
+/// action's name.
 fn bound(stack: &Stack) -> Vec<(&'static str, String, Binding)> {
     let layers = stack.actions().into_iter();
     let each = |(layer, listed): (&'static str, Controls)| {
@@ -83,14 +85,18 @@ fn bound(stack: &Stack) -> Vec<(&'static str, String, Binding)> {
     layers.flat_map(each).collect()
 }
 
-/// The events that set the action `name` to `value`, of the top layer that binds an action so
-/// named: through the first binding that gives it, with the others let go of, so the action is
-/// at `value` whatever the client set before. Releases come first, then presses.
+/// The events that set the action `name` to `value`, in the top layer that binds an action so
+/// named.
+///
+/// The events go through the first binding that gives `value`, and let go of the other bindings.
+/// So the action is at `value` at any earlier setting by the client. Releases come first, then
+/// presses.
 ///
 /// Fails with:
+///
 /// - `api.no_action`: no layer binds an action so named;
-/// - `api.bad_params`: a value of another kind than the action's, or that none of its bindings
-///   gives, as a value between -1 and 1 that keys alone can't.
+/// - `api.bad_params`: a value of another kind than the action's, or a value that none of its
+///   bindings gives, such as a value between -1 and 1 for an action bound only to keys.
 pub(super) fn events(
     stack: &Stack,
     name: &str,
@@ -163,7 +169,7 @@ pub(super) fn events(
     Ok(handed(&held))
 }
 
-/// Fails as [`events`] does at the first action among `events` the layers can't set so.
+/// Fails like [`events`] does, at the first action among `events` that the layers can't set so.
 pub(super) fn check<'a>(
     stack: &Stack,
     events: impl IntoIterator<Item = &'a InputEvent>,
@@ -176,8 +182,8 @@ pub(super) fn check<'a>(
     Ok(())
 }
 
-/// How far each of `binding`'s sources goes for it to give `value`, from 0 at rest. `None` where
-/// a key or button would be held part of the way.
+/// How far each of `binding`'s sources goes for the binding to give `value`, from 0 at rest.
+/// `None` where a key or button would be held part of the way.
 fn levels(binding: Binding, value: Vec2) -> Option<Vec<(Source, f32)>> {
     let way = |x: f32| [(-x).max(0.0), x.max(0.0)];
     let [left, right] = way(value.x);
@@ -192,8 +198,10 @@ fn levels(binding: Binding, value: Vec2) -> Option<Vec<(Source, f32)>> {
     levels.iter().all(gives).then_some(levels)
 }
 
-/// The events that take each source to its level, releases first, on pad 0. A stick goes at most
-/// 1 from rest, as keys held diagonally do once the game's `Actions` reads them.
+/// The events that take each source to its level, releases first, on pad 0.
+///
+/// A stick goes at most 1 from rest, like keys held diagonally do once the game's `Actions` reads
+/// them.
 fn handed(levels: &[(Source, f32)]) -> Vec<InputEvent> {
     let mut releases = Vec::new();
     let mut presses = Vec::new();

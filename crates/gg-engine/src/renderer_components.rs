@@ -1,6 +1,7 @@
-//! Reflection for what `gg-renderer` defines: the sprite and circle components, the tonemapper,
-//! antialiasing, grade, ambient occlusion, fog and reflections an environment holds, and
-//! `gg-gpu`'s sampler. Neither crate can derive it.
+//! Reflection for what `gg-renderer` defines, and for `gg-gpu`'s sampler.
+//!
+//! It covers the sprite and circle components. It covers the tonemapper, antialiasing, grade,
+//! ambient occlusion, fog and reflections an environment holds. Neither crate can derive it.
 
 use std::fmt::Write as _;
 
@@ -20,10 +21,11 @@ use crate::{Component, Entity};
 impl Component for Sprite {}
 impl Writable for Sprite {}
 
-/// Taken apart whole, so a field `gg-renderer` adds fails to compile here until described. The
-/// texture is named by its path ([`Value::Texture`]); only a texture the renderer handed out sets
-/// it, so no value makes an index shaders would sample unchecked. Defaults are the default
-/// sprite's.
+/// Taken apart whole, so a field `gg-renderer` adds fails to compile here until described.
+///
+/// The texture is named by its path ([`Value::Texture`]). Only a texture the renderer handed out
+/// sets it, so no value makes an index that shaders would sample unchecked. Defaults are the
+/// default sprite's.
 impl Reflect for Sprite {
     fn describe(types: &mut Types) -> Result<Type> {
         let field = |name: &'static str, ty, show, default, doc: &'static str| Field {
@@ -174,8 +176,9 @@ const SPRITE_FIELDS: [&str; 4] = ["color", "texture", "rect", "sampler"];
 impl Component for Circle {}
 impl Writable for Circle {}
 
-/// Taken apart whole, like a sprite. Defaults are the default circle's; thickness and fade run
-/// from 0 to 1, a whole radius.
+/// Taken apart whole, like a sprite. Defaults are the default circle's.
+///
+/// Thickness and fade run from 0 to 1, a whole radius.
 impl Reflect for Circle {
     fn describe(types: &mut Types) -> Result<Type> {
         let field = |name: &'static str, ty, show, unit: bool, default, doc: &'static str| Field {
@@ -314,8 +317,9 @@ impl Reflect for Circle {
 
 const CIRCLE_FIELDS: [&str; 3] = ["color", "thickness", "fade"];
 
-/// Taken apart whole, like a sprite. Defaults are the default fog's; amounts are at least 0;
-/// opacity and sharpness stay within what [`Fog`] takes.
+/// Taken apart whole, like a sprite. Defaults are the default fog's.
+///
+/// Amounts are at least 0. Opacity and sharpness stay within what [`Fog`] takes.
 impl Reflect for Fog {
     fn describe(types: &mut Types) -> Result<Type> {
         let field =
@@ -516,8 +520,9 @@ fn fog_parts(fog: &Fog) -> [&dyn Reflect; 9] {
     ]
 }
 
-/// A sampler's variant name, by a match naming each, so a sampler `gg-gpu` adds fails to compile
-/// here until named.
+/// A sampler's variant name.
+///
+/// A match names each sampler, so a sampler `gg-gpu` adds fails to compile here until named.
 fn sampler_name(sampler: Sampler) -> &'static str {
     match sampler {
         Sampler::LinearClamp => "LinearClamp",
@@ -573,7 +578,7 @@ impl Reflect for Sampler {
         None
     }
 
-    /// By its index, which is its variant's in its description.
+    /// Digests its index, which is its variant's index in its description.
     fn digest(&self, to: &mut Digest<'_>) {
         self.index().digest(to);
     }
@@ -581,8 +586,10 @@ impl Reflect for Sampler {
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 }
 
-/// A tonemapper's variant name, by a match naming each, so one `gg-renderer` adds fails to compile
-/// here until named.
+/// A tonemapper's variant name.
+///
+/// A match names each tonemapper, so a tonemapper `gg-renderer` adds fails to compile here until
+/// named.
 fn tonemapper_name(tonemapper: Tonemapper) -> &'static str {
     match tonemapper {
         Tonemapper::PbrNeutral => "PbrNeutral",
@@ -642,7 +649,7 @@ impl Reflect for Tonemapper {
         None
     }
 
-    /// By its index, which is its variant's in its description.
+    /// Digests its index, which is its variant's index in its description.
     fn digest(&self, to: &mut Digest<'_>) {
         self.index().digest(to);
     }
@@ -710,7 +717,7 @@ impl Reflect for Antialiasing {
         None
     }
 
-    /// By its index, which is its variant's in its description.
+    /// Digests its index, which is its variant's index in its description.
     fn digest(&self, to: &mut Digest<'_>) {
         let index = Antialiasing::ALL.iter().position(|way| way == self);
         (index.expect("every way is among them") as u32).digest(to);
@@ -719,8 +726,10 @@ impl Reflect for Antialiasing {
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 }
 
-/// Taken apart whole, like a sprite. Defaults are the identity's. White balance runs from -1 to 1,
-/// saturation from 0, contrast, slope and power from 0 to [`Grade::MOST`].
+/// Taken apart whole, like a sprite. Defaults are the identity's.
+///
+/// White balance runs from -1 to 1, and saturation from 0. Contrast, slope and power run from 0 to
+/// [`Grade::MOST`].
 impl Reflect for Grade {
     fn describe(types: &mut Types) -> Result<Type> {
         let field =
@@ -944,8 +953,9 @@ const GRADE_FIELDS: [&str; 7] = [
     "power",
 ];
 
-/// Taken apart whole, like a circle. Defaults are XeGTAO's (the default's); neither field goes
-/// below 0, which darkens nothing.
+/// Taken apart whole, like a circle. Defaults are XeGTAO's, which are the default's.
+///
+/// Neither field goes below 0, which darkens nothing.
 impl Reflect for AmbientOcclusion {
     fn describe(types: &mut Types) -> Result<Type> {
         let field = |name: &'static str, default: f32, doc: &'static str| Field {
@@ -1038,8 +1048,9 @@ impl Reflect for AmbientOcclusion {
 
 const AMBIENT_OCCLUSION_FIELDS: [&str; 2] = ["radius", "strength"];
 
-/// Taken apart whole, like ambient occlusion. Defaults are the default reflections'; each field is
-/// at least 0, roughness at most 1.
+/// Taken apart whole, like ambient occlusion. Defaults are the default reflections'.
+///
+/// Each field is at least 0, and roughness is at most 1.
 impl Reflect for Reflections {
     fn describe(types: &mut Types) -> Result<Type> {
         let field =
@@ -1155,9 +1166,11 @@ fn reflections_parts(reflections: &Reflections) -> [&dyn Reflect; 3] {
 }
 
 /// A snapshot keeps the mesh's and shader's indices, whether the shader is opaque, whether it
-/// culls, and the parameters' bytes in hex, as `1 2 true false x0a0b`. A restart takes it back
-/// into a run whose layers added the same assets in the same order, so the indices name the same
-/// ones; the snapshot's `asset` lines check that.
+/// culls, and the parameters' bytes in hex.
+///
+/// An example is `1 2 true false x0a0b`. A restart takes the snapshot back into a run whose layers
+/// added the same assets in the same order, so the indices name the same assets. The snapshot's
+/// `asset` lines check that.
 impl Component for MeshDraw {
     fn save_opaque(&self) -> Option<String> {
         let (mesh, shader, opaque, culls, params) = self.parts();
@@ -1195,7 +1208,7 @@ impl Component for MeshDraw {
 
 impl Writable for MeshDraw {}
 
-/// Opaque: the mesh and shader are `gg-renderer`'s private indices; no value may make them.
+/// Opaque, because the mesh and shader are `gg-renderer`'s private indices. No value may make them.
 impl Reflect for MeshDraw {
     fn describe(types: &mut Types) -> Result<Type> {
         let doc = "A mesh drawn with a shader and its parameters, which code sets.";

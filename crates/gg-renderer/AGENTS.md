@@ -16,10 +16,12 @@ To capture a headless run instead:
 
 ## Profiling on a Mac
 
-KosmicKrisp's timestamps are good at render passes' edges alone, and a pass's fragment work lands
-after its end, so Tracy's pass times blame the wrong passes. Writing them also idles the GPU about
-4 ms a frame: time builds without the `tracy` feature. Metal System Trace times each Metal encoder
-instead:
+Don't trust Tracy's pass times on a Mac: use Metal System Trace, which times each Metal encoder.
+
+- KosmicKrisp's timestamps are good only at render passes' edges, and a pass's fragment work lands
+  after its end. So Tracy's pass times blame the wrong passes.
+- Writing the timestamps also idles the GPU about 4 ms a frame. Time builds without the `tracy`
+  feature.
 
 ```sh
 xcrun xctrace record --template 'Metal System Trace' --output target/run.trace \

@@ -15,8 +15,8 @@ use crate::dirs::tests::Scratch;
 
 const SCREEN: Vec2 = vec2(800.0, 600.0);
 
-/// egui and a dock, run a frame at a time on made-up input, with panels A and B showing, or those
-/// it's given, and the menus it's given.
+/// egui and a dock, run a frame at a time on made-up input. Panels A and B show, or the panels
+/// it's given, with the menus it's given.
 struct Run {
     ctx: Context,
     dock: Dock,
@@ -32,18 +32,18 @@ struct Run {
     passes: Option<Rc<RefCell<Passes>>>,
     /// What egui asked of each window last frame.
     commands: Vec<(ViewportId, ViewportCommand)>,
-    /// Whether frames show a 100 by 30 point toolbar at the view's top left, moved by `offset`;
-    /// last frame's results follow.
+    /// Whether frames show a 100 by 30 point toolbar at the view's top left, moved by `offset`.
+    /// Last frame's results follow.
     toolbar: bool,
     offset: Vec2,
     shown: Option<Rect>,
     view: Option<Response>,
     viewport: Option<Viewport>,
-    /// Whether frames show a cover holding a button, Covered; what egui made of it last frame.
+    /// Whether frames show a cover holding a button, Covered. Then what egui made of it last frame.
     cover: bool,
     covered: Option<Response>,
-    /// Whether frames add a Setting button to the title bar's settings; what egui made of it
-    /// last frame, while they were open.
+    /// Whether frames add a Setting button to the title bar's settings. Then what egui made of it
+    /// last frame, while the settings were open.
     setting: bool,
     set: Option<Response>,
     /// What the main window's pass drew last frame, and the windows egui showed with what it
@@ -70,13 +70,13 @@ impl Run {
         Self::with_dock(Dock::new(None, chrome, None, false, &[]))
     }
 
-    /// A dockspace under `chrome`; its view, panel [`VIEW`], fills the dock under floating A and
+    /// A dockspace under `chrome`. Its view, panel [`VIEW`], fills the dock under floating A and
     /// B.
     fn dockspace(chrome: Chrome) -> Self {
         Self::with_dock(Dock::new(None, chrome, Some(VIEW), false, &[]))
     }
 
-    /// With the View menu and no layout file, as headless runs have.
+    /// With the View menu and no layout file, like headless runs.
     fn with_menu() -> Self {
         Self::with_dock(Dock::new(None, Chrome::Os, None, true, &[]))
     }
@@ -118,8 +118,8 @@ impl Run {
         run
     }
 
-    /// Opens windows from the next frame, the main window's inside at (100, 50) on the desktop,
-    /// 1.5 pixels a point. Without egui's renderer callback, they show in the main window.
+    /// Opens windows from the next frame. The main window's inside is at (100, 50) on the desktop,
+    /// at 1.5 pixels a point. Without egui's renderer callback, windows show in the main window.
     fn open_windows(&mut self) {
         self.ctx.set_embed_viewports(false);
         let main = ViewportInfo {
@@ -167,7 +167,7 @@ impl Run {
         self.passes = Some(passes);
     }
 
-    /// Puts `panel`'s group in a frameless window, its inside at `min` on the desktop, 1.25
+    /// Puts `panel`'s group in a frameless window, with its inside at `min` on the desktop, at 1.25
     /// pixels a point. Returns the viewport.
     fn tear_off(&mut self, panel: &str, min: Pos2) -> ViewportId {
         let id = self.layout().find(panel).expect("the panel is in the dock");
@@ -248,8 +248,8 @@ impl Run {
         let windows = output.viewport_output.iter();
         let windows = windows.filter(|&(&id, _)| id != ViewportId::ROOT);
         self.windows = (windows.map(|(&id, output)| (id, output.builder.clone()))).collect();
-        // As the OS and engine would: a window moves where egui asks, and a close comes back as
-        // an event the next frame's passes see.
+        // Like the OS and engine would: a window moves where egui asks. A close comes back as an
+        // event the next frame's passes see.
         self.commands.clear();
         for (id, output) in output.viewport_output {
             if let Some((_, info)) = self.viewports.iter_mut().find(|(window, _)| *window == id) {
@@ -383,8 +383,8 @@ impl Run {
         found.collect()
     }
 
-    /// The middle of `text` as a menu shows it: the last painted in front, as a tab's under a
-    /// menu is in front too.
+    /// The middle of `text` as a menu shows it. It takes the last one painted in front, because a
+    /// tab's text under a menu is in front too.
     fn in_menu(&self, text: &str) -> Pos2 {
         let over = |rect: &&Rect| {
             let layer = self.ctx.layer_id_at(rect.center());
@@ -729,7 +729,7 @@ fn a_window_moved_by_its_bar_stays_a_window_over_the_main_one_and_docks_on_a_tar
     for step in 1..=8 {
         run.move_in(a, from + (to - from) * step as f32 / 8.0);
     }
-    // Without a new pointer sample it stays put, the pointer where it holds it.
+    // Without a new pointer sample it stays put, with the pointer where it holds it.
     let place = run.floating("A");
     run.frames(2);
     assert_eq!(run.floating("A"), place);
@@ -776,8 +776,9 @@ fn a_windows_edges_resize_it() {
 
 #[test]
 fn a_window_shown_in_the_main_one_has_no_frame_of_the_uis() {
-    // Without egui's callback for windows of their own, A's shows in the main window, which its
-    // close button would close. The main window is maximized, without edges of its own.
+    // Without egui's callback for windows of their own, A's window shows in the main window. Its
+    // close button would close the main window. The main window is maximized, without edges of
+    // its own.
     let mut run = Run::with_windows(Chrome::Drawn);
     run.viewports[0].1.maximized = Some(true);
     let a = run.layout().find("A").unwrap();
@@ -880,9 +881,10 @@ fn over_the_view_is_on_it_alone() {
     }
 }
 
-/// A grab starting with the cursor off a dockspace's view, over egui's UI or out of the window,
-/// moves it to the view's center. One starting on the view leaves it there, as does any in a
-/// game's dock, whose central area is the game's.
+/// A grab starting with the cursor off a dockspace's view moves the cursor to the view's center.
+///
+/// Off the view means over egui's UI or out of the window. A grab starting on the view leaves the
+/// cursor there. So does any grab in a game's dock, whose central area is the game's.
 #[test]
 fn a_grab_moves_the_cursor_onto_the_view_from_off_it() {
     let mut run = Run::dockspace(Chrome::Drawn);
@@ -903,9 +905,10 @@ fn a_grab_moves_the_cursor_onto_the_view_from_off_it() {
     assert_eq!(run.dock.grab_at(&run.ctx, None), None);
 }
 
-/// A layer asks through its UI for the view to have the keys, which the windowed loop takes once
-/// after the pass; and reads whether it has them, as the loop told the dock at the frame's start,
-/// in a dockspace alone.
+/// A layer asks through its UI for the view to have the keys, and reads whether the view has them.
+///
+/// The windowed loop takes the request once, after the pass. The layer reads what the loop told the
+/// dock at the frame's start. This holds only in a dockspace.
 #[test]
 fn layers_ask_for_the_view_s_focus_and_read_it_through_the_ui() {
     let ctx = crate::egui_context();
@@ -983,7 +986,7 @@ fn ui_over_the_view_shows_above_it_and_below_groups_floating_over_it() {
     run.button(false);
     assert_eq!(run.dock.under(&run.ctx, covered), Under::Other);
     assert_eq!(run.dock.under(&run.ctx, clear), Under::Overlay);
-    // A press on the toolbar raises the view's group, as a press in it does.
+    // A press on the toolbar raises the view's group, like a press in the group does.
     run.move_to(clear);
     run.button(true);
     run.button(false);
@@ -991,9 +994,10 @@ fn ui_over_the_view_shows_above_it_and_below_groups_floating_over_it() {
 }
 
 /// A cover fills the main window below the title bar, in front of the view and the groups
-/// floating over it. The pointer doesn't reach them: what's under the cover is the cover's, and a
-/// click reaches what it shows. The bar above stays the bar's; once the cover's gone, the view is
-/// the view's again.
+/// floating over it.
+///
+/// The pointer doesn't reach them: what's under the cover is the cover's, and a click reaches what
+/// it shows. The bar above stays the bar's. Once the cover's gone, the view is the view's again.
 #[test]
 fn a_cover_shows_over_the_dock_below_the_title_bar() {
     let mut run = Run::dockspace(Chrome::Drawn);
@@ -1016,8 +1020,8 @@ fn a_cover_shows_over_the_dock_below_the_title_bar() {
     assert_eq!(run.dock.under(&run.ctx, pos2(600.0, 450.0)), Under::View);
 }
 
-/// The title bar's settings open below its gear over the view, which the pointer doesn't reach
-/// there: what's under them is the settings', and a click reaches the setting.
+/// The title bar's settings open below its gear, over the view. The pointer doesn't reach the view
+/// there: what's under the settings is theirs, and a click reaches the setting.
 #[test]
 fn the_settings_show_over_the_view_and_take_its_clicks() {
     use crate::chrome::{BUTTON, TOOL};
@@ -1093,7 +1097,7 @@ fn ui_over_the_view_and_the_view_s_response_are_there_while_it_shows() {
 fn a_press_on_the_view_by_its_tab_is_the_view_s() {
     let mut run = Run::dockspace(Chrome::Os);
     let view = run.dock.view();
-    // Within egui's reach of the view's tab, whose drag would pull it from its group.
+    // Within egui's reach of the view's tab. Dragging that tab would pull the view from its group.
     let at = pos2(view.min.x + INSET + 4.0, view.min.y + 1.0);
     run.drag(at, at + vec2(0.0, 100.0));
     assert!(
@@ -1517,10 +1521,12 @@ fn a_first_run_docks_the_panels_as_the_app_says_whatever_order_they_show_in() {
     assert!(performance.min.y > inspector.max.y);
 }
 
-/// The title bar's buttons hide the panels docked left of, below and right of the view, which
-/// then neither show nor take room (the view takes it), and show them again where they were. A
-/// panel opened from the View menu, where a hidden one is unchecked, or a group docked beside the
-/// view, shows its side again. A side without panels has its button off.
+/// The title bar's buttons hide the panels docked left of, below and right of the view, and show
+/// them again where they were.
+///
+/// Hidden panels neither show nor take room; the view takes it. A panel opened from the View menu,
+/// where a hidden panel is unchecked, shows its side again. So does a group docked beside the
+/// view. A side without panels has its button off.
 #[test]
 fn the_title_bars_buttons_hide_and_show_the_panels_around_the_view() {
     let editor = [&EDITOR[..], &[("Assets", Docked::Below(VIEW, 0.25))]].concat();

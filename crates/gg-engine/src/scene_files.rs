@@ -1,12 +1,18 @@
-//! The scene files a game loaded through [`Context::load_scene_file`]. A development build watches
-//! them: a saved file applies as the operations [`World::scene_edit`] finds between its text as
-//! last applied and its text now, an edit by the file's path from the app's root, which the tool
-//! API undoes. Snapshots keep the text as last applied, so a restored run applies what changed.
+//! The scene files a game loaded through [`Context::load_scene_file`].
 //!
-//! One is the open scene, a project's start scene, which the tool API's `scene` saves, empties or
-//! replaces. It owns its file's entities as last applied, those clients' edits make into it, and
-//! those its file's saves delete (an undo may restore them); never the game code's, so a save
-//! writes the scene alone. Snapshots keep it.
+//! A development build watches them. A saved file applies as the operations [`World::scene_edit`]
+//! finds between its text as last applied and its text now. The operations are an edit by the
+//! file's path from the app's root, and the tool API undoes it. Snapshots keep the text as last
+//! applied, so a restored run applies what changed.
+//!
+//! One of them is the open scene, a project's start scene. The tool API's `scene` saves, empties or
+//! replaces it. The open scene owns:
+//!
+//! - its file's entities as last applied;
+//! - the entities clients' edits make into it;
+//! - the entities its file's saves delete (an undo may restore them).
+//!
+//! It never owns the game code's entities, so a save writes only the scene. Snapshots keep it.
 //!
 //! [`Context::load_scene_file`]: crate::Context::load_scene_file
 //! [`World::scene_edit`]: crate::World
@@ -25,15 +31,17 @@ use crate::{Context, EntityId};
 pub(crate) struct SceneFile {
     /// As the game named it.
     pub(crate) path: PathBuf,
-    /// Its path from the app's root, as assets are named: the author of its edits.
+    /// Its path from the app's root, as assets are named. It is the author of the file's edits.
     pub(crate) author: String,
     /// Its text as loaded, or as last applied since.
     pub(crate) text: String,
     /// Modified time and size at the last look; `None` before the first.
     #[cfg(feature = "dev")]
     stamp: Option<(SystemTime, u64)>,
-    /// Its text as last read, which the next save is compared with. In a lockstep session a save
-    /// applies at a tick to come, after which `text` is what was read.
+    /// Its text as last read, which the next save is compared with.
+    ///
+    /// In a lockstep session a save applies at a tick to come. After that tick, `text` is what was
+    /// read.
     #[cfg(feature = "dev")]
     read: String,
 }
@@ -57,26 +65,33 @@ impl SceneFile {
 #[derive(Default)]
 pub(crate) struct SceneFiles {
     pub(crate) files: Vec<SceneFile>,
-    /// Texts kept for scene changes, each its author's, as [`Context::scene_text`] reads them:
-    /// files read at start or first named by a change, and files the layers loaded, as last
-    /// saved. Watched like `files`; snapshots keep them.
+    /// Texts kept for scene changes, each its author's, as [`Context::scene_text`] reads them.
+    ///
+    /// They are files read at start or first named by a change, and files the layers loaded, as
+    /// last saved. They're watched like `files`, and snapshots keep them.
     pub(crate) cached: Vec<SceneFile>,
     /// The open scene of the world in the context's place: the copy's, while one plays.
     pub(crate) open: Open,
     #[cfg(feature = "dev")]
     looked: Option<Instant>,
-    /// When the last look that read every file saved before it started, by the wall clock.
+    /// When the last full look started, by the wall clock.
+    ///
+    /// A full look reads every file saved before it started.
     #[cfg(feature = "dev")]
     pub(crate) looked_at: Option<SystemTime>,
     /// Whether the edited world's open scene differs from its file, as last found, and that
-    /// world's ticks then; `None` once either may have changed.
+    /// world's ticks then.
+    ///
+    /// `None` once either may have changed.
     #[cfg(feature = "dev")]
     unsaved: Option<(u64, bool)>,
     /// The cells whose files a save would write, as last found with `unsaved`.
     #[cfg(feature = "dev")]
     unsaved_cells: Vec<crate::cells::Cell>,
-    /// The open scene's file text as last applied, and its canonical form (`None` if the text no
-    /// longer loads), which the scene as it would be saved is compared with.
+    /// The open scene's file text as last applied, and its canonical form.
+    ///
+    /// The scene as it would be saved is compared with the canonical form. The form is `None` if
+    /// the text no longer loads.
     #[cfg(feature = "dev")]
     canonical: Option<(String, Option<String>)>,
     /// How many times the edited world or its open scene may have changed, as [`changed`] counts.
@@ -98,8 +113,9 @@ impl SceneFiles {
         cache(&mut self.cached, file);
     }
 
-    /// Forgets what [`unsaved`] last found: an edit or a scene file's save applied, or the world
-    /// was restored.
+    /// Forgets what [`unsaved`] last found.
+    ///
+    /// Called when an edit or a scene file's save applied, or the world was restored.
     #[cfg(feature = "dev")]
     pub(crate) fn changed(&mut self) {
         self.unsaved = None;
@@ -121,25 +137,35 @@ fn cache(cached: &mut Vec<SceneFile>, file: SceneFile) {
 }
 
 /// The open scene: its file, if titled, and the entities it owns beyond those in the file's text
-/// as last applied. A save writes those of either that are alive.
+/// as last applied.
+///
+/// A save writes the entities of both kinds that are alive.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Open {
-    /// Its file's author, one of the scene files'; `None` while untitled (after the tool API's
-    /// `scene new`, or in a game with no start scene).
+    /// Its file's author, one of the scene files'.
+    ///
+    /// `None` while untitled: after the tool API's `scene new`, or in a game with no start scene.
     pub(crate) author: Option<String>,
-    /// Owned entities its file's text doesn't hold: those authors' edits made into it, those a
-    /// save left out as gone, and those its file's saves took out of the text. Each once, in ID
-    /// order; gone ones are kept, for an undo.
+    /// Owned entities its file's text doesn't hold.
+    ///
+    /// - Those authors' edits made into it.
+    /// - Those a save left out as gone.
+    /// - Those its file's saves took out of the text.
+    ///
+    /// Each is listed once, in ID order. Gone ones are kept, for an undo.
     pub(crate) made: Vec<EntityId>,
-    /// Whether an author's edit has applied since it was last saved, opened or made new, or its
-    /// file's save applied: the tool API status's `edited`. Ticks and a script's reload never set
-    /// it; an undo back to the saved scene leaves it set. Snapshots keep it, as does the edited
-    /// world a playing copy replaces.
+    /// Whether an author's edit has applied since the scene was last saved, opened or made new, or
+    /// since its file's save applied.
+    ///
+    /// It is the tool API status's `edited`. Ticks and a script's reload never set it. An undo back
+    /// to the saved scene leaves it set. Snapshots keep it, and so does the edited world a playing
+    /// copy replaces.
     pub(crate) edited: bool,
 }
 
-/// The open scene for a snapshot written before open scenes existed: the start scene's file
-/// `start` if `files` holds it, else untitled.
+/// The open scene for a snapshot written before open scenes existed.
+///
+/// It's the start scene's file `start` if `files` holds it, else untitled.
 pub(crate) fn opened(start: Option<&Path>, files: &[SceneFile]) -> Open {
     let start = start.and_then(|start| files.iter().find(|file| same_file(&file.path, start)));
     Open {
@@ -150,11 +176,13 @@ pub(crate) fn opened(start: Option<&Path>, files: &[SceneFile]) -> Open {
 }
 
 /// Checks that each part of `path`, from `root` with `/` between parts, is named on the disk
-/// exactly as given, byte for byte. A disk that ignores case or normalizes Unicode, as macOS's and
-/// Windows' do, finds files that a package, or Linux's disk, wouldn't.
+/// exactly as given, byte for byte.
 ///
-/// Fails with the path as the disk names it, each inexact part matched by Unicode lower case, or
-/// with `None` for a part that isn't there even so.
+/// A disk that ignores case or normalizes Unicode, like macOS's and Windows', finds files that a
+/// package, or Linux's disk, wouldn't.
+///
+/// Fails with the path as the disk names it, each inexact part matched by Unicode lower case.
+/// Fails with `None` for a part that isn't there even so.
 pub(crate) fn named_exactly(root: &Path, path: &str) -> Result<(), Option<String>> {
     let mut dir = root.to_owned();
     let mut found = Vec::new();
@@ -183,14 +211,17 @@ pub(crate) fn named_exactly(root: &Path, path: &str) -> Result<(), Option<String
     }
 }
 
-/// Whether paths `a` and `b` name the same file, compared [`canonical`]: one may be in another
-/// form, such as Windows' `\\?\` one, or through a link.
+/// Whether paths `a` and `b` name the same file, compared [`canonical`].
+///
+/// One may be in another form, such as Windows' `\\?\` one, or through a link.
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     canonical(a) == canonical(b)
 }
 
-/// `path` canonical: the file's canonical path; for a file not there yet, its directory's joined
-/// with its name; else as given.
+/// `path` made canonical.
+///
+/// It's the file's canonical path. For a file not there yet, it's its directory's canonical path
+/// joined with its name. Otherwise it's `path` as given.
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| {
         let parent = path.parent().and_then(|dir| fs::canonicalize(dir).ok());
@@ -202,8 +233,10 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 /// Applies a client's `edit` through `apply`, and puts the entities it created or duplicated into
-/// `cx`'s open scene. Game code and scene file saves (whose text holds their entities) never do.
-/// An undo adds nothing: the scene owns what it brings back already. A game that isn't a
+/// `cx`'s open scene.
+///
+/// Game code never puts entities in. Nor do scene file saves, whose text holds their entities. An
+/// undo adds nothing, because the scene owns what it brings back already. A game that isn't a
 /// project's has no open scene.
 ///
 /// Fails as `apply` does.
@@ -225,8 +258,9 @@ pub(crate) fn client_edit(
     done
 }
 
-/// How long a development build waits between looks at the scene files: a save applies at most
-/// this long after.
+/// How long a development build waits between looks at the scene files.
+///
+/// A save applies at most this long after it's made.
 #[cfg(feature = "dev")]
 const LOOK: Duration = Duration::from_millis(200);
 
@@ -247,15 +281,18 @@ mod watch {
     use crate::layer::Stack;
     use crate::{Context, EntityId, World};
 
-    /// At a frame's start, between ticks, applies scene files saved since the last look, at most
-    /// one look per [`LOOK`]: the edit from the file's text as last applied to its text now,
-    /// through `stack`, which records it. Logs `scene.applied`, naming the entities whose changes
-    /// it left out as the world has deleted them since ([`World::scene_left_out`]). A file that
-    /// doesn't load, or whose edit the world refuses, warns with the error's code and changes
-    /// nothing; the next save is compared with the file as last applied. In lockstep the host
-    /// offers each save for a tick
-    /// both peers apply it before ([`Stack::offer_save`]). A joiner doesn't look, nor does a run
-    /// reading a package, whose scenes aren't files.
+    /// Applies scene files saved since the last look, at a frame's start, between ticks.
+    ///
+    /// It looks at most once per [`LOOK`]. The edit goes from the file's text as last applied to
+    /// its text now, through `stack`, which records it. It logs `scene.applied`, naming the
+    /// entities whose changes it left out because the world has deleted them since
+    /// ([`World::scene_left_out`]).
+    ///
+    /// A file that doesn't load, or whose edit the world refuses, warns with the error's code and
+    /// changes nothing. The next save is compared with the file as last applied. In lockstep the
+    /// host offers each save for a tick, and both peers apply the save before that tick
+    /// ([`Stack::offer_save`]). A joiner doesn't look. Neither does a run reading a package, whose
+    /// scenes aren't files.
     pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
         let now = Instant::now();
         if !stack.watches_files()
@@ -281,7 +318,8 @@ mod watch {
             if stamp.is_none() || stamp == file.stamp {
                 continue;
             }
-            // Being written, or held by its writer: a later look reads it, its stamp unchanged.
+            // The file is being written, or held by its writer. A later look reads it, because its
+            // kept stamp stays unchanged.
             let Ok(text) = crate::ecs::read_scene(&file.path) else {
                 read_all = false;
                 continue;
@@ -301,19 +339,22 @@ mod watch {
         if read_all {
             cx.scenes.looked_at = Some(started);
         }
-        // A cell's file made or taken away since: its cell comes in from it, or no longer does.
-        // Not in a run that can't stop, whose recording or session lists it once.
+        // A cell's file may have been made or taken away since. Its cell then comes in from it,
+        // or no longer does. This doesn't happen in a run that can't stop, because its recording
+        // or session lists the cells once.
         if stack.refuses_stop().is_none() {
             cx.list_cells_again();
         }
     }
 
     /// Applies the save of the scene file with `author`, its text now `text`, through `edit`, as
-    /// [`look`] says. It also keeps the text through an edit, [`Edit::Scene`], so a replay and
-    /// each lockstep peer keep it at the same tick: once applied for a file in the world, as saved
-    /// for a kept-only one. A kept cell file whose cell is in and whose file came in
-    /// ([`World::filed_cell_in`]) applies like a file in the world, its roots given `Streamed` in
-    /// both texts as the cell's load gives them.
+    /// [`look`] says.
+    ///
+    /// It also keeps the text through an edit, [`Edit::Scene`], so a replay and each lockstep peer
+    /// keep it at the same tick. A file in the world keeps the text once applied. A kept-only file
+    /// keeps it as saved. A kept cell file whose cell is in and whose file came in
+    /// ([`World::filed_cell_in`]) applies like a file in the world. Its roots are given `Streamed`
+    /// in both texts, as the cell's load gives them.
     ///
     /// Fails with `scene.not_watched` for an author no scene file has, and as [`apply`] does.
     pub(crate) fn apply_save(
@@ -322,8 +363,8 @@ mod watch {
         author: &str,
         text: String,
     ) -> Result<Done> {
-        // `edited` keeps its value, or clears for the open scene's own file: its save leaves the
-        // scene as saved.
+        // `edited` keeps its value, except it clears for the open scene's own file, because that
+        // file's save leaves the scene as saved.
         let edited = cx.scenes.open.edited && cx.scenes.open.author.as_deref() != Some(author);
         let mut files = mem::take(&mut cx.scenes.files);
         let kept = Edit::Scene {
@@ -356,10 +397,12 @@ mod watch {
     }
 
     /// While a copy plays, applies the save of `author`'s scene file, now `text`, to the world as
-    /// edited too ([`Context::in_edited`]), as [`apply_save`] does, the file then read there as in
-    /// the copy: `stop` keeps it, and a scene save writes it. Warns `play.not_kept` where that
-    /// world refuses a save the copy `took`. A file the copy's layers loaded since `play` isn't
-    /// that world's.
+    /// edited too ([`Context::in_edited`]).
+    ///
+    /// It applies the save like [`apply_save`] does. The file is then read there as in the copy:
+    /// `stop` keeps it, and a scene save writes it. It warns `play.not_kept` where that world
+    /// refuses a save the copy `took`. A file the copy's layers loaded since `play` isn't that
+    /// world's.
     pub(crate) fn pass_save(cx: &mut Context, author: &str, text: String, took: bool) {
         if cx.dev.edited.is_none() {
             return;
@@ -394,11 +437,13 @@ mod watch {
     }
 
     /// Applies the edit from `file`'s text to `text`, its text now, through `edit`, as [`look`]
-    /// says. For a cell's file, `cell`, each text's roots are given `Streamed` first. For the open
-    /// scene's file, the scene owns from then on the entities the edit takes out of the text,
-    /// deleted or gone already.
+    /// says.
     ///
-    /// Fails, having warned, as the text's load or the edit does.
+    /// For a cell's file, `cell`, each text's roots are given `Streamed` first. For the open
+    /// scene's file, the scene owns from then on the entities the edit takes out of the text,
+    /// whether deleted or gone already.
+    ///
+    /// Fails, having warned, when the text's load or the edit fails.
     fn apply(
         cx: &mut Context,
         edit: &mut dyn FnMut(&mut Context, Edit) -> Result<Done>,
@@ -407,13 +452,13 @@ mod watch {
         cell: bool,
     ) -> Result<()> {
         let _zone = gg_core::zone!();
-        // Load what it names first, as a scene's load does; a text that doesn't load is refused
-        // below.
+        // Load what the text names first, as a scene's load does. A text that doesn't load is
+        // refused below.
         let _ = cx.load_scene_assets(&text);
         let path = file.path.display();
         let author = || file.author.clone();
-        // The file as last applied, unless it no longer loads (a rebuild took a field away): the
-        // world's entities stand for it then.
+        // The file as last applied, unless it no longer loads (a rebuild took a field away). Then
+        // the world's entities stand for it.
         let old = match cx.world().scene_loads(&file.text) {
             Ok(()) => Some(file.text.clone()),
             Err(error) => {
@@ -427,10 +472,10 @@ mod watch {
                 None
             }
         };
-        // Entities the save takes out of the text, owned from now on so an undo restores them:
-        // each in the old text and not the new, though the edit deletes only the top-most, and
-        // those already gone (a client's undo of its delete restores one). A child the game made
-        // under one, which no text holds, is never owned.
+        // Entities the save takes out of the text, owned from now on so an undo restores them.
+        // They are each entity in the old text and not the new, though the edit deletes only the
+        // top-most. They include those already gone (a client's undo of its delete restores
+        // one). A child the game made under one, which no text holds, is never owned.
         let mut deleted = Vec::new();
         if cx.start.is_some()
             && cx.scenes.open.author.as_deref() == Some(file.author.as_str())
@@ -442,7 +487,7 @@ mod watch {
             let held = World::scene_ids(old).unwrap_or_default().into_iter();
             deleted.extend(held.filter(|id| !now.contains(id)));
         }
-        // A cell's roots stream in the world, as its load gave them `Streamed`.
+        // A cell's roots stream in the world, because its load gave them `Streamed`.
         let (old, new) = match cell {
             true => {
                 let world = cx.world();
@@ -473,8 +518,8 @@ mod watch {
                         operations: creates,
                     };
                     edit(cx, apply)?;
-                    // With the entities made, the rest, which may hold them; if refused, the
-                    // append undoes the creates too.
+                    // With the entities made, apply the rest, which may hold them. If the rest
+                    // is refused, the append undoes the creates too.
                     let rest = match cx.world().scene_edit(old.as_deref(), &new) {
                         Ok(SceneEdit::Changes(rest)) => rest,
                         Ok(SceneEdit::Creates(_)) => unreachable!("every entity is made"),
@@ -497,8 +542,9 @@ mod watch {
                     edit(cx, append)?;
                 }
             }
-            // Asked once applied, when what the file adds is made. It's for the log alone, so a
-            // failure, which the edit's loads make unlikely, leaves the log without it.
+            // This is asked once the edit applied, when what the file adds is made. It's only
+            // for the log. So a failure, which the edit's loads make unlikely, leaves the log
+            // without it.
             if let Some(old) = &old {
                 left_out = cx.world().scene_left_out(old, &new).unwrap_or_default();
             }
@@ -532,11 +578,13 @@ mod watch {
         applied
     }
 
-    /// How many entities left out a `scene.applied` names; it counts the rest.
+    /// How many entities left out a `scene.applied` names. It counts the rest.
     const NAMED: usize = 5;
 
     /// What a `scene.applied` message adds for the entities its edit left out, as
-    /// [`World::scene_left_out`] gives them: nothing for none.
+    /// [`World::scene_left_out`] gives them.
+    ///
+    /// Nothing for none.
     pub(super) fn left_out_told(left_out: &[(EntityId, Option<String>)]) -> String {
         if left_out.is_empty() {
             return String::new();
@@ -581,15 +629,20 @@ mod open_scene {
     use crate::{Context, Entity, EntityId, World};
     use crate::{package, perf};
 
-    /// The scene file `path`, absolute or relative to the asset root, names for the tool API's
-    /// `scene`: its path from the root, and its author, that path with `/` between parts, such as
-    /// `scenes/level2.ron`. A file to open (`existing`) must be there; one to save as needs its
-    /// directory, since a save makes none. Each is compared canonical with the project's scenes
-    /// folders.
+    /// The scene file `path` names for the tool API's `scene`: its path from the root, and its
+    /// author.
     ///
-    /// Fails with `engine.no_project` in a game that isn't a project's; with `scene.file`, naming
-    /// the path, for a file to open that isn't there, or a directory to save in that isn't; and
-    /// with `scene.bad_path` for a path outside the scenes folders.
+    /// `path` is absolute or relative to the asset root. The author is the path from the root with
+    /// `/` between parts, such as `scenes/level2.ron`. A file to open (`existing`) must be there.
+    /// A file to save as needs its directory, because a save makes none. Each is compared
+    /// canonical with the project's scenes folders.
+    ///
+    /// Fails with:
+    ///
+    /// - `engine.no_project` in a game that isn't a project's;
+    /// - `scene.file`, naming the path, for a file to open that isn't there, or a directory to
+    ///   save in that isn't;
+    /// - `scene.bad_path` for a path outside the scenes folders.
     pub(crate) fn resolve(cx: &Context, path: &Path, existing: bool) -> Result<(PathBuf, String)> {
         let _zone = gg_core::zone!();
         let (Some(root), Some(_)) = (&cx.root, &cx.start) else {
@@ -640,7 +693,7 @@ mod open_scene {
         Ok((root.join(rest), author))
     }
 
-    /// The error for a game that isn't a project's, which has no open scene.
+    /// The error for a game that isn't a project's. Such a game has no open scene.
     pub(crate) fn no_project() -> Error {
         let message = "the game isn't a project's, which has scenes to open and save: \
                        `App::project` makes it one";
@@ -652,8 +705,10 @@ mod open_scene {
         as_edited(cx).2.author.as_deref()
     }
 
-    /// The edited world, its scene files and open scene: held aside while a copy plays
-    /// ([`Stack::play`]), else the context's own.
+    /// The edited world, its scene files and open scene.
+    ///
+    /// They're held aside while a copy plays ([`Stack::play`]). Otherwise they're the context's
+    /// own.
     fn as_edited(cx: &Context) -> (&World, &[SceneFile], &Open) {
         match &cx.dev.edited {
             Some(edited) => (&edited.world, edited.scenes.as_slice(), &edited.open),
@@ -673,9 +728,10 @@ mod open_scene {
         files.iter().find(|file| file.author == author)
     }
 
-    /// The IDs open scene `open` owns, alive or not: those its file held as last applied, read
-    /// from the text's syntax alone so a text that no longer loads still says what it holds, and
-    /// those it made. Each once, in ID order.
+    /// The IDs open scene `open` owns, alive or not, each once, in ID order.
+    ///
+    /// They are the IDs its file held as last applied, and those it made. The file's IDs are read
+    /// only from the text's syntax, so a text that no longer loads still says what it holds.
     fn claimed(files: &[SceneFile], open: &Open) -> Vec<EntityId> {
         let text = file_of(files, open).map(|file| file.text.as_str());
         // A text as last applied loaded then, so it reads as a scene's RON.
@@ -695,9 +751,10 @@ mod open_scene {
     /// Streamed roots with their cell and ID, as [`World::streamed_roots`] gives them.
     type Roots = Vec<(Cell, EntityId, Entity)>;
 
-    /// If `world`'s cells stream ([`Cells`](crate::Cells)): their folder and the streamed roots.
-    /// `None` for a world without cells, or with a cell size that isn't finite and positive; its
-    /// streamed roots stream nowhere, and save like the rest.
+    /// If `world`'s cells stream ([`Cells`](crate::Cells)), their folder and the streamed roots.
+    ///
+    /// `None` for a world without cells, or with a cell size that isn't finite and positive. Such
+    /// a world's streamed roots stream nowhere, and save like the rest.
     fn streaming(world: &World) -> Option<(&str, Roots)> {
         let (_, cells, _) = world.world_cells()?;
         let size = cells.size;
@@ -720,11 +777,16 @@ mod open_scene {
         under
     }
 
-    /// The entities that open scene `open` and its world's cells hold, which a save writes and
-    /// `scene new` and `open` delete: those it owns ([`owned`]); and, where cells stream
-    /// ([`streaming`]), the streamed roots with everything under them, which the cells' files
-    /// hold, plus live entities in the as-last-applied files of cells in (from `cached`), such as
-    /// one whose `Streamed` was taken away, which the world's file holds from its next save.
+    /// The entities that open scene `open` and its world's cells hold.
+    ///
+    /// A save writes these entities, and `scene new` and `open` delete them. They are:
+    ///
+    /// - those the scene owns ([`owned`]);
+    /// - where cells stream ([`streaming`]), the streamed roots with everything under them, which
+    ///   the cells' files hold;
+    /// - live entities in the as-last-applied files of cells in (from `cached`). One example is an
+    ///   entity whose `Streamed` was taken away, which the world's file holds from its next save.
+    ///
     /// Returns them in ID order, and those the cells' files hold.
     fn held(
         world: &World,
@@ -757,8 +819,10 @@ mod open_scene {
         (held, under)
     }
 
-    /// The text of cell `cell`'s file in `folder` as last applied: its text in `cached`, or, for a
-    /// cell without, what the game makes of it (`made`), if it does.
+    /// The text of cell `cell`'s file in `folder` as last applied.
+    ///
+    /// It's the file's text in `cached`. For a cell without one, it's what the game makes of the
+    /// cell (`made`), if the game makes it.
     fn applied<'a>(
         folder: &str,
         cell: Cell,
@@ -777,18 +841,21 @@ mod open_scene {
         cx.cells.made(&cells.folder)
     }
 
-    /// What a save writes to the edited world's cells' files, where cells stream ([`streaming`]),
-    /// else nothing. For each cell in, or with a streamed root in it, whose file would change
-    /// ([`World::cell_written`]): the cell and its file under asset root `root`, or why the save
-    /// is refused it. The last-applied file is [`applied`]'s, so a cell the game made gets a file
-    /// once it changes, which stands for the game's making of it from then on.
+    /// What a save writes to the edited world's cells' files, where cells stream ([`streaming`]);
+    /// else nothing.
     ///
-    /// Refuses with `scene.changed`, naming the file, a cell whose file holds another text than the
-    /// last applied, like the open scene's file; and with `scene.cell_out`, naming the file, one
-    /// that's there but hasn't come in (a cell refused or not yet in that a root was moved into),
-    /// whose entities a save would lose.
+    /// It covers each cell in, or with a streamed root in it, whose file would change
+    /// ([`World::cell_written`]). For each it gives the cell and its file under asset root `root`,
+    /// or why the save is refused that cell. The last-applied file is [`applied`]'s. So a cell the
+    /// game made gets a file once it changes, and the file stands for the game's making of it from
+    /// then on.
     ///
-    /// Fails with `scene.no_root` in a run without an asset root, and as `cell_written` fails.
+    /// It refuses a cell with `scene.changed`, naming the file, when the cell's file holds another
+    /// text than the last applied, like the open scene's file. It refuses a cell with
+    /// `scene.cell_out`, naming the file, when the file is there but hasn't come in. That is a cell
+    /// refused, or not yet in, that a root was moved into, and a save would lose its entities.
+    ///
+    /// Fails with `scene.no_root` in a run without an asset root, and when `cell_written` fails.
     fn cell_saves(
         world: &World,
         (cached, made): (&[SceneFile], Option<&MadeCells>),
@@ -862,31 +929,40 @@ mod open_scene {
         Ok(saves)
     }
 
-    /// Saves the edited world's open scene (the tool API's `scene save`): to `to`, a path and
-    /// author from [`resolve`], which replaces its file, now unwatched; or to its own file. Writes
-    /// exactly the entities the scene owns ([`owned`]), whole or not at all, and keeps the text as
-    /// its file's last applied and read, so the watch's next look applies nothing; gone entities
-    /// stay owned, for an undo. Where cells stream, streamed roots and what's under them go to
-    /// their cells' files, and entities from cells in that no longer stream go to its own
-    /// ([`held`]); each cell file that would change is written ([`cell_saves`]), kept like the
-    /// open scene's, the cell noted as come in. While a copy plays it saves the world held aside,
-    /// the copy's scene files following; neither world applies the save. Changes no world but the
-    /// cells' files' digests, records nothing, and logs `scene.saved` with how many cell files it
-    /// wrote.
+    /// Saves the edited world's open scene (the tool API's `scene save`).
     ///
-    /// Fails, changing nothing, with `scene.untitled` for a save without `to` of an untitled
-    /// scene; with `scene.watched` for a path another scene file the game loaded has; with
-    /// `scene.changed`, naming the file, for a save to the open scene's file while the file holds
-    /// another text than the one last applied, as after an edit the watch hasn't applied yet, or
-    /// refused, so the edit isn't lost; as `cell_saves` fails; and as [`World::save_entities`]
-    /// fails. After writing some files, fails as [`write_scene`](crate::ecs::write_scene) does.
+    /// It saves to `to`, a path and author from [`resolve`], or else to the scene's own file. `to`
+    /// replaces the scene's file, which is then unwatched. It writes exactly the entities the
+    /// scene owns ([`owned`]), whole or not at all. It keeps the text as its file's last applied
+    /// and read, so the watch's next look applies nothing. Gone entities stay owned, for an undo.
     ///
-    /// A lockstep host's save is `sent`: it writes the files alone, keeping nothing, so its next
-    /// look sends each to both peers, as any save of the file, and both apply it at the same tick
-    /// ([`apply_save`](super::apply_save)). Kept, the save would part its texts last applied from
-    /// its joiner's, and the next save of the file would apply otherwise on each. Such a save goes
-    /// to the open scene's own file alone, as another isn't watched, refused with `scene.watched`
-    /// otherwise.
+    /// Where cells stream, streamed roots and what's under them go to their cells' files. Entities
+    /// from cells in that no longer stream go to the scene's own file ([`held`]). Each cell file
+    /// that would change is written ([`cell_saves`]) and kept like the open scene's, and the cell
+    /// is noted as come in.
+    ///
+    /// While a copy plays, it saves the world held aside, and the copy's scene files follow.
+    /// Neither world applies the save. It changes no world except the cells' files' digests,
+    /// records nothing, and logs `scene.saved` with how many cell files it wrote.
+    ///
+    /// Fails, changing nothing:
+    ///
+    /// - with `scene.untitled` for a save without `to` of an untitled scene;
+    /// - with `scene.watched` for a path another scene file the game loaded has;
+    /// - with `scene.changed`, naming the file, for a save to the open scene's file while the file
+    ///   holds another text than the one last applied. That happens after an edit the watch
+    ///   hasn't applied yet, or refused, and the refusal keeps the edit from being lost;
+    /// - when `cell_saves` fails;
+    /// - when [`World::save_entities`] fails.
+    ///
+    /// After writing some files, fails when [`write_scene`](crate::ecs::write_scene) fails.
+    ///
+    /// A lockstep host's save is `sent`. It writes only the files, keeping nothing. So its next
+    /// look sends each file to both peers, like any save of the file, and both apply it at the
+    /// same tick ([`apply_save`](super::apply_save)). If the host kept the save, its texts last
+    /// applied would part from its joiner's, and the next save of the file would apply
+    /// differently on each. Such a save goes only to the open scene's own file, because another
+    /// file isn't watched. It is refused with `scene.watched` otherwise.
     pub(crate) fn save(cx: &mut Context, to: Option<(PathBuf, String)>, sent: bool) -> Result<()> {
         let _zone = gg_core::zone!();
         let cached = cached_as_edited(cx);
@@ -934,8 +1010,9 @@ mod open_scene {
         let cells = cells.map(|(cell, save)| save.map(|file| (cell, file)));
         let cells: Vec<(Cell, SceneFile)> = cells.collect::<Result<_>>()?;
         let (text, gone) = world.save_entities_noting(&owned)?;
-        // The cells' files first, so a write that fails leaves an entity moved between the
-        // world's file and a cell's in both, which a load refuses, rather than in neither.
+        // The cells' files are written first. So a write that fails leaves an entity moved
+        // between the world's file and a cell's in both files, which a load refuses, rather than
+        // in neither.
         for (_, file) in &cells {
             crate::ecs::write_scene(&file.path, &file.text)?;
         }
@@ -968,8 +1045,8 @@ mod open_scene {
         let (entities, old) = (owned.len(), open.author.clone());
         let (saved, old) = (SceneFile::new(path, author, text), old.as_deref());
         let scenes = &mut cx.scenes;
-        // Its text and its cells' files', as read, for scene changes to come: the watch applies
-        // nothing of them.
+        // Its text and its cells' files' texts are kept as read, for scene changes to come. The
+        // watch applies nothing of them.
         let written = || std::iter::once(&saved).chain(cells.iter().map(|(_, file)| file));
         match &mut cx.dev.edited {
             Some(edited) => {
@@ -1006,8 +1083,9 @@ mod open_scene {
         Ok(())
     }
 
-    /// Has `files` and `open` hold `saved`, the open scene's file as just saved, replacing the
-    /// file whose author is `old`, or after the others if none.
+    /// Has `files` and `open` hold `saved`, the open scene's file as just saved.
+    ///
+    /// `saved` replaces the file whose author is `old`, or goes after the others if there's none.
     fn follow(files: &mut Vec<SceneFile>, open: &mut Open, old: Option<&str>, saved: &SceneFile) {
         match files
             .iter()
@@ -1019,8 +1097,8 @@ mod open_scene {
         open.author = Some(saved.author.clone());
     }
 
-    /// The error for `other`, a scene file the game loaded that isn't the open scene's, having the
-    /// path asked for.
+    /// The error for `other`: a scene file the game loaded that isn't the open scene's, and has
+    /// the path asked for.
     fn watched(other: &SceneFile) -> Error {
         let message = format!(
             "{} is another scene file the game loaded, {}, which a save or an open in place of \
@@ -1031,8 +1109,10 @@ mod open_scene {
         Error::new("scene.watched", message)
     }
 
-    /// Refuses `scene new` and `scene open` while the open scene has unsaved edits ([`unsaved`],
-    /// at `ticks` unless a copy plays), unless `discard`.
+    /// Refuses `scene new` and `scene open` while the open scene has unsaved edits, unless
+    /// `discard`.
+    ///
+    /// [`unsaved`] finds the edits, at `ticks` unless a copy plays.
     ///
     /// Fails with `scene.unsaved`.
     pub(crate) fn check_unsaved(cx: &mut Context, ticks: u64, discard: bool) -> Result<()> {
@@ -1044,13 +1124,18 @@ mod open_scene {
         Err(Error::new("scene.unsaved", message))
     }
 
-    /// Empties the open scene (`scene new`) once a copy that played has stopped: deletes the
-    /// entities it and its cells hold ([`held`]) but the game's own ([`emptying`]); empties the
-    /// cells ([`Context::empty_cells`]); starts every author's edits afresh ([`Stack::rewrite`]),
-    /// since none would undo it; and leaves the scene untitled, its file unwatched and unchanged
-    /// on disk. Logs `scene.new`.
+    /// Empties the open scene (`scene new`) once a copy that played has stopped.
     ///
-    /// Fails, changing nothing, as the deletes do.
+    /// - Deletes the entities the scene and its cells hold ([`held`]), except the game's own
+    ///   ([`emptying`]).
+    /// - Empties the cells ([`Context::empty_cells`]).
+    /// - Starts every author's edits afresh ([`Stack::rewrite`]), because none would undo the
+    ///   emptying.
+    /// - Leaves the scene untitled, its file unwatched and unchanged on disk.
+    ///
+    /// Logs `scene.new`.
+    ///
+    /// Fails, changing nothing, when the deletes fail.
     pub(crate) fn new(cx: &mut Context, stack: &mut Stack) -> Result<()> {
         let _zone = gg_core::zone!();
         let (scenes, world) = (&cx.scenes, cx.world());
@@ -1076,16 +1161,22 @@ mod open_scene {
         started: Instant,
     }
 
-    /// Before anything changes, checks that `file`, a path and author from [`resolve`], can open
-    /// in place of the open scene (`scene open`), and reads it. The edited world is at `ticks`
-    /// unless a copy plays.
+    /// Checks that `file` can open in place of the open scene (`scene open`), and reads it,
+    /// before anything changes.
     ///
-    /// Fails with `scene.unsaved` as [`check_unsaved`] does, unless `discard`; with
-    /// `scene.watched` for a file that another scene file the game loaded has, but the open one;
-    /// as [`read_scene`](crate::ecs::read_scene) fails; as the text's load would, the path
-    /// beginning its message; and with `ecs.id_taken` for an ID it gives that an entity neither
-    /// the open scene nor its world's cells hold has ([`held`]), a model's node going with its
-    /// root.
+    /// `file` is a path and author from [`resolve`]. The edited world is at `ticks` unless a copy
+    /// plays.
+    ///
+    /// Fails:
+    ///
+    /// - with `scene.unsaved` like [`check_unsaved`] does, unless `discard`;
+    /// - with `scene.watched` for a file that another scene file the game loaded has, except the
+    ///   open one;
+    /// - when [`read_scene`](crate::ecs::read_scene) fails;
+    /// - when the text's load would fail, the path beginning its message;
+    /// - with `ecs.id_taken` for an ID the file gives that an entity already has, where neither
+    ///   the open scene nor its world's cells hold that entity ([`held`]). A model's node goes
+    ///   with its root.
     pub(crate) fn check_open(
         cx: &mut Context,
         file: (PathBuf, String),
@@ -1133,15 +1224,17 @@ mod open_scene {
     }
 
     /// Opens `opening` in place of the open scene (`scene open`) once a copy that played has
-    /// stopped. One change of no author's, all or none, deletes what [`new`] deletes and makes the
-    /// file's entities ([`World::scene_edit`], once those are gone). Like `new`, it empties the
-    /// cells and starts every author's edits afresh ([`Stack::rewrite`]). The file becomes the
-    /// open scene's, watched from the next look; the old file is unwatched. The open scene's own
-    /// file opens again as on disk, reverting the scene. Cells come in from their files as
-    /// [`Context::stream_stopped`] does. Logs `scene.opened`, with the time since the check, asset
-    /// loads included.
+    /// stopped.
     ///
-    /// Fails, changing nothing, as the change does.
+    /// One change of no author's, all or none, deletes what [`new`] deletes. The same change makes
+    /// the file's entities ([`World::scene_edit`]) once the deleted ones are gone. Like `new`, it
+    /// empties the cells and starts every author's edits afresh ([`Stack::rewrite`]). The file
+    /// becomes the open scene's, watched from the next look, and the old file is unwatched. The
+    /// open scene's own file opens again as on disk, reverting the scene. Cells come in from their
+    /// files as [`Context::stream_stopped`] does. Logs `scene.opened`, with the time since the
+    /// check, asset loads included.
+    ///
+    /// Fails, changing nothing, when the change fails.
     pub(crate) fn open(cx: &mut Context, stack: &mut Stack, opening: Opening) -> Result<()> {
         let _zone = gg_core::zone!();
         let Opening {
@@ -1155,7 +1248,7 @@ mod open_scene {
         let (emptying, _) = emptying(world, &scenes.files, cached, &scenes.open);
         stack.rewrite(cx, |world, log| {
             log.apply_all(world, emptying)?;
-            // The entities first, then the rest, which may hold them, as a save applies.
+            // Make the entities first, then the rest, which may hold them, like a save applies.
             let rest = match world.scene_edit(None, &text)? {
                 SceneEdit::Creates(creates) => {
                     log.append(world, creates)?;
@@ -1185,12 +1278,14 @@ mod open_scene {
         Ok(())
     }
 
-    /// The operations that delete the entities [`held`] gives, and how many. A child of theirs
-    /// that isn't held is made a root first, so it stays; except a model's node or an instance's
-    /// prefab entity, which goes with its root, and what's under it, as when its model or prefab
-    /// changes. Then each held entity whose parent isn't held, nor the root a parent goes with, is
-    /// deleted with its descendants, which are held once those children are roots, except models'
-    /// nodes, prefabs' entities and what's under them.
+    /// The operations that delete the entities [`held`] gives, and how many entities those are.
+    ///
+    /// A child of theirs that isn't held is made a root first, so it stays. The exception is a
+    /// model's node or an instance's prefab entity: it goes with its root, with what's under it,
+    /// like when its model or prefab changes. Then each held entity is deleted with its
+    /// descendants when neither its parent nor the root its parent goes with is held. Those
+    /// descendants are held once those children are roots, except models' nodes, prefabs'
+    /// entities and what's under them.
     fn emptying(
         world: &World,
         files: &[SceneFile],
@@ -1202,8 +1297,8 @@ mod open_scene {
         let id = |entity| world.id(entity).expect("alive");
         let mut operations = Vec::new();
         for &entity in &owned {
-            // Nothing leaves a node or an instance's entity: an undo would put it back under the
-            // node, which operations refuse, and an instance loses none of its prefab's entities.
+            // Nothing leaves a node or an instance's entity. An undo would put it back under the
+            // node, which operations refuse. And an instance loses none of its prefab's entities.
             let theirs = |child: &Entity| !owns.contains(child) && world.owner(*child) == *child;
             let children = world.children(entity).expect("alive");
             for child in children.filter(theirs) {
@@ -1237,14 +1332,20 @@ mod open_scene {
         Some(files.remove(at).path)
     }
 
-    /// Whether the edited world's open scene differs from its file, as the tool API's status says,
-    /// at `ticks` unless a copy plays. Never, in a game that isn't a project's. Untitled: while it
-    /// owns an entity. A file whose text as last applied no longer loads: always. Else while what
-    /// [`save`] would write differs from that text in canonical form ([`World::scene_canonical`]),
-    /// so a hand-written file isn't unsaved as loaded, or the save would be refused; and while a
-    /// save would write or be refused a cell's file ([`cell_saves`]). Kept until the world at its
-    /// ticks or its open scene changes ([`SceneFiles::changed`]): clients ask often and a large
-    /// scene saves slowly.
+    /// Whether the edited world's open scene differs from its file, as the tool API's status says.
+    ///
+    /// The world is at `ticks` unless a copy plays.
+    ///
+    /// - In a game that isn't a project's: never.
+    /// - Untitled: while the scene owns an entity.
+    /// - With a file whose text as last applied no longer loads: always.
+    /// - Otherwise: while what [`save`] would write differs from that text in canonical form
+    ///   ([`World::scene_canonical`]), so a hand-written file isn't unsaved as loaded. Also while
+    ///   the save would be refused, and while a save would write or be refused a cell's file
+    ///   ([`cell_saves`]).
+    ///
+    /// The answer is kept until the world at its ticks or its open scene changes
+    /// ([`SceneFiles::changed`]), because clients ask often and a large scene saves slowly.
     ///
     /// [`SceneFiles::changed`]: super::SceneFiles::changed
     pub(crate) fn unsaved(cx: &mut Context, ticks: u64) -> bool {
@@ -1266,7 +1367,8 @@ mod open_scene {
         owned.retain(|entity| !under.contains(entity));
         let cells = cell_saves(world, cached, cx.root.as_deref());
         let cells_unsaved = cells.as_ref().map_or(true, |saves| !saves.is_empty());
-        // Those it would write, or is refused; none where it fails, as a root it can't save.
+        // The cells it would write, or is refused. None where it fails, such as for a root it
+        // can't save.
         let cells = cells.map(|saves| saves.into_iter().map(|(cell, _)| cell).collect());
         let cells: Vec<Cell> = cells.unwrap_or_default();
         let unsaved = cells_unsaved
@@ -1290,7 +1392,9 @@ mod open_scene {
     }
 
     /// The cells whose files a save would write, or is refused, in order, as [`unsaved`] finds
-    /// them. None where the save fails for all (a root it can't save), for which `unsaved` is true.
+    /// them.
+    ///
+    /// None where the save fails for all cells (a root it can't save). Then `unsaved` is true.
     pub(crate) fn unsaved_cells(cx: &mut Context, ticks: u64) -> &[Cell] {
         unsaved(cx, ticks);
         &cx.scenes.unsaved_cells

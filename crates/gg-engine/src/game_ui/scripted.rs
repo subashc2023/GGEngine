@@ -1,10 +1,11 @@
-//! What ticks set of a game's UIs by name, as scripts do (`gg.ui`): queued in the world, and
-//! applied once the tick has run.
+//! What ticks set of a game's UIs by name, like scripts do (`gg.ui`).
 //!
-//! A UI's state is the run's, not the world's (the module's State), so a tick sets it but never
-//! reads it: each lockstep peer shows what its own ticks set, and a tick runs alike with or without
-//! a UI, headless included. A tick that runs again, as rollback's, sets it again, so it shows what
-//! the latest tick set.
+//! The sets are queued in the world and applied once the tick has run.
+//!
+//! A UI's state belongs to the run, not the world (the module's State). So a tick sets it but
+//! never reads it. Each lockstep peer shows what its own ticks set. A tick runs alike with or
+//! without a UI, headless included. A tick that runs again, like rollback's, sets the state again,
+//! so the UI shows what the latest tick set.
 
 use std::mem;
 use std::ops::Range;
@@ -19,22 +20,24 @@ use crate::{Context, World};
 /// What a tick sets of a UI's node.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum UiSet<'a> {
-    /// What it says, as [`GameUi::set_text`] sets it.
+    /// What it says, like [`GameUi::set_text`] sets it.
     Text(&'a str),
-    /// Whether it shows, as [`GameUi::set_visible`] sets it.
+    /// Whether it shows, like [`GameUi::set_visible`] sets it.
     Visible(bool),
-    /// Whether it's disabled, as [`GameUi::set_disabled`] sets it.
+    /// Whether it's disabled, like [`GameUi::set_disabled`] sets it.
     Disabled(bool),
     /// A slider's number, or a drop-down's choice from 0.
     Number(f64),
-    /// A toggle's.
+    /// A toggle's value.
     On(bool),
     /// A text field's text.
     Typed(&'a str),
 }
 
-/// What a world's ticks set of UIs ([`World::set_ui`]), in order. A resource, empty between ticks,
-/// so no snapshot holds one; no hash, recording or scene reads it.
+/// What a world's ticks set of UIs ([`World::set_ui`]), in order.
+///
+/// It is a resource, empty between ticks, so no snapshot holds one. No hash, recording or scene
+/// reads it.
 #[derive(Clone, Default)]
 pub(crate) struct Sets {
     sets: Vec<Queued>,
@@ -42,8 +45,9 @@ pub(crate) struct Sets {
     texts: String,
 }
 
-/// A set of node `node` of the UIs a layer added as `ui`. Each name is shared with the VM that
-/// queued it, so a set allocates nothing for it.
+/// A set of node `node` of the UIs a layer added as `ui`.
+///
+/// Each name is shared with the VM that queued the set, so a set allocates nothing for its names.
 #[derive(Clone, Debug, PartialEq)]
 struct Queued {
     ui: Arc<str>,
@@ -51,7 +55,7 @@ struct Queued {
     to: To,
 }
 
-/// [`UiSet`], its text a span of [`Sets::texts`].
+/// A [`UiSet`] whose text is a span of [`Sets::texts`].
 #[derive(Clone, Debug, PartialEq)]
 enum To {
     Text(Range<usize>),
@@ -63,11 +67,13 @@ enum To {
 }
 
 impl World {
-    /// Queues `set` of node `node` of every UI a layer added as `ui` ([`Context::add_ui`]), for
-    /// once the tick has run, as scripts do. What a UI shows never feeds the world, as the module
-    /// says. A name no UI has, or a node that refuses the set, sets nothing and warns once per UI
-    /// and node as the set applies (`ui.no_ui`, or the codes of [`GameUi`]'s setters). Once the
-    /// queue has held as many sets and as much text, it allocates nothing.
+    /// Queues `set` of node `node` of every UI a layer added as `ui` ([`Context::add_ui`]).
+    ///
+    /// The set applies once the tick has run, like scripts' sets do. What a UI shows never feeds
+    /// the world, as the module doc says. A name no UI has, or a node that refuses the set, sets
+    /// nothing. It warns once per UI and node as the set applies (`ui.no_ui`, or the codes of
+    /// [`GameUi`]'s setters). Once the queue has held as many sets and as much text, it allocates
+    /// nothing.
     pub(crate) fn set_ui(&mut self, ui: Arc<str>, node: Arc<str>, set: UiSet<'_>) {
         if self.resource::<Sets>().is_none() {
             self.insert_resource(Sets::default());
@@ -89,7 +95,7 @@ impl World {
         sets.sets.push(Queued { ui, node, to });
     }
 
-    /// The UI sets queued and not yet applied, with their texts: for tests.
+    /// The UI sets queued and not yet applied, with their texts. For tests.
     #[cfg(test)]
     pub(crate) fn ui_sets(&self) -> Vec<(&str, &str, UiSet<'_>)> {
         let Some(sets) = self.resource::<Sets>() else {
@@ -111,8 +117,10 @@ impl World {
 }
 
 impl Context {
-    /// Applies what the world's ticks set of UIs ([`World::set_ui`]), in order, emptying the
-    /// queue. Allocates nothing that setting the same through [`GameUi`] wouldn't.
+    /// Applies what the world's ticks set of UIs ([`World::set_ui`]), in order, and empties the
+    /// queue.
+    ///
+    /// Allocates nothing that setting the same through [`GameUi`] wouldn't.
     pub(crate) fn set_queued_ui(&mut self) {
         let Some(sets) = self.ui_sets() else {
             return;
@@ -132,8 +140,9 @@ impl Context {
         }
     }
 
-    /// Applies `queued`, whose text is in `texts`, to each UI it names, warning once per UI and
-    /// node of what it can't set.
+    /// Applies `queued`, whose text is in `texts`, to each UI it names.
+    ///
+    /// It warns once per UI and node of what it can't set.
     fn set_queued(&mut self, texts: &str, queued: &Queued) {
         let node = &*queued.node;
         let mut found = false;
@@ -160,8 +169,9 @@ impl Context {
         }
     }
 
-    /// Warns of `error` setting `queued`, or of no UI named so for `None`, unless warned of
-    /// already.
+    /// Warns of `error` setting `queued`, unless it warned of it already.
+    ///
+    /// With `None`, it warns that no UI has `queued`'s name.
     fn warn_once(&mut self, queued: &Queued, error: Option<&Error>) {
         let uis = &mut self.ui_parts().uis;
         let node = error.map(|_| Arc::clone(&queued.node));
@@ -191,11 +201,11 @@ impl Context {
 }
 
 impl GameUi {
-    /// Has the slider named `name` hold `number`, or the drop-down so named choose its option
+    /// Has the slider named `name` hold `number`, or the drop-down of that name choose its option
     /// `number`, from 0.
     ///
-    /// Fails as [`set_value`](Self::set_value) does, and with `ui.bad_value` for a drop-down's
-    /// number that isn't a whole number from 0.
+    /// Fails like [`set_value`](Self::set_value) does. Also fails with `ui.bad_value` for a
+    /// drop-down's number that isn't a whole number from 0.
     fn set_number(self, cx: &mut Context, name: &str, number: f64) -> Result<()> {
         let state = cx.ui_parts().uis.state(self);
         let found = state.settable(name, "value", widgets::holds)?;
@@ -213,9 +223,9 @@ impl GameUi {
         self.set_value(cx, name, value)
     }
 
-    /// Has the text field named `name` hold `text`, as [`set_text`](Self::set_text) does.
+    /// Has the text field named `name` hold `text`, like [`set_text`](Self::set_text) does.
     ///
-    /// Fails as [`set_value`](Self::set_value) does for a text: `ui.bad_value` for a widget other
+    /// Fails like [`set_value`](Self::set_value) does for a text: `ui.bad_value` for a widget other
     /// than a text field.
     fn set_typed(self, cx: &mut Context, name: &str, text: &str) -> Result<()> {
         let state = cx.ui_parts().uis.state(self);
@@ -223,7 +233,7 @@ impl GameUi {
         if matches!(state.nodes[found].widget, Widget::Field { .. }) {
             return self.set_text(cx, name, text);
         }
-        // Refused, for want of a text field: it allocates only to fail.
+        // Refused because the node isn't a text field. It allocates only to fail.
         self.set_value(cx, name, UiValue::Text(text.to_owned()))
     }
 }
@@ -315,8 +325,8 @@ mod tests {
         }
     }
 
-    /// A set of a UI name none has, or one its node refuses, sets nothing, and the sets after it
-    /// apply; each warns once per UI and node however often it's set.
+    /// A set of a UI name no UI has, or a set its node refuses, sets nothing. The sets after it
+    /// apply. Each warns once per UI and node, however often it's set.
     #[test]
     fn sets_that_fail_set_nothing_and_warn_once() {
         let (mut cx, [ui, _], _scratch) = hud("ui-sets-fail");

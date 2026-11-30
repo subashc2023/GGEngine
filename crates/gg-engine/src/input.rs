@@ -4,15 +4,18 @@ use crate::{Event, Key, MouseButton};
 
 /// What's held and where the cursor is, as of the last event the layers were sent.
 ///
-/// It follows those events: a press the UI kept doesn't count, and a key pressed and released
+/// It follows those events, so a press the UI kept doesn't count. A key pressed and released
 /// between two frames never shows as held. Layers needing every press take them from events.
-/// Losing focus lets go of everything, since not every platform reports releases while
-/// unfocused. A key already down as focus returns counts from its next press or first repeat, but
-/// a modifier counts from the frame after the window says it's held (Alt after Alt+Tab too): on
-/// the left where the platform doesn't say which, and on macOS from the next mouse or key event.
+///
+/// Losing focus lets go of everything, because not every platform reports releases while
+/// unfocused. A key already down as focus returns counts from its next press or first repeat.
+/// A modifier counts from the frame after the window says it's held, Alt after Alt+Tab too:
+///
+/// - on the left, where the platform doesn't say which side;
+/// - on macOS, from the next mouse or key event.
 #[derive(Debug, Default)]
 pub struct Input {
-    /// Lists, not sets: few are held at once.
+    /// Lists, not sets, because few are held at once.
     keys: Vec<Key>,
     buttons: Vec<MouseButton>,
     cursor: Option<[f64; 2]>,
@@ -24,8 +27,9 @@ impl Input {
         self.keys.contains(&key)
     }
 
-    /// Whether the shortcut modifier (copy, paste) is down: Cmd on macOS ([`Key::SuperLeft`] or
-    /// [`Key::SuperRight`]), Ctrl elsewhere.
+    /// Whether the shortcut modifier (copy, paste) is down.
+    ///
+    /// It is Cmd on macOS ([`Key::SuperLeft`] or [`Key::SuperRight`]), and Ctrl elsewhere.
     pub fn command_down(&self) -> bool {
         let [left, right] = if cfg!(target_os = "macos") {
             [Key::SuperLeft, Key::SuperRight]
@@ -40,8 +44,10 @@ impl Input {
         self.buttons.contains(&button)
     }
 
-    /// The cursor in physical pixels from the window's top left; `None` outside the window and in
-    /// headless runs. A drag leaving the window can keep reporting it beyond the edges.
+    /// The cursor in physical pixels from the window's top left.
+    ///
+    /// It is `None` outside the window and in headless runs. A drag leaving the window can keep
+    /// reporting the cursor beyond the edges.
     pub fn cursor(&self) -> Option<[f64; 2]> {
         self.cursor
     }
@@ -73,7 +79,9 @@ impl Input {
     }
 }
 
-/// The modifier keys, a bit each in [`Modifiers`]' sets, a family's left before its right.
+/// The modifier keys, a bit each in [`Modifiers`]' sets.
+///
+/// A family's left key comes before its right.
 const MODIFIERS: [Key; 8] = [
     Key::ShiftLeft,
     Key::ShiftRight,
@@ -91,27 +99,30 @@ pub(crate) fn modifier_bit(key: Key) -> Option<u8> {
     Some(1 << at)
 }
 
-/// The modifiers the window says are held, of which the layers get a press where they hold neither
-/// key of its family: one pressed in another window, or while the UI had the keys.
+/// The modifiers the window says are held.
+///
+/// The layers get a press of such a modifier when they hold neither key of its family. That
+/// happens for one pressed in another window, or while the UI had the keys.
 #[derive(Debug, Default)]
 pub(crate) struct Modifiers {
     /// The window's word, a bit per [`MODIFIERS`].
     held: u8,
-    /// The presses given that the window sent no press of, each until its release.
+    /// The presses given without a press from the window, each kept until its release.
     given: u8,
 }
 
 impl Modifiers {
-    /// Takes the window's word on which modifier keys are held, a bit each as
-    /// [`modifier_bit`] gives.
+    /// Takes the window's word on which modifier keys are held, a bit each as [`modifier_bit`]
+    /// gives.
     pub(crate) fn set(&mut self, held: u8) {
         self.held = held;
     }
 
-    /// The events that bring the layers' `input` in line with the window: if `presses`, a press
-    /// of each key held of a family they hold neither key of; and a release of each key given
-    /// them of a family no longer held. macOS sends no release of a modifier pressed in another
-    /// window.
+    /// The events that bring the layers' `input` in line with the window.
+    ///
+    /// - If `presses`: a press of each held key whose family the layers hold neither key of.
+    /// - A release of each key given the layers whose family is no longer held. macOS sends no
+    ///   release of a modifier pressed in another window.
     pub(crate) fn missing(
         &mut self,
         input: &Input,
@@ -144,8 +155,10 @@ impl Modifiers {
         events.into_iter().flatten()
     }
 
-    /// Whether the layers take a key event the window sent: not a press of a key given them,
-    /// which they hold, as where the window says it's held before it sends the press.
+    /// Whether the layers take a key event the window sent.
+    ///
+    /// They don't take a press of a key given them, because they already hold it. This happens
+    /// where the window says the key is held before it sends the press.
     pub(crate) fn takes(&mut self, key: Key, pressed: bool) -> bool {
         let Some(bit) = modifier_bit(key).filter(|&bit| self.given & bit != 0) else {
             return true;
@@ -157,8 +170,9 @@ impl Modifiers {
     }
 }
 
-/// Adds `item` to `held` on press, removes it on release. A held key's repeats are presses; a
-/// release can come without its press.
+/// Adds `item` to `held` on press, and removes it on release.
+///
+/// A held key's repeats are presses. A release can come without its press.
 fn hold<T: PartialEq>(held: &mut Vec<T>, item: T, pressed: bool) {
     let at = held.iter().position(|held| *held == item);
     match (pressed, at) {
@@ -216,10 +230,12 @@ mod tests {
         assert_eq!(input.cursor(), Some([3.0, 4.0]));
     }
 
-    /// A modifier the window says is held of a family the layers hold neither key of is given
-    /// them once, on its side, unless they're to get no presses; the window's own press of it
-    /// after is dropped, and its release kept. One given whose family the window says is let go
-    /// is released, as macOS sends no release; one the window pressed isn't.
+    /// The layers are given a held modifier once, on its side, if they hold neither key of its
+    /// family.
+    ///
+    /// They aren't given it when they're to get no presses. The window's own press of it after is
+    /// dropped, and its release kept. A given modifier is released when the window says its family
+    /// is let go, because macOS sends no release. A modifier the window pressed isn't released.
     #[test]
     fn the_layers_are_given_the_modifiers_they_missed() {
         let mut input = Input::default();
@@ -234,7 +250,7 @@ mod tests {
         };
         modifiers.set(bit(Key::ShiftRight) | bit(Key::ControlLeft) | bit(Key::ControlRight));
         assert_eq!(given(&mut modifiers, &mut input, false), []);
-        // Ctrl's left, which the window pressed, is held: neither of its keys is given.
+        // Ctrl's left key, which the window pressed, is held, so neither Ctrl key is given.
         assert!(modifiers.takes(Key::ControlLeft, true));
         input.record(&key(Key::ControlLeft, true, false));
         assert_eq!(
@@ -247,7 +263,8 @@ mod tests {
         assert!(modifiers.takes(Key::ShiftRight, false));
         input.record(&key(Key::ShiftRight, false, false));
         assert!(modifiers.takes(Key::ShiftRight, true));
-        // Where the window doesn't say which, the left; let go unsaid, released, but not Ctrl.
+        // The left key is given where the window doesn't say which. Let go without a release, it's
+        // released, but Ctrl isn't.
         modifiers.set(bit(Key::ShiftLeft) | bit(Key::ControlLeft));
         assert_eq!(
             given(&mut modifiers, &mut input, true),

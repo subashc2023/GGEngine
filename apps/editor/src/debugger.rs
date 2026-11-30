@@ -1,12 +1,12 @@
 //! The Debugger panel: the game's Luau scripts, debugged through the tool API's `debug`.
 //!
-//! It has its own connection, since a stopped script holds up the game's main thread, which answers
-//! the editor's other requests. It shows:
+//! It has its own connection, because a stopped script holds up the game's main thread. The main
+//! thread answers the editor's other requests. The panel shows:
 //!
 //! - the source of a script the game runs, from the asset root. A click on a line's number sets or
 //!   clears a breakpoint. The breakpoints are the editor's, given to each game as it serves.
-//! - while a script is stopped: the stack, the function stopped in first; the picked function's
-//!   locals and upvalues, and its source at its line; Continue, Pause and the steps.
+//! - while a script is stopped: the stack, with the function stopped in first; the picked
+//!   function's locals and upvalues, and its source at its line; Continue, Pause and the steps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,44 +22,48 @@ use serde_json::{Value, json};
 /// How often the panel polls the scripts' state while it asks nothing else.
 const POLL: Duration = Duration::from_millis(250);
 
-/// How long the connection waits to connect and for each answer, which the game's connection thread
-/// gives at once.
+/// How long the connection waits to connect and for each answer.
+///
+/// The game's connection thread gives each answer at once.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// The source's share of the panel's width; the stack and its variables take the rest.
+/// The source's share of the panel's width. The stack and its variables take the rest.
 const SOURCE: f32 = 0.6;
 
 /// The color of a breakpoint's mark and of the line stopped at.
 const MARK: Color32 = Color32::from_rgb(220, 70, 60);
 const STOPPED: Color32 = Color32::from_rgba_premultiplied(90, 80, 20, 90);
 
-/// The Debugger panel. Its breakpoints are the editor's, by script, and its asset root names
-/// scripts as the game does.
+/// The Debugger panel.
+///
+/// Its breakpoints are the editor's, by script. Its asset root names scripts like the game does.
 pub(crate) struct Debugger {
     root: Option<PathBuf>,
     client: String,
     breakpoints: BTreeMap<String, BTreeSet<u32>>,
     link: Option<Link>,
     seen: Option<Debugging>,
-    /// The script shown, as the game names it, and its lines as last read.
+    /// The script shown, named like the game names it, and its lines as last read.
     shown: Option<(String, Vec<String>)>,
-    /// The function picked, by its place in the stack, and its stop's number, at which the source
-    /// scrolls to its line.
+    /// The function picked, by its place in the stack, and its stop's number.
+    ///
+    /// At a new stop number, the source scrolls to the function's line.
     picked: usize,
     scrolled: u64,
     /// Why the game refused the last request, until another is answered.
     refused: Option<String>,
 }
 
-/// A connection to the game on its own thread: requests sent in order, and their answers in order.
+/// A connection to the game on its own thread. Requests go in order, and answers come in order.
 struct Link {
     asks: Sender<Value>,
     answers: Receiver<Result<Debugging, Failure>>,
 }
 
 impl Debugger {
-    /// A panel for the game whose asset root is `root`, `None` outside a project, talking to it as
-    /// `client`.
+    /// Makes a panel for the game whose asset root is `root`, talking to the game as `client`.
+    ///
+    /// `root` is `None` outside a project.
     pub(crate) fn new(root: Option<PathBuf>, client: &str) -> Self {
         Self {
             root,
@@ -79,8 +83,9 @@ impl Debugger {
         self.reach(connect(session, self.client.clone()));
     }
 
-    /// Talks through `link` instead, giving the game the breakpoints, which a restarted game starts
-    /// without.
+    /// Talks through `link` instead, and gives the game the breakpoints.
+    ///
+    /// A restarted game starts without the breakpoints.
     fn reach(&mut self, link: Link) {
         self.disconnect();
         for (script, lines) in &self.breakpoints {
@@ -96,7 +101,7 @@ impl Debugger {
         self.refused = None;
     }
 
-    /// Takes the game's answers since.
+    /// Takes the game's answers since the last update.
     pub(crate) fn update(&mut self) {
         let Some(link) = &self.link else {
             return;
@@ -188,8 +193,8 @@ impl Debugger {
             ui.colored_label(MARK, refused);
         }
         ui.separator();
-        // A new stop picks the function stopped in and shows its script, read again, scrolled to
-        // its line. A function picked since shows its own.
+        // A new stop picks the function stopped in. It shows that function's script, read again,
+        // scrolled to its line. A function picked since shows its own script.
         let number = stopped.as_ref().map_or(0, |stop| stop.number);
         let fresh = number != 0 && number != self.scrolled;
         if fresh {
@@ -210,7 +215,7 @@ impl Debugger {
         {
             self.show_script(first);
         }
-        // The source the wider, as its lines are.
+        // The source is the wider side, because its lines are wider.
         let size = ui.available_size();
         let wide = SOURCE * size.x;
         ui.horizontal_top(|ui| {
@@ -265,8 +270,10 @@ impl Debugger {
         self.shown = Some((script.to_owned(), lines));
     }
 
-    /// The source, with a pick of the game's scripts. A click on a line's number toggles its
-    /// breakpoint. Line `at`, the picked function's, is lit, and scrolled to if `fresh`.
+    /// Draws the source, with a pick of the game's scripts.
+    ///
+    /// A click on a line's number toggles its breakpoint. Line `at`, the picked function's, is lit.
+    /// The source scrolls to line `at` if `fresh`.
     fn source(
         &mut self,
         ui: &mut egui::Ui,
@@ -289,7 +296,7 @@ impl Debugger {
                 .on_hover_text("Read the script again, as saved since")
                 .clicked()
         });
-        // Read again as it's picked, too, so that a save since shows.
+        // A script is read again when picked too, so a save since shows.
         if let Some(script) = picked.filter(|picked| reload.inner || Some(picked) != shown.as_ref())
         {
             self.show_script(&script);
@@ -338,7 +345,7 @@ impl Debugger {
                     if stopped_line == Some(line) {
                         let rect = row.response.rect;
                         ui.painter().rect_filled(rect, 2.0, STOPPED);
-                        // To the line's number, which keeps the source scrolled to its left.
+                        // Scroll to the line's number, so the source stays scrolled to its left.
                         if fresh {
                             row.inner.scroll_to_me(Some(Align::Center));
                         }
@@ -351,7 +358,9 @@ impl Debugger {
         }
     }
 
-    /// `stopped`'s stack, a click picking a function, and the picked one's locals and upvalues.
+    /// Draws `stopped`'s stack and the picked function's locals and upvalues.
+    ///
+    /// A click on the stack picks a function.
     fn stack(&mut self, ui: &mut egui::Ui, stopped: Option<&gg_api::Stop>) {
         let Some(stop) = stopped else {
             ui.weak("No script has stopped: set a breakpoint, or pause");
@@ -377,7 +386,7 @@ impl Debugger {
     }
 }
 
-/// `variables` under `title`: each name, and its value as JSON.
+/// Draws `variables` under `title`: each name, and its value as JSON.
 fn variables(ui: &mut egui::Ui, title: &str, variables: &[Variable]) {
     ui.add_space(4.0);
     ui.strong(title);
@@ -403,9 +412,10 @@ fn breakpoints(script: &str, lines: &BTreeSet<u32>) -> Value {
     json!({ "breakpoints": { "script": script, "lines": lines } })
 }
 
-/// Connects to `session`'s game as `client`, on its own thread. The thread sends each request in
-/// turn, else polls the scripts every [`POLL`], and passes each answer on, until the connection
-/// breaks or the panel drops it.
+/// Connects to `session`'s game as `client`, on its own thread.
+///
+/// The thread sends each request in turn. With no request, it polls the scripts every [`POLL`].
+/// It passes each answer on, until the connection breaks or the panel drops it.
 fn connect(session: Session, client: String) -> Link {
     let (asks, asked) = mpsc::channel::<Value>();
     let (answer, answers) = mpsc::channel();
@@ -440,7 +450,7 @@ fn connect(session: Session, client: String) -> Link {
 mod tests {
     use super::*;
 
-    /// A panel whose connection is a pair of channels, the game's ends returned.
+    /// A panel whose connection is a pair of channels. Returns the game's ends too.
     fn linked() -> (
         Debugger,
         Receiver<Value>,
@@ -454,7 +464,9 @@ mod tests {
     }
 
     /// Toggling a breakpoint sends the game the script's lines each time, and the editor keeps
-    /// them. A click's action goes to the game; an answer is taken, and a refusal shown.
+    /// them.
+    ///
+    /// A click's action goes to the game. An answer is taken, and a refusal is shown.
     #[test]
     fn breakpoints_and_actions_go_to_the_game_and_answers_come_back() {
         let (mut panel, asked, answer) = linked();
@@ -498,8 +510,9 @@ mod tests {
         assert!(panel.link.is_none() && panel.seen.is_none());
     }
 
-    /// The editor's breakpoints go to each game as it serves, as a restarted game starts without
-    /// them.
+    /// The editor's breakpoints go to each game as it serves.
+    ///
+    /// A restarted game starts without them.
     #[test]
     fn the_editors_breakpoints_go_to_each_game_as_it_serves() {
         let (mut panel, _asked, _answer) = linked();

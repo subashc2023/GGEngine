@@ -1,7 +1,9 @@
-//! Prefabs: `.prefab` files under the asset root, each a scene of one subtree. A context adds each
-//! once. A world spawns its entities under each entity whose [`PrefabRoot`] names it, any number of
-//! times; each such entity is an instance that keeps what differs from the prefab. Development
-//! builds read prefabs again as their files change, and every instance takes the change.
+//! Prefabs: `.prefab` files under the asset root, each a scene of one subtree.
+//!
+//! A context adds each prefab once. A world spawns a prefab's entities under each entity whose
+//! [`PrefabRoot`] names it, any number of times. Each such entity is an instance that keeps what
+//! differs from the prefab. Development builds read prefabs again as their files change, and every
+//! instance takes the change.
 
 #[cfg(feature = "dev")]
 use std::ffi::OsStr;
@@ -22,8 +24,8 @@ const MOST: u64 = 16 << 20;
 /// A prefab added by [`Context::add_prefab`](crate::Context::add_prefab) or loaded from text: its
 /// index among its context's, held by a [`PrefabRoot`].
 ///
-/// Scenes, recordings, snapshots and the tool API name it as they name a texture: by asset ID, else
-/// path.
+/// Scenes, recordings, snapshots and the tool API name it like they name a texture: by asset ID,
+/// else path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Prefab(u32);
 
@@ -38,21 +40,22 @@ impl Prefab {
 
     /// Spawns an instance at `at`, as [`PrefabRoot`] says, and returns its root.
     ///
-    /// The root is a `PrefabRoot` entity at `at` with the prefab root's other components, the
-    /// prefab's other entities under it. Its ID is drawn from the world's stream, the others' mixed
-    /// from it, so a world seeded alike spawns alike. Exclusive fields the instance holds true, as
-    /// a primary [`Camera`](crate::Camera)'s, are made false on the world's others. It reads the
-    /// prefab's text and allocates: spawn as a level loads, not each tick.
+    /// The root is a `PrefabRoot` entity at `at` with the prefab root's other components. The
+    /// prefab's other entities go under it. The root's ID is drawn from the world's stream, and the
+    /// others' IDs are mixed from it, so a world seeded alike spawns alike. Exclusive fields the
+    /// instance holds true, such as a primary [`Camera`](crate::Camera)'s, are made false on the
+    /// world's other entities. It reads the prefab's text and allocates: spawn as a level loads,
+    /// not each tick.
     ///
-    /// Fails, spawning nothing, as a scene naming the prefab fails to load, such as with
+    /// Fails, spawning nothing, where a scene naming the prefab fails to load. Examples are
     /// `reflect.unknown_type` for a component type the world hasn't registered,
-    /// `scene.prefab_cycle` for a prefab that links itself, or `scene.prefab_variant` for one
+    /// `scene.prefab_cycle` for a prefab that links itself, and `scene.prefab_variant` for one
     /// whose root links another.
     ///
     /// # Panics
     ///
-    /// If `world` doesn't share the assets of the context that added the prefab, as a layer's
-    /// world doesn't until it's the context's.
+    /// - If `world` doesn't share the assets of the context that added the prefab. A layer's
+    ///   world doesn't until it's the context's.
     pub fn spawn(self, world: &mut World, at: Transform) -> Result<Entity> {
         world.spawn_prefab(self, at)
     }
@@ -60,28 +63,28 @@ impl Prefab {
 
 /// The root of a prefab's instance.
 ///
-/// The world spawns the instance when an entity comes with this ([`Prefab::spawn`], a loaded scene,
-/// a tool's create or add) or is given another prefab, and takes it away with it. The root keeps
-/// its own [`Transform`], which places the instance, and takes the prefab root's other components.
-/// The prefab's other entities go under it, each ID mixed from the root's and the prefab's own: the
-/// root's ID alone gives them wherever it's loaded, made or restored, and references to the
-/// prefab's entities mean the instance's. A prefab entity may link another prefab, whose IDs mix
-/// again from its own.
+/// The world spawns the instance when an entity comes with this component ([`Prefab::spawn`], a
+/// loaded scene, a tool's create or add) or is given another prefab. The world takes the instance
+/// away along with the component. The root keeps its own [`Transform`], which places the instance,
+/// and takes the prefab root's other components. The prefab's other entities go under it. Each
+/// one's ID is mixed from the root's and the prefab's own. So only the root's ID is needed to give
+/// them wherever it's loaded, made or restored, and references to the prefab's entities mean the
+/// instance's. A prefab entity may link another prefab, whose IDs mix again from its own.
 ///
-/// An instance keeps only what differs from its prefab, field by field; a scene saves that.
-/// Fields left as the prefab has them follow its file as it changes, in a development run that
-/// serves the tool API. Tools can change the instance's fields and add components and children,
-/// but can't take away the prefab's entities or components (`ecs.prefab_entity`). They can change
-/// the root's prefab, take it away with its entities, unlink the instance into plain entities,
-/// and revert a field to the prefab's.
+/// An instance keeps only what differs from its prefab, field by field, and a scene saves that.
+/// In a development run that serves the tool API, fields left as the prefab has them follow its
+/// file as it changes. Tools can change the instance's fields and add components and children.
+/// They can't take away the prefab's entities or components (`ecs.prefab_entity`). They can
+/// change the root's prefab, take it away with its entities, unlink the instance into plain
+/// entities, and revert a field to the prefab's.
 ///
-/// The world keeps it, as it keeps [`Parent`](crate::Parent): scenes, the tool API's operations
-/// and [`Prefab::spawn`] give it. Code reads it but can't change it: the entities under it would
-/// then be another prefab's.
+/// The world keeps it, like it keeps [`Parent`](crate::Parent): scenes, the tool API's operations
+/// and [`Prefab::spawn`] give it. Code reads it but can't change it, because the entities under it
+/// would then be another prefab's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub struct PrefabRoot(pub Prefab);
 
-// Not `Writable`: only the world changes it, spawning its instance as it does.
+// Not `Writable`: only the world changes it, and the world spawns its instance when it does.
 impl Component for PrefabRoot {}
 
 /// The folder under the asset root for a prefab saved without a path.
@@ -89,7 +92,7 @@ impl Component for PrefabRoot {}
 const FOLDER: &str = "prefabs";
 
 /// The most characters in a prefab file's stem. With a number, the ID file's name, and the
-/// files written through first (this process's ID and a count), it stays well within the 255
+/// files written through first (this process's ID and a count), a name stays well within the 255
 /// every OS takes.
 #[cfg(feature = "dev")]
 const STEM: usize = 64;
@@ -104,23 +107,30 @@ pub(crate) struct Saved {
 
 #[cfg(feature = "dev")]
 impl crate::Context {
-    /// Saves the entity `id` and its descendants as a new prefab, as [`World::save_prefab`] writes
-    /// it; linking the entity to it with [`Operation::Link`](crate::ecs::Operation::Link) makes it
-    /// an instance under its subtree's IDs. While a copy plays, it saves them as the world as
-    /// edited has them, where it has `id`, as a scene save would. The file is new, written whole
-    /// or not at all, over nothing. It goes at `path` (absolute or from the asset root, in a
-    /// folder the asset scan reaches, made if missing, ending in `.prefab`), or else in `prefabs/`
-    /// under the root (made if missing), named after the entity's [`Name`](crate::Name) in at most
-    /// [`STEM`] lowercase letters, digits and `_`, or `prefab` without one, with `-2`, `-3`… while
-    /// that file or its ID file exists. Writes the ID file beside it, takes it into the asset
-    /// database, and adds the prefab by its ID: always a new one, whatever a file there gave
-    /// before. If the ID file can't be written, warns `asset.unwritten` and names the prefab by its
-    /// path.
+    /// Saves the entity `id` and its descendants as a new prefab, like [`World::save_prefab`]
+    /// writes it.
+    ///
+    /// Linking the entity to it with [`Operation::Link`](crate::ecs::Operation::Link) makes the
+    /// entity an instance under its subtree's IDs. While a copy plays, it saves them as the world
+    /// as edited has them, where that world has `id`, like a scene save would. The file is new,
+    /// written whole or not at all, over nothing.
+    ///
+    /// - With `path`, the file goes there: absolute or from the asset root, in a folder the asset
+    ///   scan reaches, made if missing, ending in `.prefab`.
+    /// - Else it goes in `prefabs/` under the root (made if missing). It's named after the
+    ///   entity's [`Name`](crate::Name) in at most [`STEM`] lowercase letters, digits and `_`, or
+    ///   `prefab` without one. It gets `-2`, `-3`… while that file or its ID file exists.
+    ///
+    /// Writes the ID file beside it, takes it into the asset database, and adds the prefab by its
+    /// ID. The prefab is always a new one, whatever a file there gave before. If the ID file can't
+    /// be written, warns `asset.unwritten` and names the prefab by its path.
     ///
     /// Fails, writing nothing, with:
+    ///
     /// - `engine.no_root` in a game that names no asset root.
     /// - `ecs.no_entity` for an ID no living entity has.
-    /// - what `World::save_prefab` fails with, as for a subtree that wouldn't link to the text.
+    /// - what `World::save_prefab` fails with, such as for a subtree that wouldn't link to the
+    ///   text.
     /// - `engine.bad_prefab` for a text of more than 16 MiB, which no load reads.
     /// - `asset.outside_root` for a path outside the root, through a missing folder named `..`, or
     ///   in a folder the asset scan doesn't reach ([`reached`](gg_api::asset::reached)): one
@@ -137,8 +147,8 @@ impl crate::Context {
                            to save a prefab under";
             return Err(Error::new("engine.no_root", message));
         };
-        // While a copy plays, the world as edited, as a scene save writes it, where it has the
-        // entity; else the copy, whose ticks made it.
+        // While a copy plays, this uses the world as edited, like a scene save writes it, where
+        // that world has the entity. Else it uses the copy, whose ticks made the entity.
         let edited = self.dev.edited.as_ref().map(|edited| &edited.world);
         let world = edited.filter(|world| world.entity(id).is_some());
         let world = world.unwrap_or(self.world());
@@ -172,8 +182,8 @@ impl crate::Context {
             Error::new("asset.unwritten", message).with_source(error)
         };
         let base = std::fs::canonicalize(&root).map_err(|e| unwritten(&root, e))?;
-        // The folder it goes in, under the root: the nearest one there as the disk resolves it,
-        // then the folders a save makes, which no `..` names.
+        // The folder it goes in, under the root. That's the nearest folder there as the disk
+        // resolves it, then the folders a save makes, which no `..` names.
         let folder = |given: &Path| -> Result<std::path::PathBuf> {
             let (mut there, mut missing) = (given.parent().unwrap_or(&root), Vec::new());
             let found = loop {
@@ -196,8 +206,8 @@ impl crate::Context {
                 .rev()
                 .fold(found, |dir, name| dir.join(name)))
         };
-        // The path from the root of file `name` in `dir` (from `folder`, for `given`), which the
-        // asset scan must reach, so the next run finds the prefab by ID and a package holds it.
+        // The path from the root of file `name` in `dir` (from `folder`, for `given`). The asset
+        // scan must reach it, so the next run finds the prefab by ID and a package holds it.
         let scanned = |dir: &Path, name: &OsStr, given: &Path| -> Result<Arc<str>> {
             let within = dir.strip_prefix(&base).expect("checked under the root");
             let path = crate::assets::name_of(None, &within.join(name));
@@ -208,7 +218,7 @@ impl crate::Context {
             }
             Ok(path)
         };
-        // Whether `file`'s ID file is there, perhaps left by a deleted asset; scenes may name it.
+        // Whether `file`'s ID file is there, perhaps left by a deleted asset. Scenes may name it.
         let id_file = |file: &Path| std::fs::symlink_metadata(Meta::path(file)).is_ok();
         let (file, path) = match path {
             Some(given) => {
@@ -228,7 +238,7 @@ impl crate::Context {
                     return Err(Error::new("asset.exists", message));
                 }
                 std::fs::create_dir_all(&dir).map_err(|e| unwritten(&dir, e))?;
-                // Named as given, as the folder's canonical path may be one Windows spells
+                // Named as given, because the folder's canonical path may be one Windows spells
                 // `\\?\`.
                 match crate::dirs::create(&file, text.as_bytes()) {
                     Ok(()) => (file, path),
@@ -318,9 +328,11 @@ impl crate::Context {
     }
 }
 
-/// A file stem from an entity's `name` that every OS takes: its ASCII letters, lowered, and
-/// digits, each run of anything else one `_` (none at either end), cut to [`STEM`] characters.
-/// `prefab` for none; `_` after a name Windows keeps for a device, such as `con`.
+/// A file stem from an entity's `name` that every OS takes.
+///
+/// It keeps the name's ASCII letters, lowered, and digits. Each run of anything else becomes one
+/// `_`, with none at either end. It's cut to [`STEM`] characters. It's `prefab` for none. A name
+/// Windows keeps for a device, such as `con`, gets `_` after it.
 #[cfg(feature = "dev")]
 fn file_stem(name: &str) -> String {
     let mut stem = String::new();
@@ -424,7 +436,7 @@ mod tests {
     }
 
     /// A prefab saved where an earlier one was (file and ID file since deleted) is a new prefab
-    /// with a new ID and the text written; its path names it from then on, and its entity links
+    /// with a new ID and the text written. Its path names it from then on, and its entity links
     /// to it.
     #[test]
     fn a_prefab_saved_where_one_was_deleted_is_a_new_one() {
@@ -485,7 +497,7 @@ mod tests {
     }
 
     /// A prefab is saved only where the asset scan finds it, so the next run finds it by ID and a
-    /// package holds it: nothing is written in a folder the scan skips, or hidden.
+    /// package holds it. Nothing is written in a folder the scan skips, or hidden.
     #[test]
     fn a_prefab_is_saved_only_where_the_asset_scan_reaches() {
         let dir = Scratch::new("prefab-unscanned");
@@ -526,7 +538,8 @@ mod tests {
     }
 
     /// A deleted prefab's name stays taken while its ID file is left, so scenes naming its ID
-    /// find no other prefab: a save without a path is numbered past it, one at its path refused.
+    /// find no other prefab. A save without a path is numbered past it, and a save at its path is
+    /// refused.
     #[test]
     fn a_left_id_file_keeps_its_name_taken() {
         let dir = Scratch::new("prefab-left-id");

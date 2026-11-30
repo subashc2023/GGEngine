@@ -1,6 +1,7 @@
-//! The canvas: a game's own UI (HUDs, menus), apart from the development UI. Layers lay it out
-//! each frame as text and sprites in the view's space, anchored to its edges and scaled with it.
-//! The engine draws it over the world.
+//! The canvas: a game's own UI (HUDs, menus), apart from the development UI.
+//!
+//! Layers lay it out each frame as text and sprites in the view's space, anchored to the view's
+//! edges and scaled with the view. The engine draws it over the world.
 
 use std::mem;
 
@@ -10,12 +11,14 @@ use gg_renderer::{Draws, Shaders, Sprite, Viewport};
 use crate::font::Fonts;
 use crate::{Align, TextStyle};
 
-/// The view's height in canvas units, whatever its pixels. Drawings scale with the height; the
+/// The view's height in canvas units, at any pixel size. Drawings scale with the height. The
 /// width follows the aspect ratio: 1,920 at 16:9.
 pub const CANVAS_HEIGHT: f32 = 1080.0;
 
-/// This frame's canvas draws until handed off: each in canvas units from its anchor, where each
-/// anchor's run starts, and the clip of later draws.
+/// This frame's canvas draws until they're handed off.
+///
+/// It holds the draws, each in canvas units from its anchor; where each anchor's run starts; and
+/// the clip of later draws.
 #[derive(Default)]
 pub(crate) struct Drawn {
     draws: Draws,
@@ -37,8 +40,10 @@ impl Drawn {
         }
     }
 
-    /// Places this frame's draws in the pixels of a view `size`, from its bottom left, and swaps
-    /// them into `into`, forgetting its old draws but keeping their memory for the next frame.
+    /// Places this frame's draws in the pixels of a view `size`, from its bottom left.
+    ///
+    /// It then swaps them into `into`. It forgets `into`'s old draws but keeps their memory for the
+    /// next frame.
     pub(crate) fn place(&mut self, size: [u32; 2], into: &mut Draws) {
         let len = self.draws.len();
         for (i, &(start, anchor)) in self.anchors.iter().enumerate() {
@@ -52,8 +57,9 @@ impl Drawn {
     }
 }
 
-/// Where `anchor` is on a view `size`, from its bottom left, and the pixels a canvas unit spans:
-/// [`CANVAS_HEIGHT`] units to the view's height.
+/// Where `anchor` is on a view `size`, from its bottom left, and the pixels a canvas unit spans.
+///
+/// The view's height spans [`CANVAS_HEIGHT`] units.
 fn anchored(anchor: [Align; 2], size: [u32; 2]) -> (Vec2, f32) {
     let [width, height] = size.map(|side| side as f32);
     let across = match anchor[0] {
@@ -109,25 +115,29 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Shows later draws only within `clip`: a rectangle in canvas units from the anchor, +Y up,
-    /// least corner then greatest. Edges snap to the nearest pixel. `None`, the start, clips
-    /// nothing. Each clip is its own scissor, so changing it at each draw costs a draw each
-    /// instead of one instanced draw.
+    /// Shows later draws only within `clip`.
+    ///
+    /// `clip` is a rectangle in canvas units from the anchor, +Y up, least corner then greatest.
+    /// Edges snap to the nearest pixel. `None` clips nothing, and is the start. Each clip is its
+    /// own scissor. So changing it at each draw costs a draw each instead of one instanced draw.
     pub fn set_clip(&mut self, clip: Option<[Vec2; 2]>) {
         self.clip = clip;
     }
 
-    /// Draws `sprite` this frame, placed by `transform` from the anchor, within the clip, over
-    /// everything drawn before, the world too. Unscaled it's a unit square ([`Sprite`]), so 400
-    /// units across is scale 400. It belongs to no entity: a [pick](crate::Context::pick) on top
-    /// of it finds none.
+    /// Draws `sprite` this frame, placed by `transform` from the anchor.
+    ///
+    /// It draws within the clip, over everything drawn before, the world too. Unscaled it's a unit
+    /// square ([`Sprite`]), so 400 units across is scale 400. It belongs to no entity: a
+    /// [pick](crate::Context::pick) on top of it finds none.
     pub fn draw_sprite(&mut self, transform: Mat4, sprite: Sprite) {
         self.drawn.anchor(self.anchor, self.clip);
         self.drawn.draws.push_sprite(transform, sprite);
     }
 
     /// Like [`draw_sprite`](Self::draw_sprite) for `text` in `style`, its origin placed by
-    /// `transform`. Laid out like [`Context::draw_text`](crate::Context::draw_text), its em
+    /// `transform`.
+    ///
+    /// It's laid out like [`Context::draw_text`](crate::Context::draw_text), with an em of
     /// `style.size` canvas units.
     ///
     /// # Panics
@@ -140,8 +150,13 @@ impl<'a> Canvas<'a> {
     }
 
     /// The cursor in canvas units from the anchor, +Y up, over the view as the last frame handed
-    /// it off. `None` when it isn't over the view ([`Context::view`](crate::Context::view)), the
-    /// view has no area, or in headless runs unless the tool API's `input` moved it.
+    /// it off.
+    ///
+    /// `None` when:
+    ///
+    /// - the cursor isn't over the view ([`Context::view`](crate::Context::view));
+    /// - the view has no area;
+    /// - the run is headless, unless the tool API's `input` moved the cursor.
     pub fn cursor(&self) -> Option<Vec2> {
         let view = self.view?;
         let [x, y] = self.cursor?;
@@ -163,8 +178,8 @@ mod tests {
 
     use super::*;
 
-    /// Handing off places interleaved draws from each anchor, scaled to the view's height, again
-    /// for a view of another size; the next frame starts afresh in the last's memory.
+    /// Handing off places interleaved draws from each anchor, scaled to the view's height. It does
+    /// so again for a view of another size. The next frame starts afresh in the last's memory.
     #[test]
     fn handing_off_places_each_draw_from_its_anchor() {
         let mut textures = Textures::default();
@@ -229,8 +244,8 @@ mod tests {
         assert_eq!(drawn.anchors, [(0, top_right), (3, middle)]);
     }
 
-    /// A clip is placed with its draws: one rectangle from two anchors is two clips, each placed
-    /// from its own anchor; draws after it's cleared are unclipped.
+    /// A clip is placed with its draws. One rectangle from two anchors is two clips, each placed
+    /// from its own anchor. Draws after the clip is cleared are unclipped.
     #[test]
     fn a_clip_is_placed_with_its_draws() {
         let mut textures = Textures::default();
@@ -276,7 +291,7 @@ mod tests {
     }
 
     /// The cursor is where the canvas draws at its pixel, from any anchor, offset by the view's
-    /// origin; outside the view, or without a cursor or view, it's `None`.
+    /// origin. Outside the view, or without a cursor or view, it's `None`.
     #[test]
     fn the_cursor_is_where_the_canvas_draws_under_it() {
         let mut textures = Textures::default();

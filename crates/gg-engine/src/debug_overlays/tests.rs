@@ -45,7 +45,7 @@ fn a_games_overlay_lists_once_as_first_asked_and_takes_a_name_waiting_for_it() {
     state.set(Overlay::Colliders, true);
     assert!(state.asked("colliders"));
     assert_eq!(state.game().len(), 2);
-    // Turned off by name, a name waiting goes.
+    // A waiting name goes when it's turned off by name.
     state.turn("Later", true);
     state.turn("later", false);
     assert!(state.report().waiting.is_empty());
@@ -143,7 +143,7 @@ fn whats_on_is_kept_for_the_next_run_unless_the_flag_names_others() {
     assert!(kept.asked("enemy aim"));
     assert_eq!(kept.channel, Some(Channel::Roughness));
     assert_eq!(kept.skip, [Pass::Bloom]);
-    // The flag's in their place, kept only once changed.
+    // The flag's overlays take their place, and are kept only once changed.
     let mut flagged = context();
     state::start(&mut flagged, Some(&["colliders".to_owned()]));
     let given = &flagged.dev.overlays;
@@ -228,8 +228,8 @@ fn a_click_picks_with_the_bar_open_and_entities_or_inspector_on() {
     assert!(stack.event(&mut cx, &click(true)).is_continue());
 }
 
-/// The layer's Inspector sends its edits for the run to apply between ticks, not as commands of
-/// the layer's, and takes what each did as the layer updates, its panels showing or not.
+/// The layer's Inspector sends its edits for the run to apply between ticks, not as the layer's
+/// commands. It takes what each edit did as the layer updates, whether its panels show or not.
 #[test]
 fn the_layers_inspector_edits_through_the_run_and_hears_back_as_it_updates() {
     let mut cx = Context::new(None);

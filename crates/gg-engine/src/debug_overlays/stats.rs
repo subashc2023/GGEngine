@@ -35,8 +35,8 @@ const MEMORY_EVERY: Duration = Duration::from_secs(1);
 const LOG_LINES: usize = 5;
 const LOG_FADE: Duration = Duration::from_secs(10);
 
-/// The most bytes of log lines read at once, and how many reads a frame makes: the lines past
-/// them wait for the next frame.
+/// The most bytes of log lines read at once, and the most reads a frame makes. Lines past these
+/// limits wait for the next frame.
 const LOG_BYTES: usize = 64 << 10;
 const LOG_READS: usize = 8;
 
@@ -52,7 +52,7 @@ pub(super) struct Stats {
 }
 
 impl Stats {
-    /// Notes what the overlays on show of `event`, which goes on to the layers below.
+    /// Notes what the overlays on show of `event`. The event goes on to the layers below.
     pub(super) fn event(&mut self, event: &Event<'_>) {
         match *event {
             Event::PadButton {
@@ -88,8 +88,8 @@ impl Stats {
         }
     }
 
-    /// Shows the overlays on: those at the top left `top` points down from the window's top, and
-    /// the log at the bottom left.
+    /// Shows the overlays that are on. Those at the top left start `top` points down from the
+    /// window's top. The log shows at the bottom left.
     pub(super) fn show(&mut self, cx: &Context, egui: &egui::Context, top: f32) {
         let state = &cx.dev.overlays;
         if CORNER.into_iter().any(|overlay| state.on(overlay)) {
@@ -134,7 +134,7 @@ impl Stats {
         }
     }
 
-    /// The state of `pad`, which its first event adds.
+    /// The state of `pad`. The pad's first event adds it.
     fn pad(&mut self, pad: Pad) -> &mut PadState {
         let at = self.pads.iter().position(|state| state.pad == pad);
         let at = at.unwrap_or_else(|| {
@@ -145,7 +145,7 @@ impl Stats {
     }
 }
 
-/// The process's resident memory, read at most once a second as frames' times add up.
+/// The process's resident memory. It is read at most once a second, as frames' times add up.
 #[derive(Default)]
 struct Memory {
     resident: Resident,
@@ -154,8 +154,8 @@ struct Memory {
 }
 
 impl Memory {
-    /// Reads memory with `read` if none has been or [`MEMORY_EVERY`] has passed in the frames'
-    /// `dt` since; whether it did.
+    /// Reads memory with `read` if it hasn't been read yet, or if [`MEMORY_EVERY`] has passed in
+    /// the frames' `dt` since. Returns whether it read.
     fn refresh(&mut self, dt: Duration, read: impl FnOnce() -> Resident) -> bool {
         let since = self.since.map(|since| since + dt);
         if since.is_some_and(|since| since < MEMORY_EVERY) {
@@ -209,7 +209,7 @@ impl PadState {
 /// The last warnings and errors, newest last, each until it has faded.
 #[derive(Default)]
 struct Log {
-    /// Where the next read goes on; `None` until the first, which starts from the log's end.
+    /// Where the next read goes on. `None` until the first read, which starts from the log's end.
     next: Option<u64>,
     shown: VecDeque<Entry>,
 }
@@ -306,7 +306,9 @@ fn backing() -> Frame {
         .inner_margin(6)
 }
 
-/// Light monospaced text, so numbers keep their places as they change, a line a label: an area
+/// Light monospaced text, with a label for each line.
+///
+/// Monospace keeps numbers in their places as they change. Each line is a label because an area
 /// sizes itself to its last frame's contents, so a line that grew would wrap.
 fn numbers(ui: &mut egui::Ui) {
     ui.style_mut().override_text_style = Some(egui::TextStyle::Monospace);
@@ -315,8 +317,9 @@ fn numbers(ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.y = 2.0;
 }
 
-/// The frames of the last second, newest first, as the Performance panel's text sums them: how
-/// many, and their sum. `None` before one is measured.
+/// Sums the frames of the last second, newest first, like the Performance panel's text does.
+///
+/// Returns how many frames there were and their sum. `None` before a frame is measured.
 fn last_second(perf: &Perf) -> Option<(u32, Sample)> {
     let mut frames = 0;
     let mut sum = Sample::default();
@@ -338,7 +341,7 @@ fn last_second(perf: &Perf) -> Option<(u32, Sample)> {
     (frames > 0).then_some((frames, sum))
 }
 
-/// Milliseconds of a mean of `frames` frames' nanoseconds `sum`.
+/// The mean of `frames` frames in milliseconds, given their `sum` in nanoseconds.
 fn mean_ms(sum: u64, frames: u32) -> f64 {
     sum as f64 / f64::from(frames) / 1e6
 }

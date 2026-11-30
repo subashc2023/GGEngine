@@ -1,6 +1,8 @@
-//! 2D physics: bodies rapier moves at the world's ticks in the XY plane, as their entities'
-//! components describe them, and the resource holding rapier's bodies and contacts, which
-//! snapshots copy and snapshot files hold.
+//! 2D physics: bodies rapier moves in the XY plane at the world's ticks, and the resource holding
+//! rapier's bodies and contacts.
+//!
+//! The bodies' entities' components describe them. Snapshots copy the resource, and snapshot
+//! files hold it.
 
 use std::collections::HashSet;
 
@@ -33,23 +35,27 @@ use joint::{Jointed, SavedJoint};
 
 /// A body 2D physics moves at each [`step_physics`](crate::step_physics), in the XY plane.
 ///
-/// Physics moves its entity's [`Transform`] (position, turn about Z) and the velocities here, which
-/// each step reads and writes back. It collides as its entity's [`BoxCollider2D`] and
-/// [`CircleCollider2D`], either or both, which also give a dynamic body its mass; [`Joint2D`]s hold
-/// it to other bodies. A body under a parent isn't moved: its transform is in its parent's space
-/// (`physics.child_body`).
+/// Physics moves its entity's [`Transform`] (position, turn about Z) and the velocities here. Each
+/// step reads them and writes them back. The body collides as its entity's [`BoxCollider2D`] and
+/// [`CircleCollider2D`], either or both. Those colliders also give a dynamic body its mass.
+/// [`Joint2D`]s hold it to other bodies. A body under a parent isn't moved, because its transform
+/// is in its parent's space (`physics.child_body`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct RigidBody2D {
-    /// How it moves. Dynamic: by its velocity, which gravity and collisions change. Kinematic: by
-    /// its velocity alone, pushing dynamic bodies aside, like a moving platform. Static: not at
-    /// all, like a floor.
+    /// How it moves.
+    ///
+    /// - Dynamic: by its velocity, which gravity and collisions change.
+    /// - Kinematic: only by its velocity, pushing dynamic bodies aside, like a moving platform.
+    /// - Static: not at all, like a floor.
     pub body_type: BodyType,
     /// Whether it never turns, like an upright character.
     pub fixed_rotation: bool,
-    /// Whether a fast step sweeps it along its path against moving bodies too (rapier's continuous
-    /// collision), so a small fast ball stops at a thin kinematic or dynamic wall instead of
-    /// passing through between steps. Fast dynamic bodies are swept against static ones anyway;
-    /// this adds all bodies but others with it, like rapier's bullets, at some cost.
+    /// Whether a fast step also sweeps it along its path against moving bodies (rapier's
+    /// continuous collision).
+    ///
+    /// A small fast ball then stops at a thin kinematic or dynamic wall instead of passing through
+    /// between steps. Fast dynamic bodies are swept against static ones anyway. This flag adds all
+    /// bodies except others with the flag, like rapier's bullets, at some cost.
     pub continuous_collision: bool,
     /// Speed across and up, in units per second.
     pub velocity: Vec2,
@@ -58,8 +64,9 @@ pub struct RigidBody2D {
     pub angular_velocity: f32,
 }
 
-/// The box a [`RigidBody2D`] on the same entity collides as, in the entity's space, so it turns
-/// and scales with it. Default: a unit square, a sprite's.
+/// The box a [`RigidBody2D`] on the same entity collides as, in the entity's space.
+///
+/// The box turns and scales with the entity. The default is a unit square, like a sprite's.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct BoxCollider2D {
     /// Its middle, from the entity's origin.
@@ -67,7 +74,7 @@ pub struct BoxCollider2D {
     /// Width and height.
     #[reflect(min = 0.0, default = Vec2::ONE)]
     pub size: Vec2,
-    /// Mass per square unit; a dynamic body's mass comes from it.
+    /// Mass per square unit. A dynamic body's mass comes from it.
     #[reflect(min = 0.0, default = 1.0)]
     pub density: f32,
     /// How much it resists sliding: 0 none, like ice.
@@ -76,8 +83,8 @@ pub struct BoxCollider2D {
     /// Fraction of impact speed it bounces back with: 0 none, 1 all.
     #[reflect(min = 0.0, max = 1.0)]
     pub restitution: f32,
-    /// Whether it's a sensor, like a trigger zone: it finds overlaps ([`World::contacts`]) but
-    /// pushes nothing and nothing pushes it. Its density still weighs its body.
+    /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps ([`World::contacts`])
+    /// but pushes nothing, and nothing pushes it. Its density still weighs its body.
     #[reflect(default = false, hashed_when_set)]
     pub sensor: bool,
     /// The groups it's in, a bit for each of 32: all by default.
@@ -105,7 +112,7 @@ impl Default for BoxCollider2D {
 }
 
 impl BoxCollider2D {
-    /// Size and offset scaled across and up, mirrored entities alike.
+    /// Scales size and offset across and up, for mirrored entities too.
     fn collider(&self, scale: Vec3) -> Collider {
         let scale = scale.truncate();
         let half = (self.size * scale).abs() * 0.5;
@@ -120,9 +127,9 @@ impl BoxCollider2D {
 
 /// The circle a [`RigidBody2D`] on the same entity collides as, in the entity's space.
 ///
-/// It's around its offset, which turns and scales with the entity. The radius scales by the larger
-/// of the entity's scales across and up, since a circle stays one. Default: half a unit, a unit
-/// across like a circle drawn on a sprite's square.
+/// It's centered on its offset, which turns and scales with the entity. The radius scales by the
+/// larger of the entity's scales across and up, because a circle stays a circle. The default
+/// radius is half a unit, so the circle is a unit across, like a circle drawn on a sprite's square.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct CircleCollider2D {
     /// Its middle, from the entity's origin.
@@ -130,7 +137,7 @@ pub struct CircleCollider2D {
     /// Distance from its middle to its edge.
     #[reflect(min = 0.0, default = 0.5)]
     pub radius: f32,
-    /// Mass per square unit; a dynamic body's mass comes from it.
+    /// Mass per square unit. A dynamic body's mass comes from it.
     #[reflect(min = 0.0, default = 1.0)]
     pub density: f32,
     /// How much it resists sliding: 0 none, like ice.
@@ -139,8 +146,8 @@ pub struct CircleCollider2D {
     /// Fraction of impact speed it bounces back with: 0 none, 1 all.
     #[reflect(min = 0.0, max = 1.0)]
     pub restitution: f32,
-    /// Whether it's a sensor, like a trigger zone: it finds overlaps ([`World::contacts`]) but
-    /// pushes nothing and nothing pushes it. Its density still weighs its body.
+    /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps ([`World::contacts`])
+    /// but pushes nothing, and nothing pushes it. Its density still weighs its body.
     #[reflect(default = false, hashed_when_set)]
     pub sensor: bool,
     /// The groups it's in, a bit for each of 32: all by default.
@@ -179,8 +186,10 @@ impl CircleCollider2D {
     }
 }
 
-/// `shape` with a collider's sensor flag and groups. A sensor finds kinematic and static bodies
-/// too (rapier's default: dynamic only), except that a static sensor doesn't find static bodies.
+/// `shape` with a collider's sensor flag and groups.
+///
+/// A sensor finds kinematic and static bodies too, while rapier's default finds only dynamic ones.
+/// A static sensor doesn't find static bodies.
 fn met(shape: ColliderBuilder, sensor: bool, membership: u32, filter: u32) -> ColliderBuilder {
     let groups = InteractionGroups::new(
         Group::from_bits_retain(membership),
@@ -198,17 +207,18 @@ fn met(shape: ColliderBuilder, sensor: bool, membership: u32, filter: u32) -> Co
 
 /// The world's 2D physics, a [`Resource`](crate::Resource) holding rapier's state.
 ///
-/// It has rapier's bodies, colliders, joints and contacts, which each step continues from, and each
-/// body's and joint's entity, so a restored snapshot steps as its world did.
+/// It has rapier's bodies, colliders, joints and contacts, which each step continues from. It also
+/// has each body's and joint's entity, so a restored snapshot steps like its world did.
 /// [`step_physics`](crate::step_physics) adds it at the first step of a world with a
-/// [`RigidBody2D`] and none; a game may insert one first, with its gravity. A world cleared, or
-/// whose entities a scene replaced, keeps it; the next step follows the entities there.
+/// [`RigidBody2D`] and no `Physics2D`. A game may insert one first, with its gravity. A world keeps
+/// it when cleared, or when a scene replaced its entities. The next step follows the entities
+/// there.
 pub struct Physics2D {
-    /// Which way dynamic bodies fall, and how fast they speed up, in units per second squared:
-    /// down at 9.81 by default, Earth's if a unit is a meter.
+    /// Which way dynamic bodies fall, and how fast they speed up, in units per second squared.
+    /// The default is down at 9.81, Earth's if a unit is a meter.
     pub gravity: Vec2,
     rapier: Rapier,
-    /// rapier's workspace. A copy makes it anew: no step carries anything in it over.
+    /// rapier's workspace. A copy makes it anew, because no step carries over anything in it.
     pipeline: PhysicsPipeline,
     links: Links<Linked>,
     joints: Links<Jointed>,
@@ -229,8 +239,8 @@ struct Rapier {
     parameters: IntegrationParameters,
 }
 
-/// An entity's body, with its components as the last step left them, or as it took them in. A
-/// change since is a game's or an edit's; the next step takes it.
+/// An entity's body, with its components as the last step left them, or as it took them in.
+/// A change since then is a game's or an edit's. The next step takes it in.
 #[derive(Clone)]
 struct Linked {
     entity: Entity,
@@ -241,7 +251,7 @@ struct Linked {
     transform: Transform,
     box_collider: Option<BoxCollider2D>,
     circle_collider: Option<CircleCollider2D>,
-    /// The body's turn as rapier gave it; the next step writes the change into the transform.
+    /// The body's turn as rapier gave it. The next step writes the change into the transform.
     angle: f64,
 }
 
@@ -290,10 +300,11 @@ impl Clone for Physics2D {
         }
     }
 
-    /// Copies `source` into this one's memory where rapier's types allow, except the workspace:
-    /// its pipeline keeps the joints it last solved and the solver's layout for them, by counts
-    /// the copied joint set restores, so kept it would solve another world's or gone joints. A new
-    /// one reallocates in the next step.
+    /// Copies `source` into this one's memory where rapier's types allow, except the workspace.
+    ///
+    /// The workspace's pipeline keeps the joints it last solved and the solver's layout for them.
+    /// It keeps them by counts the copied joint set restores. So a kept workspace would solve
+    /// another world's joints or gone ones. A new workspace reallocates in the next step.
     fn clone_from(&mut self, source: &Self) {
         self.gravity = source.gravity;
         self.rapier.clone_from(&source.rapier);
@@ -304,10 +315,15 @@ impl Clone for Physics2D {
     }
 }
 
-/// What a snapshot file holds of [`Physics2D`] (`R`: rapier's state, owned or borrowed): gravity;
-/// rapier's state through its own serialization, which continues exactly; each body and joint
-/// with its entity's ID; IDs of entities warned of as children; contacts and events. Missing
-/// joints or contacts read as none, so a world saved without them loads.
+/// What a snapshot file holds of [`Physics2D`]. `R` is rapier's state, owned or borrowed.
+///
+/// - Gravity.
+/// - rapier's state through its own serialization, which continues exactly.
+/// - Each body and joint with its entity's ID.
+/// - IDs of entities warned of as children.
+/// - Contacts and events.
+///
+/// Missing joints or contacts read as none, so a world saved without them loads.
 #[derive(Serialize, Deserialize)]
 struct SavedPhysics<R> {
     gravity: [f32; 2],
@@ -320,9 +336,14 @@ struct SavedPhysics<R> {
     contacts: SavedContacts,
 }
 
-/// A body in a snapshot file: its entity's ID (none if gone since the last step, which the next
-/// takes the body out for); handles; the components as a recording's text writes values, so a
-/// changed component type is matched as the component is; its turn.
+/// A body in a snapshot file.
+///
+/// - Its entity's ID: none if the entity went since the last step. The next step takes the body
+///   out.
+/// - Handles.
+/// - The components, as a recording's text writes values. A changed component type is then
+///   matched the same way as the component.
+/// - Its turn.
 #[derive(Serialize, Deserialize)]
 struct SavedLinked {
     entity: Option<u64>,
@@ -336,10 +357,12 @@ struct SavedLinked {
 }
 
 /// Saved through rapier's own serialization as RON, so a world restored in another process steps
-/// on as the saved one would: contacts' warm starts, islands' sleep and handles stay, which bodies
-/// remade from components would lose. Text a different rapier version can't read, or whose bodies
-/// or joints name a rigid body, collider or joint its rapier state doesn't hold as theirs, leaves
-/// physics out, to be remade from the entities (`physics.load`).
+/// on like the saved one would.
+///
+/// Contacts' warm starts, islands' sleep and handles stay. Bodies remade from components would
+/// lose them. Text a different rapier version can't read leaves physics out, to be remade from the
+/// entities (`physics.load`). So does text whose bodies or joints name a rigid body, collider or
+/// joint that its rapier state doesn't hold as theirs.
 impl Saved for Physics2D {
     const NAME: &'static str = "Physics2D";
 
@@ -380,8 +403,11 @@ impl Saved for Physics2D {
     }
 
     /// Like [`save`](Saved::save), without the bodies (and their joints) of entities `hides`
-    /// says, taken out of a copy as a world's next step without them would. A client's world,
-    /// which lacks them, reads only the bodies it sees, its rapier as its own step leaves it.
+    /// says.
+    ///
+    /// They are taken out of a copy, like a world's next step without those entities would take
+    /// them out. A client's world lacks those entities. It reads only the bodies it sees, with its
+    /// rapier as its own step leaves it.
     fn save_seen(&self, world: &World, hides: &dyn Fn(Entity) -> bool) -> Result<String> {
         if !self.links.linked.iter().any(|linked| hides(linked.entity)) {
             return self.save(world);
@@ -424,9 +450,9 @@ impl Saved for Physics2D {
                 angle: body.angle,
             });
         }
-        // A step reaches rapier by the links' handles, which text from elsewhere (a host or
-        // server) may name wrongly: each body must be there and linked once, its colliders on it,
-        // each entity linked once.
+        // A step reaches rapier by the links' handles. Text from elsewhere (a host or server) may
+        // name them wrongly. So each body must be there and linked once, with its colliders on it,
+        // and each entity must be linked once.
         let refused = |entity: Entity, what: &str| {
             let who = world.id(entity);
             let who = who.map_or_else(|| "an entity gone".to_owned(), |id| format!("entity {id}"));
@@ -441,8 +467,8 @@ impl Saved for Physics2D {
                 return Err(refused(linked.entity, what));
             };
             let alive = linked.entity != Entity::DEAD;
-            // Text from a build whose bodies held no entity has user data 0, which no entity's
-            // bits are: set it, as contacts find the entity by it.
+            // Text from a build whose bodies held no entity has user data 0, and no entity's bits
+            // are 0. Set the user data, because contacts find the entity by it.
             if alive && body.user_data == 0 {
                 let body = rapier.bodies.get_mut(linked.body).expect("there");
                 body.user_data = user_data(linked.entity);
@@ -502,7 +528,7 @@ impl Saved for Physics2D {
 }
 
 /// Steps `world`'s 2D physics a tick ([`step_physics`](crate::step_physics)), adding
-/// [`Physics2D`] first if there's a [`RigidBody2D`] and none.
+/// [`Physics2D`] first if there's a [`RigidBody2D`] and no `Physics2D`.
 pub(super) fn step(world: &mut World) {
     if world.resource::<Physics2D>().is_none() {
         if world.query::<&RigidBody2D>().next().is_none() {
@@ -563,18 +589,19 @@ impl Physics2D {
         self.write_back(world);
     }
 
-    /// 2D's alone of [`World::contacts`].
+    /// Only 2D's part of [`World::contacts`].
     pub fn contacts(&self) -> impl Iterator<Item = Contact> + '_ {
         self.contacts.touching()
     }
 
-    /// 2D's alone of [`World::contact_events`].
+    /// Only 2D's part of [`World::contact_events`].
     pub fn contact_events(&self) -> impl Iterator<Item = ContactEvent> + '_ {
         self.contacts.events()
     }
 
-    /// The entity of the lowest ID whose collider holds `point`, of those alive in `world`, but
-    /// sensors and `exclude`'s ([`World::collider_at_2d`]).
+    /// The entity of the lowest ID whose collider holds `point` ([`World::collider_at_2d`]).
+    ///
+    /// It looks only at entities alive in `world`, and skips sensors and `exclude`'s colliders.
     fn collider_at(&self, world: &World, point: DVec2, exclude: Option<Entity>) -> Option<Entity> {
         let rapier = &self.rapier;
         let alive = |collider| body_entity(rapier, collider).filter(|&e| world.contains(e));
@@ -596,7 +623,7 @@ impl Physics2D {
     }
 
     /// Takes out each body whose entity is gone, lost its `RigidBody2D` or `Transform`, or came
-    /// under a parent; the rest keep their order.
+    /// under a parent. The rest keep their order.
     fn unlink_gone(&mut self, world: &World) {
         let rapier = &mut self.rapier;
         self.links.retain(|linked| {
@@ -611,10 +638,11 @@ impl Physics2D {
         });
     }
 
-    /// Writes each moving body's position, turn and velocities into its entity's components,
-    /// each only if changed, to the bit: a sleeping body leaves its rows unchanged, which the
-    /// hash's incremental parts and the open scene's check read. It writes from what the step
-    /// took in, so a refused transform's NaNs aren't carried over.
+    /// Writes each moving body's position, turn and velocities into its entity's components.
+    ///
+    /// It writes each only if it changed, to the bit. So a sleeping body leaves its rows unchanged,
+    /// and the hash's incremental parts and the open scene's check read that. It writes from what
+    /// the step took in, so a refused transform's NaNs aren't carried over.
     fn write_back(&mut self, world: &mut World) {
         for linked in &mut self.links.linked {
             let body = &self.rapier.bodies[linked.body];
@@ -623,8 +651,8 @@ impl Physics2D {
             }
             let at = body.translation();
             let turned = body.rotation().angle();
-            // Rapier's velocities are `f64`, the components' `f32`: a step takes them in only
-            // once they change from what was written.
+            // Rapier's velocities are `f64` and the components' are `f32`. A step takes them in
+            // only once they change from what was written.
             let linvel = body.linvel();
             let velocity = Vec2::new(linvel.x as f32, linvel.y as f32);
             let angular_velocity = body.angvel() as f32;
@@ -634,8 +662,9 @@ impl Physics2D {
             let bits = |a: f32, b: f32| a.to_bits() != b.to_bits();
             if moved || turned != linked.angle {
                 if turned != linked.angle {
-                    // Normalized, or each step's `f32` rounding builds up: a body turning for
-                    // minutes would leave unit length, which loads and scene saves refuse.
+                    // Normalized, because otherwise each step's `f32` rounding builds up. A body
+                    // turning for minutes would leave unit length, and loads and scene saves
+                    // refuse that.
                     let by = Quat::from_rotation_z((turned - linked.angle) as f32);
                     was.rotation = (by * was.rotation).normalize();
                     linked.angle = turned;
@@ -663,20 +692,21 @@ impl Physics2D {
 }
 
 impl World {
-    /// The entity whose 2D collider holds `point`, in the XY plane 2D physics lies in: what's
-    /// under a 2D game's cursor, where [`Context::ray`](crate::Context::ray) meets z = 0
-    /// ([`Cast::meets_plane`](crate::Cast::meets_plane)).
+    /// The entity whose 2D collider holds `point`, in the XY plane 2D physics lies in.
     ///
-    /// Sensors, `exclude`'s colliders and those of entities gone are skipped; of several, the
-    /// entity of the lowest ID. Nothing for a world that has never stepped 2D physics. It sees the
-    /// colliders as the last step left them, none made since.
+    /// This is what's under a 2D game's cursor, where [`Context::ray`](crate::Context::ray) meets
+    /// z = 0 ([`Cast::meets_plane`](crate::Cast::meets_plane)).
+    ///
+    /// It skips sensors, `exclude`'s colliders and the colliders of entities gone. Of several
+    /// entities, it returns the one of the lowest ID. It returns nothing for a world that has never
+    /// stepped 2D physics. It sees the colliders as the last step left them, and none made since.
     pub fn collider_at_2d(&self, point: DVec2, exclude: Option<Entity>) -> Option<Entity> {
         (self.resource::<Physics2D>()?).collider_at(self, point, exclude)
     }
 }
 
-/// Each touching (or, with a sensor, overlapping) pair of colliders, as their bodies' entities
-/// and whether a sensor's, in rapier's order.
+/// Each touching pair of colliders, or overlapping pair with a sensor, in rapier's order.
+/// Each pair is given as its bodies' entities and whether it is a sensor's.
 fn touching(rapier: &Rapier) -> impl Iterator<Item = (Entity, Entity, bool)> + '_ {
     let entity = |collider| body_entity(rapier, collider);
     let narrow_phase = &rapier.narrow_phase;
@@ -698,7 +728,7 @@ fn body_entity(rapier: &Rapier, collider: ColliderHandle) -> Option<Entity> {
     Entity::from_bits(u64::try_from(body.user_data).ok()?)
 }
 
-/// Gives `each` the contacts of the last step, as [`contact_points`](super::contact_points) says.
+/// Gives `each` the contacts of the last step. See [`contact_points`](super::contact_points).
 #[cfg(feature = "dev")]
 pub(super) fn contact_points(world: &World, each: &mut impl FnMut(Option<Entity>, DVec3, DVec3)) {
     let Some(physics) = world.resource::<Physics2D>() else {
@@ -754,7 +784,7 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
         built = built.lock_rotations();
     }
     let body = rapier.bodies.insert(built);
-    // As rapier returns it: possibly another float than given.
+    // The angle as rapier returns it, possibly another float than the one given.
     let angle = rapier.bodies[body].rotation().angle();
     let mut colliders = [None; 2];
     let made = [
@@ -776,8 +806,9 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
     }
 }
 
-/// Takes into `linked`'s body what changed in its components since the last step left them,
-/// waking it. A component that isn't finite is taken as it was ([`Links`] refuses it).
+/// Takes into `linked`'s body what changed in its components since the last step left them.
+///
+/// It wakes the body. A component that isn't finite is taken as it was ([`Links`] refuses it).
 fn take_changes(rapier: &mut Rapier, linked: &mut Linked, world: &World) {
     let entity = linked.entity;
     let rigid_body = *world.get::<RigidBody2D>(entity).expect("found with one");
@@ -849,7 +880,7 @@ impl Finite for CircleCollider2D {
     }
 }
 
-/// rapier's kind of body: kinematic by velocity, as Box2D's.
+/// rapier's kind of body. A kinematic body moves by velocity, like Box2D's.
 fn body_type(body_type: BodyType) -> RigidBodyType {
     match body_type {
         BodyType::Dynamic => RigidBodyType::Dynamic,
@@ -881,10 +912,11 @@ fn replace(
 }
 
 /// Gives `each` the outline and entity ID of each [`BoxCollider2D`] and [`CircleCollider2D`] on an
-/// entity with a [`Transform`], by table, then row. It sits where the entity draws this frame per
-/// `poses` (between ticks, carried by ancestors), shaped as physics shapes it. Outlined whether
-/// physics moves the entity or not (no [`RigidBody2D`], or under a parent), so what's being made
-/// shows.
+/// entity with a [`Transform`], by table, then row.
+///
+/// An outline sits where the entity draws this frame per `poses`: between ticks, carried by
+/// ancestors. It is shaped like physics shapes the collider. A collider is outlined whether or not
+/// physics moves the entity (no [`RigidBody2D`], or under a parent), so what's being made shows.
 pub(super) fn outlines(world: &World, poses: &Poses<'_>, each: &mut impl FnMut(Outline, u64)) {
     let (Some(transform), boxed, round) = (
         world.component::<Transform>(),
@@ -925,14 +957,15 @@ pub(super) fn outlines(world: &World, poses: &Poses<'_>, each: &mut impl FnMut(O
     }
 }
 
-/// How far `rotation` turns +X about Z, counterclockwise from +Z: an entity's turn in the XY
-/// plane, as 2D physics has it, in `f64` like rapier's.
+/// How far `rotation` turns +X about Z, counterclockwise from +Z.
+///
+/// This is an entity's turn in the XY plane, as 2D physics has it, in `f64` like rapier's.
 fn angle(rotation: Quat) -> f64 {
     let x = rotation * Vec3::X;
     libm::atan2f(x.y, x.x).into()
 }
 
-/// `v` as rapier's vector, whose glam is another, of `f64`s.
+/// `v` as rapier's vector of `f64`s. rapier's vector comes from another glam.
 fn vector(v: Vec2) -> Vector {
     Vector::new(v.x.into(), v.y.into())
 }
@@ -983,9 +1016,10 @@ mod tests {
         *world.get::<Transform>(entity).expect("alive, with one")
     }
 
-    /// Physics saved for a client's view, which hides some entities, lacks their bodies; stepped
-    /// on in a world without those entities it matches physics saved whole, bit for bit, and the
-    /// box the client sees falls as the server's does.
+    /// Physics saved for a client's view lacks the bodies of the entities the view hides.
+    ///
+    /// Stepped on in a world without those entities, it matches physics saved whole, bit for bit.
+    /// The box the client sees falls like the server's.
     #[test]
     fn physics_seen_steps_on_as_physics_whole_does() {
         let mut world = World::seeded(3);
@@ -1024,7 +1058,7 @@ mod tests {
         assert_eq!(transform(&from_seen, near), transform(&world, near));
     }
 
-    /// A dropped box falls, lands and rests on a floor, its z and scale unchanged; the static
+    /// A dropped box falls, lands and rests on a floor, its z and scale unchanged. The static
     /// floor stays as it was.
     #[test]
     fn a_box_falls_onto_a_floor_and_rests_on_it() {
@@ -1055,8 +1089,10 @@ mod tests {
         );
     }
 
-    /// 1,000 km from the origin, a turned box falls, tips and rests as one at the origin does,
-    /// every step within 0.1 mm and its quaternion within 1e-4; `f32` would place it to 6 cm.
+    /// 1,000 km from the origin, a turned box falls, tips and rests like one at the origin.
+    ///
+    /// Every step agrees within 0.1 mm, and its quaternion within 1e-4. `f32` would place it only
+    /// to 6 cm.
     #[test]
     fn far_from_the_origin_a_box_falls_and_rests_as_at_it() {
         let way = |offset: DVec3| {
@@ -1083,8 +1119,8 @@ mod tests {
             let turned = Vec4::from(near.rotation) - Vec4::from(far_at.rotation);
             most_turned = most_turned.max(turned.abs().max_element());
         }
-        // The fall agrees within nanometers; settling, rapier's contacts (up to 5 mm into the
-        // floor) agree within hundredths of a millimeter.
+        // The fall agrees within nanometers. While settling, rapier's contacts (up to 5 mm into
+        // the floor) agree within hundredths of a millimeter.
         assert!(most_apart < 1e-4, "{most_apart}");
         assert!(most_turned < 1e-4, "{most_turned}");
         let rested = near.last().expect("stepped").translation;
@@ -1095,7 +1131,7 @@ mod tests {
     }
 
     /// A sleeping body leaves its entity's components unchanged, so change followers (the hash's
-    /// incremental parts, the open scene's check) have nothing to do for it; a moving one changes
+    /// incremental parts, the open scene's check) have nothing to do for it. A moving body changes
     /// them.
     #[test]
     fn bodies_at_rest_change_nothing() {
@@ -1133,11 +1169,14 @@ mod tests {
         assert_eq!(changed(pushed), [true, true], "moving");
     }
 
-    /// A NaN or infinity in a component is refused, warned of once while it stays
-    /// (`physics.not_finite`): a resting body with such a transform stays put through 30 steps
-    /// and the box touching it stays finite; set finite, it's taken. An angular velocity keeps
-    /// its last finite value; a circle with such a radius is made once finite; a body with such a
-    /// transform from the start isn't made until finite.
+    /// A NaN or infinity in a component is refused, and warned of once while it stays
+    /// (`physics.not_finite`).
+    ///
+    /// - A resting body with such a transform stays put through 30 steps, and the box touching it
+    ///   stays finite. Once the transform is set finite, it's taken.
+    /// - An angular velocity keeps its last finite value.
+    /// - A circle with such a radius is made once the radius is finite.
+    /// - A body with such a transform from the start isn't made until the transform is finite.
     #[test]
     fn what_isnt_finite_is_refused() {
         let logged = crate::testing::logged();
@@ -1225,8 +1264,8 @@ mod tests {
         bodies
     }
 
-    /// A snapshot of moving, touching bodies, restored or copied, steps as its source did, bit for
-    /// bit, workspace aside: the world holds all physics carries between steps.
+    /// A snapshot of moving, touching bodies, restored or copied, steps like its source did, bit
+    /// for bit. Except the workspace, the world holds all that physics carries between steps.
     #[test]
     fn a_snapshot_steps_as_its_world_did() {
         let mut world = World::seeded(7);
@@ -1248,15 +1287,16 @@ mod tests {
     }
 
     /// A world of moving, touching bodies, saved whole to text and loaded into another process's
-    /// world, steps as the saved one did, bit for bit; a component change since the last step is
-    /// taken by the next.
+    /// world, steps like the saved one did, bit for bit.
+    ///
+    /// A component change since the last step is taken by the next step.
     #[test]
     #[cfg(feature = "dev")]
     fn a_world_saved_whole_steps_as_it_did() {
         let mut world = World::seeded(7);
         world.register_saved::<Physics2D>().expect("saved");
         let bodies = pile(&mut world);
-        // Until a step whose contacts started or stopped, which the loaded world must have too.
+        // Steps until contacts start or stop. The loaded world must have those events too.
         step(&mut world, 40);
         for _ in 0..40 {
             if world.contact_events().next().is_some() {
@@ -1304,7 +1344,7 @@ mod tests {
     }
 
     /// Text from before bodies held their entities (user data 0) loads, each given its link's
-    /// entity, and steps like its source; a body naming another entity is refused.
+    /// entity, and steps like its source. A body naming another entity is refused.
     #[test]
     fn saved_bodies_without_their_entities_are_given_them() {
         let mut world = World::seeded(7);
@@ -1337,9 +1377,10 @@ mod tests {
         assert_eq!(refused, Some("physics.load"));
     }
 
-    /// Text naming what its rapier state doesn't hold as the body's is refused (`physics.load`),
-    /// not stepped into a panic: a missing rigid body, another body's, another body's collider,
-    /// an entity's second.
+    /// Text naming what its rapier state doesn't hold as the body's is refused (`physics.load`).
+    ///
+    /// It isn't stepped into a panic. The cases are a missing rigid body, another body's rigid
+    /// body, another body's collider, and an entity's second body.
     #[test]
     fn saved_bodies_naming_what_rapier_holds_not_are_refused() {
         let mut world = World::seeded(7);
@@ -1365,8 +1406,10 @@ mod tests {
         }
     }
 
-    /// The world's hash after four seconds of a pile, checked by CI on every platform: a difference
-    /// on some platforms only is a determinism bug, not a value to change here.
+    /// The world's hash after four seconds of a pile.
+    ///
+    /// CI checks it on every platform. A difference on only some platforms is a determinism bug,
+    /// not a value to change here.
     #[test]
     fn a_pile_hashes_as_its_reference_says() {
         let mut world = World::seeded(7);
@@ -1416,8 +1459,8 @@ mod tests {
         assert!(rotation.angle_between(turned) < 0.05, "{rotation:?}");
     }
 
-    /// A body turning for minutes keeps a rotation of unit length, which loads and scene saves
-    /// take: the write-back normalizes what each step's `f32` turn builds up.
+    /// A body turning for minutes keeps a rotation of unit length, so loads and scene saves take
+    /// it. The write-back normalizes what each step's `f32` turn builds up.
     #[test]
     fn a_body_turning_for_minutes_keeps_a_unit_rotation() {
         let mut world = World::default();
@@ -1494,7 +1537,7 @@ mod tests {
         );
     }
 
-    /// A body collides as its box and circle both, and as each changes: an upright box with a
+    /// A body collides as both its box and its circle, and as each changes. An upright box with a
     /// circle under it rests on the circle, then on its box once the circle's removed.
     #[test]
     fn a_body_collides_as_its_box_and_its_circle() {
@@ -1523,9 +1566,13 @@ mod tests {
         assert!((on_box - 1.0).abs() < 0.02, "on its box: {on_box}");
     }
 
-    /// Outlines go where their entity draws, with its ID: a box sized and offset by the scale; a
-    /// circle around its scaled offset, radius times the larger scale; both for an entity with
-    /// both, box first; one under a parent, carried by it; none without a transform.
+    /// Outlines go where their entity draws, with its ID.
+    ///
+    /// - A box is sized and offset by the scale.
+    /// - A circle is around its scaled offset, with its radius times the larger scale.
+    /// - An entity with both gets both, box first.
+    /// - One under a parent is carried by the parent.
+    /// - An entity without a transform gets none.
     #[test]
     fn colliders_outline_where_their_entities_draw() {
         let mut world = World::default();
@@ -1591,7 +1638,7 @@ mod tests {
         assert!((reach - 0.75).abs() < 1e-5, "{reach}");
     }
 
-    /// A body goes with its entity, or when it loses its `RigidBody2D`: what rested on it falls,
+    /// A body goes with its entity, or when it loses its `RigidBody2D`. What rested on it falls,
     /// and its entity stays as it was. A cleared world keeps its physics, without bodies.
     #[test]
     fn bodies_go_with_their_entities() {
@@ -1617,7 +1664,7 @@ mod tests {
         assert_eq!(physics.rapier.colliders.len(), 0);
     }
 
-    /// A body under a parent isn't moved, and is warned of once; a root again, it falls.
+    /// A body under a parent isn't moved, and is warned of once. Once a root again, it falls.
     #[test]
     fn a_body_under_a_parent_isnt_moved() {
         let mut world = World::default();
@@ -1637,8 +1684,8 @@ mod tests {
         assert!(physics.links.children.is_empty());
     }
 
-    /// A kinematic body moves by its velocity alone and pushes a dynamic box in its way; a dynamic
-    /// box with fixed rotation doesn't tip off the floor's edge, one without does.
+    /// A kinematic body moves only by its velocity and pushes a dynamic box in its way. A dynamic
+    /// box with fixed rotation doesn't tip off the floor's edge, and one without does.
     #[test]
     fn kinematic_bodies_push_and_fixed_rotations_stay() {
         let mut world = World::default();
@@ -1702,8 +1749,10 @@ mod tests {
             .collect()
     }
 
-    /// A box falls through a sensor, unpushed, and lands on the floor: the overlap starts and
-    /// stops, the floor contact starts and stays, each once; at last only the floor is in contact.
+    /// A box falls through a sensor, unpushed, and lands on the floor.
+    ///
+    /// The overlap starts and stops, and the floor contact starts and stays, each once. At the end
+    /// only the floor is in contact.
     #[test]
     fn a_sensor_finds_what_overlaps_it_and_pushes_nothing() {
         let mut world = World::default();
@@ -1747,10 +1796,11 @@ mod tests {
         assert_eq!(contacts[0].other(dropped), Some(floor));
     }
 
-    /// Colliders meet only where each is in a group the other's filter has: a box in group 2 falls
-    /// through a floor whose filter omits group 2, and through one outside the box's filter, while
-    /// a box in every group lands on both; no contact with what it passed. A sensor whose filter
-    /// omits a box's group doesn't find it.
+    /// Colliders meet only where each is in a group the other's filter has.
+    ///
+    /// A box in group 2 falls through a floor whose filter omits group 2. A box also falls through
+    /// a floor outside the box's filter. A box in every group lands on both floors. No contact is
+    /// left with what a box passed. A sensor whose filter omits a box's group doesn't find it.
     #[test]
     fn groups_choose_which_colliders_meet() {
         let mut world = World::default();
@@ -1769,7 +1819,7 @@ mod tests {
         assert!((transform(&world, landing).translation.y - 1.0).abs() < 0.02);
         let touched: Vec<_> = world.contacts().filter_map(|it| it.other(floor)).collect();
         assert_eq!(touched, [landing]);
-        // A floor in group 4 alone, outside the box's filter.
+        // A floor only in group 4, outside the box's filter.
         let floor = world.get_mut::<BoxCollider2D>(floor).expect("alive");
         floor.filter = u32::MAX;
         floor.membership = 4;
@@ -1783,7 +1833,7 @@ mod tests {
     }
 
     /// After a restore (as a rollback does) or copy, each step's contact events match the
-    /// source's, in order; a pile with a sensor has both kinds.
+    /// source's, in order. A pile with a sensor has both kinds.
     #[test]
     fn contact_events_are_alike_after_a_restore() {
         let mut world = World::seeded(7);

@@ -1,23 +1,24 @@
 //! A client of a server that owns the world (`--connect`;
-//! [Networking](../../../../ARCHITECTURE.md#networking)), over the lines and packets
-//! [`server`](super::server) has. It starts from the server's world, as far ahead as the round
-//! trip and [`LEAD`] more, and runs its ticks on its own inputs alone, sending them for the server
-//! to apply at the same ticks. That predicts its own player exactly and the others as going on as
-//! their last commands had them.
+//! [Networking](../../../../ARCHITECTURE.md#networking)).
 //!
-//! Each state that comes, the world after a server tick, is read into a world of its own (the
-//! client's types and assets) and its hash compared with the world after that tick as predicted.
-//! Where they differ, the client takes its world back to the server's and runs the ticks after
-//! again; its inputs the server hasn't applied apply in them, those whose ticks have gone at the
-//! first, as the server would apply them.
+//! It uses the lines and packets [`server`](super::server) has. It starts from the server's world,
+//! as far ahead as the round trip plus [`LEAD`]. It runs its ticks only on its own inputs, and
+//! sends them for the server to apply at the same ticks. So it predicts its own player exactly, and
+//! the others as going on like their last commands had them.
 //!
-//! Its ticks run a little faster or slower than real time so its inputs come [`LEAD`] ticks before
-//! the server runs theirs, and catch up at once where they come more than [`LATE`] ticks late. Its
-//! frames draw the other players' entities ([`Owner`]) as the latest states have them,
+//! Each state that comes is the world after a server tick. The client reads it into a world of its
+//! own (the client's types and assets). It compares that world's hash with the world after that
+//! tick as predicted. Where they differ, the client takes its world back to the server's and runs
+//! the ticks after again. Its inputs the server hasn't applied apply in those ticks. Inputs whose
+//! ticks have gone apply at the first tick, like the server would apply them.
+//!
+//! Its ticks run a little faster or slower than real time, so its inputs come [`LEAD`] ticks before
+//! the server runs theirs. Where they come more than [`LATE`] ticks late, it catches up at once.
+//! Its frames draw the other players' entities ([`Owner`]) like the latest states have them,
 //! [`INTERPOLATION`] ticks behind.
 //!
-//! A client's ticks allocate, for their inputs' text, the packets and the world's hash, and the
-//! states it takes, for their text and the other players' poses.
+//! A client's ticks allocate for their inputs' text, the packets and the world's hash. The states
+//! it takes allocate for their text and the other players' poses.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
@@ -38,27 +39,32 @@ use crate::layer::Commands;
 use crate::recording::text;
 use crate::{Entity, EntityId, Owner, Sound, Tick, Transform, World, interpolation};
 
-/// How many ticks before the server runs their tick the client's inputs aim to come: 31.25 ms, so
-/// an input lost (the next packet carries it again) or held by jitter still comes in time.
+/// How many ticks before the server runs their tick the client's inputs aim to come: 31.25 ms.
+///
+/// So an input lost (the next packet carries it again) or held by jitter still comes in time.
 pub(super) const LEAD: u64 = 2;
 
-/// How many ticks late the client's inputs may come, as a state says, before it catches up at once
-/// rather than at its pace: past the two or three a jittery link has them late, short of the
-/// second or so a client joining over a slow link starts behind (the world's age and loading
-/// aren't counted where it starts).
+/// How many ticks late the client's inputs may come, as a state says, before it catches up at once.
+///
+/// Below this, it catches up at its pace. The bound is past the two or three ticks late a jittery
+/// link has them. It is short of the second or so behind that a client joining over a slow link
+/// starts. The world's age and loading aren't counted where it starts.
 pub(super) const LATE: i64 = 4;
 
-/// The most ticks a catching-up frame runs past those its time owes, so its frames run fewer than
-/// the stepper's most at 30 frames a second, and it catches up a second behind in 16 frames.
+/// The most ticks a catching-up frame runs past those its time owes.
+///
+/// So its frames run fewer than the stepper's most at 30 frames a second. It catches up from a
+/// second behind in 16 frames.
 const CATCH_UP: u64 = 4;
 
 /// The most ticks a client runs past the latest state it has: half a second's. Then it waits for
 /// the next state.
 const WINDOW: u64 = 32;
 
-/// How many ticks behind the latest state the frames draw the other players' entities: 78.125 ms,
-/// so past a state lost or held by jitter they draw toward the one after, states coming two ticks
-/// apart.
+/// How many ticks behind the latest state the frames draw the other players' entities: 78.125 ms.
+///
+/// States come two ticks apart. So past a state lost or held by jitter, the frames draw toward the
+/// one after.
 const INTERPOLATION: f64 = 5.0;
 
 /// How many of the latest states' poses of the other players' entities the client keeps.
@@ -68,13 +74,14 @@ const SAMPLES: usize = 16;
 const GATHERED: usize = 4;
 
 pub(crate) struct Client {
-    /// Where the server is and the session's code: connects by them again each time it's lost.
+    /// Where the server is, and the session's code. The client connects by them again each time
+    /// the link is lost.
     toward: Toward,
     code: Code,
     connecting: Option<Receiver<Handshaken>>,
     looking: Looking,
     pub(super) app: &'static str,
-    /// The run's [build name](super::Build::name) and layers' names (bottom up): the server's must
+    /// The run's [build name](super::Build::name) and layers' names (bottom up). The server's must
     /// match.
     build: String,
     layers: String,
@@ -82,7 +89,8 @@ pub(crate) struct Client {
     pub(super) conditions: Option<Conditions>,
     pub(super) random: u64,
     link: Option<Link>,
-    /// When the hello went, until the server's world came; the round trip; and when the world came.
+    /// When the hello went, kept until the server's world came. Then the round trip, and when the
+    /// world came.
     hello: Option<Instant>,
     trip: Duration,
     came: Instant,
@@ -91,15 +99,17 @@ pub(crate) struct Client {
     pub(super) player: Option<u8>,
     /// The tick the server's world was at as it came.
     since: u64,
-    /// The client's inputs, by tick, kept until the server has applied them; the layers whose
-    /// queues edit (only the server applies their commands, as a tick run again would apply them
-    /// again); and the next tick of the client's inputs.
+    /// The client's inputs by tick, kept until the server has applied them.
+    ///
+    /// `edits` holds the layers whose queues edit. Only the server applies their commands, because
+    /// a tick run again would apply them again. `tagged` is the next tick of the client's inputs.
     ours: BTreeMap<u64, Inputs>,
     edits: Vec<usize>,
     tagged: u64,
     /// The first tick of the client's inputs that the world as it stands doesn't hold.
     local: u64,
-    /// The text of each of the latest [`KEPT`] states, by tick, whole, which a state is against.
+    /// The whole text of each of the latest [`KEPT`] states, by tick. A new state is against one of
+    /// them.
     texts: BTreeMap<u64, String>,
     parts: BTreeMap<u64, Parts>,
     /// The latest state whole, until it's taken between ticks.
@@ -110,22 +120,26 @@ pub(crate) struct Client {
     hashes: BTreeMap<u64, WorldHash>,
     /// The sounds each tick's runs played, past the latest state taken.
     pub(super) played: BTreeMap<u64, Vec<Sound>>,
-    /// How many ticks before the server ran their tick the client's inputs came, on average; how
-    /// many ticks it still owes, catching up; and, once it has started to, or its world has gone
-    /// on from a state past its own ticks, the tick of its inputs the server applies once it's
-    /// there: the states until then say what came before.
+    /// How many ticks before the server ran their tick the client's inputs came, on average.
+    ///
+    /// - `behind`: how many ticks the client still owes, catching up.
+    /// - `caught`: the tick of its inputs the server applies once it's there. It's set once the
+    ///   client has started catching up, or its world has gone on from a state past its own ticks.
+    ///   The states until then say what came before.
     pub(super) lead: f64,
     behind: u64,
     caught: Option<u64>,
-    /// The poses of the other players' entities in each of the latest states, oldest first; when
-    /// the latest came; where among the server's ticks the frames draw them; and what the last
-    /// frame drew.
+    /// The poses of the other players' entities in each of the latest states, oldest first.
+    ///
+    /// `arrived` is when the latest came. `clock` is where among the server's ticks the frames draw
+    /// the poses. `drawn` is what the last frame drew.
     samples: VecDeque<Sample>,
     arrived: Option<Instant>,
     clock: Option<f64>,
     drawn: Vec<(EntityId, Transform)>,
-    /// Corrections of its world; ticks run again; the most at once; states taken. Stalls, past its
-    /// window, are [`Stalls`].
+    /// Corrections of its world, ticks run again, the most at once, and states taken.
+    ///
+    /// Stalls past its window are counted in [`Stalls`].
     pub(super) corrected: [u64; 4],
     stalls: Stalls,
     /// Whether the latest state's world, read from its text, didn't hash as the server's did.
@@ -147,8 +161,10 @@ struct Header {
     size: usize,
 }
 
-/// The parts of a state that have come, by number, of how many: kept as they come, so a state's
-/// line, which anyone at the server's address can forge, holds no memory but what came.
+/// The parts of a state that have come, by number, and how many parts it has.
+///
+/// Parts are kept as they come. Anyone at the server's address can forge a state's line, so the
+/// line holds no memory except what came.
 struct Parts {
     of: usize,
     come: BTreeMap<usize, Vec<u8>>,
@@ -161,8 +177,10 @@ struct Sample {
 }
 
 impl Client {
-    /// A client of the server `toward` finds, for app `app`, [build](super::Build::name) `build`
-    /// and `layers` (bottom up). Tries to connect in the background until it does.
+    /// A client of the server `toward` finds.
+    ///
+    /// It is for app `app`, [build](super::Build::name) `build` and `layers` (bottom up). It tries
+    /// to connect in the background until it does.
     pub(crate) fn start(
         toward: &Toward,
         code: Code,
@@ -216,8 +234,10 @@ impl Client {
         self.link.as_ref().is_some_and(|link| link.joined) && self.coming.is_none()
     }
 
-    /// Whether tick `tick` can run: the client has joined, and the tick is within [`WINDOW`] of
-    /// the latest state it has, or of the server's world.
+    /// Whether tick `tick` can run.
+    ///
+    /// It can if the client has joined, and the tick is within [`WINDOW`] of the latest state it
+    /// has, or of the server's world.
     pub(crate) fn ready(&self, tick: u64) -> bool {
         let latest = self
             .texts
@@ -226,18 +246,24 @@ impl Client {
         self.joined() && tick < latest + WINDOW
     }
 
-    /// Notes that a tick waited, as it isn't [`ready`](Self::ready). Once joined, past its window,
-    /// that starts a stall, unless one has; the next tick that runs ends it.
+    /// Notes that a tick waited because it isn't [`ready`](Self::ready).
+    ///
+    /// Once joined, a wait past its window starts a stall, unless one has started. The next tick
+    /// that runs ends the stall.
     pub(crate) fn waited(&mut self) {
         if self.joined() {
             self.stalls.waited(Instant::now());
         }
     }
 
-    /// Between ticks, as a frame starts: connects if it hasn't, saying hello; takes the lines and
-    /// packets come since the last turn (`--link` holds them until due), gathering each state's
-    /// parts and reading the latest whole; returns the server's world once it has come whole.
-    /// Sends its packets again a tick's time after it last did. Logs the server lost or refusing.
+    /// Runs the client's turn between ticks, as a frame starts.
+    ///
+    /// - Connects if it hasn't, saying hello.
+    /// - Takes the lines and packets come since the last turn (`--link` holds them until due).
+    ///   Gathers each state's parts and reads the latest whole.
+    /// - Returns the server's world once it has come whole.
+    /// - Sends its packets again a tick's time after it last did.
+    /// - Logs the server lost or refusing.
     pub(crate) fn turn(&mut self) -> Turn {
         let now = Instant::now();
         self.find(now);
@@ -276,8 +302,9 @@ impl Client {
         turn
     }
 
-    /// Without a link, connects in the background and says hello. Logs a handshake that didn't
-    /// hold as refused and tries again after [`REFUSED`].
+    /// Without a link, connects in the background and says hello.
+    ///
+    /// Logs a handshake that didn't hold as refused, and tries again after [`REFUSED`].
     fn find(&mut self, now: Instant) {
         if self.link.is_some() {
             return;
@@ -330,7 +357,7 @@ impl Client {
         }
     }
 
-    /// Takes `line` from the server; returns its world, tick and text, once the last line has come.
+    /// Takes `line` from the server. Returns its world's tick and text once the last line has come.
     fn read(&mut self, line: &str, now: Instant) -> Option<(u64, String)> {
         if let Some((_, text)) = &mut self.coming {
             if text.len() + line.len() >= MAX_WORLD {
@@ -394,9 +421,11 @@ impl Client {
         None
     }
 
-    /// Once the server's world at tick `tick` is `world`, in the client's place: says it joined and
-    /// returns the tick to go on from, ahead by the round trip and [`LEAD`], at most half
-    /// [`WINDOW`], so its inputs come in time.
+    /// Says the client joined, once the server's world at tick `tick` is `world`, in the client's
+    /// place.
+    ///
+    /// Returns the tick to go on from. It's ahead by the round trip plus [`LEAD`], at most half
+    /// [`WINDOW`], so the client's inputs come in time.
     pub(crate) fn restored(&mut self, tick: u64, world: &World) -> u64 {
         // The client's types and assets, for each state to be read into.
         self.world.clone_from(world);
@@ -423,9 +452,11 @@ impl Client {
         tick + ahead
     }
 
-    /// As tick `tick` starts: empties the queues (each layer's, by index) into the client's inputs
-    /// for the tick, written against `world`, and sends them with those the server hasn't said it
-    /// applied, on the stream if too large for a packet.
+    /// Empties the queues into the client's inputs for tick `tick`, as the tick starts.
+    ///
+    /// The queues are each layer's, by index. The inputs are written against `world`. Sends them
+    /// with the inputs the server hasn't said it applied. They go on the stream if too large for a
+    /// packet.
     pub(crate) fn start_tick<'q>(
         &mut self,
         tick: u64,
@@ -467,8 +498,10 @@ impl Client {
     }
 
     /// What tick `tick` runs on: the client's inputs from the first the world doesn't hold to the
-    /// tick's, those of queues that edit aside. So a tick run again after a correction applies
-    /// those the server hadn't applied at the first.
+    /// tick's.
+    ///
+    /// Inputs of queues that edit are left out. So ticks run again after a correction apply the
+    /// inputs the server hadn't applied, at the first of those ticks.
     pub(crate) fn inputs(&mut self, tick: u64) -> Merged {
         let mut merged = Merged::default();
         if self.local <= tick {
@@ -486,9 +519,10 @@ impl Client {
         self.hashes.insert(tick, world.hash());
     }
 
-    /// Takes `packet`, a part of a state, while the state is after a tick later than the latest
-    /// whole and the server can have run by `now`; reads the state once whole. `None` for a packet
-    /// that isn't one.
+    /// Takes `packet`, a part of a state, and reads the state once whole.
+    ///
+    /// It takes the part only if the state's tick is later than the latest whole state's, and the
+    /// server can have run it by `now`. `None` for a packet that isn't one.
     fn read_packet(&mut self, packet: &[u8], now: Instant) -> Option<()> {
         let split = packet.iter().position(|&byte| byte == b'\n')?;
         let header = header(std::str::from_utf8(&packet[..split]).ok()?)?;
@@ -496,11 +530,11 @@ impl Client {
         if header.tick < self.since || latest.is_some_and(|latest| header.tick <= latest) {
             return Some(());
         }
-        // Past the ticks the server can have run: real time from its world's tick, by its clock, a
-        // 256th faster than this one's at most, since no sooner than the round trip before its
-        // world came, plus half a second. Such a packet is from elsewhere (only the server's
-        // address vouches for it) and would hold back the server's states until their ticks passed
-        // its.
+        // Drops a state past the ticks the server can have run. That bound is the real time since
+        // its world's tick, plus half a second. The time counts from the round trip before its
+        // world came, by the server's clock, at most a 256th faster than this one's. Such a packet
+        // is from elsewhere, because only the server's address vouches for it. It would hold back
+        // the server's states until their ticks passed its tick.
         let ran = now.saturating_duration_since(self.came) + self.trip;
         let ran = (ran.as_secs_f64() / Tick::DT.as_secs_f64()) as u64;
         if header.tick > self.since + ran + ran / 256 + WINDOW {
@@ -532,8 +566,10 @@ impl Client {
         Some(())
     }
 
-    /// Reads the bytes of the state `header` heads, come whole at `now`: the text of the world
-    /// after its tick, against the state it names, [rebuilt](rebuild) whole as the latest whole.
+    /// Reads the bytes of the state `header` heads, come whole at `now`.
+    ///
+    /// The bytes are the text of the world after its tick, against the state it names. The text is
+    /// [rebuilt](rebuild) whole and kept as the latest whole state.
     fn decode(&mut self, header: Header, bytes: Vec<u8>, now: Instant) {
         let tick = header.tick;
         let base = match header.base {
@@ -570,16 +606,20 @@ impl Client {
         }
     }
 
-    /// Between ticks, `next` being the next to run: takes the latest state whole, reading the
-    /// server's world after its tick into the client's copy (of `world`'s assets). Logs
-    /// `net.desync` if it doesn't hash as the server's did: its text leaves out what the hash
-    /// reads. Keeps the other players' poses there. Returns the tick after the state's, for the
-    /// client's world to be taken back to the server's there ([`start_of`](Self::start_of)) and the
-    /// ticks to `next` run again, unless the prediction after that tick hashes as the server's.
+    /// Takes the latest whole state between ticks. `next` is the next tick to run.
+    ///
+    /// Reads the server's world after the state's tick into the client's copy (of `world`'s
+    /// assets). Logs `net.desync` if the copy doesn't hash as the server's did. Such a mismatch
+    /// means the state's text leaves out what the hash reads. Keeps the other players' poses in
+    /// that state.
+    ///
+    /// Returns the tick after the state's, unless the prediction after the state's tick hashes as
+    /// the server's. At the returned tick, the client's world is taken back to the server's
+    /// ([`start_of`](Self::start_of)), and the ticks to `next` run again.
     pub(crate) fn settle(&mut self, next: u64, world: &World) -> Option<u64> {
         let state = self.state.take()?;
         let tick = state.tick;
-        // The client's layers have added some since, which the text may name.
+        // The client's layers have added assets since, and the text may name them.
         self.world.share_assets(world.shared_assets());
         let lines = (1..).zip(self.texts.get(&tick)?.lines());
         if let Err(error) = self.world.load_whole(lines, true) {
@@ -591,9 +631,9 @@ impl Client {
             );
             return None;
         }
-        // No state holds the navmesh: keep it up to date in the copy so it holds the resources the
-        // client's world does. A world taken back to one copies them all, and a dropped navmesh
-        // would be baked again at the next tick.
+        // Keeps the navmesh up to date in the copy, because no state holds it. So the copy holds
+        // the resources the client's world does. A world taken back to the copy copies them all,
+        // and a dropped navmesh would be baked again at the next tick.
         crate::navigation::refresh(&mut self.world);
         let hash = self.world.hash();
         if hash == state.hash {
@@ -613,11 +653,11 @@ impl Client {
             self.follow_lead(&state);
         } else {
             // The client fell behind: its world goes on from the state's, past its own ticks.
-            // Those ticks' inputs go out empty, as the server ran them without any of the client's,
-            // so it doesn't wait for them (it applies a client's inputs in order). The ticks owed,
-            // catching up, are fewer by those gone past. The states until the server applies its
-            // inputs from there say what came before, and `follow_lead` passes them over, unless a
-            // catch-up or a jump before already has them.
+            // Those ticks' inputs go out empty, because the server ran them without any of the
+            // client's. So the server doesn't wait for them, since it applies a client's inputs in
+            // order. The ticks owed, catching up, are fewer by those gone past. The states until
+            // the server applies the client's inputs from there say what came before.
+            // `follow_lead` passes them over, unless a catch-up or a jump before already has them.
             for skipped in next..=tick {
                 self.ours.entry(skipped).or_default();
             }
@@ -634,12 +674,15 @@ impl Client {
         Some(tick + 1)
     }
 
-    /// Takes how early the client's latest inputs came, as `state` says, a state its world doesn't
-    /// go on from, into the average its [pace](Self::pace) follows. If they came more than [`LATE`]
-    /// ticks late (a client joining over a slow link starts behind, or one whose frames stopped
-    /// falls behind), it at once owes the ticks that would have them come [`LEAD`] ticks early,
-    /// which its frames pay, predicted. The states after, until the server has applied the inputs
-    /// sent once caught up (a round trip or so), say what came before and are passed over.
+    /// Folds how early the client's latest inputs came into the average its [pace](Self::pace)
+    /// follows.
+    ///
+    /// `state` says how early, and is a state the client's world doesn't go on from. A client
+    /// joining over a slow link starts behind, and one whose frames stopped falls behind. If the
+    /// inputs came more than [`LATE`] ticks late, the client at once owes the ticks that would have
+    /// them come [`LEAD`] ticks early. Its frames pay those ticks, predicted. The states after say
+    /// what came before, and are passed over. That lasts until the server has applied the
+    /// inputs sent once caught up, a round trip or so.
     fn follow_lead(&mut self, state: &Header) {
         if self.caught.is_some_and(|caught| state.next <= caught) {
             return;
@@ -649,7 +692,8 @@ impl Client {
             self.lead += (state.lead as f64 - self.lead) / 8.0;
             return;
         }
-        // At most a window's: a client further behind goes on from the states, as in `settle`.
+        // At most a window's ticks. A client further behind goes on from the states, like in
+        // `settle`.
         let behind = ((LEAD as i64).saturating_sub(state.lead) as u64).min(WINDOW);
         (self.lead, self.behind, self.caught) = (LEAD as f64, behind, Some(self.tagged + behind));
         debug!(
@@ -698,10 +742,12 @@ impl Client {
         }
     }
 
-    /// Where a frame `dt` after the last draws the other players' entities, by ID: between the two
-    /// states about [`INTERPOLATION`] ticks behind the latest, as far on as the time since the
-    /// latest came puts it in the server's ticks, eased from where the last frame drew so a state's
-    /// jitter doesn't show. Past the latest, as it has them; none before a state has come.
+    /// Where a frame `dt` after the last draws the other players' entities, by ID.
+    ///
+    /// They draw between the two states about [`INTERPOLATION`] ticks behind the latest. How far on
+    /// is the time since the latest came, in the server's ticks. The point is eased from where the
+    /// last frame drew, so a state's jitter doesn't show. Past the latest, they draw like the
+    /// latest has them. None draw before a state has come.
     pub(crate) fn interpolate(&mut self, dt: Duration) -> &[(EntityId, Transform)] {
         let Self {
             samples,
@@ -748,10 +794,11 @@ impl Client {
         drawn.as_slice()
     }
 
-    /// The time a frame `dt` after the last owes the client's ticks once joined: a little more or
-    /// less as its inputs came, on average, later or earlier than [`LEAD`] ticks before the
-    /// server's; while it catches up ([`follow_lead`](Self::follow_lead)), up to [`CATCH_UP`]
-    /// ticks' more of those it owes.
+    /// The time a frame `dt` after the last owes the client's ticks once joined.
+    ///
+    /// It's a little more or less as the client's inputs came, on average, later or earlier than
+    /// [`LEAD`] ticks before the server's. While the client catches up
+    /// ([`follow_lead`](Self::follow_lead)), it adds up to [`CATCH_UP`] ticks of those it owes.
     pub(crate) fn pace(&mut self, dt: Duration) -> Duration {
         if !self.joined() {
             return dt;
@@ -762,9 +809,11 @@ impl Client {
         dt.mul_f64(1.0 + pace) + Tick::DT * paid as u32
     }
 
-    /// Sends the packets once joined ([`server`](super::server)): the latest state it has and the
-    /// unapplied inputs that didn't go on the stream, oldest first, as many as fit
-    /// [`MAX_PACKET_TEXT`], a tick's in one.
+    /// Sends the packets once joined ([`server`](super::server)).
+    ///
+    /// Each packet names the latest state the client has. It carries the unapplied inputs that
+    /// didn't go on the stream, oldest first, as many as fit [`MAX_PACKET_TEXT`]. A tick's inputs
+    /// go in one packet.
     fn send_packets(&mut self) {
         let joined = self.joined();
         let Some(link) = self.link.as_mut().filter(|_| joined) else {
@@ -791,8 +840,9 @@ impl Client {
         self.sent = Some(Instant::now());
     }
 
-    /// Loses the server for `why`, logging the link ([`Link::ended`]) and ending any stall. The
-    /// world stands still until it has the server's again.
+    /// Loses the server for `why`, logging the link ([`Link::ended`]) and ending any stall.
+    ///
+    /// The world stands still until it has the server's again.
     pub(crate) fn lose(&mut self, why: &str) {
         if let Some(link) = self.link.take() {
             warn!(code = "net.lost", "Lost the server: {why}");
@@ -820,8 +870,10 @@ impl Client {
         }
     }
 
-    /// Logs, as the run ends, its link to the server, if any ([`Link::ended`]), and how it was
-    /// corrected (`net.corrected`): times, ticks run again, the most at once, states taken, and its
+    /// Logs the client's link and corrections as the run ends.
+    ///
+    /// Logs its link to the server, if any ([`Link::ended`]). Logs how it was corrected
+    /// (`net.corrected`): times, ticks run again, the most at once, states taken, and its
     /// [`Stalls`].
     pub(crate) fn ended(&self) {
         if let Some(link) = &self.link {
@@ -846,14 +898,16 @@ impl Client {
 }
 
 /// The `size` bytes that zstd-compressed `bytes` decompress to, against the dictionary `base` if
-/// given. Read as they decompress, not into `size` bytes held at once, so a state's line, which a
-/// hostile server may write as it likes, takes no more memory than its bytes decompress to.
+/// given.
 ///
-/// Fails as zstd does, and for bytes that decompress to more or fewer than `size`.
+/// The bytes are read as they decompress, not into `size` bytes held at once. A hostile server may
+/// write a state's line as it likes. So the line takes no more memory than its bytes decompress to.
+///
+/// Fails like zstd does, and for bytes that decompress to more or fewer than `size`.
 fn decompress(bytes: &[u8], base: Option<&[u8]>, size: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
 
-    // Room for up to a MiB at once, which a forged line can't exceed; past it the text grows as
+    // Room for up to a MiB at once, which a forged line can't exceed. Past it, the text grows as
     // its bytes decompress.
     let mut text = Vec::with_capacity(size.min(1 << 20));
     match base {
@@ -874,7 +928,7 @@ fn decompress(bytes: &[u8], base: Option<&[u8]>, size: usize) -> std::io::Result
     Ok(text)
 }
 
-/// Reads a state's line ([`server`](super::server)); `None` if it isn't one.
+/// Reads a state's line ([`server`](super::server)). `None` if it isn't one.
 fn header(line: &str) -> Option<Header> {
     let mut words = line.strip_prefix("s ")?.split(' ');
     let tick = words.next()?.parse().ok()?;
@@ -923,8 +977,9 @@ mod tests {
         found.expect("drawn").1.translation.x as f32
     }
 
-    /// A state after a tick the server can't have run yet, however far on, as a packet from
-    /// elsewhere may name, is dropped; the server's own after it are taken.
+    /// A state after a tick the server can't have run yet is dropped, however far on.
+    ///
+    /// A packet from elsewhere may name such a tick. The server's own states after it are taken.
     #[test]
     fn a_state_the_server_cant_have_run_yet_is_dropped() {
         let mut client = Client::start(
@@ -951,9 +1006,11 @@ mod tests {
         assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [101]);
     }
 
-    /// A forged state line holds the client to no more memory than its packets bring, however many
-    /// parts and bytes it claims: parts are kept as they come, bytes read as they decompress, and a
-    /// state whose bytes come to more or fewer than its line says is dropped.
+    /// A forged state line holds the client to no more memory than its packets bring.
+    ///
+    /// That holds however many parts and bytes the line claims. Parts are kept as they come, and
+    /// bytes are read as they decompress. A state whose bytes come to more or fewer than its line
+    /// says is dropped.
     #[test]
     fn a_forged_state_s_line_holds_no_memory_but_what_came() {
         let mut client = Client::start(
@@ -988,8 +1045,9 @@ mod tests {
         assert_eq!(read, text.as_bytes());
     }
 
-    /// A state rebuilds whole against its base, kept for the next; one whose `kept` lines name more
-    /// than its base holds is `net.bad_state` and dropped.
+    /// A state rebuilds whole against its base, and is kept for the next.
+    ///
+    /// A state whose `kept` lines name more than its base holds is `net.bad_state` and dropped.
     #[test]
     fn a_state_rebuilds_against_its_base_or_is_bad() {
         let logged = crate::testing::logged();
@@ -1027,8 +1085,10 @@ mod tests {
     }
 
     /// The other players' entities draw between the two states [`INTERPOLATION`] ticks behind the
-    /// latest, by ID (as the later state has one the earlier hasn't), and as the latest has them
-    /// once that time is past it.
+    /// latest.
+    ///
+    /// They match by ID: the later state has one the earlier hasn't. Once that time is past
+    /// the latest, they draw like the latest has them.
     #[test]
     fn the_others_draw_between_the_states_behind_the_latest() {
         let mut world = World::seeded(1);
@@ -1058,7 +1118,7 @@ mod tests {
             client.arrived = Some(Instant::now().checked_sub(ago).expect("an instant"));
             client
         };
-        // 11 ticks on: halfway from the state after tick 10 to the one after 12, plus the time
+        // 11 ticks on: halfway from the state after tick 10 to the one after 12. Plus the time
         // since the latest came, under 3 ms.
         let mut between = client(Duration::ZERO);
         let drawn = between.interpolate(Tick::DT);
@@ -1071,7 +1131,9 @@ mod tests {
     }
 
     /// A correction takes the client's world back to the server's latest state, keeping the
-    /// navmesh: no state holds it, so the copy keeps its own up to date, and no tick after bakes it
+    /// navmesh.
+    ///
+    /// No state holds the navmesh, so the copy keeps its own up to date. No tick after bakes it
     /// again.
     #[test]
     fn a_correction_keeps_the_navmesh() {

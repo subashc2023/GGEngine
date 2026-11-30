@@ -1,5 +1,6 @@
-//! Textures shaders sample, games' and the engine's white one. A handle is its place in the
-//! bindless set, so shader parameters carry it as is.
+//! Textures shaders sample: games' textures and the engine's white one.
+//!
+//! A handle is its place in the bindless set, so shader parameters carry it as is.
 
 use std::array;
 use std::borrow::Cow;
@@ -28,85 +29,110 @@ impl Texture {
     }
 }
 
-/// Whether a texture has smaller mip levels (sampled where it's drawn smaller, rather than
-/// shimmering), and how a frame makes them as it copies it to the GPU.
+/// Whether a texture has smaller mip levels, and how a frame makes them as it copies the texture
+/// to the GPU.
+///
+/// Smaller levels are sampled where the texture is drawn smaller, rather than shimmering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mipmaps {
-    /// One level, as sprites' textures have: a sheet's cells would mix in smaller ones.
+    /// One level, like sprites' textures: a sheet's cells would mix in smaller levels.
     None,
-    /// Each level averages the last's colors in linear space, and its alpha: for textures whose
-    /// alpha nothing reads, as an opaque material's, whose transparent pixels' colors still show.
+    /// Each level averages the last level's colors in linear space, and its alpha.
+    ///
+    /// It suits textures whose alpha nothing reads, like an opaque material's. Such a texture's
+    /// transparent pixels' colors still show.
     Averaged,
-    /// Each level averages the last's colors weighted by alpha, so transparent pixels' colors don't
-    /// bleed, and its alpha: for textures whose alpha is coverage, as masked or blended materials'.
+    /// Each level averages the last level's colors weighted by alpha, and its alpha.
+    ///
+    /// The weighting keeps transparent pixels' colors from bleeding. It suits textures whose alpha
+    /// is coverage, like masked or blended materials'.
     AlphaWeighted,
-    /// As `AlphaWeighted`, with each level's alpha scaled so the share of its texels at or above
-    /// `cutoff` (an alpha byte) comes nearest the first level's: for a masked material's colors,
-    /// whose thin parts would otherwise fall under the cutoff and vanish at a distance.
+    /// Like `AlphaWeighted`, with each level's alpha scaled.
+    ///
+    /// The scale brings the share of the level's texels at or above `cutoff` (an alpha byte)
+    /// nearest the first level's. It suits a masked material's colors. Their thin parts would
+    /// otherwise fall under the cutoff and vanish at a distance.
     Coverage { cutoff: u8 },
 }
 
 /// What a texture's texels are.
 ///
-/// It is sRGB colors with [`Mipmaps`] (which converts to one) or with levels made; data, as a
-/// font's distance field, read as stored bytes from 0 to 1, one level; BC7 colors, as packages hold
-/// them; a material's map ([`Map`]) with its full chain, stored or compressed; or HDR colors, as a
-/// sky's, one level, stored or compressed.
+/// It is one of:
+///
+/// - sRGB colors with [`Mipmaps`] (which converts to one) or with levels made;
+/// - data, like a font's distance field, read as stored bytes from 0 to 1, one level;
+/// - BC7 colors, as packages hold them;
+/// - a material's map ([`Map`]) with its full chain, stored or compressed;
+/// - HDR colors, like a sky's, one level, stored or compressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Texels {
     Color(Mipmaps),
-    /// Colors as [`Color`](Self::Color)'s, with [`mip_sizes`]' full chain made already, each
-    /// level's RGBA8 rows after the last's, largest first, as [`add_mipmaps`] makes them (the
-    /// engine's loader, off the main thread). A frame makes none.
+    /// Colors like [`Color`](Self::Color)'s, with [`mip_sizes`]' full chain made already.
+    ///
+    /// Each level's RGBA8 rows follow the last's, largest first, as [`add_mipmaps`] makes them
+    /// (the engine's loader, off the main thread). A frame makes none.
     ColorLevels,
     Data,
     /// [`Color`](Self::Color)'s colors as BC7: 4 by 4 blocks of 16 bytes, rows top first, per
-    /// level, largest first; edge blocks cover a side that isn't a multiple of 4. One level, or if
-    /// `mipmapped` the cooker's full [`mip_sizes`] chain. A frame makes none.
+    /// level, largest first.
+    ///
+    /// Edge blocks cover a side that isn't a multiple of 4. There's one level, or if `mipmapped`,
+    /// the cooker's full [`mip_sizes`] chain. A frame makes none.
     Bc7 {
         mipmapped: bool,
     },
     /// A material's map, read as stored, each channel a byte from 0 to 1: its first level's RGBA8
-    /// rows. A frame makes the rest of the chain, each level averaging the last's values by area
+    /// rows.
+    ///
+    /// A frame makes the rest of the chain. Each level averages the last's values by area
     /// ([`add_map_mipmaps`]).
     Map(Map),
-    /// A map as [`Map`](Self::Map)'s, its full chain made already by the engine's loader, off the
-    /// main thread: a surface map's maybe widened by its normal map's spread
-    /// ([`widen_by_normals`]). A frame makes none.
+    /// A map like [`Map`](Self::Map)'s, with its full chain made already by the engine's loader,
+    /// off the main thread.
+    ///
+    /// A surface map's chain may be widened by its normal map's spread ([`widen_by_normals`]). A
+    /// frame makes none.
     MapLevels(Map),
-    /// A compressed map, blocks as [`Bc7`](Self::Bc7)'s: BC5 if `bc5` (a [`Map::Normal`]'s X and Y,
-    /// as the cooker makes them), else BC7 (the cooker's [`Map::Surface`], or any map in a model's
-    /// DDS). One level, or if `mipmapped` the full chain. A frame makes none.
+    /// A compressed map, with blocks like [`Bc7`](Self::Bc7)'s.
+    ///
+    /// It's BC5 if `bc5` (a [`Map::Normal`]'s X and Y, as the cooker makes them). Otherwise it's
+    /// BC7 (the cooker's [`Map::Surface`], or any map in a model's DDS). There's one level, or if
+    /// `mipmapped`, the full chain. A frame makes none.
     CompressedMap {
         map: Map,
         bc5: bool,
         mipmapped: bool,
     },
-    /// Linear HDR colors, as a `.hdr` image holds them: RGBA rows of 16-bit floats, 8 bytes a
-    /// texel, tightly packed, top row first, one level, read as they are.
+    /// Linear HDR colors, as a `.hdr` image holds them.
+    ///
+    /// They are RGBA rows of 16-bit floats, 8 bytes a texel, tightly packed, top row first, one
+    /// level, read as they are.
     Hdr,
-    /// HDR colors compressed as unsigned BC6H, as a game's package holds a sky: one level's 4 by 4
-    /// blocks of 16 bytes, laid out as [`Bc7`](Self::Bc7)'s, read as [`Hdr`](Self::Hdr)'s with
-    /// alpha 1.
+    /// HDR colors compressed as unsigned BC6H, as a game's package holds a sky.
+    ///
+    /// They are one level's 4 by 4 blocks of 16 bytes, laid out like [`Bc7`](Self::Bc7)'s. They
+    /// are read like [`Hdr`](Self::Hdr)'s, with alpha 1.
     Bc6h,
 }
 
-/// What a material's map holds, which picks its stand-in and how the cooker compresses it.
+/// What a material's map holds. It picks the map's stand-in and how the cooker compresses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Map {
-    /// A value per channel, as glTF's metallic-roughness map holds roughness in green and metallic
-    /// in blue, and its occlusion map occlusion in red. White stands in, leaving a material's
-    /// factors as they are. Compressed as BC7.
+    /// A value per channel, like glTF's metallic-roughness map holds roughness in green and
+    /// metallic in blue, and its occlusion map holds occlusion in red. White stands in, leaving a
+    /// material's factors as they are. Compressed as BC7.
     Surface,
-    /// A normal map: the tangent-space normal's X and Y in red and green, 0 to 1 for -1 to 1;
-    /// shaders make Z, ignoring blue. A flat normal stands in. The cooker compresses it as BC5,
-    /// which holds the two alone; a model's DDS image may hold it as BC7.
+    /// A normal map: the tangent-space normal's X and Y in red and green, 0 to 1 for -1 to 1.
+    ///
+    /// Shaders make Z and ignore blue. A flat normal stands in. The cooker compresses it as BC5,
+    /// which holds only the two. A model's DDS image may hold it as BC7.
     Normal,
 }
 
-/// What a texture's texels stand for, which replacements keep to, and so the stand-in its slot
-/// shows until its image arrives: white for colors and surface maps, zeros for data, a flat normal
-/// for normal maps.
+/// What a texture's texels stand for.
+///
+/// Replacements keep to it. It picks the stand-in the texture's slot shows until its image
+/// arrives: white for colors and surface maps, zeros for data, a flat normal for normal maps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Color,
@@ -133,8 +159,9 @@ impl Texels {
         }
     }
 
-    /// These texels once their levels are made from the first ([`add_levels`]): colors' and maps'
-    /// with levels; others as they are.
+    /// These texels once their levels are made from the first ([`add_levels`]).
+    ///
+    /// Colors' and maps' texels gain levels. Others stay as they are.
     pub fn with_levels(self) -> Self {
         match self {
             Self::Color(mipmaps) if mipmaps != Mipmaps::None => Self::ColorLevels,
@@ -166,8 +193,10 @@ impl Texels {
         }
     }
 
-    /// Bytes a `size` texture of these takes: the first level's RGBA8 for colors, data and maps a
-    /// frame makes levels for; every level's for those that come with them, compressed or HDR.
+    /// Bytes a `size` texture of these texels takes.
+    ///
+    /// For colors, data and maps a frame makes levels for, it's the first level's RGBA8. For texels
+    /// that come with their levels, compressed or HDR, it's every level's.
     fn bytes(self, size: [u32; 2]) -> u64 {
         match self {
             Self::Color(_) | Self::Data | Self::Map(_) => self.format().bytes(size, false),
@@ -183,9 +212,9 @@ impl Texels {
 
 /// The textures a renderer's shaders sample, the engine's white one first.
 ///
-/// Handles come at once; [`Uploads::take`](crate::Uploads::take) takes pixels for frames to stream
-/// within budget, slots showing stand-ins until then. Replacements and removals follow in order. A
-/// renderer samples one `Textures`' textures only.
+/// Handles come at once. [`Uploads::take`](crate::Uploads::take) takes pixels for frames to stream
+/// within budget, and slots show stand-ins until then. Replacements and removals follow in order. A
+/// renderer samples only one `Textures`' textures.
 pub struct Textures {
     /// Added, filled, replaced or removed since last taken, in order.
     pub(crate) changes: Vec<Change>,
@@ -226,17 +255,21 @@ pub(crate) struct Added {
 }
 
 impl Textures {
-    /// Adds a texture of `size` pixels from `pixels`: RGBA8 rows, tightly packed, top first, or for
-    /// compressed texels its levels' blocks ([`Texels::Bc7`]). Colors are sRGB with straight alpha,
-    /// sampled as linear; data and maps are read as stored. Levels are made as it streams if
-    /// `texels` say so, or come made ([`Texels::ColorLevels`]). A `Vec` is kept; borrowed pixels
-    /// are copied. Coordinates run from (0, 0) top left to (1, 1) bottom right; until streamed,
+    /// Adds a texture of `size` pixels from `pixels`.
+    ///
+    /// `pixels` are RGBA8 rows, tightly packed, top first. For compressed texels they are the
+    /// levels' blocks ([`Texels::Bc7`]). Colors are sRGB with straight alpha, sampled as linear.
+    /// Data and maps are read as stored. Levels are made as the texture streams if `texels` say so,
+    /// or come made ([`Texels::ColorLevels`]). A `Vec` is kept, and borrowed pixels are copied.
+    ///
+    /// Coordinates run from (0, 0) top left to (1, 1) bottom right. Until the texture streams,
     /// shaders sample its stand-in. `name` names it in errors and GPU captures. It's
     /// [`reserve`](Self::reserve), then [`fill`](Self::fill).
     ///
     /// Fails with `renderer.bad_texture` if a side is 0 or over 8,192 pixels (the most every Vulkan
-    /// 1.4 device takes) or `pixels` doesn't fill it exactly; with `renderer.too_many_textures`
-    /// past 61,440 textures, the white one included ([`room`](Self::room)).
+    /// 1.4 device takes), or if `pixels` doesn't fill it exactly. Fails with
+    /// `renderer.too_many_textures` past 61,440 textures, the white one included
+    /// ([`room`](Self::room)).
     pub fn add<'a>(
         &mut self,
         name: &str,
@@ -253,11 +286,13 @@ impl Textures {
     }
 
     /// Hands out a handle for a `size`-pixel texture of `texels` whose pixels come later through
-    /// [`fill`](Self::fill), as those decoded off the main thread do; its slot shows its stand-in
-    /// until then. `name` names it in errors and GPU captures.
+    /// [`fill`](Self::fill).
+    ///
+    /// Pixels decoded off the main thread come this way. The slot shows its stand-in until then.
+    /// `name` names it in errors and GPU captures.
     ///
     /// Fails with `renderer.bad_texture` if a side is 0 or over 8,192 pixels, and with
-    /// `renderer.too_many_textures` as [`add`](Self::add) does.
+    /// `renderer.too_many_textures` like [`add`](Self::add).
     pub fn reserve(
         &mut self,
         name: &str,
@@ -292,15 +327,17 @@ impl Textures {
         Ok(Texture { index })
     }
 
-    /// Fills `texture`, from [`reserve`](Self::reserve), with `pixels`, as [`add`](Self::add) takes
-    /// them for its reserved size and texels. A removed texture stays removed.
+    /// Fills `texture`, from [`reserve`](Self::reserve), with `pixels`.
+    ///
+    /// `pixels` are as [`add`](Self::add) takes them, for the reserved size and texels. A removed
+    /// texture stays removed.
     ///
     /// Fails with `renderer.bad_texture` if `pixels` doesn't fill it exactly, leaving it unfilled.
     ///
     /// # Panics
     ///
     /// - If `texture` isn't one of these textures (another `Textures`' handles can be past them).
-    /// - If it wasn't reserved, or is filled: another image goes through
+    /// - If it wasn't reserved, or is filled. Another image goes through
     ///   [`replace`](Self::replace).
     pub fn fill<'a>(&mut self, texture: Texture, pixels: impl Into<Cow<'a, [u8]>>) -> Result<()> {
         let Some(entry) = self.entries.get_mut(texture.index as usize) else {
@@ -329,17 +366,19 @@ impl Textures {
         Ok(())
     }
 
-    /// Replaces `texture`'s image, of any `size`, keeping its handle; `pixels` and `texels` as
-    /// [`add`](Self::add) takes them. Samplers see the old image until the new one streams. It also
-    /// replaces pixels still waiting, or fills a [reserved](Self::reserve) texture, so a later
-    /// [`fill`](Self::fill) panics. `name` names it in errors. A removed texture stays removed.
+    /// Replaces `texture`'s image, of any `size`, keeping its handle.
     ///
-    /// Fails with `renderer.bad_texture` as `add` does, leaving the texture as it was.
+    /// `pixels` and `texels` are as [`add`](Self::add) takes them. Samplers see the old image until
+    /// the new one streams. It also replaces pixels still waiting, or fills a
+    /// [reserved](Self::reserve) texture, so a later [`fill`](Self::fill) panics. `name` names it
+    /// in errors. A removed texture stays removed.
+    ///
+    /// Fails with `renderer.bad_texture` like `add`, leaving the texture as it was.
     ///
     /// # Panics
     ///
     /// - If `texture` isn't one of these textures (another `Textures`' handles can be past them).
-    /// - If `texels` change its kind, as data for colors or a normal map for a surface map.
+    /// - If `texels` change its kind, like data for colors or a normal map for a surface map.
     pub fn replace<'a>(
         &mut self,
         name: &str,
@@ -385,9 +424,11 @@ impl Textures {
         Ok(())
     }
 
-    /// Removes `texture`: from the frame taking the removal, its slot shows its stand-in for good,
-    /// as stale handles (in worlds or snapshots) may sample it. Unstreamed pixels are dropped; its
-    /// image goes once the GPU is done with it. Its handle is never reused; removing it again does
+    /// Removes `texture`.
+    ///
+    /// From the frame taking the removal, its slot shows its stand-in for good, because stale
+    /// handles (in worlds or snapshots) may sample it. Unstreamed pixels are dropped. Its image
+    /// goes once the GPU is done with it. Its handle is never reused. Removing it again does
     /// nothing.
     ///
     /// # Panics
@@ -485,12 +526,13 @@ fn check_pixels(name: &str, size: [u32; 2], pixels: &[u8], texels: Texels) -> Re
     Ok(())
 }
 
-/// Appends to `pixels` (a `size` texture's RGBA8, sRGB, straight alpha) the rest of its mip chain
-/// as `mipmaps` says, smallest last. Each level area-averages the last in linear space, as shaders
-/// filter. Levels stay floats until encoded, so each comes from the first's exact colors; the first
-/// stays bytes, as floats take four times the memory (16 MiB for a 2,048 by 2,048 texture's second
-/// level). The cooker makes levels with it before compressing; frames make them for textures it
-/// didn't.
+/// Appends to `pixels` the rest of its mip chain as `mipmaps` says, smallest last.
+///
+/// `pixels` is a `size` texture's RGBA8, sRGB, straight alpha. Each level area-averages the last in
+/// linear space, like shaders filter. Levels stay floats until encoded, so each comes from the
+/// first's exact colors. The first level stays bytes, because floats take four times the memory
+/// (16 MiB for a 2,048 by 2,048 texture's second level). The cooker makes levels with it before
+/// compressing. Frames make them for textures the cooker didn't.
 #[doc(hidden)]
 pub fn add_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2], mipmaps: Mipmaps) {
     let (weighted, cutoff) = match mipmaps {
@@ -515,7 +557,7 @@ pub fn add_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2], mipmaps: Mipmaps) {
         let covered = first.iter().filter(|texel| texel[3] >= cutoff).count();
         (cutoff, covered as f64 / first.len() as f64)
     });
-    // Levels stay unscaled, each made from the last's averages; only what's stored is scaled.
+    // Levels stay unscaled, each made from the last's averages. Only what's stored is scaled.
     let append = |pixels: &mut Vec<u8>, level: &[[f32; 4]]| {
         let scale = coverage.map_or(1.0, |(cutoff, coverage)| {
             coverage_scale(level, cutoff, coverage)
@@ -546,13 +588,15 @@ pub fn add_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2], mipmaps: Mipmaps) {
     }
 }
 
-/// As [`add_mipmaps`], for a `size` map's RGBA8, but averaging channels as stored, not decoded from
-/// sRGB, alpha alike. A normal map's averaged X and Y shorten the normal where those below differ,
-/// as filtering does; shaders make it whole again.
+/// Like [`add_mipmaps`], for a `size` map's RGBA8, but averaging channels as stored, not decoded
+/// from sRGB.
+///
+/// Alpha is averaged alike. A normal map's averaged X and Y shorten the normal where the normals
+/// below differ, as filtering does. Shaders make it whole again.
 #[doc(hidden)]
 pub fn add_map_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2]) {
     let _zone = gg_core::zone!();
-    // Channels written out, as arrays' `map` takes several times as long in debug builds.
+    // Channels written out, because arrays' `map` takes several times as long in debug builds.
     let append = |pixels: &mut Vec<u8>, level: &[[f32; 4]]| {
         let byte = |value: f32| (value * 255.0).round() as u8;
         for &[r, g, b, a] in level {
@@ -580,14 +624,15 @@ pub fn add_map_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2]) {
     }
 }
 
-/// Widens the roughness (green) of `pixels`, a `size` surface map's full chain as
-/// [`add_map_mipmaps`] makes it, by the spread of the normals under each texel. They're those of
-/// `normals`, a `normals_size` normal map's RGBA8 first level, X and Y times `normal_scale`, built
-/// as shaders build them. Returns false, changing nothing, unless the sizes have one aspect and are
-/// equal or a power of two apart.
+/// Widens the roughness (green) of `pixels` by the spread of the normals under each texel.
+///
+/// `pixels` is a `size` surface map's full chain, as [`add_map_mipmaps`] makes it. The normals are
+/// those of `normals`, a `normals_size` normal map's RGBA8 first level, with X and Y times
+/// `normal_scale`, built like shaders build them. Returns false, changing nothing, unless the sizes
+/// have one aspect and are equal or a power of two apart.
 ///
 /// The spread is the length r of the normals' mean (Toksvig). A von Mises-Fisher lobe of
-/// κ = (3r - r³) / (1 - r²) fits them, which adds 2 / κ to GGX's alpha squared (Neubelt and
+/// κ = (3r - r³) / (1 - r²) fits them. That lobe adds 2 / κ to GGX's alpha squared (Neubelt and
 /// Pettineo, "Crafting a Next-Gen Material Pipeline for The Order: 1886", 2013). So roughness g,
 /// alpha's square root, becomes (g⁴ + 2 / κ)^¼, at most 1. A texel over a single normal keeps its
 /// own.
@@ -603,7 +648,7 @@ pub fn widen_by_normals(
     normals_size: [u32; 2],
     normal_scale: f32,
 ) -> bool {
-    // Levels `larger` is above `[width, height]`, if a power of two times it.
+    // How many levels `larger` is above `[width, height]`, if `larger` is a power of two times it.
     let above = |[width, height]: [u32; 2], larger: [u32; 2]| {
         (0..u32::BITS)
             .find(|&up| [u64::from(width) << up, u64::from(height) << up] == larger.map(u64::from))
@@ -623,7 +668,8 @@ pub fn widen_by_normals(
         at += bytes;
     }
     assert_eq!(pixels.len(), at, "a {size:?} map's full chain");
-    // Each X and Y byte pair's normal; a table, as building one per texel is slow in debug builds.
+    // Each X and Y byte pair's normal, in a table, because building one per texel is slow in debug
+    // builds.
     let built: Vec<[f32; 3]> = (0..=u16::MAX)
         .map(|bytes| {
             let [x, y] = bytes
@@ -645,7 +691,7 @@ pub fn widen_by_normals(
         let [x, y, z] = built[usize::from(u16::from_be_bytes([x, y]))];
         [x, y, z, 0.0]
     };
-    // Each level's mean normals, from the second: the first's texels each hold one.
+    // Each level's mean normals, from the second. The first level's texels each hold one normal.
     let mut sizes = mip_sizes(normals_size[0], normals_size[1]);
     let mut from = sizes.next().expect("a chain has its first level");
     let mut means = Vec::new();
@@ -671,8 +717,8 @@ pub fn widen_by_normals(
 /// ([`widen_by_normals`]).
 fn widened(roughness: u8, [x, y, z, _]: [f32; 4]) -> u8 {
     let r2 = (x * x + y * y + z * z).min(1.0);
-    // 2 / κ, infinite where they cancel. None for 1 - r² under 1e-6, rounding's error for normals
-    // all alike, well under the 1.5e-5 of two a byte apart.
+    // 2 / κ, infinite where the normals cancel. There's none for 1 - r² under 1e-6. That's
+    // rounding's error for normals all alike, well under the 1.5e-5 of two normals a byte apart.
     let spread = if 1.0 - r2 < 1e-6 {
         0.0
     } else {
@@ -683,9 +729,10 @@ fn widened(roughness: u8, [x, y, z, _]: [f32; 4]) -> u8 {
     (alpha2.sqrt().sqrt().min(1.0) * 255.0).round() as u8
 }
 
-/// Reserves `pixels`' RGBA8 for every level from one of `from` texels on, at once: growing level by
-/// level would double the first's room, a 4,096 by 4,096 texture's 64 MiB to 128, rather than the
-/// 85 its chain takes.
+/// Reserves `pixels`' RGBA8 for every level from one of `from` texels on, at once.
+///
+/// Growing level by level would double the first's room: a 4,096 by 4,096 texture's 64 MiB to 128,
+/// rather than the 85 its chain takes.
 fn reserve_levels(pixels: &mut Vec<u8>, [width, height]: [u32; 2]) {
     let levels = mip_sizes(width, height);
     pixels.reserve_exact(
@@ -695,9 +742,11 @@ fn reserve_levels(pixels: &mut Vec<u8>, [width, height]: [u32; 2]) {
     );
 }
 
-/// Appends to `pixels`, a `size` texture's RGBA8 of `texels`, the levels a frame would make: a
-/// color's by [`add_mipmaps`], a map's by [`add_map_mipmaps`], none for what comes with levels or
-/// has none. The pixels are then [`Texels::with_levels`]'.
+/// Appends to `pixels` the levels a frame would make.
+///
+/// `pixels` is a `size` texture's RGBA8 of `texels`. A color's levels come from [`add_mipmaps`] and
+/// a map's from [`add_map_mipmaps`]. Texels that come with levels, or have none, get none. The
+/// pixels are then [`Texels::with_levels`]'.
 #[doc(hidden)]
 pub fn add_levels(pixels: &mut Vec<u8>, size: [u32; 2], texels: Texels) {
     match texels {
@@ -713,10 +762,12 @@ pub fn add_levels(pixels: &mut Vec<u8>, size: [u32; 2], texels: Texels) {
     }
 }
 
-/// The next mip level, `to` texels, of a `from`-texel level whose `i`th texel is `texel(i)` (linear
-/// straight RGB, then alpha). Each texel area-averages those it covers, colors weighted by alpha if
-/// `weighted` (plainly if all are transparent). Loops are written out: through iterators, a 2,048
-/// by 2,048 texture's levels took seconds in debug builds.
+/// The next mip level, `to` texels, of a `from`-texel level whose `i`th texel is `texel(i)`.
+///
+/// A texel is linear straight RGB, then alpha. Each new texel area-averages those it covers. Colors
+/// are weighted by alpha if `weighted`, and averaged plainly if all are transparent. Loops are
+/// written out because, through iterators, a 2,048 by 2,048 texture's levels took seconds in debug
+/// builds.
 fn shrink(
     texel: impl Fn(usize) -> [f32; 4],
     [width, height]: [u32; 2],
@@ -756,17 +807,19 @@ fn shrink(
     level
 }
 
-/// The scale for `level`'s alphas that brings the share of its texels stored at or above `cutoff` (a
-/// byte, 1 or more) nearest `coverage`, nearest 1 among those that do. As Castaño's "Computing alpha
-/// mipmaps" (2010), by a histogram rather than a search. A texel stored as byte `t` unscaled is at
-/// least `t - 0.5` over 255, so scaling by `(cutoff - 0.5) / (t - 0.5)` stores every texel from `t`
-/// up at `cutoff` or more, and every one below under it.
+/// The scale for `level`'s alphas that brings the share of its texels stored at or above `cutoff`
+/// nearest `coverage`.
+///
+/// `cutoff` is a byte, 1 or more. Among the scales that do, it's the one nearest 1. It follows
+/// Castaño's "Computing alpha mipmaps" (2010), by a histogram rather than a search. A texel stored
+/// as byte `t` unscaled is at least `t - 0.5` over 255. So scaling by `(cutoff - 0.5) / (t - 0.5)`
+/// stores every texel from `t` up at `cutoff` or more, and every one below under it.
 fn coverage_scale(level: &[[f32; 4]], cutoff: u8, coverage: f64) -> f32 {
     let mut counts = [0; 256];
     for &[.., alpha] in level {
         counts[usize::from((alpha * 255.0).round() as u8)] += 1;
     }
-    // From `t`: the texels stored at `t` or more, up to 256's none.
+    // For each `t`, the texels stored at `t` or more. 256 has none.
     let mut from = [0_usize; 257];
     for t in (0..256).rev() {
         from[t] = from[t + 1] + counts[t];
@@ -780,8 +833,12 @@ fn coverage_scale(level: &[[f32; 4]], cutoff: u8, coverage: f64) -> f32 {
 }
 
 /// The texels along a side of `from` that the next level's texel `i` covers, with weights adding to
-/// 1, then how many there are. Even `from`: two halves. Odd `2m + 1`: the next level has `m`, each
-/// covering `from / m` texels, so three, the outer two in part. 1: one, as the next level is 1 too.
+/// 1, then how many there are.
+///
+/// - Even `from`: two halves.
+/// - Odd `2m + 1`: the next level has `m` texels, each covering `from / m` texels. So there are
+///   three, the outer two in part.
+/// - 1: one, because the next level is 1 too.
 fn taps(from: u32, i: u32) -> ([(usize, f32); 3], usize) {
     let at = 2 * i as usize;
     if from == 1 {
@@ -797,20 +854,23 @@ fn taps(from: u32, i: u32) -> ([(usize, f32); 3], usize) {
     }
 }
 
-/// Encodes linear channels, 0 to 1, as sRGB bytes, rounding as GPUs do to the byte nearest once
-/// encoded, without a power per channel.
+/// Encodes linear channels, 0 to 1, as sRGB bytes, without a power per channel.
+///
+/// It rounds like GPUs do, to the byte nearest once encoded.
 struct Encoder {
     /// The linear values where encoding rounds up to each byte from the one below, then NaN, which
-    /// none reach.
+    /// no value reaches.
     rounding: [f32; 256],
     /// The byte at the start of each [`STEPS`](Self::STEPS)th of the way from 0 to 1.
     below: [u8; Self::STEPS + 1],
 }
 
 impl Encoder {
-    /// How finely `below` divides 0 to 1: finer than bytes come at their closest, at 0 (12.92 ×
-    /// 255, about 3,295 over the way). So each step holds at most one rounding point, and one
-    /// comparison finds it, as a search of `rounding` would, without its mispredicting branches and
+    /// How finely `below` divides 0 to 1.
+    ///
+    /// The steps are finer than bytes come at their closest, at 0 (12.92 × 255, about 3,295 over
+    /// the way). So each step holds at most one rounding point, and one comparison finds it, like a
+    /// search of `rounding` would. The comparison avoids the search's mispredicting branches and is
     /// far faster in debug builds.
     const STEPS: usize = 4096;
 
@@ -985,9 +1045,10 @@ mod tests {
     }
 
     /// A reserved texture has its slot at once and its image once filled, checked as `add` checks.
+    ///
     /// Filling it twice, or after `add`, is a bug: replace instead. A removal follows earlier
-    /// changes once, however often; its handle isn't reused, and later pixels for it are checked,
-    /// then dropped.
+    /// changes once, however often it's made. Its handle isn't reused, and later pixels for it are
+    /// checked, then dropped.
     #[test]
     fn a_texture_reserved_is_filled_once_and_one_removed_stays_removed_in_order() {
         use Waiting::{Image, Removed, Slot};
@@ -1088,7 +1149,7 @@ mod tests {
     #[test]
     fn a_bc7_texture_is_filled_by_its_levels_blocks() {
         let mut textures = Textures::default();
-        // 13x5 texels are 4x2 blocks; its chain's 6x2, 3x1 and 1x1 levels a block or two each.
+        // 13x5 texels are 4x2 blocks. Its chain's 6x2, 3x1 and 1x1 levels take a block or two each.
         let (one, chain) = (
             Texels::Bc7 { mipmapped: false },
             Texels::Bc7 { mipmapped: true },
@@ -1138,8 +1199,10 @@ mod tests {
         let _ = textures.replace("n", normals, [1, 1], &[0; 4], surface);
     }
 
-    /// A map's levels average values as stored, a color's decoded from sRGB, so halfway between 0
-    /// and 255 is 128, not 188; and a map's texels say, once made, that its levels are there.
+    /// A map's levels average values as stored, and a color's average them decoded from sRGB.
+    ///
+    /// So halfway between 0 and 255 is 128, not 188. Once the levels are made, a map's texels say
+    /// that its levels are there.
     #[test]
     fn a_maps_levels_average_its_values_as_stored() {
         let pixels = [0, 0, 0, 0, 255, 255, 255, 255];
@@ -1166,7 +1229,7 @@ mod tests {
         };
         assert_eq!(normals.format(), TextureFormat::Bc5Unorm);
         assert_eq!(normals.bytes([5, 5]), 4 * 16, "four blocks");
-        // A normal map as a DDS image holds one, X, Y and Z, as BC7.
+        // A DDS image holds a normal map, X, Y and Z, as BC7.
         let bc7_normals = Texels::CompressedMap {
             map: Map::Normal,
             bc5: false,
@@ -1205,9 +1268,10 @@ mod tests {
         assert_eq!(levels(&row, [4, 1], Averaged), expected);
     }
 
-    /// Each byte's decoded value encodes as that byte. Encoding rounds up to each byte exactly
-    /// halfway from the byte below, as a search would, not a float before; past 1, below 0 or NaN
-    /// takes the nearest end.
+    /// Each byte's decoded value encodes as that byte.
+    ///
+    /// Encoding rounds up to each byte exactly halfway from the byte below, like a search would,
+    /// not a float before. Past 1, below 0 or NaN takes the nearest end.
     #[test]
     fn colors_encode_as_the_nearest_byte() {
         let encoder = Encoder::new();
@@ -1238,7 +1302,7 @@ mod tests {
     }
 
     /// A masked texture's levels keep its share of texels at the cutoff, as near as each level's
-    /// texels allow, where averaged alpha falls under it; colors are `AlphaWeighted`'s.
+    /// texels allow, where averaged alpha falls under it. Colors are `AlphaWeighted`'s.
     #[test]
     fn coverage_levels_keep_the_share_at_the_cutoff() {
         // Leaves: three texels in ten opaque, scattered by a hash (lowbias32).
@@ -1280,9 +1344,11 @@ mod tests {
         assert_eq!(kept_colors, plain_colors);
     }
 
-    /// A surface map's roughness widens by the spread of the normals under each texel: tilted ±30°
-    /// in a checker, 0.2 becomes 0.71, (0.2⁴ + 2 / κ)^¼ for r = cos 30°, where a texel covers both.
-    /// A flat normal map changes nothing, nor does one whose size doesn't pair.
+    /// A surface map's roughness widens by the spread of the normals under each texel.
+    ///
+    /// Under normals tilted ±30° in a checker, 0.2 becomes 0.71 where a texel covers both: (0.2⁴ +
+    /// 2 / κ)^¼ for r = cos 30°. A flat normal map changes nothing, nor does one whose size doesn't
+    /// pair.
     #[test]
     fn surface_levels_widen_by_their_normals_spread() {
         let surface = |roughness: u8| {

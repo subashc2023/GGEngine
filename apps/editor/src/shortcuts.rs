@@ -8,19 +8,21 @@ use crate::file::Item;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Does {
-    /// Chooses a File menu item, whichever panel has the keys ([`file::shortcut`]).
+    /// Chooses a File menu item, in any panel that has the keys ([`file::shortcut`]).
     ///
     /// [`file::shortcut`]: crate::file::shortcut
     File(Item),
     Tool(Tool),
     /// Flips Move's and Rotate's axes between the entity's own and the world's.
     FlipSpace,
-    /// Frames what's picked, as the Entities panel asks too.
+    /// Frames what's picked. The Entities panel asks for this too.
     Frame,
 }
 
-/// A shortcut. Its key is a position, whatever the layout calls it, as the engine's keys are.
-/// `command` is Ctrl, or Cmd on macOS.
+/// A shortcut.
+///
+/// Its key is a position, like the engine's keys, at any name the layout gives it. `command` is
+/// Ctrl, or Cmd on macOS.
 #[derive(Clone, Copy, Debug)]
 pub struct Shortcut {
     pub key: Key,
@@ -29,8 +31,10 @@ pub struct Shortcut {
     pub does: Does,
 }
 
-/// The editor's shortcuts. Save As's comes before Save's, as a File menu shortcut matches with
-/// Shift held too. The view's take no command key, leaving those to the menu.
+/// The editor's shortcuts.
+///
+/// Save As's shortcut comes before Save's, because a File menu shortcut matches with Shift held
+/// too. The view's shortcuts take no command key, which leaves those keys to the menu.
 pub const SHORTCUTS: [Shortcut; 10] = [
     file(Key::KeyS, true, Item::SaveAs),
     file(Key::KeyS, false, Item::Save),
@@ -44,9 +48,10 @@ pub const SHORTCUTS: [Shortcut; 10] = [
     view(Key::KeyF, Does::Frame),
 ];
 
-/// The keys of the Inspector's shortcuts with the command key, by position as [`SHORTCUTS`]' are:
-/// Duplicate's D, Undo's Z, and Redo's Shift+Z and Y. The Inspector acts on them in every mode, so
-/// in Play the game doesn't get them, as it doesn't the File menu's.
+/// The keys of the Inspector's shortcuts with the command key, by position like [`SHORTCUTS`]'.
+///
+/// They are Duplicate's D, Undo's Z, and Redo's Shift+Z and Y. The Inspector acts on them in every
+/// mode. So in Play the game doesn't get them, just like it doesn't get the File menu's.
 pub const INSPECTOR_KEYS: [Key; 3] = [Key::KeyD, Key::KeyZ, Key::KeyY];
 
 const fn file(key: Key, shift: bool, item: Item) -> Shortcut {
@@ -68,7 +73,7 @@ const fn view(key: Key, does: Does) -> Shortcut {
 }
 
 impl Shortcut {
-    /// As egui's, which the File menu matches and names in its labels.
+    /// The shortcut as egui's. The File menu matches egui's shortcuts and names them in its labels.
     pub fn egui(self) -> KeyboardShortcut {
         let mut modifiers = Modifiers::NONE;
         if self.command {

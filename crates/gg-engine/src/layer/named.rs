@@ -1,4 +1,4 @@
-//! Loading the assets text names, standing in for those that can't be, and naming them.
+//! Loading the assets that text names, standing in for those that can't load, and naming them.
 
 #[cfg(feature = "dev")]
 use std::collections::HashMap;
@@ -29,20 +29,24 @@ use crate::snapshot::{self, Again};
 use crate::{Model, Prefab, Shape};
 
 impl Context {
-    /// Loads each texture, model, font and prefab `names` names, as
-    /// [`add_texture`](Self::add_texture), [`add_model`](Self::add_model),
-    /// [`add_font`](Self::add_font) and [`add_prefab`](Self::add_prefab) load a file. Skips those
-    /// loaded; one removed loads anew ([`remove_texture`](Self::remove_texture)). Runs where a
-    /// scene, the tool API, or a recorded or lockstep peer's command or edit names an asset,
-    /// before the text is read (ARCHITECTURE.md's Project state). A model's image loads with its
-    /// model. A name finds its file inside the asset root ([`asset_path`](Self::asset_path)). In a
-    /// run that follows another, the asset takes the name its text gave, and its file is found by
-    /// the names it was given first.
+    /// Loads each texture, model, font and prefab that `names` names.
     ///
-    /// One that can't load stands in if `stand_in`, as in a run that follows another, so its
-    /// texts read as that run's did: a texture of magenta and black squares, a model of no nodes,
-    /// or a font that draws in the engine's, warning `asset.stand_in` with why. Otherwise it stays
-    /// unloaded, and the refusal of what names it says why ([`Assets::not_found`]).
+    /// Each loads like a file given to [`add_texture`](Self::add_texture),
+    /// [`add_model`](Self::add_model), [`add_font`](Self::add_font) and
+    /// [`add_prefab`](Self::add_prefab). It skips assets already loaded. A removed one loads anew
+    /// ([`remove_texture`](Self::remove_texture)).
+    ///
+    /// It runs before the text is read, wherever a scene, the tool API, or a recorded or lockstep
+    /// peer's command or edit names an asset (ARCHITECTURE.md's Project state). A model's image
+    /// loads with its model. A name finds its file inside the asset root
+    /// ([`asset_path`](Self::asset_path)). In a run that follows another, the asset takes the name
+    /// its text gave. Its file is found by the names it was given first.
+    ///
+    /// An asset that can't load stands in if `stand_in` is set, as in a run that follows another,
+    /// so its texts read as that run's did. The stand-in is a texture of magenta and black
+    /// squares, a model of no nodes, or a font that draws in the engine's. It warns
+    /// `asset.stand_in` with why. Otherwise the asset stays unloaded, and the refusal of what
+    /// names it says why ([`Assets::not_found`]).
     pub(crate) fn load_named<S: AsRef<str>>(
         &mut self,
         names: impl IntoIterator<Item = Asset<S>>,
@@ -89,11 +93,13 @@ impl Context {
         }
     }
 
-    /// Like [`load_named`](Self::load_named), for the texture text names `name`; a model's image
-    /// loads its model if needed. Gives the path from the asset root its name led to, if any.
+    /// Like [`load_named`](Self::load_named), for the texture that text names `name`.
     ///
-    /// Fails like [`asset_path`](Self::asset_path) and [`add_texture`](Self::add_texture); for a
-    /// model's image, like [`load_model_named`](Self::load_model_named), and with
+    /// A model's image loads its model if needed. Gives the path from the asset root that its name
+    /// led to, if any.
+    ///
+    /// Fails like [`asset_path`](Self::asset_path) and [`add_texture`](Self::add_texture). For a
+    /// model's image, it fails like [`load_model_named`](Self::load_model_named), and with
     /// `asset.model_image` for an image the model lacks.
     fn load_texture_named(&mut self, name: &str, stand_in: bool) -> (Option<Arc<str>>, Result<()>) {
         if let Some((model, image)) = name.rsplit_once('#')
@@ -104,7 +110,8 @@ impl Context {
                 Some(_) => Ok(()),
                 None => self.load_model_named(model, stand_in).1,
             };
-            // By the model's own name, as another path to its file may name it.
+            // Look the image up by the model's own name, because another path to its file may name
+            // the model.
             let found = loaded.and_then(|()| {
                 let loaded = self.assets.live_model(model).expect("loaded");
                 let named = format!("{}#{image}", self.assets.model_name(loaded));
@@ -132,15 +139,16 @@ impl Context {
         }
     }
 
-    /// Like [`load_named`](Self::load_named), for the model text names `name`; a file loaded
-    /// already takes the names alone ([`load_path`](Self::load_path)). Gives the path from the
-    /// asset root its name led to, if any.
+    /// Like [`load_named`](Self::load_named), for the model that text names `name`.
     ///
-    /// A `gg:` name is a [`Shape`]'s, which every run makes alike, so no file or given name is
+    /// A file loaded already only takes the names ([`load_path`](Self::load_path)). Gives the path
+    /// from the asset root that its name led to, if any.
+    ///
+    /// A `gg:` name is a [`Shape`]'s. Every run makes a shape alike, so no file or given name is
     /// looked for.
     ///
-    /// Fails like [`asset_path`](Self::asset_path) and [`add_model`](Self::add_model), with
-    /// `asset.outside_root` for a file outside the root, as through `..` or a link, and with
+    /// Fails like [`asset_path`](Self::asset_path) and [`add_model`](Self::add_model). Also fails
+    /// with `asset.outside_root` for a file outside the root, as through `..` or a link, and with
     /// `asset.unknown_shape` for a `gg:` name that isn't a shape's.
     fn load_model_named(&mut self, name: &str, stand_in: bool) -> (Option<Arc<str>>, Result<()>) {
         if let Some(shape) = Shape::named(name) {
@@ -221,24 +229,24 @@ impl Context {
         (Some(path), loaded)
     }
 
-    /// Takes again what the snapshot's run noted past the notes this run's layers made alike as
-    /// they loaded. `lines` are the snapshot's `asset` lines in order ([`Snapshot::added`]). A
-    /// restored run, or a lockstep joiner given its host's world, does this before reading the
-    /// world, so its values find every asset they name and what's opaque comes back where the
-    /// assets line up with the snapshot's.
+    /// Replays the snapshot's asset notes that come after the notes this run's layers made alike.
     ///
-    /// It loads each texture, model, font and prefab a line gives the path of that none loaded
-    /// has, as [`load_named`](Self::load_named) does with `stand_in`, in the order that run loaded
-    /// them, so a texture's index, which what's opaque holds, is what it was. A path outside the
-    /// root, which only a layer gives, stands in.
+    /// This run's layers made their notes as they loaded. `lines` are the snapshot's `asset` lines
+    /// in order ([`Snapshot::added`]). A restored run, or a lockstep joiner given its host's world,
+    /// does this before reading the world. Then its values find every asset they name, and what's
+    /// opaque comes back where the assets line up with the snapshot's.
     ///
-    /// It adds again each shader and mesh the engine added when first asked for, and notes it,
-    /// where that run noted it ([`note_engine`](Self::note_engine)): that run's frames added it,
-    /// which this run hasn't drawn yet, shifting the indices of what came after it.
-    ///
-    /// It removes again what that run removed: a texture, model or mesh by its line's index,
-    /// while this run's notes are the snapshot's up to that line. A texture or model goes only if
-    /// the one at its index loaded from the line's path and isn't removed already.
+    /// - It loads each texture, model, font and prefab whose path a line gives and that no loaded
+    ///   asset has. It loads like [`load_named`](Self::load_named) with `stand_in`, in the order
+    ///   that run loaded them. So a texture's index, which what's opaque holds, is what it was. A
+    ///   path outside the root, which only a layer gives, stands in.
+    /// - It adds again each shader and mesh the engine added when first asked for, and notes it
+    ///   where that run noted it ([`note_engine`](Self::note_engine)). That run's frames added it,
+    ///   and this run hasn't drawn those frames yet. The addition shifts the indices of what came
+    ///   after it.
+    /// - It removes again what that run removed: a texture, model or mesh by its line's index. It
+    ///   does so only while this run's notes are the snapshot's up to that line. A texture or model
+    ///   goes only if the one at its index loaded from the line's path and isn't removed already.
     pub(crate) fn load_restored(&mut self, lines: &[String]) {
         let ours = self.assets.added();
         let common = (lines.iter().zip(ours))
@@ -255,8 +263,8 @@ impl Context {
                     } else {
                         self.shaders.add_engine(name)
                     };
-                    // Noted alone, once, as `note_engine` noted it: another this run's layers
-                    // added as they loaded has its own line next.
+                    // Note it on its own and once, like `note_engine` noted it. Another one that
+                    // this run's layers added as they loaded has its own line next.
                     let noted = self.assets.added().iter().any(|note| **note == **line);
                     if added == Some(index) && !noted {
                         self.add_assets(|assets| assets.note(line.clone()));
@@ -300,27 +308,28 @@ impl Context {
         }
     }
 
-    /// Like [`load_named`](Self::load_named), for each unloaded asset scene `text` names, and in
-    /// turn those its prefabs name; stands in for what can't load in a run that follows another.
-    /// Returns the names still missing.
+    /// Like [`load_named`](Self::load_named), for each unloaded asset that scene `text` names.
     ///
-    /// Fails, loading nothing, like [`World::load_scene`] but for those.
+    /// It also loads, in turn, the assets its prefabs name. In a run that follows another, it
+    /// stands in for what can't load. Returns the names still missing.
+    ///
+    /// Fails, loading nothing, like [`World::load_scene`] except for those.
     pub(crate) fn load_scene_assets(&mut self, text: &str) -> Result<Vec<String>> {
         self.load_scene_assets_as(text, self.follows)
     }
 
-    /// Like [`load_scene_assets`](Self::load_scene_assets), standing in if `stand_in`, whatever
-    /// run this is.
+    /// Like [`load_scene_assets`](Self::load_scene_assets), standing in if `stand_in` is set, in
+    /// any run.
     pub(super) fn load_scene_assets_as(
         &mut self,
         text: &str,
         stand_in: bool,
     ) -> Result<Vec<String>> {
-        // `ping` says so, so `gg run` gives the load longer than a hang.
+        // `ping` reports the load, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
         let mut missing = Vec::new();
-        // Again while a prefab loads, whose text may name more; each pass loads one more at least.
+        // Loop while a prefab loads, because its text may name more. Each pass loads at least one.
         loop {
             let names = self.world.scene_assets(text)?;
             self.load_named(names.iter().map(Asset::as_deref), stand_in);
@@ -340,9 +349,11 @@ impl Context {
         }
     }
 
-    /// Like [`load_named`](Self::load_named), standing in for what can't load, for each unloaded
-    /// asset `text` names. `text` is a value from a recording or lockstep peer, naming assets as
-    /// the run that wrote it did.
+    /// Like [`load_named`](Self::load_named) for each unloaded asset `text` names, standing in for
+    /// what can't load.
+    ///
+    /// `text` is a value from a recording or lockstep peer. It names assets as the run that wrote
+    /// it did.
     pub(crate) fn load_followed(&mut self, text: &Text) {
         let mut names = Vec::new();
         text.assets(&mut names);
@@ -351,23 +362,25 @@ impl Context {
         }
     }
 
-    /// The path from the asset root of the file whose texture, model or font (`kind`) text names
-    /// `name`, as [`load_named`](Self::load_named) loads it:
+    /// The path from the asset root of the file for the texture, model or font (`kind`) that text
+    /// names `name`.
+    ///
+    /// [`load_named`](Self::load_named) loads the file at this path. The path is, in order:
     ///
     /// - in a run that follows another, the path given that name ([`name_as`](Self::name_as));
     /// - in a package run, the asset whose ID it is there;
     /// - in a development build, the asset whose ID it is in the database;
     /// - else `name` itself, as a path.
     ///
-    /// A run that follows another and isn't to stand in, such as a lockstep joiner asked by the
-    /// tool API, finds only what it was given, so it names the asset as its host would.
+    /// Some runs follow another and aren't to stand in, such as a lockstep joiner asked by the
+    /// tool API. Such a run finds only what it was given, so it names the asset as its host would.
     ///
     /// Fails with:
     ///
     /// - `asset.not_given` for what such a run wasn't given;
     /// - `asset.unknown_id` for an ID no asset has this run, naming the file the project's fetch
-    ///   list gives it, if any ([`fetched`](Self::fetched)); or any ID in a build without `dev`
-    ///   that reads no package, as it reads no ID file;
+    ///   list gives it, if any ([`fetched`](Self::fetched)); or for any ID in a build without
+    ///   `dev` that reads no package, because that build reads no ID file;
     /// - `asset.outside_root` for an absolute path.
     pub(super) fn asset_path(&self, name: &str, kind: &str, stand_in: bool) -> Result<Arc<str>> {
         #[cfg(feature = "dev")]
@@ -435,10 +448,12 @@ impl Context {
         Ok(name.into())
     }
 
-    /// The path, from the project's directory, of the file the fetch list `fetch.ron` (gg-api's
-    /// `Fetch`) gives asset ID `id`: `gg fetch` fetches it, so a checkout lacks it until then.
-    /// `None` for a context that isn't a project's game, has no readable fetch list, or whose list
-    /// gives `id` no file. It reads the list each time, as only an error asks.
+    /// The path, from the project's directory, of the file that the fetch list gives asset ID `id`.
+    ///
+    /// The fetch list is `fetch.ron` (gg-api's `Fetch`). `gg fetch` fetches the file, so a
+    /// checkout lacks it until then. `None` for a context that isn't a project's game, has no
+    /// readable fetch list, or whose list gives `id` no file. It reads the list each time, because
+    /// only an error asks.
     #[cfg(feature = "dev")]
     fn fetched(&self, id: AssetId) -> Option<String> {
         let list = gg_api::Fetch::read(self.dev.project_dir.as_deref()?).ok()?;
@@ -446,9 +461,11 @@ impl Context {
         files.find(|file| file.id == Some(id)).map(|file| file.path)
     }
 
-    /// Loads the texture at `path` from the asset root, which text names `name`, as
-    /// [`add_texture`](Self::add_texture) does, also named `name` as a run that follows another
-    /// names it. A file loaded already takes the names alone, unnoted in [`Assets`]'s notes.
+    /// Loads the texture at `path` from the asset root, which text names `name`.
+    ///
+    /// It loads like [`add_texture`](Self::add_texture). The texture is also named `name`, like a
+    /// run that follows another names it. A file loaded already only takes the names, unnoted in
+    /// [`Assets`]'s notes.
     ///
     /// Fails like [`named_file`](Self::named_file) and `add_texture`.
     fn load_path(&mut self, name: &str, path: &str) -> Result<()> {
@@ -464,12 +481,13 @@ impl Context {
         Ok(())
     }
 
-    /// The file at `path` from the asset root, which text names `name`; a run that follows another
-    /// names its asset so from then on, as that run did.
+    /// The file at `path` from the asset root, which text names `name`.
+    ///
+    /// From then on, a run that follows another names the file's asset `name`, like that run did.
     ///
     /// Fails with `asset.outside_root` for a file outside the root, as through `..` or a link.
     pub(super) fn named_file(&mut self, name: &str, path: &str) -> Result<PathBuf> {
-        // Before anything can fail, so a stand-in is named so too.
+        // Name it before anything can fail, so a stand-in is named the same way.
         #[cfg(feature = "dev")]
         if let Some(given) = &mut self.dev.given
             && name != path
@@ -487,9 +505,10 @@ impl Context {
         Ok(file)
     }
 
-    /// Fails with `asset.outside_root` if `file`, which `path` names, resolves outside the asset
-    /// root (through `..` or a link), or in a package run, as written. One that doesn't resolve,
-    /// such as a missing file, doesn't fail.
+    /// Fails with `asset.outside_root` if `file`, which `path` names, is outside the asset root.
+    ///
+    /// The file is checked as resolved (through `..` or a link), or as written in a package run.
+    /// A file that doesn't resolve, such as a missing file, doesn't fail.
     pub(super) fn within_root(&self, path: &str, file: &Path) -> Result<()> {
         let within = self.root.as_deref().unwrap_or(Path::new("."));
         let outside = if self.reads_package() {
@@ -511,11 +530,13 @@ impl Context {
         Ok(())
     }
 
-    /// Has a stand-in, a texture of magenta and black squares, replace the texture text names
-    /// `name`, which couldn't load for `why` from `path` (from the asset root, if the name led to
-    /// one), warning `asset.stand_in`. It's named as the file would have been, else `name`. In a
-    /// run that reloads assets, the file's image replaces it once it loads, as after a checkout,
-    /// or that of the asset whose ID `name` is, once one has it.
+    /// Puts a stand-in in place of the texture that text names `name`, warning `asset.stand_in`.
+    ///
+    /// The stand-in is a texture of magenta and black squares. The texture couldn't load for `why`
+    /// from `path` (from the asset root, if the name led to one). The stand-in is named as the file
+    /// would have been, else `name`. In a run that reloads assets, the file's image replaces it
+    /// once the file loads, as after a checkout. Else the image of the asset whose ID `name` is
+    /// replaces it, once an asset has that ID.
     fn stand_in(&mut self, name: &str, path: Option<&str>, why: &Error) {
         // 8 pixels across and down, in squares of 4.
         let pixels: Vec<u8> = (0..64)
@@ -545,8 +566,8 @@ impl Context {
             }
             None => (name.into(), name.into(), None),
         };
-        // It gives way to its texture once its file comes, or an asset has its ID, but never to
-        // a file outside the asset root.
+        // The stand-in gives way to its texture once its file comes, or once an asset has its ID.
+        // It never gives way to a file outside the asset root.
         #[cfg(feature = "dev")]
         match &file {
             Some(_) if why.code() == "asset.outside_root" => {}
@@ -568,9 +589,11 @@ impl Context {
         );
     }
 
-    /// Like [`stand_in`](Self::stand_in), with a model of no nodes. What names it reads, though
-    /// its roots spawn nothing, and the world's hash parts from its run's where their nodes were.
-    /// It never gives way to its file: a run that follows another takes no later nodes.
+    /// Like [`stand_in`](Self::stand_in), with a model of no nodes.
+    ///
+    /// What names the model reads, though its roots spawn nothing. The world's hash parts from its
+    /// run's where their nodes were. The stand-in never gives way to its file, because a run that
+    /// follows another takes no later nodes.
     fn stand_in_model(&mut self, name: &str, path: Option<&str>, why: &Error) {
         let (path, named): (Arc<str>, Arc<str>) = match path {
             Some(path) => {
@@ -596,9 +619,11 @@ impl Context {
         );
     }
 
-    /// Like [`stand_in`](Self::stand_in), with a font that draws in the engine's. Its field is a
-    /// one-texel texture; in a run that reloads assets, its file's field replaces it once baked,
-    /// or that of the asset whose ID `name` is, once one has it.
+    /// Like [`stand_in`](Self::stand_in), with a font that draws in the engine's.
+    ///
+    /// Its field is a one-texel texture. In a run that reloads assets, its file's field replaces
+    /// it once baked. Else the field of the asset whose ID `name` is replaces it, once an asset
+    /// has that ID.
     fn stand_in_font(&mut self, name: &str, path: Option<&str>, why: &Error) {
         let field = (self.textures).add(
             &format!("{name} field"),
@@ -650,9 +675,11 @@ impl Context {
         );
     }
 
-    /// Like [`stand_in_model`](Self::stand_in_model), with a prefab whose instances are their
-    /// roots alone. What names it reads, though its instances spawn nothing. It never gives way to
-    /// its file: a run that follows another takes no later entities.
+    /// Like [`stand_in_model`](Self::stand_in_model), with a prefab whose instances are only their
+    /// roots.
+    ///
+    /// What names the prefab reads, though its instances spawn nothing. The stand-in never gives
+    /// way to its file, because a run that follows another takes no later entities.
     fn stand_in_prefab(&mut self, name: &str, path: Option<&str>, why: &Error) {
         let (path, named): (Arc<str>, Arc<str>) = match path {
             Some(path) => {
@@ -677,14 +704,15 @@ impl Context {
         );
     }
 
-    /// What names the texture or model loaded from `file`, which a layer gave as `path`, whose
-    /// path among assets is `named` ([`Assets`]); with `image`, its image at that index in the
-    /// model. In order:
+    /// The name of the texture or model loaded from `file`.
+    ///
+    /// A layer gave the file as `path`. Its path among assets is `named` ([`Assets`]). With
+    /// `image`, the name is of the image at that index in the model. The name is, in order:
     ///
     /// - in a development build, the name given its path, if the run is given names
     ///   ([`name_as`](Self::name_as));
     /// - else its ID ([`id_of`]), an image's index after the model's;
-    /// - else its path: a build without `dev` that reads no package names every one so.
+    /// - else its path. A build without `dev` that reads no package names every one by its path.
     ///
     /// [`id_of`]: Self::id_of
     pub(super) fn texture_name(
@@ -709,9 +737,11 @@ impl Context {
         }
     }
 
-    /// The ID of the asset at `path`, whose file is `file`: the package's in a package run; else
-    /// in a development build the asset database's ([`asset_id`](Self::asset_id)); else none, as a
-    /// build without `dev` reads no ID file.
+    /// The ID of the asset at `path`, whose file is `file`.
+    ///
+    /// In a package run, it's the package's ID. Else, in a development build, it's the asset
+    /// database's ([`asset_id`](Self::asset_id)). Else it's none, because a build without `dev`
+    /// reads no ID file.
     fn id_of(&self, path: &Path, file: Option<&Path>) -> Option<u64> {
         if let Some(package) = self.files.packaged() {
             return package.id(&self.files.within(path)?);
@@ -725,10 +755,12 @@ impl Context {
         }
     }
 
-    /// The texture loaded from `file`, which a layer gave as `path`, whose path among assets is
-    /// `named`, with its size, if one was and isn't removed. Found by file ([`Loaded`]); else, in
-    /// a development build, the one its ID names, loaded before a rename or move, and kept for
-    /// `file` too from then on, so an asset loads once whatever its file's called.
+    /// The texture loaded from `file`, with its size, if one was loaded and isn't removed.
+    ///
+    /// A layer gave the file as `path`. Its path among assets is `named`. The texture is found by
+    /// file ([`Loaded`]). Else, in a development build, it's the one its ID names, loaded before a
+    /// rename or move. That texture is kept for `file` too from then on, so an asset loads once at
+    /// any name of its file.
     pub(super) fn loaded_texture(
         &mut self,
         named: &str,
@@ -817,10 +849,11 @@ impl Context {
         Some(prefab)
     }
 
-    /// The ID the asset database holds for `file`, which a layer gave as `path`: by that path from
-    /// the root if it's inside it, as layers spell a path as its disk does; else by the path from
-    /// the root of the file the OS resolves it to, through `..`, a link or (where names ignore it)
-    /// case.
+    /// The ID the asset database holds for `file`, which a layer gave as `path`.
+    ///
+    /// The ID is found by `path` from the root, if `path` is inside the root, because layers spell
+    /// a path as its disk does. Else it's found by the path from the root of the file the OS
+    /// resolves `path` to: through `..`, a link or (where names ignore it) case.
     #[cfg(feature = "dev")]
     pub(super) fn asset_id(&self, path: &Path, file: Option<&Path>) -> Option<AssetId> {
         let root = self.root.as_deref()?;
@@ -833,18 +866,21 @@ impl Context {
         })
     }
 
-    /// Has the run name the textures its layers add as `names` (each a name and the path it
-    /// names) give their paths, and every other by its path, instead of the database's IDs,
-    /// renaming those added already. A replay names them as its recording's run did, and a
-    /// lockstep joiner as its host does, whose ID files its disk may not hold.
+    /// Has the run name its layers' textures by `names` instead of by the database's IDs.
+    ///
+    /// Each of `names` is a name and the path it names. A texture whose path `names` gives takes
+    /// that name, and every other takes its path. Textures added already are renamed. A replay
+    /// names them as its recording's run did. A lockstep joiner names them as its host does,
+    /// because its disk may not hold the host's ID files.
     #[cfg(feature = "dev")]
     pub(crate) fn name_as(&mut self, names: impl IntoIterator<Item = (Arc<str>, Arc<str>)>) {
         let given = names.into_iter().map(|(name, path)| (path, name)).collect();
         self.rename(given);
     }
 
-    /// Like [`name_as`](Self::name_as), but beside the names given already: a lockstep host names
-    /// the textures it adds after its joiner has joined.
+    /// Like [`name_as`](Self::name_as), but keeps the names given already.
+    ///
+    /// A lockstep host names this way the textures it adds after its joiner has joined.
     #[cfg(feature = "dev")]
     pub(crate) fn name_also(&mut self, names: impl IntoIterator<Item = (Arc<str>, Arc<str>)>) {
         let mut given = self.dev.given.take().unwrap_or_default();

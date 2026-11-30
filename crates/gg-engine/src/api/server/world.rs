@@ -1,4 +1,4 @@
-//! What the reads answer of the world and of the asset root.
+//! What the reads answer about the world and the asset root.
 
 use gg_api::asset::AssetKind;
 use gg_api::{AssetList, EntityList, Failure, Listed, ListedAsset, ListedOrphan, Touching};
@@ -13,8 +13,9 @@ use crate::ecs::Pose;
 use crate::{Context, Entity, EntityId, Name, PrefabRoot, World};
 use crate::{bounds, physics};
 
-/// An `assets` waiting for a look at the asset root (numbered by `Context::ask_assets`), and its
-/// page.
+/// An `assets` request and its page, waiting for a look at the asset root.
+///
+/// `Context::ask_assets` numbers the look.
 pub(super) struct Listing {
     pub(super) reply: Reply,
     pub(super) look: u64,
@@ -31,7 +32,7 @@ pub(super) enum Subject {
 }
 
 impl Subject {
-    /// Text that parses as an ID is one; any other is a name.
+    /// Treats text that parses as an ID as an ID, and any other text as a name.
     pub(super) fn of(text: &str) -> Self {
         text.parse()
             .map_or_else(|_| Self::Name(text.to_owned()), Self::Id)
@@ -39,8 +40,8 @@ impl Subject {
 
     /// The ID, or the ID of the one entity with the name.
     ///
-    /// Fails with `ecs.no_entity` for a name none has, and `ecs.ambiguous_name`, listing their
-    /// IDs, for a name several have.
+    /// Fails with `ecs.no_entity` for a name no entity has. Fails with `ecs.ambiguous_name` for a
+    /// name several entities have, listing their IDs.
     pub(super) fn resolve(&self, world: &World) -> Result<EntityId, Error> {
         let name = match self {
             Self::Id(id) => return Ok(*id),
@@ -68,12 +69,13 @@ impl Subject {
     }
 }
 
-/// The page of `world`'s entities `entities` asks for, with each one's values of `fields`, each a
-/// component type and a path.
+/// Lists the page of `world`'s entities that `entities` asks for.
 ///
-/// Fails with `reflect.unknown_type` for a type, `with`'s or a field's, that no component has;
-/// and as [`World::get_field`] does for a field's path, but for a component an entity lacks,
-/// which leaves the field out.
+/// Each entity carries its values of `fields`. Each field is a component type and a path.
+///
+/// Fails with `reflect.unknown_type` for a type that no component has, `with`'s or a field's.
+/// Fails like [`World::get_field`] for a field's path, except for a component an entity lacks:
+/// that leaves the field out.
 pub(super) fn list(
     world: &World,
     with: Option<&str>,
@@ -83,7 +85,7 @@ pub(super) fn list(
 ) -> Result<String, Failure> {
     let about = |error: Error| failure(&error);
     let mut listing = world.entities(with).map_err(about)?;
-    // Checked before the page, which may hold no entity with the type.
+    // Checked before the page, because the page may hold no entity with the type.
     for (component, _) in fields {
         world.entities(Some(component)).map_err(about)?;
     }
@@ -116,11 +118,13 @@ pub(super) fn list(
     Ok(serde_json::to_string(&list).expect("a list serializes"))
 }
 
-/// The page of the assets under `cx`'s root that `assets` asks for, and the orphaned ID files, as
-/// the asset database holds them.
+/// Lists the page of the assets under `cx`'s root that `assets` asks for, and the orphaned ID
+/// files.
 ///
-/// Fails with `engine.no_root` for a game with no asset root, and with `asset.unlisted`, naming
-/// the root, if it couldn't be listed.
+/// Both come from the asset database.
+///
+/// Fails with `engine.no_root` for a game with no asset root. Fails with `asset.unlisted`, naming
+/// the root, if the root couldn't be listed.
 pub(super) fn assets(
     cx: &Context,
     kind: Option<AssetKind>,
@@ -169,7 +173,7 @@ pub(super) fn assets(
     Ok(serde_json::to_string(&list).expect("a list serializes"))
 }
 
-/// Living `entity` as `entities` lists it.
+/// The living `entity`, as `entities` lists it.
 pub(super) fn listed(world: &World, entity: Entity) -> Listed {
     let id = |entity| world.id(entity).map(|id| id.to_string());
     let parent = world.parent(entity).ok().flatten();
@@ -189,7 +193,9 @@ pub(super) fn listed(world: &World, entity: Entity) -> Listed {
     }
 }
 
-/// Entity `id` as `entity` answers it, its `bounds` and `box` from the extents `meshes` keeps.
+/// Entity `id` as `entity` answers it.
+///
+/// Its `bounds` and `box` come from the extents `meshes` keeps.
 pub(super) fn entity(world: &World, meshes: &Meshes, id: EntityId) -> Result<String, Failure> {
     let entity = found(world, id)?;
     let about = |error: Error| failure(&error);
@@ -227,7 +233,7 @@ pub(super) fn entity(world: &World, meshes: &Meshes, id: EntityId) -> Result<Str
         let value = world.get_field(entity, name, "").map_err(about)?;
         json::write(&mut out, &value, world);
     }
-    // The space its transform is in: its parent's pose.
+    // The entity's transform is in the space of its parent's pose.
     let space = match world.parent(entity).map_err(about)? {
         Some(parent) => world.pose(parent).map_err(about)?,
         None => Pose::IDENTITY,
@@ -260,7 +266,7 @@ pub(super) fn entity(world: &World, meshes: &Meshes, id: EntityId) -> Result<Str
     out.push_str(",\"touching\":");
     let touching: Vec<_> = touching.collect();
     out.push_str(&serde_json::to_string(&touching).expect("contacts serialize"));
-    // An instance whose prefab no longer loads gives none; its load warned.
+    // An instance whose prefab no longer loads gives no instance. Its load already warned.
     if let Some(instanced) = instanced(world, entity) {
         out.push_str(",\"instance\":");
         out.push_str(&serde_json::to_string(&instanced).expect("an instance serializes"));
@@ -270,7 +276,9 @@ pub(super) fn entity(world: &World, meshes: &Meshes, id: EntityId) -> Result<Str
 }
 
 /// What of the living `entity` differs from its prefab ([`World::overrides`]), as `entity` answers
-/// it; `None` for a non-instance, or one whose prefab no longer loads.
+/// it.
+///
+/// Returns `None` for a non-instance, or for an instance whose prefab no longer loads.
 pub(crate) fn instanced(world: &World, entity: Entity) -> Option<gg_api::Instanced> {
     let overrides = world.overrides(entity).ok()??;
     let assets = world.assets();

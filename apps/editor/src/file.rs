@@ -1,5 +1,7 @@
-//! The File menu's items and shortcuts, and what the editor shows for them over its UI: the prompt
-//! to save unsaved edits first, and a message saying why a scene couldn't be opened or saved.
+//! The File menu's items and shortcuts, and what the editor shows for them over its UI.
+//!
+//! Over the UI, the editor shows the prompt to save unsaved edits first, and a message saying why a
+//! scene couldn't be opened or saved.
 
 use gg_engine::egui::{self, Button, Id, KeyboardShortcut, Modal};
 
@@ -8,14 +10,14 @@ use crate::shortcuts::{Does, SHORTCUTS};
 /// The widest the prompt and a message get, in points, so a long error wraps.
 const WIDTH: f32 = 400.0;
 
-/// A File menu item, which its shortcut chooses too. Quit, below them, has none.
+/// A File menu item. Its shortcut chooses it too. Quit, below the items, has no shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     /// Empties the open scene, untitled until saved.
     New,
     /// Opens a picked scene in place of the open one.
     Open,
-    /// Saves the open scene to its file, or without one, as Save As.
+    /// Saves the open scene to its file. Without a file, it works like Save As.
     Save,
     /// Saves the open scene to a picked file, which becomes its file.
     SaveAs,
@@ -34,7 +36,7 @@ impl Item {
         }
     }
 
-    /// Its keys from [`SHORTCUTS`], as the menu names them.
+    /// The item's keys from [`SHORTCUTS`], as the menu names them.
     pub fn shortcut(self) -> KeyboardShortcut {
         let shortcut = SHORTCUTS
             .iter()
@@ -43,14 +45,13 @@ impl Item {
     }
 }
 
-/// The File menu item that the first shortcut pressed among `events`, a frame's egui input,
-/// chooses.
+/// The File menu item chosen by the first shortcut pressed among `events`, a frame's egui input.
 ///
-/// A shortcut's key is a position, whatever the layout calls it, so the view takes the same keys
-/// out of what the game gets. Takes out the shortcuts' presses and their repeats, which choose
-/// nothing, so one held down acts once.
+/// A shortcut's key is a position, whatever the layout calls it. So the view takes the same keys
+/// out of what the game gets. This takes out the shortcuts' presses and their repeats. Repeats
+/// choose nothing, so a shortcut held down acts once.
 pub fn shortcut(events: &mut Vec<egui::Event>) -> Option<Item> {
-    // The table's order matters: Save As's comes first.
+    // The table's order matters: Save As's shortcut comes first.
     let shortcuts = SHORTCUTS.iter().filter_map(|shortcut| match shortcut.does {
         Does::File(item) => Some(item),
         _ => None,
@@ -89,15 +90,16 @@ pub fn shortcut(events: &mut Vec<egui::Event>) -> Option<Item> {
 pub enum Choice {
     /// Save the open scene first, then go on.
     Save,
-    /// Go on, discarding its unsaved edits.
+    /// Go on, discarding the open scene's unsaved edits.
     DontSave,
     /// Go back, doing nothing.
     Cancel,
 }
 
-/// Shows the save-first prompt, `title` and `text`, blocking clicks to the UI. Its buttons: Save
-/// (if `saves`), Don't Save and Cancel, which Escape or a click outside also chooses. Returns this
-/// frame's choice.
+/// Shows the save-first prompt, `title` and `text`, blocking clicks to the UI.
+///
+/// Its buttons are Save (if `saves`), Don't Save and Cancel. Escape or a click outside also
+/// chooses Cancel. Returns this frame's choice.
 pub fn prompt(egui: &egui::Context, title: &str, text: &str, saves: bool) -> Option<Choice> {
     let shown = Modal::new(Id::unique("editor prompt")).show(egui, |ui| {
         ui.set_max_width(WIDTH);
@@ -131,8 +133,9 @@ pub struct Message {
 }
 
 impl Message {
-    /// Shows it, blocking clicks to the UI. Returns whether its OK, Escape or a click outside
-    /// dismissed it this frame.
+    /// Shows the message, blocking clicks to the UI.
+    ///
+    /// Returns whether its OK, Escape or a click outside dismissed it this frame.
     pub fn show(&self, egui: &egui::Context) -> bool {
         let shown = Modal::new(Id::unique("editor message")).show(egui, |ui| {
             ui.set_max_width(WIDTH);
@@ -161,9 +164,10 @@ mod tests {
         }
     }
 
-    /// Each File menu shortcut chooses its item, Ctrl+Shift+S Save As rather than Save, and is
-    /// taken from egui's input. A repeat chooses nothing and is taken too. Keys without the command
-    /// key, and other shortcuts, are left.
+    /// Each File menu shortcut chooses its item and is taken from egui's input.
+    ///
+    /// Ctrl+Shift+S chooses Save As rather than Save. A repeat chooses nothing and is taken too.
+    /// Keys without the command key, and other shortcuts, are left.
     #[test]
     fn the_shortcuts_choose_the_file_menus_items() {
         // The command key as egui-winit sends it: with Ctrl on Windows and Linux, Cmd on macOS.
@@ -183,7 +187,7 @@ mod tests {
                 assert_eq!(shortcut(&mut events), None, "{item:?} repeating");
                 assert_eq!(events, []);
             }
-            // S alone and with Shift, and the Inspector's Undo.
+            // S without modifiers and with Shift, and the Inspector's Undo.
             let others = vec![
                 pressed(egui::Key::S, Modifiers::NONE, false),
                 pressed(egui::Key::S, Modifiers::SHIFT, false),
@@ -195,8 +199,10 @@ mod tests {
         }
     }
 
-    /// A shortcut goes by its key's position: the key at S's chooses Save whatever the layout calls
-    /// it. The key a layout calls S elsewhere, as Colemak's at D's, chooses nothing and is left.
+    /// A shortcut goes by its key's position.
+    ///
+    /// The key at S's position chooses Save, whatever the layout calls it. A key the layout calls S
+    /// at another position, like Colemak's at D's, chooses nothing and is left.
     #[test]
     fn the_shortcuts_go_by_where_their_keys_are() {
         let command = Modifiers::CTRL.plus(Modifiers::COMMAND);
@@ -216,8 +222,9 @@ mod tests {
         assert_eq!(events, elsewhere);
     }
 
-    /// A message shows until Escape or a click outside dismisses it; the prompt until it's
-    /// answered, which those cancel.
+    /// A message shows until Escape or a click outside dismisses it.
+    ///
+    /// The prompt shows until it's answered. Escape and a click outside answer it with Cancel.
     #[test]
     fn a_message_and_the_prompt_show_until_theyre_dismissed() {
         let message = Message {
@@ -240,11 +247,11 @@ mod tests {
                     message.show(ui.ctx())
                 });
             });
-            // As the renderer would have.
+            // Like the renderer would.
             output.textures_delta.clear();
             shown.expect("shown")
         };
-        // A corner, outside them, which show in the middle.
+        // A corner is outside the message and the prompt, because they show in the middle.
         let corner = egui::pos2(4.0, 4.0);
         let click = |pressed| egui::Event::PointerButton {
             pos: corner,
@@ -257,7 +264,7 @@ mod tests {
         for prompting in [false, true] {
             for dismissal in [escape.clone(), outside.clone()] {
                 assert!(!frame(Vec::new(), prompting), "{dismissal:?}");
-                // A frame each, as egui gets them.
+                // One frame per event, like egui gets them.
                 let mut frames = dismissal.into_iter();
                 let dismissed = frames.any(|event| frame(vec![event], prompting));
                 assert!(dismissed, "prompting: {prompting}");

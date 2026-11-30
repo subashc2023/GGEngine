@@ -22,21 +22,29 @@ use crate::model;
 use crate::{Prefab, gltf};
 
 impl Context {
-    /// When the thread that rereads the layers' assets began a look before which each watched
-    /// file's change is in place, or warned why not ([`HotReload::looked_at`]); `None` in a run
+    /// When the reload thread began a look before which each watched file's change is in place.
+    ///
+    /// The reload thread rereads the layers' assets. A change it couldn't put in place warned why
+    /// not ([`HotReload::looked_at`]). `None` in a run
     /// without the thread, or before such a look.
     #[cfg(feature = "dev")]
     pub(crate) fn assets_looked(&self) -> Option<SystemTime> {
         self.dev.hot_reload.as_ref().and_then(HotReload::looked_at)
     }
 
-    /// As a frame starts, sends the reload thread the shaders added since, and puts each asset it
-    /// read again in place of the one loaded, under the same handle
+    /// Takes up the reload thread's rereads as a frame starts.
+    ///
+    /// It sends the reload thread the shaders added since. It puts each asset the thread read
+    /// again in place of the one loaded, under the same handle
     /// ([`reload_texture`](Self::reload_texture), [`reload_model`](Self::reload_model),
-    /// [`reload_font`](Self::reload_font)). The next frame handed off draws it; a sound's next
-    /// play plays it (`Sound reloaded`); music's next play crossfades to it (`Music reloaded`).
+    /// [`reload_font`](Self::reload_font)).
+    ///
+    /// - The next frame handed off draws a reloaded texture, model or font.
+    /// - A sound's next play plays the new sound (`Sound reloaded`).
+    /// - Music's next play crossfades to the new music (`Music reloaded`).
+    ///
     /// `recorded` says whether a recording follows the run. It allocates nothing once the shaders
-    /// are sent, unless something came back. Then notes when the thread began the look whose
+    /// are sent, unless something came back. Then it notes when the thread began the look whose
     /// rereads are all in place ([`assets_looked`](Self::assets_looked)).
     #[cfg(feature = "dev")]
     pub(crate) fn take_reloaded(&mut self, recorded: bool) {
@@ -44,7 +52,7 @@ impl Context {
             return;
         };
         hot_reload.watch_shaders(&self.shaders);
-        // Before taking, so all its look sent back is taken.
+        // Read this before taking, so everything that look sent back is taken.
         let seen = hot_reload.seen();
         while let Some(reloaded) = self.dev.hot_reload.as_ref().and_then(HotReload::take) {
             match reloaded {
@@ -92,11 +100,13 @@ impl Context {
         }
     }
 
-    /// Puts `bake`, `font` baked again from `path`, in place of what it drew, at whatever size,
-    /// logging `Font reloaded` (`font.reloaded`). A later add of its file, by whatever path, gives
-    /// the font, as for a stand-in whose file came. A stand-in keeps its place rather than take a
-    /// file outside the asset root, warning `asset.outside_root`. Text uses the new bake from the
-    /// next frame.
+    /// Puts `bake` in place of what `font` drew, at any size, logging `Font reloaded`
+    /// (`font.reloaded`).
+    ///
+    /// `bake` is `font` baked again from `path`. A later add of its file, by any path, gives the
+    /// font, as for a stand-in whose file came. A stand-in keeps its place rather than take a file
+    /// outside the asset root, warning `asset.outside_root`. Text uses the new bake from the next
+    /// frame.
     #[cfg(feature = "dev")]
     pub(super) fn reload_font(&mut self, font: Font, path: &Path, bake: font::Bake) {
         let named = assets::name_of(self.root.as_deref(), path);
@@ -140,12 +150,13 @@ impl Context {
         );
     }
 
-    /// Puts `image`, read again from `path`, in place of `texture`'s pixels, at whatever size,
-    /// logging `Texture reloaded` (`texture.reloaded`). A later add of its file, by whatever path,
-    /// gives the texture, as for a stand-in whose file came.
+    /// Puts `image`, read again from `path`, in place of `texture`'s pixels, at any size.
     ///
-    /// - A sprite sheet's texture keeps drawing as it did rather than take another size, which
-    ///   would move its sprites' cells: `asset.sheet_resized`.
+    /// It logs `Texture reloaded` (`texture.reloaded`). A later add of its file, by any path, gives
+    /// the texture, as for a stand-in whose file came.
+    ///
+    /// - A sprite sheet's texture keeps drawing as it did rather than take another size, because
+    ///   another size would move its sprites' cells: `asset.sheet_resized`.
     /// - A stand-in keeps its place rather than take a file outside the asset root (through `..`
     ///   or a link): `asset.outside_root`.
     /// - A texture removed since its file was read takes nothing.
@@ -195,7 +206,7 @@ impl Context {
             );
             return;
         }
-        // In place of its pixels, if they're still decoding, which a replacement fills.
+        // The replacement fills the texture, so drop its pixels if they're still decoding.
         self.loader.forget(texture);
         for (loaded, was) in self.loaded.textures.values_mut() {
             if *loaded == texture {
@@ -216,11 +227,15 @@ impl Context {
         );
     }
 
-    /// Puts `imported`, the model loaded from `file` read again from `path`, in place of what it
-    /// drew ([`model::reload`]), logging `Model reloaded` (`model.reloaded`). All of it is taken,
-    /// its roots' nodes fitted to its nodes ([`World::fit_nodes`]) in the world and the world as
-    /// edited, unless the run is `recorded`, in a lockstep session or follows another: those
-    /// worlds change only as their run did. There it takes meshes and images alone, warning
+    /// Puts `imported` in place of what the model drew ([`model::reload`]), logging
+    /// `Model reloaded` (`model.reloaded`).
+    ///
+    /// `imported` is the model loaded from `file`, read again from `path`. All of it is taken. Its
+    /// roots' nodes are fitted to its nodes ([`World::fit_model`]) in the world and the world as
+    /// edited.
+    ///
+    /// If the run is `recorded`, in a lockstep session or follows another, it only takes meshes and
+    /// images, because those worlds change only as their run did. Then it warns
     /// `asset.model_changed` of what stays as it was until the run starts again (nodes, materials,
     /// other counts).
     #[cfg(feature = "dev")]
@@ -251,7 +266,7 @@ impl Context {
                 return;
             }
         };
-        // In place of their pixels, if they're still decoding, which the images replaced fill.
+        // The replaced images fill these textures, so drop their pixels if they're still decoding.
         for &(image, _) in &self.loaded.made[model.index()].images[..replaced] {
             self.loader.forget(image);
         }
@@ -296,13 +311,16 @@ impl Context {
         );
     }
 
-    /// Puts `text`, `prefab`'s file read again from `path`, in place of what it held, and has
-    /// every instance, in the world and the world as edited, take what changed
-    /// ([`World::refit_prefab`]), logging `Prefab reloaded`. Where the run is `recorded`, in a
-    /// lockstep session or follows another, it keeps what it held, warning `asset.prefab_changed`.
-    /// What the text names is loaded first. Text that doesn't load into the world (an unknown
-    /// type, a prefab that links it) warns with its error's code, and the prefab and its
-    /// instances stay as they were.
+    /// Puts `text` in place of what `prefab` held, logging `Prefab reloaded`.
+    ///
+    /// `text` is `prefab`'s file read again from `path`. Every instance, in the world and the
+    /// world as edited, takes what changed ([`World::refit_prefab`]).
+    ///
+    /// - Where the run is `recorded`, in a lockstep session or follows another, the prefab keeps
+    ///   what it held, warning `asset.prefab_changed`.
+    /// - What the text names is loaded first.
+    /// - Text that doesn't load into the world (an unknown type, a prefab that links it) warns
+    ///   with its error's code. The prefab and its instances stay as they were.
     #[cfg(feature = "dev")]
     pub(super) fn reload_prefab(
         &mut self,
@@ -330,7 +348,7 @@ impl Context {
         }
         let _ = self.load_scene_assets(&text);
         let text: Arc<str> = text.into();
-        // Each world's found before either takes them, so that both take the text or neither does.
+        // Find each world's refits before either takes them, so both take the text or neither.
         let refits = self.world.refits(prefab, &text).and_then(|refits| {
             let edited = self.dev.edited.as_ref();
             let edited = edited.map(|edited| edited.world.refits(prefab, &text));
@@ -359,11 +377,13 @@ impl Context {
         );
     }
 
-    /// Puts `document`, UI file `file` read again from `path`, in place of what it held, every UI
-    /// of it taking its nodes ([`add_ui`](Self::add_ui)), logging `UI reloaded`, unless it holds
-    /// the same. What it names is loaded first; a font or texture that doesn't load warns with its
-    /// code, the UI staying as it was. A UI's state is the run's alone, so a recorded run or a
-    /// lockstep peer takes it too.
+    /// Puts `document` in place of what UI file `file` held, logging `UI reloaded`.
+    ///
+    /// `document` is the file read again from `path`. Every UI of the file takes its nodes
+    /// ([`add_ui`](Self::add_ui)). Nothing happens if the file already holds the same document.
+    /// What the document names is loaded first. A font or texture that doesn't load warns with its
+    /// code, and the UI stays as it was. A UI's state belongs only to the run, so a recorded run or
+    /// a lockstep peer takes the document too.
     #[cfg(feature = "dev")]
     fn reload_ui(&mut self, file: usize, path: &Path, mut document: game_ui::Document) {
         let named = assets::name_of(self.root.as_deref(), path);
@@ -438,9 +458,11 @@ impl Context {
         }
     }
 
-    /// Has the reload thread, if there is one, watch `texture`, loaded as `name` from `path` by a
-    /// read begun at `read_at`. It follows the file as it's renamed or moved
-    /// ([`followed`](Self::followed)), by its asset ID if `named` is one.
+    /// Has the reload thread, if there is one, watch `texture`.
+    ///
+    /// `texture` was loaded as `name` from `path` by a read begun at `read_at`. The thread follows
+    /// the file as it's renamed or moved ([`followed`](Self::followed)), by its asset ID if
+    /// `named` is one.
     #[cfg(feature = "dev")]
     pub(super) fn watch_texture(
         &mut self,
@@ -466,8 +488,10 @@ impl Context {
         }
     }
 
-    /// If `name` is an asset ID, has the reload thread, if there is one, put its file in place of
-    /// `texture`, the stand-in, once one has it.
+    /// Has the reload thread put the file of asset ID `name` in place of the stand-in `texture`.
+    ///
+    /// It does so only if `name` is an asset ID and there is a reload thread, once a file has
+    /// that ID.
     #[cfg(feature = "dev")]
     pub(super) fn watch_for(&mut self, texture: Texture, name: &str) {
         let id = name.parse::<AssetId>().ok().filter(|_| assets::is_id(name));
@@ -476,8 +500,9 @@ impl Context {
         }
     }
 
-    /// Like [`watch_texture`](Self::watch_texture), for the model loaded as `name` from `path`,
-    /// which resolved to `file`; the read at `read_at` read `files`.
+    /// Like [`watch_texture`](Self::watch_texture), for the model loaded as `name` from `path`.
+    ///
+    /// `path` resolved to `file`. The read at `read_at` read `files`.
     #[cfg(feature = "dev")]
     pub(super) fn watch_model(
         &mut self,
@@ -526,8 +551,8 @@ impl Context {
         }
     }
 
-    /// Like [`watch_texture`](Self::watch_texture), for `sound`, at its path: no asset ID names a
-    /// sound.
+    /// Like [`watch_texture`](Self::watch_texture), for `sound`, by its path only, because no asset
+    /// ID names a sound.
     #[cfg(feature = "dev")]
     pub(super) fn watch_sound(
         &mut self,
@@ -547,8 +572,8 @@ impl Context {
         }
     }
 
-    /// Like [`watch_texture`](Self::watch_texture), for `music`, at its path: no asset ID names
-    /// music.
+    /// Like [`watch_texture`](Self::watch_texture), for `music`, by its path only, because no asset
+    /// ID names music.
     #[cfg(feature = "dev")]
     pub(super) fn watch_music(
         &mut self,
@@ -568,8 +593,10 @@ impl Context {
         }
     }
 
-    /// If `name` is an asset ID, has the reload thread, if there is one, bake its file in place of
-    /// `font`, the stand-in, once one has it.
+    /// Has the reload thread bake the file of asset ID `name` in place of the stand-in `font`.
+    ///
+    /// It does so only if `name` is an asset ID and there is a reload thread, once a file has
+    /// that ID.
     #[cfg(feature = "dev")]
     pub(super) fn watch_font_for(&mut self, font: Font, name: &str) {
         let id = name.parse::<AssetId>().ok().filter(|_| assets::is_id(name));
@@ -578,10 +605,12 @@ impl Context {
         }
     }
 
-    /// What the reload thread follows the file at `path` by as it's renamed or moved
-    /// ([`HotReload::watch`]): its asset ID `id` if it has one, and its path from the asset root.
-    /// That path is the asset database's by that ID, else as `path` gives it, else as the OS
-    /// resolves it, so the database can give a new file an ID later. None outside the root.
+    /// What the reload thread follows the file at `path` by, as it's renamed or moved.
+    ///
+    /// See [`HotReload::watch`]. It's the file's asset ID `id`, if it has one, and its path from
+    /// the asset root. That path is the asset database's by that ID, else as `path` gives it, else
+    /// as the OS resolves it. So the database can give a new file an ID later. The path is none
+    /// outside the root.
     #[cfg(feature = "dev")]
     fn followed(&self, id: Option<AssetId>, path: &Path) -> (Option<AssetId>, Option<Arc<str>>) {
         let by_id = id

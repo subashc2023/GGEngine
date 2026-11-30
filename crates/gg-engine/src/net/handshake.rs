@@ -23,14 +23,18 @@ use crate::package::Files;
 /// How long a joiner waits between tries at connecting to its host.
 const RETRY: Duration = Duration::from_millis(250);
 
-/// How long a joiner waits between tries at finding its host at a relay, and a host before
-/// registering again at a relay it couldn't register at or lost.
+/// How long a joiner waits between tries at finding its host at a relay.
+///
+/// `REGISTER` is how long a host waits before registering again at a relay it couldn't register
+/// at or lost.
 const UNHOSTED: Duration = Duration::from_secs(1);
 const REGISTER: Duration = Duration::from_secs(5);
 
-/// What a hello names the run's build by, so a host or server refuses a run of another build,
-/// whose simulation may differ: the source its code is compiled from
-/// ([`App::source`](crate::App::source)) and the package it reads.
+/// What a hello names the run's build by.
+///
+/// It is the source the run's code is compiled from ([`App::source`](crate::App::source)) and the
+/// package it reads. A host or server refuses a run of another build, because its simulation may
+/// differ.
 #[derive(Clone, Default)]
 pub(crate) struct Build {
     pub(crate) source: Option<&'static str>,
@@ -39,11 +43,14 @@ pub(crate) struct Build {
 }
 
 impl Build {
-    /// The build as the hello names it. With a source: its digest and the package's
-    /// ([`Package::digest`](crate::package::Package::digest)), each 16 hex digits, `-` between, as
-    /// in `5c7cd8abeeed5f44-641dce7a72446a9c`; the package's is `-` for files read from the disk.
-    /// Without one: the executable's digest ([`executable`]), which builds of one source on other
-    /// OSes or machines don't share.
+    /// The build as the hello names it.
+    ///
+    /// - With a source: its digest and the package's
+    ///   ([`Package::digest`](crate::package::Package::digest)), each 16 hex digits, `-` between,
+    ///   as in `5c7cd8abeeed5f44-641dce7a72446a9c`. The package's is `-` for files read from the
+    ///   disk.
+    /// - Without one: the executable's digest ([`executable`]). Builds of one source on other OSes
+    ///   or machines don't share it.
     ///
     /// Fails with `net.build` if the package or the executable can't be read.
     pub(crate) fn name(&self) -> Result<String> {
@@ -64,17 +71,18 @@ impl Build {
     }
 }
 
-/// The digest of the run's executable, 16 hex digits, read once per process: the build of an app
-/// with no source ([`Build::name`]). Builds of one source differ across OSes and machines, as
-/// rustc writes source and debug-info paths into the executable.
+/// The digest of the run's executable, 16 hex digits, read once per process.
+///
+/// It is the build of an app with no source ([`Build::name`]). Builds of one source differ across
+/// OSes and machines, because rustc writes source and debug-info paths into the executable.
 ///
 /// Fails with `net.build` if the executable can't be read.
 pub(super) fn executable() -> Result<&'static str> {
     static BUILD: OnceLock<std::result::Result<String, String>> = OnceLock::new();
     let build = BUILD.get_or_init(|| {
         let _zone = gg_core::zone!();
-        // Linux's link to the executable reads even once its file is deleted, as a running one's
-        // can be.
+        // Linux's link to the executable reads even once its file is deleted. A running
+        // executable's file can be deleted.
         let path = if cfg!(target_os = "linux") {
             PathBuf::from("/proc/self/exe")
         } else {
@@ -92,8 +100,9 @@ pub(super) fn executable() -> Result<&'static str> {
     })
 }
 
-/// The engine as the hello names it: version, profile, and `dev` for a development build, which
-/// applies patches and scene files' saves other builds don't.
+/// The engine as the hello names it: version, profile, and `dev` for a development build.
+///
+/// A development build applies patches and scene files' saves, and other builds don't.
 pub(super) fn engine() -> String {
     let engine = crate::recording::engine();
     if cfg!(feature = "dev") {
@@ -111,7 +120,9 @@ pub(super) fn hello(protocol: &str, app: &str, build: &str, layers: &str, port: 
 }
 
 /// The packets' port of a [`hello`], `line`, if its protocol, app, engine, build and layers are
-/// `ours` (`who` speaks for them); else why it's refused.
+/// `ours`.
+///
+/// `who` speaks for `ours`. Otherwise returns why the hello is refused.
 pub(super) fn port_of(line: &str, ours: [&str; 5], who: &str) -> std::result::Result<u16, String> {
     let parts: Vec<&str> = line.split('\t').collect();
     let port = parts.get(6).and_then(|port| port.parse::<u16>().ok());
@@ -129,9 +140,11 @@ pub(super) fn port_of(line: &str, ours: [&str; 5], who: &str) -> std::result::Re
     }
 }
 
-/// Takes `what` where `at` says: listens at its address on one thread and registers at its relay
-/// ([`register`]) on another. Returns where connections come ([`Accepted`]), each through its
-/// handshake keyed by `code`, and the address listened at, which a test's port 0 picks.
+/// Takes `what` where `at` says.
+///
+/// Listens at its address on one thread, and registers at its relay ([`register`]) on another.
+/// Returns where connections come ([`Accepted`]), each through its handshake keyed by `code`. Also
+/// returns the address listened at, which a test's port 0 picks.
 ///
 /// Fails with `net.start` if it can't listen there or start either thread.
 pub(super) fn listen(
@@ -197,11 +210,12 @@ fn handshake_on_its_own(handshake: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// Registers the session's room at `relay`, for `what`, and takes each that comes for it, through
-/// its handshake on its own thread, into `shaken`, until the session `kept` holds is gone.
-/// Registers again [`REGISTER`] after the relay can't be reached, refuses the room (as while a
-/// host it lost holds it), or is lost, logging `net.relay` once each time. Notes in `heard` whether
-/// the room is registered, or why not.
+/// Registers the session's room at `relay`, for `what`, until the session `kept` holds is gone.
+///
+/// Takes each connection that comes for the room into `shaken`, through its handshake on its own
+/// thread. Registers again [`REGISTER`] after the relay can't be reached, refuses the room, or is
+/// lost. A relay refuses the room while a host it lost holds it. Logs `net.relay` once each time.
+/// Notes in `heard` whether the room is registered, or why not.
 fn register(
     relay: &str,
     what: &str,
@@ -256,7 +270,7 @@ fn register(
     }
 }
 
-/// Sleeps `time` in steps of 100 ms while `kept`'s session lasts; returns whether it does.
+/// Sleeps `time` in steps of 100 ms while `kept`'s session lasts. Returns whether it still lasts.
 fn sleep_while_kept(time: Duration, kept: &Weak<()>) -> bool {
     let wake = Instant::now() + time;
     while kept.strong_count() > 0 && Instant::now() < wake {
@@ -266,8 +280,9 @@ fn sleep_while_kept(time: Duration, kept: &Weak<()>) -> bool {
     kept.strong_count() > 0
 }
 
-/// What the relay last answered the thread that registers the room or comes for it, for the
-/// session's status ([`SessionPhase`]).
+/// What the relay last answered the thread that registers the room or comes for it.
+///
+/// The session's status reads it ([`SessionPhase`]).
 #[derive(Clone, Default)]
 pub(crate) struct Heard(Arc<Mutex<Answer>>);
 
@@ -297,8 +312,9 @@ pub(crate) enum Answer {
     Unreachable(Arc<str>),
 }
 
-/// What a joiner or client keeps while it looks for its host or server ([`connect`]): what tells
-/// its threads the session is gone, and what the relay last answered.
+/// What a joiner or client keeps while it looks for its host or server ([`connect`]).
+///
+/// It holds what tells its threads the session is gone, and what the relay last answered.
 #[derive(Default)]
 pub(crate) struct Looking {
     session: Arc<()>,
@@ -316,9 +332,11 @@ pub(super) fn resolve(address: &str) -> io::Result<SocketAddr> {
     })
 }
 
-/// The first IPv4 address of `addresses`, else the first. A relay listens on IPv4 by default and a
-/// link's socket follows its connection's family, so a host name with an IPv6 address too, which a
-/// resolver may list first, would otherwise reach none.
+/// The first IPv4 address of `addresses`, else the first.
+///
+/// A relay listens on IPv4 by default, and a link's socket follows its connection's family. A host
+/// name may have an IPv6 address too, and a resolver may list it first. Without this, such a name
+/// would reach no relay.
 pub(super) fn preferred(addresses: &[SocketAddr]) -> Option<SocketAddr> {
     let v4 = addresses.iter().find(|address| address.is_ipv4());
     v4.or(addresses.first()).copied()
@@ -339,10 +357,11 @@ pub(super) struct Relayed {
     pub(super) token: Token,
 }
 
-/// The connections a host or server accepts ([`listen`]), each once its handshake has ended. Each
-/// runs on its own thread, so a slow connection holds neither the main thread, nor another
-/// connection, nor a joiner's place before it has shown it holds the code. Also tells the
-/// accepting thread the session is gone; it ends as the next connection comes.
+/// The connections a host or server accepts ([`listen`]), each once its handshake has ended.
+///
+/// Each handshake runs on its own thread. So a slow connection holds neither the main thread, nor
+/// another connection, nor a joiner's place before it has shown it holds the code. This also tells
+/// the accepting thread the session is gone. That thread ends as the next connection comes.
 pub(super) struct Accepted {
     handshaken: Receiver<Handshaken>,
     /// What the relay last answered the thread that registers the session's room, if any.
@@ -356,9 +375,11 @@ impl Accepted {
     }
 }
 
-/// Runs [`secure::handshake`] on `stream`, keyed by `code`, as the end that made the connection or,
-/// if `accepted`, took it, waiting at most [`HELLO`] for the other's part. Returns the stream with
-/// its keys, and where it's `relayed`.
+/// Runs [`secure::handshake`] on `stream`, keyed by `code`.
+///
+/// It runs as the end that made the connection, or, if `accepted`, the end that took it. It waits
+/// at most [`HELLO`] for the other's part. Returns the stream with its keys, and where it's
+/// `relayed`.
 fn shake(
     mut stream: TcpStream,
     code: &Code,
@@ -382,12 +403,15 @@ fn shake(
     }
 }
 
-/// Connects to `what` where `toward` says, on its own thread, after `after`: to its address,
-/// retrying every [`RETRY`], or through its relay, coming for the room `code` gives, retrying every
-/// [`UNHOSTED`] until its host takes it ([`gg_relay::join`]). Each answer is noted in `looking`'s
-/// [`Heard`]; starting through a relay is logged, so a join's time reads from the log. Then runs
-/// the handshake ([`shake`]). Returns where the connection comes, with its keys, or why the
-/// handshake failed. The thread ends once `looking` is gone.
+/// Connects to `what` where `toward` says, on its own thread, after `after`.
+///
+/// - To its address: retries every [`RETRY`].
+/// - Through its relay: comes for the room `code` gives, and retries every [`UNHOSTED`] until its
+///   host takes it ([`gg_relay::join`]).
+///
+/// Each answer is noted in `looking`'s [`Heard`]. Starting through a relay is logged, so a join's
+/// time reads from the log. Then runs the handshake ([`shake`]). Returns where the connection
+/// comes, with its keys, or why the handshake failed. The thread ends once `looking` is gone.
 pub(super) fn connect(
     toward: Toward,
     what: &'static str,

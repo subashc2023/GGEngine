@@ -56,8 +56,10 @@ fn cut(cx: &mut Context) -> bool {
     handed_off(cx).cut
 }
 
-/// Where the look's grid draws: each cell in draws its cube's twelve edges, and each cell refused;
-/// without the grid, none.
+/// Where the look's grid draws.
+///
+/// Each cell that came in draws its cube's twelve edges, and so does each cell refused. Without
+/// the grid, no cell draws.
 #[cfg(feature = "dev")]
 #[test]
 fn the_cells_draw_where_the_look_s_grid_does() {
@@ -84,10 +86,11 @@ fn the_cells_draw_where_the_look_s_grid_does() {
     assert_eq!(lines(&mut cx), 3 * 12);
 }
 
-/// The frame's origin stays at the world's while the view is within 1,024 of it per axis; once
-/// past, the next frame's origin is the view rounded to a multiple of 1,024 per axis (the frame
-/// that went past keeps the old one). A non-finite view leaves it. A development build's look
-/// viewpoint moves it as a frame starts.
+/// The frame's origin stays at the world's while the view is within 1,024 of it per axis.
+///
+/// Once the view is past, the next frame's origin is the view rounded to a multiple of 1,024 per
+/// axis. The frame that went past keeps the old origin. A non-finite view leaves the origin as it
+/// is. A development build's look viewpoint moves the origin as a frame starts.
 #[test]
 fn the_origin_follows_the_view_a_step_of_1024_at_a_time() {
     let x = |x| DVec3::new(x, 0.0, 0.0);
@@ -140,8 +143,10 @@ fn the_origin_follows_the_view_a_step_of_1024_at_a_time() {
     }
 }
 
-/// The view is antialiased as a layer sets, over its world's environment's, and as the environment
-/// says once unset. World and hash stay as they were.
+/// The view is antialiased as a layer sets, over its world's environment's setting.
+///
+/// Once the layer's setting is unset, the view is antialiased as the environment says. World and
+/// hash stay as they were.
 #[test]
 fn a_layers_antialiasing_takes_the_environments_place() {
     let antialiased = |cx: &mut Context| handed_off(cx).antialiasing;
@@ -180,9 +185,10 @@ fn camera_at(x: f32, primary: bool) -> (Transform, Camera) {
     )
 }
 
-/// A projection that can't project (near plane 0, non-number field of view) would panic the render
-/// thread: the frame draws through the last good one, or the default, warning once
-/// (`engine.bad_projection`) until one can again.
+/// A projection that can't project draws through the last good projection, or the default.
+///
+/// Such a projection (near plane 0, non-number field of view) would panic the render thread. The
+/// frame warns once (`engine.bad_projection`) until a projection can project again.
 #[test]
 fn a_projection_that_cant_project_is_replaced_by_the_last_that_could_with_a_warning() {
     let logged = crate::testing::logged();
@@ -225,8 +231,8 @@ fn a_projection_that_cant_project_is_replaced_by_the_last_that_could_with_a_warn
     assert_eq!(seen(&mut cx).projection, good, "the last that could");
     assert_eq!(seen(&mut cx).projection, good);
     assert_eq!(warnings(), ["engine.bad_projection"], "once");
-    // A layer's viewpoint, set whole: its source has no good projection to fall back to, so it
-    // warns anew, as the camera does when the view returns to it.
+    // A layer's viewpoint, set whole. Its source has no good projection to fall back to, so it
+    // warns anew, like the camera does when the view returns to it.
     let flat = Viewpoint::default().projection;
     cx.set_viewpoint(Viewpoint {
         projection: Projection::Orthographic {
@@ -245,8 +251,8 @@ fn a_projection_that_cant_project_is_replaced_by_the_last_that_could_with_a_warn
     assert!(warnings().is_empty());
 }
 
-/// Non-finite fog set from code would turn the view black: the frame draws without it, with one
-/// warning (`engine.bad_fog`) for as long as it lasts.
+/// The frame draws without non-finite fog set from code, because that fog would turn the view
+/// black. It warns once (`engine.bad_fog`) for as long as the fog lasts.
 #[test]
 fn fog_that_isnt_finite_is_left_out_of_the_frame_with_a_warning() {
     let logged = crate::testing::logged();
@@ -286,8 +292,10 @@ impl Layer for Sends {
     }
 }
 
-/// A game UI takes mouse presses and wheel over its buttons and lists from the layers below the
-/// layer that sent them; releases go on. UI and context both say whether the cursor is over it.
+/// A game UI takes mouse presses and wheel over its buttons and lists from the layers below.
+///
+/// The layers below are those under the layer that sent the UI. Releases go on. UI and context
+/// both say whether the cursor is over the UI.
 #[test]
 fn a_game_ui_takes_the_mouse_over_what_it_draws_from_the_layers_below() {
     use crate::MouseButton;
@@ -344,7 +352,7 @@ fn a_game_ui_takes_the_mouse_over_what_it_draws_from_the_layers_below() {
     let handled = stack.event(&mut cx, &button(true));
     assert_eq!(handled, ControlFlow::Break(()), "a press over a button");
     assert!(!reached(), "a press over a button reaches the world");
-    // A release goes on, as the layers below let go of what they saw pressed.
+    // A release goes on, so the layers below let go of what they saw pressed.
     let _ = stack.event(&mut cx, &button(false));
     assert!(reached(), "a release goes on down");
     calls.borrow_mut().clear();
@@ -384,9 +392,13 @@ fn a_game_ui_takes_the_mouse_over_what_it_draws_from_the_layers_below() {
     assert!(reached(), "a UI without input takes no press");
 }
 
-/// The view is cut to its viewpoint when it comes from elsewhere than the last frame's (motion blur
-/// treats that as standing still): the first frame, a primary camera switch or projection kind
-/// change (not a move), a layer starting or stopping a viewpoint (not moving it).
+/// The view is cut to its viewpoint when the viewpoint comes from elsewhere than the last frame's.
+///
+/// Motion blur treats a cut as standing still. The view cuts:
+///
+/// - on the first frame;
+/// - on a primary camera switch or projection kind change, not a move;
+/// - when a layer starts or stops a viewpoint, not when it moves one.
 #[test]
 fn the_view_cuts_as_its_viewpoint_comes_from_elsewhere() {
     let mut cx = Context::seeded(1);
@@ -437,9 +449,12 @@ fn the_view_cuts_as_its_viewpoint_comes_from_elsewhere() {
     );
 }
 
-/// The view is cut to the tool API's look when it's set, its viewpoints change, or it's cleared,
-/// and to and from a bare frame among the look's (it sees through the game's camera, as does a look
-/// without a viewpoint). Each frame says whether the look shows, for the exposure.
+/// The view is cut to the tool API's look when the look is set, its viewpoints change, or it's
+/// cleared.
+///
+/// The view also cuts to and from a bare frame among the look's. A bare frame sees through the
+/// game's camera, like a look without a viewpoint. Each frame says whether the look shows, for the
+/// exposure.
 #[cfg(feature = "dev")]
 #[test]
 fn the_view_cuts_to_and_from_the_tools_look() {
@@ -485,8 +500,9 @@ fn the_view_cuts_to_and_from_the_tools_look() {
     assert_eq!(seen(&mut cx), (false, false), "the frame after it");
 }
 
-/// The look's render scale replaces the game's own in the frame while set, but not in a bare frame,
-/// and the game's own, which a layer reads back, is never changed.
+/// The look's render scale replaces the game's own in the frame while set, except in a bare frame.
+///
+/// The game's own render scale, which a layer reads back, is never changed.
 #[cfg(feature = "dev")]
 #[test]
 fn the_looks_render_scale_replaces_the_games_own_in_the_frame() {
@@ -503,14 +519,17 @@ fn the_looks_render_scale_replaces_the_games_own_in_the_frame() {
     assert_eq!(handed_off(&mut cx).render_scale, 0.75, "given back");
 }
 
-/// The look leaves out passes: the environment as if the game had none, the lights without shadows.
-/// A bare frame leaves none out. The world stays as it was.
+/// The look leaves out passes.
+///
+/// It draws the environment as if the game had none, and the lights without shadows. A bare frame
+/// leaves no pass out. The world stays as it was.
 #[cfg(feature = "dev")]
 #[test]
 fn the_passes_the_look_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
     use gg_renderer::{Adaptation, AmbientOcclusion, DepthOfField, Lens, MotionBlur, Reflections};
 
-    /// Each pass of a frame, in [`gg_api::Pass::ALL`]'s order; shadows by the light's.
+    /// Each pass of a frame, in [`gg_api::Pass::ALL`]'s order. Shadows are given by the light's
+    /// shadow distance.
     type Passes = (
         Option<AmbientOcclusion>,
         Option<Reflections>,
@@ -541,7 +560,7 @@ fn the_passes_the_look_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
         )
     }
     let mut cx = Context::seeded(1);
-    // Every pass on, none as a pass left out leaves it.
+    // Every pass on, and none at the value that leaving it out would give.
     let everything = Environment {
         adaptation: Some(crate::Adaptation::default()),
         bloom: 0.5,
@@ -609,9 +628,11 @@ fn the_passes_the_look_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
     assert_eq!(world.hash(), hash);
 }
 
-/// Each skinned part of a model's root draws its own copy of the model's mesh, skinned by its
-/// joints from the bound space (at rest, as the Fox spawns: the identity for each of its 24). The
-/// copy persists across frames and goes with its root.
+/// Each skinned part of a model's root draws its own copy of the model's mesh.
+///
+/// The copy is skinned by the part's joints from the bound space. At rest, as the Fox spawns, the
+/// skin is the identity for each of its 24 joints. The copy persists across frames and goes with
+/// its root.
 #[test]
 fn a_skinned_part_draws_a_mesh_of_its_own_moved_by_its_joints() {
     let mut cx = Context::seeded(1);
@@ -668,8 +689,9 @@ fn a_skinned_part_draws_a_mesh_of_its_own_moved_by_its_joints() {
     assert_eq!((cx.meshes.count(), cx.skins.held()), (meshes, (1, 0)));
 }
 
-/// A joint made a root carrying nothing, which placing leaves to its transform, skins its mesh by
-/// where `World::pose` puts it, bit for bit.
+/// A joint made a root carrying nothing skins its mesh by where `World::pose` puts it, bit for bit.
+///
+/// Placing leaves such a joint to its transform.
 #[test]
 fn a_joint_made_a_root_carrying_nothing_skins_by_its_transform() {
     let mut cx = Context::seeded(1);
@@ -716,8 +738,9 @@ fn a_joint_made_a_root_carrying_nothing_skins_by_its_transform() {
     assert_eq!(joints[joint], want);
 }
 
-/// A Fox's context, its model added, after a Fox spawned and despawned in a frame, leaving its
-/// skinned copy spare.
+/// A Fox's context, with its model added, after a Fox spawned and despawned in a frame.
+///
+/// The despawn leaves the Fox's skinned copy spare.
 fn spare_fox() -> (Context, Model) {
     let mut cx = Context::seeded(1);
     let fox = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/fox");
@@ -733,8 +756,8 @@ fn spare_fox() -> (Context, Model) {
     (cx, model)
 }
 
-/// A spare copy of a skinned model's mesh goes, and the renderer removes it, once its model's mesh
-/// changes, as a model read again does.
+/// A spare copy of a skinned model's mesh goes once its model's mesh changes, and the renderer
+/// removes it. A model read again changes its mesh.
 #[test]
 fn a_spare_skinned_copy_goes_once_its_models_mesh_is_another() {
     let (mut cx, model) = spare_fox();
@@ -749,8 +772,9 @@ fn a_spare_skinned_copy_goes_once_its_models_mesh_is_another() {
     assert_eq!((cx.skins.held(), cx.meshes.kept()), ((0, 0), kept - 1));
 }
 
-/// A spare copy no entity takes goes, and the renderer removes it, after `SPARE_FRAMES`: a gone
-/// crowd's copies give back their memory.
+/// A spare copy no entity takes goes after `SPARE_FRAMES`, and the renderer removes it.
+///
+/// So a gone crowd's copies give back their memory.
 #[test]
 fn a_spare_skinned_copy_goes_once_its_time_is_up() {
     let (mut cx, _) = spare_fox();
@@ -764,8 +788,9 @@ fn a_spare_skinned_copy_goes_once_its_time_is_up() {
     assert_eq!((cx.skins.held(), cx.meshes.kept()), ((0, 0), kept - 1));
 }
 
-/// A copy whose entity lives but is no longer skinned goes rather than staying spare: the scene may
-/// still draw it, and the next Fox gets its own.
+/// A copy whose entity lives but is no longer skinned goes rather than staying spare.
+///
+/// The scene may still draw it, and the next Fox gets its own.
 #[test]
 fn a_skinned_copy_of_an_entity_still_alive_goes_rather_than_being_spare() {
     let mut cx = Context::seeded(1);
@@ -852,7 +877,8 @@ impl Layer for Seen {
     }
 }
 
-/// Spawns an entity as it attaches, at each tick and as it detaches; as it updates too, if `rogue`.
+/// Spawns an entity as it attaches, at each tick and as it detaches. If `rogue`, it also spawns one
+/// as it updates.
 struct Spawner {
     rogue: bool,
 }
@@ -886,8 +912,9 @@ impl Layer for Poll {
     }
 }
 
-/// Pushes overlay `o`, layer `a`, layer `b` (handles events if `b_handles`), in this order. Returns
-/// the stack, bottom to top `a b o`, with its call record.
+/// Pushes overlay `o`, layer `a` and layer `b`, in this order. `b` handles events if `b_handles`.
+///
+/// Returns the stack, bottom to top `a b o`, with its call record.
 fn probes(b_handles: bool) -> (Stack, Rc<RefCell<Vec<String>>>) {
     let calls = Rc::new(RefCell::new(Vec::new()));
     let probe = |name, handles| Probe {
@@ -921,9 +948,10 @@ fn lifecycle_goes_up_the_stack_and_detach_comes_back_down() {
     assert_eq!(short_name::<Vec<crate::inspector::Inspector>>(), "Vec");
 }
 
-/// What the app keeps for the user reads back as saved, also in the next run's context; an unsaved
-/// file reads as none. A name that isn't a file's alone is refused, saving nothing. A headless run
-/// reads and keeps nothing.
+/// What the app keeps for the user reads back as saved, also in the next run's context.
+///
+/// An unsaved file reads as none. A name that isn't only a file's name is refused, saving nothing.
+/// A headless run reads and keeps nothing.
 #[test]
 fn the_apps_state_reads_back_as_it_was_kept() {
     let scratch = crate::dirs::tests::Scratch::new("app-state");
@@ -962,8 +990,9 @@ impl Layer for Replacer {
     }
 }
 
-/// A world a tick puts in the context's place shares the context's assets: the textures the layers
-/// added stay named, and later ones are named after them.
+/// A world a tick puts in the context's place shares the context's assets.
+///
+/// The textures the layers added stay named, and later textures are named after them.
 #[test]
 fn a_world_put_in_the_contexts_place_shares_its_assets() {
     let mut stack = Stack::default();
@@ -1007,8 +1036,9 @@ impl Layer for Failer {
     }
 }
 
-/// A layer that fails ends the run like an exit, logging its error by its code at once. The layers
-/// still detach; then the stack says the run failed, unlike a plain exit.
+/// A layer that fails ends the run like an exit, logging its error by its code at once.
+///
+/// The layers still detach. Then the stack says the run failed, unlike after a plain exit.
 #[test]
 fn a_layer_that_fails_ends_the_run_with_its_error() {
     let logged = crate::testing::logged();
@@ -1039,8 +1069,9 @@ fn a_layer_that_fails_ends_the_run_with_its_error() {
     assert!(cx.exiting() && !stack.failed());
 }
 
-/// Each component type the engine registers has a doc, and each named field: the Inspector shows
-/// them on hover.
+/// Each component type the engine registers has a doc, and so does each named field.
+///
+/// The Inspector shows the docs on hover.
 #[test]
 fn the_engines_components_and_their_named_fields_have_docs() {
     let cx = Context::new(None);
@@ -1106,7 +1137,8 @@ fn events_go_down_the_stack_until_a_layer_handles_them_but_releases_go_on() {
         assert_eq!(*calls.borrow(), ["event o", "event b"], "{handled:?}");
     }
 
-    // So that the layers below let go too; a stick or trigger away from rest reaches them at rest.
+    // Releases go on so the layers below let go too. A stick or trigger away from rest reaches
+    // them at rest.
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut stack = Stack::default();
     stack.push_layer(Seen(seen.clone()));
@@ -1208,8 +1240,10 @@ fn draws_ui(mut stack: Stack) -> bool {
     draws
 }
 
-/// A layer draws UI unless its `ui` is its type's default: one with its own `ui` draws, even
-/// drawing nothing, as does one whose `ui` calls another layer's default.
+/// A layer draws UI unless its `ui` is its type's default.
+///
+/// A layer with its own `ui` draws, even when it draws nothing. So does a layer whose `ui` calls
+/// another layer's default.
 #[cfg(feature = "dev")]
 #[test]
 fn layers_draw_ui_unless_theirs_is_the_default() {
@@ -1230,21 +1264,24 @@ fn layers_draw_ui_unless_theirs_is_the_default() {
     assert!(draws_ui(stack(&|stack| stack.push_layer(Wrapper(Quiet)))));
 }
 
-/// A run that reads a package loads from it what layers add and text names, with no files on disk:
-/// textures (compressed; by path, ID, and ID in text), cooked models (levels of detail, compressed
-/// images), scene text, scripts, prefabs by ID.
+/// A run that reads a package loads from it what layers add and text names, with no files on disk.
+///
+/// - Textures, compressed, by path, by ID, and by ID in text.
+/// - Cooked models, with levels of detail and compressed images.
+/// - Scene text and scripts.
+/// - Prefabs by ID.
 #[test]
 fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
     use crate::image::tests::ktx2;
     use crate::package::{Kind, Package, Writer};
 
     let dir = crate::dirs::tests::Scratch::new("package-loads");
-    // Never made: what loads, loads from the package.
+    // The root is never made, so whatever loads, loads from the package.
     let root = dir.0.join("game");
     // A block of BC7, in KTX2.
     let block = |size| ktx2(ktx2::Format::BC7_SRGB_BLOCK, size, &[vec![0; 16]], true);
-    // The glTF tests' model, cooked: each primitive's triangles twice (second level), each image a
-    // block.
+    // The glTF tests' model, cooked. Each primitive's triangles appear twice (the second level),
+    // and each image is a block.
     let glb = crate::gltf::tests::model();
     let read = |_: &Path, _: u64| Ok(glb.clone());
     let mut model = (crate::gltf::read("m", Path::new("m.glb"), read, u64::MAX))
@@ -1268,7 +1305,7 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
         mesh.lods.levels = levels;
         primitive.mesh = Some(mesh);
     }
-    // Each compressed as what it holds says, as the cooker does.
+    // Each image is compressed as its contents say, like the cooker does.
     let images: Vec<_> = (model.images.iter().enumerate())
         .map(|(i, image)| {
             let holds = crate::model::texels(&model.primitives, i);
@@ -1335,7 +1372,7 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
         added, counts,
         "a mesh for each primitive, a texture for each image"
     );
-    // As text names it, by ID, which a run without `dev` finds in the package alone.
+    // By ID, like text names it. A run without `dev` finds the ID only in the package.
     cx.load_named([Asset::Texture("5f3c9a1e07b2d846")], false);
     assert_eq!(cx.assets.texture("5f3c9a1e07b2d846"), Some(stone));
     let unknown = cx.asset_path("0123456789abcdef", "texture", false);
@@ -1354,8 +1391,8 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
     let placed = placed.unwrap_or_else(|error| panic!("{error:#}"));
     let sprite = cx.world().get::<Sprite>(placed).expect("the prefab's");
     assert_eq!(sprite.texture, Some(stone));
-    // Nor does a scan, as the tool API's `assets` asks, read the disk under the root or write an ID
-    // file.
+    // A scan, like the tool API's `assets` asks for, doesn't read the disk under the root or write
+    // an ID file either.
     #[cfg(feature = "dev")]
     {
         std::fs::create_dir_all(&root).unwrap();
@@ -1412,9 +1449,12 @@ fn a_model_that_cant_be_read_fails_naming_its_file() {
     );
 }
 
-/// A texture's file added again by another form of its path gives the first texture without loading
-/// again, as does a sprite sheet's (cut by the image's size). The first path's name stays and the
-/// other names it too; each add notes its own path, as a snapshot's asset lines count.
+/// A texture's file added again by another form of its path gives the first texture without
+/// loading again.
+///
+/// A sprite sheet's file does the same (cut by the image's size). The first path's name stays, and
+/// the other path names the texture too. Each add notes its own path, because a snapshot's asset
+/// lines count the adds.
 #[test]
 fn a_texture_added_twice_loads_once_however_its_path_is_written() {
     let scratch = crate::dirs::tests::Scratch::new("texture-once");
@@ -1429,7 +1469,7 @@ fn a_texture_added_twice_loads_once_however_its_path_is_written() {
     );
     std::fs::write(root.join("assets/tiles.png"), png).expect("a PNG");
     let plain = root.join("assets").join("tiles.png");
-    // A path through `..`, which only resolving the file finds the same.
+    // A path through `..`, which only resolving the file shows to be the same.
     let dotted = root.join("./assets/../assets/tiles.png");
     let mut cx = Context::seeded(0).root(root.clone());
     let texture = cx.add_texture("tiles", &plain).expect("a texture");
@@ -1463,10 +1503,11 @@ fn a_texture_added_twice_loads_once_however_its_path_is_written() {
     assert_eq!(sheet_first.textures.count(), count);
 }
 
-/// A texture whose ID file holds an ID is named by it (a test's context reads it from the root,
-/// writing none) and found by ID or path; without one, by path; a model's images by the model's ID
-/// and place. So a world hashes alike once a texture's file is renamed with its ID file, not
-/// without it.
+/// A texture whose ID file holds an ID is named by that ID, and found by ID or path.
+///
+/// A test's context reads the ID file from the root and writes none. A texture without an ID is
+/// named by path. A model's images are named by the model's ID and their place. So a world hashes
+/// alike once a texture's file is renamed with its ID file, but not without it.
 #[cfg(feature = "dev")]
 #[test]
 fn a_texture_is_named_by_its_id_so_its_file_renamed_with_it_hashes_alike() {
@@ -1519,8 +1560,8 @@ fn a_texture_is_named_by_its_id_so_its_file_renamed_with_it_hashes_alike() {
         let (id, path) = (format!("{model}#{i}"), format!("assets/m.glb#{i}"));
         assert_eq!(image, (&*id, &*path));
     }
-    // A file outside the root, given by a working-directory path spelled as one in the root is, has
-    // none of that one's ID.
+    // A file outside the root has none of the ID of the file inside it. The outside file is given
+    // by a working-directory path spelled like the inside file's.
     let stone_id = Some(stone.parse().expect("an ID"));
     assert_eq!(cx.asset_id(&root.join("assets/stone.png"), None), stone_id);
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
@@ -1550,8 +1591,11 @@ fn a_texture_is_named_by_its_id_so_its_file_renamed_with_it_hashes_alike() {
     assert_ne!(hash("assets/rock.png"), before, "by its path, without one");
 }
 
-/// Renamed with its ID file while loaded, a texture's file added again by its new path (once the
-/// database has it) gives the loaded texture, loading nothing; a sheet cut from it too.
+/// A texture's file renamed with its ID file while loaded, then added by its new path, gives the
+/// loaded texture.
+///
+/// This holds once the database has the new path. It loads nothing. A sheet cut from the file
+/// does the same.
 #[cfg(feature = "dev")]
 #[test]
 fn a_texture_renamed_while_loaded_loads_once_by_its_new_path() {
@@ -1585,8 +1629,10 @@ fn a_texture_renamed_while_loaded_loads_once_by_its_new_path() {
 }
 
 /// A run serving the tool API and writing ID files caches its assets' prints through the watching
-/// thread, so the next run recognizes an asset renamed while no run watched, by the ID file the
-/// rename left. A run that writes none reads no cache and moves nothing.
+/// thread.
+///
+/// So the next run recognizes an asset renamed while no run watched, by the ID file the rename
+/// left. A run that writes no ID files reads no cache and moves nothing.
 #[cfg(feature = "dev")]
 #[test]
 fn a_runs_start_keeps_the_id_of_an_asset_renamed_while_none_watched() {
@@ -1605,8 +1651,8 @@ fn a_runs_start_keeps_the_id_of_an_asset_renamed_while_none_watched() {
     let cx = started(true, true);
     let a = cx.catalog().id("a.png").expect("an ID written");
     cx.ask_assets().expect("a thread watches");
-    // The thread keeps the prints after it answers a look; a run's end waits for it up to
-    // `asset_watch::STOP`: until the cache holds a.png's.
+    // The thread keeps the prints after it answers a look. A run's end waits for it up to
+    // `asset_watch::STOP`. Wait until the cache holds a.png's print.
     let kept = || std::fs::read_to_string(&cache).is_ok_and(|kept| kept.contains(&a.to_string()));
     let until = std::time::Instant::now() + Duration::from_secs(30);
     while !kept() {
@@ -1627,11 +1673,15 @@ fn a_runs_start_keeps_the_id_of_an_asset_renamed_while_none_watched() {
     assert!(!root.join("a.png.meta").exists(), "moved beside b.png");
 }
 
-/// In a run that reloads assets, an edited texture file gives the new image as a frame starts,
-/// under its handle, at another size. A texture renamed with its ID file is followed where the
-/// database finds it, edits there included. A stand-in takes its file's image once the file comes,
-/// followed by the ID the database then gives. A sheet's texture keeps its size, warning (its cells
-/// would move). A stand-in for a file outside the asset root takes none.
+/// In a run that reloads assets, an edited texture file gives the new image as a frame starts.
+///
+/// - The image goes under the texture's handle, at another size.
+/// - A texture renamed with its ID file is followed where the database finds it, edits there
+///   included.
+/// - A stand-in takes its file's image once the file comes. It is then followed by the ID the
+///   database gives.
+/// - A sheet's texture keeps its size and warns, because its cells would move.
+/// - A stand-in for a file outside the asset root takes no image.
 #[cfg(feature = "dev")]
 #[test]
 fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
@@ -1698,7 +1748,7 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
         "the edit reloads",
     );
 
-    // Renamed with its ID file and edited at once, before the database has it there.
+    // Renamed with its ID file and edited at once, before the database has it at the new path.
     for name in ["stone.png", "stone.png.meta"] {
         let to = assets.join(name.replacen("stone", "rock", 1));
         std::fs::rename(assets.join(name), to).expect("renamed");
@@ -1719,7 +1769,8 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     );
     let added = cx.add_texture("later", assets.join("later.png"));
     assert_eq!(added.expect("a texture"), later, "loaded once");
-    // Given an ID file, which the database reads, then renamed with it and edited at once.
+    // Given an ID file, which the database reads. Then renamed with the ID file and edited at
+    // once.
     let meta = Meta {
         id: "7a1b2c3d4f5a6b7c".parse().expect("an ID"),
     };
@@ -1746,8 +1797,8 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     until(&mut cx, &resized, "a sheet's texture keeps its size");
     assert_eq!(size(&cx, sheet), Some([2, 1]));
 
-    // Outside the root, through `..`: one there is refused and not watched; one that comes after is
-    // refused as it comes.
+    // Outside the root, through `..`. A file already there is refused and not watched. A file
+    // that comes after is refused as it comes.
     std::fs::write(scratch.0.join("there.png"), png(8)).expect("written");
     cx.load_named(["../there.png", "../after.png"].map(Asset::Texture), true);
     let there = cx.assets.texture("../there.png").expect("a stand-in");
@@ -1763,9 +1814,10 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     assert_eq!((size(&cx, there), size(&cx, after)), (None, None));
 }
 
-/// An ID no asset has names the file the project's fetch list gives it (read beside the manifest)
-/// and `cargo gg fetch`. An ID the list lacks, or a context that isn't a project's game, names
-/// none.
+/// An ID no asset has names the file the project's fetch list gives it, and `cargo gg fetch`.
+///
+/// The fetch list is read beside the manifest. An ID the list lacks names no file, and neither
+/// does any ID in a context that isn't a project's game.
 #[cfg(feature = "dev")]
 #[test]
 fn an_unknown_id_the_fetch_list_gives_names_what_fetches_it() {
@@ -1814,12 +1866,20 @@ fn an_unknown_id_the_fetch_list_gives_names_what_fetches_it() {
     assert!(!message.contains("fetch"), "{message}");
 }
 
-/// A scene file loads the textures it names that no layer added, by ID or root-relative path, once
-/// each, named as a layer's add would; a model's image loads with its model. One that can't load is
-/// refused where named, saying why, spawning nothing: not an image, missing, outside the root
-/// (absolute or `..`), an ID no asset has, an image the model lacks. A run following another loads
-/// and stands in for those; asked by the tool API (a lockstep joiner), it loads only what it was
-/// given.
+/// A scene file loads the textures it names that no layer added, once each.
+///
+/// The scene names them by ID or root-relative path, and they're named as a layer's add would
+/// name them. A model's image loads with its model. A texture that can't load is refused where
+/// named, saying why, and spawns nothing. It can't load if it is:
+///
+/// - not an image;
+/// - missing;
+/// - outside the root (absolute or `..`);
+/// - an ID no asset has;
+/// - an image the model lacks.
+///
+/// A run following another loads the scene and stands in for those. Asked by the tool API (a
+/// lockstep joiner), it loads only what it was given.
 #[cfg(feature = "dev")]
 #[test]
 fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
@@ -1844,7 +1904,7 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
     write("assets/m.glb", &gltf::tests::model()).expect("written");
     write("assets/m.glb.meta", meta(model).text().as_bytes()).expect("written");
     std::fs::write(scratch.0.join("outside.png"), &png).expect("written");
-    // A scene of a sprite of each texture named, IDs from `first` on.
+    // A scene with a sprite of each texture named, with IDs from `first` on.
     let scene = |first: usize, names: &[&str]| -> PathBuf {
         let mut text = "(\n    entities: {\n".to_owned();
         for (i, name) in names.iter().enumerate() {
@@ -1945,9 +2005,11 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
     assert!(plain.contains("asset.not_given"), "{plain}");
 }
 
-/// A scene naming a model by ID loads it and its root spawns the model's nodes. Edited, the model's
-/// nodes and materials reload into the root's nodes, unless the run is recorded (kept, warning).
-/// Renamed with its ID file, it loads by ID from where it is.
+/// A scene naming a model by ID loads the model, and its root spawns the model's nodes.
+///
+/// When the model is edited, its nodes and materials reload into the root's nodes. A recorded run
+/// keeps the old model instead, with a warning. Renamed with its ID file, the model loads by ID
+/// from where it is.
 #[cfg(feature = "dev")]
 #[test]
 fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
@@ -2016,7 +2078,7 @@ fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
     assert_eq!(at(&cx), DVec3::ZERO);
     let drew = draw(&cx);
 
-    // Frame starts, as a run `recorded` or not, until `done`.
+    // Starts frames, in a run `recorded` or not, until `done`.
     let until = |cx: &mut Context, recorded, done: &dyn Fn(&Context) -> bool, what: &str| {
         let until = std::time::Instant::now() + Duration::from_secs(30);
         while !done(cx) {
@@ -2029,7 +2091,7 @@ fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
     std::fs::write(&path, gltf([0.0, 5.0, 0.0], 0.5)).expect("an edit");
     let moved = |cx: &Context| at(cx) == DVec3::new(0.0, 5.0, 0.0);
     until(&mut cx, false, &moved, "the node moves");
-    // Its material's color changed in the materials table, where its draw reads it.
+    // Its material's color changed in the materials table, where the draw reads it.
     assert_eq!(draw(&cx), drew, "the same draw, of the same material");
 
     let _ = logged.codes.try_iter().count();
@@ -2055,11 +2117,12 @@ fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
     assert!(cx.world().children(placed).expect("alive").next().is_some());
 }
 
-/// A scene naming a prefab by ID loads it and the textures its text names; its instance spawns the
-/// prefab's entities. Edited, the prefab reloads and the instance takes what changed except its own
-/// changes, by the time the thread's look since the save is taken, unless the run is recorded
-/// (kept, warning). A run following another stands in for one it can't load: instances are their
-/// roots alone.
+/// A scene naming a prefab by ID loads the prefab and the textures its text names.
+///
+/// The prefab's instance spawns the prefab's entities. When the prefab is edited, it reloads. The
+/// instance takes what changed, except its own changes, by the time the thread's look since the
+/// save is taken. A recorded run keeps the old prefab instead, with a warning. A run following
+/// another stands in for a prefab it can't load: its instances are only their roots.
 #[cfg(feature = "dev")]
 #[test]
 fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
@@ -2130,7 +2193,7 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
     let name = |cx: &Context| cx.world().get::<Name>(placed).cloned();
     assert_eq!(name(&cx), Some(Name("mine".to_owned())), "its own");
 
-    // Frame starts, as a run `recorded` or not, until `done`.
+    // Starts frames, in a run `recorded` or not, until `done`.
     let until = |cx: &mut Context, recorded, done: &dyn Fn(&Context) -> bool, what: &str| {
         let until = std::time::Instant::now() + Duration::from_secs(30);
         while !done(cx) {
@@ -2142,7 +2205,7 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
     let path = root.join("assets/lamp.prefab");
     std::fs::write(&path, text_of(3.0, "post")).expect("an edit");
     let saved = std::time::SystemTime::now();
-    // Once the thread's look since the save is taken, the edit is in place: `files_looked`.
+    // The edit is in place once the thread's look since the save is taken: `files_looked`.
     let looked = |cx: &Context| cx.assets_looked().is_some_and(|at| at >= saved);
     until(&mut cx, false, &looked, "it looks since the save");
     let grown = |cx: &Context| scale(cx) == Vec3::new(3.0, 3.0, 1.0);
@@ -2181,13 +2244,19 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
     );
 }
 
-/// A UI added by its file's asset ID is named by it and loads the texture it names, its image fit
-/// to the texture's size. Its layer sets text by node name (refused for an unknown node or one
-/// saying nothing) and moves focus by key. A second add shares the file yet is a UI of its own.
-/// Edited, the file reads again and each UI takes its nodes, keeping text codes set and focus by
-/// name; an edit naming a texture that doesn't load warns with its code and leaves the UIs as they
-/// were. Renamed with its ID file, it's found by ID at the new path, which each UI lists; a third
-/// add by that path shares it. A new file at the old path is its own.
+/// A UI added by its file's asset ID is named by that ID and loads the texture it names.
+///
+/// - The UI's image fits the texture's size.
+/// - Its layer sets text by node name, and moves focus by key. Setting text is refused for an
+///   unknown node or one saying nothing.
+/// - A second add shares the file, yet is a UI of its own.
+/// - Edited, the file reads again and each UI takes its nodes. Text that code set stays, and focus
+///   stays by name.
+/// - An edit naming a texture that doesn't load warns with its code and leaves the UIs as they
+///   were.
+/// - Renamed with its ID file, the file is found by ID at the new path, which each UI lists. A
+///   third add by that path shares it.
+/// - A new file at the old path is its own.
 #[cfg(feature = "dev")]
 #[test]
 fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
@@ -2207,7 +2276,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
         let file = std::fs::File::options().write(true).open(path);
         (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
     };
-    // Focused on `play` as added: a logo, a button of each name, a score.
+    // A menu focused on `play` as added: a logo, a button of each name, a score.
     let menu = |texture: &str, buttons: &[&str]| {
         let buttons: String = (buttons.iter())
             .map(|name| format!("    Button(name: \"{name}\"),\n"))
@@ -2256,7 +2325,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     assert_eq!(cx.uis.files(), 1, "the file read once");
     assert_eq!(again.focused(&mut cx).as_deref(), Some("play"), "its own");
 
-    // Frame starts, until `done`.
+    // Starts frames until `done`.
     let until = |cx: &mut Context, done: &dyn Fn(&mut Context) -> bool, what: &str| {
         let until = std::time::Instant::now() + Duration::from_secs(30);
         while !done(cx) {
@@ -2279,7 +2348,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
         named(&mut cx, 1, "settings"),
         "the second UI takes them too"
     );
-    // `options`, though the file focuses `play` and `options` has moved.
+    // Focus stays on `options`, though the file focuses `play` and `options` has moved.
     assert_eq!(
         ui.focused(&mut cx).as_deref(),
         Some("options"),
@@ -2310,7 +2379,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
         "as it was"
     );
 
-    // Renamed with its ID file, as `git mv` renames both.
+    // Renamed with its ID file, like `git mv` renames both.
     let renamed = root.join("ui/main.ui");
     std::fs::rename(&path, &renamed).expect("renamed");
     std::fs::rename(Meta::path(&path), Meta::path(&renamed)).expect("renamed");
@@ -2328,15 +2397,17 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
         &quit,
         "the file renamed reads again as it's edited",
     );
-    // A new file where it was, without an ID file, is a file of its own.
+    // A new file at the old path, without an ID file, is a file of its own.
     std::fs::write(&path, menu(logo, &["play", "new"])).expect("a new file");
     cx.add_ui("fifth", &path).expect("added");
     assert_eq!(cx.uis.files(), 2, "a file of its own");
     assert!(named(&mut cx, 4, "new") && !named(&mut cx, 0, "new"));
 }
 
-/// A UI lays out again when a font it writes in bakes again, or a texture an image shows reloads at
-/// another size (the image fits it).
+/// A UI lays out again when a font it writes in bakes again.
+///
+/// It also lays out again when a texture an image shows reloads at another size, because the image
+/// fits the texture.
 #[cfg(feature = "dev")]
 #[test]
 fn a_ui_lays_out_again_as_its_font_or_texture_reloads() {
@@ -2386,8 +2457,9 @@ fn a_ui_lays_out_again_as_its_font_or_texture_reloads() {
     );
 }
 
-/// A prefab change the world as edited can't take (it hasn't registered a type the text names)
-/// changes neither world: both take it or neither.
+/// A prefab change the world as edited can't take changes neither world: both take it or neither.
+///
+/// The world as edited can't take it because it hasn't registered a type the text names.
 #[cfg(feature = "dev")]
 #[test]
 fn a_prefab_change_one_world_refuses_changes_neither() {
@@ -2408,7 +2480,8 @@ fn a_prefab_change_one_world_refuses_changes_neither() {
     });
     let root = prefab.spawn(cx.world_mut(), Transform::IDENTITY);
     let root = root.expect("spawned");
-    // Held aside as a copy plays, which registers a type the world as edited hasn't.
+    // The world as edited, held aside as a copy plays. The copy registers a type the world as
+    // edited hasn't.
     cx.dev.edited = Some(Edited {
         world: cx.world.clone(),
         ticks: 0,
@@ -2433,8 +2506,10 @@ fn a_prefab_change_one_world_refuses_changes_neither() {
     assert_eq!(kept, Some(text), "the prefab as it was");
 }
 
-/// A model a run following another can't load stands in as a model of no nodes, so a scene naming
-/// it loads, its root spawning nothing. Its image, named, stands in as a texture.
+/// A model a run following another can't load stands in as a model of no nodes.
+///
+/// So a scene naming the model loads, and its root spawns nothing. The model's image, when named,
+/// stands in as a texture.
 #[test]
 fn a_model_that_cant_be_loaded_stands_in_for_a_following_run() {
     let logged = crate::testing::logged();
@@ -2457,8 +2532,10 @@ fn a_model_that_cant_be_loaded_stands_in_for_a_following_run() {
     assert_eq!(cx.world().children(roots[0]).expect("alive").count(), 0);
 }
 
-/// A scene naming a text's font by ID loads and saves it by that ID; a text naming none saves none.
-/// Edited, the font bakes again under its handle and text lays out by the new file.
+/// A scene naming a text's font by ID loads and saves the font by that ID.
+///
+/// A text naming no font saves none. When the font's file is edited, the font bakes again under its
+/// handle, and text lays out by the new file.
 #[cfg(feature = "dev")]
 #[test]
 fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
@@ -2499,7 +2576,7 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
     assert!(saved.contains(&format!("font: Some(\"{id}\")")), "{saved}");
     assert!(saved.contains("font: None"), "{saved}");
 
-    // How wide its W is.
+    // How wide the font's W is.
     let width = |cx: &mut Context| {
         let style = TextStyle {
             font: Some(title),
@@ -2523,10 +2600,12 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
     assert_eq!(cx.assets.font(id), Some(title), "under its handle");
 }
 
-/// Text naming by ID a font, texture or model a layer added already loads and notes nothing again,
-/// in a run naming them by ID and in one naming them by path (a lockstep joiner, until its host's
-/// names come). So both note alike what their layers added, bringing what's opaque in the host's
-/// world back in the joiner's; the path-naming run then uses IDs.
+/// Text naming by ID a font, texture or model a layer added already loads and notes nothing again.
+///
+/// This holds in a run naming them by ID, and in a run naming them by path. A lockstep joiner names
+/// them by path until its host's names come. So both runs note alike what their layers added, and
+/// what's opaque in the host's world comes back in the joiner's. The path-naming run then uses
+/// IDs.
 #[cfg(feature = "dev")]
 #[test]
 fn text_naming_by_id_what_a_layer_added_notes_nothing_however_the_run_names_it() {
@@ -2582,8 +2661,9 @@ fn text_naming_by_id_what_a_layer_added_notes_nothing_however_the_run_names_it()
     assert_eq!(notes[0], notes[1]);
 }
 
-/// A font a run following another can't load stands in, so a scene naming it loads, its text
-/// drawing in the engine's own font.
+/// A font a run following another can't load stands in.
+///
+/// So a scene naming the font loads, and its text draws in the engine's own font.
 #[cfg(feature = "dev")]
 #[test]
 fn a_font_that_cant_be_loaded_stands_in_for_a_following_run() {
@@ -2612,8 +2692,9 @@ fn a_font_that_cant_be_loaded_stands_in_for_a_following_run() {
     assert!(glyphs.all(|(_, glyph, _)| glyph.field == inter));
 }
 
-/// A model's file added again gives the first model, adding none of its meshes or images again;
-/// each add notes it.
+/// A model's file added again gives the first model, adding none of its meshes or images again.
+///
+/// Each add notes the model.
 #[test]
 fn a_model_added_twice_loads_once() {
     let scratch = crate::dirs::tests::Scratch::new("model-once");
@@ -2634,9 +2715,10 @@ fn a_model_added_twice_loads_once() {
     assert_eq!(models.count(), 2);
 }
 
-/// Each texture, model, scene file, prefab, font, UI, sound and music loaded logs how long it took,
-/// including a texture's decode, a model's images and a font's bake. A file added again, or a scene
-/// that fails to load (its error says why), logs nothing.
+/// Each texture, model, scene file, prefab, font, UI, sound and music loaded logs how long it took.
+///
+/// The time includes a texture's decode, a model's images and a font's bake. A file added again
+/// logs nothing. A scene that fails to load logs nothing either, and its error says why.
 #[test]
 fn loads_log_how_long_they_took() {
     let logged = crate::testing::logged();
@@ -2657,7 +2739,7 @@ fn loads_log_how_long_they_took() {
     let wav = audio::tests::wav(&[0; 480]);
     write("assets/chime.wav", &wav).expect("written");
     write("assets/theme.wav", &wav).expect("written");
-    // A scene of a sprite of the texture named by `id`, written to `file`.
+    // A scene with a sprite of the texture named, with ID `id`, written to `file`.
     let scene = |file: &str, id: u64, name: &str| -> PathBuf {
         let sprite = format!("(Sprite: (texture: Some(\"{name}\")))");
         let text = format!("(entities: {{\"{id:016x}\": {sprite}}})");
@@ -2679,7 +2761,7 @@ fn loads_log_how_long_they_took() {
         .expect("loaded");
     let error = cx.load_scene_file(scene("scenes/s.ron", 0x2000, "assets/none.png"));
     assert_eq!(error.expect_err("no file").code(), "asset.no_texture");
-    // Of a texture loaded already, which it loads nothing of.
+    // A prefab of a texture loaded already, so it loads nothing of the texture.
     let prefab = scene("assets/p.prefab", 0x3000, "assets/plain.png");
     cx.add_prefab("p", &prefab).expect("a prefab");
     cx.add_prefab("again", &prefab).expect("it again");
@@ -2730,9 +2812,11 @@ fn decoded(cx: &mut Context) {
     }
 }
 
-/// A texture whose header reads but whose pixels don't decode (a PNG cut short) loads like any
-/// texture and warns when its pixels are found bad: off the main thread in a run's context, at once
-/// in a test's or replay's, so both add it alike, as with a model whose image is such a file.
+/// A texture whose header reads but whose pixels don't decode loads like any texture.
+///
+/// A PNG cut short is such a texture. It warns when its pixels are found bad. That happens off the
+/// main thread in a run's context, and at once in a test's or replay's context. So both contexts
+/// add the texture alike. A model whose image is such a file behaves the same.
 #[test]
 fn a_texture_that_reads_but_doesnt_decode_loads_and_warns() {
     let logged = crate::testing::logged();
@@ -2778,8 +2862,9 @@ fn a_texture_that_reads_but_doesnt_decode_loads_and_warns() {
     }
 }
 
-/// A model a layer added is loaded still once renamed with its ID file, found by its ID, which names
-/// it as its images.
+/// A model a layer added stays loaded once renamed with its ID file, found by its ID.
+///
+/// That ID names the model and its images.
 #[cfg(feature = "dev")]
 #[test]
 fn a_model_renamed_since_it_loaded_is_loaded_still_by_its_id() {
@@ -2800,9 +2885,11 @@ fn a_model_renamed_since_it_loaded_is_loaded_still_by_its_id() {
     assert!(cx.has_added("models/n.gltf"), "by its ID");
 }
 
-/// A removed texture keeps its name, which finds it still, so the world's hash reads nothing of the
-/// removal. Where text names it, it loads anew under its own handle. The removal is noted once, by
-/// index and path; the engine's own textures aren't removed.
+/// A removed texture keeps its name, and the name still finds it.
+///
+/// So the world's hash reads nothing of the removal. Where text names the texture, it loads anew
+/// under its own handle. The removal is noted once, by index and path. The engine's own textures
+/// aren't removed.
 #[test]
 fn a_removed_texture_keeps_its_name_and_loads_anew_where_named() {
     let scratch = crate::dirs::tests::Scratch::new("removed-texture");
@@ -2863,9 +2950,10 @@ fn drawn(world: &World, entity: Entity) -> Vec<Option<MeshDraw>> {
     drawn
 }
 
-/// A removed model takes its meshes and images with it (noted once) and keeps its nodes, so later
-/// roots spawn what earlier ones did. Its file loads anew as another model; its meshes and images
-/// aren't removed alone.
+/// A removed model takes its meshes and images with it, noted once, and keeps its nodes.
+///
+/// So later roots spawn what earlier ones did. Its file loads anew as another model. Its meshes and
+/// images aren't removed on their own.
 #[test]
 fn a_removed_model_takes_its_meshes_and_images_and_spawns_alike() {
     let scratch = crate::dirs::tests::Scratch::new("removed-model");
@@ -2916,8 +3004,9 @@ fn a_removed_model_takes_its_meshes_and_images_and_spawns_alike() {
     assert!(alone.is_err(), "a model's image alone");
 }
 
-/// A removed texture is watched no more: an edit of its file reads nothing of it, unlike another
-/// texture's.
+/// A removed texture is no longer watched.
+///
+/// An edit of its file reads nothing of it, unlike an edit of another texture's file.
 #[cfg(feature = "dev")]
 #[test]
 fn a_removed_texture_is_watched_no_more() {
@@ -2970,6 +3059,7 @@ fn a_removed_texture_is_watched_no_more() {
 }
 
 /// A sound's file added again by another form of its path gives the first sound, decoding nothing.
+///
 /// A file that isn't a sound or isn't there is refused, naming the sound and file.
 #[test]
 fn a_sound_decodes_once_however_its_path_is_written() {
@@ -2997,7 +3087,7 @@ fn a_sound_decodes_once_however_its_path_is_written() {
     }
 }
 
-/// Queues a sound at each tick, at its entity, as a game's tick does.
+/// Queues a sound at each tick, at its entity, like a game's tick does.
 struct Chime {
     sound: Sound,
     on: Entity,
@@ -3009,8 +3099,9 @@ impl Layer for Chime {
     }
 }
 
-/// The sounds a tick queues (every layer's) play once it has run, so the world holds none between
-/// ticks, whether or not the run plays sound.
+/// The sounds a tick queues, every layer's, play once the tick has run.
+///
+/// So the world holds no sounds between ticks, whether or not the run plays sound.
 #[test]
 fn the_sounds_a_tick_queues_play_once_it_has_run() {
     let scratch = crate::dirs::tests::Scratch::new("sound-tick");
@@ -3032,7 +3123,7 @@ fn the_sounds_a_tick_queues_play_once_it_has_run() {
     assert_eq!(queued, [(sound, Place::Nowhere)]);
 }
 
-/// A sound's file edited decodes again under its handle; its plays take what the file holds.
+/// A sound's edited file decodes again under its handle. Its plays take what the file holds.
 #[cfg(feature = "dev")]
 #[test]
 fn a_sound_decodes_again_as_its_file_changes() {
@@ -3057,8 +3148,9 @@ fn a_sound_decodes_again_as_its_file_changes() {
     assert_eq!(cx.audio.frames(sound), 960);
 }
 
-/// Music's file added again by another form of its path gives the first music, reading nothing. A
-/// file that isn't music or isn't there is refused, naming the music and file.
+/// Music's file added again by another form of its path gives the first music, reading nothing.
+///
+/// A file that isn't music or isn't there is refused, naming the music and file.
 #[test]
 fn music_reads_once_however_its_path_is_written() {
     let scratch = crate::dirs::tests::Scratch::new("music-once");
@@ -3085,7 +3177,7 @@ fn music_reads_once_however_its_path_is_written() {
     }
 }
 
-/// Music's file edited reads again, under its handle, as it plays; its plays take what the file
+/// Music's edited file reads again under its handle as it plays. Its plays take what the file
 /// holds.
 #[cfg(feature = "dev")]
 #[test]
@@ -3114,8 +3206,10 @@ fn music_reads_again_as_its_file_changes() {
 }
 
 /// A shader's file added again with the same vertex and parameter types and blend gives the first
-/// shader (also by another path form in the root), compiled once. Another blend, or other parameter
-/// types of the same size, makes another shader.
+/// shader, compiled once.
+///
+/// This holds also by another path form in the root. Another blend, or other parameter types of
+/// the same size, makes another shader.
 #[test]
 fn a_shader_added_twice_loads_once_for_its_types_and_blend() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -3144,8 +3238,10 @@ fn a_shader_added_twice_loads_once_for_its_types_and_blend() {
     assert_eq!(shaders.count(), 5);
 }
 
-/// Two files a layer's paths name alike are two files, each loaded: one outside the root, by a path
-/// relative to the working directory (gg-engine's, where cargo runs tests), and one inside it.
+/// Two files a layer's paths name alike are two files, each loaded.
+///
+/// One is outside the root, given by a path relative to the working directory. That directory is
+/// gg-engine's, where cargo runs tests. The other file is inside the root.
 #[test]
 fn files_named_alike_load_apart() {
     let scratch = crate::dirs::tests::Scratch::new("named-alike");
@@ -3162,8 +3258,9 @@ fn files_named_alike_load_apart() {
     assert_eq!(cx.shaders.sources().len(), 2);
 }
 
-/// What a layer outlines is the frame's it's set in alone, as `outlined` says until the frame takes
-/// it; a later call replaces an earlier one's.
+/// What a layer outlines belongs only to the frame it's set in.
+///
+/// `outlined` says so until the frame takes the outline. A later call replaces an earlier one's.
 #[test]
 fn an_outline_is_its_frames_alone() {
     let viewport = Viewport {
@@ -3185,9 +3282,13 @@ fn an_outline_is_its_frames_alone() {
     assert_eq!(frame.outline, None, "the next frame outlines nothing");
 }
 
-/// A frame hands the renderer the sorted IDs of the outlined entity and everything under it: a
-/// parent's children and theirs, not siblings or its own parent; for a model's root, which draws
-/// nothing, its nodes. A gone entity gives none; the next frame reuses the IDs' memory.
+/// A frame hands the renderer the sorted IDs of the outlined entity and everything under it.
+///
+/// - For a parent, that is its children and theirs, but not its siblings or its own parent.
+/// - For a model's root, which draws nothing, that is its nodes.
+/// - A gone entity gives no IDs.
+///
+/// The next frame reuses the IDs' memory.
 #[test]
 fn an_outline_covers_the_entity_and_every_entity_under_it() {
     let viewport = Viewport {
@@ -3250,7 +3351,7 @@ fn layers_know_where_the_view_was_handed_off_while_it_had_an_area() {
         size: [600, 450],
     };
     assert_eq!(cx.view(), Some(view));
-    // As while a tab shows over a dockspace's view, whose dock then has it nowhere.
+    // Like while a tab shows over a dockspace's view, when the dock has the view nowhere.
     cx.extract(&mut frame, Viewport::from_points(egui::Rect::NOTHING, 1.5));
     assert_eq!(cx.view(), None);
 }
@@ -3297,8 +3398,10 @@ impl Layer for Keeper {
     }
 }
 
-/// A development build's stack holds each layer in a `Hot`, which calls the layer's methods and
-/// returns what they return. `layers_draw_ui_unless_theirs_is_the_default` checks `ui` through it.
+/// A development build's stack holds each layer in a `Hot`, which calls the layer's methods.
+///
+/// The `Hot` returns what those methods return. `layers_draw_ui_unless_theirs_is_the_default`
+/// checks `ui` through it.
 #[cfg(feature = "dev")]
 #[test]
 fn a_hot_layer_calls_the_layers_own_methods() {
@@ -3377,11 +3480,17 @@ impl Layer for Editor {
     }
 }
 
-/// `play` sets the world as edited aside (ticks, scene files, authors' edits) while a copy plays
-/// with edits of its own. `stop` restores that world with them, refills each layer's queue as it
-/// was at `play`, but empties a queue of edits, has each pick up from the world once, and returns
-/// its ticks. A second `play` then starts alike. With none held, `stop` changes nothing; a recorded
-/// run refuses it.
+/// `play` sets the world as edited aside while a copy plays with edits of its own.
+///
+/// The world as edited is set aside with its ticks, scene files and authors' edits. `stop`:
+///
+/// - restores that world with them;
+/// - refills each layer's queue as it was at `play`, except a queue of edits, which it empties;
+/// - has each layer pick up from the world once;
+/// - returns the world's ticks.
+///
+/// A second `play` then starts alike. With no world held, `stop` changes nothing. A recorded run
+/// refuses `stop`.
 #[cfg(feature = "dev")]
 #[test]
 fn stop_brings_back_the_world_as_edited_that_play_held() {
@@ -3428,7 +3537,7 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
     let logs = cx.authors.logs(cx.world());
     let copied: Vec<usize> = logs.map(|(_, log)| log.edits().count()).collect();
     assert_eq!(copied, [1], "a copy of the log, for the copy");
-    // The copy's tick takes the queue, and play queues another.
+    // The copy's tick takes the queue, and play queues another command.
     let queue = stack.commands_of(0).expect("a queue");
     assert_eq!(queue.len(), 1, "the copy's first tick applies it");
     queue.clear();
@@ -3462,9 +3571,11 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
     assert!(stack.refuses_stop().is_some());
 }
 
-/// A restart in place keeps what the layers queued for the world as edited's next tick: a
-/// stopped run's in its layers' queues, a playing copy's with the world as edited, given again at
-/// `stop`. A layer the app no longer has loses its own, warned of.
+/// A restart in place keeps what the layers queued for the next tick of the world as edited.
+///
+/// A stopped run keeps the queued commands in its layers' queues. A playing copy keeps them with
+/// the world as edited, and gives them again at `stop`. A layer the app no longer has loses its
+/// own queue, with a warning.
 #[cfg(feature = "dev")]
 #[test]
 fn a_restart_keeps_what_the_layers_queued_for_the_world_as_edited() {

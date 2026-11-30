@@ -1,7 +1,7 @@
 //! Assets' ID files (`<file>.meta`) and the scan that finds them.
 //!
-//! An ID file sits beside each texture, model, font, prefab and UI under a game's asset root and
-//! names the asset beyond its file's name (ARCHITECTURE.md's Project state).
+//! An ID file sits beside each texture, model, font, prefab and UI under a game's asset root. It
+//! names the asset beyond its file's name. See ARCHITECTURE.md's Project state.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -18,16 +18,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Failure, UNBUILT};
 
-/// An asset's ID: a 64-bit number, never 0, written as 16 lowercase hex digits, as an entity's is,
-/// such as `5f3c9a1e07b2d846`.
+/// An asset's ID: a 64-bit number, never 0.
+///
+/// It's written as 16 lowercase hex digits, like an entity's ID, such as `5f3c9a1e07b2d846`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AssetId(NonZeroU64);
 
 impl AssetId {
-    /// An ID drawn at random from `RandomState`, whose keys std seeds from the OS, as a world's
-    /// seed is drawn. It's drawn again until its text holds one of `a`, `b`, `c`, `d` and `f`, so
-    /// that it never reads as a JSON number (digits and an exponent's `e`), as `gg set` reads a
-    /// value as JSON first.
+    /// Draws an ID at random from `RandomState`.
+    ///
+    /// std seeds `RandomState`'s keys from the OS, the same way a world's seed is drawn. The ID is
+    /// drawn again until its text holds one of `a`, `b`, `c`, `d` and `f`. So it never reads as a
+    /// JSON number (digits and an exponent's `e`), because `gg set` reads a value as JSON first.
     pub fn draw() -> Self {
         loop {
             // std steps its hashers' keys for each `RandomState`, so each draw differs. About one
@@ -58,8 +60,9 @@ impl fmt::Debug for AssetId {
     }
 }
 
-/// Exactly as `Display` writes one, so each ID has one text: 16 lowercase hex digits, not all
-/// zero, digits alone too.
+/// Parses an ID exactly as `Display` writes one, so each ID has one text.
+///
+/// That text is 16 lowercase hex digits, not all zero. Text of only digits parses too.
 ///
 /// Fails with `asset.bad_id` for any other text.
 impl FromStr for AssetId {
@@ -81,28 +84,29 @@ impl FromStr for AssetId {
     }
 }
 
-/// What an asset is, by its file's extension, whatever its case.
+/// What an asset is, by its file's extension in any case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AssetKind {
-    /// `.png`, `.jpg`, `.jpeg` or `.hdr`, as `Context::add_texture` loads.
+    /// `.png`, `.jpg`, `.jpeg` or `.hdr`, which `Context::add_texture` loads.
     Texture,
-    /// glTF, `.gltf` or `.glb`, as `Context::add_model` loads.
+    /// glTF, `.gltf` or `.glb`, which `Context::add_model` loads.
     Model,
-    /// TrueType or OpenType, `.ttf` or `.otf`, as `Context::add_font` loads.
+    /// TrueType or OpenType, `.ttf` or `.otf`, which `Context::add_font` loads.
     Font,
-    /// `.prefab`, a scene of one subtree, as `Context::add_prefab` loads.
+    /// `.prefab`, a scene of one subtree, which `Context::add_prefab` loads.
     Prefab,
-    /// `.ui`, a tree of named nodes, as `Context::add_ui` loads.
+    /// `.ui`, a tree of named nodes, which `Context::add_ui` loads.
     Ui,
 }
 
-/// The kinds by their API names, as `assets`' `kind` takes them.
+/// The kinds by their API names, the values `assets`' `kind` takes.
 pub const KINDS: [&str; 5] = ["texture", "model", "font", "prefab", "ui"];
 
 impl AssetKind {
-    /// The kind of the file at `path`, by its extension, whatever its case; `None` for any other,
-    /// as a shader, a scene or an ID file.
+    /// The kind of the file at `path`, by its extension in any case.
+    ///
+    /// `None` for any other file, such as a shader, a scene or an ID file.
     pub fn of(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
@@ -119,8 +123,12 @@ impl AssetKind {
 /// An asset's ID file, `<file>.meta` beside it.
 ///
 /// It's canonical RON, a part to a line, as [`text`](Self::text) writes it: `(`,
-/// `    id: "5f3c9a1e07b2d846",`, `)`. `id` is required; a part added later, as import settings
-/// will be, takes its default where a file leaves it out; an unknown part is refused.
+/// `    id: "5f3c9a1e07b2d846",`, `)`.
+///
+/// - `id` is required.
+/// - A part added later, like import settings will be, takes its default where a file leaves it
+///   out.
+/// - An unknown part is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     pub id: AssetId,
@@ -135,14 +143,17 @@ impl Meta {
         asset.with_added_extension(Self::EXTENSION)
     }
 
-    /// Reads an ID file's text, past a byte-order mark, as some Windows editors write.
+    /// Reads an ID file's text, skipping a byte-order mark like some Windows editors write.
     ///
-    /// Fails with `asset.bad_meta`: starting with the line and column where ron stopped, for text
-    /// that isn't an ID file's, as one with an unknown part or no `id`; or naming `id` for one
-    /// that isn't an ID.
+    /// Fails with `asset.bad_meta`:
+    ///
+    /// - for text that isn't an ID file's, such as one with an unknown part or no `id`; the
+    ///   message starts with the line and column where ron stopped;
+    /// - for an `id` that isn't an ID; the message names `id`.
     pub fn parse(text: &str) -> Result<Self, Failure> {
-        /// An ID file's parts before its ID is checked, named as the type it reads, which ron's
-        /// messages name.
+        /// An ID file's parts before its ID is checked.
+        ///
+        /// It's named after the type it reads, because ron's messages name it.
         #[derive(Deserialize)]
         #[serde(rename = "Meta", deny_unknown_fields)]
         struct Read {
@@ -161,10 +172,10 @@ impl Meta {
         Ok(Self { id })
     }
 
-    /// Reads the ID file at `path`, as [`parse`](Self::parse) does.
+    /// Reads the ID file at `path`, like [`parse`](Self::parse).
     ///
-    /// Fails with `asset.bad_meta` if it can't be read, or as `parse` does. The message doesn't
-    /// name the file, which its caller names by its path from the asset root.
+    /// Fails with `asset.bad_meta` if the file can't be read, or as `parse` fails. The message
+    /// doesn't name the file, because its caller names it by its path from the asset root.
     pub fn read(path: &Path) -> Result<Self, Failure> {
         let text = fs::read_to_string(path).map_err(|error| {
             Failure::new("asset.bad_meta", format!("it can't be read: {error}"))
@@ -172,19 +183,23 @@ impl Meta {
         Self::parse(&text)
     }
 
-    /// Its canonical text, which reads back as it is: a part to a line, four spaces to a level, a
-    /// comma after each part, lines ending in `\n`, no byte-order mark.
+    /// Its canonical text, which reads back unchanged.
+    ///
+    /// The text has a part to a line, four spaces to a level, a comma after each part, lines
+    /// ending in `\n`, and no byte-order mark.
     pub fn text(&self) -> String {
         format!("(\n    id: \"{}\",\n)\n", self.id)
     }
 }
 
-/// When a file last changed and its length, as its folder's listing gives them, to tell that it
-/// changed.
+/// When a file last changed and its length, as its folder's listing gives them.
+///
+/// A stamp tells that the file changed.
 pub type Stamp = (SystemTime, u64);
 
-/// What [`scan`] found under an asset root, each list in path order: equal to another scan's while
-/// nothing it lists changed between them.
+/// What [`scan`] found under an asset root, each list in path order.
+///
+/// It equals another scan's result while nothing it lists changed between the two scans.
 #[derive(Debug, Default, PartialEq)]
 pub struct Scan {
     /// The textures, models, fonts, prefabs and UIs.
@@ -197,11 +212,17 @@ pub struct Scan {
 
 /// An asset [`scan`] found.
 ///
-/// It holds its path from the root, `/` between parts, such as `assets/stone.png`; the file, as the
-/// scan reached it; its stamp, `None` if its listing gave none; its kind; and its ID file: `None`
-/// if there's none, or what it holds, or why it doesn't. That's `asset.bad_meta` for one that
-/// doesn't read or isn't a regular file, and `asset.meta_case` for one misnamed (see [`scan`]),
-/// whose path from the root `misnamed` gives.
+/// It holds:
+///
+/// - its path from the root, `/` between parts, such as `assets/stone.png`;
+/// - the file, as the scan reached it;
+/// - its stamp, `None` if its listing gave none;
+/// - its kind;
+/// - its ID file: `None` if there's none, or what it holds, or why it doesn't hold an ID.
+///
+/// The reason is `asset.bad_meta` for an ID file that doesn't read or isn't a regular file. It is
+/// `asset.meta_case` for a misnamed one (see [`scan`]). `misnamed` gives the misnamed file's path
+/// from the root.
 #[derive(Debug, PartialEq)]
 pub struct Scanned {
     pub path: String,
@@ -214,9 +235,12 @@ pub struct Scanned {
 
 /// An ID file whose asset isn't there as a regular file.
 ///
-/// A link or a folder of the asset's name, which the scan doesn't take, may be. It holds the path
-/// from the root, such as `assets/gone.png.meta`; the file, as the scan reached it; its asset's
-/// kind; and what it holds, or why it doesn't read.
+/// A link or a folder of the asset's name may be there, but the scan doesn't take those. It holds:
+///
+/// - the path from the root, such as `assets/gone.png.meta`;
+/// - the file, as the scan reached it;
+/// - its asset's kind;
+/// - what it holds, or why it doesn't read.
 #[derive(Debug, PartialEq)]
 pub struct Orphan {
     pub path: String,
@@ -225,8 +249,10 @@ pub struct Orphan {
     pub meta: Result<Meta, Failure>,
 }
 
-/// What the scan couldn't take, by its path from the root, and why: a folder it couldn't list, `.`
-/// for the root, or an entry it skips, whose name isn't Unicode or whose type it couldn't tell.
+/// What the scan couldn't take, by its path from the root, and why.
+///
+/// It's a folder the scan couldn't list, `.` for the root. Or it's an entry the scan skips,
+/// because its name isn't Unicode or the scan couldn't tell its type.
 #[derive(Debug, PartialEq)]
 pub struct Unread {
     pub path: String,
@@ -235,14 +261,20 @@ pub struct Unread {
 
 /// Scans the asset root `root` for assets and their ID files.
 ///
-/// It looks in every folder under it but those starting `.`, those named `target`, and at its top
-/// [`UNBUILT`]'s, which a package's root holds. It never goes through a link, and finds each ID
-/// file by its exact name: asking the file system instead would answer otherwise on Windows' and
-/// macOS's, which ignore case, than on Linux's.
+/// It looks in every folder under `root` except:
 ///
-/// An asset without an ID file of its exact name takes one misnamed beside it, if one is: named
-/// for it in case alone, or else found by its ID file's name on Unix, as macOS's file system finds
-/// a name in either Unicode form. Each misnamed ID file is the first such asset's by name.
+/// - those starting `.`;
+/// - those named `target`;
+/// - at its top, [`UNBUILT`]'s, which a package's root holds.
+///
+/// It never goes through a link. It finds each ID file by its exact name. Asking the file system
+/// instead would answer differently on Windows' and macOS's file systems, which ignore case, than
+/// on Linux's.
+///
+/// An asset without an ID file of its exact name takes a misnamed one beside it, if there is one.
+/// The misnamed one differs from the asset's name only in case. Or else, on Unix, the file system
+/// finds it by the ID file's exact name, because macOS's file system finds a name in either
+/// Unicode form. Each misnamed ID file belongs to the first such asset by name.
 pub fn scan(root: &Path) -> Scan {
     let mut scan = Scan::default();
     // Each folder still to scan, and its path from the root, `""` for the root itself.
@@ -251,8 +283,9 @@ pub fn scan(root: &Path) -> Scan {
         let Some(entries) = entries(&dir, &at, &mut scan.unread) else {
             continue;
         };
-        // Each ID file, its extension in any case, by its lowercase name, but those named exactly
-        // for an entry beside them: an asset without its own finds one named for it but for case.
+        // Each ID file, its extension in any case, by its lowercase name, except those named
+        // exactly for an entry beside them. An asset without its own ID file finds one whose name
+        // differs from its own only in case.
         let mut misnamed = HashMap::new();
         for name in entries.keys() {
             let exact = (name.strip_suffix(".meta")).is_some_and(|of| entries.contains_key(of));
@@ -338,17 +371,20 @@ pub fn scan(root: &Path) -> Scan {
     scan
 }
 
-/// A regular file [`files`] found: its path from the root, `/` between parts, such as
-/// `sounds/dash.wav`, and the file, as the walk reached it.
+/// A regular file [`files`] found.
+///
+/// It holds its path from the root, `/` between parts, such as `sounds/dash.wav`, and the file, as
+/// the walk reached it.
 #[derive(Debug, PartialEq)]
 pub struct Found {
     pub path: String,
     pub file: PathBuf,
 }
 
-/// Every regular file under the asset root `root`, through the folders [`scan`] goes through, in
-/// path order, and what the walk couldn't take, as `scan` gives it: what `tools/cook` picks a
-/// game's package from.
+/// Every regular file under the asset root `root`, in path order, and what the walk couldn't take.
+///
+/// The walk goes through the folders [`scan`] goes through, and reports what it couldn't take the
+/// way `scan` does. `tools/cook` picks a game's package from these files.
 pub fn files(root: &Path) -> (Vec<Found>, Vec<Unread>) {
     let (mut found, mut unread) = (Vec::new(), Vec::new());
     let mut folders = vec![(root.to_owned(), String::new())];
@@ -376,9 +412,9 @@ pub fn files(root: &Path) -> (Vec<Found>, Vec<Unread>) {
 
 /// Whether [`scan`] and [`files`] reach the file at `path` from the asset root, by its names.
 ///
-/// It holds when none is hidden and no folder is one they skip as built, so that an asset a game
-/// writes there is in the next scan and its package. A link on the way, which they never go
-/// through, is the caller's to look for, as a path the disk resolved has none.
+/// It holds when no name is hidden and no folder is one they skip as built. Then an asset a game
+/// writes there is in the next scan and in its package. They never go through a link. Looking for
+/// a link on the way is the caller's job, because a path the disk resolved has none.
 pub fn reached(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let (_, folders) = parts.split_last().expect("a split gives a part at least");
@@ -386,13 +422,15 @@ pub fn reached(path: &str) -> bool {
         && !(folders.iter().enumerate()).any(|(at, name)| unbuilt(&parts[..at].join("/"), name))
 }
 
-/// Whether the folder `name` in the folder at `at` from the root, `""` for the root, is one a scan
-/// skips as built: every `target`, and at the top [`UNBUILT`]'s.
+/// Whether a scan skips the folder `name` as built.
+///
+/// `name` is in the folder at `at` from the root, `""` for the root. A scan skips every `target`,
+/// and at the top [`UNBUILT`]'s.
 fn unbuilt(at: &str, name: &str) -> bool {
     name == "target" || (at.is_empty() && UNBUILT.contains(&name))
 }
 
-/// Whether an entry, folder or file, is hidden, which a scan skips: its name starts with `.`.
+/// Whether an entry, folder or file, is hidden: its name starts with `.`. A scan skips it.
 fn hidden(name: &[u8]) -> bool {
     name.starts_with(b".")
 }
@@ -400,18 +438,21 @@ fn hidden(name: &[u8]) -> bool {
 /// What a folder's entry is, as its listing tells without following links.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
-    /// With its stamp, `None` if the listing gave none.
+    /// A file with its stamp, `None` if the listing gave none.
     File(Option<Stamp>),
     Folder,
-    /// To a folder or a file, which the scan never goes through; on Windows, a junction too.
+    /// A link to a folder or a file, which the scan never goes through. On Windows, a junction
+    /// too.
     Link,
-    /// Anything else, such as a FIFO or a device, which the scan never opens.
+    /// Anything else, such as a FIFO or a device. The scan never opens it.
     Other,
 }
 
-/// The entries of folder `dir`, at `at` from the root, `""` for the root, by name, but those
-/// starting `.`; `None` if it can't be listed. Each entry the scan can't take, and the folder if it
-/// can't be listed, goes in `unread`.
+/// The entries of folder `dir` by name, except those starting `.`.
+///
+/// `dir` is at `at` from the root, `""` for the root. Returns `None` if the folder can't be
+/// listed. Each entry the scan can't take goes in `unread`, and so does the folder if it can't be
+/// listed.
 fn entries(dir: &Path, at: &str, unread: &mut Vec<Unread>) -> Option<BTreeMap<String, Entry>> {
     // A listing cut short may leave out an asset's ID file, so a folder is taken whole or not.
     let listed = fs::read_dir(dir).and_then(|listing| listing.collect::<io::Result<Vec<_>>>());
@@ -434,8 +475,8 @@ fn entries(dir: &Path, at: &str, unread: &mut Vec<Unread>) -> Option<BTreeMap<St
         }
         let name = match name.into_string() {
             Ok(name) => name,
-            // Names that don't round-trip can't be kept apart once made lossy, and a scene
-            // couldn't name such a file anyway.
+            // Names that don't round-trip can't be kept apart once made lossy. A scene couldn't
+            // name such a file anyway.
             Err(name) => {
                 let path = join(at, &name.to_string_lossy());
                 let error = "its name isn't Unicode".to_owned();
@@ -446,7 +487,8 @@ fn entries(dir: &Path, at: &str, unread: &mut Vec<Unread>) -> Option<BTreeMap<St
         let kind = match entry.file_type() {
             Ok(kind) if kind.is_symlink() => Entry::Link,
             Ok(kind) if kind.is_dir() => Entry::Folder,
-            // Windows' listing gives it with the type, and Unix's a stat that follows no link.
+            // Windows' listing gives the metadata with the type. On Unix it's a stat that follows
+            // no link.
             Ok(kind) if kind.is_file() => {
                 let metadata = entry.metadata().ok();
                 Entry::File(metadata.and_then(|file| Some((file.modified().ok()?, file.len()))))
@@ -463,12 +505,10 @@ fn entries(dir: &Path, at: &str, unread: &mut Vec<Unread>) -> Option<BTreeMap<St
     Some(entries)
 }
 
-/// The name of the file whose ID file `name` would be: `name` without its `.meta`, in any case;
-/// `None` for a name that doesn't end so.
 /// Which of `candidates`, ID files in folder `dir`, the file system finds by the name `id_file`,
-/// though the folder lists it spelled otherwise: macOS's ignores Unicode's forms, so `café`
-/// composed finds `café` decomposed. Told by the file each name reaches, which Unix alone says;
-/// elsewhere, `None`.
+/// though the folder lists it spelled differently. macOS's file system ignores Unicode's forms, so
+/// `café` composed finds `café` decomposed. The match is told by the file each name reaches,
+/// which only Unix says. Elsewhere, `None`.
 #[cfg(unix)]
 fn spelled_otherwise<'n>(
     dir: &Path,
@@ -477,7 +517,7 @@ fn spelled_otherwise<'n>(
 ) -> Option<&'n str> {
     use std::os::unix::fs::MetadataExt;
     let mut candidates = candidates.peekable();
-    // A stat per asset without its ID file, and only beside one misnamed.
+    // One stat per asset without its ID file, and only when a misnamed one is beside it.
     candidates.peek()?;
     let asked = fs::symlink_metadata(dir.join(id_file)).ok()?;
     let same = |name: &&str| {
@@ -492,6 +532,8 @@ fn spelled_otherwise<'n>(_: &Path, _: &str, _: impl Iterator<Item = &'n str>) ->
     None
 }
 
+/// The name of the file whose ID file `name` would be: `name` without its `.meta`, in any letter
+/// case. `None` for a name that doesn't end in `.meta`.
 fn stem(name: &str) -> Option<&str> {
     let path = Path::new(name);
     let meta =
@@ -499,8 +541,9 @@ fn stem(name: &str) -> Option<&str> {
     path.file_stem().and_then(OsStr::to_str).filter(|_| meta)
 }
 
-/// The path from the root of entry `name` in the folder at `at`, `""` for the root, `/` between
-/// parts.
+/// The path from the root of entry `name`, `/` between parts.
+///
+/// `name` is in the folder at `at`, `""` for the root.
 fn join(at: &str, name: &str) -> String {
     if at.is_empty() {
         name.to_owned()
@@ -543,8 +586,8 @@ mod tests {
         }
     }
 
-    /// A drawn ID's text has a letter but `e`, so that a JSON reader never takes it for a number,
-    /// as `gg set` would read a value.
+    /// A drawn ID's text has a letter other than `e`, so a JSON reader never takes it for a
+    /// number, the way `gg set` would read a value.
     #[test]
     fn a_drawn_id_holds_a_letter_and_never_reads_as_a_json_number() {
         let mut drawn = HashSet::new();
@@ -560,8 +603,8 @@ mod tests {
         assert_eq!(drawn.len(), 10_000, "each draw another");
     }
 
-    /// An ID file reads back from the text it writes, and from what an editor may make of it: on
-    /// a line, with Windows' line breaks, or after a byte-order mark.
+    /// An ID file reads back from the text it writes. It also reads from what an editor may make
+    /// of that text: one line, Windows' line breaks, or a byte-order mark before it.
     #[test]
     fn an_id_file_reads_and_writes_back_to_its_bytes() {
         let meta = Meta {
@@ -639,8 +682,9 @@ mod tests {
     }
 
     /// A scan lists each asset with what its ID file holds, or why it doesn't, and the ID files
-    /// left without their assets; but nothing in hidden folders, `target`s, or a package's own
-    /// tests, benches and examples, and never through a link, as `reached` says by a path's names.
+    /// left without their assets. It lists nothing in hidden folders, `target`s, or a package's
+    /// own tests, benches and examples. It never goes through a link. `reached` agrees by a path's
+    /// names.
     #[test]
     fn a_scan_lists_assets_with_their_id_files_and_skips_what_it_should() {
         let root = std::env::temp_dir().join(format!("gg-api-scan-{}", std::process::id()));
@@ -663,7 +707,7 @@ mod tests {
         write("assets/Case.png", "");
         write("assets/case.png.meta", &Meta { id: case }.text());
         write("assets/gone.png.meta", &Meta { id: gone }.text());
-        // An ID file beside a folder of its asset's name, which isn't its asset.
+        // An ID file beside a folder of its asset's name. The folder isn't its asset.
         fs::create_dir_all(root.join("assets/dir.png")).unwrap();
         write("assets/dir.png.meta", &Meta { id: dir }.text());
         write("models/truck.glb", "");
@@ -730,7 +774,7 @@ mod tests {
             "ui/title.otf",
         ];
         assert_eq!(paths, walked);
-        // What they reach, by the names on the way alone, as a game that saves an asset asks.
+        // What they reach, by only the names on the way, as a game that saves an asset asks.
         assert!(paths.iter().all(|path| reached(path)), "{paths:?}");
         for skipped in ["target", "sub/target", "tests", ".hidden"] {
             let path = format!("{skipped}/x.png");
@@ -800,10 +844,13 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// An ID file named for its asset in another Unicode form is its asset's, misnamed, where the
-    /// file system takes the two for one name (APFS), and an orphan where it doesn't (Linux's).
-    /// Where it stores names decomposed (HFS+, macOS's exFAT), the two are one. One named for two
-    /// assets but for case is the first's.
+    /// An ID file named for its asset in another Unicode form depends on the file system.
+    ///
+    /// - Where the file system treats the two as one name (APFS), it's its asset's, misnamed.
+    /// - Where the file system doesn't (Linux's), it's an orphan.
+    /// - Where the file system stores names decomposed (HFS+, macOS's exFAT), the two are one.
+    ///
+    /// An ID file named for two assets that differ only in case is the first asset's.
     #[test]
     fn a_misnamed_id_file_is_one_asset_s_whatever_its_spelling() {
         let root = std::env::temp_dir().join(format!("gg-api-spelled-{}", std::process::id()));
@@ -834,7 +881,7 @@ mod tests {
             assert_eq!(found.orphans[0].path, format!("{composed}.meta"));
         }
 
-        // Two assets named alike but for case, where the file system tells them apart.
+        // Two assets whose names differ only in case, where the file system tells them apart.
         fs::create_dir_all(&cased).unwrap();
         for name in ["CASE.png", "Case.png"] {
             fs::write(cased.join(name), "").unwrap();

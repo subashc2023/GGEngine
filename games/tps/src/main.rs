@@ -1,13 +1,16 @@
 //! tps, a third-person shooter skeleton made with GGEngine.
 //!
-//! WASD walks the player, Space jumps, Ctrl or a pad's east button rolls (a burst, with a
-//! cooldown), and the mouse turns the camera while the cursor is grabbed. Holding the right button
-//! aims, zooming in over the shoulder and slowing the walk, and the left one fires a ray from the
-//! view's center at the targets, which tumble over and go. Pickups spin and bob until the player walks into one, and the
-//! HUD (`ui/hud.ui`) counts them. A click in the view grabs the cursor, and Escape lets it go.
+//! - WASD walks the player, and Space jumps.
+//! - Ctrl or a pad's east button rolls: a burst, with a cooldown.
+//! - The mouse turns the camera while the cursor is grabbed.
+//! - Holding the right button aims. Aiming zooms in over the shoulder and slows the walk.
+//! - The left button fires a ray from the view's center at the targets, which tumble over and go.
+//!
+//! Pickups spin and bob until the player walks into one, and the HUD (`ui/hud.ui`) counts them. A
+//! click in the view grabs the cursor, and Escape lets it go.
 
-// A build without `dev`, as it ships, opens no console window on Windows: its JSON log still
-// records the run, and what it prints still reaches a process it's piped to, as a tool's or CI's.
+// A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
+// records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 use std::f32::consts::{PI, TAU};
@@ -28,8 +31,8 @@ fn main() -> ExitCode {
     gg_engine::run(app())
 }
 
-/// The game, with the engine's debug overlays: what `main` runs, what its recordings replay, and
-/// what a restart in place builds again (`App::hot`).
+/// The game, with the engine's debug overlays.
+/// `main` runs it, its recordings replay it, and a restart in place builds it again (`App::hot`).
 fn app() -> App {
     let app = App::new("tps")
         .project(env!("CARGO_MANIFEST_DIR"))
@@ -38,7 +41,8 @@ fn app() -> App {
     app.layer(Game::new()).debug_overlays()
 }
 
-/// The furthest a rig looks down and up, in radians: the camera orbits, so up puts it low.
+/// The furthest a rig looks down and up, in radians.
+/// The camera orbits, so looking up puts the camera low.
 const PITCH: [f32; 2] = [-1.2, 0.5];
 
 /// How long a knocked target tumbles before it goes, in seconds.
@@ -47,13 +51,14 @@ const TOPPLE: f32 = 3.0;
 /// How hard a shot knocks a target, in units a second, along the shot and a little up.
 const KNOCK: f32 = 7.0;
 
-/// How near the player's middle a pickup's must come to be collected, in units.
+/// How near a pickup's middle must come to the player's middle to be collected, in units.
 const REACH: f32 = 1.1;
 
 /// How far a shot goes, in units.
 const RANGE: f32 = 200.0;
 
-/// What the keys steer: it walks `speed` units a second, and turns toward where it walks.
+/// What the keys steer.
+/// It walks `speed` units a second and turns toward where it walks.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Player {
     #[reflect(min = 0.0, default = 6.0)]
@@ -79,7 +84,7 @@ struct Player {
     /// How long a roll lasts, in seconds.
     #[reflect(min = 0.0, default = 0.35)]
     roll_time: f32,
-    /// How long after a roll starts the next may, in seconds.
+    /// How long after a roll starts the next roll may start, in seconds.
     #[reflect(min = 0.0, default = 1.0)]
     roll_cooldown: f32,
     /// Set by a dodge command, and cleared as the tick takes it.
@@ -88,7 +93,7 @@ struct Player {
     rolling: f32,
     /// Seconds until a roll may start; 0 when one may.
     cooldown: f32,
-    /// The way a roll goes, on the level, of length 1: where it started.
+    /// The way a roll goes, on the level, of length 1, as set where the roll started.
     roll_way: Vec2,
 }
 
@@ -138,8 +143,9 @@ struct Target {
 /// A thing lying about that spins and bobs in place until the player walks into it.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Pickup {
-    /// How high it floats when it bobs level, in the world's units. Each tick sets its height from
-    /// this, so a `Transform` edit of its height doesn't last: edit this.
+    /// How high it floats when it bobs level, in the world's units.
+    /// Each tick sets its height from this, so a `Transform` edit of its height doesn't last. Edit
+    /// this instead.
     home: f32,
     /// How fast it spins about up, in radians a second.
     #[reflect(default = 2.0)]
@@ -150,12 +156,13 @@ struct Pickup {
     /// How fast it bobs, in radians a second.
     #[reflect(min = 0.0, default = 3.0)]
     bob_rate: f32,
-    /// Where it is in its bob, in radians: the clock of its motion, so it starts again from the
-    /// world's as a restart restores it.
+    /// Where it is in its bob, in radians.
+    /// This is the clock of its motion, so the motion starts again from the world's phase as a
+    /// restart restores it.
     phase: f32,
 }
 
-/// What the shots have done: read it with `cargo gg get Score`.
+/// What the shots have done. Read it with `cargo gg get Score`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Score {
     hits: u32,
@@ -196,7 +203,7 @@ struct Game {
     actions: Actions<Act>,
     commands: Vec<Command>,
     scripts: Scripts,
-    /// Whether the mouse turns the camera: from a click in the view until Escape.
+    /// Whether the mouse turns the camera, from a click in the view until Escape.
     grab: bool,
     /// The HUD, from `ui/hud.ui`.
     hud: Option<GameUi>,
@@ -285,8 +292,8 @@ impl Layer for Game {
     }
 
     fn attach(&mut self, cx: &mut Context) {
-        // Watched as the game runs, in development builds, which apply its saves. One that doesn't
-        // load ends the run with its error.
+        // Development builds watch the start scene as the game runs and apply its saves. A scene
+        // that doesn't load ends the run with its error.
         if let Err(error) = cx.load_start_scene() {
             cx.fail(error);
         }
@@ -449,8 +456,8 @@ fn fire(world: &mut World) {
     }
 }
 
-/// Knocks `target` along `toward`: a dynamic body now, tumbling and thrown, until [`fall_away`]
-/// removes it.
+/// Knocks `target` along `toward`.
+/// The target becomes a dynamic body, tumbling and thrown, until [`fall_away`] removes it.
 fn knock(world: &mut World, target: Entity, toward: Vec3) {
     if let Some(target) = world.get_mut::<Target>(target) {
         target.fall = TOPPLE;
@@ -546,7 +553,7 @@ fn walk(world: &mut World) {
         }
         player.dodge = false;
         if player.rolling > 0.0 {
-            // A burst along the way it began, whatever the keys do, facing along it.
+            // A burst along the way the roll began, facing along it. The keys don't change it.
             let way = player.roll_way;
             character.velocity =
                 Vec3::new(way.x, up, way.y) * Vec3::new(player.roll_speed, 1.0, player.roll_speed);
@@ -576,7 +583,7 @@ fn orbit(world: &mut World) {
     let Some((camera, rig)) = world.query::<(Entity, &Rig)>().next().map(|(e, r)| (e, *r)) else {
         return;
     };
-    // Eases in and out: it closes `aim_rate` of what's left each second, and the view takes the
+    // Eases in and out. `aim` closes `aim_rate` of what's left each second, and the view takes the
     // smoothstep of it.
     let goal = f32::from(rig.aiming);
     let aim = rig.aim + (goal - rig.aim) * (1.0 - libm::expf(-rig.aim_rate * dt));

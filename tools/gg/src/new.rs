@@ -1,6 +1,8 @@
-//! `gg new`: a new game, as ARCHITECTURE.md's Game code describes. In the engine's workspace it's
-//! a member at `games/<NAME>`; elsewhere a workspace of its own at `<NAME>`, building against the
-//! `--engine` and with copies of the engine's settings.
+//! `gg new`: makes a new game, as ARCHITECTURE.md's Game code describes.
+//!
+//! In the engine's workspace, the game is a member at `games/<NAME>`. Elsewhere it's a workspace of
+//! its own at `<NAME>`. That workspace builds against the `--engine` and has copies of the engine's
+//! settings.
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -33,8 +35,8 @@ gg-api.workspace = true
 
 [features]
 default = ["dev"]
-# A development build, which serves the tool API, applies its scene file's saves and reloads its
-# assets as they change. A build without it runs from the game's package, as shipping builds do.
+# A development build serves the tool API, applies its scene file's saves and reloads its assets as
+# they change. A build without it runs from the game's package, as shipping builds do.
 dev = ["gg-engine/dev"]
 
 [lints]
@@ -42,8 +44,8 @@ workspace = true
 "#;
 
 /// The workspace [`MANIFEST`] inherits from; `{engine}` is [`Source::dependencies`].
-const WORKSPACE: &str = r#"# The game's own workspace: the crates its members use, the engine's among them, declared once here,
-# each member naming them with `workspace = true`, as in the engine's workspace.
+const WORKSPACE: &str = r#"# The game's own workspace. The crates its members use, the engine's among them, are declared once
+# here. Each member names them with `workspace = true`, as in the engine's workspace.
 [workspace]
 resolver = "3"
 
@@ -67,8 +69,10 @@ too_long_first_doc_paragraph = "warn"
 
 "#;
 
-const BUILD: &str = r#"//! Tells the game's code the digest of what it's compiled from, `GG_SOURCE`, which its sessions name
-//! its build by, and gives its Windows executable version info, as gg-api's `build` says.
+const BUILD: &str = r#"//! Tells the game's code `GG_SOURCE`, the digest of what it's compiled from.
+//!
+//! The game's sessions name its build by that digest. This also gives the game's Windows executable
+//! its version info. gg-api's `build` says how.
 
 fn main() -> Result<(), gg_api::Failure> {
     gg_api::build::emit()
@@ -80,8 +84,9 @@ const MAIN: &str = r#"//! {name}, a game made with GGEngine.
 //! Its start scene, `scenes/main.ron`, holds a camera and the player, a square that the arrow keys,
 //! WASD or a pad's left stick move. A development build applies the scene's saves as it runs.
 
-// A build without `dev`, as it ships, opens no console window on Windows: its JSON log still
-// records the run, and what it prints still reaches a process it's piped to, as a tool's or CI's.
+// A build without `dev`, which is how the game ships, opens no console window on Windows. Its JSON
+// log still records the run. What it prints still reaches a process it's piped to, such as a tool
+// or CI.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 use std::ops::ControlFlow;
@@ -108,14 +113,14 @@ fn app() -> App {
 struct Player {
     #[reflect(min = 0.0, default = 4.0)]
     speed: f32,
-    /// As the last steer set it, of length at most 1.
+    /// The heading the last steer set, of length at most 1.
     heading: Vec2,
 }
 
 /// What the keys and pads do, applied at the next tick. Recordings keep them.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Turns every player toward `heading` until the next.
+    /// Turns every player toward `heading` until the next steer.
     Steer { heading: Vec2 },
 }
 
@@ -137,12 +142,13 @@ impl Game {
         let steer = [Binding::WASD, Binding::ARROWS, Binding::stick(Stick::Left)];
         let bound = actions.bind_all(steer.map(|binding| (Act::Steer, binding)));
         bound.expect("the bindings are pairs of axes, of other sources");
-        // What `gg actions` says each does, so an agent plays without reading this code. Name what
-        // the value moves, its units, and the fields that set them or that it changes;
-        // `describe_control` lists the mouse's look, clicks and wheel the same way. This runs as
-        // the game starts, so an edit to a constant it reads restarts the game in place rather than
-        // patching it: numbers to tune live best in components, which `gg set` changes as the game
-        // runs.
+        // This text is what `gg actions` says the action does, so an agent plays without reading
+        // this code. Name what the value moves, its units, and the fields that set them or that it
+        // changes. `describe_control` lists the mouse's look, clicks and wheel the same way.
+        //
+        // This runs as the game starts, so an edit to a constant it reads restarts the game in
+        // place instead of patching it. Numbers to tune live best in components, which `gg set`
+        // changes as the game runs.
         let steer = "Moves the player: [x, y], right and up; 1 is `Player.speed` units a second";
         actions.describe(Act::Steer, steer);
         Self {
@@ -159,8 +165,8 @@ impl Layer for Game {
     }
 
     fn attach(&mut self, cx: &mut Context) {
-        // Watched as the game runs, in development builds, which apply its saves. One that doesn't
-        // load ends the run with its error.
+        // Development builds watch the scene as the game runs and apply its saves. A scene that
+        // doesn't load ends the run with its error.
         if let Err(error) = cx.load_start_scene() {
             cx.fail(error);
         }
@@ -259,47 +265,75 @@ const SCENE: &str = r#"(
 /// [`Source`].
 const AGENTS: &str = r#"# {name}
 
-A game made with GGEngine, a workspace of its own, which builds against
+A game made with GGEngine. It is a workspace of its own, and it builds against
 {engine}.
 
-As `gg new` made it, its start scene, `scenes/main.ron`, holds a camera and a square with the
-game's `Player` component. `src/main.rs` registers `Player`, binds the arrow keys, WASD and a pad's
-left stick, and moves the square at each tick by the commands they queue. `gg actions` lists them
-with what each does, as `Actions::describe` says it: keep that true as controls change.
+## What `gg new` made
 
-The engine's rules hold here as in its own games. Read, in the engine: `AGENTS.md`, how to work with
-it; `ARCHITECTURE.md`, its design, and what keeps a simulation the same on every platform;
-gg-engine's root, `crates/gg-engine/src/lib.rs`, what games use; and `docs/LUAU.md`, what scripts
-can use.
+- The start scene, `scenes/main.ron`, holds a camera and a square with the game's `Player`
+  component.
+- `src/main.rs` registers `Player` and binds the arrow keys, WASD and a pad's left stick. At each
+  tick it moves the square by the commands those controls queue.
+- `gg actions` lists the game's actions with what each does, in the words `Actions::describe` gave
+  it. Keep those words true as controls change.
 
-The engine's games, in its `games/`, show how. `topdown`, a 2D game in one file, binds actions,
-spawns and removes entities, and draws a HUD from a UI file. It also draws random numbers from the
-world, adds a debug overlay of its own, and tests seeded ticks. `tps`, a 3D game in one file, walks
-a capsule by a character controller, steps physics at each tick (`step_physics`), follows it with a
-camera and lights its world; `fps` is 3D too. Scenes name the engine's shapes as models, such as
-`ModelRoot("gg:cube")`, and code spawns a model by `Model::spawn`. `cards` is a game of UI, and
-`showcase` shows each feature, a scene each in `showcase/scenes` and their code in its `src`:
-navigation, sounds and music, particles, prefabs, tweens and models' clips. Animation and
-navigation move only at ticks where a layer runs `step_animation` and `step_navigation`.
+## What to read
 
-Scripts and UI files reload as they're saved, but a new one does nothing until code loads it. So
-does a prefab, past the run that saved it, even one a script spawns by path. A script's component
-can ride on a Rust one (`gg.declare`'s `on`), as Rust keeps what scripts can't reach, such as input:
-a UI's presses reach the layer, whose command can set a field a script reads.
+The engine's rules hold here as in its own games. Read these in the engine:
 
-`gg`, the engine's command-line tool, runs here as in the engine's workspace: `gg run` runs the game
-supervised, reloading it as it's edited; `gg check` runs it headless; `gg ship` lays it out as it
-ships, in `target/ship`, once cargo-about 0.9.2 is installed and the game's manifest names its
-license, which its notices list; `gg help` says the rest. The engine's docs write `cargo gg`, its
-alias in the engine's workspace: here, run `gg`. Install it from the engine the game builds
-against:
+| File | What it holds |
+|---|---|
+| `AGENTS.md` | How to work with the engine |
+| `ARCHITECTURE.md` | Its design, and what keeps a simulation the same on every platform |
+| `crates/gg-engine/src/lib.rs`, gg-engine's root | What games use |
+| `docs/LUAU.md` | What scripts can use |
+
+The engine's games, in its `games/`, show how:
+
+- `topdown` is a 2D game in one file. It binds actions, spawns and removes entities, and draws a
+  HUD from a UI file. It also draws random numbers from the world, adds a debug overlay of its own,
+  and tests seeded ticks.
+- `tps` is a 3D game in one file. It walks a capsule by a character controller, steps physics at
+  each tick (`step_physics`), follows the capsule with a camera and lights its world.
+- `fps` is 3D too.
+- `cards` is a game of UI.
+- `showcase` shows each feature, with a scene each in `showcase/scenes` and their code in its
+  `src`: navigation, sounds and music, particles, prefabs, tweens and models' clips.
+
+Scenes name the engine's shapes as models, such as `ModelRoot("gg:cube")`, and code spawns a model
+by `Model::spawn`. Animation and navigation move only at ticks where a layer runs `step_animation`
+and `step_navigation`.
+
+## Scripts, UI files and prefabs
+
+- Scripts and UI files reload as they're saved. A new one does nothing until code loads it.
+- The same holds for a prefab, in any run after the one that saved it, even a prefab a script
+  spawns by path.
+- A script's component can ride on a Rust one (`gg.declare`'s `on`). Rust keeps what scripts can't
+  reach, such as input: a UI's presses reach the layer, and the layer's command can set a field a
+  script reads.
+
+## `gg`
+
+`gg`, the engine's command-line tool, runs here as in the engine's workspace:
+
+- `gg run` runs the game supervised, reloading it as it's edited.
+- `gg check` runs it headless.
+- `gg ship` lays it out as it ships, in `target/ship`. It needs cargo-about 0.9.2 installed, and
+  the game's manifest must name the game's license, which the game's notices list.
+- `gg help` says the rest.
+
+The engine's docs write `cargo gg`, which is `gg`'s alias in the engine's workspace. Here, run
+`gg`. Install it from the engine the game builds against:
 
 ```sh
 {install}
 ```
 
-Install it again as the game moves to another revision of the engine: `gg` warns (`gg.protocol`) as
-it reaches a game whose engine speaks another revision of the tool API than its own.
+Install it again when the game moves to another revision of the engine. `gg` warns (`gg.protocol`)
+when it reaches a game whose engine speaks another revision of the tool API than its own.
+
+## Gates
 
 A change is done when these pass:
 
@@ -310,16 +344,25 @@ cargo clippy --no-default-features --all-targets -- -D warnings
 cargo test
 ```
 
-`.cargo/config.toml`, but for the engine's `cargo gg` alias, `clippy.toml`, `rust-toolchain.toml`,
-`about.toml` and `.gitattributes` are the engine's, and `Cargo.lock` started as the engine's: the
-settings its games build with, Luau's C++ flags among them; the float methods whose bits differ by
-platform; its Rust release; the licenses a shipped game's notices accept; and LF line endings, as
-the digest a session names a build by reads files' bytes. Keep them as the engine's are, copying
-them again as the game moves to another revision of the engine: `gg check` warns (`gg.settings`)
-where `clippy.toml` lacks a method the engine's bans, or `rust-toolchain.toml` pins another release.
+## Files kept the same as the engine's
+
+These files are copies of the engine's, and `Cargo.lock` started as the engine's:
+
+| File | What it sets |
+|---|---|
+| `.cargo/config.toml`, without the engine's `cargo gg` alias | The settings the engine's games build with, Luau's C++ flags among them |
+| `clippy.toml` | The banned float methods, whose bits differ by platform |
+| `rust-toolchain.toml` | The engine's Rust release |
+| `about.toml` | The licenses a shipped game's notices accept |
+| `.gitattributes` | LF line endings, because the digest a session names a build by reads files' bytes |
+
+Keep them as the engine's are, and copy them again when the game moves to another revision of the
+engine. `gg check` warns (`gg.settings`) where `clippy.toml` lacks a method the engine's bans, or
+`rust-toolchain.toml` pins another release.
 "#;
 
-/// Copied into games outside the engine's workspace, as `gg` was built with them.
+/// The engine's files copied into games outside the engine's workspace, as `gg` was built with
+/// them.
 const ENGINE_CONFIG: &str = include_str!("../../../.cargo/config.toml");
 const ENGINE_CLIPPY: &str = include_str!("../../../clippy.toml");
 const ENGINE_TOOLCHAIN: &str = include_str!("../../../rust-toolchain.toml");
@@ -376,7 +419,9 @@ impl Engine {
         }
     }
 
-    /// What a game below `here` writes of the engine; fails as [`checkout`] does.
+    /// What a game below `here` writes about the engine.
+    ///
+    /// Fails like [`checkout`] does.
     fn source(&self, here: &Path) -> Result<Source, Failure> {
         match self {
             Self::Path(given) => checkout(given, here),
@@ -396,8 +441,9 @@ impl Engine {
     }
 }
 
-/// The checkout at `given` (from `here` or absolute), by its path from the game's directory, or
-/// as is if absolute.
+/// The checkout at `given`, by its path from the game's directory.
+///
+/// `given` is relative to `here`, or absolute. An absolute `given` stays as it is.
 ///
 /// Fails with `gg.new` if `given` lacks gg-engine or gg-api, or its path isn't Unicode.
 fn checkout(given: &Path, here: &Path) -> Result<Source, Failure> {
@@ -428,7 +474,7 @@ fn checkout(given: &Path, here: &Path) -> Result<Source, Failure> {
     };
     let at =
         (at.to_str()).ok_or_else(|| failed(format!("{} isn't valid Unicode", at.display())))?;
-    // `/` on Windows too: cargo takes it, and it reads better.
+    // Uses `/` on Windows too, because cargo takes it and it reads better.
     let at = if cfg!(windows) {
         at.replace('\\', "/")
     } else {
@@ -455,15 +501,18 @@ struct Source {
     install: String,
 }
 
-/// Writes new game `name`, printing a JSON line of its directory, its files and `next`, the command
-/// that runs it. In the engine's workspace (cargo's from the working directory, if it has
-/// gg-engine) it's a member in `games`, taking no `engine`; elsewhere a workspace in the working
-/// directory, building against `engine`.
+/// Writes new game `name`.
+///
+/// Prints a JSON line of the game's directory, its files and `next`, the command that runs it.
+///
+/// The engine's workspace is cargo's workspace from the working directory, if it has gg-engine. In
+/// the engine's workspace, the game is a member in `games` and takes no `engine`. Elsewhere the
+/// game is a workspace in the working directory, building against `engine`.
 ///
 /// Fails with `gg.new` for:
 /// - `engine` given in the engine's workspace, or missing outside it;
-/// - `name` a package of the engine's workspace or lock, writing nothing;
-/// - a game that doesn't join the workspace, keeping its files;
+/// - `name` a package of the engine's workspace or lock, in which case nothing is written;
+/// - a game that doesn't join the workspace, in which case its files are kept;
 /// - the failures of [`write_files`] and [`checkout`].
 ///
 /// Fails with `gg.cargo` if cargo can't describe a workspace there.
@@ -524,7 +573,7 @@ pub(crate) fn new(name: &str, engine: Option<&Engine>) -> Result<(), Failure> {
             ));
         }
     };
-    // Outside the engine's workspace, from the directory gg ran in, as the game's is below it.
+    // Outside the engine's workspace, `next` runs from where gg ran, because the game is below it.
     let next = match engine {
         None => format!("cargo gg run {name}"),
         Some(_) => format!("gg run --project {name}"),
@@ -559,9 +608,11 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// New game `name`'s files outside the engine's workspace: [`files`] with a workspace before the
-/// manifest, and copies of the engine's:
-/// - settings, the config without the `cargo gg` alias, which works in the engine's workspace only;
+/// New game `name`'s files outside the engine's workspace.
+///
+/// They are [`files`] with a workspace before the manifest, plus copies of the engine's:
+/// - settings, with the config lacking the `cargo gg` alias, which works only in the engine's
+///   workspace;
 /// - `Cargo.lock`, so the crates resolve as the engine's tests ran them;
 /// - `.gitignore` and CLAUDE.md, which imports the game's AGENTS.md.
 fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
@@ -612,10 +663,12 @@ fn toml_string(text: &str) -> String {
     quoted
 }
 
-/// Writes `files` (by `/`-separated path from `dir`) in `dir`; returns their paths.
+/// Writes `files` in `dir` and returns their paths.
 ///
-/// Fails with `gg.new` if `dir` is there, writing nothing, or a file can't be written, keeping
-/// those written.
+/// Each file is named by its `/`-separated path from `dir`.
+///
+/// Fails with `gg.new` if `dir` is there, and then writes nothing. Also fails with `gg.new` if a
+/// file can't be written, and then keeps the files already written.
 fn write_files(dir: &Path, files: &[(&str, String)]) -> Result<Vec<PathBuf>, Failure> {
     let failed = |message: String| Failure::new("gg.new", message);
     if dir.exists() {
@@ -695,7 +748,8 @@ mod tests {
         assert!(empty);
     }
 
-    /// Outside the engine's workspace: its own workspace, the engine by path, copies of its files.
+    /// A game outside the engine's workspace is a workspace of its own. It names the engine by path
+    /// and has copies of the engine's files.
     #[test]
     fn a_game_outside_is_a_workspace_of_its_own_with_the_engines_settings() {
         let here = std::env::temp_dir().join(format!("gg-new-outside-{}", std::process::id()));
@@ -757,7 +811,7 @@ mod tests {
             );
             assert!(!table(&manifest, header).is_empty(), "{header}");
         }
-        // The engine's config but its alias, which works in the engine's workspace alone.
+        // The engine's config except its alias, which works only in the engine's workspace.
         let engines = engine(".cargo/config.toml");
         let alias = engines.strip_suffix(&config).expect("the config's end");
         assert!(alias.starts_with("[alias]\n"), "{alias}");
@@ -788,8 +842,10 @@ mod tests {
         );
     }
 
-    /// `--engine`: a checkout, by path from a game a folder below or absolute, or a git repository
-    /// at a revision. A checkout without the engine's crates is refused.
+    /// `--engine` names a checkout or a git repository at a revision.
+    ///
+    /// A checkout is named by its path from a game a folder below, or by an absolute path. A
+    /// checkout without the engine's crates is refused.
     #[test]
     fn engines_are_checkouts_by_path_or_git_repositories_at_a_revision() {
         let parsed = |given: &str| Engine::parse(given);
@@ -851,7 +907,7 @@ mod tests {
         assert_eq!(toml_string("a\"b\\c\u{7f}"), "\"a\\\"b\\\\c\\u007F\"");
     }
 
-    /// Names in the engine's lock are taken: `--package` would name both.
+    /// Names in the engine's lock are taken, because `--package` would name both.
     #[test]
     fn the_names_in_the_engines_lock_are_taken() {
         for taken in ["gg", "gg-api", "gg-engine", "glam", "serde"] {

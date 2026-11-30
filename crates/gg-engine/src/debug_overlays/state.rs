@@ -1,4 +1,4 @@
-//! Which debug overlays are on, as the bar, `--overlays`, the tool API and the kept file set them.
+//! Which debug overlays are on. The bar, `--overlays`, the tool API and the kept file set them.
 
 use gg_api::{OverlayGroup, Overlays, Pass, Shown};
 use gg_renderer::Channel;
@@ -7,8 +7,8 @@ use tracing::warn;
 
 use crate::Context;
 
-/// The file the overlays on and the Render menu's choices are kept in between runs, beside the
-/// dock's layout.
+/// The file that keeps the overlays on and the Render menu's choices between runs. It sits beside
+/// the dock's layout.
 const KEPT: &str = "overlays.ron";
 
 /// One of the engine's overlays, in the bar's order.
@@ -66,7 +66,7 @@ impl Overlay {
         Self::Sounds,
     ];
 
-    /// As the bar and the tool API name it.
+    /// The overlay's name in the bar and the tool API.
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Fps => "FPS",
@@ -192,8 +192,9 @@ pub(crate) const PASSES: [&str; 11] = [
     "Adaptation",
 ];
 
-/// Which overlays are on, the Render menu's choices and whether the bar shows: a development
-/// build's context's, which frames, the bar, the tool API and the game read.
+/// Which overlays are on, the Render menu's choices and whether the bar shows.
+///
+/// A development build's context holds it. Frames, the bar, the tool API and the game read it.
 #[derive(Debug, Default)]
 pub(crate) struct State {
     /// Whether the app has the overlays' layer, which shows the engine's overlays: it lists them.
@@ -202,15 +203,16 @@ pub(crate) struct State {
     on: [bool; Overlay::ALL.len()],
     /// The game's own overlays, in the order it first asked for each, and whether each is on.
     game: Vec<(String, bool)>,
-    /// Names turned on that no overlay has yet, as given: a game's not asked for yet.
+    /// Names turned on that no overlay has yet, as given. Each is a game's overlay not asked for
+    /// yet.
     waiting: Vec<String>,
     /// What the view shows in place of its light, unless the look's `show` says.
     pub(crate) channel: Option<Channel>,
-    /// The passes left out, in [`Pass::ALL`]'s order, each once, with the look's.
+    /// The passes left out, including the look's, in [`Pass::ALL`]'s order, each once.
     pub(crate) skip: Vec<Pass>,
     pub(crate) bar: bool,
-    /// What each World overlay drew in the last frame, lines and labels, which `overlays`
-    /// reports: 0 for one on that found nothing to show.
+    /// What each World overlay drew in the last frame: lines and labels. `overlays` reports it. It
+    /// is 0 for an overlay that is on but found nothing to show.
     pub(crate) drew: super::world::Drew,
     /// Whether what's kept changed since it was kept.
     changed: bool,
@@ -246,8 +248,10 @@ impl State {
         *was = on;
     }
 
-    /// Whether the overlay named `name` is on: the engine's of that name, else the game's, which
-    /// the first ask lists.
+    /// Whether the overlay named `name` is on.
+    ///
+    /// The overlay is the engine's of that name, else the game's. The first ask lists the game's
+    /// overlay.
     pub(crate) fn asked(&mut self, name: &str) -> bool {
         if let Some(overlay) = Overlay::named(name) {
             return self.on(overlay);
@@ -261,7 +265,8 @@ impl State {
         on
     }
 
-    /// Turns the overlay named `name` on or off: the engine's, a game's, or, on, one that waits.
+    /// Turns the overlay named `name` on or off. It is the engine's or a game's overlay. Turned on,
+    /// a name no overlay has yet waits.
     pub(crate) fn turn(&mut self, name: &str, on: bool) {
         if let Some(overlay) = Overlay::named(name) {
             return self.set(overlay, on);
@@ -314,7 +319,7 @@ impl State {
         self.changed = true;
     }
 
-    /// Applies what the tool API's `overlays` asked, as checked ([`check`]).
+    /// Applies what the tool API's `overlays` asked, once checked ([`check`]).
     pub(crate) fn apply(&mut self, asked: &Overlays) {
         if asked.only {
             let (channel, skip) = (self.channel, std::mem::take(&mut self.skip));
@@ -396,10 +401,12 @@ struct Kept {
     skip: Vec<Pass>,
 }
 
-/// Turns on, as a run starts, the overlays `--overlays` names, `none` for none; else those kept
-/// from the last run, with its Render menu's choices. A kept file that can't be read warns
-/// `engine.state` and turns on none. The flag's overlays aren't kept until the bar or the tool
-/// API changes them.
+/// Turns on overlays as a run starts.
+///
+/// It turns on the overlays `--overlays` names, `none` for none. Without the flag, it turns on
+/// those kept from the last run, with that run's Render menu's choices. A kept file that can't be
+/// read warns `engine.state` and turns on none. The flag's overlays aren't kept until the bar or
+/// the tool API changes them.
 pub(crate) fn start(cx: &mut Context, flag: Option<&[String]>) {
     let kept = match flag {
         Some(names) => Kept {
@@ -422,8 +429,8 @@ pub(crate) fn start(cx: &mut Context, flag: Option<&[String]>) {
     state.changed = false;
 }
 
-/// Keeps what changed since it was last kept, for the next runs; a headless run keeps nothing.
-/// Warns `engine.state` if it can't.
+/// Keeps what changed since it was last kept, for the next runs. A headless run keeps nothing.
+/// Warns `engine.state` if it can't keep it.
 pub(crate) fn keep(cx: &mut Context) {
     if !cx.dev.overlays.take_changed() {
         return;
@@ -470,7 +477,7 @@ pub(crate) fn channel_of(shown: &Shown) -> Option<Channel> {
     }
 }
 
-/// As the tool API names `channel`.
+/// The tool API's name for `channel`.
 pub(crate) fn shown_of(channel: Channel) -> Shown {
     match channel {
         Channel::BaseColor => Shown::BaseColor,
@@ -491,8 +498,8 @@ pub(crate) fn shown_of(channel: Channel) -> Shown {
     }
 }
 
-/// Checks what the tool API's `overlays` asked: `None` if it's fine, else why not, as what the
-/// method takes.
+/// Checks what the tool API's `overlays` asked. Returns `None` if it's fine, else why not, in the
+/// terms the method takes.
 pub(crate) fn check(asked: &Overlays) -> Option<String> {
     let names = asked.on.iter().chain(&asked.off);
     if names.clone().any(|name| name.trim().is_empty()) {

@@ -114,8 +114,8 @@ impl State {
                 }
                 self.hovered = cursor.and_then(|at| self.widget_at(at));
                 match self.hovered {
-                    // A text field takes the focus by a click and keeps it as the cursor passes
-                    // over the rest, so typing goes where it was clicked.
+                    // A text field takes the focus by a click, not by hover. It keeps the focus as
+                    // the cursor passes over the rest, so typing goes where the click was.
                     Some(over)
                         if self.focus != Some(over)
                             && self.nodes[over].kind != Kind::Field
@@ -179,12 +179,15 @@ impl State {
         }
     }
 
-    /// What `event` does while drop-down `open` is open, which takes every event:
+    /// Handles `event` while drop-down `open` is open.
+    ///
+    /// The open drop-down takes every event:
+    ///
     /// - Up and down arrows, D-pad and left stick light the option above or below.
-    /// - Enter, Space or pad South choose the lit option, closing it; so does letting go of a
-    ///   click over an option.
-    /// - Escape or pad East close it unchanged; so does a click outside the options, and Tab, which
-    ///   also moves the focus on.
+    /// - Enter, Space or pad South choose the lit option and close the drop-down. Letting go of a
+    ///   click over an option does the same.
+    /// - Escape or pad East close the drop-down unchanged. A click outside the options does the
+    ///   same, and so does Tab, which also moves the focus on.
     fn event_open(
         &mut self,
         open: Open,
@@ -299,9 +302,10 @@ impl State {
         })
     }
 
-    /// What an arrow, D-pad or stick `toward` a way does: left and right step the focused
-    /// slider's value or drop-down's choice or move a text field's caret; otherwise each
-    /// [steps](Self::step) the focus.
+    /// Handles an arrow, D-pad or stick move `toward` a way.
+    ///
+    /// Left and right step the focused slider's value or drop-down's choice, or move a text
+    /// field's caret. Otherwise each way [steps](Self::step) the focus.
     fn arrow(&mut self, toward: Toward) -> Option<UiEvent> {
         let by = match toward {
             Toward::Left => -1,
@@ -322,9 +326,10 @@ impl State {
         }
     }
 
-    /// What Enter, Space or pad South (`by`) does to the focused node: presses a button or flips a
-    /// toggle, each held until release; opens a drop-down; presses a text field. With none
-    /// focused, [`focus_first`](Self::focus_first).
+    /// Applies Enter, Space or pad South (`by`) to the focused node.
+    ///
+    /// It presses a button or flips a toggle, each held until release. Or it opens a drop-down, or
+    /// presses a text field. With no node focused, it calls [`focus_first`](Self::focus_first).
     fn activate(&mut self, by: Press) -> Option<UiEvent> {
         let Some(focused) = self.focused() else {
             return self.focus_first();
@@ -344,17 +349,18 @@ impl State {
         }
     }
 
-    /// Widget `i`'s change to its current value, which input set. Marked so a reload keeps it.
+    /// Widget `i`'s change to its current value, set by input. Marked so a reload keeps it.
     fn changed(&mut self, i: usize) -> Option<UiEvent> {
         self.set[i].value = true;
         let value = widgets::value_of(&self.nodes[i])?;
         Some(UiEvent::Changed(self.name_of(i), value))
     }
 
-    /// Steps slider `i` to the next point of its step grid (from `min`) up if `up`, else down,
-    /// within its bounds; past the last point, to `max`. Off the grid, it goes to the nearest
-    /// point that way. A value within 1e-5 of a step of a point counts as on it, since floats
-    /// can't hold the multiples exactly.
+    /// Steps slider `i` to the next point of its step grid (from `min`), up if `up`, else down.
+    ///
+    /// The value stays within the slider's bounds. Past the last point, it goes to `max`. Off the
+    /// grid, it goes to the nearest point that way. A value within 1e-5 of a step of a point counts
+    /// as on it, because floats can't hold the multiples exactly.
     fn slide(&mut self, i: usize, up: bool) -> Option<UiEvent> {
         let Widget::Slider {
             min,
@@ -385,8 +391,10 @@ impl State {
         self.set_slider(i, if end { max } else { min })
     }
 
-    /// Sets slider `i` to where `x` (canvas units from the view's left) is along its track: the
-    /// nearest grid point from `min`, or `max` if nearer, as at the track's end.
+    /// Sets slider `i` to where `x` (canvas units from the view's left) is along its track.
+    ///
+    /// The value is the nearest grid point from `min`, or `max` if `max` is nearer, like at the
+    /// track's end.
     fn slide_to(&mut self, i: usize, x: f32) -> Option<UiEvent> {
         let Widget::Slider { min, max, step, .. } = self.nodes[i].widget else {
             return None;
@@ -411,7 +419,7 @@ impl State {
         self.set_slider(i, value)
     }
 
-    /// Sets slider `i` to `to`; a change if it differs.
+    /// Sets slider `i` to `to`. Returns a change if the value differs.
     fn set_slider(&mut self, i: usize, to: f32) -> Option<UiEvent> {
         let Widget::Slider { value, .. } = &mut self.nodes[i].widget else {
             return None;
@@ -434,7 +442,7 @@ impl State {
         self.set_choice(i, to)
     }
 
-    /// Sets drop-down `i` to option `to`; a change if it differs.
+    /// Sets drop-down `i` to option `to`. Returns a change if the choice differs.
     fn set_choice(&mut self, i: usize, to: usize) -> Option<UiEvent> {
         let Widget::Dropdown { choice, .. } = &mut self.nodes[i].widget else {
             return None;
@@ -481,8 +489,10 @@ impl State {
         self.set_choice(open.node, option)
     }
 
-    /// Drop-down `i`'s open options: the first's rectangle and the count. Each is the drop-down's
-    /// size, stacked below it, or above where they'd pass the view's bottom and there's room.
+    /// Drop-down `i`'s open options: the first option's rectangle and the count.
+    ///
+    /// Each option has the drop-down's size. The options stack below the drop-down. They stack
+    /// above it instead if they'd pass the view's bottom and there's room above.
     pub(super) fn options(&self, i: usize) -> (Rect, usize) {
         let count = match &self.nodes[i].widget {
             Widget::Dropdown { options, .. } => options.len(),
@@ -513,22 +523,28 @@ impl State {
             .then(|| (((at.y - first.at.y) / first.size.y) as usize).min(count - 1))
     }
 
-    /// Whether the UI takes input and drew within the last `frames` frames handed off, or this
-    /// one. A UI that didn't, like a menu no longer drawn, takes nothing from the layers below.
+    /// Whether the UI takes input and drew this frame or within the last `frames` frames handed
+    /// off.
+    ///
+    /// A UI that didn't draw, like a menu no longer drawn, takes nothing from the layers below.
     pub(super) fn takes_input(&self, frames: u64) -> bool {
         self.input && self.drawn.is_some_and(|drawn| drawn + 1 >= frames)
     }
 
-    /// Whether a drop-down's options are open and take every event. Not if it was hidden or
-    /// disabled since; they close at the next event.
+    /// Whether a drop-down's options are open and take every event.
+    ///
+    /// False if the drop-down was hidden or disabled since it opened. Its options close at the next
+    /// event.
     fn options_open(&self) -> bool {
         self.open.is_some_and(|open| self.focusable(open.node))
     }
 
-    /// Whether `at` is over something a pointer works on: a shown button or widget, disabled or
-    /// not, or a list, within its clip; or anywhere while options are open. Panels, texts and
-    /// images aren't, so a HUD doesn't take the game's clicks. A panel over one doesn't lift the
-    /// pointer off it: it keeps the pointer from the layers below as well as from the one it covers.
+    /// Whether `at` is over something a pointer works on.
+    ///
+    /// That is a shown button or widget, disabled or not, or a list, within its clip. While options
+    /// are open, it is anywhere. Panels, texts and images don't count, so a HUD doesn't take the
+    /// game's clicks. A panel over a counted node doesn't lift the pointer off it. The panel keeps
+    /// the pointer from the layers below as well as from the node it covers.
     pub(super) fn pointer_over(&self, at: Vec2) -> bool {
         self.options_open()
             || (0..self.nodes.len()).any(|i| {
@@ -539,11 +555,12 @@ impl State {
             })
     }
 
-    /// Whether it takes `event` away from the layers below:
-    /// - Mouse buttons and wheel: over [`pointer_over`](Self::pointer_over), anywhere while options
-    ///   are open, and a release after a press it holds, anywhere.
+    /// Whether the UI takes `event` away from the layers below.
+    ///
+    /// - Mouse buttons and wheel: over [`pointer_over`](Self::pointer_over), and anywhere while
+    ///   options are open. A release after a press the UI holds is taken anywhere.
     /// - Keys and typed text, not the pad: while a text field has the focus.
-    /// - Nothing if it takes no input or didn't draw within the last `frames` frames.
+    /// - Nothing if the UI takes no input or didn't draw within the last `frames` frames.
     pub(super) fn takes(&self, event: &Event<'_>, cursor: Option<Vec2>, frames: u64) -> bool {
         if !self.takes_input(frames) {
             return false;
@@ -561,8 +578,10 @@ impl State {
         }
     }
 
-    /// The focusable node under `at` that the pointer reaches: the last drawn of those whose
-    /// clipped rectangle holds it, none under a panel drawn after it ([`Self::covers`]).
+    /// The focusable node under `at` that the pointer reaches.
+    ///
+    /// It is the last drawn of the nodes whose clipped rectangle holds `at`. A node under a panel
+    /// drawn after it doesn't count ([`Self::covers`]).
     fn widget_at(&self, at: Vec2) -> Option<usize> {
         self.reached(at, |i| self.focusable(i))
     }
@@ -579,12 +598,13 @@ impl State {
         })
     }
 
-    /// The last drawn node `wanted` accepts whose rectangle, within its clip, holds `at`, unless a
-    /// panel drawn after it covers `at` first. One pass from the last node back: a panel found
-    /// covers every node before it.
+    /// The last drawn node that `wanted` accepts and whose rectangle, within its clip, holds `at`.
+    ///
+    /// Returns none if a panel drawn after that node covers `at` first. It makes one pass from the
+    /// last node back. A panel found covers every node before it.
     fn reached(&self, at: Vec2, wanted: impl Fn(usize) -> bool) -> Option<usize> {
-        // The last covering panel drawn so far: one past a node's subtree covers it, one within
-        // doesn't, as a list's panel rows don't cover the list they scroll in.
+        // The last covering panel drawn so far. A panel past a node's subtree covers the node; one
+        // within it doesn't, like a list's panel rows don't cover the list they scroll in.
         let mut last: Option<usize> = None;
         for i in (0..self.nodes.len()).rev() {
             let covered = last.is_some_and(|panel| panel >= self.nodes[i].end as usize);
@@ -608,9 +628,10 @@ impl State {
         self.laid.shown[i] && self.laid.rects[i].contains(at) && self.laid.within(i, at)
     }
 
-    /// Whether a panel drawn after node `i`, past its subtree, wholly covers what shows of it, so a
-    /// key or pad move skips it. Ceiling: a UI of thousands of nodes moving the focus, a pass for
-    /// each node.
+    /// Whether a panel drawn after node `i`, past its subtree, wholly covers what shows of it.
+    ///
+    /// A key or pad move skips a covered node. Ceiling: a UI of thousands of nodes moving the
+    /// focus, because each node costs a pass.
     fn covered(&self, i: usize) -> bool {
         let seen = |node: usize| {
             let rect = self.laid.rects[node];
@@ -633,8 +654,9 @@ impl State {
         self.focusable(i) && !self.covered(i)
     }
 
-    /// Scrolls list `i` down `by` units, within its range. If it moved, it's laid out again at the
-    /// next draw.
+    /// Scrolls list `i` down `by` units, within its range.
+    ///
+    /// If the list moved, it's laid out again at the next draw.
     fn scroll_by(&mut self, i: usize, by: f32) {
         let most = self.laid.most_scroll(&self.nodes, i);
         let to = (self.nodes[i].scroll + by).clamp(0.0, most);
@@ -644,8 +666,9 @@ impl State {
         }
     }
 
-    /// Scrolls each list holding node `i`, innermost first, to show it whole, or as much as fits.
-    /// For the focus moving by keys or a pad.
+    /// Scrolls each list holding node `i`, innermost first, to show the node whole or what fits.
+    ///
+    /// Used when the focus moves by keys or a pad.
     fn reveal(&mut self, i: usize) {
         // How far the inner lists' scrolling moved the node up.
         let mut moved = 0.0;
@@ -684,24 +707,27 @@ impl State {
         Some(UiEvent::Focused(self.name_of(i)))
     }
 
-    /// [`focus_on`](Self::focus_on) node `i`, [revealed](Self::reveal).
+    /// Calls [`focus_on`](Self::focus_on) for node `i`, once it's [revealed](Self::reveal).
     pub(super) fn focus_to(&mut self, i: usize) -> Option<UiEvent> {
         self.reveal(i);
         self.focus_on(i)
     }
 
-    /// Focuses the node its file's `focus` names if focusable, else the first that is. For a step
-    /// or press with none focused.
+    /// Focuses the node the file's `focus` names if that node is focusable, else the first that is.
+    ///
+    /// Used for a step or press with no node focused.
     fn focus_first(&mut self) -> Option<UiEvent> {
         let first = self.file_focus.filter(|&i| self.reachable(i));
         let first = first.or_else(|| (0..self.nodes.len()).find(|&i| self.reachable(i)));
         self.focus_to(first?)
     }
 
-    /// Moves the focus `toward` a way, to the nearest focusable node whose middle is that way of
-    /// the focused one's, scrolled into view. Nodes level with it across the way (a row's, going
-    /// left or right) win by distance along the way; else distance along plus twice the
-    /// sideways offset. With none focused, [`focus_first`](Self::focus_first).
+    /// Moves the focus `toward` a way, to the nearest focusable node that way, scrolled into view.
+    ///
+    /// A candidate's middle must lie that way of the focused node's middle. Nodes level with the
+    /// focused node across the way (a row's, going left or right) win by distance along the way.
+    /// Other nodes rank by distance along plus twice the sideways offset. With no node focused, it
+    /// calls [`focus_first`](Self::focus_first).
     fn step(&mut self, toward: Toward) -> Option<UiEvent> {
         let Some(from) = self.focused() else {
             return self.focus_first();
@@ -735,8 +761,10 @@ impl State {
         self.focus_to(to)
     }
 
-    /// Moves the focus to the next focusable node in file order, or the previous if `back`,
-    /// wrapping round and scrolled into view. With none focused, to the first, or the last.
+    /// Moves the focus to the next focusable node in file order, or the previous if `back`.
+    ///
+    /// The focus wraps round and the node is scrolled into view. With no node focused, the focus
+    /// goes to the first node, or the last if `back`.
     fn tab(&mut self, back: bool) -> Option<UiEvent> {
         let count = self.nodes.len();
         let next = match self.focused() {
@@ -762,14 +790,17 @@ impl State {
         None
     }
 
-    /// What pressed `key` does to focused text field `i`; `None` for a key it leaves to the rest
-    /// (Escape, Tab, up and down arrows, which move the focus).
-    /// - Left and right arrows move the caret a character, past a selection; Home and End, to the
-    ///   start and end. Shift selects as far. Ctrl+A selects all.
+    /// Applies pressed `key` to focused text field `i`.
+    ///
+    /// Returns `None` for a key the field leaves to the rest: Escape, Tab, and the up and down
+    /// arrows, which move the focus.
+    ///
+    /// - Left and right arrows move the caret a character, past a selection. Home and End move it
+    ///   to the start and end. Shift selects as far. Ctrl+A selects all.
     /// - Backspace and Delete cut the selection, or the character before or after the caret.
-    /// - Ctrl+C copies the selection, Ctrl+X cuts it too (Cmd on macOS), kept in
+    /// - Ctrl+C copies the selection and Ctrl+X cuts it too (Cmd on macOS). The copy is kept in
     ///   [`copied`](Self::copied). Ctrl+V waits for the [`Event::Paste`] that follows.
-    /// - Enter presses it. Space types, as its text event follows.
+    /// - Enter presses the field. Space types, because its text event follows.
     fn edit(&mut self, i: usize, key: Key, repeat: bool, input: &Input) -> Option<Option<UiEvent>> {
         let shift = input.key_down(Key::ShiftLeft) || input.key_down(Key::ShiftRight);
         let control = input.key_down(Key::ControlLeft) || input.key_down(Key::ControlRight);
@@ -827,8 +858,9 @@ impl State {
         }
     }
 
-    /// Keeps text field `i`'s caret and selection end on character boundaries within its text,
-    /// which code or a reload may have cut since.
+    /// Keeps text field `i`'s caret and selection end on character boundaries within its text.
+    ///
+    /// Code or a reload may have cut the text since.
     fn fix_caret(&mut self, i: usize) {
         let text = &self.nodes[i].text;
         let valid = |byte: usize| text.is_char_boundary(byte).then_some(byte);
@@ -836,8 +868,10 @@ impl State {
         self.caret.from = valid(self.caret.from).unwrap_or(self.caret.at);
     }
 
-    /// Moves text field `i`'s caret a character either way, past a selection unless `select`,
-    /// which extends it.
+    /// Moves text field `i`'s caret a character either way.
+    ///
+    /// The caret moves past a selection, unless `select` is set. With `select`, the move extends
+    /// the selection.
     fn move_caret(&mut self, i: usize, by: isize, select: bool) {
         let text = &self.nodes[i].text;
         let Caret { at, from, .. } = self.caret;
@@ -852,8 +886,9 @@ impl State {
         }
     }
 
-    /// Types `typed` into text field `i` over the selection, as much as fits; nothing if it has a
-    /// control character.
+    /// Types as much of `typed` as fits into text field `i`, over the selection.
+    ///
+    /// Types nothing if `typed` has a control character.
     fn type_in(&mut self, i: usize, typed: &str) -> Option<UiEvent> {
         let Widget::Field { most, .. } = self.nodes[i].widget else {
             return None;
@@ -919,8 +954,9 @@ impl State {
         byte(low)
     }
 
-    /// Scrolls the focused text field's text as little as shows its caret, and measures where the
-    /// caret and selection end lie along it, for drawing.
+    /// Scrolls the focused text field's text as little as needed to show its caret.
+    ///
+    /// It also measures where the caret and selection end lie along the text, for drawing.
     pub(super) fn fit_caret(&mut self, fonts: &mut Fonts) {
         let Some(i) = self.typing() else {
             return;
@@ -944,7 +980,7 @@ impl State {
     }
 }
 
-/// How far a stick goes to step the focus, and how near rest it returns before stepping again.
+/// How far a stick goes to step the focus, and how near rest it returns to before stepping again.
 const STICK_STEPS: f32 = 0.6;
 const STICK_RESTS: f32 = 0.3;
 

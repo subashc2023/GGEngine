@@ -1,14 +1,14 @@
 //! The hierarchy: entities with parents, which carry their children along.
 //!
-//! A child has its parent as a [`Parent`] component, and the world links each entity to its
-//! children, so despawning one takes its descendants. Both change only through:
+//! A child has its parent as a [`Parent`] component. The world links each entity to its children,
+//! so despawning an entity takes its descendants. Both change only through:
 //!
 //! - [`World::set_parent`] and [`World::despawn`];
 //! - [`World::load_scene`] and [`World::place_prefab`];
 //! - operations: a create spawns an entity with its parent, a delete takes a subtree out, and
 //!   their undos reverse them.
 //!
-//! Where an entity's ancestors carry it is its pose.
+//! An entity's pose is where its ancestors carry it.
 
 use std::iter;
 
@@ -22,7 +22,7 @@ use crate::reflect::Reflect;
 /// The entity this one is a child of; its [`Transform`] is relative to its parent's.
 ///
 /// The world keeps the hierarchy whole: only scenes and [`World::set_parent`] change it. Code reads
-/// it but can't change it, nor can tools by name.
+/// it but can't change it, and tools can't change it by name.
 ///
 /// ```
 /// use gg_engine::{Parent, Transform, World};
@@ -80,25 +80,31 @@ use crate::reflect::Reflect;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub struct Parent(pub Entity);
 
-// And not `Writable`, so that only the world changes it.
+// Not `Writable`, so that only the world changes it.
 impl Component for Parent {}
 
-/// Where an entity is in the world, as [`World::pose`] gives it: as the latest tick left it, where
-/// frames draw it once they've drawn up to that tick.
+/// Where an entity is in the world, as [`World::pose`] gives it.
+///
+/// It is where the latest tick left the entity. Frames draw it there once they've drawn up to that
+/// tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
-    /// The `f64` matrix from its space to the world's: its root's [`Transform`] times each
-    /// descendant's down to its own, bit for bit as drawing places it. A missing transform is the
-    /// identity: at the parent's origin, unturned and unscaled. The last column is the origin.
+    /// The `f64` matrix from the entity's space to the world's.
+    ///
+    /// It is its root's [`Transform`] times each descendant's down to its own, bit for bit as
+    /// drawing places it. A missing transform is the identity: at the parent's origin, unturned and
+    /// unscaled. The last column is the origin.
     pub matrix: DAffine3,
-    /// Which way it faces: its rotation turned by each ancestor's, scales aside, as the world's
-    /// camera faces, so a mirrored ancestor mirrors position but not facing. Multiplied from the
-    /// root down; a child's is normalized, as products of unit quaternions drift.
+    /// Which way the entity faces: its rotation turned by each ancestor's, scales aside.
+    ///
+    /// Facing is found this way for the world's camera too, so a mirrored ancestor mirrors
+    /// position but not facing. It is multiplied from the root down. A child's is normalized, because products of
+    /// unit quaternions drift.
     pub rotation: Quat,
 }
 
 impl Pose {
-    /// The world's origin, unturned, at its own size: where a root's parent would be.
+    /// The world's origin, unturned, at its own size. A root's parent would be there.
     pub const IDENTITY: Self = Self {
         matrix: DAffine3::IDENTITY,
         rotation: Quat::IDENTITY,
@@ -108,9 +114,15 @@ impl Pose {
 /// No slot.
 const NONE: u32 = u32::MAX;
 
-/// A slot's place in the hierarchy, by slots, not handles (a linked slot's entity is alive): its
-/// parent (as [`Parent`] has it, so walks up read only slots), first child, and siblings before
-/// and after, who ring round: the first's `prev` is the last. [`NONE`] where there's none.
+/// A slot's place in the hierarchy, by slots, not handles.
+///
+/// A linked slot's entity is alive. The links are:
+///
+/// - its parent, as [`Parent`] has it, so walks up read only slots;
+/// - its first child;
+/// - its siblings before and after, who ring round: the first's `prev` is the last.
+///
+/// Each is [`NONE`] where there's none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Links {
     parent: u32,
@@ -120,7 +132,7 @@ pub(super) struct Links {
 }
 
 impl Links {
-    /// A root's, without children.
+    /// The links of a root without children.
     pub(super) const NONE: Self = Self {
         parent: NONE,
         first: NONE,
@@ -135,11 +147,13 @@ fn some(slot: u32) -> Option<u32> {
 }
 
 impl World {
-    /// Makes `child` the last child of `parent`, or a root if `None`, returning its old parent;
-    /// setting that back makes it that parent's last child. It keeps its [`Transform`], so it
-    /// moves in the world with its new parent. Setting its current parent changes nothing, not
-    /// even its sibling order. Spawning a child from code is spawning, then setting its parent,
-    /// which moves it to another table.
+    /// Makes `child` the last child of `parent`, or a root if `None`, and returns its old parent.
+    ///
+    /// - Setting the old parent back makes `child` that parent's last child.
+    /// - `child` keeps its [`Transform`], so it moves in the world with its new parent.
+    /// - Setting its current parent changes nothing, not even its sibling order.
+    /// - Spawning a child from code is spawning, then setting its parent. Setting the parent moves
+    ///   the child to another table.
     ///
     /// Fails, changing nothing, with `ecs.no_entity` if `child` or `parent` isn't alive, and
     /// `ecs.parent_cycle` if `parent` is `child` or a descendant.
@@ -181,7 +195,7 @@ impl World {
         self.unlink(child.index);
         match parent {
             Some(parent) => {
-                // In place if it had a parent, or onto another table if it was a root.
+                // In place if the child had a parent, or onto another table if it was a root.
                 self.put(child, Parent(parent)).expect("the child is alive");
                 self.append(parent.index, child.index);
             }
@@ -192,8 +206,8 @@ impl World {
         Ok(old)
     }
 
-    /// `entity`'s children, in the order they became its children. Like query order, it follows
-    /// from changes made: games shouldn't depend on it.
+    /// `entity`'s children, in the order they became its children. Like query order, this order
+    /// follows from changes made, so games shouldn't depend on it.
     ///
     /// Fails with `ecs.no_entity` if it isn't alive.
     pub fn children(&self, entity: Entity) -> Result<impl Iterator<Item = Entity> + '_> {
@@ -206,8 +220,10 @@ impl World {
     }
 
     /// Replaces `ids` with the sorted, unique IDs of the entities `roots` name and everything
-    /// under them; an ID no entity has gives none. `pending` is the walk's scratch, left empty.
-    /// Neither allocates once it has held as many entities.
+    /// under them.
+    ///
+    /// An ID no entity has gives none. `pending` is the walk's scratch, left empty. Neither `ids`
+    /// nor `pending` allocates once it has held as many entities.
     pub(crate) fn fill_subtree_ids(
         &self,
         roots: &[EntityId],
@@ -234,7 +250,7 @@ impl World {
         Ok(self.parent_of(entity.index))
     }
 
-    /// Where `entity` is in the world, as [`Pose`] says; for a tool's handles, say.
+    /// Where `entity` is in the world, as [`Pose`] says. It serves a tool's handles, for example.
     ///
     /// Fails with `ecs.no_entity` if it isn't alive.
     pub fn pose(&self, entity: Entity) -> Result<Pose> {
@@ -258,20 +274,22 @@ impl World {
         })
     }
 
-    /// The operations that make `entity` the last child of `parent` (a root for `None`) keeping
-    /// its place in the world, as an editor's reparent does:
+    /// The operations that make `entity` the last child of `parent` (a root for `None`), keeping
+    /// its place in the world.
+    ///
+    /// An editor's reparent works like this. The operations are:
     ///
     /// - the reparent, which keeps its [`Transform`], so it moves with its new parent;
     /// - a set of its transform to its place in the new parent's space, decomposed from the two
-    ///   world matrices. That loses any shear and rounds a little.
+    ///   world matrices. The decomposition loses any shear and rounds a little.
     ///
-    /// Applied as one edit, they undo as one. Only the reparent where there's nothing to keep, or
-    /// nothing can be:
+    /// Applied as one edit, they undo as one. The operations are only the reparent where there's
+    /// nothing to keep, or nothing can be kept:
     ///
-    /// - no transform: it goes to the new parent's origin;
+    /// - no transform: the entity goes to the new parent's origin;
     /// - the parent stays, or is flattened to no size;
-    /// - the entity or parent isn't alive, or the parent is the entity or a descendant, which
-    ///   the reparent refuses when applied.
+    /// - the entity or parent isn't alive, or the parent is the entity or a descendant. The
+    ///   reparent refuses these when applied.
     pub fn reparent_in_place(&self, entity: EntityId, parent: Option<EntityId>) -> Vec<Operation> {
         let reparent = Operation::Reparent { entity, parent };
         let Some(child) = self.entity(entity) else {
@@ -312,11 +330,13 @@ impl World {
         vec![reparent, set]
     }
 
-    /// Where live `entity` is, as drawing places it: its parent's matrix and rotation times its
-    /// transform's, from the root down. `None` is the identity. The lineage is walked, not
-    /// recursed, as a chain some thousands deep would overflow the stack. Up to the depth games
-    /// nest to it stays on the stack and allocates nothing (a sound following an entity reads it
-    /// each frame); deeper goes in a list.
+    /// Where live `entity` is, as drawing places it.
+    ///
+    /// It is its parent's matrix and rotation times its transform's, from the root down. `None` is
+    /// the identity. The lineage is walked, not recursed, because a chain some thousands deep
+    /// would overflow the stack. Up to the depth games nest to, the walk stays on the stack and
+    /// allocates nothing, because a sound following an entity reads it each frame. Deeper slots go
+    /// in a list.
     fn placed(&self, entity: Entity) -> Option<(DAffine3, Quat)> {
         const NEAR: usize = 32;
         let (mut near, mut far) = ([NONE; NEAR], Vec::new());
@@ -352,16 +372,18 @@ impl World {
     }
 
     /// Unlinks live `entity` and its descendants, children before parents, each parent's first to
-    /// last. Each, now a root without children, goes to `out` with its old parent, if any, to be
-    /// taken out of the world.
+    /// last.
+    ///
+    /// Each entity, now a root without children, goes to `out` with its old parent, if any. `out`
+    /// takes it out of the world.
     pub(super) fn take_apart(
         &mut self,
         entity: Entity,
         mut out: impl FnMut(&mut Self, Entity, Option<Entity>),
     ) {
-        // Leaves first: down first children to one without any, remove it, then again from its
-        // parent; no stack. A removal moves a table's last row, which may be the subtree's, so
-        // each is found where it is as it's removed.
+        // Leaves first, with no stack: go down first children to one without any, remove it, then
+        // go again from its parent. A removal moves a table's last row, and that row may be the
+        // subtree's. So each entity is found where it is as it's removed.
         let mut at = entity.index;
         loop {
             while let Some(first) = some(self.meta[at as usize].links.first) {
@@ -378,9 +400,10 @@ impl World {
         }
     }
 
-    /// Live `root` and its descendants, breadth first, each with its parent's index here. A
-    /// [`Duplicate`](super::Operation::Duplicate)'s copies take their IDs in this order, which
-    /// logs keep.
+    /// Live `root` and its descendants, breadth first, each with its parent's index in this list.
+    ///
+    /// A [`Duplicate`](super::Operation::Duplicate)'s copies take their IDs in this order. Logs
+    /// keep this order.
     pub(super) fn subtree(&self, root: Entity) -> Vec<(Entity, Option<usize>)> {
         let mut subtree = vec![(root, None)];
         let mut at = 0;
@@ -468,8 +491,8 @@ pub(super) mod tests {
 
     /// Panics unless links match `Parent`s:
     ///
-    /// - a living entity's parent is the one its `Parent` names, alive, listing it once among
-    ///   its children, between siblings who list it as theirs;
+    /// - a living entity's parent is the one its `Parent` names. That parent is alive, and lists
+    ///   the entity once among its children, between siblings who list it as theirs;
     /// - a root has no siblings;
     /// - no entity is its own ancestor;
     /// - a free, vacant or retired slot has no links.
@@ -588,7 +611,7 @@ pub(super) mod tests {
         };
         let before = seen(&world);
         let (root, last) = (chain[0], chain[3]);
-        // Each refusal and the entities its message names: the living by ID alone, the dead by
+        // Each refusal and the entities its message names: the living only by ID, the dead by
         // handle.
         let refusals = [
             (
@@ -664,9 +687,10 @@ pub(super) mod tests {
         check_links(&world);
     }
 
-    /// The subtree goes with its root, leaves first. The root, itself a child, shares a table
-    /// after them, so each removal moves another row: a stale location would remove the wrong
-    /// entity.
+    /// The subtree goes with its root, leaves first.
+    ///
+    /// The root, itself a child, shares a table with the subtree's entities after them. So each
+    /// removal moves another row, and a stale location would remove the wrong entity.
     #[test]
     fn despawning_takes_the_subtree_with_it() {
         let mut world = World::default();
@@ -758,9 +782,9 @@ pub(super) mod tests {
         check_links(&world);
     }
 
-    /// A still entity's pose is where drawing draws it, bit for bit: a child under ancestors that
-    /// turn and scale unevenly, one mirrored and one without a transform. A root's pose is its
-    /// transform's; an entity without one is at its parent's origin.
+    /// A still entity's pose is where drawing draws it, bit for bit. The child is under ancestors
+    /// that turn and scale unevenly, one mirrored and one without a transform. A root's pose is its
+    /// transform's. An entity without a transform is at its parent's origin.
     #[test]
     fn a_pose_is_where_drawing_draws_an_entity() {
         use gg_core::math::Vec3;
@@ -801,7 +825,7 @@ pub(super) mod tests {
             &mut Fonts::new(&mut Textures::default()),
             &mut Scratch::default(),
         );
-        // Its one sprite's transform, which `Debug` shows to the bit, a zero's sign too.
+        // The one sprite's transform. `Debug` shows it to the bit, a zero's sign too.
         let drawn = format!("{draws:?}");
         let matrix = format!("transforms: [{:?}]", from_origin(pose.matrix, DVec3::ZERO));
         assert!(drawn.contains(&matrix), "{matrix} in {drawn}");
@@ -829,8 +853,8 @@ pub(super) mod tests {
         assert_eq!(error.code(), "ecs.no_entity");
     }
 
-    /// Poses and despawns work at any depth: they walk the lineage, never call per level, which
-    /// would overflow the stack in a chain some thousands deep.
+    /// Poses and despawns work at any depth. They walk the lineage and never call per level,
+    /// because a call per level would overflow the stack in a chain some thousands deep.
     #[test]
     fn a_pose_is_found_however_deep_its_entity_is() {
         let mut world = World::default();
@@ -852,10 +876,12 @@ pub(super) mod tests {
         assert!(!world.contains(deepest));
     }
 
-    /// A reparent in place keeps the entity's pose under another moved, turned and scaled parent,
-    /// and at the roots, a set of its transform joining the reparent in one edit that an undo takes
-    /// back exactly. It's the reparent alone where there's nothing to keep: no transform, the
-    /// parent stays, or a parent flattened to no size.
+    /// A reparent in place keeps the entity's pose, under another moved, turned and scaled parent
+    /// and at the roots.
+    ///
+    /// A set of its transform joins the reparent in one edit, and an undo takes the edit back
+    /// exactly. It's only the reparent where there's nothing to keep: no transform, the parent
+    /// stays, or a parent flattened to no size.
     #[test]
     fn a_reparent_in_place_keeps_where_its_entity_is_in_the_world() {
         use gg_core::math::Vec3;

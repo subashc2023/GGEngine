@@ -1,27 +1,29 @@
-//! Shards, the engine's first demo: two players, each a disc in an arena, steer, dash into each
-//! other and collect shards, first to ten. The match's own random numbers place the shards.
+//! Shards, the engine's first demo: two players, each a disc in an arena, collect shards.
+//!
+//! The players steer, dash into each other and collect shards. The first to ten wins. The match's
+//! own random numbers place the shards.
 //!
 //! Alone, the keys steer player 0. Networked, each run's keys steer its own player:
 //!
-//! - in lockstep, a run given `--host <address>` is player 0, and one given `--join <address>`
-//!   player 1;
-//! - as clients of a run given `--serve <address>`, each run given `--connect <address>` steers
-//!   the player the server gives it, each disc its player's [`Owner`].
+//! - In lockstep, a run given `--host <address>` is player 0, and a run given `--join <address>` is
+//!   player 1.
+//! - As clients of a run given `--serve <address>`, each run given `--connect <address>` steers
+//!   the player the server gives it. Each disc has its player's [`Owner`].
 //!
 //! A joiner or client also takes the session's `--code`, which its host or server prints. Behind
-//! routers, each run takes `--relay <address>`, a relay `gg-relay` runs, a joiner or client in
-//! place of its address.
+//! routers, each run takes `--relay <address>`, the address of a relay that `gg-relay` runs. A
+//! joiner or client takes the relay in place of its host's or server's address.
 //!
 //! What it shows:
 //!
-//! - its walls, the scene `scenes/arena.ron`, which development builds apply as it's saved;
-//! - the shards' spin, `scripts/spin.luau`, and the floor, `shaders/floor.slang`, each reloading
-//!   as it's saved;
-//! - mods, which read the world and write sprites: given `--mods mods`, `mods/rainbow` cycles the
-//!   shards' colors;
-//! - scores as text in `fonts/Inter-Bold.ttf` on the view's canvas;
-//! - a menu, from Escape or a pad's Start, over the match, which goes on meanwhile;
-//! - sounds, `sounds/*.wav`, placed where they happen, and music, `music/match.ogg`, quieter under
+//! - Its walls, the scene `scenes/arena.ron`. Development builds apply the scene as it's saved.
+//! - The shards' spin, `scripts/spin.luau`, and the floor, `shaders/floor.slang`. Each reloads as
+//!   it's saved.
+//! - Mods, which read the world and write sprites. Given `--mods mods`, `mods/rainbow` cycles the
+//!   shards' colors.
+//! - Scores as text in `fonts/Inter-Bold.ttf` on the view's canvas.
+//! - A menu over the match, from Escape or a pad's Start. The match goes on meanwhile.
+//! - Sounds, `sounds/*.wav`, placed where they happen, and music, `music/match.ogg`, quieter under
 //!   the menu.
 
 // A build without `dev`, as it ships, opens no console on Windows. Its JSON log still records the
@@ -51,7 +53,7 @@ fn main() -> ExitCode {
     gg_engine::run(app())
 }
 
-/// The game, as `main` runs it, its recordings replay it, and a restart in place builds it again
+/// The game. `main` runs it, its recordings replay it, and a restart in place builds it again
 /// (`App::hot`).
 fn app() -> App {
     let app = App::new("Shards")
@@ -64,7 +66,7 @@ fn app() -> App {
 /// How far the arena's inside reaches from its middle, across and up.
 const ARENA: Vec2 = Vec2::new(8.0, 4.5);
 
-/// How high the view is, in units: the arena, its walls and its Target above it.
+/// How high the view is, in units. It holds the arena, its walls and its Target above it.
 const VIEW_HEIGHT: f32 = 11.5;
 
 /// Each player's color, in linear RGB: blue and orange.
@@ -75,17 +77,19 @@ const STARTS: [Vec2; 2] = [Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0)];
 
 const PLAYER_SIZE: f32 = 0.8;
 
-/// Corner to corner.
+/// A shard's size, corner to corner.
 const SHARD_SIZE: f32 = 0.5;
 
 /// How many shards the arena holds at once.
 const SHARDS: usize = 3;
 
-/// A player's speed, in units a second, and the share of the way to it that it gains each second.
+/// A player's speed, in units a second, and the share of the way to that speed it gains each
+/// second.
 const SPEED: f32 = 6.0;
 const GRIP: f32 = 8.0;
 
-/// A dash: how many times faster a player goes, for how many ticks, and the ticks until the next.
+/// A dash: how many times faster a player goes, for how many ticks, and the ticks until the next
+/// dash.
 const DASH_SPEED: f32 = 2.5;
 const DASH_TICKS: u32 = 10;
 const DASH_EVERY: u32 = 64;
@@ -98,24 +102,24 @@ const FLOOR_Z: f32 = 0.0;
 const SHARD_Z: f32 = 0.2;
 const PLAYER_Z: f32 = 0.3;
 
-/// Top to bottom.
+/// The menu's items, top to bottom.
 const ITEMS: [(Item, &str); 3] = [
     (Item::Resume, "RESUME"),
     (Item::NewMatch, "NEW MATCH"),
     (Item::Quit, "QUIT"),
 ];
 
-/// The music's fade in as the game loads, its volume under the menu (about -9 dB), and how long
-/// it takes to get there and back.
+/// The music: its fade in as the game loads, its volume under the menu (about -9 dB), and how
+/// long it takes to get to that volume and back.
 const MUSIC_FADE_IN: Duration = Duration::from_secs(2);
 const MUSIC_UNDER_MENU: f32 = 0.35;
 const MUSIC_DUCK: Duration = Duration::from_millis(300);
 
-/// What the players' keys and pads do, applied at the next tick, each naming its player.
-/// Recordings and lockstep peers keep them.
+/// What the players' keys and pads do, applied at the next tick.
+/// Each command names its player. Recordings and lockstep peers keep them.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Has the player go this way, until the next.
+    /// Has the player go this way, until the next steer command.
     Steer { player: u8, heading: Vec2 },
     /// Has the player dash, if it can.
     Dash { player: u8 },
@@ -139,7 +143,7 @@ enum Act {
 enum Item {
     /// Closes the menu.
     Resume,
-    /// Closes it, and queues [`Command::NewMatch`].
+    /// Closes the menu, and queues [`Command::NewMatch`].
     NewMatch,
     /// Ends the run.
     Quit,
@@ -153,8 +157,10 @@ struct Corner {
     uv: Vec2,
 }
 
-/// The floor's look, laid out as `shaders/floor.slang` reads it: its color and its lines', linear
-/// RGBA; its cells across and down; and its lines' width, in pixels.
+/// The floor's look, laid out as `shaders/floor.slang` reads it.
+///
+/// It holds the color of the floor and of its lines, in linear RGBA, its cells across and down, and
+/// its lines' width, in pixels.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct Floor {
@@ -175,19 +181,20 @@ struct Sounds {
     choose: Sound,
 }
 
-/// The game's layer. An asset or script of its own, or the start scene, that doesn't load ends the
-/// run.
+/// The game's layer.
+/// An asset or script of its own that doesn't load ends the run, and so does the start scene.
 struct Shards {
-    /// The player this run's keys steer: 0, unless it joined a lockstep session or a server gave
-    /// it another.
+    /// The player this run's keys steer. It is 0, unless the run joined a lockstep session or a
+    /// server gave it another player.
     player: u8,
     actions: Actions<Act>,
     commands: Vec<Command>,
-    /// The menu's focused item, while it's open. It's this run's own, as each lockstep peer's is.
+    /// The menu's focused item, while the menu is open. It's this run's own, like each lockstep
+    /// peer's.
     menu: Option<usize>,
     /// Once loaded.
     floor: Option<(Mesh<Corner>, Shader<Corner, Floor>)>,
-    /// The scores', once loaded.
+    /// The scores' font, once loaded.
     font: Option<Font>,
     /// Once loaded.
     sounds: Option<Sounds>,
@@ -276,8 +283,9 @@ impl Shards {
 }
 
 impl Layer for Shards {
-    /// Loads the game's assets and script, and the installed mods. Fails with the first of the
-    /// game's own that doesn't load, as a shader that doesn't compile.
+    /// Loads the game's assets and script, and the installed mods.
+    /// Fails with the first of the game's own that doesn't load, such as a shader that doesn't
+    /// compile.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let shader = cx.add_shader("floor", root.join("shaders/floor.slang"), Blend::Opaque)?;
@@ -302,7 +310,7 @@ impl Layer for Shards {
         cx.play_music(Some(music), MUSIC_FADE_IN);
         register(cx.world_mut())?;
         self.scripts.load(cx, root.join("scripts/spin.luau"))?;
-        // Mods read the world, and write sprites alone, as the rainbow writes the shards' colors.
+        // Mods read the world and write only sprites, like the rainbow writing the shards' colors.
         let grant = Grant::parse(["read", "write:Sprite"]).expect("capabilities");
         self.mods = Some(Mods::load(cx, grant));
         Ok(())
@@ -318,9 +326,11 @@ impl Layer for Shards {
         build(cx.world_mut());
     }
 
-    /// Takes back which player this run steers, which the world a joiner or client takes from its
-    /// host or server doesn't say. Lets go of what was held as the world was taken, and closes the
-    /// menu, as after its Quit stops the editor's Play.
+    /// Takes back which player this run steers.
+    ///
+    /// The world a joiner or client takes from its host or server doesn't say which player that is.
+    /// It also lets go of what was held when the world was taken, and closes the menu, such as
+    /// after the menu's Quit stops the editor's Play.
     fn restored(&mut self, cx: &mut Context) {
         self.menu = None;
         self.player = cx.player().unwrap_or(0);
@@ -404,7 +414,7 @@ impl Layer for Shards {
             draw_scores(cx, &found, font, &mut self.text);
             match self.menu {
                 Some(focus) => {
-                    // A server's client past the two players has no disc, nor color, of its own.
+                    // A server's client past the two players has no disc and no color of its own.
                     let lit = COLORS.get(usize::from(self.player)).copied();
                     draw_menu(cx, font, focus, lit.unwrap_or([1.0; 3]));
                 }
@@ -462,7 +472,8 @@ impl Layer for Shards {
         let resumed = matches!(chosen, Some(Item::Resume | Item::NewMatch));
         if resumed || toggled && menu.is_some() {
             *menu = None;
-            // As the keys and sticks are held now: the disc let go as the menu opened.
+            // Steers as the keys and sticks are held now, because the disc let go as the menu
+            // opened.
             let heading = actions.axis2(Act::Steer);
             commands.push(Command::Steer { player, heading });
         } else if toggled {
@@ -470,7 +481,7 @@ impl Layer for Shards {
             let heading = Vec2::ZERO;
             commands.push(Command::Steer { player, heading });
         }
-        // This run's own, as its menu is.
+        // The menu's sounds are this run's own, like its menu.
         if let Some(sounds) = sounds {
             if chosen.is_some() {
                 cx.play_sound(sounds.choose, Place::Nowhere);
@@ -478,7 +489,7 @@ impl Layer for Shards {
                 cx.play_sound(sounds.focus, Place::Nowhere);
             }
         }
-        // The music, quieter under this run's menu.
+        // The music is quieter under this run's menu.
         let music = if menu.is_some() {
             MUSIC_UNDER_MENU
         } else {

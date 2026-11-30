@@ -7,13 +7,13 @@ use super::layout::{Rect, share};
 use super::{Look, Node};
 use crate::canvas::Canvas;
 
-/// `point`, in canvas units from the view's top left (+Y down), on the canvas from `origin`,
-/// +Y up.
+/// `point`, in canvas units from the view's top left (+Y down), placed on the canvas from
+/// `origin` with +Y up.
 pub(super) fn on_canvas(point: Vec2, origin: Vec2) -> Vec3 {
     Vec3::new(point.x - origin.x, origin.y - point.y, 0.0)
 }
 
-/// `rect`'s corners on the canvas from `origin`, its least then its greatest, as a clip is.
+/// `rect`'s corners on the canvas from `origin`: its least, then its greatest, like a clip.
 pub(super) fn corners(rect: Rect, origin: Vec2) -> [Vec2; 2] {
     let low = on_canvas(Vec2::new(rect.at.x, rect.at.y + rect.size.y), origin);
     let high = on_canvas(Vec2::new(rect.at.x + rect.size.x, rect.at.y), origin);
@@ -26,9 +26,11 @@ pub(super) fn over(rect: Rect, origin: Vec2) -> Mat4 {
         * Mat4::from_scale(rect.size.extend(1.0))
 }
 
-/// Draws `look` over `rect` on `canvas`, from `origin`: its texture cut into nine by `slice`, else
-/// whole; without a texture, corners rounded `radius` by quarters of `disc`. Draws nothing of a
-/// color with no alpha.
+/// Draws `look` over `rect` on `canvas`, from `origin`.
+///
+/// With a texture, it draws the texture cut into nine by `slice`, else whole. Without a texture,
+/// it rounds the corners by `radius` with quarters of `disc`. Draws nothing of a color with no
+/// alpha.
 pub(super) fn paint(
     canvas: &mut Canvas<'_>,
     rect: Rect,
@@ -62,9 +64,10 @@ pub(super) fn paint(
     }
 }
 
-/// Draws `sprite`'s texture cut into nine over `rect` on `canvas`, from `origin`: corners and edges
-/// `fraction` of it in from its sides, drawn `units` wide (at most half `rect`'s smaller side),
-/// the rest stretched between.
+/// Draws `sprite`'s texture cut into nine over `rect` on `canvas`, from `origin`.
+///
+/// Corners and edges are `fraction` of the texture in from its sides, drawn `units` wide (at most
+/// half `rect`'s smaller side). The rest stretches between.
 fn nine(
     canvas: &mut Canvas<'_>,
     rect: Rect,

@@ -18,16 +18,17 @@ impl<T: HasWindowHandle + HasDisplayHandle + Send + Sync + ?Sized> Window for T 
 pub struct Surface {
     instance: Arc<Instance>,
     raw: vk::SurfaceKHR,
-    /// What the debug names and errors of the surface and its swapchain call the window.
+    /// The window's name in the debug names and errors of the surface and its swapchain.
     name: String,
-    /// Held so it outlives the surface, and a lost surface can be remade for it.
+    /// Held so that the window outlives the surface, and a lost surface can be remade for it.
     window: Arc<dyn Window>,
 }
 
 impl Surface {
-    /// A surface for `window`, which must be on the display `instance` was created for. `name`
-    /// tells the window apart in debug names and errors: the surface's, `{name} surface`, and its
-    /// swapchain's, such as `{name} swapchain image 0`.
+    /// A surface for `window`, which must be on the display `instance` was created for.
+    ///
+    /// `name` tells the window apart in debug names and errors. These are the surface's,
+    /// `{name} surface`, and its swapchain's, such as `{name} swapchain image 0`.
     pub fn new(instance: &Arc<Instance>, window: Arc<dyn Window>, name: &str) -> Result<Self> {
         if instance.surface_fn().is_none() {
             return Err(Error::new(
@@ -56,8 +57,9 @@ impl Surface {
         })
     }
 
-    /// A surface for the same window and name, replacing this one when lost. Fails if the window
-    /// is gone, as a closed window's handles are.
+    /// A surface for the same window and name, replacing this one when lost.
+    ///
+    /// Fails if the window's handles are gone, as a closed window's are.
     pub(crate) fn remake(&self) -> Result<Self> {
         Self::new(&self.instance, self.window.clone(), &self.name)
     }
@@ -70,8 +72,9 @@ impl Surface {
         &self.name
     }
 
-    /// Checks that the surface is `instance`'s: it works only with devices of the instance that
-    /// made it.
+    /// Checks that `instance` made the surface.
+    ///
+    /// A surface works only with devices of the instance that made it.
     ///
     /// # Panics
     ///

@@ -1,5 +1,6 @@
-//! The view: clients' look and input, what rides with frames (captures, films, picks, images), and
-//! the published view.
+//! The view: clients' look and input, what rides with frames, and the published view.
+//!
+//! What rides with frames is captures, films, picks and images.
 
 use std::mem;
 use std::path::PathBuf;
@@ -25,21 +26,28 @@ use crate::layer::Outlining;
 use crate::render_thread::{Extracted, Publish, Shot};
 use crate::{Context, Entity, EntityId, Event, Key, MouseButton, Pad, Scroll, bounds};
 
-/// The longest a `capture` waits for a frame showing every texture and mesh added before it, none
-/// still decoding or streaming. Then it takes the next frame anyway, saying so.
+/// The longest a `capture` waits for a frame that shows every texture and mesh added before it.
+///
+/// None of them may still be decoding or streaming. After this wait, the capture takes the next
+/// frame anyway, saying so.
 pub(super) const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
-/// The longest a `capture` of paths traced waits for every pixel's [`gg_api::PATH_SAMPLES`]: under
-/// gg's 30 s for an answer. Then it fails, saying how many each took.
+/// The longest a `capture` of paths traced waits for every pixel's [`gg_api::PATH_SAMPLES`].
+///
+/// It is under gg's 30 s for an answer. After this wait, the capture fails, saying how many samples
+/// each pixel took.
 pub(super) const TRACE_WAIT: Duration = Duration::from_secs(25);
 
-/// How long a `capture` waits before the game warns what for (`api.capture_waiting`), past
-/// [`CAPTURE_WAIT`] and inside gg's 30 s for an answer: a client that gives up sees why in the log.
+/// How long a `capture` waits before the game warns what it waits for (`api.capture_waiting`).
+///
+/// It is past [`CAPTURE_WAIT`] and inside gg's 30 s for an answer, so a client that gives up sees
+/// why in the log.
 const CAPTURE_STUCK: Duration = Duration::from_secs(15);
 
-/// A `pick` awaiting its answer. `within` is [`gg_api::Pick::within`]; `ticket` comes once the
-/// asking frame gives it; `named` answers the entity's name, for a connection granted `read` of
-/// `Name`.
+/// A `pick` awaiting its answer.
+///
+/// `within` is [`gg_api::Pick::within`]. `ticket` comes once the asking frame gives it. With
+/// `named`, the answer gives the entity's name, for a connection granted `read` of `Name`.
 pub(super) struct Picking {
     pub(super) at: [f64; 2],
     pub(super) within: Option<EntityId>,
@@ -48,9 +56,11 @@ pub(super) struct Picking {
     pub(super) reply: Reply,
 }
 
-/// A `capture` awaiting its frame. `own` is the game's own view, which a bare frame shows; `show`
-/// replaces the view's light; [`CAPTURE_WAIT`] counts from `since`. With `at` and no path it
-/// answers the pixel and writes no PNG.
+/// A `capture` awaiting its frame.
+///
+/// `own` is the game's own view, which a bare frame shows. `show` replaces the view's light.
+/// [`CAPTURE_WAIT`] counts from `since`. With `at` and no path, the capture answers the pixel and
+/// writes no PNG.
 pub(super) struct Capturing {
     pub(super) reply: Reply,
     pub(super) path: Option<PathBuf>,
@@ -60,10 +70,11 @@ pub(super) struct Capturing {
     pub(super) since: Instant,
 }
 
-/// A `frames` capturing consecutive frames, or waiting to. `rect` is the part kept; `show`
-/// replaces the view's light; [`CAPTURE_WAIT`] counts from `since`. For `started`, see
-/// [`Api::film_hands`]. `handed` holds each handed-off frame's ticks; `back` the frames
-/// returned, in order.
+/// A `frames` request capturing consecutive frames, or waiting to.
+///
+/// `rect` is the part kept. `show` replaces the view's light. [`CAPTURE_WAIT`] counts from `since`.
+/// For `started`, see [`Api::film_hands`]. `handed` holds each handed-off frame's ticks. `back`
+/// holds the frames returned, in order.
 pub(super) struct Filming {
     pub(super) reply: Reply,
     pub(super) dir: PathBuf,
@@ -78,8 +89,10 @@ pub(super) struct Filming {
 }
 
 impl Filming {
-    /// The next frame's viewpoint, if it's the film's: the first until the film starts, then each
-    /// in turn, the last held. `None` without viewpoints, or once every frame is handed off.
+    /// The next frame's viewpoint, if it's the film's.
+    ///
+    /// The film takes the first viewpoint until it starts, then each in turn, holding the last.
+    /// Returns `None` without viewpoints, or once every frame is handed off.
     pub(super) fn viewpoint(&self) -> Option<Viewpoint> {
         let next = self.handed.len();
         if next >= self.count as usize {
@@ -90,8 +103,9 @@ impl Filming {
     }
 }
 
-/// A `frames` frame back from the renderer, its view cropped to the film's rect. `streaming` if
-/// anything was still on its way to the GPU.
+/// A `frames` frame back from the renderer, its view cropped to the film's rect.
+///
+/// `streaming` is true if anything was still on its way to the GPU.
 pub(super) struct FilmShot {
     pub(super) shot: Arc<Shot>,
     pub(super) ticks: u64,
@@ -100,8 +114,10 @@ pub(super) struct FilmShot {
 }
 
 impl Api {
-    /// Sets `given`'s parts of the look as `client`. Any part's change of value or setter is a
-    /// revision. Hands the look to `cx` for frames to draw with.
+    /// Sets `given`'s parts of the look as `client`, and hands the look to `cx` for frames to draw
+    /// with.
+    ///
+    /// A change of any part's value or setter is a revision.
     pub(super) fn set_look(&mut self, cx: &mut Context, given: gg_api::Look, client: &str) {
         let Looked {
             viewpoint,
@@ -156,22 +172,24 @@ impl Api {
         look.revision = *revision;
     }
 
-    /// With the renderer back from `frame`:
+    /// Acts on what rides with frames, once the renderer is back from `frame`:
     ///
-    /// - Takes the view read back, if it rode with captures and rendered, for a thread to write
-    ///   each capture's PNG and answer. Only if every texture and mesh added before is there, none
-    ///   decoding or streaming; else only for captures that waited [`CAPTURE_WAIT`], saying so.
-    ///   Showing paths traced, only once every pixel has taken [`gg_api::PATH_SAMPLES`]; those
-    ///   that waited [`TRACE_WAIT`] fail with `api.path_traced`. The rest ride on with the next
-    ///   frame.
-    /// - Answers picks whose answers came back into `cx`, naming each entity as `cx`'s world does
-    ///   now.
-    /// - Has the next frame handed off (by `cx`, showing the world after `ticks` ticks) read its
-    ///   view back for captures of its kind (bare or not) asked since, and those whose frame had
-    ///   nothing to render into or showed what was still on its way. Unless bare, it's published
-    ///   to the memory a `view` asked for; an unpublished frame since then warns once.
-    /// - Likewise answers `images` riding with handed-off frames with the images `frame` listed, if
-    ///   it rendered, and has the next frame list them for those asked since or still riding.
+    /// - Takes the view read back, if the view rode with captures and rendered. A thread writes
+    ///   each capture's PNG and answers. This happens only if every texture and mesh added before
+    ///   is there, none decoding or streaming. Otherwise it happens only for captures that waited
+    ///   [`CAPTURE_WAIT`], saying so. A view showing paths traced is taken only once every pixel
+    ///   has taken [`gg_api::PATH_SAMPLES`]. Captures that waited [`TRACE_WAIT`] fail with
+    ///   `api.path_traced`. The rest ride on with the next frame.
+    /// - Answers picks whose answers came back into `cx`. It names each entity as `cx`'s world
+    ///   does now.
+    /// - Has the next frame handed off read its view back. `cx` hands the frame off, showing the
+    ///   world after `ticks` ticks. The frame reads back for captures of its kind (bare or not)
+    ///   asked since, and for those whose frame had nothing to render into or showed what was
+    ///   still on its way. Unless bare, the frame is published to the memory a `view` asked for.
+    ///   An unpublished frame since then warns once.
+    /// - Likewise answers `images` riding with handed-off frames with the images `frame` listed,
+    ///   if `frame` rendered. Has the next frame list images for those asked since or still
+    ///   riding.
     pub(crate) fn frame_back(&mut self, frame: &mut Extracted, cx: &Context, ticks: u64) {
         if let Some(viewing) = self.viewing.take() {
             frame.publish = viewing.map(|writer| Publish {
@@ -280,8 +298,9 @@ impl Api {
         } in back
         {
             let shown = answered(ticket).flatten();
-            // A model's node is picked as its root, which tools change in its place. Within the
-            // model it's picked as itself, as an editor goes into a picked root or node.
+            // A model's node is picked as its root: tools change the root in the node's place.
+            // Within the model, the node is picked as itself, like an editor going into a picked
+            // root or node.
             let drawn = shown.and_then(|id| world.entity(id));
             let root = drawn.map(|entity| world.node_root(entity));
             let within = within.and_then(|id| world.entity(id));
@@ -329,9 +348,10 @@ impl Api {
         frame.list_images = !self.images_riding.is_empty();
     }
 
-    /// Warns once (`api.capture_waiting`) as the oldest `capture` waiting passes [`CAPTURE_STUCK`],
-    /// saying what the frame just back showed of why, so a client whose call timed out finds it
-    /// in the log. Warns again only after none waits.
+    /// Warns once (`api.capture_waiting`) as the oldest `capture` waiting passes [`CAPTURE_STUCK`].
+    ///
+    /// The warning says what the frame just back showed of why, so a client whose call timed out
+    /// finds it in the log. Warns again only after no capture waits.
     fn warn_stuck(&mut self, came_back: bool, streaming: bool, tracing: bool) {
         let waiting = self.riding.iter().chain(&self.asked);
         let Some(since) = waiting.map(|capturing| capturing.since).min() else {
@@ -363,9 +383,11 @@ impl Api {
         );
     }
 
-    /// Keeps a frame back (`back`, its view if read) as the first film's next frame, cropped to its
-    /// rect, if that film has a frame in flight. Once the film has all its frames, the PNG thread
-    /// writes them and answers. A frame without its view, or with none of the rect, fails the film.
+    /// Keeps a frame back as the first film's next frame, if that film has a frame in flight.
+    ///
+    /// `back` is the frame's view, if read. The view is cropped to the film's rect. Once the film
+    /// has all its frames, the PNG thread writes them and answers. A frame without its view, or
+    /// with none of the rect, fails the film.
     fn film_back(
         &mut self,
         back: Option<&Result<Arc<Shot>>>,
@@ -420,8 +442,10 @@ impl Api {
     }
 
     /// Whether the next handed-off frame (after `ticks` ticks) reads its view back for the first
-    /// film: made as the film's ([`serve`](Self::serve)), once the film starts at the first frame
-    /// back not `streaming`, or after [`CAPTURE_WAIT`].
+    /// film.
+    ///
+    /// It does only for a frame made as the film's ([`serve`](Self::serve)), once the film starts.
+    /// The film starts at the first frame back not `streaming`, or after [`CAPTURE_WAIT`].
     fn film_hands(&mut self, streaming: bool, ticks: u64) -> bool {
         let film = (self.films.first_mut()).filter(|_| self.film_frame);
         let Some(film) = film else {
@@ -434,15 +458,17 @@ impl Api {
         film.started
     }
 
-    /// While the view is published, the next handed-off frame's number, as the client takes it.
-    /// `None` while the frame is apart, so unpublished.
+    /// The next handed-off frame's number, as the client takes it, while the view is published.
+    ///
+    /// `None` while the frame is apart, and so unpublished.
     pub(crate) fn handing(&self) -> Option<u64> {
         let pacer = self.pacer.as_ref().filter(|_| !self.apart())?;
         Some(pacer.published().saturating_add(1))
     }
 
-    /// Whether the frame being made is unpublished: bare, or showing what a capture asks in place
-    /// of the view's light.
+    /// Whether the frame being made is unpublished.
+    ///
+    /// It is when bare, or when showing what a capture asks in place of the view's light.
     fn apart(&self) -> bool {
         self.bare || self.shown.is_some()
     }
@@ -461,8 +487,10 @@ impl Api {
     }
 }
 
-/// Sets look part `part` and its setter `by` as `change` asks, for `client`. `null` gives the part
-/// back to the game, with no setter. Returns whether its value or setter changed.
+/// Sets look part `part` and its setter `by` as `change` asks, for `client`.
+///
+/// `null` gives the part back to the game, with no setter. Returns whether the part's value or
+/// setter changed.
 fn set_part<T: PartialEq>(
     part: &mut Option<T>,
     by: &mut Option<String>,
@@ -532,13 +560,15 @@ fn engine_projection(given: gg_api::Projection) -> Projection {
     }
 }
 
-/// What a ray from the view's camera through the view's pixel `at`, else its middle, hits first
-/// of the colliders, past `exclude`'s and those the camera is inside, as `cast` answers it; with
-/// its entity's name if `named`. A 2D collider is hit where the ray meets the plane z = 0
+/// What a ray from the view's camera hits first of the colliders, as `cast` answers it.
+///
+/// The ray goes through the view's pixel `at`, else through the view's middle. It passes
+/// `exclude`'s colliders and those the camera is inside. The hit has its entity's name if `named`.
+/// A 2D collider is hit where the ray meets the plane z = 0
 /// ([`World::collider_at_2d`](crate::World::collider_at_2d)).
 ///
-/// Fails with `api.no_view` before a frame has drawn the view, and in replays; and as `exclude`
-/// resolves. An `exclude` of no living entity excludes none.
+/// Fails with `api.no_view` before a frame has drawn the view, and in replays. Fails as resolving
+/// `exclude` fails. An `exclude` of no living entity excludes none.
 pub(super) fn cast(
     cx: &Context,
     at: Option<[f64; 2]>,
@@ -560,7 +590,7 @@ pub(super) fn cast(
         normal: None,
         distance: None,
     };
-    // Outside the view, it hits nothing, as a pick there picks nothing.
+    // Outside the view, the ray hits nothing, just as a pick there picks nothing.
     let Some(mut ray) = cx.ray(in_window(at.unwrap_or(middle))) else {
         return Ok(hit);
     };
@@ -587,11 +617,12 @@ pub(super) fn cast(
     Ok(hit)
 }
 
-/// Where the view shows what `projecting` names, as `project` answers it: an entity's middle of
-/// its bounds, else its origin.
+/// Where the view shows what `projecting` names, as `project` answers it.
 ///
-/// Fails with `api.no_view` before a frame has drawn the view, and in replays; and as the entity
-/// resolves, or with `ecs.no_entity` for an ID no living entity has.
+/// For an entity, that is the middle of its bounds, else its origin.
+///
+/// Fails with `api.no_view` before a frame has drawn the view, and in replays. Fails as resolving
+/// the entity fails, or with `ecs.no_entity` for an ID no living entity has.
 pub(super) fn project(cx: &Context, projecting: Projecting) -> Result<Projected, Failure> {
     let world = cx.world();
     let point = match projecting {
@@ -629,8 +660,9 @@ fn undrawn() -> Failure {
     Failure::new("api.no_view", message)
 }
 
-/// `shot` cropped to `rect` (`[x, y, width, height]` from its top left), whole without one;
-/// `None` if they don't overlap.
+/// `shot` cropped to `rect` (`[x, y, width, height]` from its top left).
+///
+/// Returns the whole shot without a rect, and `None` if the shot and the rect don't overlap.
 fn crop(shot: &Arc<Shot>, rect: Option<[u32; 4]>) -> Option<Arc<Shot>> {
     let Some([x, y, width, height]) = rect else {
         return Some(shot.clone());
@@ -653,8 +685,10 @@ fn crop(shot: &Arc<Shot>, rect: Option<[u32; 4]>) -> Option<Arc<Shot>> {
     }))
 }
 
-/// Checks look `given`, normalizing the viewpoint's rotation. Skipped passes are put in
-/// [`gg_api::Pass::ALL`]'s order, each once; an empty list becomes `None`.
+/// Checks look `given`, normalizing the viewpoint's rotation.
+///
+/// Skipped passes are put in [`gg_api::Pass::ALL`]'s order, each once. An empty list becomes
+/// `None`.
 ///
 /// Fails with `api.bad_params`, saying why, for:
 ///
@@ -696,7 +730,8 @@ pub(super) fn look(method: &str, mut given: gg_api::Look) -> Result<gg_api::Look
         );
         return Err(bad_params(method, what));
     }
-    // A set, so the same passes again aren't a change; none left out is the game's own.
+    // The skipped passes are a set, so the same passes again aren't a change. None left out is the
+    // game's own.
     if let Some(skip) = &mut given.skip {
         if let Some(passes) = skip.as_mut() {
             passes.sort_unstable();
@@ -755,9 +790,11 @@ pub(super) fn shown(method: &str, show: &gg_api::Shown) -> Result<(), Failure> {
     }
 }
 
-/// `given` as the layers get it: a cursor position over the view, at `origin` in the main window,
-/// becomes the window's. `None` for an unknown key name, and a wait, an aim or an action, which the
-/// server makes into ticks, a cursor and a binding's events first.
+/// `given` as the layers get it.
+///
+/// A cursor position over the view, at `origin` in the main window, becomes the window's. Returns
+/// `None` for an unknown key name. Also returns `None` for a wait, an aim or an action: the server
+/// first makes these into ticks, a cursor and a binding's events.
 pub(super) fn input_event(given: &InputEvent, origin: [u32; 2]) -> Option<Event<'_>> {
     let event = match *given {
         InputEvent::Key {

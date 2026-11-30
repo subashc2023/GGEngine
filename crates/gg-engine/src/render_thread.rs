@@ -1,10 +1,11 @@
-//! The render thread, `gg-render`, renders each frame while the main thread runs the next, as
-//! ARCHITECTURE.md's Threads describes. The main thread hands the renderer over with a frame's
-//! render data once the frame's UI is drawn and tessellated, and takes it back once the next
-//! frame's is, waiting if need be. While it's back, the main thread tells it the windows' sizes,
-//! opens and closes their swapchains, and at the end drops it. The render thread rebuilds a
-//! swapchain whose window changed size as it acquires the next image. One thread at a time calls
-//! the renderer.
+//! The render thread, `gg-render`, renders each frame while the main thread runs the next.
+//!
+//! ARCHITECTURE.md's Threads describes the design. The main thread hands the renderer over with a
+//! frame's render data once the frame's UI is drawn and tessellated. It takes the renderer back
+//! once the next frame's UI is, waiting if need be. While the renderer is back, the main thread
+//! tells it the windows' sizes, opens and closes their swapchains, and at the end drops it. The
+//! render thread rebuilds a swapchain whose window changed size as it acquires the next image.
+//! Only one thread at a time calls the renderer.
 
 use std::any::Any;
 use std::mem;
@@ -36,9 +37,10 @@ impl Drawn {
     }
 }
 
-/// A frame's render data: plain data the main thread fills in and the render thread renders. Its
-/// draws, uploads and picks keep their memory from frame to frame, as do the answers to picks it
-/// brings back. Its UI is egui's, made anew each frame, and empty without `dev`.
+/// A frame's render data: plain data the main thread fills in and the render thread renders.
+///
+/// Its draws, uploads and picks keep their memory from frame to frame. So do the answers to picks
+/// it brings back. Its UI is egui's, made anew each frame, and empty without `dev`.
 pub(crate) struct Extracted {
     pub(crate) clear_color: [f32; 4],
     pub(crate) tonemapper: Tonemapper,
@@ -77,8 +79,10 @@ pub(crate) struct Extracted {
     pub(crate) uploads: Uploads,
     /// Each pick's tag is the number of the context's ticket.
     pub(crate) picks: Vec<Pick>,
-    /// The outline's color and width, for the draws of the IDs in `outline_ids` (sorted; the
-    /// outlined entity and its descendants). Kept from frame to frame, so frames don't allocate.
+    /// The outline's color and width, for the draws of the IDs in `outline_ids`.
+    ///
+    /// `outline_ids` is sorted and holds the outlined entity and its descendants. It is kept from
+    /// frame to frame, so frames don't allocate.
     pub(crate) outline: Option<(Vec4, f32)>,
     pub(crate) outline_ids: Vec<u64>,
     /// Answers to picks that came in as the frame rendered ([`Renderer::picked`]).
@@ -90,15 +94,17 @@ pub(crate) struct Extracted {
     /// What the windows of their own drew, in the order their passes ran.
     pub(crate) windows: Vec<Drawn>,
     /// The pixels the view shows in place of what's drawn
-    /// ([`Context::show_pixels`](crate::Context::show_pixels)): size, bytes (which keep their
-    /// memory from frame to frame), and whether they're new since a frame last rendered them.
+    /// ([`Context::show_pixels`](crate::Context::show_pixels)).
+    ///
+    /// This field holds their size, `pixel_bytes` their bytes, and `pixels_new` whether they're new
+    /// since a frame last rendered them. The bytes keep their memory from frame to frame.
     pub(crate) pixels: Option<[u32; 2]>,
     pub(crate) pixel_bytes: Vec<u8>,
     pub(crate) pixels_new: bool,
     /// Textures whose images were being decoded at handoff; the frame shows their stand-ins.
     pub(crate) loading: u32,
-    /// What the renderer was still streaming to the GPU after the frame ([`Renderer::streaming`]);
-    /// empty once everything added before is drawable.
+    /// What the renderer was still streaming to the GPU after the frame ([`Renderer::streaming`]).
+    /// Empty once everything added before is drawable.
     pub(crate) streaming: Streaming,
     /// Whether the frame reads the game's view back, for the tool API's captures.
     #[cfg(feature = "dev")]
@@ -106,8 +112,8 @@ pub(crate) struct Extracted {
     /// The view it read back, if asked and rendered.
     #[cfg(feature = "dev")]
     pub(crate) captured: Option<Result<Shot>>,
-    /// How many paths each pixel had taken, if it showed paths traced on a GPU with ray queries
-    /// ([`Renderer::path_traced`]).
+    /// How many paths each pixel had taken, if the frame showed paths traced on a GPU with ray
+    /// queries ([`Renderer::path_traced`]).
     #[cfg(feature = "dev")]
     pub(crate) path_traced: Option<u32>,
     /// The client the view is published to, as the tool API's `view` asked.
@@ -116,8 +122,9 @@ pub(crate) struct Extracted {
     /// The revision of the tool API's look the frame drew with.
     #[cfg(feature = "dev")]
     pub(crate) look: u64,
-    /// Whether the frame is drawn without the look, for a capture of the game's own view. It reads
-    /// no picks, leaving them for the next frame that isn't bare.
+    /// Whether the frame is drawn without the look, for a capture of the game's own view.
+    ///
+    /// A bare frame reads no picks, leaving them for the next frame that isn't bare.
     #[cfg(feature = "dev")]
     pub(crate) bare: bool,
     /// What the view shows in place of its light, if the look or a capture asks.
@@ -126,17 +133,16 @@ pub(crate) struct Extracted {
     /// Whether the frame lists the images a show finds, for the tool API's `images`.
     #[cfg(feature = "dev")]
     pub(crate) list_images: bool,
-    /// Those listed ([`Renderer::images`]).
+    /// The images listed ([`Renderer::images`]).
     #[cfg(feature = "dev")]
     pub(crate) images: Option<Vec<gg_renderer::FrameImage>>,
 }
 
 /// The client a game's view is published to, as the tool API's `view` asked.
 ///
-/// - `writer`: the memory it made. Each frame that renders the view writes it once the GPU has
-///   finished, except one with `skip` (a capture of the game's own view), which leaves it for the
-///   next.
-/// - `ticks` run in the frame handed over, and when it `started`: set by the main thread.
+/// - `writer`: the memory it made. Each frame that renders the view writes the memory once the GPU
+///   has finished. A frame with `skip` (a capture of the game's own view) leaves it for the next.
+/// - `ticks` run in the frame handed over, and when it `started`. The main thread sets both.
 /// - `failed`: why a frame wasn't published, until the main thread takes it.
 #[cfg(feature = "dev")]
 pub(crate) struct Publish {
@@ -147,8 +153,9 @@ pub(crate) struct Publish {
     pub(crate) failed: Option<Error>,
 }
 
-/// The game's view as a frame rendered it, read back for the tool API's captures: rows of RGBA8
-/// pixels, sRGB-encoded, top row first.
+/// The game's view as a frame rendered it, read back for the tool API's captures.
+///
+/// Its pixels are rows of RGBA8, sRGB-encoded, top row first.
 #[cfg(feature = "dev")]
 pub(crate) struct Shot {
     pub(crate) size: [u32; 2],
@@ -222,9 +229,11 @@ impl Default for Extracted {
     }
 }
 
-/// Changes to egui's textures, for the renderer to apply. egui asserts in debug builds that none
-/// are dropped unapplied. The renderer applies every frame's it's handed, so only an unrendered
-/// frame (a run ending on an error, a panic or its last frame) drops any; this clears them first.
+/// Changes to egui's textures, for the renderer to apply.
+///
+/// egui asserts in debug builds that none are dropped unapplied. The renderer applies the changes
+/// of every frame it's handed. So only an unrendered frame drops any: a run ending on an error, a
+/// panic or its last frame. This type clears them first.
 #[derive(Default)]
 pub(crate) struct TextureChanges(pub(crate) egui::TexturesDelta);
 
@@ -242,7 +251,7 @@ pub(crate) struct Rendered {
     pub(crate) render: Duration,
     /// Its waits ([`Renderer::waited`]) plus the GPU wait for a view read back.
     pub(crate) wait: Duration,
-    /// Of the rest, copying the view into the published client's memory.
+    /// Of the rest of the time, the part spent copying the view into the published client's memory.
     pub(crate) publish: Duration,
     pub(crate) drawn: DrawCounts,
     /// GPU time of the frame two before ([`Renderer::gpu_time`]).
@@ -251,12 +260,15 @@ pub(crate) struct Rendered {
 
 /// What renders frames on the render thread: the renderer, or a test's stand-in.
 pub(crate) trait Render: Send + 'static {
-    /// Renders `frame`, taking what it applies (uploads, texture changes) and replacing its
-    /// answers to picks.
+    /// Renders `frame`.
+    ///
+    /// It takes what it applies (uploads, texture changes) and replaces the frame's answers to
+    /// picks.
     fn render(&mut self, frame: &mut Extracted) -> Rendered;
 
-    /// The GPU's memory in use and its budget ([`Renderer::memory_budget`]); `None` for a test's
-    /// stand-in.
+    /// The GPU's memory in use and its budget ([`Renderer::memory_budget`]).
+    ///
+    /// `None` for a test's stand-in.
     fn memory_budget(&self) -> Option<MemoryBudget> {
         None
     }
@@ -332,8 +344,8 @@ impl Render for Renderer {
             pixels_per_point: frame.pixels_per_point,
         };
         let mut windows: Vec<_> = frame.windows.iter_mut().map(Drawn::ui).collect();
-        // New assets' uploads and their streaming take a development build seconds, as a large
-        // model's first frame does: `ping` says it's loading, not hung.
+        // New assets' uploads and their streaming take a development build seconds, like a large
+        // model's first frame. Meanwhile `ping` says the game is loading, not hung.
         #[cfg(feature = "dev")]
         let _loading = (uploading || !self.streaming().is_empty()).then(crate::api::loading);
         let presented = Renderer::render(self, data, ui, &mut windows);
@@ -381,10 +393,13 @@ impl Render for Renderer {
 
 #[cfg(feature = "dev")]
 impl Extracted {
-    /// Once the frame has rendered and read the view back, waits for the GPU and takes the view:
-    /// a copy (or the error) for captures; unless skipped, the client's memory, with the viewpoint
-    /// and look drawn with (or why it couldn't be published). Returns the GPU wait and the copy
-    /// into the client's memory.
+    /// Waits for the GPU and takes the view, once the frame has rendered and read the view back.
+    ///
+    /// Captures get a copy of the view, or the error. Unless publishing is skipped, the client's
+    /// memory gets the view with the viewpoint and look it was drawn with. If the view can't be
+    /// published, the reason why is kept.
+    ///
+    /// Returns the GPU wait and the copy into the client's memory.
     fn take_view(&mut self, renderer: &Renderer) -> (Duration, Duration) {
         let start = Instant::now();
         let read = renderer.view_read();
@@ -439,13 +454,15 @@ impl Extracted {
 pub(crate) struct RenderThread<R: Render = Renderer> {
     /// The renderer and its last frame, while back.
     home: Option<Box<Trip<R>>>,
-    /// To the render thread, until it's to end.
+    /// Sends to the render thread, until the thread is to end.
     to: Option<SyncSender<Box<Trip<R>>>>,
     from: Receiver<Box<Trip<R>>>,
     thread: Option<JoinHandle<()>>,
 }
 
-/// What goes to the render thread and back each frame: the only one, made as the thread starts.
+/// What goes to the render thread and back each frame.
+///
+/// Only one exists, made as the thread starts.
 struct Trip<R> {
     renderer: R,
     frame: Extracted,
@@ -501,8 +518,10 @@ impl<R: Render> RenderThread<R> {
         &trip.frame
     }
 
-    /// The frame last rendered, to take what it brought back and set what the next handover is to
-    /// do (it fills in the same one), while it's back.
+    /// The frame last rendered, while it's back, to take what it brought back.
+    ///
+    /// The caller also sets on it what the next handover is to do, because the next handover fills
+    /// in the same frame.
     ///
     /// # Panics
     ///
@@ -513,8 +532,10 @@ impl<R: Render> RenderThread<R> {
         &mut trip.frame
     }
 
-    /// Hands the renderer over to render the frame `fill` fills in (from what the previous frame
-    /// left), while the main thread runs the next.
+    /// Hands the renderer over to render the frame `fill` fills in, while the main thread runs the
+    /// next.
+    ///
+    /// `fill` starts from what the previous frame left.
     ///
     /// # Panics
     ///
@@ -522,8 +543,9 @@ impl<R: Render> RenderThread<R> {
     /// - If the render thread ended in a panic: the panic is resumed.
     pub(crate) fn hand(&mut self, fill: impl FnOnce(&mut Extracted)) {
         let home = (self.home.as_mut()).expect("the renderer is handed over once a frame");
-        // Filled in while it's back, so a panic filling it leaves it back, to drop as ever, not
-        // dropped with the frame while dropping this waits for it to come back.
+        // The frame is filled in while the renderer is back. So a panic while filling leaves the
+        // renderer back, to drop as usual. It isn't dropped with the frame while dropping this
+        // waits for it to come back.
         fill(&mut home.frame);
         let trip = (self.home.take()).expect("filling the frame leaves the renderer back");
         let to = (self.to.as_ref()).expect("the render thread runs until it stops");
@@ -534,9 +556,10 @@ impl<R: Render> RenderThread<R> {
         }
     }
 
-    /// Takes the renderer back once it's rendered the frame, waiting if need be, and returns how
-    /// that went; `None` if it was back already. A panic while rendering resumes here, with the
-    /// renderer back.
+    /// Takes the renderer back once it's rendered the frame, waiting if need be.
+    ///
+    /// Returns how rendering went, or `None` if the renderer was back already. A panic while
+    /// rendering resumes here, with the renderer back.
     pub(crate) fn take(&mut self) -> Option<Rendered> {
         match self.back()? {
             Ok(rendered) => Some(rendered),
@@ -552,12 +575,14 @@ impl<R: Render> RenderThread<R> {
         (trip.renderer, rendered)
     }
 
-    /// Replaces the renderer, for a restart in place: takes it back once it's rendered the frame,
-    /// ends the thread, and starts another on what `make` makes, given the old renderer to drop.
-    /// How that frame went is ignored.
+    /// Replaces the renderer, for a restart in place.
     ///
-    /// Fails as `make` does, leaving no renderer, and with `engine.render_thread` if the thread
-    /// can't start.
+    /// It takes the renderer back once it's rendered the frame, and ends the thread. Then it starts
+    /// another thread on what `make` makes, given the old renderer to drop. How that frame went is
+    /// ignored.
+    ///
+    /// Fails when `make` fails, leaving no renderer. Fails with `engine.render_thread` if the
+    /// thread can't start.
     #[cfg(feature = "dev")]
     pub(crate) fn renew(&mut self, make: impl FnOnce(R) -> Result<R>) -> Result<()> {
         let _ = self.take();
@@ -588,27 +613,32 @@ impl<R: Render> RenderThread<R> {
         }
     }
 
-    /// Ends the thread, with the renderer back: its loop ends once nothing more can be sent.
+    /// Ends the thread, with the renderer back.
+    ///
+    /// The thread's loop ends once nothing more can be sent.
     fn end(&mut self) {
         self.to = None;
         if let Some(thread) = self.thread.take() {
-            // It panics only in frames, whose panics come back with the renderer.
+            // The thread panics only in frames, and those panics come back with the renderer.
             let _ = thread.join();
         }
     }
 }
 
 impl<R: Render> Drop for RenderThread<R> {
-    /// Like [`RenderThread::stop`], for a run that ends on an error or a panic: the renderer drops
-    /// here, on the main thread, before the windows it presents to. How its frame went is ignored.
+    /// Like [`RenderThread::stop`], for a run that ends on an error or a panic.
+    ///
+    /// The renderer drops here, on the main thread, before the windows it presents to. How its
+    /// frame went is ignored.
     fn drop(&mut self) {
         let _ = self.back();
         self.end();
     }
 }
 
-/// The render thread: renders each frame handed to it and hands it back, until nothing more can be
-/// sent.
+/// Runs the render thread: renders each frame handed to it and hands it back.
+///
+/// It stops once nothing more can be sent.
 fn serve<R: Render>(handed: &Receiver<Box<Trip<R>>>, back: &SyncSender<Box<Trip<R>>>) {
     while let Ok(mut trip) = handed.recv() {
         let Trip {
@@ -616,14 +646,15 @@ fn serve<R: Render>(handed: &Receiver<Box<Trip<R>>>, back: &SyncSender<Box<Trip<
             frame,
             rendered,
         } = &mut *trip;
-        // Unwinding drops nothing of the trip, which goes back as ever; the panic resumes on the
-        // main thread, which drops the renderer.
+        // Unwinding drops nothing of the trip, and the trip goes back as usual. The panic resumes
+        // on the main thread, and the main thread drops the renderer.
         *rendered = Some(panic::catch_unwind(AssertUnwindSafe(|| {
             renderer.render(frame)
         })));
         if let Err(mpsc::SendError(trip)) = back.send(trip) {
-            // Only if the main thread let go without taking the renderer back, which it never
-            // does. Even so, not dropped here: a window's last reference mustn't be.
+            // This happens only if the main thread let go without taking the renderer back. It
+            // never does. Even so, the trip isn't dropped here, because a window's last reference
+            // mustn't be.
             mem::forget(trip);
             return;
         }
@@ -646,14 +677,17 @@ mod tests {
     use crate::main_loop::{MainUi, hand_off, take_back};
     use crate::{Context, EntityId};
 
-    /// How long the stand-in waits to go on, and a test for it to start; then the test fails
-    /// rather than hangs.
+    /// How long the stand-in waits to go on, and a test waits for it to start.
+    ///
+    /// Past it, the test fails rather than hangs.
     const DEADLINE: Duration = Duration::from_secs(10);
 
-    /// A renderer stand-in that renders nothing. A frame tags itself with its clear color's red,
-    /// which comes back as `Rendered::drawn.draws`, beside `setting` in `instances`. If `failing`,
-    /// frame 2 fails and frame 3 panics. It answers each pick in its frame: the pixel's column is
-    /// the ID's low half, its row the high.
+    /// A renderer stand-in that renders nothing.
+    ///
+    /// A frame tags itself with its clear color's red. The tag comes back as
+    /// `Rendered::drawn.draws`, and `setting` comes back in `instances`. If `failing`, frame 2
+    /// fails and frame 3 panics. It answers each pick in its frame: the ID's low half is the
+    /// pixel's column, and the high half is its row.
     #[derive(Default)]
     struct Fake {
         setting: usize,
@@ -743,8 +777,8 @@ mod tests {
         };
         let mut render = RenderThread::start(fake).unwrap();
         hand(&mut render, 0);
-        // Only a thread of its own renders between handing over and taking back; rendering in
-        // either would never see `go`.
+        // Only a thread of its own renders between handing over and taking back. Rendering in
+        // either call would never see `go`.
         assert_eq!(
             starts.recv_timeout(DEADLINE),
             Ok(0),
@@ -759,7 +793,7 @@ mod tests {
         let mut render = RenderThread::start(Fake::default()).unwrap();
         hand(&mut render, 0);
         assert_eq!(render.take().unwrap().drawn.instances, 0);
-        // As a window opens while it's back.
+        // Like a window opening while it's back.
         render.renderer().setting = 1;
         hand(&mut render, 1);
         assert_eq!(render.take().unwrap().drawn.instances, 1);
@@ -788,8 +822,10 @@ mod tests {
         assert_eq!(*dropped.lock().unwrap(), Some(thread::current().id()));
     }
 
-    /// A panic filling a frame in resumes before the handover and leaves the renderer back: it can
-    /// hand over again and drops on this thread, not with the frame while dropping waits for it.
+    /// A panic filling a frame in resumes before the handover and leaves the renderer back.
+    ///
+    /// The renderer can hand over again. It drops on this thread, not with the frame while dropping
+    /// waits for it.
     #[test]
     fn a_panic_filling_a_frame_in_leaves_the_renderer_back() {
         let (done, finished) = mpsc::sync_channel(1);
@@ -831,10 +867,15 @@ mod tests {
         assert_eq!(*dropped.lock().unwrap(), Some(thread::current().id()));
     }
 
-    /// Picks ride out with their frame, each at the view's pixel under it, and the answers come
-    /// home with it into the context, for one frame: at the top left pixel the stand-in answers 0
-    /// (no entity); inside, an entity's ID; outside the view or at no number, `None`. A frame asks
-    /// at most as many as a frame reads back; the next asks again.
+    /// Picks ride out with their frame, each at the view's pixel under it.
+    ///
+    /// Their answers come home with the frame into the context, for one frame:
+    ///
+    /// - At the top left pixel the stand-in answers 0 (no entity).
+    /// - Inside the view it answers an entity's ID.
+    /// - Outside the view or at no number, the answer is `None`.
+    ///
+    /// A frame asks at most as many as a frame reads back. The next frame asks again.
     #[test]
     fn picks_ride_out_with_their_frame_and_their_answers_come_home_with_it() {
         let mut render = RenderThread::start(Fake::default()).unwrap();

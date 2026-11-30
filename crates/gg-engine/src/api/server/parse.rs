@@ -81,13 +81,15 @@ pub(super) enum Call {
     Scene(Scene),
     Capture {
         path: Option<PathBuf>,
-        /// A view pixel to answer the bytes of; finite, not negative.
+        /// A view pixel to answer the bytes of. Finite, not negative.
         at: Option<[f64; 2]>,
         own: bool,
         show: Option<gg_api::Shown>,
     },
-    /// Consecutive frames: their PNGs' directory, count, viewpoints (checked, rotations
-    /// normalized), the part kept (nonzero area) and what they show.
+    /// Consecutive frames.
+    ///
+    /// It holds their PNGs' directory, count, viewpoints (checked, rotations normalized), the part
+    /// kept (nonzero area) and what they show.
     Frames {
         dir: PathBuf,
         count: u32,
@@ -95,27 +97,31 @@ pub(super) enum Call {
         rect: Option<[u32; 4]>,
         show: Option<gg_api::Shown>,
     },
-    /// The shared memory to publish the view to; `None` stops.
+    /// The shared memory to publish the view to. `None` stops.
     View(Option<String>),
-    /// Events to hand the layers at once, each key event naming a real key, and what to hand after
-    /// waits or let go of after a hold, if either follows.
+    /// Events to hand the layers at once, and what to hand after waits or let go of after a hold.
+    ///
+    /// Each key event names a real key. The second part is there only if waits or a hold follow.
     Input(Vec<InputEvent>, Option<Hold>),
     /// The layers' actions to list.
     Actions,
-    /// A UI's node to click, by name, the UI's name if given, and the ticks to run after, from 1
-    /// to [`MOST_STEPS`].
+    /// A UI's node to click, by name.
+    ///
+    /// It holds the node's name, the UI's name if given, and the ticks to run after, from 1 to
+    /// [`MOST_STEPS`].
     Press {
         node: String,
         ui: Option<String>,
         ticks: Option<u64>,
     },
-    /// The look's parts to set, checked, the viewpoint's rotation normalized.
+    /// The look's parts to set, checked, with the viewpoint's rotation normalized.
     Look(gg_api::Look),
     /// The debug overlays to turn on and off, and the Render menu's choices, checked.
     Overlays(gg_api::Overlays),
     /// The view pixel to pick at, and optionally the entity whose model to pick within.
     Pick([f64; 2], Option<Subject>),
-    /// The view pixel to cast through, else its middle, and the entity whose colliders it skips.
+    /// The view pixel to cast through, else the view's middle, and the entity whose colliders the
+    /// cast skips.
     Cast(Option<[f64; 2]>, Option<Subject>),
     /// An entity, or a finite world point, to find in the view.
     Project(Projecting),
@@ -142,23 +148,24 @@ pub(super) enum Call {
         take: usize,
     },
     Ui,
-    /// A snapshot at the optional path; whether the run ends once it's written.
+    /// A snapshot at the optional path, and whether the run ends once it's written.
     Snapshot {
         path: Option<PathBuf>,
         quit: bool,
     },
-    /// A patch, and where to snapshot the world to restart in place with it, if it does.
+    /// A patch, and where to snapshot the world to restart in place with it, if the patch
+    /// restarts.
     Patch(JumpTable, Option<PathBuf>),
-    /// An edit's operations, its gesture if it sets one field, and whether it changes the playing
-    /// copy alone (`play`).
+    /// An edit's operations, its gesture if it sets one field, and whether it changes only the
+    /// playing copy (`play`).
     Apply(Vec<gg_api::Operation>, Option<u64>, bool),
     /// The entity to save as a prefab and link, and the prefab's path (a checked `.prefab`).
     SavePrefab {
         id: Subject,
         path: Option<PathBuf>,
     },
-    /// Undoes or redoes the named author's edits, else the client's; if `force`d, over other
-    /// authors' later sets.
+    /// Undoes or redoes the named author's edits, else the client's. If `force`d, it does so over
+    /// other authors' later sets.
     Undo {
         author: Option<String>,
         redo: bool,
@@ -178,24 +185,28 @@ pub(super) enum Projecting {
 /// What an `input` hands after its first events, and when, as the ticks run.
 #[derive(Debug, PartialEq)]
 pub(super) struct Hold {
-    /// Each wait's ticks with the events after it, in order; then a `hold`'s ticks, with none.
-    /// The ticks together are from 1 to [`MOST_STEPS`].
+    /// Each wait's ticks with the events after it, in order. Then a `hold`'s ticks, with no
+    /// events. The ticks together are from 1 to [`MOST_STEPS`].
     pub(super) runs: Vec<(u64, Vec<InputEvent>)>,
-    /// Whether to let go of what the events leave down once the runs are done: a `hold`'s.
+    /// Whether to let go of what the events leave down once the runs are done. A `hold` lets go.
     pub(super) lets_go: bool,
 }
 
 /// A release of each key and button `events` press and leave down, and a return to rest of each
-/// stick and trigger they leave away from it, in the order pressed: none for a click's.
+/// stick and trigger they leave away from rest.
+///
+/// They come in the order pressed. A click's events give none.
 pub(super) fn releases(events: &[InputEvent]) -> Vec<InputEvent> {
     let mut down = Vec::new();
     hold(&mut down, events);
     down
 }
 
-/// Notes in `down`, as [`releases`] gives them, what `events` press or move and leave so, and
-/// takes out what they let go of. Returns the presses of a key or button that `down` held
-/// already, which change nothing: a second press of an action, say, with no release between.
+/// Notes in `down` what `events` press or move and leave so, and takes out what they let go of.
+///
+/// `down` holds releases, in the form [`releases`] gives them. Returns the presses of a key or
+/// button that `down` held already. Such presses change nothing: a second press of an action, say,
+/// with no release between.
 pub(super) fn hold(down: &mut Vec<InputEvent>, events: &[InputEvent]) -> Vec<InputEvent> {
     let mut already = Vec::new();
     for given in events {
@@ -272,10 +283,13 @@ pub(super) fn hold(down: &mut Vec<InputEvent>, events: &[InputEvent]) -> Vec<Inp
     already
 }
 
-/// What [`releases`] gives `release` the release of, as `held` and `already_down` name it: a key
-/// by its code, as `KeyR`; `mouse left`; `pad 0 south`; `pad 0 left stick`; `pad 0 right trigger`.
+/// The name of what `release` lets go of, as `held` and `already_down` name it.
+///
+/// `release` is one that [`releases`] gives. Names are: a key by its code, as `KeyR`;
+/// `mouse left`; `pad 0 south`; `pad 0 left stick`; `pad 0 right trigger`.
 pub(super) fn held_name(release: &InputEvent) -> String {
-    // As the API spells it: `south`, or `{"other":9}` for a button known by its number alone.
+    // `value` as the API spells it: `south`, or `{"other":9}` for a button known only by its
+    // number.
     fn named(value: &impl serde::Serialize) -> String {
         let value = serde_json::to_value(value).unwrap_or_default();
         value
@@ -299,13 +313,17 @@ pub(super) fn held_name(release: &InputEvent) -> String {
 /// Fails with:
 ///
 /// - `api.unknown_method`.
-/// - `api.bad_params`: parameters the method doesn't take; an invalid `look` ([`look`]); an
-///   `input` with an unknown key, a stick past 1 or a trigger outside 0 to 1, a `hold` or wait of
-///   0, or the two past [`MOST_STEPS`] ticks together; a `press` of 0
-///   or past [`MOST_STEPS`] ticks; a `project` of neither or both of an entity and a finite
-///   point; an `entities` field without a type; a `scene` path
-///   missing, unwanted or not `.ron`, or `discard` given to `save`; a `save_prefab` path not
-///   `.prefab`; a `frames` `dir` not an absolute directory path, a `count` of 0 or past
+/// - `api.bad_params`: parameters the method doesn't take.
+/// - `api.bad_params`: an invalid `look` ([`look`]).
+/// - `api.bad_params`: an `input` with an unknown key, a stick past 1 or a trigger outside 0 to 1,
+///   a `hold` or wait of 0, or the two past [`MOST_STEPS`] ticks together.
+/// - `api.bad_params`: a `press` of 0 or past [`MOST_STEPS`] ticks.
+/// - `api.bad_params`: a `project` of neither or both of an entity and a finite point.
+/// - `api.bad_params`: an `entities` field without a type.
+/// - `api.bad_params`: a `scene` path missing, unwanted or not `.ron`, or `discard` given to
+///   `save`.
+/// - `api.bad_params`: a `save_prefab` path not `.prefab`.
+/// - `api.bad_params`: a `frames` `dir` not an absolute directory path, a `count` of 0 or past
 ///   [`gg_api::MOST_FRAMES`], or invalid viewpoints or `rect` (no area).
 /// - `api.bad_request`: a second `hello`.
 pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
@@ -490,7 +508,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                             the tool's";
                 return Err(bad_params(method, what));
             }
-            // Checked before capture, not as the PNGs fail to write.
+            // Checked before capture, not when the PNGs fail to write.
             if !dir.is_dir() {
                 let what = format!(
                     "takes a `dir` that's a directory, as {} isn't",
@@ -565,7 +583,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 InputEvent::Key { ref key, .. } if Key::from_name(key).is_none() => Some(format!(
                     "names keys by their W3C `code`, as `KeyW`, and `{key}` is none"
                 )),
-                // Past 1 by a rounding's width, as [0.70711, 0.70711], it's taken as 1.
+                // A length past 1 by a rounding's width, as [0.70711, 0.70711], is treated as 1.
                 InputEvent::PadStick { value, .. }
                     if Vec2::from(value).is_nan() || Vec2::from(value).length() > 1.001 =>
                 {
@@ -585,7 +603,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             if hold == Some(0) {
                 return Err(bad_params(method, "holds at least 1 tick, not 0"));
             }
-            // The events up to the first wait go at once; each wait's, after its ticks.
+            // The events up to the first wait go at once. Each wait's events go after its ticks.
             let mut first = Vec::new();
             let mut runs: Vec<(u64, Vec<InputEvent>)> = Vec::new();
             for given in events {
@@ -689,7 +707,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
 
 /// Moves a path given in `component`, as `Transform.translation`, to the front of `path`.
 ///
-/// `entities` takes its fields so: a type's name has no `.`.
+/// `entities` takes its fields this way, because a type's name has no `.`.
 fn split_field(component: &mut String, path: &mut String) {
     if let Some((of, rest)) = component.split_once('.') {
         *path = if path.is_empty() {
@@ -701,7 +719,7 @@ fn split_field(component: &mut String, path: &mut String) {
     }
 }
 
-/// `params` as a `T`; defaults fill what isn't given.
+/// `params` as a `T`. Defaults fill what isn't given.
 pub(super) fn take<T: DeserializeOwned>(method: &str, params: &Value) -> Result<T, Failure> {
     let params = match params {
         Value::Null => Value::Object(serde_json::Map::new()),

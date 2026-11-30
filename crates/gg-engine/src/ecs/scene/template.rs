@@ -1,6 +1,8 @@
-//! Prefabs' templates: what an instance spawns, as the prefab's text loads into a world of its own
-//! with its own instances' entities, each field as the prefab has it; and how each entity's ID in
-//! an instance mixes from the instance's root's.
+//! Prefabs' templates: what an instance spawns, and how each entity's ID in an instance mixes from
+//! the instance's root's.
+//!
+//! A template is the prefab's text loaded into a world of its own, with its own instances'
+//! entities, each field as the prefab has it.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -14,8 +16,9 @@ use crate::ecs::id::{self, EntityId};
 use crate::ecs::table::{ComponentId, Row};
 use crate::ecs::{Entity, Parent, World};
 
-/// A prefab's entities as its text loads, which an instance takes: root first, then the rest in
-/// first-named order, then those of the instances in it.
+/// A prefab's entities as its text loads them, which an instance takes.
+///
+/// The root comes first, then the rest in first-named order, then those of the instances in it.
 pub(crate) struct Template {
     pub(crate) parts: Vec<Part>,
 }
@@ -27,18 +30,19 @@ pub(crate) struct Part {
     /// Its handle in the template's world, which references among the parts hold.
     pub(crate) handle: Entity,
     /// For an entity of an instance inside the prefab: the place of that instance's root among
-    /// the parts, and its ID in that instance's prefab, which mixes from the root's. `None` for
-    /// the prefab's own, whose ID in an instance mixes from the instance's root's and its own.
+    /// the parts, and the entity's ID in that instance's prefab. That ID mixes from the root's.
+    /// `None` for the prefab's own entities. Their ID in an instance mixes from the instance's
+    /// root's and their own.
     pub(crate) spawner: Option<(usize, EntityId)>,
-    /// Its parent's place among the parts; `None` for the root alone.
+    /// Its parent's place among the parts; `None` only for the root.
     pub(crate) parent: Option<usize>,
-    /// Its components but `Parent` (`parent` gives it), each a one-row column; references are to
+    /// Its components except `Parent` (`parent` gives it), each a one-row column. References are to
     /// the prefab's entities by their handles in its world.
     pub(crate) row: Row,
 }
 
 impl Template {
-    /// A stand-in's: its instances are their roots alone.
+    /// A stand-in's template: its instances are only their roots.
     fn empty() -> Self {
         Self {
             parts: vec![Part {
@@ -88,7 +92,7 @@ impl Template {
         let mut order = Vec::with_capacity(self.parts.len());
         let mut placed = vec![false; self.parts.len()];
         for part in 0..self.parts.len() {
-            // It and its unplaced ancestors, pushed upward, then reversed to run down.
+            // The part and its unplaced ancestors, pushed upward, then reversed to run down.
             let from = order.len();
             let mut at = Some(part);
             while let Some(of) = at.filter(|&of| !placed[of]) {
@@ -101,8 +105,10 @@ impl Template {
         order
     }
 
-    /// The IDs of its parts in the instance rooted at `root`: `root`, then each other part mixed
-    /// from its instance's root's ([`id::linked`]).
+    /// The IDs of its parts in the instance rooted at `root`.
+    ///
+    /// `root` comes first, then each other part's ID, mixed from its instance's root's
+    /// ([`id::linked`]).
     ///
     /// Fails with `ecs.bad_id` for the one ID a part mixes to zero under `root`.
     pub(crate) fn ids(&self, root: EntityId) -> Result<Vec<EntityId>> {
@@ -138,14 +144,15 @@ impl Template {
     }
 }
 
-/// Makes prefabs' templates for a load, save or operation: each once, from its text; none for a
-/// prefab that links itself.
+/// Makes prefabs' templates for a load, save or operation.
+///
+/// It makes each template once, from its text, and none for a prefab that links itself.
 #[derive(Default)]
 pub(crate) struct Expanding {
     /// The prefabs whose templates are being made, each linking the next.
     making: Vec<Prefab>,
     made: HashMap<Prefab, Rc<Template>>,
-    /// The text to make each prefab here from, in place of the assets', as a reload's.
+    /// The text to make each prefab here from, in place of the assets' text, such as a reload's.
     texts: HashMap<Prefab, Arc<str>>,
 }
 
@@ -159,8 +166,10 @@ impl Expanding {
         }
     }
 
-    /// The template of a prefab of `text` that isn't among the assets, for a save as a prefab to
-    /// check what it writes. None names it, so it links none of those it makes.
+    /// The template of a prefab of `text` that isn't among the assets.
+    ///
+    /// A save as a prefab uses it to check what it writes. None names it, so it links none of those
+    /// it makes.
     ///
     /// Fails if the text fails to load ([`World::load_scene`]).
     #[cfg(feature = "dev")]
@@ -172,12 +181,14 @@ impl Expanding {
         Ok(Rc::new(Template::of(loaded, parent_type)))
     }
 
-    /// `prefab`'s template: its text loaded into a world of `world`'s types and assets, made on
-    /// first request. A prefab without text gets a stand-in's root alone.
+    /// `prefab`'s template, made on first request.
+    ///
+    /// The template is its text loaded into a world of `world`'s types and assets. A prefab without
+    /// text gets only a stand-in's root.
     ///
     /// Fails with `scene.prefab_cycle` for a prefab that links itself, directly or through those
-    /// it links; and if the text fails to load ([`World::load_scene`]), the message naming the
-    /// prefab's path.
+    /// it links. Fails if the text fails to load ([`World::load_scene`]), with the message naming
+    /// the prefab's path.
     pub(crate) fn template(&mut self, world: &World, prefab: Prefab) -> Result<Rc<Template>> {
         if let Some(made) = self.made.get(&prefab) {
             return Ok(Rc::clone(made));

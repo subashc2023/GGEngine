@@ -1,8 +1,11 @@
-//! Where the panels are. In the main window: a tree of splits and tab groups around the central
-//! area, which stays the game's. In a dockspace the tree fills the window, and the game's view is
-//! a panel in it. Elsewhere: groups floating over the main window or in windows of their own.
-//! Also the panels the user closed, which keep their places. Plain data, saved between runs; it
-//! places the panels an app docks as they first show.
+//! Where the panels are: plain data, saved between runs.
+//!
+//! - In the main window: a tree of splits and tab groups around the central area, which stays the
+//!   game's. In a dockspace, the tree fills the window, and the game's view is a panel in it.
+//! - Elsewhere: groups floating over the main window or in windows of their own.
+//! - The panels the user closed, which keep their places.
+//!
+//! The layout places the panels an app docks as they first show.
 
 use std::mem;
 
@@ -11,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Docked;
 
-/// A node's identity, new each run; egui's ids and a group's window derive from it.
+/// A node's identity, new each run. egui's ids and a group's window derive from it.
 pub(crate) type NodeId = u64;
 
 pub(crate) const CENTRAL: NodeId = 0;
@@ -74,7 +77,7 @@ impl Docked {
         }
     }
 
-    /// The share of its target's place it takes beside it, clamped to 0..=1; none among tabs.
+    /// The share of its target's place it takes beside it, clamped to 0..=1. None among tabs.
     fn share(self) -> Option<f32> {
         match self {
             Self::LeftOf(_, share)
@@ -97,8 +100,8 @@ pub(crate) enum Node {
         children: Box<[Node; 2]>,
     },
     Tabs(Tabs),
-    /// The game's area, which panels dock around. In a dockspace, the empty dock: the whole main
-    /// tree.
+    /// The game's area, which panels dock around. In a dockspace, it is the empty dock: the whole
+    /// main tree.
     Central,
 }
 
@@ -117,8 +120,8 @@ pub(crate) struct Tabs {
 pub(crate) struct Floating {
     pub(crate) tabs: Tabs,
     pub(crate) place: Place,
-    /// The window place kept for a group floated over the main window for want of windows, until
-    /// the user moves or resizes it there.
+    /// The window place kept for a group floated over the main window for want of windows. It's
+    /// kept until the user moves or resizes the group there.
     #[serde(skip)]
     pub(crate) kept: Option<Place>,
 }
@@ -141,11 +144,11 @@ pub(crate) struct Layout {
     #[serde(default)]
     pub(crate) closed: Vec<String>,
     /// Sides of the central area or a dockspace's view whose panels the user hid, as
-    /// [`Layout::side`] finds them: shown nowhere, keeping their places, until shown again. Older
-    /// layouts have none.
+    /// [`Layout::side`] finds them. Their panels show nowhere and keep their places until shown
+    /// again. Older layouts have none.
     #[serde(default)]
     pub(crate) hidden: Vec<Side>,
-    /// In a dockspace, the panel showing the game's view; the dock fills the main window, with no
+    /// In a dockspace, the panel showing the game's view. The dock fills the main window, with no
     /// central area. Set on making or loading.
     #[serde(skip)]
     pub(crate) view: Option<&'static str>,
@@ -156,16 +159,17 @@ pub(crate) struct Layout {
 /// Where the main tree puts things this frame.
 #[derive(Debug)]
 pub(crate) struct Arrangement {
-    /// Strips off the main window's edges, outside in: the side and its size across, in points.
-    /// Each is a split's side on the way to the central area.
+    /// Strips off the main window's edges, outside in: each strip's side and its size across, in
+    /// points. Each strip is a split's side on the way to the central area.
     pub(crate) strips: Vec<(Side, f32)>,
     /// Each docked group with a panel to show, and its rect.
     pub(crate) groups: Vec<(NodeId, Rect)>,
     pub(crate) splitters: Vec<Splitter>,
-    /// The game's central area. In a dockspace, the empty dock while the main tree shows no panel,
-    /// for a dropped group to fill; otherwise nothing.
+    /// The game's central area. In a dockspace, it is the empty dock while the main tree shows no
+    /// panel, for a dropped group to fill. Otherwise it is nothing.
     pub(crate) central: Rect,
-    /// The rect laid out in: the main window's below its title bar. Floating groups stay in it.
+    /// The rect laid out in: the main window's rect below its title bar. Floating groups stay in
+    /// it.
     pub(crate) area: Rect,
 }
 
@@ -177,15 +181,16 @@ pub(crate) struct Splitter {
     pub(crate) rect: Rect,
     /// Where the split divides `rect` along its axis, as [`Splitter::ratio_at`] takes it.
     pub(crate) at: f32,
-    /// Where the handle is grabbed: the gap between the sides. A strip's lies wholly inside it,
-    /// so the central area stays the game's.
+    /// Where the handle is grabbed: the gap between the sides. A strip's handle lies wholly inside
+    /// the strip, so the central area stays the game's.
     pub(crate) handle: Rect,
 }
 
 impl Splitter {
-    /// The ratio that puts the line between the sides at `at` along the axis, keeping both sides
-    /// at least the minimum size where there's room. `None` for a split with no room: it keeps
-    /// its ratio.
+    /// The ratio that puts the line between the sides at `at` along the axis.
+    ///
+    /// It keeps both sides at least the minimum size where there's room. `None` for a split with no
+    /// room, which keeps its ratio.
     pub(crate) fn ratio_at(&self, at: f32) -> Option<f32> {
         let axis = self.axis.index();
         let extent = self.rect.size()[axis];
@@ -194,7 +199,7 @@ impl Splitter {
 }
 
 impl Layout {
-    /// A new dock: the central area alone, or in a dockspace, the `view` panel's group filling it.
+    /// A new dock: only the central area, or in a dockspace, the `view` panel's group filling it.
     pub(crate) fn new(view: Option<&'static str>) -> Self {
         let mut layout = Self {
             main: Node::Central,
@@ -225,13 +230,13 @@ impl Layout {
         saved
     }
 
-    /// Gives every node a new id, as a layout read from a file needs.
+    /// Gives every node a new id, which a layout read from a file needs.
     pub(crate) fn renumber(&mut self) {
         self.renumber_from(CENTRAL + 1);
     }
 
-    /// Takes `other`'s place, numbering its nodes after this one's so no id returns: a window is
-    /// named by its group's id, so a new group would get an old one's window.
+    /// Takes `other`'s place, numbering its nodes after this one's so no id returns. A window is
+    /// named by its group's id, so a new group would otherwise get an old group's window.
     pub(crate) fn replace(&mut self, mut other: Layout) {
         other.renumber_from(self.next_id);
         *self = other;
@@ -281,7 +286,7 @@ impl Layout {
         self.floating.iter_mut().find(|f| f.tabs.id == id)
     }
 
-    /// Adds `panel` in a new group floating at `place`, returned.
+    /// Adds `panel` in a new group floating at `place`, and returns the group.
     pub(crate) fn float(&mut self, panel: String, place: Place) -> NodeId {
         let id = self.new_id();
         self.floating.push(Floating {
@@ -296,8 +301,8 @@ impl Layout {
         id
     }
 
-    /// Floats `panel` out of its group at `place`, in a new group, returned. An emptied group
-    /// stays until [`Layout::prune`].
+    /// Floats `panel` out of its group, in a new group at `place`, and returns the new group. An
+    /// emptied group stays until [`Layout::prune`].
     pub(crate) fn detach(&mut self, panel: &str, place: Place) -> NodeId {
         if let Some(tabs) = self.find(panel).and_then(|id| self.group_mut(id)) {
             tabs.remove(panel);
@@ -305,8 +310,8 @@ impl Layout {
         self.float(panel.to_owned(), place)
     }
 
-    /// Closes `panel`: shown nowhere, keeping its place, until opened. Returns whether it closed.
-    /// A dockspace's view never does: nothing else shows the game.
+    /// Closes `panel`, which then shows nowhere and keeps its place until opened. Returns whether
+    /// it closed. A dockspace's view never closes, because nothing else shows the game.
     pub(crate) fn close(&mut self, panel: &str) -> bool {
         if self.view == Some(panel) {
             return false;
@@ -325,9 +330,10 @@ impl Layout {
         self.closed.iter().any(|closed| closed == panel)
     }
 
-    /// The side of the central area, or a dockspace's view, `panel` is docked on, across a split
-    /// on the way to it from the root. `None` for a panel among its tabs, floating or absent, and
-    /// in a dockspace whose view isn't docked.
+    /// The side of the central area, or of a dockspace's view, that `panel` is docked on.
+    ///
+    /// The side is across a split on the way to it from the root. `None` for a panel among its
+    /// tabs, floating or absent, and in a dockspace whose view isn't docked.
     pub(crate) fn side(&self, panel: &str) -> Option<Side> {
         let leads = |node: &Node| match self.view {
             Some(view) => node.find(view).is_some(),
@@ -368,11 +374,14 @@ impl Layout {
         }
     }
 
-    /// Adds `panel`, not yet held, where the app's `docked` says: beside the named panel's
-    /// main-tree group, taking the app's share, or among its tabs, which keep their showing tab.
-    /// A target the layout lacks stands for its own target, and so on; a panel beside that takes
-    /// the [default share](Layout::share), the app's being of the panel it names. A panel the app
-    /// doesn't place, or whose target floats or comes to none, floats at `place`.
+    /// Adds `panel`, not yet held, where the app's `docked` says.
+    ///
+    /// - It goes beside the named panel's main-tree group, taking the app's share, or among its
+    ///   tabs. Those tabs keep their showing tab.
+    /// - A target the layout lacks stands for its own target, and so on. A panel beside such a
+    ///   stand-in takes the [default share](Layout::share), because the app's share is of the panel
+    ///   it names.
+    /// - A panel the app doesn't place, or whose target floats or comes to none, floats at `place`.
     pub(crate) fn add(&mut self, panel: String, place: Place, docked: &[(&'static str, Docked)]) {
         let to = self.docking(&panel, docked);
         let group = self.float(panel, place);
@@ -432,12 +441,15 @@ impl Layout {
     }
 
     /// Moves floating `group`'s panels to `target`: among a group's tabs, or beside a main tree
-    /// node, splitting it. Returns `false`, moving nothing, if `zone` doesn't fit `target`: the
-    /// central area takes panels only beside it, a floating group only among its tabs. In a
-    /// dockspace the central area is the empty dock, offered while the main tree shows no panel.
-    /// It takes the group among its tabs alone, filling the dock: in its place, or beside the
-    /// main tree's panels, which take no room until one shows again, then the usual
-    /// [share](Layout::share).
+    /// node, splitting it.
+    ///
+    /// Returns `false`, moving nothing, if `zone` doesn't fit `target`. The central area takes
+    /// panels only beside it, and a floating group only among its tabs.
+    ///
+    /// In a dockspace, the central area is the empty dock, offered while the main tree shows no
+    /// panel. It takes the group only among its tabs, filling the dock. The group goes in the empty
+    /// dock's place, or beside the main tree's panels. Those panels take no room until one shows
+    /// again, then the usual [share](Layout::share).
     pub(crate) fn dock(&mut self, group: NodeId, target: NodeId, zone: Zone) -> bool {
         let share = self.share(target);
         self.dock_taking(group, target, zone, share)
@@ -501,8 +513,9 @@ impl Layout {
         true
     }
 
-    /// Drops groups without panels. A docked one's split goes too, its other side taking its
-    /// place; a main tree left with none, only a dockspace's, is the empty dock again.
+    /// Drops groups without panels. A docked group's split goes too, and its other side takes its
+    /// place. A main tree left with no groups, which only a dockspace's can be, is the empty dock
+    /// again.
     pub(crate) fn prune(&mut self) {
         self.floating.retain(|f| !f.tabs.panels.is_empty());
         if self.main.prune() {
@@ -516,13 +529,14 @@ impl Layout {
         }
     }
 
-    /// Lays out the main tree in `rect`, the main window's below its title bar; `shown` says which
-    /// panels show this frame. A group with none takes no room; a dockspace's main tree showing
-    /// none is the empty dock, taking all of `rect`.
+    /// Lays out the main tree in `rect`, the main window's rect below its title bar.
+    ///
+    /// `shown` says which panels show this frame. A group with none showing takes no room. A
+    /// dockspace's main tree showing none is the empty dock, taking all of `rect`.
     pub(crate) fn arrange(&self, rect: Rect, shown: &impl Fn(&str) -> bool) -> Arrangement {
-        // A dockspace's tree shows no panel as the empty dock: mid-drag, when the drag emptied its
-        // groups before a prune, and while its panels are closed or unshown. A game's holds the
-        // central area, never empty.
+        // A dockspace's tree that shows no panel is the empty dock. That happens mid-drag, when the
+        // drag emptied its groups before a prune, and while its panels are closed or unshown. A
+        // game's tree holds the central area, so it's never empty.
         let central = if self.main.is_empty(shown) {
             rect
         } else {
@@ -535,7 +549,7 @@ impl Layout {
             central,
             area: rect,
         };
-        // Strips come off the edges on the way to the central area; a dockspace has none.
+        // Strips come off the edges on the way to the central area. A dockspace has none.
         let peel = self.main.has_central();
         self.main.arrange(rect, shown, peel, &mut arrangement);
         arrangement
@@ -605,8 +619,8 @@ impl Layout {
         Ok(())
     }
 
-    /// The share of `target`'s rect a group docked beside it takes: a quarter for the central area
-    /// or a dockspace's view group, keeping the game in view, else half.
+    /// The share of `target`'s rect that a group docked beside it takes. It's a quarter for the
+    /// central area or a dockspace's view group, keeping the game in view, else half.
     pub(crate) fn share(&self, target: NodeId) -> f32 {
         if target == CENTRAL || self.holds_view(target) {
             0.25
@@ -638,7 +652,7 @@ impl Tabs {
             .map(String::as_str)
     }
 
-    /// Takes `panel` out; the panel after it shows if it was showing.
+    /// Takes `panel` out. If it was showing, the panel after it shows.
     fn remove(&mut self, panel: &str) {
         if let Some(i) = self.panels.iter().position(|p| p == panel) {
             self.panels.remove(i);
@@ -755,8 +769,8 @@ impl Node {
         }
     }
 
-    /// `peel` is set on the way from the root to the central area: each split's other side is a
-    /// strip along an edge.
+    /// `peel` is set on the way from the root to the central area. There, each split's other side
+    /// is a strip along an edge.
     fn arrange(
         &self,
         rect: Rect,
@@ -785,8 +799,8 @@ impl Node {
                     (false, false) => {
                         let i = axis.index();
                         let at = rect.min[i] + clamp_first(rect.size()[i] * ratio, rect.size()[i]);
-                        // The sides leave a gap for the handle; a strip's lies inside the strip, so
-                        // the central area stays the game's.
+                        // The sides leave a gap for the handle. A strip's gap lies inside the
+                        // strip, so the central area stays the game's.
                         let strip_first = peel && second.has_central();
                         let strip_second = peel && first.has_central();
                         let (from, to) = match (strip_first, strip_second) {
@@ -1288,10 +1302,10 @@ mod tests {
         assert_eq!(group.showing(&all), Some(VIEW));
     }
 
-    /// In the editor's layout with Assets below the view: Entities is left, Inspector and
-    /// Performance right, Assets bottom; not the view or a floating group. Hiding a side hides
-    /// only its panels. Around a game's central area each strip is on its docked side; a dockspace
-    /// whose view floats has no sides.
+    /// In the editor's layout with Assets below the view, Entities is left, Inspector and
+    /// Performance right, and Assets bottom. Neither the view nor a floating group has a side.
+    /// Hiding a side hides only its panels. Around a game's central area, each strip is on its
+    /// docked side. A dockspace whose view floats has no sides.
     #[test]
     fn a_panel_docked_beside_the_view_on_the_way_to_it_is_on_that_side() {
         let mut layout = Layout::new(Some(VIEW));

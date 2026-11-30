@@ -16,7 +16,8 @@ const UNSIGNED_INT: u32 = 5125;
 pub(super) const FLOAT: u32 = 5126;
 
 impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
-    /// Like [`floats`](Self::floats), but fails on a number that isn't finite: glTF forbids one.
+    /// Like [`floats`](Self::floats), but fails on a number that isn't finite, because glTF forbids
+    /// one.
     pub(super) fn attribute(
         &mut self,
         what: &str,
@@ -33,10 +34,11 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         Ok(count)
     }
 
-    /// Reads accessor `index`, which `what` uses as attribute `semantic`, once, its components in
-    /// order into `floats`. Gives the components per element and whether all are finite. Allows
-    /// floats, or if `normalized`, normalized unsigned bytes or shorts, with a count in
-    /// `components`.
+    /// Reads accessor `index` once, its components in order, into `floats`.
+    ///
+    /// `what` uses the accessor as attribute `semantic`. Gives the components per element and
+    /// whether all are finite. Allows floats, or if `normalized`, normalized unsigned bytes or
+    /// shorts. The components per element must be a count in `components`.
     pub(super) fn floats(
         &mut self,
         what: &str,
@@ -48,8 +50,11 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         self.floats_of(what, semantic, index, components, normalized, false)
     }
 
-    /// Like [`floats`](Self::floats), and with `signed`, normalized signed bytes or shorts (the
-    /// most is 1, the least and the one past it -1): glTF allows them for animation rotations.
+    /// Like [`floats`](Self::floats), and with `signed` also allows normalized signed bytes or
+    /// shorts.
+    ///
+    /// glTF allows them for animation rotations. The most reads as 1, and the least and the one
+    /// past it read as -1.
     pub(super) fn floats_of(
         &mut self,
         what: &str,
@@ -86,7 +91,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         };
         if !self.floats.contains_key(&index) {
             let size = component.size();
-            // Checked first, so a count past the bytes there are fails as that, then counted.
+            // Checked before counting, so a count past the bytes there are fails as that.
             self.accessor_bytes(index, accessor, count * size)?;
             let len = accessor.count as usize * count;
             self.memory.hold(len * size_of::<f32>())?;
@@ -122,8 +127,9 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         self.memory.copy(floats)
     }
 
-    /// Accessor `index`, which `what` reads as JOINTS_0: each vertex's four joints, as unsigned
-    /// bytes or shorts.
+    /// Reads each vertex's four joints from accessor `index`, as unsigned bytes or shorts.
+    ///
+    /// `what` reads the accessor as JOINTS_0.
     pub(super) fn joints(&mut self, what: &str, index: u32) -> Result<Vec<[u16; 4]>> {
         let (model, gltf) = (self.model, self.gltf);
         let accessor = model.item(&gltf.accessors, "accessor", index)?;
@@ -142,7 +148,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 )));
             }
         };
-        // Checked first, so a count past the bytes there are fails as that, then counted.
+        // Checked before counting, so a count past the bytes there are fails as that.
         self.accessor_bytes(index, accessor, 4 * size)?;
         self.memory
             .hold(accessor.count as usize * size_of::<[u16; 4]>())?;
@@ -157,8 +163,9 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             .collect())
     }
 
-    /// Reads accessor `index`, `what`'s indices, once, into `indices`. Checks whole triangles of
-    /// `vertices` vertices.
+    /// Reads accessor `index`, `what`'s indices, once into `indices`.
+    ///
+    /// Checks the indices make whole triangles of `vertices` vertices.
     pub(super) fn indices(&mut self, what: &str, index: u32, vertices: u32) -> Result<()> {
         let (model, gltf) = (self.model, self.gltf);
         let accessor = model.item(&gltf.accessors, "accessor", index)?;
@@ -185,7 +192,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             )));
         }
         if !self.indices.contains_key(&index) {
-            // Checked first, so a count past the bytes there are fails as that, then counted.
+            // Checked before counting, so a count past the bytes there are fails as that.
             self.accessor_bytes(index, accessor, size)?;
             self.memory
                 .hold(accessor.count as usize * size_of::<u32>())?;
@@ -209,8 +216,10 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         Ok(())
     }
 
-    /// Accessor `index`'s element bytes (`size` each), first start to last end, and the stride.
-    /// Checks they lie within its buffer view, and that within its buffer.
+    /// Returns accessor `index`'s element bytes, first start to last end, and the stride.
+    ///
+    /// Each element is `size` bytes. Checks the bytes lie within the accessor's buffer view, and
+    /// the buffer view lies within its buffer.
     fn accessor_bytes(
         &mut self,
         index: u32,
@@ -240,7 +249,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                  {view_index}'s stride of {stride}"
             )));
         }
-        // Before allocating, so a count far past the bytes there are fails instead.
+        // Checked before allocating, so a count far past the bytes there are fails instead.
         let end = (accessor.count - 1)
             .checked_mul(stride)
             .and_then(|start| start.checked_add(size))
@@ -274,13 +283,14 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         Ok((view, &buffer[range]))
     }
 
-    /// Buffer `index`'s bytes, read once: exactly its byteLength.
+    /// Reads buffer `index`'s bytes once, exactly its byteLength.
     fn buffer(&mut self, index: u32) -> Result<&[u8]> {
         if !self.buffers.contains_key(&index) {
             let (model, gltf) = (self.model, self.gltf);
             let buffer = model.item(&gltf.buffers, "buffer", index)?;
             let bytes = match (&buffer.uri, self.bin) {
-                // No further than its byteLength, nor a byte past the memory still allowed.
+                // Reads no further than its byteLength, and at most a byte past the memory still
+                // allowed.
                 (Some(uri), _) => {
                     let room =
                         (self.memory.most.saturating_sub(self.memory.held)).saturating_add(1);
@@ -319,8 +329,8 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         Ok(&self.buffers[&index])
     }
 
-    /// The bytes `what`'s `uri` names: a data URI's, or a file's in the model's folder (up to
-    /// `most`).
+    /// Reads the bytes `what`'s `uri` names: a data URI's, or up to `most` of a file's in the
+    /// model's folder.
     pub(super) fn uri(&self, what: &str, uri: &str, most: u64) -> Result<Vec<u8>> {
         let model = self.model;
         if uri
@@ -340,11 +350,11 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                  UTF-8"
             ))
         })?;
-        // Relative paths alone: no scheme, drive, root or backslash (a Windows separator).
+        // Only relative paths: no scheme, drive, root or backslash (a Windows separator).
         if path.starts_with('/') || path.contains(['\\', ':']) {
             return Err(model.bad(format!("{what}'s URI {uri:?} isn't a relative path")));
         }
-        // None up a folder: a model reads its own folder's files alone.
+        // No path up a folder, because a model reads only its own folder's files.
         if path.split('/').any(|segment| segment == "..") {
             return Err(model.bad(format!(
                 "{what}'s URI {uri:?} has a `..`, where a model reads files in its folder alone"
@@ -380,8 +390,9 @@ impl Component {
     }
 }
 
-/// Decodes padded base64 (RFC 4648), as data URIs hold it. `None` for a character outside its
-/// alphabet, or padding missing or misplaced.
+/// Decodes padded base64 (RFC 4648), the form data URIs hold.
+///
+/// Returns `None` for a character outside its alphabet, or for padding missing or misplaced.
 pub(crate) fn base64(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
     if !text.len().is_multiple_of(4) {
@@ -412,7 +423,9 @@ pub(crate) fn base64(text: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Decodes a URI's percent escapes: `None` for a `%` without two hex digits, or non-UTF-8 output.
+/// Decodes a URI's percent escapes.
+///
+/// Returns `None` for a `%` without two hex digits, or for output that isn't UTF-8.
 pub(super) fn percent_decode(uri: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(uri.len());
     let mut rest = uri.as_bytes();

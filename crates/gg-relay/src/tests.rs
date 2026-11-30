@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Shutdown, UdpSocket};
 use std::thread;
 
-use super::relay::{key, serve_within};
+use super::relay::{HOST_LINES, REFUSAL_LOGS, Refusals, key, serve_within};
 use super::*;
 
 const ROOM: Room = Room([7; 16]);
@@ -9,7 +9,7 @@ const ROOM: Room = Room([7; 16]);
 /// [`ANSWER`] or [`TAKE`] in the tests that wait them out.
 const WAITED: Duration = Duration::from_secs(1);
 
-/// The default limits, but at most `most` connections.
+/// The default limits, except at most `most` connections.
 fn most(most: usize) -> Limits {
     Limits {
         most,
@@ -34,7 +34,7 @@ fn until_empty(relay: &Relay) {
     }
 }
 
-/// A UDP socket on the loopback, its reads waiting up to 300 ms.
+/// A UDP socket on the loopback whose reads wait up to 300 ms.
 fn socket() -> UdpSocket {
     let socket = UdpSocket::bind("127.0.0.1:0").expect("bound");
     socket
@@ -85,15 +85,15 @@ fn refusal(error: &io::Error) -> String {
     error.to_string()
 }
 
-/// Each end gets its own token, and its bytes, those right after `paired` too, reach the other in
-/// order. After one end shuts its writes, the other reads what came, then the end, and can still
+/// Each end gets its own token. Its bytes reach the other end in order, including those right after
+/// `paired`. After one end shuts its writes, the other reads what came, then the end, and can still
 /// write back.
 #[test]
 fn a_host_and_a_joiner_are_paired_and_their_bytes_cross() {
     let relay = relay(most(16));
     let (mut joiner, mut host) = pair(&relay, ROOM);
     assert_ne!(joiner.token, host.token);
-    // At once, as a joiner's handshake follows its `paired`.
+    // Written at once, because a joiner's handshake follows its `paired`.
     joiner
         .stream
         .write_all(b"from the joiner")
@@ -139,11 +139,11 @@ fn a_room_is_its_first_host_s_alone_and_a_joiner_finds_none_without_one() {
         }
     };
     drop(second);
-    // Another room's host is its own.
+    // Another room has its own host.
     let (mut joiner, mut host) = pair(&relay, Room([8; 16]));
     joiner.stream.write_all(b"1").expect("written");
     host.stream.read_exact(&mut [0]).expect("read");
-    // Nothing kept of the rooms and the pair once their connections have closed.
+    // Nothing of the rooms and the pair is kept once their connections have closed.
     drop((joiner, host));
     until_empty(&relay);
     relay.stop();
@@ -177,11 +177,11 @@ fn a_relay_refuses_tickets_it_didn_t_give_joiners_left_waiting_and_connections_p
     let error = take(at, &ticket).err().expect("refused");
     assert!(refusal(&error).contains("no joiner waits"), "{error}");
 
-    // The host's one connection and two more held, the next is one past the most.
+    // With the host's one connection and two more held, the next connection is one past the most.
     let held = [open(at).expect("open"), open(at).expect("open")];
     let start = Instant::now();
     loop {
-        // Until the relay has seen the takes' and the joiner's connections close.
+        // Repeats until the relay has seen the takes' and the joiner's connections close.
         let error = take(at, &Ticket([1; 32])).err().expect("refused");
         if refusal(&error).contains("full") {
             break;
@@ -196,8 +196,8 @@ fn a_relay_refuses_tickets_it_didn_t_give_joiners_left_waiting_and_connections_p
     relay.stop();
 }
 
-/// A first line that's late, too long, unknown or of another version closes the connection, with
-/// why if it speaks the protocol.
+/// A first line that's late, too long, unknown or of another version closes the connection. If the
+/// line speaks the protocol, the relay says why.
 #[test]
 fn a_connection_whose_first_line_isn_t_one_is_closed() {
     let relay = serve_within("127.0.0.1:0", most(16), WAITED, TAKE).expect("a relay");
@@ -207,7 +207,7 @@ fn a_connection_whose_first_line_isn_t_one_is_closed() {
         stream.write_all(text).expect("written");
         read_to_end(&mut stream)
     };
-    // Closed, or reset, as what wasn't read may have it: not left open.
+    // Closed, or reset if bytes went unread, but not left open.
     let ended = |read: io::Result<Vec<u8>>| match read {
         Ok(read) => assert!(read.is_empty(), "{read:?}"),
         Err(error) => assert_ne!(error.kind(), ErrorKind::WouldBlock, "{error}"),
@@ -235,9 +235,74 @@ fn a_connection_whose_first_line_isn_t_one_is_closed() {
     relay.stop();
 }
 
-/// A bind is answered with its sender's address. Datagrams cross between a pair's bound sockets,
-/// but not the relay's own, a stranger's, or any after the pair ends. A bind with an unknown token
-/// gets no answer.
+/// A client that trickles bytes after its refusal is still closed once the answer's time is up.
+#[test]
+fn a_refused_connection_closes_on_time_while_its_client_trickles_bytes() {
+    let relay = serve_within("127.0.0.1:0", most(16), WAITED, TAKE).expect("a relay");
+    let mut stream = TcpStream::connect(relay.address()).expect("connected");
+    stream.write_all(b"gg-relay 1 dance\n").expect("written");
+    let refusal = answer(&mut stream, Duration::from_secs(5)).expect("refused");
+    assert_eq!(refusal, "refused its first line isn't one");
+    let start = Instant::now();
+    // Each byte comes well within the per-read timeout the relay once used.
+    while relay.holds()[0] > 0 {
+        assert!(
+            start.elapsed() < WAITED + Duration::from_secs(3),
+            "still open after {:?}",
+            start.elapsed()
+        );
+        // Fails once the relay has closed the connection.
+        let _ = stream.write_all(b"x");
+        thread::sleep(Duration::from_millis(100));
+    }
+    relay.stop();
+}
+
+/// Refusals log at info up to the rate's burst, then at debug. The next at info counts those.
+#[test]
+fn refusals_log_at_info_up_to_their_rate() {
+    let start = Instant::now();
+    let mut refusals = Refusals::new(start);
+    for _ in 0..REFUSAL_LOGS.burst {
+        assert_eq!(refusals.log(start), Some(0));
+    }
+    assert_eq!(refusals.log(start), None);
+    assert_eq!(refusals.log(start), None);
+    let later = start + Duration::from_secs(1) / REFUSAL_LOGS.per_second as u32;
+    assert_eq!(refusals.log(later), Some(2));
+    assert_eq!(refusals.log(later), None);
+}
+
+/// A host that sends `k` far faster than a client does is read at the throttled rate. The host's
+/// line that isn't `k` ends the host only after the lines before it.
+#[test]
+fn a_host_s_lines_are_read_at_a_bounded_rate() {
+    let relay = relay(most(16));
+    let mut stream = TcpStream::connect(relay.address()).expect("connected");
+    stream
+        .write_all(format!("{VERSION} host {ROOM}\n").as_bytes())
+        .expect("written");
+    let hosting = answer(&mut stream, Duration::from_secs(5)).expect("answered");
+    assert_eq!(hosting, "hosting");
+    let lines = HOST_LINES.burst + 2 * HOST_LINES.per_second;
+    let start = Instant::now();
+    stream
+        .write_all("k\n".repeat(lines as usize).as_bytes())
+        .expect("written");
+    stream.write_all(b"x\n").expect("written");
+    while relay.holds()[2] > 0 {
+        assert!(start.elapsed() < Duration::from_secs(6), "never dropped");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Two seconds of lines past the burst.
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(1800), "{took:?}");
+    relay.stop();
+}
+
+/// A bind is answered with its sender's address. Datagrams cross between a pair's bound sockets.
+/// The relay's own datagrams, a stranger's, and any after the pair ends don't cross. A bind with an
+/// unknown token gets no answer.
 #[test]
 fn a_pair_s_bound_sockets_datagrams_cross_and_no_one_else_s() {
     let relay = relay(most(16));
@@ -289,13 +354,14 @@ fn a_pair_s_bound_sockets_datagrams_cross_and_no_one_else_s() {
             "the pair never ended"
         );
     }
-    // Nothing of the pair kept: its connections, its tokens, its sockets.
+    // Nothing of the pair is kept: its connections, its tokens, its sockets.
     drop((joiner, host));
     until_empty(&relay);
     relay.stop();
 }
 
-/// The refusal says why. Once one closes, another is taken; the address's count goes once all have.
+/// The refusal says why. Once one connection closes, another is taken. The address's count goes
+/// once all have closed.
 #[test]
 fn a_relay_refuses_connections_past_its_most_from_one_address() {
     let relay = relay(Limits {
@@ -308,7 +374,7 @@ fn a_relay_refuses_connections_past_its_most_from_one_address() {
         open(at).expect("open"),
         open(at).expect("open"),
     ];
-    // A take is answered once its connection is taken, and otherwise refused before.
+    // A take is answered once its connection is taken. Otherwise it's refused before that.
     let error = take(at, &Ticket([1; 32])).err().expect("refused");
     assert!(
         refusal(&error).contains("its address holds 3 connections, the most the relay holds"),
@@ -342,8 +408,8 @@ fn an_address_counts_as_itself_or_its_64() {
     assert_ne!(key(ip("2001:db8:1:3::1")), ip("2001:db8:1:2::"));
 }
 
-/// The burst passes, then the rate, and the rest drop, for datagrams and for their bytes. The other
-/// end's still go, its rates its own.
+/// For datagrams and for their bytes, the burst passes, then the rate, and the rest drop. The other
+/// end's datagrams still go, because its rates are its own.
 #[test]
 fn a_relay_drops_an_end_s_datagrams_past_its_rates() {
     let rate = |per_second, burst| Rate { per_second, burst };
@@ -375,7 +441,8 @@ fn a_relay_drops_an_end_s_datagrams_past_its_rates() {
                 thread::sleep(Duration::from_millis(1));
             }
         }
-        // Once the relay has taken the last, all forwarded before the bound is reckoned.
+        // Waits for the relay to take the last, so that all are forwarded before the bound is
+        // reckoned.
         thread::sleep(Duration::from_millis(50));
         let at_most = burst as f64 + per_second as f64 * start.elapsed().as_secs_f64() + 1.0;
         let forwarded = relay.forwarded();
@@ -392,7 +459,7 @@ fn a_relay_drops_an_end_s_datagrams_past_its_rates() {
     }
 }
 
-/// All of it arrives, in order, held to the rate past the burst.
+/// The whole stream arrives in order, held to the rate past the burst.
 #[test]
 fn a_relay_holds_an_end_s_stream_to_its_rate() {
     let stream = Rate {

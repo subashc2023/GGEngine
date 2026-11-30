@@ -1,24 +1,31 @@
-//! A frame's batches: the runs of commands a queue records between waiting for the other queue and
-//! being waited for. Passes run on the graphics queue, except those added to run on the compute
-//! queue, on a device that has one.
+//! A frame's batches: the runs of commands a queue records between waits.
 //!
-//! Each queue's batches signal a timeline of the queue's own as they end. A batch waits on the
-//! other's timeline before it begins when its first pass uses a buffer the other queue used last:
-//! one queue reads what the other wrote once it's written, and writes what the other read or wrote
-//! once that's done. A frame plans its batches as it begins, from its graph's passes and what the
-//! frames before left of each buffer, so recording fails nothing. It submits them in planning
-//! order, which has each after the batches it waits for.
+//! A batch runs from a wait for the other queue to a point the other queue waits for. Passes run on
+//! the graphics queue. On a device that has a compute queue, passes added to run on it run there.
 //!
-//! A semaphore's wait takes in all the other queue did before its signal and all its own queue does
-//! after the wait, so a batch waits only where it hasn't already waited for as much. What a frame
+//! Each queue has a timeline of its own, and each of its batches signals that timeline as it ends.
+//! A batch waits on the other queue's timeline before it begins if its first pass uses a buffer
+//! the other queue used last:
+//!
+//! - A queue reads what the other queue wrote only once the write is done.
+//! - A queue writes what the other queue read or wrote only once that use is done.
+//!
+//! A frame plans its batches as it begins, so recording fails nothing. The plan comes from the
+//! graph's passes and from what earlier frames left of each buffer. The frame submits its batches
+//! in planning order, and that order puts each batch after the batches it waits for.
+//!
+//! A batch waits only where it hasn't already waited for as much. A semaphore's wait covers all the
+//! other queue did before the signal, and all its own queue does after the wait. What a frame
 //! records outside its passes goes in the graphics queue's first batch. That batch ends before the
 //! first compute-queue pass, so it may be waited for alone. The frame's timeline is signaled after
-//! the graphics queue's last batch, which follows all the compute queue ran: done is done on both.
+//! the graphics queue's last batch. That batch follows all the compute queue ran, so a frame that
+//! is done is done on both queues.
 
 use super::graph::{Graph, PassId, Queue};
 
-/// How far each queue's timeline is planned, and how far of the other's each has waited for, by
-/// [`Queue::index`].
+/// How far each queue's timeline is planned, and how far each queue has waited for the other's.
+///
+/// Both are indexed by [`Queue::index`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Timelines {
     /// The value of each queue's last batch.
@@ -27,8 +34,10 @@ pub(crate) struct Timelines {
     pub(crate) waited: [u64; 2],
 }
 
-/// What a buffer's uses left for its next to wait for: the queue and batch of its last write, and
-/// each queue's last batch that read it since.
+/// What a buffer's next use waits for.
+///
+/// It holds the queue and batch of the buffer's last write, and each queue's last batch that read
+/// the buffer since.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Crossing {
     written: Option<(Queue, u64)>,
@@ -36,8 +45,10 @@ pub(crate) struct Crossing {
 }
 
 impl Crossing {
-    /// The value of the other queue's timeline a use on `queue` waits for: its last write, if the
-    /// other queue made it, and for a write, the other's reads since; 0 for none.
+    /// The value of the other queue's timeline that a use on `queue` waits for, 0 for none.
+    ///
+    /// A use waits for the buffer's last write if the other queue made it. A write also waits for
+    /// the other queue's reads since.
     fn wait(&self, queue: Queue, writes: bool) -> u64 {
         let other = queue.other();
         let written = match self.written {
@@ -61,8 +72,10 @@ impl Crossing {
     }
 }
 
-/// A planned batch: its queue, its value on that queue's timeline, and the value of the other's
-/// it waits for first, 0 for none.
+/// A planned batch.
+///
+/// It holds its queue, its value on that queue's timeline, and the value of the other queue's
+/// timeline it waits for first, 0 for none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Batch {
     pub(crate) queue: Queue,
@@ -70,9 +83,11 @@ pub(crate) struct Batch {
     pub(crate) waits: u64,
 }
 
-/// A frame's batches in planning order, the first the graphics queue's, each pass's batch, and what
-/// the frame leaves of each buffer and the timelines. Kept between frames, so a frame that plans no
-/// more than the last allocates nothing.
+/// A frame's plan: its batches, each pass's batch, and what the frame leaves of each buffer and the
+/// timelines.
+///
+/// The batches are in planning order, and the first is the graphics queue's. A plan is kept between
+/// frames, so a frame that plans no more than the last allocates nothing.
 #[derive(Default)]
 pub(crate) struct Plan {
     pub(crate) batches: Vec<Batch>,
@@ -85,9 +100,10 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// Plans the batches of a frame of `graph`'s passes, after frames that left the timelines as
-    /// `timelines` has them and each buffer as `crossing` gives it, by index. Uses the compute
-    /// queue if `computes`, else the graphics queue alone.
+    /// Plans the batches of a frame of `graph`'s passes.
+    ///
+    /// `timelines` is how earlier frames left the timelines. `crossing` gives how they left each
+    /// buffer, by index. Uses the compute queue if `computes`, else only the graphics queue.
     pub(crate) fn make(
         &mut self,
         graph: &Graph,
@@ -114,7 +130,7 @@ impl Plan {
                 .max()
                 .unwrap_or(0);
             if wait > self.timelines.waited[own] {
-                // The other queue's batch being planned ends here if it's what's waited for.
+                // The other queue's open batch ends here if this wait is for that batch.
                 if open[other].is_some_and(|batch| self.batches[batch].value == wait) {
                     open[other] = None;
                 }
@@ -133,8 +149,9 @@ impl Plan {
         }
     }
 
-    /// Plans a batch on `queue` that first waits for `waits` of the other's timeline; returns its
-    /// index.
+    /// Plans a batch on `queue` and returns its index.
+    ///
+    /// The batch first waits for `waits` of the other queue's timeline.
     fn begin(&mut self, queue: Queue, waits: u64) -> usize {
         let own = queue.index();
         self.timelines.made[own] += 1;
@@ -173,8 +190,10 @@ mod tests {
         }
     }
 
-    /// A frame as the renderer's are: a compute-queue pass that writes a buffer, beside graphics
-    /// passes, then a graphics pass that reads it, then one more.
+    /// Builds a frame like the renderer's.
+    ///
+    /// A compute-queue pass writes a buffer beside graphics passes. Then a graphics pass reads the
+    /// buffer, and one more pass follows.
     fn frame(graph: &mut Graph) -> BufferId {
         graph.clear();
         let shadows = graph.buffer("shadows", 64);
@@ -212,8 +231,8 @@ mod tests {
     }
 
     /// The graphics queue's first batch ends before the passes. The compute pass's batch begins
-    /// without waiting for the graphics passes before it. The graphics pass that reads what it
-    /// wrote begins the frame's last batch, which waits for it.
+    /// without waiting for the graphics passes before it. The graphics pass that reads what the
+    /// compute pass wrote begins the frame's last batch, and that batch waits for the compute pass.
     #[test]
     fn a_compute_pass_runs_beside_the_graphics_passes_before_what_takes_its_buffer() {
         let mut graph = Graph::default();
@@ -237,8 +256,8 @@ mod tests {
                 waited: [1, 0],
             }
         );
-        // The next frame's compute pass writes what the last frame's view read, so it waits for
-        // the graphics queue's last batch, which the frame's own batches all follow.
+        // The next frame's compute pass writes what the last frame's view read. So it waits for
+        // the graphics queue's last batch, and all the next frame's own batches follow that batch.
         let crossings = first.crossings.clone();
         let next = plan(&graph, true, &crossings, first.timelines);
         assert_eq!(
@@ -259,9 +278,10 @@ mod tests {
         );
     }
 
-    /// A graphics batch at the frame's end waits for the compute work nothing else took, so the
-    /// frame's timeline follows all the frame ran. A compute-queue pass that reads what a graphics
-    /// pass wrote waits for it, ending the graphics batch there.
+    /// A graphics batch at the frame's end waits for the compute work nothing else waited for.
+    ///
+    /// So the frame's timeline follows all the frame ran. A compute-queue pass that reads what a
+    /// graphics pass wrote waits for that pass, and the graphics batch ends there.
     #[test]
     fn the_frame_ends_after_all_the_compute_queue_ran() {
         let mut graph = Graph::default();
@@ -288,8 +308,9 @@ mod tests {
         assert_eq!(plan.last_graphics(), 4);
     }
 
-    /// A write waits for the other queue's reads since the last write, not only the write; a queue
-    /// doesn't wait again for what it has waited for.
+    /// A write waits for the other queue's reads since the last write, not only for the write.
+    ///
+    /// A queue doesn't wait again for what it has already waited for.
     #[test]
     fn a_write_waits_for_the_reads_on_the_other_queue_and_waits_arent_repeated() {
         let mut crossing = Crossing::default();

@@ -1,13 +1,15 @@
-//! A game's UI from its file, drawn by a run embedded in a tool, as the editor embeds a game. Pins
-//! that:
+//! A game's UI from its file, drawn by a run embedded in a tool, like the editor embeds a game.
+//!
+//! The test pins that:
+//!
 //! - its capture matches its reference image, within what GPUs differ by in rasterizing and
 //!   filtering;
 //! - the tool API's `ui` lists its nodes where the capture shows them;
 //! - a click at a button's pixels through `input` presses it, which the layer shows in the UI's
 //!   text.
 //!
-//! It needs a GPU and the validation layer, as the GPU tests do (lavapipe serves), and runs in a
-//! process of its own, since a process starts the log once. `GG_UPDATE_REFERENCES=1` writes the
+//! It needs a GPU and the validation layer, like the GPU tests do (lavapipe serves). It runs in a
+//! process of its own, because a process starts the log once. `GG_UPDATE_REFERENCES=1` writes the
 //! capture as the new reference instead of comparing.
 #![cfg(feature = "dev")]
 
@@ -23,17 +25,20 @@ use gg_api::{Captured, Client, Session, UiList, UiNode, UiValue};
 use gg_engine::{App, Context, Error, Event, GameUi, Layer, UiEvent};
 use serde_json::{Value, json};
 
-/// How long to wait before failing rather than hanging: a debug build under validation starts
+/// How long to wait before failing rather than hanging. A debug build under validation starts
 /// slowly.
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The view's size the client asks for: a third of a pixel to each of the canvas's units.
 const SIZE: [u32; 2] = [640, 360];
 
-/// A menu (first button focused, last disabled), a row of texts along the view's top, a corner
-/// panel with a textured image and a text saying what was pressed, and a panel of every widget
-/// at the right, its list holding more than it shows (it clips), a bar as wide as its first
-/// under its scroll bar.
+/// The UI's file:
+///
+/// - A menu, its first button focused and its last disabled.
+/// - A row of texts along the view's top.
+/// - A corner panel with a textured image and a text saying what was pressed.
+/// - A panel of every widget at the right. Its list holds more than it shows, so it clips. The
+///   list holds a bar as wide as its first under its scroll bar.
 const MENU: &str = r#"(
     focus: "play",
     nodes: [
@@ -143,7 +148,7 @@ const MENU: &str = r#"(
 )
 "#;
 
-/// Draws the menu each frame; its status says which button was pressed or widget changed.
+/// Draws the menu each frame. Its status says which button was pressed or which widget changed.
 struct Menu {
     dir: PathBuf,
     ui: Option<GameUi>,
@@ -189,7 +194,7 @@ fn a_ui_draws_as_its_reference_and_lists_where_it_draws() {
             _ => [250, 250, 250, 255],
         }
     });
-    // The run is on this thread: layers stay on the thread they're made on.
+    // The run is on this thread, because layers stay on the thread they're made on.
     let client = thread::spawn(|| {
         let mut client = Client::connect(&session(), "test", DEADLINE).expect("it connects");
         let checked = panic::catch_unwind(AssertUnwindSafe(|| check(&mut client)));
@@ -243,7 +248,7 @@ fn check(client: &mut Client) {
     let memory = json!({"memory": reader.name()});
     client.call("view", memory).expect("the view published");
     reader.unlink();
-    // Wait for a frame at the size asked for; the capture follows it.
+    // Wait for a frame at the size asked for. The capture follows it.
     let start = Instant::now();
     while reader.take().is_none_or(|frame| frame.size != SIZE) {
         assert!(
@@ -285,7 +290,7 @@ fn check(client: &mut Client) {
     assert_eq!(node(&list, "clock").text.as_deref(), Some("12:34"));
     let hud = node(&list, "hud");
     assert_eq!(hud.rect, [32.0, 24.0, 1920.0 - 64.0, hud.rect[3]]);
-    // The menu's middle at the view's.
+    // The menu's middle is at the view's middle.
     let menu = node(&list, "menu");
     let middle = [
         menu.pixels[0] + menu.pixels[2] / 2.0,
@@ -304,7 +309,7 @@ fn check(client: &mut Client) {
     let status = node(&list, "status").text.as_deref();
     assert_eq!(status, Some("PRESSED OPTIONS"));
 
-    // The widgets list what they hold; the list's last line lies past its bottom, clipped.
+    // The widgets list what they hold. The list's last line lies past its bottom, clipped.
     assert_eq!(node(&list, "volume").value, Some(UiValue::Number(0.7)));
     assert_eq!(node(&list, "sound").value, Some(UiValue::On(true)));
     let difficulty = node(&list, "difficulty");
@@ -313,7 +318,7 @@ fn check(client: &mut Client) {
     let lines = node(&list, "lines").rect;
     let fourth = list.uis[0].nodes.last().expect("the fourth line").rect;
     assert!(fourth[1] > lines[1] + lines[3], "{fourth:?} past {lines:?}");
-    // A click flips the toggle; a click on the text field takes typed text.
+    // A click flips the toggle, and a click on the text field takes typed text.
     let middle = |name: &str| {
         let pixels = node(&list, name).pixels;
         [pixels[0] + pixels[2] / 2.0, pixels[1] + pixels[3] / 2.0]
@@ -357,10 +362,11 @@ fn read_png(path: &Path) -> ([u32; 2], Vec<u8>) {
     ([info.width, info.height], pixels)
 }
 
-/// Compares RGBA8 `pixels` with the reference image `name`, allowing for GPU differences in
-/// rasterizing and filtering, as the renderer's GPU tests do: a pixel matches if no channel is off
-/// by more than 16, and up to one pixel in a hundred may not match. A mismatch writes the pixels
-/// beside the test's directory.
+/// Compares RGBA8 `pixels` with the reference image `name`, allowing for GPU differences.
+///
+/// The differences allowed are in rasterizing and filtering, like the renderer's GPU tests allow.
+/// A pixel matches if no channel is off by more than 16. Up to one pixel in a hundred may not
+/// match. A mismatch writes the pixels beside the test's directory.
 fn compare(name: &str, size: [u32; 2], pixels: &[u8]) {
     let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/references")

@@ -15,7 +15,7 @@ use crate::ecs::{ComponentId, Kind};
 use crate::reflect::{Ident, Reflect, Type, Value};
 use crate::{Entity, World};
 
-/// Light userdata of `bits`: an entity's, a field's handle's, or `gg.entity`'s, 0.
+/// Light userdata of `bits`: an entity's, a field's handle's, or `gg.entity`'s, which is 0.
 pub(super) fn handle(bits: u64) -> LightUserData {
     LightUserData(ptr::without_provenance_mut(bits as usize))
 }
@@ -51,16 +51,23 @@ pub(super) fn field_of<'f>(fields: &'f [FieldRef], key: &Lua_) -> mlua::Result<&
 }
 
 /// The handle of field `name`, field `index` of component type `id` (named `component`), holding
-/// `ty`; `may` is whether scripts may read and write it. Finds it in `fields`, kept in the order
-/// of handle bits, or makes it.
+/// `ty`.
 ///
-/// The bits are the low 32, never 0 (no entity's are, see [`Entity::to_bits`]), and come from the
-/// field itself ([`hashed`]), not from its place among the handles the VM made before. That place
-/// would depend on what the VM ran, so a table keyed by handles, which Luau orders by their
-/// hashes, would iterate differently in a lockstep host's VM (which may have loaded and reloaded
-/// scripts), its joiner's, a run restored from a snapshot and a replay. Two fields whose hashes
-/// collide, about one pair in 2^32, take the next free bits in the order the VM made them, which
-/// alone depends on what it ran.
+/// `may` is whether scripts may read and write the field. Finds the handle in `fields`, kept in the
+/// order of handle bits, or makes it.
+///
+/// The bits are the low 32, never 0, because no entity's are (see [`Entity::to_bits`]). They come
+/// from the field itself ([`hashed`]), not from its place among the handles the VM made before.
+/// That place would depend on what the VM ran. Luau orders a table keyed by handles by their
+/// hashes. So such a table would iterate differently in each of these:
+///
+/// - a lockstep host's VM, which may have loaded and reloaded scripts,
+/// - its joiner's,
+/// - a run restored from a snapshot,
+/// - a replay.
+///
+/// Two fields whose hashes collide, about one pair in 2^32, take the next free bits in the order
+/// the VM made them. Only that order depends on what the VM ran.
 pub(super) fn handle_of(
     fields: &mut Vec<FieldRef>,
     component: &str,
@@ -96,8 +103,8 @@ pub(super) fn handle_of(
     handle(u64::from(bits))
 }
 
-/// 32-bit FNV-1a of the component's and field's names, each ended by a 0 (no name holds one), and
-/// of `ty`.
+/// 32-bit FNV-1a of the component's and field's names, and of `ty`. Each name is ended by a 0,
+/// because no name holds one.
 fn hashed(component: &str, name: &str, ty: Field) -> u32 {
     let held = match ty {
         Field::Bool => 0,
@@ -120,7 +127,7 @@ fn hashed(component: &str, name: &str, ty: Field) -> u32 {
     })
 }
 
-/// `gg.component(name)`. A mod's scripts need [`Shared::may`] to allow it, else the script
+/// `gg.component(name)`. A mod's scripts need [`Shared::may`] to allow it. Otherwise the script
 /// loading is refused with `mod.ungranted`.
 pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
     shared(|shared| {
@@ -172,10 +179,12 @@ fn handles<'f>(
     Ok(table)
 }
 
-/// `gg.declare(name, fields, options)` (see [`Scripts`]): declares the script loading's component
-/// type and returns its table of handles, where the tick goes. A script loading again declares the
-/// type it did, its fields changed or not; the type takes them once the load succeeds. A mod's
-/// types are its own, and a type they ride on must be readable by it.
+/// `gg.declare(name, fields, options)`: declares the script loading's component type and returns
+/// its table of handles. See [`Scripts`].
+///
+/// The tick goes in the table of handles. A script loading again declares the type it did, with
+/// its fields changed or not. The type takes the fields once the load succeeds. A mod's types are
+/// its own, and the mod must be able to read a type they ride on.
 pub(super) fn declare(
     lua: &Lua,
     (name, fields, options): (LuaString, Table, Option<Table>),
@@ -235,7 +244,7 @@ pub(super) fn declare(
             };
             declared.push((field.into(), kind, default));
         }
-        // By name, as a table's pairs come in no order its text gives.
+        // Sorted by name, because a table's pairs don't come in the order its text gives.
         declared.sort_by(|a, b| a.0.cmp(&b.0));
         let mut on = None;
         for pair in options.iter().flat_map(Table::pairs::<Lua_, Lua_>) {
@@ -268,7 +277,7 @@ pub(super) fn declare(
         let own_doc = doc(shared.held.as_ref(), &loading.path);
         let mut world = shared.world.borrow_mut();
         let (id, changed) = match world.component_named(&name) {
-            // Another script's, which a mod's would take as its own.
+            // Another script's type. A mod's script would take it as its own.
             Some(id) if shared.held.is_some() && world.doc_of(id) != own_doc => {
                 let what = format!("`{name}` is another script's component type");
                 return refuse(loading, "reflect.name_taken", what);
@@ -370,8 +379,8 @@ pub(super) fn missing(field: &FieldRef) -> mlua::Result<ComponentId> {
     })
 }
 
-/// The error that `field` of `entity` can't be reached, keeping `error`'s code (`ecs.no_entity`
-/// for a despawned entity).
+/// The error that `field` of `entity` can't be reached. It keeps `error`'s code, such as
+/// `ecs.no_entity` for a despawned entity.
 pub(super) fn reaching(
     world: &World,
     entity: Entity,
@@ -467,10 +476,13 @@ pub(super) fn set(
     }
 }
 
-/// A script's `value` as reflection's value for a field holding `ty`; nil is an option's none.
-/// The field's bounds aren't checked: setting it or building its component does.
+/// A script's `value` as reflection's value for a field holding `ty`. Nil is an option's none.
+///
+/// The field's bounds aren't checked here. Setting the field or building its component checks
+/// them.
 ///
 /// Fails with:
+///
 /// - `reflect.wrong_kind` for a value of another kind;
 /// - `reflect.out_of_range` for an integer field given a non-integer or, if unsigned, a negative.
 pub(super) fn value_of(ty: Field, value: &Lua_) -> Result<Value> {

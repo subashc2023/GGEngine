@@ -1,9 +1,10 @@
-//! The editor's transform handles: Move's, Rotate's and Scale's, at the origin of the entity the
-//! Inspector picked last, along its own axes or the world's, as the toolbar's space says. They keep
-//! their size on screen.
+//! The editor's transform handles: Move's, Rotate's and Scale's.
 //!
-//! The left button drags them to move, turn or scale it and the others picked with it, by the same
-//! change: one Inspector edit per drag. A press off them asks for a pick.
+//! They sit at the origin of the entity the Inspector picked last. They point along the entity's
+//! own axes or the world's, as the toolbar's space says. They keep their size on screen.
+//!
+//! The left button drags them to move, turn or scale the entity and the others picked with it, by
+//! the same change. A drag is one Inspector edit. A press off them asks for a pick.
 
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
@@ -16,8 +17,10 @@ use gg_engine::{EntityId, Event, Key, MouseButton, Projection, Transform, Viewpo
 
 use crate::camera::{Screen, Space, Tool};
 
-/// How long the handles are, in points: a segment of their length along the camera's right, at
-/// their origin, spans it on screen.
+/// How long the handles are, in points.
+///
+/// A segment of the handles' length along the camera's right, at their origin, spans this many
+/// points on screen.
 const LENGTH: f32 = 100.0;
 /// How near a handle a press or the cursor hits it, in points.
 const HIT: f32 = 6.0;
@@ -36,14 +39,18 @@ const PLANE: (f32, f32) = (0.2, 0.4);
 const OUTER: f32 = 1.2;
 /// How many segments a ring is drawn and hit in.
 const SEGMENTS: usize = 64;
-/// How much of a ring's far half shows, of its near half.
+/// How much of a ring's far half shows, as a fraction of its near half.
 const BACK: f32 = 0.35;
-/// The angles within which an axis (from pointing at the camera) or a plane (from edge-on) isn't
-/// drawn or hit, and from which it shows whole: 8° and 20°, fading between.
+/// The angles that hide and show an axis or a plane: 8° and 20°, fading between.
+///
+/// Within 8°, an axis (from pointing at the camera) or a plane (from edge-on) isn't drawn or hit.
+/// From 20°, it shows whole.
 const HIDDEN: f32 = 8.0 * PI / 180.0;
 const SHOWN: f32 = 20.0 * PI / 180.0;
-/// Below this |a · d|, for a ring's axis a and the way to the camera d, a drag turns the ring by
-/// the cursor's travel across it, not by the angle about it: cos 85°, Godot's.
+/// Below this |a · d|, a drag turns a ring by the cursor's travel across it, not by the angle
+/// about it.
+///
+/// Here a is the ring's axis and d the way to the camera. The value is cos 85°, Godot's.
 const EDGE_ON: f32 = 0.087_155_74;
 /// The least of a ray's direction across a plane, |r · n|, at which it meets the plane.
 const GRAZE: f32 = 1e-6;
@@ -52,10 +59,12 @@ const GRAZE: f32 = 1e-6;
 const MOVE_STEP: f32 = 0.5;
 const TURN_STEP: f32 = FRAC_PI_4;
 const SCALE_STEP: f32 = 0.5;
-/// The least a drag scales by, ImGuizmo's: so that none mirrors or flattens what it scales.
+/// The least a drag scales by, ImGuizmo's, so that no drag mirrors or flattens what it scales.
 const LEAST: f32 = 0.001;
-/// The most steps [`orthogonal`] takes. It settles in a handful however unevenly the matrix scales;
-/// this caps one that isn't finite, which never settles.
+/// The most steps [`orthogonal`] takes.
+///
+/// It settles in a handful of steps however unevenly the matrix scales. The cap is for a matrix
+/// that isn't finite, which never settles.
 const STEPS: usize = 10;
 /// The color of the handle under the cursor, or dragged.
 const LIT: Color32 = Color32::from_rgb(255, 210, 0);
@@ -77,8 +86,9 @@ pub enum Handle {
     Outer,
 }
 
-/// The entity the Inspector picked last, the active one, while it's alive with a transform, as the
-/// link shows it. The handles sit at it.
+/// The entity the Inspector picked last, the active one, as the link shows it.
+///
+/// It's set only while the entity is alive with a transform. The handles sit at it.
 #[derive(Clone, Copy, Debug)]
 pub struct Picked {
     pub entity: EntityId,
@@ -92,13 +102,16 @@ pub struct Picked {
     pub stepped: u64,
     /// Whether a set made through the link waits for the Inspector's tick.
     pub waiting: bool,
-    /// Whether a drag moves it: not if it's under another picked entity, whose drag carries it. The
-    /// handles then show it as the link places it, ignoring a drag's value.
+    /// Whether a drag moves it.
+    ///
+    /// A drag doesn't move it if it's under another picked entity, because that entity's drag
+    /// carries it. The handles then show it as the link places it, ignoring a drag's value.
     pub moves: bool,
 }
 
-/// Another entity picked, which a drag changes with the active one, by the same change, as the link
-/// places it.
+/// Another picked entity, as the link places it.
+///
+/// A drag changes it with the active one, by the same change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Along {
     pub entity: EntityId,
@@ -106,8 +119,10 @@ pub struct Along {
     pub parent: Pose,
 }
 
-/// What the handles read of the window with an event. `command`, Ctrl or Cmd on macOS, snaps, and
-/// like `shift` has a pick add to what's picked. `cursor` is in the main window's pixels.
+/// What the handles read of the window with an event.
+///
+/// `command` (Ctrl, or Cmd on macOS) snaps. Like `shift`, it has a pick add to what's picked.
+/// `cursor` is in the main window's pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct Reading {
     pub screen: Screen,
@@ -116,9 +131,12 @@ pub struct Reading {
     pub cursor: Option<[f64; 2]>,
 }
 
-/// What else the handles go by. `viewpoint` is set while the view sees through the editor's camera.
-/// While the `camera` drags, no drag or pick starts. While it's `easing`, as after Home or the
-/// gizmo's snaps, no drag starts: the view would turn under it.
+/// What else the handles go by.
+///
+/// - `viewpoint` is set while the view sees through the editor's camera.
+/// - While the `camera` drags, no drag or pick starts.
+/// - While the camera is `easing`, such as after Home or the gizmo's snaps, no drag starts,
+///   because the view would turn under it.
 #[derive(Clone, Copy, Debug)]
 pub struct Aim<'a> {
     pub tool: Tool,
@@ -143,11 +161,15 @@ pub enum Reply {
     Set(EntityId, Field),
     /// Ends the drag's edit. The camera still sees the event, such as the release.
     Seal,
-    /// Asks which entity the view shows at the cursor, in the main window's pixels: a left press
-    /// over the view off the handles, with a tool that picks. The camera still sees it.
+    /// Asks which entity the view shows at the cursor, in the main window's pixels.
+    ///
+    /// It comes from a left press over the view, off the handles, with a tool that picks. The
+    /// camera still sees the press.
     Pick([f64; 2]),
-    /// Asks what shading took and made at the cursor, in the main window's pixels: a left press
-    /// over the view with Probe, which shows no handles. The camera doesn't see it.
+    /// Asks what shading took and made at the cursor, in the main window's pixels.
+    ///
+    /// It comes from a left press over the view with Probe, which shows no handles. The camera
+    /// doesn't see the press.
     Probe([f64; 2]),
 }
 
@@ -215,16 +237,17 @@ impl Field {
     }
 }
 
-/// The transform handles. The layer feeds them events, as it does its camera, and they paint over
-/// the view. They hold the drag under way, and the value the last one set, shown until the
-/// Inspector's tick has made it.
+/// The transform handles, which paint over the view.
+///
+/// The layer feeds them events, like it feeds its camera. They hold the drag under way, and the
+/// value the last drag set. That value shows until the Inspector's tick has made it.
 #[derive(Default)]
 pub struct Handles {
     drag: Option<Drag>,
     kept: Option<Kept>,
 }
 
-/// The value a drag set last, for the entity of its world it set it for.
+/// The value a drag set last, and the entity, in its world, that the value was set for.
 #[derive(Clone, Copy, Debug)]
 struct Kept {
     entity: EntityId,
@@ -237,13 +260,14 @@ impl Handles {
         self.drag.is_some()
     }
 
-    /// Returns what the editor does with `event`; [`Reply`]'s variants say when each comes. With
-    /// Alt held, which orbits, or while the camera drags, a press does nothing. While it eases, a
-    /// press on a handle is taken but grabs nothing.
+    /// Returns what the editor does with `event`. [`Reply`]'s variants say when each comes.
+    ///
+    /// With Alt held (which orbits), or while the camera drags, a press does nothing. While the
+    /// camera eases, a press on a handle is taken but grabs nothing.
     ///
     /// A grab lasts until the left button's let go or the window loses focus. Each cursor move sets
-    /// the field when the drag's value changes and a transform takes it; so does the command key's
-    /// press or release, which snaps.
+    /// the field when the drag's value changes and a transform takes the value. So does the press
+    /// or release of the command key, which snaps.
     pub fn event(&mut self, event: &Event<'_>, reading: &Reading, aim: &Aim) -> Reply {
         if let Some(drag) = &mut self.drag {
             return match *event {
@@ -315,8 +339,10 @@ impl Handles {
         Reply::Take
     }
 
-    /// Ends the drag, if any, keeping its value shown until the Inspector's tick has made it, for a
-    /// pick it moved. Returns whether one ended; the editor seals its edit.
+    /// Ends the drag, if any. Returns whether one ended, and the editor then seals its edit.
+    ///
+    /// For a pick the drag moved, the drag's value stays shown until the Inspector's tick has made
+    /// it.
     pub fn end(&mut self) -> bool {
         let Some(drag) = self.drag.take() else {
             return false;
@@ -329,10 +355,14 @@ impl Handles {
         true
     }
 
-    /// The sets the drag made last ([`Reply::Set`]): the pick's field, if the drag moves it, and
-    /// each other's, changed from its own start as the pick's is: by the same move in the world,
-    /// under a parent whose 3x3 has an inverse; the same [`Change::Turn`] about its own origin; or
-    /// the same factors along its own axes.
+    /// The sets the drag made last ([`Reply::Set`]).
+    ///
+    /// The pick's field is set if the drag moves the pick. Each other entity's field changes from
+    /// its own start the way the pick's does:
+    ///
+    /// - by the same move in the world, under a parent whose 3x3 has an inverse;
+    /// - by the same [`Change::Turn`] about its own origin;
+    /// - or by the same factors along its own axes.
     pub fn sets(&self) -> Vec<(EntityId, Field)> {
         let Some(drag) = &self.drag else {
             return Vec::new();
@@ -348,9 +378,11 @@ impl Handles {
         own.into_iter().chain(along).collect()
     }
 
-    /// Keeps the handles to `picked`. A drag ends as the pick changes or dies, the world is
-    /// another, or the Inspector undoes or redoes; the handles then show the world's. Returns
-    /// whether a drag ended, whose edit the editor seals.
+    /// Keeps the handles to `picked`.
+    ///
+    /// A drag ends as the pick changes or dies, the world is another, or the Inspector undoes or
+    /// redoes. The handles then show the world's. Returns whether a drag ended, and the editor
+    /// seals that drag's edit.
     pub fn hold(&mut self, picked: Option<&Picked>) -> bool {
         let same = |entity, serial| {
             picked.is_some_and(|picked| (picked.entity, picked.serial) == (entity, serial))
@@ -370,8 +402,9 @@ impl Handles {
         true
     }
 
-    /// Paints `tool`'s handles for `picked` as `sight` sees them, `ppp` being egui's pixels per
-    /// point. Lights the dragged handle, else the one at `hover`, in pixels, which the editor gives
+    /// Paints `tool`'s handles for `picked` as `sight` sees them. `ppp` is egui's pixels per point.
+    ///
+    /// Lights the dragged handle, or else the one at `hover`, in pixels. The editor gives `hover`
     /// while the cursor's over the view, the camera neither drags nor eases, and Alt isn't held.
     pub fn paint(
         &self,
@@ -470,8 +503,10 @@ impl Handles {
         }
     }
 
-    /// The transform the handles show `picked` at: the drag's value while it lasts; then, for a
-    /// pick the drag moves, the value it set until the Inspector's tick has made it; else its own.
+    /// The transform the handles show `picked` at.
+    ///
+    /// It's the drag's value while the drag lasts. Then, for a pick the drag moves, it's the value
+    /// the drag set, until the Inspector's tick has made it. Otherwise it's the pick's own.
     fn shown(&self, picked: &Picked) -> Transform {
         if let Some(drag) = &self.drag
             && drag.entity == picked.entity
@@ -490,9 +525,11 @@ impl Handles {
         }
     }
 
-    /// Where `tool`'s handles for `picked` are, as `sight` sees them: Move's and Rotate's along
-    /// `space`'s axes, Scale's along the entity's own. None for a tool without handles, nor for
-    /// Move while the parent's space has no room to move in.
+    /// Where `tool`'s handles for `picked` are, as `sight` sees them.
+    ///
+    /// Move's and Rotate's handles go along `space`'s axes, and Scale's along the entity's own.
+    /// None for a tool without handles, or for Move while the parent's space has no room to move
+    /// in.
     fn placed(&self, sight: &Sight, tool: Tool, space: Space, picked: &Picked) -> Option<Placed> {
         let local = self.shown(picked);
         match tool {
@@ -503,8 +540,9 @@ impl Handles {
         }
     }
 
-    /// The handle under `at`, in pixels, of those `aim` shows as the view sees them: the pick, and
-    /// what a press there grabs.
+    /// The handle under `at`, in pixels, among those `aim` shows as the view sees them.
+    ///
+    /// Returns the pick, and what a press there grabs.
     fn under(&self, at: Vec2, reading: &Reading, aim: &Aim) -> Option<(Picked, Grabbed)> {
         let picked = aim.picked?;
         let sight = Sight::new(aim.viewpoint?, reading.screen.view?, reading.screen.scale)?;
@@ -521,7 +559,7 @@ impl Handles {
     }
 }
 
-/// What a press grabbed: a handle of `tool`'s at `at`, in pixels, as `sight` saw it `placed`.
+/// What a press grabbed: `tool`'s handle at `at`, in pixels, as `sight` saw it `placed`.
 struct Grabbed {
     tool: Tool,
     handle: Handle,
@@ -540,21 +578,21 @@ struct Drag {
     /// The entity's transform as the drag started, and where its parent carries it.
     start: Transform,
     parent: Pose,
-    /// The view, and the handles, as they were at the press: the camera stays while a drag lasts.
+    /// The view and the handles as they were at the press. The camera stays while a drag lasts.
     sight: Sight,
     placed: Placed,
     grab: Grab,
     /// The press, in pixels.
     press: Vec2,
-    /// The cursor's last place, in pixels, and whether the command key was held then, to apply
-    /// again as the key changes.
+    /// The cursor's last place, in pixels, and whether the command key was held then. The drag
+    /// applies them again as the key changes.
     cursor: Vec2,
     snap: bool,
-    /// The value it set last, or else the start's, and the change from the start that gave it,
-    /// which the others take too.
+    /// The value the drag set last, or else the start's, and the change from the start that gave
+    /// the value. The others take that change too.
     last: Field,
     change: Option<Change>,
-    /// Whether it moves the pick, and the others it moves, as at its start.
+    /// Whether the drag moves the pick, and the others it moves, as at its start.
     moves: bool,
     along: Vec<Along>,
 }
@@ -564,8 +602,10 @@ struct Drag {
 enum Change {
     /// A move by this, in the world.
     Move(Vec3),
-    /// A turn about each entity's own origin by `angle`: about the world's axis `about`, or about
-    /// each one's own axis, X to Z, as Local's rings turn.
+    /// A turn by `angle` about each entity's own origin.
+    ///
+    /// The turn is about the world's axis `about`, or about each entity's own axis, X to Z, like
+    /// Local's rings turn.
     Turn { about: About, angle: f32 },
     /// A scale by these factors along each entity's own axes.
     Scale(Vec3),
@@ -593,8 +633,8 @@ impl Change {
                 let handed = carry.determinant().signum();
                 let start = local.rotation.normalize();
                 let turned = match about {
-                    // As [`Placed::turn`] turns under the world's axes, which a turn of its own
-                    // about the axis's projection onto its own axes equals.
+                    // Like [`Placed::turn`] turns under the world's axes. That turn equals a turn
+                    // of its own about the axis's projection onto its own axes.
                     About::World(axis) => {
                         let own = (carry.transpose() * axis).normalize();
                         Quat::from_axis_angle(own, handed * angle) * start
@@ -613,24 +653,29 @@ impl Change {
 enum Grab {
     /// A plane through the origin square to `normal`, which the press's ray met at `from`.
     Plane { normal: Vec3, from: Vec3 },
-    /// A ring's point `grabbed`: where the press's ray met the ring's plane, while the plane isn't
-    /// edge-on and the ray met it; where it met the plane through the point facing the camera,
-    /// which an edge-on ring's drag goes by; and which way the point goes across the view as the
-    /// ring turns.
+    /// A ring's point `grabbed`, with where the press's ray met two planes and which way the
+    /// point goes.
+    ///
+    /// - `open`: where the ray met the ring's plane, while the plane isn't edge-on and the ray met
+    ///   it.
+    /// - `facing`: where the ray met the plane through the point facing the camera. An edge-on
+    ///   ring's drag goes by it.
+    /// - `tangent`: which way the point goes across the view as the ring turns.
     Ring {
         open: Option<Vec3>,
         grabbed: Vec3,
         facing: Vec3,
         tangent: Vec3,
     },
-    /// The cursor on screen alone: about the origin, for the outer ring, and how far right, for
+    /// Only the cursor on screen: about the origin for the outer ring, and how far right for
     /// Scale's center.
     Screen,
 }
 
 impl Drag {
-    /// The drag of `grabbed`, of `picked`, from `start`, snapping if `snap`. `None` where the
-    /// press's ray doesn't meet the plane it goes by.
+    /// The drag of `picked` by its handle `grabbed`, from `start`, snapping if `snap`.
+    ///
+    /// `None` where the press's ray doesn't meet the plane the drag goes by.
     fn start(grabbed: Grabbed, picked: &Picked, start: Transform, snap: bool) -> Option<Self> {
         let Grabbed {
             tool,
@@ -694,9 +739,10 @@ impl Drag {
         })
     }
 
-    /// The field's value and the change that gives it, with the cursor at `cursor`, in pixels,
-    /// snapping from the start if `snap`. `None` where there's none, as past its plane's horizon;
-    /// the drag then keeps its last value.
+    /// The field's value and the change that gives it, with the cursor at `cursor`, in pixels.
+    ///
+    /// It snaps from the start if `snap`. `None` where there's no value, such as past the plane's
+    /// horizon. The drag then keeps its last value.
     fn value(&self, cursor: Vec2, snap: bool) -> Option<(Field, Change)> {
         let Placed {
             origin,
@@ -719,8 +765,9 @@ impl Drag {
                         .map(|&axis| axis * stepped(by.dot(axis), MOVE_STEP))
                         .sum();
                 }
-                // Into the parent's space, which the translation is in: in f64, since f32's inverse
-                // of a parent turned and scaled very unevenly loses some of the move.
+                // Into the parent's space, which the translation is in. This runs in f64,
+                // because f32's inverse of a parent turned and scaled very unevenly loses some of
+                // the move.
                 let into = self.parent.matrix.matrix3.inverse();
                 let field = Field::Translation(self.start.translation + into * by.as_dvec3());
                 Some((field, Change::Move(by)))
@@ -750,8 +797,9 @@ impl Drag {
                 let opened = open.zip(ray.meet(origin, axis));
                 let angle = match opened {
                     Some((from, to)) => angle_about(from - origin, to - origin, axis),
-                    // Edge-on, or past the ring's plane's horizon: by the travel across it, a
-                    // radian for each radius, so that the point grabbed follows the cursor.
+                    // Edge-on, or past the ring's plane's horizon: the angle goes by the travel
+                    // across the ring, a radian for each radius, so that the point grabbed follows
+                    // the cursor.
                     None => (ray.meet(grabbed, toward)? - facing).dot(tangent) / length,
                 };
                 let angle = if snap {
@@ -791,8 +839,9 @@ fn stepped(x: f32, step: f32) -> f32 {
     (x / step).round() * step
 }
 
-/// A scale's ratio from a drag's travel: at least [`LEAST`], and if `snap`, in steps of
-/// [`SCALE_STEP`], at least one.
+/// A scale's ratio from a drag's travel, at least [`LEAST`].
+///
+/// If `snap`, the ratio goes in steps of [`SCALE_STEP`], and is at least one step.
 fn ratio(ratio: f32, snap: bool) -> f32 {
     let ratio = ratio.max(LEAST);
     if snap {
@@ -808,8 +857,9 @@ fn facing(axis: Vec3, toward: Vec3) -> Vec3 {
     (toward - axis * toward.dot(axis)).normalize()
 }
 
-/// The angle from `from` to `to`, about `axis`, both square to it: counterclockwise as the axis
-/// points at the viewer.
+/// The angle from `from` to `to` about `axis`, with both square to the axis.
+///
+/// It's counterclockwise as the axis points at the viewer.
 fn angle_about(from: Vec3, to: Vec3, axis: Vec3) -> f32 {
     libm::atan2f(from.cross(to).dot(axis), from.dot(to))
 }
@@ -821,7 +871,7 @@ pub struct Sight {
     /// Its viewpoint's place in the world. Every point it takes and gives is from here, in `f32`,
     /// so what's near the camera is as precise far from the world's origin as at it.
     eye: DVec3,
-    /// Its viewpoint, at `eye`, its position the origin.
+    /// Its viewpoint, relative to `eye`, so its position is the origin.
     viewpoint: Viewpoint,
     view: Viewport,
     scale: f32,
@@ -840,12 +890,14 @@ struct Ray {
 }
 
 impl Ray {
-    /// Where it meets the plane through `point` square to `normal`: `None` where it runs along
-    /// the plane, and in perspective, behind the camera, which sees only in front of it.
+    /// Where the ray meets the plane through `point` square to `normal`.
+    ///
+    /// `None` where the ray runs along the plane. In perspective, also `None` behind the camera,
+    /// which sees only in front of it.
     fn meet(&self, point: Vec3, normal: Vec3) -> Option<Vec3> {
         let across = self.toward.dot(normal);
         let along = (point - self.from).dot(normal) / across;
-        // What's no number meets nothing, failing both.
+        // A NaN meets nothing, because it fails both tests.
         let meets = across.abs() > GRAZE && (along > 0.0 || !self.perspective);
         let met = self.from + self.toward * along;
         (meets && met.is_finite()).then_some(met)
@@ -853,8 +905,9 @@ impl Ray {
 }
 
 impl Sight {
-    /// `viewpoint` seeing in `view`, `scale` pixels a point; `None` for a view without an area, or
-    /// a viewpoint whose projection can't project.
+    /// `viewpoint` seeing in `view`, at `scale` pixels a point.
+    ///
+    /// `None` for a view without an area, or a viewpoint whose projection can't project.
     pub fn new(viewpoint: Viewpoint, view: Viewport, scale: f32) -> Option<Self> {
         let [width, height] = view.size;
         let shows = width > 0 && height > 0 && viewpoint.projection.projects();
@@ -904,9 +957,11 @@ impl Sight {
         past.then(|| self.pixel(at))
     }
 
-    /// Where the segment from `from` to `to` shows, in pixels: its part past the near plane, if
-    /// any, and how far along the segment that part's ends are, from 0 to 1. Clipped before the
-    /// division by w, so that what's just in front of the camera doesn't show far off.
+    /// Where the segment from `from` to `to` shows, in pixels.
+    ///
+    /// Returns the segment's part past the near plane, if any, and how far along the segment that
+    /// part's ends are, from 0 to 1. It clips before the division by w, so that what's just in
+    /// front of the camera doesn't show far off.
     fn segment(&self, from: Vec3, to: Vec3) -> Option<([Vec2; 2], [f32; 2])> {
         let (a, b) = (self.clip * from.extend(1.0), self.clip * to.extend(1.0));
         let (mut start, mut end) = (0.0, 1.0);
@@ -923,16 +978,18 @@ impl Sight {
         Some((ends, [start, end]))
     }
 
-    /// The point pixel `at` shows on the plane through the world's origin square to `normal`, as
-    /// the grid lies, in `f64`. `None` where the ray runs along the plane, or in perspective meets
-    /// it behind the camera.
+    /// The point pixel `at` shows on the plane through the world's origin square to `normal`, in
+    /// `f64`.
+    ///
+    /// The plane lies like the grid. `None` where the ray runs along the plane, or in perspective
+    /// meets it behind the camera.
     pub fn on_plane(&self, at: Vec2, normal: Vec3) -> Option<DVec3> {
         let ray = self.ray(at);
         let (from, toward) = (self.eye + ray.from.as_dvec3(), ray.toward.as_dvec3());
         let normal = normal.as_dvec3();
         let across = toward.dot(normal);
         let along = -from.dot(normal) / across;
-        // What's no number meets nothing, failing both.
+        // A NaN meets nothing, because it fails both tests.
         let meets = across.abs() > f64::from(GRAZE) && (along > 0.0 || !ray.perspective);
         let met = from + toward * along;
         (meets && met.is_finite()).then_some(met)
@@ -985,33 +1042,37 @@ struct Placed {
     /// Where its origin is, from its sight's eye, and in pixels.
     origin: Vec3,
     center: Vec2,
-    /// Its axes, X to Z, a unit long and square to each other, as [`place`] places them; and 1
-    /// where they're right-handed and -1 where they're left-handed, as under a parent that
-    /// mirrors: the sign a turn of its own about one of them takes to turn it the same way in the
-    /// world.
+    /// Its axes, X to Z, a unit long and square to each other, as [`place`] places them.
+    ///
+    /// `handed` is 1 where they're right-handed and -1 where they're left-handed, such as under a
+    /// parent that mirrors. It's the sign a turn of the entity's own about one of the axes takes to
+    /// turn the entity the same way in the world.
     axes: [Vec3; 3],
     handed: f32,
-    /// Which axes they are: the entity's own, or the world's, which Move's and Rotate's can be;
-    /// and the orthogonal factor of the parent's 3x3 that carries the entity's own, which a turn
-    /// about the world's axes is taken into the entity's space by. `handed` is its determinant's
-    /// sign in either.
+    /// Which axes they are: the entity's own, or the world's, which Move's and Rotate's can be.
+    ///
+    /// `carry` is the orthogonal factor of the parent's 3x3 that carries the entity's own axes. A
+    /// turn about the world's axes is taken into the entity's space by `carry`. `handed` is its
+    /// determinant's sign in either.
     space: Space,
     carry: Mat3,
     length: f32,
     toward: Vec3,
-    /// How much of each axis's handle shows, from 0, hidden, to 1; a plane's goes by the axis
+    /// How much of each axis's handle shows, from 0 (hidden) to 1. A plane's goes by the axis
     /// square to it.
     axis: [f32; 3],
     plane: [f32; 3],
 }
 
-/// The handles about an entity at `local` under `parent`, as `sight` sees them: at its origin,
-/// along the world's axes in [`Space::World`], else along its own as drawn ([`carry`]), and as long
-/// in the world as [`LENGTH`] points along the camera's right there.
+/// The handles about an entity at `local` under `parent`, as `sight` sees them.
+///
+/// They sit at the entity's origin. They point along the world's axes in [`Space::World`], or else
+/// along the entity's own as drawn ([`carry`]). They're as long in the world as [`LENGTH`] points
+/// along the camera's right there.
 ///
 /// Under a parent scaling unevenly, a turned entity's drawn axes aren't square, and the handles
-/// take the nearest that are. `None` while the origin isn't past the near plane, or the origin, the
-/// axes or the length isn't finite.
+/// take the nearest axes that are. `None` while the origin isn't past the near plane, or the
+/// origin, the axes or the length isn't finite.
 fn place(sight: &Sight, space: Space, parent: &Pose, local: &Transform) -> Option<Placed> {
     let origin = (parent.matrix.transform_point3(local.translation) - sight.eye).as_vec3();
     let carry = carry(parent);
@@ -1053,17 +1114,20 @@ fn place(sight: &Sight, space: Space, parent: &Pose, local: &Transform) -> Optio
     })
 }
 
-/// The parent's 3x3, in f64, which Move takes a move into the parent's space by and the handles'
-/// axes are factored from; `None` for a flat parent, whose 3x3 has no inverse. Its determinant
-/// decides it in f64, where a parent a ten-thousandth as big each way is far from none.
+/// The parent's 3x3, in f64, or `None` for a flat parent, whose 3x3 has no inverse.
+///
+/// Move takes a move into the parent's space by this 3x3, and the handles' axes are factored from
+/// it. Its determinant decides flatness in f64, where the determinant of a parent a
+/// ten-thousandth as big each way is far from zero.
 fn carried(parent: &Pose) -> Option<DMat3> {
     let carries = parent.matrix.matrix3;
     let determinant = carries.determinant();
     (determinant.is_finite() && determinant != 0.0).then_some(carries)
 }
 
-/// What carries an entity's own axes under `parent` ([`place`]): the [`orthogonal`] factor of the
-/// parent's 3x3, or for a flat one, its rotation.
+/// What carries an entity's own axes under `parent` ([`place`]).
+///
+/// It's the [`orthogonal`] factor of the parent's 3x3, or the parent's rotation for a flat parent.
 fn carry(parent: &Pose) -> Mat3 {
     match carried(parent) {
         Some(carries) => orthogonal(carries),
@@ -1071,15 +1135,17 @@ fn carry(parent: &Pose) -> Mat3 {
     }
 }
 
-/// The orthogonal polar factor of non-singular `matrix`: the nearest matrix whose columns are a
-/// unit long and square to each other. That's a rotation, and a mirror too where the determinant is
-/// negative. Of a rotation times a scale, it's the rotation times the scale's signs: a mirror where
-/// one or three are negative, a half turn where two are.
+/// The orthogonal polar factor of non-singular `matrix`.
+///
+/// It's the nearest matrix whose columns are a unit long and square to each other. That's a
+/// rotation, and also a mirror where the determinant is negative. Of a rotation times a scale, it's
+/// the rotation times the scale's signs: a mirror where one or three are negative, a half turn
+/// where two are.
 ///
 /// Higham's scaled Newton iteration (Computing the polar decomposition, with applications, 1986)
-/// settles in a handful of steps however unevenly the matrix scales. It runs in f64: f32's inverse
-/// of a turned matrix scaled tens of thousands of times more one way can lose its determinant's
-/// sign, and the factor an axis.
+/// settles in a handful of steps however unevenly the matrix scales. It runs in f64, because f32's
+/// inverse of a turned matrix scaled tens of thousands of times more one way can lose its
+/// determinant's sign, and the factor can lose an axis.
 fn orthogonal(matrix: DMat3) -> Mat3 {
     let squares = |m: DMat3| m.to_cols_array().iter().map(|x| x * x).sum::<f64>();
     let mut x = matrix;
@@ -1098,20 +1164,23 @@ fn orthogonal(matrix: DMat3) -> Mat3 {
     x.as_mat3()
 }
 
-/// How much of a handle shows `angle` from where it's hidden: none within [`HIDDEN`], and all
-/// from [`SHOWN`].
+/// How much of a handle shows at `angle` from where it's hidden.
+///
+/// None of it shows within [`HIDDEN`], and all of it from [`SHOWN`].
 fn fade(angle: f32) -> f32 {
     ((angle - HIDDEN) / (SHOWN - HIDDEN)).clamp(0.0, 1.0)
 }
 
 impl Placed {
-    /// The rotation `start`, an entity's own, turned in the world by `angle` about `about`, a unit
-    /// axis there, counterclockwise as it points at the viewer. With F the matrix that carries the
-    /// entity's own axes, whose determinant's sign is `handed`: for an orthogonal F,
-    /// F q(n, a) F^T is q(F n, a det F), so a turn of its own about F^T `about` is the turn in the
-    /// world, the other way where the axes are left-handed. Under the world's axes, the same
-    /// turn is made before the entity's: with P the parent's factor, `carry`, P^T q(n, a) P is
-    /// q(P^T n, a det P), and the entity's rotation R becomes that times R.
+    /// The rotation `start`, an entity's own, turned in the world by `angle` about `about`.
+    ///
+    /// `about` is a unit axis in the world, and the turn is counterclockwise as it points at the
+    /// viewer. Let F be the matrix that carries the entity's own axes, whose determinant's sign is
+    /// `handed`. For an orthogonal F, F q(n, a) F^T is q(F n, a det F). So a turn of the entity's
+    /// own about F^T `about` is the turn in the world, the other way where the axes are
+    /// left-handed. Under the world's axes, the same turn is made before the entity's rotation.
+    /// With P the parent's factor, `carry`, P^T q(n, a) P is q(P^T n, a det P), and the entity's
+    /// rotation R becomes that times R.
     fn turn(&self, start: Quat, about: Vec3, angle: f32) -> Quat {
         let turned = match self.space {
             Space::Local => {
@@ -1126,10 +1195,11 @@ impl Placed {
         turned.normalize()
     }
 
-    /// The handle `tool` shows at `at`, in pixels, of those within [`HIT`] points of it that show:
-    /// for Move and Scale, the center first, then the nearest of the rest; for Rotate, the
-    /// nearest ring's half toward the camera, then the outer ring, then the rings' halves away
-    /// from it.
+    /// The handle `tool` shows at `at`, in pixels, among those that show within [`HIT`] points.
+    ///
+    /// For Move and Scale, the center comes first, then the nearest of the rest. For Rotate, the
+    /// nearest ring's half toward the camera comes first, then the outer ring, then the rings'
+    /// halves away from the camera.
     fn hit(&self, sight: &Sight, tool: Tool, at: Vec2) -> Option<Handle> {
         let reach = sight.pixels(HIT);
         // The best so far, by its rank, then how far it is.
@@ -1209,10 +1279,11 @@ impl Placed {
         ])
     }
 
-    /// The segments of ring `i`, about axis `i`, as far from the origin as the handles are long:
-    /// those parts of them past the near plane, each in pixels and in the world, and whether it's
-    /// on the half toward the camera. Counterclockwise as the axis points at the viewer, where the
-    /// axes are right-handed.
+    /// The segments of ring `i`, about axis `i`, as far from the origin as the handles are long.
+    ///
+    /// Yields the segments' parts past the near plane, each in pixels and in the world, and
+    /// whether each is on the half toward the camera. The ring runs counterclockwise as the axis
+    /// points at the viewer, where the axes are right-handed.
     fn ring<'a>(
         &'a self,
         sight: &'a Sight,
@@ -1231,9 +1302,10 @@ impl Placed {
         })
     }
 
-    /// The point of ring `i` that a press at `at`, in pixels, grabs: the nearest on screen of its
-    /// half toward the camera, if that's within [`HIT`] points, as the press's hit prefers, and
-    /// otherwise the nearest of all.
+    /// The point of ring `i` that a press at `at`, in pixels, grabs.
+    ///
+    /// It's the nearest point on screen of the ring's half toward the camera, if that's within
+    /// [`HIT`] points, like the press's hit prefers. Otherwise it's the nearest point of all.
     fn grabbed(&self, sight: &Sight, i: usize, at: Vec2) -> Option<Vec3> {
         let reach = sight.pixels(HIT);
         let mut best: Option<((bool, f32), Vec3)> = None;
@@ -1275,8 +1347,9 @@ fn outside(corners: &[Vec2; 4], at: Vec2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// How far `at` is outside the square about `center` `half` across from its middle each way: 0
-/// inside it.
+/// How far `at` is outside the square about `center`, 0 inside it.
+///
+/// The square reaches `half` from its middle each way.
 fn off_square(at: Vec2, center: Vec2, half: f32) -> f32 {
     ((at - center).abs().max_element() - half).max(0.0)
 }
@@ -1292,7 +1365,7 @@ struct Pen<'a> {
     painter: &'a Painter,
     /// egui's pixels per point, which places the shapes.
     ppp: f32,
-    /// The window's, which sizes them.
+    /// The window's scale, which sizes the shapes.
     scale: f32,
 }
 
@@ -1350,8 +1423,9 @@ mod tests {
     use super::*;
     use crate::tests::{SCALE, VIEW, reading};
 
-    /// A camera `distance` from `target`, turned by `yaw`, `pitch` and `roll`, as the editor's
-    /// turns, seeing 10 units from the bottom of the view to its top at the target either way.
+    /// A camera `distance` from `target`, turned by `yaw`, `pitch` and `roll` like the editor's.
+    ///
+    /// It sees 10 units from the bottom of the view to its top at the target, in either projection.
     fn camera(
         target: Vec3,
         [yaw, pitch, roll]: [f32; 3],
@@ -1378,8 +1452,8 @@ mod tests {
         }
     }
 
-    /// From above and to the side, at 40 units, at whose distance the rings stay well inside the
-    /// outer one in perspective too.
+    /// From above and to the side, at 40 units. At that distance the rings stay well inside the
+    /// outer ring in perspective too.
     fn aside(target: Vec3, perspective: bool) -> Viewpoint {
         camera(target, [0.6, -0.5, 0.0], 40.0, perspective)
     }
@@ -1417,10 +1491,12 @@ mod tests {
         }
     }
 
-    /// Parents that flip what they carry by scaling it negatively, as big each way: along X, a
-    /// mirror; along X and Y, a half turn about Z, which their rotation leaves out; along X again,
-    /// a ten-thousandth as big, whose 3x3's determinant in f32 is a trillionth; and turned, moved
-    /// and twice as big, along Z, a mirror.
+    /// Parents that flip what they carry by scaling it negatively, as big each way.
+    ///
+    /// - Along X, a mirror.
+    /// - Along X and Y, a half turn about Z, which their rotation leaves out.
+    /// - Along X again, a ten-thousandth as big, whose 3x3's determinant in f32 is a trillionth.
+    /// - Turned, moved and twice as big, along Z, a mirror.
     fn flipping() -> [Pose; 4] {
         let along = |scale| {
             carrying(Transform {
@@ -1440,8 +1516,8 @@ mod tests {
         ]
     }
 
-    /// The 3x3 that drawing carries an entity turned by `rotation` under `parent` by, but for its
-    /// own scale: its columns run along its axes as drawn.
+    /// The 3x3 by which drawing carries an entity turned by `rotation` under `parent`, except its
+    /// own scale. Its columns run along the entity's axes as drawn.
     fn drawn(parent: &Pose, rotation: Quat) -> Mat3 {
         parent.matrix.matrix3.as_mat3() * Mat3::from_quat(rotation)
     }
@@ -1505,7 +1581,8 @@ mod tests {
         sets.collect()
     }
 
-    /// The one value a drag's `replies` set, which grabbed a handle and sealed as it ended.
+    /// The one value a drag's `replies` set. The drag must have grabbed a handle and sealed as it
+    /// ended.
     fn set(replies: &[Reply]) -> Field {
         assert_eq!(replies[1], Reply::Take, "{replies:?}");
         assert_eq!(replies.last(), Some(&Reply::Seal), "{replies:?}");
@@ -1515,9 +1592,10 @@ mod tests {
         field
     }
 
-    /// A point shows where the renderer's matrix puts it, and the ray through that pixel goes
-    /// through it, away from the camera. A segment running behind the camera in perspective ends at
-    /// the near plane.
+    /// A point shows where the renderer's matrix puts it.
+    ///
+    /// The ray through that pixel goes through the point, away from the camera. A segment running
+    /// behind the camera in perspective ends at the near plane.
     #[test]
     fn rays_and_pixels_agree_with_the_viewpoints_matrix() {
         for perspective in [false, true] {
@@ -1534,7 +1612,7 @@ mod tests {
                 Vec3::new(3.0, 1.0, -2.0),
                 Vec3::new(-4.0, 2.5, 3.0),
             ] {
-                // As the renderer places it, Vulkan's y down; and from the sight's eye.
+                // As the renderer places it, with Vulkan's y down, and then from the sight's eye.
                 let ndc = clip.project_point3(point);
                 let point = point - sight.eye.as_vec3();
                 let expected = Vec2::new(
@@ -1574,10 +1652,11 @@ mod tests {
         assert!(sight.segment(behind, behind - forward).is_none());
     }
 
-    /// A press on each handle of each tool hits it, in either projection; one far off hits none,
-    /// nor one with a tool without handles. An axis pointing at the camera and a plane edge-on to
-    /// it are hidden and unhit, fading in between. Move shows nothing for an entity under a flat
-    /// parent, which no move would take it across.
+    /// A press on each handle of each tool hits it, in either projection.
+    ///
+    /// A press far off hits none, nor does one with a tool without handles. An axis pointing at the
+    /// camera and a plane edge-on to it are hidden and unhit, fading in between. Move shows nothing
+    /// for an entity under a flat parent, because no move would take the entity across it.
     #[test]
     fn presses_hit_each_handle_and_none_hidden() {
         for perspective in [false, true] {
@@ -1619,8 +1698,8 @@ mod tests {
                 assert_eq!(hit(tool, center), None, "{tool:?}");
             }
         }
-        // From the front, Z points at the camera, and the planes through it are edge-on: a press
-        // on their squares, slivers along X and Y, hits those axes; 14° off, Z is half shown.
+        // From the front, Z points at the camera, and the planes through it are edge-on. A press
+        // on their squares, slivers along X and Y, hits those axes. 14° off, Z is half shown.
         let front = sight(camera(Vec3::ZERO, [0.0; 3], 40.0, false));
         let placed =
             place(&front, Space::Local, &Pose::IDENTITY, &Transform::IDENTITY).expect("in view");
@@ -1687,8 +1766,10 @@ mod tests {
         }
     }
 
-    /// Each move keeps the grabbed point under the cursor: along an axis, wherever on screen it
-    /// goes, and across a plane, or the view's, anywhere; in either projection.
+    /// Each move keeps the grabbed point under the cursor, in either projection.
+    ///
+    /// Along an axis, that holds wherever on screen the cursor goes. Across a plane, or the view's
+    /// plane, it holds anywhere.
     #[test]
     fn a_move_keeps_the_point_grabbed_under_the_cursor() {
         for perspective in [false, true] {
@@ -1739,8 +1820,10 @@ mod tests {
     }
 
     /// Dragged up toward the ground's horizon in perspective, a move goes further the nearer the
-    /// cursor gets, finite all the way. Past it, where the ray meets the ground behind the camera,
-    /// the drag keeps its last value rather than jump.
+    /// cursor gets.
+    ///
+    /// The move stays finite all the way. Past the horizon, where the ray meets the ground behind
+    /// the camera, the drag keeps its last value instead of jumping.
     #[test]
     fn past_a_planes_horizon_a_drag_keeps_its_last_value() {
         // 15° down, which puts the ground's horizon 15° above the view's middle, in view.
@@ -1777,12 +1860,14 @@ mod tests {
     }
 
     /// A ring's drag turns by the angle the cursor goes round its axis, bringing the grabbed point
-    /// along under it. Edge-on, it turns by the cursor's travel across the view, bringing the near
-    /// half's grabbed point along too. Both hold either side of the switch, in either projection.
+    /// along under the cursor.
+    ///
+    /// Edge-on, it turns by the cursor's travel across the view, bringing the near half's grabbed
+    /// point along too. Both hold on either side of the switch, in either projection.
     #[test]
     fn a_ring_turns_by_the_angle_or_edge_on_by_the_travel() {
-        // Turned off the axes about the world's up, so that ring Y's point nearest the camera,
-        // which the presses grab, is on no other ring.
+        // Turned off the axes about the world's up, so that ring Y's point nearest the camera is
+        // on no other ring. The presses grab that point.
         for perspective in [false, true] {
             let viewpoint = camera(Vec3::ZERO, [0.5, -0.9, 0.0], 40.0, perspective);
             let sight = sight(viewpoint);
@@ -1837,7 +1922,9 @@ mod tests {
     }
 
     /// The outer ring turns about the view's axis by the angle the cursor goes round the origin on
-    /// screen, so that a point of the entity's at the press's angle follows the cursor round.
+    /// screen.
+    ///
+    /// So a point of the entity's at the press's angle follows the cursor round.
     #[test]
     fn the_outer_ring_turns_about_the_views_axis() {
         for perspective in [false, true] {
@@ -1865,8 +1952,10 @@ mod tests {
     }
 
     /// Scale's axis scales its component by the drag's travel along it, a handles' length doubling
-    /// it, and back past the origin no lower than a thousandth. A 0 stays 0. The middle square
-    /// scales all three by the cursor's travel right, a handles' length doubling them.
+    /// it.
+    ///
+    /// Back past the origin, the component goes no lower than a thousandth. A 0 stays 0. The middle
+    /// square scales all three by the cursor's travel right, a handles' length doubling them.
     #[test]
     fn scale_goes_by_the_travel() {
         let viewpoint = aside(Vec3::ZERO, false);
@@ -1923,9 +2012,13 @@ mod tests {
         );
     }
 
-    /// With the command key held, a drag snaps from its start: a move to half units along the
-    /// handles' axes, a turn to 45°, a scale to halves of its start, at least one half. Pressing or
-    /// letting go of the key mid-drag sets the value again, snapped or not.
+    /// With the command key held, a drag snaps from its start.
+    ///
+    /// - A move snaps to half units along the handles' axes.
+    /// - A turn snaps to 45°.
+    /// - A scale snaps to halves of its start, at least one half.
+    ///
+    /// Pressing or letting go of the key mid-drag sets the value again, snapped or not.
     #[test]
     fn the_command_key_snaps_from_where_a_drag_started() {
         let viewpoint = aside(Vec3::ZERO, false);
@@ -2009,9 +2102,11 @@ mod tests {
     }
 
     /// A child under a turned parent scaled unevenly moves in the world along its own axis as
-    /// shown, as far as the cursor goes: the move is taken into the parent's space. So does one
-    /// whose turned grandparent scales a hundred times more one way and a hundred times less
-    /// another, skewing the 3x3 that carries it.
+    /// shown, as far as the cursor goes.
+    ///
+    /// The move is taken into the parent's space. The same holds for a child whose turned
+    /// grandparent scales a hundred times more one way and a hundred times less another, skewing
+    /// the 3x3 that carries it.
     #[test]
     fn a_child_under_a_turned_scaled_parent_moves_along_its_axis_in_the_world() {
         let parent_at = Transform {
@@ -2108,10 +2203,11 @@ mod tests {
         }
     }
 
-    /// Under a parent scaling negatively, the handles' axes run along the entity's as drawn,
-    /// mirrored or turned half round, turned or not. Under a turned parent scaling unevenly, which
-    /// skews a turned entity's, they're its own turned by the parent's rotation, mirrored where the
-    /// parent's scale mirrors.
+    /// Under a parent scaling negatively, the handles' axes run along the entity's axes as drawn.
+    ///
+    /// They're mirrored or turned half round, for an entity turned or not. Under a turned parent
+    /// scaling unevenly, which skews a turned entity's axes, they're the entity's own axes turned
+    /// by the parent's rotation. They're mirrored where the parent's scale mirrors.
     #[test]
     fn the_axes_run_along_the_drawn_ones() {
         let sight = sight(aside(Vec3::ZERO, false));
@@ -2153,8 +2249,11 @@ mod tests {
     }
 
     /// Under a parent scaling negatively, a ring's drag turns the entity as drawn the way the
-    /// cursor goes: about the ring's axis by the angle round it, and the outer ring's about the
-    /// view's axis by the angle round the origin on screen. Turned or not, in either projection.
+    /// cursor goes.
+    ///
+    /// A ring turns it about the ring's axis by the angle round it. The outer ring turns it about
+    /// the view's axis by the angle round the origin on screen. This holds for an entity turned or
+    /// not, in either projection.
     #[test]
     fn under_a_negative_scale_the_rings_turn_it_the_way_the_cursor_goes() {
         for perspective in [false, true] {
@@ -2169,8 +2268,9 @@ mod tests {
                         ..Transform::IDENTITY
                     };
                     let origin = parent.matrix.transform_point3(local.translation);
-                    // As the ring test above sees it, from where no ring is edge-on here; at the
-                    // view's middle, where a turn about the view's axis turns the image about it.
+                    // As the ring test above sees it, from where no ring is edge-on here. The
+                    // entity sits at the view's middle, where a turn about the view's axis turns
+                    // the image about it.
                     let viewpoint = camera(origin.as_vec3(), [0.5, -0.9, 0.0], 40.0, perspective);
                     let sight = sight(viewpoint);
                     let origin = (origin - sight.eye).as_vec3();
@@ -2224,8 +2324,10 @@ mod tests {
     }
 
     /// Under a parent scaling negatively, Move's arrows and Scale's axes run along a turned
-    /// entity's axes as drawn. A move along one keeps the grabbed point under the cursor; a scale
-    /// along one scales the component that drawing scales it by; in either projection.
+    /// entity's axes as drawn.
+    ///
+    /// A move along one keeps the grabbed point under the cursor. A scale along one scales the
+    /// component that drawing scales it by. Both hold in either projection.
     #[test]
     fn under_a_negative_scale_move_and_scale_go_along_the_drawn_axes() {
         let local = turned();
@@ -2276,9 +2378,11 @@ mod tests {
     }
 
     /// In the world's space, a ring's drag turns an entity about the ring's world axis by the angle
-    /// the cursor goes round it, and the outer ring's about the view's axis. Its world rotation
-    /// becomes the turn times its own, under a parent turned, mirrored or both, turned or not, in
-    /// either projection.
+    /// the cursor goes round it.
+    ///
+    /// The outer ring turns it about the view's axis. The entity's world rotation becomes the turn
+    /// times its own. This holds under a parent turned, mirrored or both, for an entity turned or
+    /// not, in either projection.
     #[test]
     fn in_the_worlds_space_the_rings_turn_it_about_the_worlds_axes() {
         let turned_parent = carrying(Transform {
@@ -2340,11 +2444,18 @@ mod tests {
         }
     }
 
-    /// A drag changes the others picked with the active one, each under its own parent, by the same
-    /// change about its own origin: Move by the same move in the world; Rotate by the same turn
-    /// about the world's axis, or under Local about its own, as the active one's ring; Scale by the
-    /// same factor along its own axis. A pick the drag doesn't move, as one under another picked,
-    /// sets nothing; the others still do.
+    /// A drag changes the others picked with the active one by the same change, about each one's
+    /// own origin.
+    ///
+    /// Each other entity is under its own parent.
+    ///
+    /// - Move changes them by the same move in the world.
+    /// - Rotate changes them by the same turn about the world's axis, or under Local about each
+    ///   one's own axis, like the active one's ring.
+    /// - Scale changes them by the same factor along each one's own axis.
+    ///
+    /// A pick the drag doesn't move, such as one under another picked entity, sets nothing. The
+    /// others still do.
     #[test]
     fn a_drag_changes_the_others_picked_by_the_same_change() {
         let parent = carrying(Transform {
@@ -2465,8 +2576,10 @@ mod tests {
         assert!(its.abs_diff_eq(expected, 1e-4), "{its}, not {expected}");
     }
 
-    /// Scale shows and drags the entity's own axes in the world's space too, since scaling a turned
-    /// entity along the world's would shear it. Move's and Rotate's go along the world's.
+    /// Scale shows and drags the entity's own axes in the world's space too.
+    ///
+    /// Scaling a turned entity along the world's axes would shear it. Move's and Rotate's handles
+    /// go along the world's axes.
     #[test]
     fn in_the_worlds_space_scale_keeps_the_entitys_own_axes() {
         let parent = carrying(Transform {
@@ -2531,8 +2644,9 @@ mod tests {
         }
     }
 
-    /// Each tool's handles paint at 1.5 egui pixels a point, as the window's do, the one under the
-    /// cursor lit, and none without one.
+    /// Each tool's handles paint with the one under the cursor lit, and none lit without a cursor.
+    ///
+    /// They paint at 1.5 egui pixels a point, like the window's do.
     #[test]
     fn the_handles_paint_the_one_under_the_cursor_lit() {
         let sight = sight(aside(Vec3::ZERO, true));
@@ -2614,7 +2728,7 @@ mod tests {
                 "{ending:?}"
             );
         }
-        // Let go, it shows what it set while that waits for a tick, and then the world's.
+        // Let go, the drag shows what it set while that set waits for a tick, and then the world's.
         let mut handles = Handles::default();
         start(&mut handles);
         let dragged = handles.shown(&picked);
@@ -2630,8 +2744,11 @@ mod tests {
         assert_eq!(handles.shown(&waiting), local);
     }
 
-    /// While the camera eases, as after Home, a press on a handle grabs nothing, as the view turns
-    /// under it, but is taken anyway. One off the handles still asks for a pick.
+    /// While the camera eases, such as after Home, a press on a handle grabs nothing but is taken
+    /// anyway.
+    ///
+    /// It grabs nothing because the view turns under it. A press off the handles still asks for a
+    /// pick.
     #[test]
     fn a_press_while_the_camera_eases_grabs_nothing() {
         let viewpoint = aside(Vec3::ZERO, false);
@@ -2655,8 +2772,10 @@ mod tests {
         }
     }
 
-    /// With Probe, a press over the view asks for a probe of its pixel, even where a handle would
-    /// be, since Probe shows none. Not with Alt held, which orbits.
+    /// With Probe, a press over the view asks for a probe of its pixel.
+    ///
+    /// That holds even where a handle would be, because Probe shows none. It doesn't hold with Alt
+    /// held, which orbits.
     #[test]
     fn a_press_with_probe_asks_for_a_probe_of_its_pixel() {
         let viewpoint = aside(Vec3::ZERO, false);

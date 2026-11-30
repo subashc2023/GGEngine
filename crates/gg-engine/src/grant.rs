@@ -1,5 +1,6 @@
-//! Capabilities: what a mod's scripts and a tool API connection may do (ARCHITECTURE.md's Game
-//! code and Agents and tools).
+//! Capabilities: what a mod's scripts and a tool API connection may do.
+//!
+//! See ARCHITECTURE.md's Game code and Agents and tools.
 
 use std::fmt;
 use std::str::FromStr;
@@ -10,10 +11,10 @@ use gg_core::{Error, Result};
 ///
 /// It is `read` or `write` of the whole world or one type's components (`read:Shard`), or one of
 /// the tool API's own: `play`, `input`, `view`, `scene`, `snapshot`, `debug`, `patch`, `files`,
-/// `note` or `quit`. A mod may ask for `read` and `write` alone.
+/// `note` or `quit`. A mod may ask only for `read` and `write`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Capability {
-    /// The components of the named type alone, or all.
+    /// Only the components of the named type, or all.
     Read(Option<String>),
     Write(Option<String>),
     /// Plays, stops, pauses and steps.
@@ -28,7 +29,7 @@ pub enum Capability {
     Snapshot,
     /// Debugs the scripts.
     Debug,
-    /// Applies patches of the game's code, which run client-given code.
+    /// Applies patches of the game's code. Patches run client-given code.
     Patch,
     /// Writes a capture or snapshot where a request names.
     Files,
@@ -53,8 +54,10 @@ const OWN: [(&str, Capability); 10] = [
 ];
 
 impl Capability {
-    /// Whether `self` allows all `other` does: it is `other`, or whole-world `read` or `write`
-    /// where `other` is one type's.
+    /// Whether `self` allows all `other` does.
+    ///
+    /// It does if it is `other`, or if it is whole-world `read` or `write` where `other` is one
+    /// type's.
     pub fn covers(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Read(None), Self::Read(_)) | (Self::Write(None), Self::Write(_)) => true,
@@ -62,7 +65,7 @@ impl Capability {
         }
     }
 
-    /// Whether it's `read` or `write`: all a mod may ask for.
+    /// Whether it's `read` or `write`, the only capabilities a mod may ask for.
     pub fn of_the_world(&self) -> bool {
         matches!(self, Self::Read(_) | Self::Write(_))
     }
@@ -114,13 +117,16 @@ impl fmt::Display for Capability {
     }
 }
 
-/// Capabilities granted: asked by a mod's manifest, the most a game grants mods, what a tool API
-/// connection is kept to.
+/// Capabilities granted.
+///
+/// - What a mod's manifest asks for.
+/// - The most a game grants mods.
+/// - What a tool API connection is kept to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Grant(Vec<Capability>);
 
 impl Grant {
-    /// Every capability: a tool API connection's unless its `hello` names fewer.
+    /// Every capability. A tool API connection has them all unless its `hello` names fewer.
     pub fn all() -> Self {
         let own = OWN.map(|(_, capability)| capability);
         Self(
@@ -134,7 +140,7 @@ impl Grant {
     /// The capabilities `names` name, as a mod's manifest and the tool API's `hello` write them
     /// (`["read", "write:Sprite"]`).
     ///
-    /// Fails with `grant.unknown`, as reading a capability does.
+    /// Fails with `grant.unknown`, like reading a capability.
     pub fn parse<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> Result<Self> {
         let names = names.into_iter();
         names
@@ -169,7 +175,7 @@ impl Grant {
 }
 
 impl fmt::Display for Grant {
-    /// Comma-separated, as `gg --grant` takes them; `nothing` for none.
+    /// Comma-separated, like `gg --grant` takes them. `nothing` for none.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.0.is_empty() {
             return f.write_str("nothing");

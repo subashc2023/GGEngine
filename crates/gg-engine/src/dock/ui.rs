@@ -1,7 +1,11 @@
-//! The dock in a frame: strips off the main window's edges, groups drawn as layers show their
-//! panels, a dockspace's view panel, the drags that dock, float and tear off panels, the menus that
-//! close and open panels and save, load and reset the layout, and the title bar's buttons that hide
-//! and show the panels left of, below and right of the view.
+//! The dock in a frame.
+//!
+//! - The strips taken off the main window's edges.
+//! - Groups drawn as layers show their panels.
+//! - A dockspace's view panel.
+//! - The drags that dock, float and tear off panels.
+//! - The menus that close and open panels, and save, load and reset the layout.
+//! - The title bar's buttons that hide and show the panels left of, below and right of the view.
 
 use std::any::Any;
 use std::collections::HashSet;
@@ -49,8 +53,8 @@ const VIEW_MENU: &str = "View";
 pub struct Ui<'a> {
     root: &'a mut egui::Ui,
     dock: &'a mut Dock,
-    /// The type of the last layer whose `ui` was the default, which draws none, since the stack
-    /// last asked.
+    /// The type of the last layer whose `ui` was the default, since the stack last asked. The
+    /// default `ui` draws nothing.
     default_ui: Option<&'static str>,
 }
 
@@ -72,31 +76,34 @@ impl<'a> Ui<'a> {
         self.default_ui.take()
     }
 
-    /// Shows panel `name` this frame, drawing `add_contents` in it when its tab is showing. Users
-    /// dock panels in tab groups around the central area, or beside the game's view panel, which
-    /// fills the main window, with [`App::view_panel`](crate::App::view_panel); or float them over
-    /// the main window or in windows of their own. A panel shows from the frame after its layer
-    /// starts showing it, and keeps its place while not shown. One the layout lacks floats, unless
-    /// [`App::dock`](crate::App::dock) docks it. `name` titles the panel and is its identity:
-    /// places are kept by name, between runs too, and a second panel of that name in a frame
-    /// doesn't show.
+    /// Shows panel `name` this frame, drawing `add_contents` in it when its tab is showing.
     ///
-    /// With [`App::custom_title_bar`](crate::App::custom_title_bar), users close any panel but the
-    /// game's view from its tab's menu or the View menu, and reopen it from the View menu. Title
-    /// bar buttons hide and show the panels docked left of, below and right of the game's area or
-    /// view (across a split on the way to it from the root); those above have none. A closed or
-    /// hidden panel shows nowhere and keeps its place, between runs too, while its layer keeps
-    /// showing it; `add_contents` doesn't run. A hidden one shows again when opened from the View
-    /// menu or when another panel docks on its side. A torn-off window whose panels are all closed
-    /// closes, and reopens where it was.
+    /// Users dock panels in tab groups around the central area, or float them over the main window
+    /// or in windows of their own. With [`App::view_panel`](crate::App::view_panel), the game's
+    /// view panel fills the main window, and users dock panels beside it. A panel shows from the
+    /// frame after its layer starts showing it, and keeps its place while not shown. A panel the
+    /// layout lacks floats, unless [`App::dock`](crate::App::dock) docks it. `name` titles the
+    /// panel and is its identity. Places are kept by name, between runs too. A second panel of that
+    /// name in a frame doesn't show.
+    ///
+    /// With [`App::custom_title_bar`](crate::App::custom_title_bar), users close any panel except
+    /// the game's view from its tab's menu or the View menu. They reopen it from the View menu.
+    /// Title bar buttons hide and show the panels docked left of, below and right of the game's
+    /// area or view (across a split on the way to it from the root). Panels docked above have no
+    /// button. A closed or hidden panel shows nowhere and keeps its place, between runs too, while
+    /// its layer keeps showing it. Its `add_contents` doesn't run. A hidden panel shows again when
+    /// opened from the View menu, or when another panel docks on its side. A torn-off window whose
+    /// panels are all closed closes, and reopens where it was.
     pub fn panel(&mut self, name: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
         self.dock.panel(self.root, name, add_contents);
     }
 
-    /// Floats panel `name`, once it shows and if the layout lacks it, at `align` of the main
-    /// window below its title bar, moved by `offset` points: in place of where new panels cascade
-    /// from the top left.
-    /// [`App::dock`](crate::App::dock) docking it wins.
+    /// Floats panel `name` at `align` of the main window below its title bar, moved by `offset`
+    /// points.
+    ///
+    /// This applies once the panel shows, and only if the layout lacks it. It replaces the place
+    /// where new panels cascade from the top left. [`App::dock`](crate::App::dock) docking the
+    /// panel wins.
     pub(crate) fn float_new(&mut self, name: &'static str, align: egui::Align2, offset: Vec2) {
         let floats = &mut self.dock.floats;
         match floats.iter_mut().find(|(each, ..)| *each == name) {
@@ -106,19 +113,26 @@ impl<'a> Ui<'a> {
     }
 
     /// Adds menu `name` to the main window's menus this frame, drawing `add_contents` while it's
-    /// open. Menus come in the order layers add them, bottom layer first; a second of the same
-    /// name in a frame doesn't show. From the frame after the first shows, a button opens a drawer
-    /// of the menus, sliding out from the window's left edge below the bar: at the title bar's
-    /// left with [`App::custom_title_bar`](crate::App::custom_title_bar), else in a bar below the
-    /// OS's. Each menu opens beside the drawer as the pointer comes onto it, like a submenu. A
-    /// click outside, the button again, Escape or a chosen item closes it.
+    /// open.
+    ///
+    /// Menus come in the order layers add them, bottom layer first. A second menu of the same name
+    /// in a frame doesn't show. From the frame after the first menu shows, a button opens a drawer
+    /// of the menus. The drawer slides out from the window's left edge below the bar. The button
+    /// is at the title bar's left with [`App::custom_title_bar`](crate::App::custom_title_bar),
+    /// else in a bar below the OS's. Each menu opens beside the drawer as the pointer comes onto
+    /// it, like a submenu. A click outside, the button again, Escape or a chosen item closes the
+    /// drawer.
     ///
     /// With [`App::custom_title_bar`](crate::App::custom_title_bar), the dock adds a View menu
-    /// after the layers': a checkbox opening and closing each panel the layers show but the game's
-    /// view; then items that save the layout under a name, load or delete a saved one, and reset
-    /// it to the app's first, as [`App::dock`](crate::App::dock) docks it, no panel closed. They
-    /// act as the frame ends. Headless runs keep no layout, so their View menu saves, loads and
-    /// deletes none. A layer's own View menu gets the dock's items after its own.
+    /// after the layers' menus. It holds:
+    ///
+    /// - a checkbox opening and closing each panel the layers show, except the game's view;
+    /// - items that save the layout under a name, and load or delete a saved one;
+    /// - an item that resets the layout to the app's first, as [`App::dock`](crate::App::dock)
+    ///   docks it, with no panel closed.
+    ///
+    /// These items act as the frame ends. Headless runs keep no layout, so their View menu saves,
+    /// loads and deletes none. A layer's own View menu gets the dock's items after its own.
     ///
     /// A Quit item closes the main window like the OS's close button; the layers get
     /// [`Event::CloseRequested`](crate::Event::CloseRequested) first:
@@ -138,36 +152,43 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// Adds `add_contents` to the controls in the middle of the main window's title bar this
-    /// frame, after lower layers', replacing the window's title: such as an editor's Play, at hand
-    /// whichever panels show. Without [`App::custom_title_bar`](crate::App::custom_title_bar) they
-    /// sit in a bar below the OS's, from the frame after the first is added. Returns
-    /// `add_contents`'s value, unless the bar doesn't show.
+    /// Adds `add_contents` to the controls in the middle of the main window's title bar this frame.
+    ///
+    /// The controls go after lower layers' controls and replace the window's title. An editor's
+    /// Play is one such control, at hand whichever panels show. Without
+    /// [`App::custom_title_bar`](crate::App::custom_title_bar) the controls sit in a bar below the
+    /// OS's, from the frame after the first is added. Returns `add_contents`'s value, unless the
+    /// bar doesn't show.
     pub fn title_bar<R>(&mut self, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
         self.dock.bar.controls(add_contents)
     }
 
-    /// Adds `add_contents` to the settings this frame. With
-    /// [`App::custom_title_bar`](crate::App::custom_title_bar), a gear left of the panel hide
-    /// buttons opens them below it: the engine's own first, the frame rate limits
-    /// ([`Context::set_max_fps`](crate::Context::set_max_fps), and an embedded game's) and an
-    /// embedded game's render scale, then the layers', bottom layer first, a line between each.
-    /// `add_contents` runs while they're open; the gear, Escape or a click outside closes them, but
-    /// a click that closes a dropdown's list in them closes the list alone. Without the custom
-    /// title bar there's no gear and it doesn't run. A layer keeps its settings' state itself, like
-    /// [`Context::save_state`](crate::Context::save_state).
+    /// Adds `add_contents` to the settings this frame.
+    ///
+    /// With [`App::custom_title_bar`](crate::App::custom_title_bar), a gear left of the panel hide
+    /// buttons opens the settings below it. The engine's own settings come first: the frame rate
+    /// limits ([`Context::set_max_fps`](crate::Context::set_max_fps), and an embedded game's) and
+    /// an embedded game's render scale. The layers' settings follow, bottom layer first, with a
+    /// line between each. `add_contents` runs while the settings are open. The gear, Escape or a
+    /// click outside closes them. A click that closes a dropdown's list in them closes only the
+    /// list. Without the custom title bar there's no gear, and `add_contents` doesn't run. A layer
+    /// keeps its settings' state itself, like [`Context::save_state`](crate::Context::save_state).
     pub fn settings(&mut self, add_contents: impl FnOnce(&mut egui::Ui)) {
         self.dock.bar.settings(add_contents);
     }
 
-    /// Shows `add_contents` over the game's view, at `align` within it, 8 points in from its
-    /// edges, moved by `offset` in points (such as a toolbar grip's drag) but not past the view's
-    /// edges. It's above the view and below other UI over it, such as floating panels and menus.
-    /// `id` tells it from other UI over the view. A press on it gives the view the keys, like a
-    /// press on the view, without reaching the layers; neither does the wheel over it, and keys
-    /// follow the cursor over it as over the view. So a toolbar or gizmo leaves the view its keys,
-    /// unless it opens a popup, which takes them as egui's UI does. Shows nothing and returns
-    /// `None` while the view doesn't show, and in apps without
+    /// Shows `add_contents` over the game's view, at `align` within it.
+    ///
+    /// It sits 8 points in from the view's edges, moved by `offset` in points (such as a toolbar
+    /// grip's drag), but not past the view's edges. It's above the view and below other UI over
+    /// it, such as floating panels and menus. `id` tells it from other UI over the view.
+    ///
+    /// A press on it gives the view the keys, like a press on the view, without reaching the
+    /// layers. The wheel over it doesn't reach the layers either. Keys follow the cursor over it as
+    /// over the view. So a toolbar or gizmo leaves the view its keys, unless it opens a popup. A
+    /// popup takes the keys, like egui's UI does.
+    ///
+    /// Shows nothing and returns `None` while the view doesn't show, and in apps without
     /// [`App::view_panel`](crate::App::view_panel).
     pub fn over_view<R>(
         &mut self,
@@ -181,16 +202,21 @@ impl<'a> Ui<'a> {
     }
 
     /// Shows `add_contents` over the main window below its title bar this frame, in front of the
-    /// dock, whose groups and view take no input meanwhile: such as an editor's start screen,
-    /// before it has a project. The title bar, its menus and controls stay above it; popups, menus
+    /// dock.
+    ///
+    /// The dock's groups and view take no input meanwhile. One use is an editor's start screen,
+    /// before it has a project. The title bar, its menus and controls stay above it. Popups, menus
     /// and tooltips show in front. Returns `add_contents`'s value.
     pub fn cover<R>(&mut self, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
         self.dock.cover(self.root.ctx(), add_contents)
     }
 
-    /// What egui makes of the game's view this frame: its rect in the main window's points;
-    /// whether the pointer is on it rather than what's over it (`hovered`); whether a drag that
-    /// started on it goes on, with any button (`dragged`). Such as to set the cursor over it.
+    /// What egui makes of the game's view this frame, such as to set the cursor over it.
+    ///
+    /// - Its rect is in the main window's points.
+    /// - `hovered` says whether the pointer is on it rather than on what's over it.
+    /// - `dragged` says whether a drag that started on it goes on, with any button.
+    ///
     /// `None` while the view doesn't show, and in apps without
     /// [`App::view_panel`](crate::App::view_panel).
     pub fn view(&self) -> Option<Response> {
@@ -198,11 +224,12 @@ impl<'a> Ui<'a> {
     }
 
     /// Where the game's view is as this frame renders it: the central area or the
-    /// [`App::view_panel`](crate::App::view_panel), in the main window's physical pixels from its
-    /// top left, rounded like egui's clip rectangles. It matches
-    /// [`Input::cursor`](crate::Input::cursor)'s space and
-    /// [`Context::view`](crate::Context::view) once the frame reaches the renderer. Such as to
-    /// draw over the view where the frame draws the world. `None` while it has no area.
+    /// [`App::view_panel`](crate::App::view_panel).
+    ///
+    /// It is in the main window's physical pixels from its top left, rounded like egui's clip
+    /// rectangles. It matches [`Input::cursor`](crate::Input::cursor)'s space, and
+    /// [`Context::view`](crate::Context::view) once the frame reaches the renderer. One use is to
+    /// draw over the view where the frame draws the world. `None` while the view has no area.
     pub fn viewport(&self) -> Option<Viewport> {
         let ppp = self.root.ctx().pixels_per_point();
         let viewport = Viewport::from_points(self.dock.view(), ppp);
@@ -214,17 +241,20 @@ impl<'a> Ui<'a> {
         self.root.ctx()
     }
 
-    /// Gives the game's view the keys as a press on it does, taking them from any egui widget, as
-    /// the frame's UI ends. For a control, such as an editor's Play, that hands the view its input
-    /// after its press took the keys. Does nothing in apps without
+    /// Gives the game's view the keys as the frame's UI ends, taking them from any egui widget.
+    ///
+    /// It works like a press on the view. It's for a control, such as an editor's Play, that hands
+    /// the view its input after its press took the keys. Does nothing in apps without
     /// [`App::view_panel`](crate::App::view_panel).
     pub fn focus_view(&mut self) {
         self.dock.focus_asked = true;
     }
 
-    /// Whether the game's view has the keys, as input before this frame left them: from the start,
-    /// a press on it or on what [`over_view`](Self::over_view) shows over it, and
-    /// [`focus_view`](Self::focus_view), until a press elsewhere. `false` in apps without
+    /// Whether the game's view has the keys, as input before this frame left them.
+    ///
+    /// The view has the keys from the start, and after a press on it, a press on what
+    /// [`over_view`](Self::over_view) shows over it, or [`focus_view`](Self::focus_view). It keeps
+    /// them until a press elsewhere. `false` in apps without
     /// [`App::view_panel`](crate::App::view_panel).
     pub fn view_focused(&self) -> bool {
         self.dock.view_focused
@@ -234,7 +264,7 @@ impl<'a> Ui<'a> {
 /// The dock's layout, and what it needs from one frame to the next.
 pub(crate) struct Dock {
     layout: Layout,
-    /// Where the layout is saved; `None` keeps it in memory only, as headless runs do.
+    /// Where the layout is saved. `None` keeps it in memory only, like headless runs do.
     file: Option<PathBuf>,
     /// The title bar (or the bar below the OS's), and the main window's rest below it this frame,
     /// in points.
@@ -242,7 +272,7 @@ pub(crate) struct Dock {
     below_bar: Rect,
     /// Draws the frames of windows of their own.
     chrome: Chrome,
-    /// The panels shown last frame, which tab bars list, and so far this frame.
+    /// The panels shown last frame (tab bars list these), and the panels shown so far this frame.
     shown: HashSet<String>,
     showing: HashSet<String>,
     arrangement: Arrangement,
@@ -252,8 +282,8 @@ pub(crate) struct Dock {
     new: Vec<String>,
     /// Where layers float panels the layout lacks, by name ([`Ui::float_new`]).
     floats: Vec<(&'static str, Align2, Vec2)>,
-    /// A tab clicked this frame; its panel shows from the next, so the layout holds still while
-    /// panels draw.
+    /// A tab clicked this frame. Its panel shows from the next frame, so the layout holds still
+    /// while panels draw.
     clicked: Option<String>,
     drag: Option<Drag>,
     /// What a dragged group is over, as of the last frame's end.
@@ -262,8 +292,8 @@ pub(crate) struct Dock {
     splitter_grab: f32,
     /// Where a dockspace's view shows this frame, once its panel draws.
     spot: Option<Spot>,
-    /// The layers of UI over the view so far this frame, and last frame's. Last frame's tell
-    /// input what's over the view: egui forgets which layers are another's as a frame ends.
+    /// The layers of UI over the view so far this frame, and last frame's. Last frame's layers tell
+    /// input what's over the view, because egui forgets which layers are another's as a frame ends.
     overlays: Vec<LayerId>,
     overlaid: Vec<LayerId>,
     /// The renderer's callback drawing the view in its panel.
@@ -273,11 +303,11 @@ pub(crate) struct Dock {
     knowing: Vec<String>,
     /// Where the app docks its panels as they first show, in its order.
     docked: Vec<(&'static str, Docked)>,
-    /// The View menu, in apps that have it; there tabs close their panels too.
+    /// The View menu, in apps that have it. In those apps, tabs close their panels too.
     menu: Option<ViewMenu>,
-    /// Whether a dockspace's view had the keys as the frame started, as the windowed loop tells
-    /// it (true from the start); and whether a layer asked this frame to have them, which the
-    /// loop takes after the frame's UI.
+    /// Whether a dockspace's view had the keys as the frame started, as the windowed loop tells it
+    /// (true from the start). Also whether a layer asked this frame for the view to have them. The
+    /// loop takes that request after the frame's UI.
     view_focused: bool,
     focus_asked: bool,
 }
@@ -309,13 +339,13 @@ enum Choice {
 struct Spot {
     /// In the main window's points.
     rect: Rect,
-    /// The background's when its group is docked, else its floating group's area's.
+    /// The background's layer when its group is docked, else its floating group's area's layer.
     layer: LayerId,
     /// What egui made of the view's widget.
     response: Response,
 }
 
-/// What's at a point of the main window as the last frame drew it; decides which input reaches
+/// What's at a point of the main window as the last frame drew it. It decides which input reaches
 /// the layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Under {
@@ -328,9 +358,10 @@ pub(crate) enum Under {
 }
 
 struct Drag {
-    /// The window the drag started in, whose pointer it follows until the button is let go.
+    /// The window the drag started in. The drag follows that window's pointer until the button is
+    /// let go.
     source: ViewportId,
-    /// The group it started in, whose window stays open while the drag lasts.
+    /// The group the drag started in. That group's window stays open while the drag lasts.
     from: NodeId,
     what: Dragging,
     /// Where the pointer holds what's dragged, from its top-left corner, in points.
@@ -373,10 +404,11 @@ enum Zones {
 }
 
 impl Dock {
-    /// A dock with the layout saved in `file` (in memory only without one). A `view` makes a
-    /// dockspace, the panel of that name showing the game's view. With `menu`, the main window has
-    /// the View menu and tabs close their panels. An unreadable file logs a warning and the dock
-    /// starts new.
+    /// A dock with the layout saved in `file`, or in memory only without one.
+    ///
+    /// A `view` makes a dockspace, where the panel of that name shows the game's view. With `menu`,
+    /// the main window has the View menu and tabs close their panels. An unreadable file logs a
+    /// warning, and the dock starts new.
     pub(crate) fn new(
         file: Option<PathBuf>,
         chrome: Chrome,
@@ -391,7 +423,7 @@ impl Dock {
             }),
             None => Layout::new(view),
         };
-        // Without the View menu, nothing would open them again.
+        // Without the View menu, nothing would open closed panels again.
         if !menu {
             layout.closed.clear();
         }
@@ -444,7 +476,7 @@ impl Dock {
     }
 
     /// Where the game's view shows this frame, in the main window's points: the central area, or
-    /// a dockspace's view panel's inside once drawn, else nothing.
+    /// the inside of a dockspace's view panel once drawn, else nothing.
     pub(crate) fn view(&self) -> Rect {
         match self.layout.view {
             Some(_) => self.spot.as_ref().map_or(Rect::NOTHING, |spot| spot.rect),
@@ -472,7 +504,7 @@ impl Dock {
         }
     }
 
-    /// Called as the frame starts: [`Ui::view_focused`]'s answer.
+    /// Sets [`Ui::view_focused`]'s answer. Called as the frame starts.
     pub(crate) fn set_view_focused(&mut self, focused: bool) {
         self.view_focused = focused && self.is_dockspace();
     }
@@ -483,18 +515,20 @@ impl Dock {
     }
 
     /// Where the cursor goes as a grab starts, in the main window's points, from its `cursor`
-    /// position: the center of a dockspace's view, unless it's already on the view clear of what's
-    /// over it. The grab then holds it there, not over egui's UI, such as the title bar control
-    /// whose click started it, which would take its clicks. `None` where it stays: on the view,
-    /// and while no dockspace's view shows.
+    /// position.
+    ///
+    /// It goes to the center of a dockspace's view, unless it's already on the view clear of what's
+    /// over it. The grab then holds it there, not over egui's UI. Such UI would take its clicks,
+    /// like the title bar control whose click started the grab. `None` where the cursor stays: on
+    /// the view, and while no dockspace's view shows.
     pub(crate) fn grab_at(&self, egui: &Context, cursor: Option<Pos2>) -> Option<Pos2> {
         let spot = self.spot.as_ref()?;
         let on_view = cursor.is_some_and(|pos| self.under(egui, pos) == Under::View);
         (!on_view).then(|| spot.rect.center())
     }
 
-    /// [`Ui::over_view`]: an area of the view's layer's order, a sublayer egui forgets as each
-    /// frame ends.
+    /// [`Ui::over_view`]: an area of the view's layer's order. The area is a sublayer, and egui
+    /// forgets it as each frame ends.
     fn show_over_view<R>(
         &mut self,
         ctx: &Context,
@@ -510,14 +544,15 @@ impl Dock {
             .pivot(align)
             .fixed_pos(align.pos_in_rect(&rect.shrink(OVER_VIEW)) + offset)
             .constrain_to(rect)
-            // Its own presses, so egui's hit test doesn't take one near its edge for the view's.
+            // It senses its own presses, so egui's hit test doesn't treat one near its edge as the
+            // view's.
             .sense(Sense::CLICK | Sense::DRAG)
             .show(ctx, add_contents);
         let layer = shown.response.layer_id;
         ctx.set_sublayer(parent, layer);
         self.overlays.push(layer);
-        // egui raises a pressed area, which as a sublayer stays over its parent: the view's
-        // floating group comes up with it, as a press in the group raises it.
+        // egui raises a pressed area, and a sublayer stays over its parent. So the view's floating
+        // group comes up with the area, like a press in the group raises the group.
         if parent.order != Order::Background
             && shown.response.contains_pointer()
             && ctx.input(|i| i.pointer.any_pressed())
@@ -527,9 +562,10 @@ impl Dock {
         Some(shown.inner)
     }
 
-    /// [`Ui::cover`]: an area of the middle order, like floating groups. egui raises it above them
-    /// all as a new area, and it stays as nothing under it is pressed. Its own presses stop any
-    /// going through.
+    /// [`Ui::cover`]: an area of the middle order, like floating groups.
+    ///
+    /// egui raises it above them all because it's a new area. It stays there because nothing under
+    /// it is pressed. Its own presses stop any presses going through.
     fn cover<R>(&self, ctx: &Context, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
         let rect = self.below_bar;
         let shown = Area::new(Id::unique("gg dock cover"))
@@ -568,18 +604,19 @@ impl Dock {
     }
 
     /// Starts a frame: takes the title bar off the top of `root`, then the strips along the
-    /// window's edges that docked groups fill, leaving the central area. egui counts the bar and
-    /// strips as its own, the central area as the game's. A dockspace has no strips: egui counts
-    /// the whole dock as its own, and the view panel draws first.
+    /// window's edges that docked groups fill, leaving the central area.
+    ///
+    /// egui counts the bar and strips as its own, and the central area as the game's. A dockspace
+    /// has no strips: egui counts the whole dock as its own, and the view panel draws first.
     pub(crate) fn begin(&mut self, root: &mut egui::Ui) {
         self.bar.begin(root);
         self.below_bar = root.available_rect_before_wrap();
         let view = self.layout.view;
         let embedded = root.ctx().embed_viewports();
         for floating in &mut self.layout.floating {
-            // Without windows of their own, groups float over the main window; the layout keeps
-            // their window places for runs with them. The view's group never has a window: only
-            // the main window's input reaches the layers.
+            // Without windows of their own, groups float over the main window. The layout keeps
+            // their window places for runs with windows. The view's group never has a window,
+            // because only the main window's input reaches the layers.
             let holds_view = view.is_some_and(|view| floating.tabs.holds(view));
             if let Place::Window { position, size } = floating.place
                 && (embedded || holds_view)
@@ -612,7 +649,8 @@ impl Dock {
                 .show_separator_line(false)
                 .show(root, |_| {});
         }
-        // Before any group draws: one drawn before would be drawn again as the frame ends.
+        // Cleared before any group draws. A group drawn earlier would be drawn again as the frame
+        // ends.
         self.drawn.clear();
         self.spot = None;
         if let Some(view) = view {
@@ -642,10 +680,14 @@ impl Dock {
         }
     }
 
-    /// Ends a frame: adds the View menu, finishes the title bar (toggling the side whose button
-    /// was clicked), draws what the panels didn't, moves the drag, and applies the frame's layout
-    /// changes: the menus' choices, and panels the layout lacks, docked as the app says or
-    /// floating.
+    /// Ends a frame.
+    ///
+    /// - Adds the View menu.
+    /// - Finishes the title bar, toggling the side whose button was clicked.
+    /// - Draws what the panels didn't.
+    /// - Moves the drag.
+    /// - Applies the frame's layout changes: the menus' choices, and panels the layout lacks,
+    ///   docked as the app says or floating.
     pub(crate) fn end(&mut self, root: &mut egui::Ui) {
         if let Some(menu) = &mut self.menu {
             let (known, layout, saves) = (&self.known, &self.layout, self.file.is_some());
@@ -666,8 +708,8 @@ impl Dock {
             self.save();
         }
         let ctx = root.ctx().clone();
-        // Tab bars of groups whose showing panel wasn't shown, to pick another; and the window a
-        // drag started in, which carries the pointer.
+        // Tab bars of groups whose showing panel wasn't shown, so they pick another. Also the
+        // window a drag started in, because it carries the pointer.
         let shown = &self.shown;
         let from = self.drag.as_ref().map(|drag| drag.from);
         let docked = self.arrangement.groups.iter().map(|&(id, _)| id);
@@ -751,7 +793,7 @@ impl Dock {
                 Choice::Open(panel) => {
                     self.layout.open(&panel);
                     self.reveal(&panel);
-                    // From the next frame, where it was, or placed as this one ends.
+                    // It shows from the next frame, where it was, or placed as this frame ends.
                     if self.knowing.contains(&panel) {
                         if self.layout.find(&panel).is_none() {
                             self.new.push(panel.clone());
@@ -821,8 +863,10 @@ impl Dock {
     }
 
     /// Replaces the dock's layout with `layout` as the frame ends, numbering its nodes after the
-    /// dock's. From the next frame this frame's panels show where it says, except those it
-    /// closes; ones it lacks are placed as the frame ends.
+    /// dock's.
+    ///
+    /// From the next frame, this frame's panels show where `layout` says, except those it closes.
+    /// Panels it lacks are placed as the frame ends.
     fn switch(&mut self, layout: Layout) {
         self.layout.replace(layout);
         let open = |panel: &&String| !self.layout.is_closed(panel);
@@ -832,7 +876,7 @@ impl Dock {
             .filter(|panel| open(panel) && !held(panel))
             .cloned()
             .collect();
-        // What it dragged was the last layout's.
+        // What the drag held was the last layout's.
         self.drag = None;
         self.hover = None;
     }
@@ -884,8 +928,8 @@ impl Dock {
         let response = Area::new(Id::unique(("gg dock group", id)))
             .order(Order::Middle)
             .current_pos(min)
-            // Known from its first frame, or the constraint would move it as if it filled the
-            // window.
+            // Its size is known from its first frame. Otherwise the constraint would move it as if
+            // it filled the window.
             .default_size(size)
             .movable(false)
             // Off the title bar.
@@ -946,7 +990,7 @@ impl Dock {
     ) {
         let viewport = window_id(id);
         let open = geometry(ctx, viewport);
-        // egui places windows in their own points; one not open yet, in the main window's.
+        // egui places an open window in its own points, and one not open yet in the main window's.
         let ppp = open
             .or_else(|| geometry(ctx, ViewportId::ROOT))
             .map_or(ctx.pixels_per_point(), |(_, ppp)| ppp);
@@ -960,7 +1004,7 @@ impl Dock {
             .with_min_inner_size(MIN_FLOATING)
             // Inactive, so the window a drag started in keeps the pointer.
             .with_active(false)
-            // Off the taskbar, as a minimized window would be hard to find.
+            // Off the taskbar, because a minimized window would be hard to find.
             .with_taskbar(false)
             .with_minimize_button(false);
         builder = match self.chrome {
@@ -973,8 +1017,8 @@ impl Dock {
                 .with_titlebar_shown(false)
                 .with_titlebar_buttons_shown(false),
         };
-        // egui moves or sizes the window whenever these change, fighting the user: set them as it
-        // opens, and its position while the dock drags it.
+        // egui moves or sizes the window whenever these change, fighting the user. So set them as
+        // it opens, and set its position while the dock drags it.
         let dragged =
             matches!(&self.drag, Some(Drag { what: Dragging::Group(group), .. }) if *group == id);
         if open.is_none() {
@@ -986,8 +1030,9 @@ impl Dock {
         }
         let mut add_contents = Some(add_contents);
         ctx.show_viewport_immediate(viewport, builder, |ui, class| {
-            // The UI frames a window of its own, its tab bar the title bar, but not one shown in
-            // the main window, whose closing and resizing it would take over.
+            // The UI frames a window of its own, with its tab bar as the title bar. It doesn't
+            // frame one shown in the main window, because the UI would take over the main window's
+            // closing and resizing.
             let framed = self.chrome != Chrome::Os && class == ViewportClass::Immediate;
             let rect = ui.max_rect();
             ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
@@ -1007,8 +1052,8 @@ impl Dock {
             {
                 ui.interact(rect, drag_id(), Sense::drag());
             }
-            // Repeat the targets in the dragged group's window, as Dear ImGui does; it would hide
-            // them.
+            // Repeat the targets in the dragged group's window, like Dear ImGui does. That window
+            // would hide them otherwise.
             if let Some(hover) = self.hover {
                 let from = hover.window.map_or(ViewportId::ROOT, window_id);
                 if from == viewport {
@@ -1022,11 +1067,14 @@ impl Dock {
     }
 
     /// Draws a group filling `ui`: a tab bar with a tab per panel shown last frame, then
-    /// `add_contents` for the showing one, or a dockspace's view. A clicked tab's panel shows from
-    /// the next frame. Dragging a tab with the primary button drags its panel. In a `movable`
-    /// group (floating over the main window, or its bar is its window's title bar), dragging the
-    /// bar or the only tab showing drags the group. `close` adds a window title bar's close
-    /// button. With the View menu, a tab's right-click menu closes its panel, except the view's.
+    /// `add_contents` for the showing one, or a dockspace's view.
+    ///
+    /// - A clicked tab's panel shows from the next frame.
+    /// - Dragging a tab with the primary button drags its panel.
+    /// - In a `movable` group (floating over the main window, or its bar is its window's title
+    ///   bar), dragging the bar or the only tab showing drags the group.
+    /// - `close` adds a window title bar's close button.
+    /// - With the View menu, a tab's right-click menu closes its panel, except the view's.
     fn body(
         &mut self,
         ui: &mut egui::Ui,
@@ -1061,7 +1109,7 @@ impl Dock {
         let view = showing.is_some() && showing == self.layout.view;
         let single = tabs.panels.iter().filter(|p| shown.contains(*p)).count() == 1;
         let floating = self.layout.floating(id).is_some();
-        // With the View menu, which reopens them; the view stays, as nothing else shows the game.
+        // Only with the View menu, which reopens them. The view stays: nothing else shows the game.
         let closes = |panel: &str| self.menu.is_some() && Some(panel) != self.layout.view;
         let mut clicked = None;
         let mut dragged = None;
@@ -1137,8 +1185,10 @@ impl Dock {
     }
 
     /// Draws a dockspace's view filling `ui` through the renderer's callback, and notes where it
-    /// is. It senses presses itself, so egui's hit test gives it one within a few points of a tab
-    /// or splitter. It can't take egui's focus, so Tab never lands on it.
+    /// is.
+    ///
+    /// It senses presses itself, so egui's hit test gives it one within a few points of a tab or
+    /// splitter. It can't take egui's focus, so Tab never lands on it.
     fn show_view(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let response = ui.interact(rect, Id::unique("gg dock view"), Sense::CLICK | Sense::DRAG);
@@ -1161,8 +1211,8 @@ impl Dock {
         size: Vec2,
     ) {
         // egui keeps the pointer while its widget is dragged, hiding the drag from the layers. The
-        // tab may move to another group or window, so a dock widget in the window the drag started
-        // in holds it instead.
+        // tab may move to another group or window. So a dock widget in the window the drag started
+        // in holds the pointer instead.
         ctx.set_dragged_id(drag_id());
         self.drag = Some(Drag {
             source: ctx.viewport_id(),
@@ -1193,7 +1243,7 @@ impl Dock {
             let middle = splitter.handle.center()[i];
             (from[i], to[i]) = (middle, middle);
             root.painter().line_segment([from, to], stroke);
-            // egui drags a drag-only widget from the press, so a click is a drag too: the split
+            // egui drags a drag-only widget from the press, so a click is a drag too. The split
             // keeps its place under the pointer wherever the handle is held.
             if response.drag_started()
                 && let Some(press) = root.ctx().input(|i| i.pointer.press_origin())
@@ -1213,10 +1263,11 @@ impl Dock {
         }
     }
 
-    /// Moves what's dragged with the pointer: a tab leaves its bar for a floating group, over the
-    /// main window while the pointer's over it, else in a window of its own. On release, or when
-    /// the source window loses focus, the drag drops what it carries into the zone under the
-    /// pointer, if any.
+    /// Moves what's dragged with the pointer.
+    ///
+    /// A tab leaves its bar for a floating group. The group is over the main window while the
+    /// pointer's over it, else in a window of its own. On release, or when the source window loses
+    /// focus, the drag drops what it carries into the zone under the pointer, if any.
     fn update_drag(&mut self, ctx: &Context) {
         self.hover = None;
         let Some(drag) = &mut self.drag else {
@@ -1245,9 +1296,9 @@ impl Dock {
             {
                 let size = floating.place.size();
                 if drag.source == window_id(group) {
-                    // A window moved by its own bar stays one, over the main window too. It keeps
-                    // its place under the pointer in its own pixels, whatever its monitor's
-                    // scale, and moves only on a new pointer sample: an old one predates its
+                    // A window moved by its own bar stays a window, over the main window too. It
+                    // keeps its place under the pointer in its own pixels, at any monitor scale.
+                    // It moves only on a new pointer sample, because an old sample predates its
                     // last move.
                     if moved && let Some(position) = follow(ctx, group, local.to_vec2() - drag.grab)
                     {
@@ -1297,8 +1348,8 @@ impl Dock {
         self.save();
     }
 
-    /// Tracks windows of their own where the user put them; a closed one's group floats over the
-    /// main window.
+    /// Tracks windows of their own where the user put them. A closed window's group floats over
+    /// the main window.
     fn follow_windows(&mut self, ctx: &Context) {
         let dragged = match &self.drag {
             Some(Drag {
@@ -1349,10 +1400,13 @@ impl Dock {
 }
 
 impl ViewMenu {
-    /// Draws the dock's items into the View menu's `ui`: a checkbox per `known` panel but a
-    /// dockspace's view, alphabetically, checked while it shows; it opens the panel, showing its
-    /// side if hidden, or closes it. Then the items that save the layout under a name, and load
-    /// and delete saved ones, which need `saves`: a file to save to; then the reset.
+    /// Draws the dock's items into the View menu's `ui`.
+    ///
+    /// - A checkbox per `known` panel except a dockspace's view, alphabetically, checked while the
+    ///   panel shows. It opens the panel, showing its side if hidden, or closes it.
+    /// - The items that save the layout under a name, and load and delete saved ones. These need
+    ///   `saves`: a file to save to.
+    /// - The reset.
     fn ui(&mut self, ui: &mut egui::Ui, known: &[String], layout: &Layout, saves: bool) {
         let panels = known
             .iter()
@@ -1431,7 +1485,7 @@ impl ViewMenu {
     }
 }
 
-/// The names of the layouts saved beside `path`; none, with a warning, if unlistable.
+/// The names of the layouts saved beside `path`. None, with a warning, if they can't be listed.
 fn saved(path: &Path) -> Vec<String> {
     file::names(path).unwrap_or_else(|error| {
         warn!(code = error.code(), "{error:#}");
@@ -1482,8 +1536,8 @@ fn between(ctx: &Context, rect: Rect, from: ViewportId, to: ViewportId) -> Optio
     Some(Rect::from_min_max(point(rect.min), point(rect.max)))
 }
 
-/// Where floating group `id`'s window goes moved `by` its own points, on the desktop in physical
-/// pixels.
+/// Where floating group `id`'s window goes when moved `by` its own points, on the desktop in
+/// physical pixels.
 fn follow(ctx: &Context, id: NodeId, by: Vec2) -> Option<[i32; 2]> {
     let zoom = ctx.zoom_factor();
     ctx.input(|i| {
@@ -1494,7 +1548,7 @@ fn follow(ctx: &Context, id: NodeId, by: Vec2) -> Option<[i32; 2]> {
 }
 
 /// How far floating group `id`'s window's inside is from its outer corner, past title bar and
-/// border, in the main window's points; zero until the window opens.
+/// border, in the main window's points. Zero until the window opens.
 fn window_frame(ctx: &Context, id: NodeId) -> Vec2 {
     ctx.input(|i| {
         let info = i.raw.viewports.get(&window_id(id))?;
@@ -1522,10 +1576,11 @@ fn rounded(px: Pos2) -> [i32; 2] {
     [px.x.round() as i32, px.y.round() as i32]
 }
 
-/// Where a group held at `grab` by the pointer at `pointer`, in the main window's points, goes:
-/// over the main window while the pointer is over the dock's `area`, else in a window of its own
-/// where egui opens them, its inside `frame` from its outer corner. The next frame floats a
-/// dockspace's view group back over the main window before it draws.
+/// Where a group goes when the pointer at `pointer` holds it at `grab`, in main window points.
+///
+/// The group goes over the main window while the pointer is over the dock's `area`. Else it goes in
+/// a window of its own where egui opens windows, with its inside `frame` from its outer corner. The
+/// next frame floats a dockspace's view group back over the main window before it draws.
 fn place_at(
     ctx: &Context,
     area: Rect,
@@ -1550,10 +1605,12 @@ fn place_at(
     }
 }
 
-/// What group `dragged`, at `pointer` in the main window's points, is over: windows of their own,
-/// above the main window, then groups floating over it, then docked groups and the central area.
-/// A floating group with no panel shown (`shown`) shows nowhere, so it's none of them. A
-/// dockspace's view group stays over the main window: it's over no window of its own.
+/// What group `dragged`, at `pointer` in the main window's points, is over.
+///
+/// Windows of their own come first, above the main window. Then come groups
+/// floating over the main window, then docked groups and the central area. A floating group with no
+/// panel shown (`shown`) shows nowhere, so it's none of them. A dockspace's view group stays over
+/// the main window, so it's over no window of its own.
 fn hover(
     layout: &Layout,
     arrangement: &Arrangement,
@@ -1609,7 +1666,7 @@ fn hover(
     {
         return Some(at(id, rect, None, Zones::All, pointer));
     }
-    // A dockspace's is the empty dock, filled by a group.
+    // A dockspace's central area is the empty dock, filled by a group.
     let zones = match layout.view {
         Some(_) => Zones::Center,
         None => Zones::Sides,
@@ -1620,8 +1677,8 @@ fn hover(
         .then(|| at(CENTRAL, central, None, zones, pointer))
 }
 
-/// The drop targets over `rect`: a cross of squares at its center, the middle for its tabs, one
-/// toward each side.
+/// The drop targets over `rect`: a cross of squares at its center. The middle square is for its
+/// tabs, and one square points toward each side.
 fn targets(rect: Rect, zones: Zones) -> impl Iterator<Item = (Zone, Rect)> {
     let step = TARGET + 4.0;
     [

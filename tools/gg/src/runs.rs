@@ -1,6 +1,8 @@
-//! What a `gg run` tells of itself: a file in the target directory, beside its lock, rewritten
-//! as what it tells changes and every [`WRITE`], and removed as the run ends. Other commands and `gg mcp`'s tools read it while
-//! no game answers, to tell a rebuild under way from one that failed; `wait` waits on it.
+//! The file a `gg run` keeps about itself, in the target directory beside its lock.
+//!
+//! The run rewrites the file when what it tells changes, and every [`WRITE`]. The run removes the
+//! file as it ends. Other commands and `gg mcp`'s tools read the file while no game answers, to
+//! tell a rebuild under way from one that failed. `wait` waits on it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,21 +16,21 @@ use serde_json::{Value, json};
 use crate::build;
 use crate::game::{self, Pick};
 
-/// How often the file is written when what it tells hasn't changed, for its `updated`.
+/// How often the file is written when what it tells hasn't changed, to refresh its `updated`.
 const WRITE: Duration = Duration::from_millis(200);
 
-/// How often `wait` reads the file, and asks the game whether it looked at its files: the run
+/// How often `wait` reads the file and asks the game whether it looked at its files. The run
 /// writes an outcome at once.
 const READ: Duration = Duration::from_millis(25);
 
 /// A file unwritten for this long is a killed run's.
 const STALE: Duration = Duration::from_secs(5);
 
-/// How long `wait` waits for a just-started `gg run`'s file, within its timeout: written once
-/// cargo names the target directory.
+/// How long `wait` waits, within its timeout, for a just-started `gg run`'s file. The run writes
+/// the file once cargo names the target directory.
 const GRACE: Duration = Duration::from_secs(5);
 
-/// The most files `wait` lists the game's last event of, the latest.
+/// The most files `wait` lists the game's last event for. It lists the latest files.
 const MOST_FILE_EVENTS: usize = 20;
 
 /// The most warnings `wait` lists after a rebuild.
@@ -37,13 +39,14 @@ pub(crate) const MOST_WARNINGS: usize = 20;
 /// How many patch and rebuild outcomes the run keeps for `wait` to list.
 pub(crate) const MOST_KEPT: usize = 20;
 
-/// The most outcomes `wait` lists, the latest.
+/// The most outcomes `wait` lists. It lists the latest.
 const MOST_RELOADS: usize = 10;
 
-/// How many of the game's latest events at `info` or above `wait` reads for those about files.
+/// How many of the game's latest events, at `info` or above, `wait` reads to find those about
+/// files.
 const FILE_EVENTS_READ: usize = 1_000;
 
-/// The fields of an event about a file that `wait` lists, of those it has.
+/// The fields `wait` lists of an event about a file, where the event has them.
 const FILE_FIELDS: [&str; 13] = [
     "timestamp",
     "level",
@@ -60,7 +63,7 @@ const FILE_FIELDS: [&str; 13] = [
     "operations",
 ];
 
-/// The codes of asset reloads `wait` lists, each by its asset's field; a shader's by its `path`.
+/// The codes of asset reloads `wait` lists, each with its asset's field. A shader's is `path`.
 const RELOADED: [(&str, &str); 6] = [
     ("ui.reloaded", "ui"),
     ("prefab.reloaded", "prefab"),
@@ -72,30 +75,46 @@ const RELOADED: [(&str, &str); 6] = [
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct State {
-    /// `building`, the first build; `starting`, before each process serves; `running`, each
-    /// serves; `changed`, sources changed, not yet acted on; `patching`; `rebuilding`;
-    /// `restarting`, rebuilt, the game stopping to start anew; `stopping`; or `waiting`, the game
-    /// ended, for a change to rebuild it.
+    /// The run's phase, one of:
+    ///
+    /// - `building`: the first build.
+    /// - `starting`: before each process serves.
+    /// - `running`: each process serves.
+    /// - `changed`: sources changed, not yet acted on.
+    /// - `patching`.
+    /// - `rebuilding`.
+    /// - `restarting`: rebuilt, the game stopping to start anew.
+    /// - `stopping`.
+    /// - `waiting`: the game ended, and the run waits for a change to rebuild it.
     pub(crate) phase: &'static str,
     /// Why, as the run's events say.
     pub(crate) why: Option<String>,
     pub(crate) pids: Vec<u32>,
-    /// Whether the game's code holds every edit to the watched sources, as of the last look;
+    /// Whether the game's code holds every edit to the watched sources, as of the last look.
     /// `None` while none are watched.
     pub(crate) current: Option<bool>,
     /// The last build's or patch's failure, until one succeeds or an edit undoes it.
     pub(crate) error: Option<Failure>,
-    /// The last patch or rebuild that succeeded, as its event told it, with `at`, when it landed
-    /// (ms since the epoch): `patched` with its `files`, `build_ms`, `apply_ms` and `saved_ms`
-    /// (from the newest file's save); `restarted`, restarted in place, with its `files`, `why`,
-    /// `build_ms`, `restart_ms`, `saved_ms` and the game's `warnings` as it restored its world; or
-    /// `rebuilt` with its `why` and `build_ms`, and `saved_ms` once its game serves again, for a
-    /// rebuild a save started. A rebuild's game then starts again from a snapshot.
+    /// The last patch or rebuild that succeeded, as its event told it.
+    ///
+    /// It has `at`, when it landed (ms since the epoch). It is one of:
+    /// - `patched`, with its `files`, `build_ms`, `apply_ms` and `saved_ms` (from the newest
+    ///   file's save);
+    /// - `restarted`, restarted in place, with its `files`, `why`, `build_ms`, `restart_ms`,
+    ///   `saved_ms` and the game's `warnings` as it restored its world;
+    /// - `rebuilt`, with its `why` and `build_ms`. A rebuild a save started also has `saved_ms`
+    ///   once its game serves again.
+    ///
+    /// A rebuild's game then starts again from a snapshot.
     pub(crate) reload: Option<Value>,
-    /// The latest [`MOST_KEPT`] outcomes, oldest first: [`reload`](Self::reload)'s kind;
-    /// `patch_failed`, `restart_failed` and `rebuild_failed` with their `error`; and
-    /// [`TestCode`](crate::test_code::TestCode)'s `tests_broken` and `tests_fixed`; each with `at`.
-    /// A rebuild's has `warnings` once its processes ended, restarting for the next.
+    /// The latest [`MOST_KEPT`] outcomes, oldest first, each with `at`.
+    ///
+    /// An outcome is one of:
+    /// - [`reload`](Self::reload)'s kind;
+    /// - `patch_failed`, `restart_failed` and `rebuild_failed`, with their `error`;
+    /// - [`TestCode`](crate::test_code::TestCode)'s `tests_broken` and `tests_fixed`.
+    ///
+    /// A rebuild's outcome has `warnings` once its processes ended, restarting for the next.
     pub(crate) reloads: Vec<Value>,
 }
 
@@ -124,14 +143,18 @@ fn quit_path(told: &Path) -> PathBuf {
 }
 
 /// The file through which `gg rebuild` asks the run whose file is `told` to rebuild the game
-/// ([`rebuild`]), holding its process ID as [`quit_path`]'s does; `fresh`, to start it afresh too.
-/// Two files, so neither request overwrites the other.
+/// ([`rebuild`]).
+///
+/// Like [`quit_path`]'s file, it holds the run's process ID. With `fresh`, the request also asks to
+/// start the game afresh. There are two files, so neither request overwrites the other.
 fn rebuild_path(told: &Path, fresh: bool) -> PathBuf {
     told.with_extension(if fresh { "fresh" } else { "rebuild" })
 }
 
 /// A `gg rebuild` the run took: when (ms since the epoch), and whether it asked to start the game
-/// afresh. Requests taken together are one: the latest time, afresh if any asked to be.
+/// afresh.
+///
+/// Requests taken together count as one, at the latest time, and afresh if any asked to be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Asked {
     pub(crate) at: u64,
@@ -148,19 +171,23 @@ impl Asked {
     }
 }
 
-/// The file in which `wait` keeps when it last answered the run whose file is `told`: `at`, the
-/// latest outcome it listed, and the run's process ID `gg`, so a file left over never reaches a
-/// later run. Each `gg wait` is a process of its own, and `gg mcp`'s may outlive none of the
-/// game's runs, so what was answered can't live in a `wait`. The run's own file is rewritten from
-/// the run's memory, so a `wait` can't add to it. This one, beside it as the
-/// requests are, is the run's too: it goes as the run ends.
+/// The file in which `wait` keeps when it last answered the run whose file is `told`.
+///
+/// The file holds `at`, the latest outcome `wait` listed, and `gg`, the run's process ID, so a file
+/// left over never reaches a later run.
+///
+/// What was answered can't live in a `wait`, because each `gg wait` is a process of its own, and
+/// `gg mcp`'s may outlive none of the game's runs. A `wait` can't add to the run's own file,
+/// because the run rewrites that file from its memory. This file sits beside the run's file, like
+/// the requests do, and belongs to the run too: it goes as the run ends.
 fn answered_path(told: &Path) -> PathBuf {
     told.with_extension("answered")
 }
 
-/// What `wait` last answered of run `gg`, in the file at `told`: the `at` of the latest outcome it
-/// listed, 0 if none, and where its read of the game's log ended, as `logs` takes it (`run` and
-/// `from`), if it read one.
+/// What `wait` last answered of run `gg`, from the file at `told`.
+///
+/// Returns the `at` of the latest outcome `wait` listed, 0 if none. Also returns where its read of
+/// the game's log ended, as `logs` takes it (`run` and `from`), if it read one.
 fn answered(told: &Path, gg: u64) -> (u64, Option<Value>) {
     let read = fs::read_to_string(answered_path(told));
     let read = read
@@ -189,8 +216,10 @@ pub(crate) fn now_ms() -> u64 {
     })
 }
 
-/// A run's file, written by a thread as a [`tell`](Self::tell) changes what it says, and every
-/// [`WRITE`]; removed on drop.
+/// A run's file, written by a thread and removed on drop.
+///
+/// The thread writes the file when a [`tell`](Self::tell) changes what it says, and every
+/// [`WRITE`].
 pub(crate) struct Told {
     path: PathBuf,
     gg: u32,
@@ -207,8 +236,10 @@ struct Wake {
 }
 
 impl Told {
-    /// Starts telling `state` at `path`, of `package`'s run in process `gg`, in the project at
-    /// `project`, if any. `rebuilds`: whether the run builds the game itself, as `gg rebuild` asks.
+    /// Starts telling `state` at `path`, for `package`'s run in process `gg`.
+    ///
+    /// The run is in the project at `project`, if any. `rebuilds` says whether the run builds the
+    /// game itself, as `gg rebuild` asks.
     pub(crate) fn start(
         path: PathBuf,
         gg: u32,
@@ -267,7 +298,7 @@ impl Told {
         }
     }
 
-    /// Wakes the writer, as `how` says why.
+    /// Wakes the writer. `how` sets why.
     fn wake(&self, how: impl FnOnce(&mut Wake)) {
         let (lock, woken) = &*self.wake;
         if let Ok(mut wake) = lock.lock() {
@@ -276,8 +307,8 @@ impl Told {
         }
     }
 
-    /// Whether `gg quit` asked this run to end ([`quit`]); takes the request if so. The run asks
-    /// only while it waits, with no game to answer `quit` itself.
+    /// Whether `gg quit` asked this run to end ([`quit`]). Takes the request if so. The run calls
+    /// this only while it waits, with no game to answer `quit` itself.
     pub(crate) fn asked_to_quit(&self) -> bool {
         let at = quit_path(&self.path);
         let asked = fs::read_to_string(&at).is_ok_and(|gg| gg.trim() == self.gg.to_string());
@@ -287,9 +318,11 @@ impl Told {
         asked
     }
 
-    /// When `gg rebuild` asked this run to rebuild the game ([`rebuild`]), if it did: now, as the
-    /// requests are taken (ms since the epoch), afresh if one asked. Each was written before, so
-    /// every `gg rebuild` that asked by then is answered by a rebuild started after.
+    /// When `gg rebuild` asked this run to rebuild the game ([`rebuild`]), if it did.
+    ///
+    /// The time is now, as the requests are taken (ms since the epoch). The result is afresh if one
+    /// request asked. Each request was written before now, so a rebuild started after answers every
+    /// `gg rebuild` that asked by then.
     pub(crate) fn asked_to_rebuild(&self) -> Option<Asked> {
         let [rebuild, fresh] = [false, true].map(|fresh| {
             let at = rebuild_path(&self.path, fresh);
@@ -305,8 +338,10 @@ impl Told {
         })
     }
 
-    /// Answers the `gg rebuild`s whose requests were taken by `asked`: with the rebuild's failure,
-    /// or `None` once it succeeded. One that asked to start afresh waits for an answer that did.
+    /// Answers the `gg rebuild`s whose requests were taken by `asked`.
+    ///
+    /// The answer is the rebuild's failure, or `None` once it succeeded. A `gg rebuild` that asked
+    /// to start afresh waits for an answer that started afresh.
     pub(crate) fn answer(&self, asked: Asked, failure: Option<&Failure>) {
         let error =
             failure.map(|failure| json!({"code": failure.code, "message": failure.message}));
@@ -331,8 +366,10 @@ impl Drop for Told {
     }
 }
 
-/// Fills `told` with `state`, as of the look at `looked`; returns whether it changed more than
-/// `looked`, which each turn of the run's loop moves on.
+/// Fills `told` with `state`, as of the look at `looked`.
+///
+/// Returns whether `told` changed more than `looked`. Each turn of the run's loop moves `looked`
+/// on.
 fn fill(told: &mut Value, state: &State, looked: u64) -> bool {
     let error = (state.error.as_ref())
         .map(|failure| json!({"code": failure.code, "message": failure.message}));
@@ -356,8 +393,9 @@ fn fill(told: &mut Value, state: &State, looked: u64) -> bool {
     changed
 }
 
-/// Writes `told` through a file beside `path` renamed over it, so that a reader never reads half.
-/// A write that fails, as while Windows has a reader hold the file, is redone next time.
+/// Writes `told` to a file beside `path`, then renames that file over `path`, so a reader never
+/// reads half. A write that fails, such as while Windows has a reader hold the file, is redone
+/// next time.
 fn write(path: &Path, told: &Value) {
     let mut writing = path.as_os_str().to_owned();
     writing.push(".writing");
@@ -367,8 +405,8 @@ fn write(path: &Path, told: &Value) {
     }
 }
 
-/// The files of the runs in `target` written within [`STALE`], of `project` alone if given, by
-/// canonical path.
+/// The files of the runs in `target` written within [`STALE`]. If `project` is given, only its
+/// runs' files, compared by canonical path.
 fn runs_in(target: &Path, project: Option<&Path>) -> Vec<Value> {
     let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let project = project.map(canonical);
@@ -396,8 +434,8 @@ fn runs_in(target: &Path, project: Option<&Path>) -> Vec<Value> {
     ours.collect()
 }
 
-/// The only run of `pick`'s project and `--pid`, with the target directory it's in; none of
-/// several.
+/// The only run of `pick`'s project and `--pid`, with the target directory it's in. `None` if
+/// several match.
 ///
 /// Fails with `gg.cargo` if cargo can't name the target directory.
 fn picked(pick: &Pick) -> Result<Option<(PathBuf, Value)>, Failure> {
@@ -427,15 +465,17 @@ pub(crate) fn down(pick: &Pick) -> Option<Failure> {
     Some(down_as(&told))
 }
 
-/// Asks the `gg run` `pick` picks to end, as `gg quit` does when no game answers, if it waits with
-/// none for a change to its sources, as after a failed build. Writes the request beside the run's
-/// file ([`quit_path`]), which the run's waits poll, and returns `{"run": PID}`, its process, once
-/// its file is gone.
+/// Asks the `gg run` `pick` picks to end, like `gg quit` does when no game answers.
+///
+/// It asks only if the run waits with no game for a change to its sources, such as after a failed
+/// build. It writes the request beside the run's file ([`quit_path`]), and the run's waits poll
+/// for it. Returns `{"run": PID}`, the run's process, once the run's file is gone.
 ///
 /// # Errors
 ///
 /// - `down`, why no game answers, if no run waits, or several do
-/// - `gg.timeout` if the run doesn't end within the pick's timeout, as when it began a build first
+/// - `gg.timeout` if the run doesn't end within the pick's timeout, such as when it began a build
+///   first
 /// - `gg.run` if the request can't be written
 pub(crate) fn quit(pick: &Pick, down: Failure) -> Result<Value, Failure> {
     let Ok(Some((target, told))) = picked(pick) else {
@@ -501,27 +541,31 @@ fn down_as(told: &Value) -> Failure {
     Failure::new(code, message)
 }
 
-/// Waits, for at most `timeout`, until `pick`'s game runs every edit to the watched sources saved
-/// before this call, and has looked at the scene and script files it watches since, and reloaded
-/// the UI and prefab files saved just before; returns the run's file, with `files_looked`, `files`
-/// and the outcomes since the last answer, `reloads` ([`looked`]). The code holds once the run has
-/// looked at the sources since and the processes serve, patched or rebuilt; with none watched,
-/// once the game serves.
+/// Waits, for at most `timeout`, until `pick`'s game runs every edit saved before this call.
+///
+/// The edits are those to the watched sources. The game must also have looked at the scene and
+/// script files it watches since, and reloaded the UI and prefab files saved just before. The code
+/// holds once the run has looked at the sources since and the processes serve, patched or rebuilt.
+/// With no sources watched, the code holds once the game serves.
+///
+/// Returns the run's file, with `files_looked`, `files` and `reloads`, the outcomes since the last
+/// answer ([`looked`]).
 ///
 /// # Errors
 ///
-/// - `gg.build_failed`: an edit's patch or rebuild failed, with rustc's errors; the game runs its
+/// - `gg.build_failed`: an edit's patch or rebuild failed, with rustc's errors. The game runs its
 ///   old code, or none.
 /// - `gg.waiting`: the game ended and waits for a change to rebuild it.
-/// - `gg.no_run`: no run: no file within [`GRACE`] of the call, or gone since.
-/// - `gg.which_run`: several do; `--pid` tells them apart.
+/// - `gg.no_run`: there is no run. No file appeared within [`GRACE`] of the call, or the file is
+///   gone since.
+/// - `gg.which_run`: several runs do. `--pid` tells them apart.
 /// - `gg.timeout`: the code isn't running within `timeout`, or the game hasn't looked at its
 ///   files since.
 /// - `gg.cargo`: cargo can't name the target directory.
 pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
     let target = build::target_dir(pick.project.as_deref().and_then(Path::parent))?;
     // A look within this millisecond may have started before the call, missing a save just before
-    // it. One from the next started after: the run times its looks as they start.
+    // it. A look in the next millisecond started after: the run times its looks as they start.
     let (asked, start) = (now_ms().saturating_add(1), Instant::now());
     loop {
         let told = found(&target, pick, start, timeout)?;
@@ -541,13 +585,14 @@ pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
     }
 }
 
-/// The file of the one run in `target` of `pick`'s project and `--pid`, waiting within [`GRACE`]
-/// and `timeout` of `start` for a just-started one's.
+/// The file of the one run in `target` of `pick`'s project and `--pid`.
+///
+/// It waits for a just-started run's file, within [`GRACE`] and `timeout` of `start`.
 ///
 /// # Errors
 ///
-/// - `gg.no_run`: none, past the grace.
-/// - `gg.which_run`: several.
+/// - `gg.no_run`: no run, past the grace.
+/// - `gg.which_run`: several runs.
 fn found(target: &Path, pick: &Pick, start: Instant, timeout: Duration) -> Result<Value, Failure> {
     loop {
         let mut runs = runs_in(target, pick.project.as_deref());
@@ -575,19 +620,21 @@ fn found(target: &Path, pick: &Pick, start: Instant, timeout: Duration) -> Resul
     }
 }
 
-/// Asks the `gg run` `pick` picks to rebuild the game and start it again from a snapshot, as an
-/// edit no patch carries does, through a request beside the run's file ([`rebuild_path`]). With
-/// `fresh`, the game starts afresh instead, its layers' `attach` building the world again. The run
-/// takes it at once, and rebuilds once no patch or build is under way. Then waits, as [`wait`]
-/// does, until the game runs the new build; returns what `wait` does. All within `timeout`.
+/// Asks the `gg run` `pick` picks to rebuild the game and start it again from a snapshot.
+///
+/// An edit no patch carries does the same. The request goes in a file beside the run's file
+/// ([`rebuild_path`]). With `fresh`, the game starts afresh instead, and its layers' `attach`
+/// builds the world again. The run takes the request at once, and rebuilds once no patch or build
+/// is under way. Then this waits like [`wait`] until the game runs the new build, and returns what
+/// `wait` does. All of this happens within `timeout`.
 ///
 /// # Errors
 ///
 /// - `gg.no_rebuild`: the run doesn't build the game itself, with `--no-patch` or restarts off.
-/// - `gg.build_failed`: the rebuild failed, with rustc's errors; the game runs on as it was.
+/// - `gg.build_failed`: the rebuild failed, with rustc's errors. The game runs on as it was.
 /// - `gg.timeout`: the run didn't rebuild, or the game didn't serve again, within `timeout`.
 /// - `gg.run`: the request can't be written.
-/// - As [`wait`] does: `gg.no_run`, `gg.which_run`, `gg.waiting`, `gg.cargo`.
+/// - Like [`wait`]: `gg.no_run`, `gg.which_run`, `gg.waiting`, `gg.cargo`.
 pub(crate) fn rebuild(pick: &Pick, timeout: Duration, fresh: bool) -> Result<Value, Failure> {
     let target = build::target_dir(pick.project.as_deref().and_then(Path::parent))?;
     let start = Instant::now();
@@ -637,9 +684,11 @@ pub(crate) fn rebuild(pick: &Pick, timeout: Duration, fresh: bool) -> Result<Val
 }
 
 /// The time a [`rebuild`] asks at (ms since the epoch): the next millisecond, returned once it
-/// has begun. A run's take of an earlier request may share the current one, as a `rebuild` called
-/// just after another's answer can. Its answer then never passes for this request's, which the
-/// run takes after.
+/// has begun.
+///
+/// A run's take of an earlier request may share the current millisecond, such as when a `rebuild`
+/// is called just after another's answer. That take's answer then never passes for this request's
+/// answer, because the run takes this request after.
 fn asking() -> u64 {
     let asked = now_ms().saturating_add(1);
     thread::sleep(Duration::from_millis(1));
@@ -647,22 +696,27 @@ fn asking() -> u64 {
 }
 
 /// Waits, within `timeout` of `start`, until `pick`'s game has looked at its scene, script and
-/// asset files since `asked` (ms since the epoch), each saved before then applied or refused.
-/// Returns `told` with:
+/// asset files since `asked` (ms since the epoch).
 ///
-/// - `files_looked`, when it last looked.
-/// - `reloads`, every outcome the run had since the last `wait` answered, oldest first, at most
-///   [`MOST_RELOADS`] and `reloads_more` before them ([`listed`]); `reload` stays the latest.
-/// - `warnings` and `warnings_more` ([`about_warnings`]), what the games restarted by those rebuilds
-///   warned of, and what the game warned of since the last `wait` answered (or among its latest
-///   [`FILE_EVENTS_READ`] before one).
-/// - `files`, the last event it logged of each scene, script, UI and prefab file ([`about_files`])
-///   since the last `wait` answered, or among its latest [`FILE_EVENTS_READ`] before one: so a save
-///   the game applied before this wait began is listed, but not again in the next.
+/// By then, each file saved before `asked` has been applied or refused. Returns `told` with:
 ///
-/// A game that watches none, or hasn't looked yet, as one just started, has nothing to wait for.
+/// - `files_looked`: when the game last looked.
+/// - `reloads`: every outcome the run had since the last `wait` answered, oldest first
+///   ([`listed`]). It holds at most [`MOST_RELOADS`], with `reloads_more` for those before them.
+///   `reload` stays the latest.
+/// - `warnings` and `warnings_more` ([`about_warnings`]): what the games restarted by those
+///   rebuilds warned of. They also hold what the game warned of since the last `wait` answered,
+///   or among its latest [`FILE_EVENTS_READ`] events if none has.
+/// - `files`: the last event the game logged for each scene, script, UI and prefab file
+///   ([`about_files`]). The events are those since the last `wait` answered, or among the latest
+///   [`FILE_EVENTS_READ`] if none has. So a save the game applied before this wait began is
+///   listed, but not again in the next wait.
 ///
-/// Fails with `gg.timeout` if it hasn't looked within `timeout`, as while its frames pause.
+/// A game that watches no files, or hasn't looked yet, such as one just started, has nothing to
+/// wait for.
+///
+/// Fails with `gg.timeout` if the game hasn't looked within `timeout`, such as while its frames
+/// pause.
 fn looked(
     pick: &Pick,
     target: &Path,
@@ -703,12 +757,12 @@ fn looked(
     let logs = read.as_ref().or(logs.as_ref());
     answer(&at, gg, shown.until.unwrap_or(until), logs);
     let mut tally = shown.warnings;
-    // Peers' are told apart by pid; the picked one is the host unless `--pid` says.
+    // Peers' warnings are told apart by pid. The picked peer is the host unless `--pid` says.
     let pids = told["pids"].as_array().filter(|pids| pids.len() > 1);
     let pid = pids.and_then(|pids| pick.pid.map(u64::from).or(pids[0].as_u64()));
     if shown.rebuilt {
-        // The game runs since the latest rebuild, which the listed always hold, being the latest
-        // outcomes: all its events since it started are that rebuild's.
+        // The game runs since the latest rebuild. The listed outcomes, the latest, always hold it,
+        // so all the game's events since it started are that rebuild's.
         let events = read_events(&mut client, json!({"level": "warn"}));
         tally_events(&mut tally, &events, pid);
     }
@@ -735,9 +789,11 @@ struct Listed {
     warnings: Tally,
 }
 
-/// Sets `told["reloads"]` to the outcomes after `answered` (ms since the epoch), oldest first, the
-/// latest [`MOST_RELOADS`], with `reloads_more` for those before; takes the warnings off the
-/// rebuilds and restarts in place listed, which are told as `warnings`.
+/// Sets `told["reloads"]` to the outcomes after `answered` (ms since the epoch), oldest first.
+///
+/// It keeps the latest [`MOST_RELOADS`], with `reloads_more` for those before. It takes the
+/// warnings off the listed rebuilds and restarts in place, and those warnings are told as
+/// `warnings`.
 fn listed(told: &mut Value, answered: u64) -> Listed {
     let all = told["reloads"].as_array().cloned().unwrap_or_default();
     let at = |outcome: &Value| outcome["at"].as_u64().unwrap_or(0);
@@ -774,8 +830,9 @@ fn listed(told: &mut Value, answered: u64) -> Listed {
     found
 }
 
-/// The events the game's `logs` method answers to `params`, read on to the end a few times at most:
-/// a read stops at half a line's bytes.
+/// The events the game's `logs` method answers to `params`.
+///
+/// It reads on to the end, a few times at most, because a read stops at half a line's bytes.
 pub(crate) fn read_events(
     client: &mut gg_api::Client,
     params: Value,
@@ -783,8 +840,8 @@ pub(crate) fn read_events(
     read_events_on(client, params).0
 }
 
-/// [`read_events`], and where a read goes on from after them, as `logs` takes it (`run` and
-/// `from`); `None` if the game didn't answer.
+/// [`read_events`], and also where a read goes on from after them, as `logs` takes it (`run` and
+/// `from`). That place is `None` if the game didn't answer.
 fn read_events_on(
     client: &mut gg_api::Client,
     mut params: Value,
@@ -805,9 +862,10 @@ fn read_events_on(
     (events, on)
 }
 
-/// The warnings and errors among `events`, each with its `code` and `message`, and a `count` where
-/// the same code and message came more than once, in the order first seen: at most `most`, and how
-/// many more there were.
+/// The warnings and errors among `events`, in the order first seen.
+///
+/// Each has its `code` and `message`, and a `count` where the same code and message came more than
+/// once. Returns at most `most`, and how many more there were.
 pub(crate) fn about_warnings(
     events: &[Box<serde_json::value::RawValue>],
     most: usize,
@@ -817,8 +875,10 @@ pub(crate) fn about_warnings(
     told_warnings(listed, most)
 }
 
-/// [`about_warnings`] of the events of each game by its pid: peers' each with the `pid` of the
-/// game that logged it, so one both logged isn't counted twice.
+/// [`about_warnings`] of the events of each game, given by its pid.
+///
+/// Peers' warnings each carry the `pid` of the game that logged the warning, so a warning both
+/// peers logged isn't counted twice.
 pub(crate) fn about_games_warnings(
     games: &[(u32, Vec<Box<serde_json::value::RawValue>>)],
     most: usize,
@@ -834,7 +894,7 @@ pub(crate) fn about_games_warnings(
 /// A tally of warnings: code, message, the pid of the peer that logged it, and how many came.
 type Tally = Vec<(Value, Value, Option<u64>, u64)>;
 
-/// Adds the warnings and errors among `events`, those of the peer `pid` if given, to `listed`.
+/// Adds the warnings and errors among `events` to `listed`, as the peer `pid`'s if given.
 fn tally_events(listed: &mut Tally, events: &[Box<serde_json::value::RawValue>], pid: Option<u64>) {
     let events = events.iter();
     let events = events.filter_map(|event| serde_json::from_str::<Value>(event.get()).ok());
@@ -849,10 +909,12 @@ fn tally_events(listed: &mut Tally, events: &[Box<serde_json::value::RawValue>],
     }
 }
 
-/// Adds the warnings and errors among `events`, the game's since the last `wait` answered, of the
-/// peer `pid` if given, that `listed` lacks: those it has, the listed outcomes kept, are counted
-/// there. So a wait tells what the game warned of beside them, such as a script's write refused
-/// at a tick after its reload, which `files` lists only until the script's next event.
+/// Adds to `listed` the warnings and errors among `events` that `listed` lacks.
+///
+/// `events` are the game's since the last `wait` answered, as the peer `pid`'s if given. The
+/// warnings `listed` has, which the listed outcomes kept, are counted there already. So a wait
+/// tells what the game warned of besides those, such as a script's write refused at a tick after
+/// its reload. `files` lists that warning only until the script's next event.
 fn tally_since(listed: &mut Tally, events: &[Box<serde_json::value::RawValue>], pid: Option<u64>) {
     let mut since = Tally::new();
     tally_events(&mut since, events, pid);
@@ -893,10 +955,11 @@ fn told_warnings(mut listed: Tally, most: usize) -> (Vec<Value>, usize) {
     (told.collect(), more)
 }
 
-/// The last of `events` about each scene, script and asset file, by its `script`, a scene event's
-/// `path`, an asset reload's field ([`RELOADED`]), or a warning's `ui`, `prefab`, `texture`,
-/// `model` or `font`, or a shader's `path`, in the order of those last events: at most
-/// [`MOST_FILE_EVENTS`] files', the latest, each with [`FILE_FIELDS`].
+/// The last of `events` about each scene, script and asset file, in the order of those events.
+///
+/// An event names its file by its `script`, a scene event's `path`, an asset reload's field
+/// ([`RELOADED`]), a warning's `ui`, `prefab`, `texture`, `model` or `font`, or a shader's `path`.
+/// Returns at most [`MOST_FILE_EVENTS`] files' events, the latest, each with [`FILE_FIELDS`].
 fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
     let events = events.iter();
     let events = events.filter_map(|event| serde_json::from_str::<Value>(event.get()).ok());
@@ -937,7 +1000,7 @@ fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
     listed.into_iter().map(|(_, event)| event).collect()
 }
 
-/// The wait's end, from `told`, for a wait started at `asked` (ms since the epoch); else `None`.
+/// The wait's end, from `told`, for a wait started at `asked` (ms since the epoch), or `None`.
 fn waited(told: &Value, asked: u64) -> Option<Result<Value, Failure>> {
     if told["looked"].as_u64().unwrap_or(0) < asked {
         return None;
@@ -965,7 +1028,7 @@ mod tests {
 
     use super::*;
 
-    /// A turn's look alone doesn't write the file at once; what else it tells does.
+    /// A turn's look by itself doesn't write the file at once. Anything else the turn tells does.
     #[test]
     fn a_look_alone_is_no_change_to_write() {
         let mut told = json!({"gg": 1});
@@ -992,8 +1055,8 @@ mod tests {
         }
     }
 
-    /// Peers' warnings are told apart by pid, so one both logged counts once for each; a game
-    /// alone's carry none.
+    /// Peers' warnings are told apart by pid, so a warning both logged counts once for each. A lone
+    /// game's warnings carry no pid.
     #[test]
     fn peers_warnings_are_told_apart_by_pid() {
         let line = || {
@@ -1014,7 +1077,7 @@ mod tests {
         assert_eq!(told, [lives]);
     }
 
-    /// Warnings and errors alone are listed, a repeat as a count, at most so many.
+    /// Only warnings and errors are listed, a repeat as a count, up to a limit.
     #[test]
     fn warnings_repeat_as_a_count_and_stop_at_the_most() {
         let line = |level: &str, code: &str, message: &str| {
@@ -1047,7 +1110,7 @@ mod tests {
         assert_eq!(about_warnings(&events[1..2], 3), (Vec::new(), 0));
     }
 
-    /// A run's file follows its state, goes as the run ends; a stale one isn't read.
+    /// A run's file follows its state and goes as the run ends. A stale file isn't read.
     #[test]
     fn a_runs_file_tells_what_it_does_until_it_ends() {
         let dir = std::env::temp_dir().join(format!("gg-runs-{}", std::process::id()));
@@ -1089,8 +1152,8 @@ mod tests {
         assert!(other.is_empty() && !gone && left.is_empty());
     }
 
-    /// A wait lists the last event the game logged of each scene and script file, with their own
-    /// fields alone, the latest files'.
+    /// A wait lists the last event the game logged for each scene and script file. Each event has
+    /// only its own fields, and only the latest files' events are listed.
     #[test]
     fn a_wait_lists_the_last_event_the_game_logged_of_each_file() {
         let line = |event: Value| serde_json::value::to_raw_value(&event).expect("JSON");
@@ -1141,8 +1204,9 @@ mod tests {
         assert_eq!(listed, latest, "the latest files'");
     }
 
-    /// Save twice, wait once: both outcomes; save, wait, save, wait: the second alone. The cursor
-    /// is the run's file's, and a run's later file doesn't take an earlier one's.
+    /// Saving twice and waiting once lists both outcomes. Save, wait, save, wait lists only the
+    /// second. The cursor belongs to the run's file, and a later run's file doesn't take an earlier
+    /// run's cursor.
     #[test]
     fn a_wait_lists_the_outcomes_since_the_last_answer() {
         let dir = std::env::temp_dir().join(format!("gg-answered-{}", std::process::id()));
@@ -1185,8 +1249,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// At most ten are listed, the latest, with how many came before; a rebuild's kept warnings
-    /// join the tally.
+    /// At most ten outcomes are listed, the latest, with how many came before. A rebuild's kept
+    /// warnings join the tally.
     #[test]
     fn a_wait_lists_ten_and_tallies_the_warnings_of_every_rebuild() {
         let warning = |message: &str| json!({"code": "snapshot.changed", "message": message});
@@ -1226,7 +1290,7 @@ mod tests {
                 warning("score added"),
             ]
         );
-        // The later rebuild alone, since the answer.
+        // Only the later rebuild, since the answer.
         let mut told = json!({"reloads": [
             {"event": "rebuilt", "at": 10},
             {"event": "rebuilt", "at": 20},
@@ -1241,9 +1305,11 @@ mod tests {
         assert!(!shown.rebuilt && shown.until.is_none());
     }
 
-    /// A wait tells what the game warned of since the last answer, beside what the listed
-    /// restarts kept: a script's refused write at a tick after its reload, though a later event of
-    /// the script hides it from `files`. A kept warning, in the log too, counts once.
+    /// A wait tells what the game warned of since the last answer, besides what the listed
+    /// restarts kept.
+    ///
+    /// An example is a script's refused write at a tick after its reload, though a later event of
+    /// the script hides it from `files`. A kept warning that is in the log too counts once.
     #[test]
     fn a_wait_lists_the_warnings_since_the_last_answer() {
         let line = |level: &str, code: &str, message: &str| {
@@ -1275,7 +1341,7 @@ mod tests {
         );
     }
 
-    /// A wait lists UI and prefab files as it does scenes and scripts.
+    /// A wait lists UI and prefab files like it lists scenes and scripts.
     #[test]
     fn a_wait_lists_ui_and_prefab_files() {
         let line = |event: Value| serde_json::value::to_raw_value(&event).expect("JSON");
@@ -1305,8 +1371,8 @@ mod tests {
         );
     }
 
-    /// A wait lists shaders by their paths, and textures, models and fonts by their names, as
-    /// they reload or a warning says why one didn't.
+    /// A wait lists shaders by their paths, and textures, models and fonts by their names. It lists
+    /// them when they reload, or when a warning says why one didn't.
     #[test]
     fn a_wait_lists_shaders_textures_models_and_fonts() {
         let line = |event: Value| serde_json::value::to_raw_value(&event).expect("JSON");
@@ -1329,11 +1395,11 @@ mod tests {
         assert_eq!(about_files(&events), [shader, texture, font]);
     }
 
-    /// `quit` ends a run that waits without a game, through a request it takes as its own alone;
-    /// a run doing anything else is left to say why no game answers.
+    /// `quit` ends a run that waits without a game, through a request the run takes only if it's
+    /// the run's own. A run doing anything else is left to say why no game answers.
     #[test]
     fn quit_ends_a_run_that_waits_without_a_game() {
-        // gg's directory, in the workspace, so cargo names its target directory; no project there
+        // gg's directory is in the workspace, so cargo names its target directory. No project there
         // is any other run's.
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let target = build::target_dir(Some(here)).expect("the target directory");
@@ -1376,8 +1442,9 @@ mod tests {
         );
     }
 
-    /// `rebuild` asks a run that builds the game, through a request it takes as its own alone; a
-    /// failed rebuild answers with its errors, and one that succeeded waits for the game.
+    /// `rebuild` asks a run that builds the game, through a request the run takes only if it's the
+    /// run's own. A failed rebuild answers with its errors, and one that succeeded waits for the
+    /// game.
     #[test]
     fn rebuild_asks_the_run_and_waits_for_its_answer() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1411,7 +1478,7 @@ mod tests {
         }
         let both = told.asked_to_rebuild().map(|asked| asked.fresh);
         // The run's side: it takes each request, failing the first rebuild and not the second.
-        // Asked afresh, a rebuild under way that wasn't lands first, failing.
+        // When asked afresh, a rebuild under way that wasn't afresh lands first and fails.
         let asking = Arc::new(AtomicBool::new(true));
         let going = asking.clone();
         let run = thread::spawn(move || {
@@ -1439,7 +1506,7 @@ mod tests {
             taken
         });
         let failed = ask(5, false);
-        // Answered, the run serving: the wait goes on to the game, which never answers here.
+        // Once answered and the run serves, the wait goes on to the game, which never answers here.
         let rebuilt = ask(2, false);
         let fresh = ask(3, true);
         asking.store(false, Ordering::Relaxed);
@@ -1474,8 +1541,8 @@ mod tests {
         assert_eq!(left, [false; 3], "the run's file and requests are gone");
     }
 
-    /// A `rebuild` asks after every take before it, even one in the same millisecond, and once
-    /// its time has come: a take after, of its request, is never earlier.
+    /// A `rebuild` asks after every take before it, even one in the same millisecond. It asks once
+    /// its time has come, so a later take of its request is never earlier.
     #[test]
     fn a_rebuild_asks_after_every_take_before_it() {
         for _ in 0..20 {
@@ -1526,8 +1593,8 @@ mod tests {
     /// A wait for a missing file gives it a moment, then fails with `gg.no_run`.
     #[test]
     fn a_wait_without_a_run_waits_for_its_file_a_moment() {
-        // gg's directory holds no project, so the editor's run isn't it; it's in the workspace,
-        // so cargo names its target directory.
+        // gg's directory holds no project, so the editor's run isn't this one. The directory is in
+        // the workspace, so cargo names its target directory.
         let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("project.ron");
         // Two of the pauses between its looks for the file.
         let timeout = WRITE * 2;
@@ -1546,7 +1613,7 @@ mod tests {
         let at = |told: Value| waited(&told, 100).map(|waited| waited.map_err(|f| f.code));
         // Looked before the wait started: waits on.
         assert!(at(told("running", 99, Some(true), Value::Null)).is_none());
-        // Since: an edit unacted on, patching or rebuilding waits on.
+        // Looked since: an edit not yet acted on, patching or rebuilding still waits.
         for phase in [
             "changed",
             "patching",

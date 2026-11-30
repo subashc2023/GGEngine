@@ -1,6 +1,8 @@
-//! The tools of the editor's view: its camera, the toolbar, the handles, which pick and edit
-//! through the Inspector's link, picks, and what's under the cursor. The layer gives them what
-//! depends on the world: what's picked, the picks' answers, and what's under the cursor called.
+//! The tools of the editor's view: its camera, the toolbar, the handles, picks, and what's under
+//! the cursor.
+//!
+//! The handles pick and edit through the Inspector's link. The layer gives the tools what depends
+//! on the world: what's picked, the picks' answers, and the name of what's under the cursor.
 
 use std::ops::ControlFlow;
 
@@ -15,37 +17,42 @@ use crate::handles::{Aim, Along, Handles, Picked, Reading, Reply, Sight};
 use crate::overlay::{self, Toolbar};
 use crate::shortcuts::{Does, SHORTCUTS, Shortcut};
 
-/// The outline round what's picked, in linear RGBA: orange, as other editors outline a selection.
+/// The outline round what's picked, in linear RGBA: orange, like other editors outline a selection.
 pub const OUTLINE: Vec4 = Vec4::new(1.0, 0.35, 0.02, 1.0);
 
-/// The width of the outline's solid band, in points, its glow reaching as far again: enough to read
-/// over a busy scene.
+/// The width of the outline's solid band, in points. Its glow reaches as far again. The width is
+/// enough to read over a busy scene.
 pub const OUTLINE_WIDTH: f32 = 3.0;
 
-/// The view's tools. A pick's ticket is a `T`, and what it finds an `F`, as the layer asks for
-/// picks and reads their answers.
+/// The view's tools.
+/// A pick's ticket is a `T`, and what a pick finds is an `F`, because the layer asks for picks and
+/// reads their answers.
 pub struct ViewTools<T, F> {
     pub camera: OrbitCamera,
     pub toolbar: Toolbar,
     pub handles: Handles,
     /// Says what's picked, and takes the handles' edits.
     pub link: InspectorLink,
-    /// The view's viewpoint while it's the editor's camera, which the handles are hit against.
+    /// The view's viewpoint while the view is the editor's camera. The handles are hit against it.
     pub shown: Option<Viewpoint>,
-    /// Where the last press off the handles asked to pick, in the main window's pixels, until the
-    /// layer asks, keeping the ticket in `asked`; and whether Ctrl (Cmd on macOS) or Shift was
-    /// held, which toggles what it finds in what's picked rather than picking it alone.
+    /// Where the last press off the handles asked to pick, in the main window's pixels, and whether
+    /// Ctrl (Cmd on macOS) or Shift was held.
+    ///
+    /// It's set until the layer asks for the pick and keeps the ticket in `asked`. Ctrl or Shift
+    /// toggles what the pick finds in what's picked, instead of picking only that.
     pub picking: Option<([f64; 2], bool)>,
     /// Where the last Probe press asked to probe, in the main window's pixels, until the layer
     /// asks.
     pub probing: Option<[f64; 2]>,
     /// The latest pick's ticket, until its answer comes back for the Inspector to pick
-    /// ([`answer`]), and whether it toggles. A later press's replaces it. A grab of a handle drops
-    /// it, so it picks nothing under the drag.
+    /// ([`answer`]).
+    ///
+    /// `toggles` says whether the pick toggles. A later press's ticket replaces it. A grab of a
+    /// handle drops it, so it picks nothing under the drag.
     pub asked: Option<T>,
     pub toggles: bool,
-    /// What's under the cursor, from picks asked there while it's over the view, named at the
-    /// view's bottom left.
+    /// What's under the cursor, from picks asked there while the cursor is over the view. It's
+    /// named at the view's bottom left.
     pub hover: Hover<T, F>,
 }
 
@@ -72,16 +79,18 @@ impl<T, F> ViewTools<T, F> {
         self.camera.settle(plane.normal());
     }
 
-    /// Does what `event` does, with `reading`, `picked` the active pick and `along` the others a
-    /// drag moves, in this order. `Break` for what the handles, F or the camera took.
+    /// Does what `event` does, with `reading`, trying the takers below in this order.
+    ///
+    /// `picked` is the active pick, and `along` the other picks a drag moves. Returns `Break` for
+    /// what the handles, F or the camera took.
     ///
     /// 1. The handles ([`Handles::event`](crate::handles::Handles::event)). Their sets go through
-    ///    the link, and a drag's edit seals as it ends, or as the pick, the world or the
-    ///    Inspector's steps change. A press off them asks for a pick, which Ctrl (Cmd on macOS) or
-    ///    Shift toggles in what's picked.
+    ///    the link. A drag's edit seals when the drag ends, or when the pick, the world or the
+    ///    Inspector's steps change. A press off the handles asks for a pick. Ctrl (Cmd on macOS)
+    ///    or Shift makes the pick toggle in what's picked.
     /// 2. The tool keys ([`choose_tool`](Self::choose_tool)).
     /// 3. F, which frames what's picked ([`frame`](Self::frame)).
-    /// 4. The camera. The view goes back to it as it takes a press, the wheel or Home.
+    /// 4. The camera. The view goes back to the camera when it takes a press, the wheel or Home.
     pub fn take(
         &mut self,
         event: &Event<'_>,
@@ -102,8 +111,8 @@ impl<T, F> ViewTools<T, F> {
             easing: self.camera.eases(),
         };
         match self.handles.event(event, reading, &aim) {
-            // The drag drops a pick asked for before it, whose answer would pick something else
-            // under it.
+            // The drag drops a pick asked for before it. That pick's answer would pick something
+            // else under the drag.
             Reply::Take => {
                 self.asked = None;
                 return ControlFlow::Break(());
@@ -115,9 +124,9 @@ impl<T, F> ViewTools<T, F> {
                 }
             }
             Reply::Seal => self.link.seal(),
-            // For the layer, which asks for picks, to ask.
+            // Kept for the layer to ask, because the layer asks for picks.
             Reply::Pick(at) => self.picking = Some((at, reading.command || reading.shift)),
-            // As a pick's, and the camera doesn't take it.
+            // Kept like a pick's spot, and the camera doesn't take the press.
             Reply::Probe(at) => {
                 self.probing = Some(at);
                 return ControlFlow::Break(());
@@ -132,7 +141,7 @@ impl<T, F> ViewTools<T, F> {
             return ControlFlow::Break(());
         }
         let handled = self.camera.event(event, reading.screen, self.toolbar.tool);
-        // What the editor's camera takes moves it, from where it was: the view goes back to it.
+        // What the editor's camera takes moves it from where it was, so the view goes back to it.
         if handled.is_break() {
             self.toolbar.world_camera = false;
         }
@@ -140,9 +149,14 @@ impl<T, F> ViewTools<T, F> {
     }
 
     /// Has Q, W, E or R pick Select, Move, Rotate or Scale, and X flip Move's and Rotate's space
-    /// ([`SHORTCUTS`]), for a press, not a repeat. Not with `command` held, Ctrl or Cmd on macOS, a
-    /// shortcut's; nor through the game's camera, which shows no handles; nor while the editor's
-    /// camera flies, as its keys steer it; nor during a drag of the handles.
+    /// ([`SHORTCUTS`]).
+    ///
+    /// Only a press counts, not a repeat. The keys do nothing:
+    ///
+    /// - With `command` held (Ctrl, or Cmd on macOS), because that's a shortcut's.
+    /// - Through the game's camera, which shows no handles.
+    /// - While the editor's camera flies, because its keys steer it.
+    /// - During a drag of the handles.
     pub fn choose_tool(&mut self, event: &Event<'_>, command: bool) {
         let Event::Key {
             key,
@@ -166,12 +180,14 @@ impl<T, F> ViewTools<T, F> {
         }
     }
 
-    /// Eases the editor's camera to what's picked, `picked` the active one, the view going back to
-    /// it, as F and the Entities panel ask. It frames ([`OrbitCamera::frame_sphere`]) a sphere
-    /// round the spheres each picked entity and its descendants draw, and the origins of those that
-    /// draw nothing, as the game last read them. Where that's a point, as for one entity that draws
-    /// nothing, it frames that ([`OrbitCamera::frame`]). The active one alone until the others'
-    /// reads come ([`InspectorLink::along`]).
+    /// Eases the editor's camera to what's picked, and the view goes back to the editor's camera.
+    ///
+    /// F and the Entities panel ask for this. `picked` is the active pick. It frames
+    /// ([`OrbitCamera::frame_sphere`]) a sphere round the spheres each picked entity and its
+    /// descendants draw, and round the origins of those that draw nothing, as the game last read
+    /// them. Where that sphere is a point, as for one entity that draws nothing, it frames the
+    /// point ([`OrbitCamera::frame`]). It frames only the active pick until the others' reads come
+    /// ([`InspectorLink::along`]).
     pub fn frame(&mut self, picked: &Picked) {
         let placed =
             (self.link.along()).unwrap_or_else(|| self.link.placed().into_iter().collect());
@@ -184,8 +200,10 @@ impl<T, F> ViewTools<T, F> {
         self.frame_bounds(picked, spheres.reduce(enclosing));
     }
 
-    /// Frames `picked` by `bounds`, a sphere's center and radius: by the sphere where it has a
-    /// radius; else at its center, or with none at the pick's origin, from the camera's distance.
+    /// Frames `picked` by `bounds`, a sphere's center and radius.
+    ///
+    /// It frames the sphere where it has a radius. Otherwise it frames the sphere's center, or the
+    /// pick's origin without `bounds`, from the camera's distance.
     fn frame_bounds(&mut self, picked: &Picked, bounds: Option<(DVec3, f32)>) {
         let origin = (picked.parent.matrix).transform_point3(picked.local.translation);
         match bounds {
@@ -196,8 +214,10 @@ impl<T, F> ViewTools<T, F> {
         self.toolbar.world_camera = false;
     }
 
-    /// Ends a drag of the handles, sealing its edit, as the pick changes or dies, the world is
-    /// another, the Inspector undoes or redoes, or the view goes to the game's camera.
+    /// Ends a drag of the handles and seals its edit.
+    ///
+    /// A drag ends when the pick changes or dies, the world is another, the Inspector undoes or
+    /// redoes, or the view goes to the game's camera.
     pub fn hold(&mut self, picked: Option<&Picked>) {
         let ended = self.handles.hold(picked);
         let left = self.toolbar.world_camera && self.handles.end();
@@ -206,10 +226,12 @@ impl<T, F> ViewTools<T, F> {
         }
     }
 
-    /// Paints the handles over `picked` on the view's own layer, as `sight` sees them, while it's
-    /// the editor's camera. Lights the one a press would grab, except while the camera drags or
-    /// eases, or with `alt`, which orbits. Over them, at the view's bottom left, `name`, what's
-    /// under the cursor, while the cursor's over the view.
+    /// Paints the handles over `picked` on the view's own layer, as `sight` sees them, while the
+    /// view is the editor's camera.
+    ///
+    /// It lights the handle a press would grab, except while the camera drags or eases, or with
+    /// `alt`, which orbits. Over the handles, at the view's bottom left, it paints `name`, what's
+    /// under the cursor, while the cursor is over the view.
     pub fn paint(
         &self,
         ui: &Ui<'_>,
@@ -238,10 +260,11 @@ impl<T, F> ViewTools<T, F> {
         }
     }
 
-    /// Shows the toolbar, and while the view is the editor's camera, the gizmo, naming the side the
-    /// camera looks squarely from ([`grid::square`]); `view` is the view's place in the main
-    /// window. Then has the cursor over the view say what the left button does, and during a drag,
-    /// what it does, wherever the cursor is.
+    /// Shows the toolbar, and the gizmo while the view is the editor's camera.
+    ///
+    /// The gizmo names the side the camera looks squarely from ([`grid::square`]). `view` is the
+    /// view's place in the main window. Then the cursor over the view shows what the left button
+    /// does. During a drag, the cursor shows what the drag does, wherever the cursor is.
     pub fn overlay(&mut self, ui: &mut Ui<'_>, view: Option<Viewport>) {
         let Self {
             camera, toolbar, ..
@@ -281,9 +304,11 @@ impl<T, F> ViewTools<T, F> {
     }
 }
 
-/// What the editor reads of the window with an event, the game's view at `view`, in the main
-/// window's pixels: the scale; Alt; the command key as egui's shortcuts take it, Ctrl or Cmd on
-/// macOS; Shift; and the cursor.
+/// What the editor reads of the window with an event, with the game's view at `view` in the main
+/// window's pixels.
+///
+/// It reads the scale, Alt, the command key, Shift and the cursor. The command key is the one
+/// egui's shortcuts take: Ctrl, or Cmd on macOS.
 pub fn reading(cx: &Context, view: Option<Viewport>) -> Reading {
     let input = cx.input();
     let command = if cfg!(target_os = "macos") {
@@ -304,8 +329,8 @@ pub fn reading(cx: &Context, view: Option<Viewport>) -> Reading {
     }
 }
 
-/// A sphere round spheres `a` and `b`, each a center and a radius: the smallest, the larger of them
-/// where it holds the other.
+/// The smallest sphere round spheres `a` and `b`, each a center and a radius.
+/// Where the larger of them holds the other, it's the larger.
 fn enclosing(a: (DVec3, f32), b: (DVec3, f32)) -> (DVec3, f32) {
     let ((a, r), (b, s)) = (a, b);
     let (r, s) = (f64::from(r), f64::from(s));
@@ -320,8 +345,8 @@ fn enclosing(a: (DVec3, f32), b: (DVec3, f32)) -> (DVec3, f32) {
     (a + (b - a) * ((radius - r) / apart), radius as f32)
 }
 
-/// Whether `event` is a press of F ([`SHORTCUTS`]), not a repeat, without `command`, which a
-/// shortcut's has. Other editors frame a selection so.
+/// Whether `event` is a press of F ([`SHORTCUTS`]), not a repeat, without `command`.
+/// A press with `command` is a shortcut's. Other editors frame a selection with F too.
 fn frames(event: &Event<'_>, command: bool) -> bool {
     let Event::Key {
         key,
@@ -340,10 +365,12 @@ pub fn alt_down(input: &Input) -> bool {
     input.key_down(Key::AltLeft) || input.key_down(Key::AltRight)
 }
 
-/// What the picks' `answers`, each a ticket and what the view showed there, have the Inspector
-/// pick. Once `asked`, the latest pick, has its answer, it's forgotten, and what it found is
-/// picked, or nothing, which unpicks, as for an entity no longer alive. `None` while it waits.
-/// Answers to picks a later press superseded pick nothing.
+/// What the picks' `answers` have the Inspector pick.
+///
+/// Each answer is a ticket and what the view showed there. `asked` is the latest pick. Once it has
+/// its answer, it's forgotten, and what it found is picked. If it found nothing, the Inspector
+/// unpicks, as for an entity no longer alive. Returns `None` while the pick waits. Answers to picks
+/// a later press superseded pick nothing.
 pub fn answer<T: Copy + PartialEq, F: Clone>(
     asked: &mut Option<T>,
     answers: &[(T, Option<F>)],
@@ -354,16 +381,21 @@ pub fn answer<T: Copy + PartialEq, F: Clone>(
     Some(found.clone())
 }
 
-/// What's under the cursor, from the answers to picks asked there while it's over the view; a
-/// pick's ticket is a `T`, what it finds an `F`. The view's bottom left names what the latest
-/// answer found, a few frames behind the cursor.
+/// What's under the cursor, from the answers to picks asked there while the cursor is over the
+/// view.
+///
+/// A pick's ticket is a `T`, and what it finds is an `F`. The view's bottom left names what the
+/// latest answer found, a few frames behind the cursor.
 pub struct Hover<T, F> {
-    /// The ticket of the first pick asked since the cursor last came over the view, while it's over
-    /// it: the answers to picks asked before it found what was under the cursor before it left.
+    /// The ticket of the first pick asked since the cursor last came over the view, while the
+    /// cursor is over it. Picks asked before this one found what was under the cursor before it
+    /// left.
     since: Option<T>,
     /// The latest answer to a pick asked since then: its ticket, and what it found under the
-    /// cursor, if anything. Answers can come back out of the order their picks were asked in, as
-    /// one outside the view, answered sooner, does before one inside it asked earlier.
+    /// cursor, if anything.
+    ///
+    /// Answers can come back out of the order their picks were asked in. A pick outside the view is
+    /// answered sooner, so its answer can come before that of a pick inside the view asked earlier.
     latest: Option<(T, Option<F>)>,
 }
 
@@ -377,9 +409,11 @@ impl<T, F> Default for Hover<T, F> {
 }
 
 impl<T: Copy + Ord, F: Clone> Hover<T, F> {
-    /// Takes the `answers` that came back with the frame, the cursor `over` the view or not. Over
-    /// it, an answer to a pick asked since it came over, later than the latest, becomes the latest:
-    /// a press's too, since a press off the handles asks at the cursor as well. Off it, the picks
+    /// Takes the `answers` that came back with the frame, with the cursor `over` the view or not.
+    ///
+    /// While the cursor is over the view, an answer becomes the latest if its pick was asked since
+    /// the cursor came over and is later than the latest. A press's answer counts too, because a
+    /// press off the handles also asks at the cursor. While the cursor is off the view, the picks
     /// and their answers are forgotten.
     pub fn see(&mut self, over: bool, answers: &[(T, Option<F>)]) {
         let Some(since) = self.since.filter(|_| over) else {
@@ -424,13 +458,13 @@ mod tests {
     /// The view's tools as a test has them, with the engine's picks.
     type Tools = ViewTools<Pick, EntityId>;
 
-    /// The tools, linked to an Inspector of their own, the toolbar as it starts.
+    /// The tools, linked to an Inspector of their own, with the toolbar as it starts.
     fn fresh() -> Tools {
         ViewTools::new(Inspector::default().link(), Toolbar::default())
     }
 
-    /// On Move's X arrow, as the editor's camera starts, for an entity at the origin: 105 of its
-    /// 150 pixels, 70 points, right of the middle.
+    /// A pixel on Move's X arrow, for an entity at the origin, as the editor's camera starts.
+    /// It's 105 of the arrow's 150 pixels, 70 points, right of the middle.
     const ON_X: [f64; 2] = [605.0, 350.0];
 
     /// An entity at the origin, unturned, at its own size, as the Inspector has picked it.
@@ -472,8 +506,9 @@ mod tests {
         tools
     }
 
-    /// A drag of a handle sets one field of the pick through the link, only the latest value
-    /// between the Inspector's passes, and seals the edit as it ends. The camera sees the moves.
+    /// A drag of a handle sets one field of the pick through the link, and seals the edit when it
+    /// ends. Only the latest value between the Inspector's passes is set. The camera sees the
+    /// moves.
     #[test]
     fn a_drag_of_a_handle_sets_one_field_of_the_pick_and_seals() {
         let mut tools = dragging();
@@ -543,8 +578,9 @@ mod tests {
         assert_eq!(tools.picking, None);
     }
 
-    /// F frames the pick at its origin, as it has no sphere, turning the view to the editor's
-    /// camera. Not without a pick, as it repeats, with Ctrl held, or during a drag of the handles.
+    /// F frames the pick at its origin, because it has no sphere, and turns the view to the
+    /// editor's camera. F does nothing without a pick, when it repeats, with Ctrl held, or during a
+    /// drag of the handles.
     #[test]
     fn f_frames_the_pick_turning_the_view_to_the_editors_camera() {
         let f = |repeat| Event::Key {
@@ -587,7 +623,7 @@ mod tests {
     }
 
     /// A press off the handles with Ctrl or Shift held asks for a pick that toggles what it finds
-    /// in what's picked; without them, for one that picks it alone.
+    /// in what's picked. Without them, it asks for a pick that picks only what it finds.
     #[test]
     fn a_press_with_ctrl_or_shift_asks_for_a_pick_that_toggles() {
         let off = [200.0, 500.0];
@@ -613,8 +649,10 @@ mod tests {
         }
     }
 
-    /// The sphere round several picks holds each one's: the smallest round two apart, the larger
-    /// where it holds the other, and of two points the one round both.
+    /// The sphere round several picks holds each pick's sphere.
+    ///
+    /// For two spheres apart, it's the smallest sphere round both. Where the larger holds the
+    /// other, it's the larger. For two points, it's the sphere round both.
     #[test]
     fn the_sphere_round_two_holds_both() {
         let (center, radius) = enclosing((DVec3::ZERO, 1.0), (DVec3::new(4.0, 0.0, 0.0), 1.0));
@@ -634,8 +672,8 @@ mod tests {
     }
 
     /// Framing a pick the game gave a sphere for centers the sphere, from far enough back to fill
-    /// the view, and turns the view to the editor's camera. One without a sphere is framed at its
-    /// origin.
+    /// the view, and turns the view to the editor's camera. A pick without a sphere is framed at
+    /// its origin.
     #[test]
     fn framing_a_pick_with_a_sphere_looks_at_the_sphere() {
         let placed = at_the_origin().expect("picked");
@@ -662,8 +700,9 @@ mod tests {
         assert_eq!(at_origin.projection, framed.projection, "as far back");
     }
 
-    /// Q, W, E and R pick their tools as they're pressed: not as they repeat, with Ctrl held,
-    /// through the game's camera, while the editor's camera flies, or during a drag of the handles.
+    /// Q, W, E and R pick their tools when they're pressed.
+    /// They don't when they repeat, with Ctrl held, through the game's camera, while the editor's
+    /// camera flies, or during a drag of the handles.
     #[test]
     fn q_w_e_and_r_pick_the_tools() {
         let mut tools = fresh();
@@ -709,8 +748,8 @@ mod tests {
         assert_eq!(tools.toolbar.tool, Tool::Scale, "let go");
     }
 
-    /// X flips Local and World as it's pressed, with the same exceptions as the tools' keys; it
-    /// starts Local.
+    /// X flips Local and World when it's pressed, with the same exceptions as the tools' keys. The
+    /// space starts Local.
     #[test]
     fn x_flips_the_handles_space() {
         let mut tools = fresh();
@@ -753,9 +792,11 @@ mod tests {
     }
 
     /// For an entity turned 45° about Z, a press where the unturned entity's X arrow is grabs
-    /// Move's X arrow in World, which drags along the world's X. In Local it grabs nothing, the
-    /// arrow being turned off it. Through the tools as the editor feeds them, which go by the
-    /// toolbar's space.
+    /// Move's X arrow in World.
+    ///
+    /// The arrow drags along the world's X. In Local the press grabs nothing, because the arrow is
+    /// turned off it. The test goes through the tools as the editor feeds them, and the tools go by
+    /// the toolbar's space.
     #[test]
     fn the_toolbars_space_sets_the_axes_the_handles_go_along() {
         let mut turned = at_the_origin().expect("picked");
@@ -795,9 +836,11 @@ mod tests {
     }
 
     /// A left press off the handles asks for a pick at the cursor with Select, Move, Rotate and
-    /// Scale, through the game's camera too, which it keeps. Not with Alt, which orbits, with Pan
-    /// or Orbit, or with nothing under it to pick, as a press on a handle has. A grab of a handle
-    /// drops the pick asked before it.
+    /// Scale.
+    ///
+    /// It asks through the game's camera too, and keeps that camera. It asks for no pick with Alt,
+    /// which orbits, with Pan or Orbit, or with nothing under it to pick, as a press on a handle
+    /// has. A grab of a handle drops the pick asked before it.
     #[test]
     fn a_press_off_the_handles_asks_for_a_pick() {
         let off = [200.0, 500.0];
@@ -866,9 +909,11 @@ mod tests {
     }
 
     /// What's under the cursor is what the latest answer found, of picks asked since the cursor
-    /// came over the view: nothing until one comes back, or where it found nothing. An answer that
-    /// comes after a later one's says nothing. Off the view, nothing is under it; back over it,
-    /// earlier picks' answers say nothing.
+    /// came over the view.
+    ///
+    /// Nothing is under it until an answer comes back, or where the answer found nothing. An answer
+    /// that comes after a later pick's answer says nothing. Off the view, nothing is under the
+    /// cursor. Back over the view, earlier picks' answers say nothing.
     #[test]
     fn the_latest_pick_since_the_cursor_came_over_the_view_finds_whats_under_it() {
         let [a, b]: [EntityId; 2] =

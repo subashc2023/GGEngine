@@ -26,16 +26,19 @@ pub(super) struct Fields<'a> {
     pub(super) edits: &'a mut Vec<Edit>,
     /// The sets of the entity's fields that wait for a tick, in the order they were made.
     pub(super) waiting: &'a [Edit],
-    /// The component's own fields, by name, that differ from the instance's `prefab`: marked, and
-    /// reverted from the label's context menu (into `operations`). None if no instance.
+    /// The component's own fields, by name, that differ from the instance's `prefab`.
+    ///
+    /// They are marked, and reverted from the label's context menu (into `operations`). None if
+    /// the entity is no instance.
     pub(super) overridden: &'a [String],
     pub(super) prefab: &'a str,
     pub(super) operations: &'a mut Vec<Command>,
 }
 
-/// What's drawn at a path: its type, its field's hints (inherited by parts and elements), and its
-/// default if any, by reference so a frame clones none: the container's default narrowed to it,
-/// else its field's own.
+/// What's drawn at a path: its type, its field's hints, and its default if any.
+///
+/// Parts and elements inherit the field's hints. The default is the container's default narrowed
+/// to the path, else the field's own. All are held by reference, so a frame clones none.
 #[derive(Clone, Copy)]
 pub(super) struct Slot<'s> {
     pub(super) ty: &'s Type,
@@ -44,8 +47,9 @@ pub(super) struct Slot<'s> {
 }
 
 impl<'s> Slot<'s> {
-    /// Where `field` is drawn; its default is the one named in `defaults` (the container's), else
-    /// its own.
+    /// Where `field` is drawn.
+    ///
+    /// Its default is the one named in `defaults` (the container's), else its own.
     fn of(field: &'s Field, defaults: &'s [(Ident, Value)]) -> Self {
         let given = defaults.iter().find(|(name, _)| *name == field.name);
         Self {
@@ -56,8 +60,10 @@ impl<'s> Slot<'s> {
     }
 }
 
-/// Each axis of a vector or a rotation's angles: its path name, its button's label, and the
-/// button's RGB color, then hovered. Hazel's colors, grays for `w`.
+/// Each axis of a vector or a rotation's angles.
+///
+/// Each holds its path name, its button's label, the button's RGB color, and the button's hovered
+/// RGB color. The colors are Hazel's, with grays for `w`.
 pub(super) const AXES: [(&str, &str, [u8; 3], [u8; 3]); 4] = [
     ("x", "X", [204, 25, 38], [230, 51, 51]),
     ("y", "Y", [51, 179, 51], [77, 204, 77]),
@@ -66,17 +72,18 @@ pub(super) const AXES: [(&str, &str, [u8; 3], [u8; 3]); 4] = [
 ];
 
 impl Fields<'_> {
-    /// Draws `value`, the field at `path`, as `slot` says. Returns its new value if a widget
-    /// changed it and it's set `whole` (inside an option or enum); otherwise parts set themselves
-    /// at their own paths.
+    /// Draws `value`, the field at `path`, as `slot` says.
+    ///
+    /// Returns the new value if a widget changed it and it's set `whole` (inside an option or
+    /// enum). Otherwise parts set themselves at their own paths.
     ///
     /// - A field is set only when its widget says it changed, never by comparing values.
-    /// - A field with a set waiting for a tick is drawn as the last such set will make it, so its
-    ///   widget, which keeps its shown state between frames, goes on from there.
-    /// - A vector is drawn as the sets of it and of its components will make it, in order, since
+    /// - A field with a set waiting for a tick is drawn as the last such set will make it. Its
+    ///   widget keeps its shown state between frames, so it goes on from there.
+    /// - A vector is drawn as the sets of it and of its components will make it, in order, because
     ///   recordings hold sets of it whole.
-    /// - Other than a vector, a field is set at its own path or whole with its container, never
-    ///   both, so their sets never wait together.
+    /// - Any field other than a vector is set either at its own path or whole with its container,
+    ///   never both. So their sets never wait together.
     pub(super) fn value(
         &mut self,
         ui: &mut egui::Ui,
@@ -87,7 +94,7 @@ impl Fields<'_> {
     ) -> Option<Value> {
         let (waiting, component) = (self.waiting, self.component);
         let sets = waiting.iter().filter(|set| set.component == component);
-        // By the type, so that a struct's field named `x` isn't taken for a component.
+        // Checked by the type, so a struct's field named `x` isn't mistaken for a component.
         if !matches!(slot.ty, Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3) {
             let set = sets.rev().find(|set| set.path == path);
             let value = set.map_or(value, |set| &set.value);
@@ -128,7 +135,7 @@ impl Fields<'_> {
                             _ => &[],
                         };
                         let changed = match fields.as_slice() {
-                            // A tuple struct's only field needs no label: it would say `0`.
+                            // A tuple struct's only field needs no label, which would say `0`.
                             [field] if *tuple => {
                                 self.only_field(ui, field, given, defaults, path, whole)
                             }
@@ -231,7 +238,8 @@ impl Fields<'_> {
                 Some(Value::Vec4(Vec4::from(v.map(|x| x as f32))))
             }
             (Type::Quat, &Value::Quat(q)) => self.rotation(ui, slot, q, path),
-            // By the type, as another process's world keeps them otherwise than its own.
+            // Matched by the type, because another process's world keeps these values differently
+            // from its own.
             (Type::Entity, value) => {
                 ui.label(self.world.entity_label(value));
                 None
@@ -244,9 +252,10 @@ impl Fields<'_> {
         }
     }
 
-    /// Draws `given`, the values of `fields` at `path`, a row each, the doc on the name. Defaults
-    /// are from `defaults` (the container's), else the field's own. Returns the values with
-    /// changes if set `whole`; else each changed field is set at its own path.
+    /// Draws `given`, the values of `fields` at `path`, a row each, with the doc on the name.
+    ///
+    /// Defaults are from `defaults` (the container's), else the field's own. If set `whole`,
+    /// returns the values with changes. Otherwise each changed field is set at its own path.
     fn fields(
         &mut self,
         ui: &mut egui::Ui,
@@ -287,8 +296,10 @@ impl Fields<'_> {
         changed
     }
 
-    /// Draws the label of `field` at `path`, which differs from the prefab's: strong, marked, a
-    /// hover saying so above the doc, and a context menu whose Revert to Prefab sets it back.
+    /// Draws the label of `field` at `path`, which differs from the prefab's.
+    ///
+    /// The label is strong and marked. Its hover says the field differs, above the doc. Its context
+    /// menu's Revert to Prefab sets the field back.
     fn overridden_label(&mut self, ui: &mut egui::Ui, field: &Field, path: &str) {
         let text = egui::RichText::new(field.name.as_ref()).strong();
         let label = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
@@ -308,8 +319,10 @@ impl Fields<'_> {
         });
     }
 
-    /// Like [`fields`](Self::fields) for a tuple struct's only field, with no label (it would say
-    /// `0`) and in its own group, so a refusal goes under it, not into a grid row.
+    /// Like [`fields`](Self::fields) for a tuple struct's only field.
+    ///
+    /// It has no label, which would say `0`. It sits in its own group, so a refusal goes under it,
+    /// not into a grid row.
     fn only_field(
         &mut self,
         ui: &mut egui::Ui,
@@ -337,8 +350,9 @@ impl Fields<'_> {
         }
     }
 
-    /// Like [`fields`](Self::fields) for `items`, the elements at `path` of a list or array, each
-    /// as `item` says but with its default from `defaults` by index, if any.
+    /// Like [`fields`](Self::fields) for `items`, the elements at `path` of a list or array.
+    ///
+    /// Each is drawn as `item` says, except its default comes from `defaults` by index, if any.
     fn elements(
         &mut self,
         ui: &mut egui::Ui,
@@ -374,7 +388,7 @@ impl Fields<'_> {
         changed.map(Value::List)
     }
 
-    /// A choice among an enum's unit variants `names`; `picked` is the current one.
+    /// A choice among an enum's unit variants `names`. `picked` is the current one.
     fn choice<'n>(
         &self,
         ui: &mut egui::Ui,
@@ -399,13 +413,15 @@ impl Fields<'_> {
             .then(|| Value::Variant(chosen, Vec::new()))
     }
 
-    /// A choice among an enum's variants at `path`; `name` is the current one, with fields
-    /// `given`. Returns the one picked, made by [`switched`](Self::switched). A variant that can't
-    /// be switched to is disabled, saying why on hover.
+    /// A choice among an enum's variants at `path`.
     ///
-    /// Each variant's last fields are kept as drawn (as a waiting set makes them), under an id of
-    /// the component's field, not the entity's, so the store doesn't grow as entities are picked.
-    /// They're the entity's, and go as another is drawn.
+    /// `name` is the current variant, with fields `given`. Returns the variant picked, made by
+    /// [`switched`](Self::switched). A variant that can't be switched to is disabled, saying why on
+    /// hover.
+    ///
+    /// Each variant's last fields are kept as drawn, as a waiting set makes them. They're kept
+    /// under an id of the component's field, not the entity's, so the store doesn't grow as
+    /// entities are picked. They belong to the entity, and go as another entity is drawn.
     fn variant(
         &self,
         ui: &mut egui::Ui,
@@ -418,7 +434,7 @@ impl Fields<'_> {
         type Kept = (EntityId, Vec<(Ident, Vec<(Ident, Value)>)>);
         let id = egui::Id::unique(("inspector variants", self.component, path));
         let entity = self.entity;
-        // Written only as they differ, so that a frame clones nothing.
+        // Written only when they differ, so a frame clones nothing.
         ui.data_mut(|data| {
             let kept = data.get_temp_mut_or_insert_with(id, || -> Kept { (entity, Vec::new()) });
             if kept.0 != entity {
@@ -434,7 +450,7 @@ impl Fields<'_> {
         egui::ComboBox::from_id_salt(("variant", self.component, path))
             .selected_text(name.as_ref())
             .show_ui(ui, |ui| {
-                // Read only while it's open.
+                // Read only while the choice is open.
                 let kept = ui.data(|data| data.get_temp::<Kept>(id));
                 let kept = kept.map_or_else(Vec::new, |(_, kept)| kept);
                 for variant in variants {
@@ -459,9 +475,13 @@ impl Fields<'_> {
         picked
     }
 
-    /// `variant` as a switch makes it: with its last fields on the entity (`kept`); else
-    /// `default`, if of that variant; else its fields' defaults. Fails, saying why, if its default
-    /// fails or it holds what's opaque, which reflection can't make, so a set would be refused.
+    /// `variant` as a switch makes it.
+    ///
+    /// It takes its last fields on the entity (`kept`). Else it takes `default`, if of that
+    /// variant. Else it takes its fields' defaults.
+    ///
+    /// Fails, saying why, if its default fails or it holds what's opaque. Reflection can't make
+    /// what's opaque, so a set would be refused.
     fn switched(
         &self,
         variant: &Variant,
@@ -482,14 +502,18 @@ impl Fields<'_> {
         makeable(made)
     }
 
-    /// An option `given` at `path`, holding `inner` when on: a `Some`/`None` checkbox and, while
-    /// on, what it holds, set whole with it.
+    /// An option `given` at `path`, holding `inner` when on.
     ///
-    /// Turned on, it holds what it last held for the entity (kept like
-    /// [`variant`](Self::variant)'s fields); else its default's, if on; else `inner`'s default
-    /// under the hints. One that can't be turned on (no default inside, as a texture, or opaque)
-    /// has its checkbox disabled, saying why on hover. What it would hold is made each frame it's
-    /// off, to know.
+    /// It draws a `Some`/`None` checkbox and, while on, what it holds. What it holds is set whole
+    /// with it.
+    ///
+    /// Turned on, it holds what it last held for the entity, kept like
+    /// [`variant`](Self::variant)'s fields. Else it holds its default's inside, if that is on.
+    /// Else it holds `inner`'s default under the hints.
+    ///
+    /// An option that can't be turned on has its checkbox disabled, saying why on hover. That is
+    /// one with no default inside, such as a texture, or one that holds what's opaque. What it
+    /// would hold is made each frame it's off, to know whether it can be turned on.
     fn option(
         &mut self,
         ui: &mut egui::Ui,
@@ -517,7 +541,7 @@ impl Fields<'_> {
                 }
             };
         };
-        // Written only as it differs, so that a frame clones nothing while it's on.
+        // Written only when it differs, so a frame clones nothing while the option is on.
         ui.data_mut(|data| {
             let kept = data.get_temp_mut_or_insert_with(id, || -> Kept { (entity, value.clone()) });
             if kept.0 != entity || kept.1 != *value {
@@ -533,16 +557,16 @@ impl Fields<'_> {
             meta: slot.meta,
             default,
         };
-        // In a vertical, which starts at the top of a grid's row: a grid centers a horizontal as if
-        // a line high, which put taller content (a struct's fields) half a row down, over the
-        // rows below.
+        // In a vertical, because a vertical starts at the top of a grid's row. A grid centers a
+        // horizontal as if it were a line high. That put taller content, such as a struct's
+        // fields, half a row down, over the rows below.
         let new = ui.vertical(|ui| {
             let new = ui.horizontal(|ui| {
                 let mut on = true;
                 if ui.checkbox(&mut on, "Some").changed() {
                     return Some(Value::Option(None));
                 }
-                // As it's given: a set waiting at its path is the option's, which drew it.
+                // Drawn as given, because a set waiting at its path is the option's, which drew it.
                 let held = self.draw(ui, inside, value, path, true)?;
                 Some(Value::Option(Some(Box::new(held))))
             });
@@ -551,8 +575,10 @@ impl Fields<'_> {
         new.inner
     }
 
-    /// What an option holds when turned on ([`option`](Self::option)): `kept`; else its default's
-    /// inside, if on; else `inner`'s default. Fails like [`switched`](Self::switched).
+    /// What an option holds when turned on ([`option`](Self::option)).
+    ///
+    /// It is `kept`, else its default's inside if that is on, else `inner`'s default. Fails like
+    /// [`switched`](Self::switched).
     fn turned_on(
         &self,
         slot: Slot<'_>,
@@ -567,14 +593,15 @@ impl Fields<'_> {
         makeable(made)
     }
 
-    /// A rotation as angles about x, y and z, in degrees, applied z first, each with a button that
-    /// sets it to the default rotation's angle at `slot`. Set whole.
+    /// A rotation as angles about x, y and z, in degrees, applied z first. Set whole.
     ///
-    /// The angles are kept with the rotation they made, so typed ones stay rather than jump to the
-    /// same rotation's other angles, while it stays within float noise of it: a system
-    /// renormalizing it each tick changes its last bits, which would reset the text being typed.
-    /// They're kept under an id of the component's field, not the entity's, so the store doesn't
-    /// grow as entities are picked.
+    /// Each angle has a button that sets it to the default rotation's angle at `slot`.
+    ///
+    /// The angles are kept with the rotation they made. So typed angles stay, instead of jumping
+    /// to the same rotation's other angles, while the rotation stays within float noise of that
+    /// one. A system renormalizing the rotation each tick changes its last bits, which would
+    /// reset the text being typed. They're kept under an id of the component's
+    /// field, not the entity's, so the store doesn't grow as entities are picked.
     fn rotation(&self, ui: &mut egui::Ui, slot: Slot<'_>, q: Quat, path: &str) -> Option<Value> {
         type Kept = (Quat, [f32; 3]);
         let id = egui::Id::unique(("inspector rotation", self.component, path));
@@ -583,8 +610,8 @@ impl Fields<'_> {
             Some((kept, angles)) if same_rotation(kept, q) => angles,
             _ => {
                 let angles = angles_of(q);
-                // Text, as NaN is: a drag over NaN would change it every frame. A rotation that
-                // isn't finite has NaN angles.
+                // Shown as text, like NaN is, because a drag over NaN would change it every frame.
+                // A rotation that isn't finite has NaN angles.
                 if !angles.iter().all(|angle| angle.is_finite()) {
                     ui.label(q.to_string());
                     return None;
@@ -623,7 +650,8 @@ impl Fields<'_> {
     }
 
     /// Drags a vector's `components` at `path`, each with a button that sets it to the default's.
-    /// A changed one is set at its own path (`x`), unless set `whole`: then all are returned.
+    ///
+    /// A changed component is set at its own path (`x`). If set `whole`, all are returned instead.
     fn vector<const N: usize>(
         &mut self,
         ui: &mut egui::Ui,
@@ -667,8 +695,10 @@ impl Fields<'_> {
         changed.then_some(components)
     }
 
-    /// The default at `slot`: the one there, else its type's under the field's bounds, made on
-    /// request (a reset), so a frame makes none. `None`, logged, if its type has none.
+    /// The default at `slot`: the one there, else its type's under the field's bounds.
+    ///
+    /// The type's default is made on request (a reset), so a frame makes none. `None`, logged, if
+    /// the type has none.
     fn default_at<'s>(&self, slot: Slot<'s>, path: &str) -> Option<Cow<'s, Value>> {
         if let Some(default) = slot.default {
             return Some(Cow::Borrowed(default));
@@ -690,11 +720,12 @@ impl Fields<'_> {
 
     /// A linear color `rgba` (alpha not multiplied in) at `path`, with `alpha` mode.
     ///
-    /// Edited as `Hsva`, which keeps a transparent color (egui's unmultiplied RGBA button
-    /// multiplies alpha in and loses it). The `Hsva` is kept with the color it made, like a
-    /// rotation's angles, so a gray's hue stays as picked. What egui's popup returns untouched
-    /// isn't an edit: it round-trips the color through gamma each frame it's open, moving its
-    /// last bits.
+    /// Edited as `Hsva`, because `Hsva` keeps a transparent color. egui's unmultiplied RGBA button
+    /// multiplies alpha in and loses the color.
+    ///
+    /// The `Hsva` is kept with the color it made, like a rotation's angles, so a gray's hue stays
+    /// as picked. What egui's popup returns untouched isn't an edit. The popup round-trips the
+    /// color through gamma each frame it's open, moving its last bits.
     fn color(
         &self,
         ui: &mut egui::Ui,
@@ -720,7 +751,7 @@ impl Fields<'_> {
         let new = hsva.to_rgba_unmultiplied();
         let made = new.map(f32::to_bits);
         ui.data_mut(|data| data.insert_temp(id, (made, hsva)));
-        // A hue picked for a gray changes none of its color's bits: it's only kept.
+        // A hue picked for a gray changes none of its color's bits, so the hue is only kept.
         (made != bits).then_some(new)
     }
 
@@ -733,8 +764,9 @@ impl Fields<'_> {
         });
     }
 
-    /// Shows, a row each, why the field at `path` (and, for a vector, each component) last
-    /// refused a value.
+    /// Shows why the field at `path` last refused a value, a row each.
+    ///
+    /// For a vector, it also shows each component's refusals.
     pub(super) fn refusal(&self, ui: &mut egui::Ui, ty: &Type, path: &str) {
         let vector = matches!(ty, Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3);
         let refused = self.refusals.iter().filter(|refusal| {
@@ -749,8 +781,10 @@ impl Fields<'_> {
     }
 }
 
-/// Whether `a` and `b` are one rotation within float noise: 1e-6 in each component, about a
-/// ten-thousandth of a degree, below the three decimals shown. `q` and `-q` are one rotation.
+/// Whether `a` and `b` are one rotation within float noise.
+///
+/// The noise is 1e-6 in each component, about a ten-thousandth of a degree, below the three
+/// decimals shown. `q` and `-q` are one rotation.
 fn same_rotation(a: Quat, b: Quat) -> bool {
     let near = |b: Quat| (Vec4::from(a) - Vec4::from(b)).abs().max_element() < 1e-6;
     near(b) || near(-b)
@@ -788,8 +822,9 @@ fn int_range(bits: u8, signed: bool, meta: &Meta) -> (i128, i128) {
     (min, max.max(min))
 }
 
-/// Drags `n` within `range`, the field's bounds, at the speed they pick. A value outside them is
-/// shown as it is.
+/// Drags `n` within `range`, the field's bounds, at the speed the bounds pick.
+///
+/// A value outside the bounds is shown as it is.
 fn drag<N: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     n: &mut N,
@@ -809,10 +844,12 @@ fn drag<N: egui::emath::Numeric>(
     ui.add(drag).changed()
 }
 
-/// A number as egui shows one, with the fewest decimals in `decimals` that give it back, after a
-/// minus sign (U+2212) if negative, else a figure space (U+2007), which egui's parser skips. Both
-/// are as wide as an Inter digit, so digits hold still as the sign comes and goes. A negative
-/// number showing as zero has no sign, which would flicker as it crosses zero.
+/// A number as egui shows one, with the fewest decimals in `decimals` that give it back.
+///
+/// The number follows a minus sign (U+2212) if negative, else a figure space (U+2007), which
+/// egui's parser skips. Both are as wide as an Inter digit, so digits hold still as the sign comes
+/// and goes. A negative number showing as zero has no sign, because the sign would flicker as the
+/// number crosses zero.
 fn signed(n: f64, decimals: std::ops::RangeInclusive<usize>) -> String {
     let text = egui::emath::format_with_decimals_in_range(n.abs(), decimals);
     let zero = text.bytes().all(|byte| matches!(byte, b'0' | b'.'));
@@ -824,15 +861,18 @@ fn signed(n: f64, decimals: std::ops::RangeInclusive<usize>) -> String {
     format!("{sign}{text}")
 }
 
-/// The gap between a row's axes and the least padding of a number in its field, in points: half
-/// egui's spacing and a quarter of its padding, so the editor's Inspector is at first just wide
-/// enough for numbers such as −1.875, centered in their fields.
+/// The gap between a row's axes and the least padding of a number in its field, in points.
+///
+/// They are half egui's spacing and a quarter of its padding. So the editor's Inspector is at
+/// first just wide enough for numbers such as −1.875, centered in their fields.
 const AXIS_GAP: f32 = 4.0;
 const FIELD_PADDING: f32 = 2.0;
 
-/// Spaces `ui`, a row of `axes` axes (button and field), [`AXIS_GAP`] apart. Returns each field's
-/// width: the visible row from `ui`'s cursor shared equally, as Unity does, so a widening number
-/// doesn't push later fields; or egui's narrowest, running past the edge of a too-narrow row.
+/// Spaces `ui`, a row of `axes` axes (button and field), [`AXIS_GAP`] apart.
+///
+/// Returns each field's width. The visible row from `ui`'s cursor is shared equally, like Unity
+/// does, so a widening number doesn't push later fields. In a too-narrow row, the width is egui's
+/// narrowest, and the row runs past the edge.
 fn axes_row(ui: &mut egui::Ui, axes: usize) -> f32 {
     ui.spacing_mut().item_spacing.x = AXIS_GAP;
     let spacing = ui.spacing();
@@ -842,8 +882,10 @@ fn axes_row(ui: &mut egui::Ui, axes: usize) -> f32 {
     (axis - spacing.interact_size.y).max(spacing.interact_size.x)
 }
 
-/// Spaces `ui`, an axis of a row whose fields are `width` wide: button against field, the number
-/// padded [`FIELD_PADDING`]. A field takes its least size from egui's `interact_size`.
+/// Spaces `ui`, an axis of a row whose fields are `width` wide.
+///
+/// The button sits against the field, and the number is padded [`FIELD_PADDING`]. A field takes
+/// its least size from egui's `interact_size`.
 fn axis_spacing(ui: &mut egui::Ui, width: f32) {
     let spacing = ui.spacing_mut();
     spacing.item_spacing.x = 0.0;
@@ -851,8 +893,9 @@ fn axis_spacing(ui: &mut egui::Ui, width: f32) {
     spacing.button_padding.x = FIELD_PADDING;
 }
 
-/// How much a drag of a pixel changes a field's number: a 200th of its range if bounded both
-/// ways, else `otherwise`.
+/// How much a drag of a pixel changes a field's number.
+///
+/// It is a 200th of the field's range if bounded both ways, else `otherwise`.
 fn speed(meta: &Meta, otherwise: f64) -> f64 {
     match (meta.min, meta.max) {
         (Some(min), Some(max)) if max.as_f64() > min.as_f64() => {
@@ -862,17 +905,18 @@ fn speed(meta: &Meta, otherwise: f64) -> f64 {
     }
 }
 
-/// Drags `x` (an `f32`'s if `is_f32`, in degrees if `meta` says), returning it if changed. It's
-/// within the bounds as [`World::set_field`](crate::World::set_field) compares them, and finite,
-/// so the field takes it. NaN shows as text as wide as a field: a drag over it would change it
-/// every frame.
+/// Drags `x`, returning it if changed.
+///
+/// `x` is an `f32`'s if `is_f32`, and in degrees if `meta` says. The result is finite and within
+/// the bounds as [`World::set_field`](crate::World::set_field) compares them, so the field takes
+/// it. NaN shows as text as wide as a field, because a drag over it would change it every frame.
 fn float(ui: &mut egui::Ui, x: f64, meta: &Meta, is_f32: bool) -> Option<f64> {
     if x.is_nan() {
         ui.add_sized(ui.spacing().interact_size, egui::Label::new(x.to_string()));
         return None;
     }
     let degrees = meta.show == Show::Degrees;
-    // From the field's unit to what's shown, which the bounds are in too.
+    // From the field's unit to the shown unit. The bounds are in the shown unit too.
     let scale = if degrees { 180.0 / PI } else { 1.0 };
     let (most, bound): (f64, fn(Bound) -> f64) = if is_f32 {
         (f32::MAX.into(), |bound| bound.as_f32().into())
@@ -895,15 +939,17 @@ fn float(ui: &mut egui::Ui, x: f64, meta: &Meta, is_f32: bool) -> Option<f64> {
     ui.add(drag).changed().then(|| shown / scale)
 }
 
-/// The axis `axis` button, in its color, square at a field's height, labeled in strong text in
-/// the family [`crate::BOLD`] names where the context binds it (a game may set its own fonts, and
-/// egui draws an unbound family as boxes). Whether it was clicked.
+/// Draws the axis `axis` button, and returns whether it was clicked.
+///
+/// The button is in its color, square at a field's height. Its label is strong text, in the
+/// family [`crate::BOLD`] names where the context binds it. A game may set its own fonts, and egui
+/// draws an unbound family as boxes.
 fn axis_button(ui: &mut egui::Ui, axis: usize) -> bool {
     let (_, label, fill, hovered) = AXES[axis];
     let rgb = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
     let size = egui::Vec2::splat(ui.spacing().interact_size.y);
-    // Found among the few families bound: a key made of the name would allocate per button per
-    // frame.
+    // Found among the few families bound, because a key made of the name would allocate per
+    // button per frame.
     let bold = ui.ctx().fonts(|fonts| {
         let mut families = fonts.definitions().families.keys();
         let bold = |family: &&egui::FontFamily| {
@@ -916,8 +962,9 @@ fn axis_button(ui: &mut egui::Ui, axis: usize) -> bool {
         Some(bold) => label.family(bold),
         None => label,
     };
-    // Colors in a scope of their own: `Button::fill` would stop it lighting up on hover. No
-    // padding beside the label, which would widen it past its height.
+    // Colors go in a scope of their own, because `Button::fill` would stop the button lighting up
+    // on hover. No padding beside the label, because padding would widen the button past its
+    // height.
     ui.scope(|ui| {
         ui.spacing_mut().button_padding.x = 0.0;
         let widgets = &mut ui.visuals_mut().widgets;
@@ -930,8 +977,9 @@ fn axis_button(ui: &mut egui::Ui, axis: usize) -> bool {
     .inner
 }
 
-/// Which component of the vector at `path` the path `at` leads to, 0 for `x` to 3 for `w`; `None`
-/// if elsewhere.
+/// Which component of the vector at `path` the path `at` leads to, 0 for `x` to 3 for `w`.
+///
+/// `None` if `at` leads elsewhere.
 fn axis_of(path: &str, at: &str) -> Option<usize> {
     let rest = at.strip_prefix(path)?;
     let name = if path.is_empty() {
@@ -942,7 +990,7 @@ fn axis_of(path: &str, at: &str) -> Option<usize> {
     AXES.iter().position(|&(axis, ..)| axis == name)
 }
 
-/// Component `axis` of the vector `value`; `None` if it's another kind or lacks that one.
+/// Component `axis` of the vector `value`. `None` if `value` is another kind or lacks that one.
 fn component_of(value: &Value, axis: usize) -> Option<f64> {
     match value {
         Value::Vec2(v) if axis < 2 => Some(v[axis].into()),
@@ -953,8 +1001,9 @@ fn component_of(value: &Value, axis: usize) -> Option<f64> {
     }
 }
 
-/// Sets component `axis` of the vector `value` to `x`; no change if it's another kind or lacks
-/// that one.
+/// Sets component `axis` of the vector `value` to `x`.
+///
+/// Changes nothing if `value` is another kind or lacks that component.
 fn set_component(value: &mut Value, axis: usize, x: f64) {
     match value {
         Value::Vec2(v) if axis < 2 => v[axis] = x as f32,
@@ -965,8 +1014,9 @@ fn set_component(value: &mut Value, axis: usize, x: f64) {
     }
 }
 
-/// The path, such as `rect[1]`, of the first opaque thing in `value`, which reflection keeps but
-/// doesn't make; `None` if there is none.
+/// The path, such as `rect[1]`, of the first opaque thing in `value`.
+///
+/// Reflection keeps an opaque thing but doesn't make one. `None` if there is none.
 fn opaque_at(value: &Value) -> Option<String> {
     match value {
         Value::Opaque => Some(String::new()),
@@ -985,8 +1035,10 @@ fn opaque_at(value: &Value) -> Option<String> {
     }
 }
 
-/// `made`, as a switch or turn on makes it, or why it can't be: it holds what's opaque, which
-/// reflection doesn't make, so a set of it would be refused, as a make of it is.
+/// `made`, as a switch or turn on makes it, or why it can't be made.
+///
+/// It can't be made if it holds what's opaque, because reflection doesn't make that. A set of it
+/// would be refused, like a make of it is.
 fn makeable(made: Value) -> Result<Value, String> {
     match opaque_at(&made) {
         Some(at) => {

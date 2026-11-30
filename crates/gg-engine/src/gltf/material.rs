@@ -11,7 +11,9 @@ use super::Reader;
 use crate::image;
 
 /// How a primitive looks: glTF's metallic-roughness or KHR_materials_pbrSpecularGlossiness
-/// material. Base or diffuse color is the factor, texture and primitive's vertex colors multiplied.
+/// material.
+///
+/// Base or diffuse color is the factor, the texture and the primitive's vertex colors multiplied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Material {
     /// The base color factor, or the diffuse factor, linear RGBA.
@@ -27,7 +29,9 @@ pub(crate) struct Material {
     /// Its textures, each at its [`Slot`]'s place.
     pub(crate) textures: [Option<Sampling>; 5],
     pub(crate) alpha: AlphaMode,
-    /// Whether a triangle's back shows too; its front is where its vertices go counterclockwise.
+    /// Whether a triangle's back shows too.
+    ///
+    /// A triangle's front is the side where its vertices go counterclockwise.
     pub(crate) double_sided: bool,
     pub(crate) unlit: bool,
 }
@@ -51,7 +55,7 @@ impl Default for Material {
 }
 
 impl Material {
-    /// Whether its numbers are all finite, as a model's must be.
+    /// Whether its numbers are all finite. A model's numbers must be.
     pub(crate) fn is_finite(&self) -> bool {
         let workflow = match self.workflow {
             Workflow::MetallicRoughness {
@@ -75,8 +79,9 @@ impl Material {
         self.textures[slot as usize]
     }
 
-    /// Like [`Slot::map`], but a specular-glossiness surface texture holds colors (specular
-    /// sRGB-encoded), per KHR_materials_pbrSpecularGlossiness.
+    /// Like [`Slot::map`], except a specular-glossiness surface texture holds colors.
+    ///
+    /// Per KHR_materials_pbrSpecularGlossiness, the specular colors are sRGB-encoded.
     pub(crate) fn map(&self, slot: Slot) -> Option<Map> {
         match (slot, self.workflow) {
             (Slot::Surface, Workflow::SpecularGlossiness { .. }) => None,
@@ -89,9 +94,9 @@ impl Material {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sampling {
     pub(crate) image: usize,
-    /// Magnifies to the nearest texel, rather than blending the nearest four.
+    /// Magnifies to the nearest texel instead of blending the nearest four.
     pub(crate) nearest: bool,
-    /// The same across and down.
+    /// Wraps the same across and down.
     pub(crate) wrap: Wrap,
 }
 
@@ -142,11 +147,12 @@ const MIRRORED_REPEAT: u32 = 33648;
 const REPEAT: u32 = 10497;
 
 impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
-    /// Material `index`, and the TEXCOORD set its textures read, if any: the first in [`Slot`]'s
-    /// order, since a primitive's vertices have one set. KHR_materials_pbrSpecularGlossiness
-    /// replaces its metallic-roughness fallback. A texture reading another set, or whose image
-    /// another texture samples as something else (colors, not a map), is left out and goes to
-    /// `imported.ignored`.
+    /// Reads material `index`, and the TEXCOORD set its textures read, if any.
+    ///
+    /// The set is the first texture's in [`Slot`]'s order, because a primitive's vertices have one
+    /// set. KHR_materials_pbrSpecularGlossiness replaces the metallic-roughness fallback. A
+    /// texture is left out and goes to `imported.ignored` if it reads another set. So is a texture
+    /// whose image another texture samples as something else (colors, not a map).
     pub(super) fn material(&mut self, index: u32) -> Result<(Material, Option<u32>)> {
         let (model, gltf) = (self.model, self.gltf);
         let material = model.item(&gltf.materials, "material", index)?;
@@ -216,7 +222,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             unlit: extensions.unlit.is_some(),
             ..Material::default()
         };
-        // The emissive factor times its strength can pass f32's range though each number is in it.
+        // The emissive factor times its strength can pass f32's range, even if each one is in it.
         if !read.is_finite() {
             return Err(model.bad(format!("material {index} has a number that isn't finite")));
         }
@@ -262,10 +268,12 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         Ok((read, set))
     }
 
-    /// Texture `texture`, which material `material` samples as its `name`, its image holding
-    /// `wanted` (colors or a map): the image (MSFT_texture_dds's DDS one instead of its source)
-    /// and how it's sampled. `None`, noted in `imported.ignored`, where another texture samples
-    /// the image as something else.
+    /// Reads texture `texture`: its image, and how the image is sampled.
+    ///
+    /// Material `material` samples the texture as its `name`, and the image should hold `wanted`
+    /// (colors or a map). With MSFT_texture_dds, the image is the DDS one instead of the source.
+    /// Returns `None`, noted in `imported.ignored`, where another texture samples the image as
+    /// something else.
     fn sampling(
         &mut self,
         material: u32,
@@ -321,16 +329,17 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         }))
     }
 
-    /// Image `index`, read once as far as its header for the loader to decode: by
-    /// [`image::read`], or [`image::read_dds`] for a DDS file (told by its first bytes). Gives its
-    /// place in `imported.images`.
+    /// Reads image `index` once, as far as its header, for the loader to decode.
+    ///
+    /// Reads by [`image::read`], or by [`image::read_dds`] for a DDS file, which its first bytes
+    /// tell. Gives the image's place in `imported.images`.
     fn image(&mut self, index: u32) -> Result<usize> {
         if let Some(&at) = self.images.get(&index) {
             return Ok(at);
         }
         let (model, gltf) = (self.model, self.gltf);
         let image = model.item(&gltf.images, "image", index)?;
-        // A byte past the most an image's file holds, so a longer one fails to decode.
+        // Reads a byte past the most an image's file holds, so a longer file fails to decode.
         let most = image::MAX_FILE + 1;
         let bytes = match (&image.uri, image.buffer_view) {
             (Some(uri), None) => self.uri(&format!("image {index}"), uri, most)?,
@@ -357,7 +366,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 ))
             })?
         };
-        // Images sharing a source each decode it, so each counts; the file is held until decoded.
+        // Images sharing a source each decode it, so each counts. The file is held until decoded.
         self.memory.hold(read.pixels.len() + read.decoded_len())?;
         let at = self.imported.images.len();
         self.imported.images.push(read);

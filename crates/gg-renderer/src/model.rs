@@ -1,6 +1,8 @@
-//! Models' meshes: the engine's vertex type and shaders for glTF materials, shaded by glTF's
-//! metallic-roughness model or KHR_materials_pbrSpecularGlossiness's under the frame's lights, or
-//! unlit without any; and the materials, in a GPU table each draw's parameters index.
+//! Models' meshes: the engine's vertex type and shaders for glTF materials, and the materials.
+//!
+//! Under the frame's lights, the shaders shade by glTF's metallic-roughness model or by
+//! KHR_materials_pbrSpecularGlossiness's. Without lights, they draw unlit. The materials live in a
+//! GPU table that each draw's parameters index.
 
 use bytemuck::NoUninit;
 use gg_core::math::{Vec2, Vec3, Vec4};
@@ -8,19 +10,23 @@ use gg_gpu::{Sampler, Wrap};
 
 use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture};
 
-/// The model shaders, compiled by the build: `shaders/model.slang` for blending materials, and the
-/// two files including it for opaque and masked ones.
+/// The model shaders, compiled by the build.
+///
+/// `shaders/model.slang` is for blending materials. The two files that include it are for opaque
+/// and masked ones.
 pub(crate) static BLENDED_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model.spv"));
 pub(crate) static OPAQUE_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque.spv"));
 pub(crate) static MASKED_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked.spv"));
-/// The masked vertex shader again, with `shadow_main`, drawing its shadows cut out.
+/// The masked vertex shader again, with `shadow_main`, which draws its shadows cut out.
 pub(crate) static MASKED_SHADOW_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked_shadow.spv"));
 
-/// The opaque and masked shaders again, drawing a view's kept meshlets through vertex shaders
-/// (`meshlet_vertex_main`), and the masked one's shadows; for devices without mesh shaders.
+/// The opaque and masked shaders again, for devices without mesh shaders.
+///
+/// They draw a view's kept meshlets through vertex shaders (`meshlet_vertex_main`). The masked one
+/// also draws its shadows.
 pub(crate) static OPAQUE_MESHLETS_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque_meshlets.spv"));
 pub(crate) static MASKED_MESHLETS_SPIRV: &[u8] =
@@ -30,8 +36,10 @@ pub(crate) static MASKED_MESHLETS_SHADOW_SPIRV: &[u8] = include_bytes!(concat!(
     "/model_masked_meshlets_shadow.spv"
 ));
 
-/// The opaque and masked vertex shaders again, by indices and by meshlets, with `normal_main`,
-/// drawing normals for reflections.
+/// The opaque and masked vertex shaders again, with `normal_main`, which draws normals for
+/// reflections.
+///
+/// Each comes by indices and by meshlets.
 pub(crate) static OPAQUE_NORMALS_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque_normals.spv"));
 pub(crate) static MASKED_NORMALS_SPIRV: &[u8] =
@@ -45,18 +53,20 @@ pub(crate) static MASKED_MESHLETS_NORMALS_SPIRV: &[u8] = include_bytes!(concat!(
     "/model_masked_meshlets_normals.spv"
 ));
 
-/// The same through a mesh shader alone (`mesh_main`), for devices with them. Its pipelines take
-/// their fragment shaders from the modules above
+/// The same through only a mesh shader (`mesh_main`), for devices with mesh shaders.
+///
+/// Their pipelines take their fragment shaders from the modules above
 /// ([`GraphicsDesc::mesh`](gg_gpu::GraphicsDesc::mesh)).
 pub(crate) static OPAQUE_MESH_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque_mesh.spv"));
 pub(crate) static MASKED_MESH_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked_mesh.spv"));
 
-/// Draw the opaque and masked shaders' meshlets into the visibility buffer: through vertex shaders
-/// (`meshlet_visibility_main`, `visibility_main`), or through a mesh shader
-/// (`mesh_visibility_main`) and its fragment shader (`visibility_primitive_main`), each alone, as
-/// `build.rs` says why.
+/// The modules that draw the opaque and masked shaders' meshlets into the visibility buffer.
+///
+/// They draw through vertex shaders (`meshlet_visibility_main`, `visibility_main`), or through a
+/// mesh shader (`mesh_visibility_main`) and its fragment shader (`visibility_primitive_main`).
+/// Each is a module of its own; `build.rs` says why.
 pub(crate) static OPAQUE_VISIBILITY_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque_visibility.spv"));
 pub(crate) static MASKED_VISIBILITY_SPIRV: &[u8] =
@@ -78,9 +88,12 @@ pub(crate) static MASKED_VISIBILITY_PRIMITIVE_SPIRV: &[u8] = include_bytes!(conc
     "/model_masked_visibility_primitive.spv"
 ));
 
-/// The modules drawing a model shader's meshlets ([`Meshlets`](crate::shader::Meshlets)): through
-/// vertex shaders, with cut-out shadows or empty; through a mesh shader; into the visibility buffer
-/// each way; and normals, by indices and through vertex shaders.
+/// The modules that draw a model shader's meshlets ([`Meshlets`](crate::shader::Meshlets)).
+///
+/// - Through vertex shaders, with cut-out shadows or empty.
+/// - Through a mesh shader.
+/// - Into the visibility buffer, each way.
+/// - Normals, by indices and through vertex shaders.
 pub(crate) struct MeshletSpirv {
     pub(crate) vertices: &'static [u8],
     pub(crate) vertices_shadow: &'static [u8],
@@ -94,9 +107,15 @@ pub(crate) struct MeshletSpirv {
 
 /// A model mesh's vertex.
 ///
-/// It holds its position in mesh space, its texture coordinates, a linear RGBA color multiplying
-/// the material's, its unit normal, and its unit tangent along the textures' X, with the sign
-/// making the bitangent `cross(normal, tangent) * w` run along their Y, as glTF's `TANGENT` has it.
+/// It holds:
+///
+/// - its position in mesh space;
+/// - its texture coordinates;
+/// - a linear RGBA color that multiplies the material's;
+/// - its unit normal;
+/// - its unit tangent along the textures' X. The sign `w` makes the bitangent
+///   `cross(normal, tangent) * w` run along their Y, like glTF's `TANGENT`.
+///
 /// A mesh without a normal map may leave tangents as anything.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
@@ -111,16 +130,18 @@ pub struct ModelVertex {
 /// How a material covers what's behind it: glTF's `alphaMode`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AlphaMode {
-    /// Wholly, whatever its alpha.
+    /// Wholly, at any alpha.
     Opaque,
-    /// Wholly where alpha is at least `cutoff`, else not at all.
+    /// Wholly where alpha is at least `cutoff`, and not at all elsewhere.
     Mask { cutoff: f32 },
     /// By straight alpha, sorted with other blending draws by world z.
     Blend,
 }
 
-/// A texture a material samples, and how: nearest texel of the nearest level, as glTF's `magFilter`
-/// NEAREST asks, or else trilinear with up to 16 anisotropic samples; wrapping as `wrap` says.
+/// A texture a material samples, and how it samples it.
+///
+/// It samples the nearest texel of the nearest level when glTF's `magFilter` asks for NEAREST.
+/// Otherwise it samples trilinearly, with up to 16 anisotropic samples. It wraps as `wrap` says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sampled {
     pub texture: Texture,
@@ -151,40 +172,48 @@ impl Sampled {
     }
 }
 
-/// How a model's mesh looks, as glTF's metallic-roughness materials say.
+/// How a model's mesh looks, like glTF's metallic-roughness materials.
 ///
-/// It is lit, with its base color, reflection, normal map, occlusion and emission; or unlit
-/// (KHR_materials_unlit), with its base color alone, as every material draws in a frame without
-/// lights. Each texture multiplies its factor, sampled where the vertices say. `alpha` says how it
-/// covers what's behind.
+/// A lit material has a base color, reflection, normal map, occlusion and emission. An unlit one
+/// (KHR_materials_unlit) has only its base color. Every material draws unlit in a frame without
+/// lights. Each texture multiplies its factor and is sampled where the vertices say. `alpha` says
+/// how the material covers what's behind.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
-    /// Linear RGBA, straight alpha, multiplied by its texture's colors and the vertices'. A
-    /// [`Workflow::SpecularGlossiness`]'s diffuse color.
+    /// Linear RGBA, straight alpha, multiplied by its texture's colors and the vertices'.
+    ///
+    /// For a [`Workflow::SpecularGlossiness`], it is the diffuse color.
     pub color: Vec4,
     pub color_texture: Sampled,
     /// How it reflects, multiplied by its surface texture's texels.
     pub workflow: Workflow,
     /// A [`Map::Surface`](crate::Map::Surface), read as stored, for
-    /// [`Workflow::MetallicRoughness`]; sRGB colors for [`Workflow::SpecularGlossiness`].
+    /// [`Workflow::MetallicRoughness`]. sRGB colors for [`Workflow::SpecularGlossiness`].
     pub surface_texture: Sampled,
-    /// A [`Map::Normal`](crate::Map::Normal), X and Y scaled by `normal_scale`. Without one, it
-    /// faces as its vertices' normals say.
+    /// A [`Map::Normal`](crate::Map::Normal), X and Y scaled by `normal_scale`.
+    ///
+    /// Without one, the surface faces as its vertices' normals say.
     pub normal_texture: Option<Sampled>,
     pub normal_scale: f32,
-    /// A [`Map::Surface`](crate::Map::Surface) whose red darkens ambient light, not the frame's
-    /// lights, by `occlusion_strength`: 0 none, 1 all.
+    /// A [`Map::Surface`](crate::Map::Surface) whose red darkens ambient light by
+    /// `occlusion_strength`.
+    ///
+    /// It doesn't darken the frame's lights. A strength of 0 darkens none, and 1 darkens all.
     pub occlusion_texture: Sampled,
     pub occlusion_strength: f32,
-    /// Emitted light, linear RGB, multiplied by its emissive texture's colors. Added as the view
-    /// shows it, not scaled by exposure, so emissive white shows white whatever the light.
+    /// Emitted light, linear RGB, multiplied by its emissive texture's colors.
+    ///
+    /// It is added as the view shows it, not scaled by exposure. So emissive white shows white at
+    /// any light.
     pub emissive: Vec3,
     pub emissive_texture: Sampled,
     pub alpha: AlphaMode,
-    /// Whether both faces draw; otherwise only fronts, wound counterclockwise seen from in front,
-    /// or clockwise under a mirroring transform.
+    /// Whether both faces draw.
+    ///
+    /// Otherwise only fronts draw. A front is wound counterclockwise seen from in front, or
+    /// clockwise under a mirroring transform.
     pub double_sided: bool,
-    /// Whether it draws its base color alone, whatever the frame's lights.
+    /// Whether it draws only its base color, at any lights the frame has.
     pub unlit: bool,
 }
 
@@ -213,13 +242,17 @@ impl Default for Material {
 /// texture's texels multiply.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Workflow {
-    /// glTF's metallic-roughness: `metallic` from 0 (dielectric) to 1 (metal), multiplied by the
-    /// surface texture's blue; `roughness` from 0 (mirror) to 1, by its green.
+    /// glTF's metallic-roughness.
+    ///
+    /// `metallic` runs from 0 (dielectric) to 1 (metal) and is multiplied by the surface texture's
+    /// blue. `roughness` runs from 0 (mirror) to 1 and is multiplied by its green.
     MetallicRoughness { metallic: f32, roughness: f32 },
-    /// KHR_materials_pbrSpecularGlossiness: `specular`, the linear RGB reflected head-on,
-    /// multiplied by the surface texture's colors; `glossiness` from 0 (rough) to 1 (mirror), by
-    /// its alpha. It diffuses its base color times 1 less specular's strongest channel, shaded by
-    /// the same BRDF with roughness 1 less glossiness.
+    /// KHR_materials_pbrSpecularGlossiness.
+    ///
+    /// `specular` is the linear RGB reflected head-on, multiplied by the surface texture's colors.
+    /// `glossiness` runs from 0 (rough) to 1 (mirror) and is multiplied by its alpha. The material
+    /// diffuses its base color times 1 less specular's strongest channel. It is shaded by the same
+    /// BRDF, with roughness 1 less glossiness.
     SpecularGlossiness { specular: Vec3, glossiness: f32 },
 }
 
@@ -233,8 +266,9 @@ impl Default for Workflow {
     }
 }
 
-/// A handle [`Materials::add`] handed out: its place in the GPU's materials table, which a model
-/// draw's parameters carry.
+/// A handle [`Materials::add`] handed out: its place in the GPU's materials table.
+///
+/// A model draw's parameters carry it.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, NoUninit)]
 pub struct MaterialId {
@@ -251,20 +285,21 @@ impl MaterialId {
 /// The materials models' draws index, in a GPU table.
 ///
 /// Each entry is written when added or replaced, not copied per draw per frame. Handles come at
-/// once; [`Uploads::take`](crate::Uploads::take) takes the writes for the frame to make before it
-/// draws. A renderer draws one `Materials`' materials only. Handles are never reused, so the table
-/// holds every material a run added.
+/// once. [`Uploads::take`](crate::Uploads::take) takes the writes, and the frame makes them before
+/// it draws. A renderer draws only one `Materials`' materials. Handles are never reused, so the
+/// table holds every material a run added.
 #[derive(Default)]
 pub struct Materials {
     /// Written since last taken, in order: each material's index and entry.
     pub(crate) changes: Vec<(u32, Entry)>,
-    /// How each material draws, which its draws take their shader and faces from.
+    /// How each material draws. Its draws take their shader and faces from this.
     drawn: Vec<(AlphaMode, bool)>,
 }
 
 impl Materials {
-    /// Adds `material`, which draws from [`MeshDraw::with_material`] take from the frame that
-    /// writes it.
+    /// Adds `material`.
+    ///
+    /// Draws from [`MeshDraw::with_material`] take it from the frame that writes it.
     pub fn add(&mut self, material: &Material) -> MaterialId {
         let index = u32::try_from(self.drawn.len()).expect("fewer than 2^32 materials");
         self.drawn.push((material.alpha, material.double_sided));
@@ -272,9 +307,10 @@ impl Materials {
         MaterialId { index }
     }
 
-    /// Puts `material` in place of `id`'s, replacing any writes still waiting; draws take it from
-    /// the frame that writes it. Existing draws keep their shader and faces, so a change of alpha
-    /// mode or sidedness needs them made again.
+    /// Puts `material` in place of `id`'s, replacing any writes still waiting.
+    ///
+    /// Draws take it from the frame that writes it. Existing draws keep their shader and faces, so
+    /// a change of alpha mode or sidedness needs them made again.
     ///
     /// # Panics
     ///
@@ -373,15 +409,19 @@ impl Entry {
     }
 }
 
-/// The model shaders' parameters: `Params` in model.slang. Public only for its name and size, which
-/// a snapshot's assets give as what a model's draws hold.
+/// The model shaders' parameters: `Params` in model.slang.
+///
+/// It is public only for its name and size. A snapshot's assets give them as what a model's draws
+/// hold.
 #[doc(hidden)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
 pub struct Params {
     material: MaterialId,
-    /// Linear RGBA multiplying the base color, alpha included. Scalars, not a `Vec4`: the struct
-    /// stays 4-byte aligned, 20 bytes, as Slang lays out `float tint[4]` after a `uint`.
+    /// Linear RGBA multiplying the base color, alpha included.
+    ///
+    /// It is scalars, not a `Vec4`, so the struct stays 4-byte aligned and 20 bytes. That matches
+    /// how Slang lays out `float tint[4]` after a `uint`.
     tint: [f32; 4],
 }
 
@@ -389,8 +429,10 @@ pub struct Params {
 const TINT: usize = std::mem::offset_of!(Params, tint);
 
 impl MeshDraw {
-    /// A draw of `mesh` with `material`, one of `materials`, through the engine's model shader for
-    /// its alpha mode (which `shaders` adds when first asked), with its faces, untinted.
+    /// A draw of `mesh` with `material`, one of `materials`, with its faces, untinted.
+    ///
+    /// It draws through the engine's model shader for the material's alpha mode. `shaders` adds
+    /// that shader when first asked.
     ///
     /// # Panics
     ///
@@ -413,12 +455,13 @@ impl MeshDraw {
         draw
     }
 
-    /// The same draw with its tint multiplied by `tint`, linear RGBA, if it draws through one of
-    /// `shaders`' model shaders; any other draw as it is. The tint multiplies the base color,
-    /// alpha included.
+    /// The same draw with its tint multiplied by `tint`, linear RGBA.
     ///
-    /// Its shader's index alone says what its parameters hold: they're bytes, and a game's shader
-    /// may take as many.
+    /// Only a draw through one of `shaders`' model shaders changes; any other draw stays as it is.
+    /// The tint multiplies the base color, alpha included.
+    ///
+    /// Only its shader's index says what its parameters hold. The parameters are bytes, and a
+    /// game's shader may take as many.
     pub fn tinted(&self, tint: Vec4, shaders: &Shaders) -> Self {
         let mut draw = *self;
         if shaders.is_model(self.shader) && usize::from(self.len) == size_of::<Params>() {
@@ -485,7 +528,7 @@ mod tests {
             4,
             "the sprite shader and three model ones"
         );
-        // Masked materials write depth where they draw, as opaque ones do.
+        // Masked materials write depth where they draw, like opaque ones.
         assert!(opaque.batch().is_some() && masked.batch().is_some());
         assert_eq!(blended.batch(), None);
         assert_eq!((opaque.culls, masked.culls), (true, false));
@@ -522,9 +565,10 @@ mod tests {
         assert_eq!(own.tinted(red, &shaders), own);
     }
 
-    /// Each material's entry is written when added and replaced, the last waiting write replacing
-    /// earlier ones; each texture samples as it says; and a material without a normal map is
-    /// flagged so.
+    /// Each material's entry is written when added and replaced.
+    ///
+    /// The last waiting write replaces earlier ones. Each texture samples as it says. A material
+    /// without a normal map is flagged so.
     #[test]
     fn materials_are_written_as_they_are_added_and_replaced() {
         let mut materials = Materials::default();

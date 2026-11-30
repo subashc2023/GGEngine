@@ -1,9 +1,13 @@
-//! A run embedded in a tool, as the editor embeds a game. Once a client has the view published to
-//! memory it made, a frame comes as the client takes the last, at the size it asks for, with the
-//! viewpoint and look it drew with, and the client's input reaches the layers, until it asks the
-//! run to end. A layer's exit while a copy of the world as edited plays stops the copy instead. It
-//! needs a GPU and the validation layer, as the GPU tests do, and runs in a process of its own,
-//! since a process starts the log once.
+//! A run embedded in a tool, like the editor embeds a game.
+//!
+//! - Once a client has the view published to memory it made, a frame comes as the client takes
+//!   the last.
+//! - Each frame is at the size the client asks for, with the viewpoint and look it was drawn with.
+//! - The client's input reaches the layers until the client asks the run to end.
+//! - A layer's exit while a copy of the world as edited plays stops the copy instead.
+//!
+//! The test needs a GPU and the validation layer, like the GPU tests do. It runs in a process of
+//! its own, because a process starts the log once.
 #![cfg(feature = "dev")]
 
 use std::ops::ControlFlow;
@@ -17,7 +21,7 @@ use gg_api::{Captured, Client, Looked, Session, Status};
 use gg_engine::{App, Context, Event, Key, Layer, Tick};
 use serde_json::{Value, json};
 
-/// How long to wait before failing rather than hanging: a debug build under validation starts
+/// How long to wait before failing rather than hanging. A debug build under validation starts
 /// slowly.
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -76,7 +80,7 @@ fn an_embedded_run_publishes_its_view_as_its_client_takes_it() {
         println!("skipped: GG_SKIP_GPU_TESTS is set");
         return;
     }
-    // The run is on this thread: layers stay on the thread they're made on.
+    // The run is on this thread, because layers stay on the thread they're made on.
     let client = thread::spawn(|| {
         let mut client = Client::connect(&session(), "test", DEADLINE).expect("it connects");
         let checked = panic::catch_unwind(AssertUnwindSafe(|| check(&mut client)));
@@ -114,8 +118,10 @@ fn session() -> Session {
     }
 }
 
-/// Publishes the view to memory of its own and checks the frames taken: green, at the size asked,
-/// the next only once the last is taken, timed, red once W is held, and as fast paused as playing.
+/// Publishes the view to memory of its own and checks the frames taken.
+///
+/// The frames are green and at the size asked. The next comes only once the last is taken. They
+/// are timed, red once W is held, and as fast paused as playing.
 fn check(client: &mut Client) {
     let mut reader = Reader::create(64, 32).expect("memory for the view");
     let memory = json!({"memory": reader.name()});
@@ -125,7 +131,8 @@ fn check(client: &mut Client) {
     let (frame, pixels) = take_until(&mut reader, |_, _| true);
     assert_eq!(frame.size, [64, 32], "the size the client asked for");
     assert!(all(&pixels, [0, 255, 0, 255]), "the view cleared to green");
-    // Paced: the run waits for the client to take a frame before it renders another, for a while.
+    // The run is paced: for a while, it waits for the client to take a frame before rendering
+    // another.
     thread::sleep(Duration::from_millis(50));
     let published = reader.published();
     assert!(published <= frame.number + 1, "{published} published");
@@ -133,14 +140,14 @@ fn check(client: &mut Client) {
     assert!(reader.ask([32, 16]));
     let (frame, _) = take_until(&mut reader, |frame, _| frame.size == [32, 16]);
     assert!(frame.started <= frame.published);
-    // Frames carry the game's times for one before them, a wait for the client among them. Not
-    // the first wait's: a run's first frame measured is kept apart.
+    // Frames carry the game's times for a frame before them, a wait for the client among them.
+    // They don't carry the first wait's times, because a run's first frame measured is kept apart.
     thread::sleep(Duration::from_millis(50));
     let waited = |frame: &Frame, _: &[u8]| frame.times.is_some_and(|t| t.limit >= 30_000_000);
     take_until(&mut reader, waited);
 
-    // Frames drawn with a look carry its viewpoint and revision; a capture of the game's own
-    // view, whose frame isn't published, still comes.
+    // Frames drawn with a look carry its viewpoint and revision. A capture of the game's own view
+    // still comes, though that view's frame isn't published.
     let viewpoint = json!({"position": [0, 0, 5], "rotation": [0, 0, 0, 1],
         "projection": {"Perspective": {"fov": 1.0, "near": 0.1}}});
     let looked: Looked =
@@ -157,8 +164,8 @@ fn check(client: &mut Client) {
     client.call("input", held).expect("the input");
     take_until(&mut reader, |_, pixels| all(pixels, [255, 0, 0, 255]));
 
-    // Paused, frames come as fast as the client takes them, as when playing, not a tick or more
-    // apart as in a paused headless run with no request.
+    // Paused, frames come as fast as the client takes them, like when playing. They don't come a
+    // tick or more apart, like in a paused headless run with no request.
     let playing = shortest_apart(&mut reader);
     client.call("pause", Value::Null).expect("paused");
     let paused = shortest_apart(&mut reader);
@@ -167,10 +174,10 @@ fn check(client: &mut Client) {
         "frames {paused:?} apart at the least paused, {playing:?} playing"
     );
 
-    // A look's cap spaces frames out, as a window's frame rate limit does; given back, they come as
-    // the client takes them again.
+    // A look's cap spaces frames out, like a window's frame rate limit does. Once the cap is given
+    // back, frames come as the client takes them again.
     client.call("look", json!({"max_fps": 10})).expect("capped");
-    // The frame that took the look, and the first capped, due at once.
+    // Takes the frame that took the look, and the first capped frame, which is due at once.
     for _ in 0..2 {
         take_until(&mut reader, |_, _| true);
     }
@@ -185,8 +192,8 @@ fn check(client: &mut Client) {
     let uncapped = shortest_apart(&mut reader);
     assert!(uncapped < playing + Tick::DT, "{uncapped:?} apart uncapped");
 
-    // The game's Quit while a copy plays stops the copy, as the editor's Stop does, and frames go
-    // on, until the client's `quit`.
+    // The game's Quit while a copy plays stops the copy, like the editor's Stop does. Frames go on
+    // until the client's `quit`.
     client.call("stop", Value::Null).expect("stopped");
     client.call("play", Value::Null).expect("a copy plays");
     let quit = json!({"events": [{"key": {"key": "KeyQ", "pressed": true}}]});
@@ -206,8 +213,8 @@ fn check(client: &mut Client) {
     take_until(&mut reader, |frame, _| frame.number > last);
 }
 
-/// The shortest time, by the run's clock, between the starts of consecutive frames among the next
-/// 16, taking each as it comes.
+/// The shortest time between the starts of consecutive frames among the next 16, by the run's
+/// clock. Takes each frame as it comes.
 fn shortest_apart(reader: &mut Reader) -> Duration {
     let (mut last, _) = take_until(reader, |_, _| true);
     let mut shortest = Duration::MAX;

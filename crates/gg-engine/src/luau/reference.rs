@@ -1,5 +1,7 @@
-//! Keeps docs/LUAU.md from drifting: it has an entry for each key of the `gg` table (in a game's
-//! VM and a mod's) and each diagnostic code these files name for a script, and names no `gg`
+//! Keeps docs/LUAU.md from drifting.
+//!
+//! docs/LUAU.md must have an entry for each key of the `gg` table, in a game's VM and a mod's. It
+//! must have one for each diagnostic code these files name for a script. It must name no `gg`
 //! function that isn't there.
 
 use std::collections::BTreeSet;
@@ -31,7 +33,8 @@ const SOURCES: [&str; 12] = [
     include_str!("../grant.rs"),
 ];
 
-/// Each key of `gg` in `host`'s VM, those of its tables as `quat.identity` and `ui.set_text`.
+/// Each key of `gg` in `host`'s VM. Keys of its tables are written like `quat.identity` and
+/// `ui.set_text`.
 fn keys(host: &Host) -> BTreeSet<String> {
     let gg: Table = host.lua.globals().get("gg").expect("the gg table");
     let mut keys = BTreeSet::new();
@@ -102,7 +105,8 @@ fn docs_luau_has_an_entry_for_each_gg_function_and_none_for_one_that_is_gone() {
         missing.is_empty(),
         "docs/LUAU.md has no `gg.<name>` entry for: {missing:?}"
     );
-    // `gg.quat` and `gg.ui` themselves are keys of `gg`, tables whose own keys are listed.
+    // `gg.quat` and `gg.ui` themselves are keys of `gg`. They are tables, and their own keys are
+    // listed.
     let stale: Vec<&String> = documented
         .iter()
         .filter(|name| !TABLES.contains(&name.as_str()) && !keys.contains(*name))

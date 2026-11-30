@@ -15,9 +15,9 @@ pub(crate) use gg_api::probe::SHADING;
 
 use crate::game::{self, Pick};
 
-/// `at`, a pixel `[x, y]` from the view's top left.
+/// Returns `at`, a pixel `[x, y]` from the view's top left.
 ///
-/// Fails with `gg.args` for a number not finite or negative.
+/// Fails with `gg.args` for a number that's negative or not finite.
 pub(crate) fn pixel(at: [f64; 2]) -> Result<[f64; 2], Failure> {
     if at.iter().all(|axis| axis.is_finite() && *axis >= 0.0) {
         return Ok(at);
@@ -28,7 +28,7 @@ pub(crate) fn pixel(at: [f64; 2]) -> Result<[f64; 2], Failure> {
 
 /// Probes pixel `at` of the game's view, or its own with `own`.
 ///
-/// Fails as the calls do, and with `api.protocol` for an answer the API doesn't define.
+/// Fails like the calls do, and with `api.protocol` for an answer the API doesn't define.
 pub(crate) fn run(pick: &Pick, at: [f64; 2], own: bool) -> Result<Value, Failure> {
     let mut client = game::connect(pick)?;
     let call = |method: &str, params: Value| {
@@ -37,7 +37,7 @@ pub(crate) fn run(pick: &Pick, at: [f64; 2], own: bool) -> Result<Value, Failure
     probed(call, at, own)
 }
 
-/// [`run`] through `call`.
+/// Does what [`run`] does, through `call`.
 fn probed(
     call: impl FnMut(&str, Value) -> Result<Box<RawValue>, Failure>,
     at: [f64; 2],
@@ -56,7 +56,7 @@ fn decode(
     printed(&gg_api::probe::decode(captured, at, picked, looked))
 }
 
-/// `probe` as JSON, fields in name order.
+/// Returns `probe` as JSON, with fields in name order.
 fn printed(probe: &gg_api::probe::Probe) -> Value {
     serde_json::to_value(probe).expect("a probe always serializes")
 }
@@ -107,8 +107,14 @@ mod tests {
         assert!((value - want).abs() <= tolerance, "{value} isn't {want}");
     }
 
-    /// Each field reads its bytes as the `Shown` docs say: sRGB colors as linear, normals in -1
-    /// to 1, scalars from red, lights as sRGB bytes, depth reversed, distance from the near plane.
+    /// Each field reads its bytes like the `Shown` docs say.
+    ///
+    /// - sRGB colors read as linear.
+    /// - Normals read in -1 to 1.
+    /// - Scalars read from red.
+    /// - Lights read as sRGB bytes.
+    /// - Depth reads reversed.
+    /// - Distance is from the near plane.
     #[test]
     fn a_probe_reads_each_part_as_its_bytes_say() {
         let mut bytes = [Some([0, 0, 0, 255]); CAPTURES];
@@ -127,7 +133,7 @@ mod tests {
         bytes[11] = Some([56, 0, 255, 255]);
         bytes[12] = Some([7, 8, 9, 255]);
         bytes[13] = Some([10, 11, 12, 255]);
-        // Halfway from the near plane's white to black: 2^-12 of its depth.
+        // Halfway from the near plane's white to black is 2^-12 of the near plane's depth.
         let half: f64 = 255.0 * (1.0 - 12.0 / 24.0);
         bytes[CAPTURES - 1] = Some([half.round() as u8, 0, 0, 255]);
         let perspective = Projection::Perspective {
@@ -148,7 +154,7 @@ mod tests {
         close(&probe["surface_normal"][0], -1.0, 1e-9);
         close(&probe["surface_normal"][1], 0.0, 0.005);
         close(&probe["surface_normal"][2], 1.0, 1e-9);
-        // Red alone.
+        // Only red.
         close(&probe["metallic"], 1.0, 1e-9);
         close(&probe["roughness"], 0.2, 1e-9);
         close(&probe["occlusion"], 0.4, 1e-9);
@@ -156,12 +162,12 @@ mod tests {
         assert_eq!(probe["direct_light"], json!([0, 0, 0]));
         assert_eq!(probe["sky_light"], json!([1, 2, 3]));
         assert_eq!(probe["reflection"], json!([4, 5, 6]));
-        // A dielectric's 0.04: sRGB byte 56, in red.
+        // A dielectric's 0.04 is sRGB byte 56, in red.
         close(&probe["specular_color"][0], 0.04, 0.001);
         close(&probe["specular_color"][2], 1.0, 1e-9);
         assert_eq!(probe["diffuse_light"], json!([7, 8, 9]));
         assert_eq!(probe["specular_light"], json!([10, 11, 12]));
-        // Byte 128 of 255: 2^-12 of the depth, a little off from the 12 it rounds.
+        // Byte 128 of 255 is 2^-12 of the depth, a little off from the 12 because it rounds.
         let depth = probe["depth"].as_f64().expect("a depth");
         assert!((1.0 / 4096.0..1.0 / 3800.0).contains(&depth), "{depth}");
         close(&probe["distance"], 0.1 / depth, 1e-4);
@@ -176,8 +182,11 @@ mod tests {
         );
     }
 
-    /// Depth 255 is the near plane, at its distance; 0, nothing drawn, has none; an orthographic
-    /// view, or none seen, has none.
+    /// Only a depth drawn in a perspective view has a distance.
+    ///
+    /// - Depth 255 is the near plane, at the near plane's distance.
+    /// - Depth 0 means nothing drew, and has no distance.
+    /// - In an orthographic view, or with no view seen, a depth has no distance.
     #[test]
     fn a_depth_has_a_distance_where_something_drew_in_a_perspective() {
         let perspective = Projection::Perspective {
@@ -217,8 +226,8 @@ mod tests {
         assert_eq!(probe["size"], json!([4, 2]));
     }
 
-    /// A probe captures the view, shading's parts and the depth, then picks and looks, in one
-    /// paused world; its pixel can't be negative or not finite.
+    /// A probe captures the view, shading's parts and the depth, then picks and looks, all in one
+    /// paused world. Its pixel can't be negative or not finite.
     #[test]
     fn a_probe_captures_picks_and_looks_in_one_paused_world() {
         let mut got = Vec::new();

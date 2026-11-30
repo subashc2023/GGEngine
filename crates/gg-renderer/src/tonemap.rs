@@ -1,5 +1,6 @@
-//! Tonemapping: the view's HDR colors into its image's 0 to 1, dithered against banding in its 8
-//! bits.
+//! Tonemapping: maps the view's HDR colors into its image's 0 to 1.
+//!
+//! It dithers against banding in the image's 8 bits.
 
 use std::sync::Arc;
 
@@ -14,17 +15,17 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tonemap.spv"));
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tonemapper {
     /// Khronos PBR Neutral: base colors up to about 0.76 show as they are, less a dielectric's 0.04
-    /// reflection, so glTF materials keep their colors. Brighter light rolls off toward white,
+    /// reflection. So glTF materials keep their colors. Brighter light rolls off toward white,
     /// slightly desaturated.
     #[default]
     PbrNeutral,
-    /// ACES, as Stephen Hill fitted its reference rendering and output transforms. The film look:
-    /// more contrast, darker mid-tones, shifted hues, saturated highlights.
+    /// ACES, as Stephen Hill fitted its reference rendering and output transforms. It gives the
+    /// film look: more contrast, darker mid-tones, shifted hues, saturated highlights.
     Aces,
-    /// AgX, Blender's default since 4.0, as three.js has it. Very bright saturated light doesn't
+    /// AgX, Blender's default since 4.0, like three.js has it. Very bright saturated light doesn't
     /// clip to its primaries, but every color shifts a little.
     Agx,
-    /// Each channel clamped to 0 to 1, undithered, as a world without an environment shows.
+    /// Each channel clamped to 0 to 1, undithered. A world without an environment shows this.
     None,
 }
 
@@ -69,8 +70,10 @@ impl TonemapPass {
         Ok(Self { pipeline })
     }
 
-    /// Draws the view's colors, at bindless index `colors` from [`Pass::sampled`], over the whole
-    /// target, mapped by `tonemapper` and dithered unless it's [`Tonemapper::None`].
+    /// Draws the view's colors over the whole target, mapped by `tonemapper`.
+    ///
+    /// `colors` is the colors' bindless index, from [`Pass::sampled`]. The colors are dithered
+    /// unless `tonemapper` is [`Tonemapper::None`].
     ///
     /// # Panics
     ///

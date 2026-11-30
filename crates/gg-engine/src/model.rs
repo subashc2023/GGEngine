@@ -1,7 +1,8 @@
-//! Models: glTF files' scenes. A context adds their meshes and textures once; a world spawns their
-//! nodes under each entity whose [`ModelRoot`] names the model, as often as it likes. Development
-//! builds read them again as their files change, replacing meshes and textures under the same
-//! handles.
+//! Models: glTF files' scenes.
+//!
+//! A context adds a model's meshes and textures once. A world spawns the model's nodes under each
+//! entity whose [`ModelRoot`] names the model, as often as it likes. Development builds read a
+//! model again as its file changes, and replace its meshes and textures under the same handles.
 
 use std::iter;
 use std::path::Path;
@@ -21,11 +22,11 @@ use crate::image::{Format, Image};
 use crate::loader::Loader;
 use crate::{Component, Entity, Reflect, Transform, World};
 
-/// A model added by [`Context::add_model`](crate::Context::add_model) or loaded from text: its
-/// index among its context's, held by a [`ModelRoot`].
+/// A model added by [`Context::add_model`](crate::Context::add_model) or loaded from text.
 ///
-/// Scenes, recordings, snapshots and the tool API name it as they name a texture: by asset ID, else
-/// path. [`spawn`](Self::spawn) places it in a world.
+/// It holds the model's index among its context's models. A [`ModelRoot`] holds it. Scenes,
+/// recordings, snapshots and the tool API name it like a texture: by asset ID, else by path.
+/// [`spawn`](Self::spawn) places it in a world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Model(u32);
 
@@ -40,14 +41,16 @@ impl Model {
         self.0 as usize
     }
 
-    /// Spawns an entity at `at` with a [`ModelRoot`] of the model and the model's nodes under it
-    /// (see `ModelRoot`), and returns it. Its ID is drawn from the world's stream and its nodes'
-    /// are mixed from it, so a world seeded alike spawns the model alike.
+    /// Spawns an entity at `at` with a [`ModelRoot`] of the model, and returns it.
+    ///
+    /// The model's nodes are spawned under the entity (see `ModelRoot`). The entity's ID is drawn
+    /// from the world's stream, and its nodes' IDs are mixed from it. So a world seeded alike
+    /// spawns the model alike.
     ///
     /// # Panics
     ///
-    /// If `world` doesn't share the assets of the context that added the model (a world a layer
-    /// makes doesn't until it's the context's).
+    /// - If `world` doesn't share the assets of the context that added the model. A world a layer
+    ///   makes doesn't share them until it's the context's.
     pub fn spawn(self, world: &mut World, at: Transform) -> Entity {
         world.spawn_model(self, at)
     }
@@ -55,31 +58,36 @@ impl Model {
 
 /// The entity a model's nodes are spawned under.
 ///
-/// The world spawns them with the entity ([`Model::spawn`], a loaded scene, a tool's create) and
-/// again when it's given another model, and removes them with it.
+/// The world spawns the nodes with the entity ([`Model::spawn`], a loaded scene, a tool's create).
+/// It spawns them again when the entity is given another model, and removes them with the entity.
 ///
-/// Each node of the default scene is an entity under it, with its transform in its parent's space,
-/// a [`ModelNode`] and its glTF node's name ([`World::name`]). A node with a mesh draws it, as a
-/// child per primitive for several (an entity draws one).
+/// Each node of the default scene is an entity under the root. Each has its transform in its
+/// parent's space, a [`ModelNode`] and its glTF node's name ([`World::name`]). A node with a mesh
+/// draws it. A mesh of several primitives draws as a child per primitive, because an entity draws
+/// one.
 ///
-/// The nodes are the model's: scenes don't save them, tools don't change them, and a pick in the
-/// view gives the root or a node within it (`pick`'s `within`). Code may change them as the game
-/// runs, and snapshots keep them, until the model's nodes change. In a development run serving
-/// the tool API (neither recorded nor lockstep), when the file changes, nodes still the model's
-/// keep what code gave them and take what changed of the model's; the rest come and go.
+/// The nodes are the model's:
 ///
-/// The world keeps it, like [`Parent`](crate::Parent). Code reads it but can't change it: the
-/// nodes would be another model's.
+/// - Scenes don't save them, and tools don't change them.
+/// - A pick in the view gives the root or a node within it (`pick`'s `within`).
+/// - Code may change them as the game runs, and snapshots keep them, until the model's nodes
+///   change.
+/// - When the file changes in a development run serving the tool API (neither recorded nor
+///   lockstep), nodes still the model's keep what code gave them and take what changed of the
+///   model's. The rest come and go.
+///
+/// The world keeps this component, like [`Parent`](crate::Parent). Code reads it but can't change
+/// it, because the nodes would then be another model's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub struct ModelRoot(pub Model);
 
-// Not `Writable`: only the world changes it, spawning its nodes as it does.
+// Not `Writable`: only the world changes it, and the world spawns its nodes when it does.
 impl Component for ModelRoot {}
 
 /// Which part of its root's model this entity is: a node or a primitive of a node's mesh.
 ///
-/// The index is in the model's node order (each after its parent). The world keeps it; tools change
-/// no entity that has it.
+/// The index is in the model's node order, where each node comes after its parent. The world keeps
+/// this component. Tools change no entity that has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub struct ModelNode(pub u32);
 
@@ -87,15 +95,15 @@ pub struct ModelNode(pub u32);
 impl Component for ModelNode {}
 
 /// What a model's root spawns under it, as [`Assets`](crate::assets::Assets) keeps it for the
-/// worlds:
+/// worlds.
 ///
-/// - the scene's nodes, plus a part per primitive of a mesh with several, in pre-order;
-/// - each primitive's draw, with its material;
-/// - each primitive's surface, which physics collides with
-///   ([`MeshCollider3D`](crate::MeshCollider3D)), shared by every copy so physics tells a model
-///   read again from the one it made a collider of;
-/// - the skins that move skinned parts' vertices;
-/// - the clips an [`Animator`](crate::Animator) plays, shared so ticks needn't copy them.
+/// - The scene's nodes, plus a part per primitive of a mesh with several, in pre-order.
+/// - Each primitive's draw, with its material.
+/// - Each primitive's surface, which physics collides with
+///   ([`MeshCollider3D`](crate::MeshCollider3D)). Every copy shares it, so physics tells a model
+///   read again from the one it made a collider of.
+/// - The skins that move skinned parts' vertices.
+/// - The clips an [`Animator`](crate::Animator) plays. They're shared so ticks needn't copy them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Nodes {
     pub(crate) parts: Vec<Part>,
@@ -105,20 +113,21 @@ pub(crate) struct Nodes {
     pub(crate) clips: Arc<Vec<Clip>>,
 }
 
-/// A primitive's triangles as physics collides with them: level 0's (its whole mesh), with
-/// positions as packed and unpacked as the renderer does, so a run from glTF and one from its
+/// A primitive's triangles as physics collides with them: level 0's, which is its whole mesh.
+///
+/// Positions are packed and unpacked like the renderer's. So a run from glTF and a run from its
 /// package (optimized by the cooker) give physics the same surface.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Surface {
     offset: Vec3,
     step: f32,
     positions: Vec<[u16; 3]>,
-    /// Three for each triangle, of `positions`.
+    /// Indices into `positions`, three for each triangle.
     indices: Vec<u32>,
 }
 
 impl Surface {
-    /// The surface of `mesh`, which holds together as the renderer checks.
+    /// The surface of `mesh`. The mesh holds together, as the renderer checks.
     fn of(mesh: &ModelMesh) -> Self {
         let whole = mesh.lods.levels.first().map_or(0..0, |level| {
             level.start as usize..(level.start + level.count) as usize
@@ -139,11 +148,13 @@ impl Surface {
 }
 
 impl Nodes {
-    /// The model's triangles in its own space, as physics collides with them: each primitive's
-    /// surface where its part puts it. Triangles covering nothing (corners not three apart) or
-    /// repeating another are left out. Each starts at its least corner by coordinate bits, keeping
-    /// its winding; triangles and vertices are ordered by bits, none twice. So they depend on
-    /// where they are alone, not on their mesh's order (the cooker changes it).
+    /// The model's triangles in its own space, as physics collides with them.
+    ///
+    /// They are each primitive's surface, where its part puts it. Triangles covering nothing
+    /// (corners not three apart) or repeating another are left out. Each triangle starts at its
+    /// least corner by coordinate bits, and keeps its winding. Triangles and vertices are ordered
+    /// by bits, none twice. So they depend only on where they are, not on their mesh's order,
+    /// which the cooker changes.
     pub(crate) fn triangles(&self) -> (Vec<Vec3>, Vec<[u32; 3]>) {
         let mut placed: Vec<Mat4> = Vec::with_capacity(self.parts.len());
         let mut corners: Vec<[Vec3; 3]> = Vec::new();
@@ -167,10 +178,12 @@ impl Nodes {
     }
 }
 
-/// `corners` as [`Nodes::triangles`] gives them. Each corner goes by its coordinates' bits, packed
-/// once into one number so comparing costs a word: Sponza's 262,267 triangles took 9.6 s in a
-/// debug build at Play's first tick with bits remade per comparison, 1.1 s so. Vertices are found
-/// first, so triangles order by vertex index, which follows bits.
+/// `corners` as [`Nodes::triangles`] gives them.
+///
+/// Each corner goes by its coordinates' bits, packed once into one number so a comparison costs a
+/// word. Sponza's 262,267 triangles took 9.6 s in a debug build at Play's first tick with bits
+/// remade per comparison, and 1.1 s with them packed. Vertices are found first, so triangles order
+/// by vertex index. Vertex index follows bits.
 fn canonical(corners: Vec<[Vec3; 3]>) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let key = |point: Vec3| {
         let [x, y, z] = point.to_array().map(|at| u128::from(at.to_bits()));
@@ -203,12 +216,16 @@ fn canonical(corners: Vec<[Vec3; 3]>) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     (keys.into_iter().map(unpack).collect(), indices)
 }
 
-/// What a model is made of on the renderer; a reload replaces it under the same handles, a removal
-/// removes it: each primitive's mesh and material; each image's texture and the texels its levels
-/// are made from (what it holds); the counts of primitives and images now (a reload that drops
-/// some keeps their meshes, materials and textures for a later one to give back); each skinned
-/// primitive's mesh, which skinned parts draw copies of; in development builds, each material as
-/// read, for a reload to compare with.
+/// What a model is made of on the renderer.
+///
+/// A reload replaces it under the same handles, and a removal removes it. It holds:
+///
+/// - each primitive's mesh and material;
+/// - each image's texture and the texels its levels are made from (what it holds);
+/// - the counts of primitives and images now. A reload that drops some keeps their meshes,
+///   materials and textures for a later reload to give back;
+/// - each skinned primitive's mesh, which skinned parts draw copies of;
+/// - in development builds, each material as read, for a reload to compare with.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Made {
     pub(crate) meshes: Vec<Mesh<PackedVertex>>,
@@ -229,15 +246,18 @@ pub(crate) struct Stores<'a> {
     pub(crate) materials: &'a mut Materials,
 }
 
-/// Adds what model `name` (`imported`, from `path`) draws to `stores`: images as textures through
-/// `loader`, with mip levels per [`texels`] (a surface map's widened by its normal map's spread,
-/// [`spread_source`]), then each primitive's mesh and material, drawn
-/// through the model shader (added for every alpha mode, so a later material change adds none).
-/// Gives what its root spawns and what it's made of.
+/// Adds what model `name` (`imported`, from `path`) draws to `stores`.
+///
+/// - Images become textures through `loader`, with mip levels per [`texels`]. A surface map's
+///   levels are widened by its normal map's spread ([`spread_source`]).
+/// - Then each primitive's mesh and material are added, drawn through the model shader. The shader
+///   is added for every alpha mode, so a later material change adds none.
+///
+/// Gives what the model's root spawns and what the model is made of.
 ///
 /// Fails, adding nothing, with `renderer.too_many_textures` if the textures lack room for its
-/// images, and as [`model_meshes`] does. An image whose pixels don't decode warns as the loader
-/// decodes it; its texture keeps its stand-in.
+/// images, and like [`model_meshes`]. An image whose pixels don't decode warns as the loader
+/// decodes it, and its texture keeps its stand-in.
 pub(crate) fn add(
     name: &str,
     path: &Path,
@@ -265,7 +285,8 @@ pub(crate) fn add(
     let surfaces = Arc::new(packed.iter().map(|(_, mesh)| Surface::of(mesh)).collect());
     let skinned = skinned(&packed);
     shaders.add_model_shaders();
-    // Each surface map's normal map, read as far as its header, to widen its levels by.
+    // Each surface map's normal map, read only as far as its header. It widens the surface map's
+    // levels.
     let normals: Vec<_> = (0..images.len())
         .map(|i| spread_source(&primitives, i).map(|(at, scale)| (images[at].clone(), scale)))
         .collect();
@@ -316,35 +337,38 @@ fn skinned(packed: &[(String, ModelMesh)]) -> Vec<Option<Arc<ModelMesh>>> {
         .collect()
 }
 
-/// What [`reload`] gives: what the root spawns, what changed, and the images' textures added, with
-/// their places.
+/// What [`reload`] gives: what the root spawns, what changed, and the textures of images added,
+/// with their places.
 #[cfg(feature = "dev")]
 pub(crate) type Reread = (Nodes, Vec<&'static str>, Vec<(usize, Texture)>);
 
-/// Puts what `imported` (model `name` read again) draws in place of what `made` drew, under the
-/// same handles, so entities drawing it draw the new once frames have streamed it: each
-/// primitive's vertices and indices, and each image with its mip levels.
+/// Puts what `imported` (model `name` read again) draws in place of what `made` drew.
+///
+/// It replaces each primitive's vertices and indices, and each image with its mip levels, under the
+/// same handles. Entities drawing the model draw the new one once frames have streamed it.
 ///
 /// If `whole`, the model takes all of it:
-/// - primitives and images past those it had are added, or take back the meshes, materials and
-///   textures of their places (dropped ones keep theirs, unused, for a return);
-/// - its materials take what they're read as;
-/// - it gives what its root spawns now, nodes and draws with materials, adding no shader ([`add`]
-///   added them all).
 ///
-/// Otherwise it takes only the meshes and images and gives back `was`, what its root spawned,
-/// which its nodes keep, materials as they were.
+/// - Primitives and images past those it had are added, or take back the meshes, materials and
+///   textures of their places. Dropped ones keep theirs, unused, for a return.
+/// - Its materials take what they're read as.
+/// - It gives what its root spawns now: nodes, and draws with materials. It adds no shader, because
+///   [`add`] added them all.
 ///
-/// Gives too what changed, as "nodes" and "materials" (compared as read), and the textures of
+/// Otherwise it takes only the meshes and images. It gives back `was`, what its root spawned, which
+/// its nodes keep, and keeps materials as they were.
+///
+/// It also gives what changed, as "nodes" and "materials" (compared as read), and the textures of
 /// images added, with their places in the model.
 ///
 /// Fails, replacing nothing, with:
-/// - `asset.model_changed`, unless `whole`, for other numbers of primitives or images (a model's
-///   handles don't hold them);
-/// - `asset.model_changed`, either way, if an image holds other than it held, as colors where it
-///   held a normal map (its texture keeps what it held);
+///
+/// - `asset.model_changed`, unless `whole`, for other numbers of primitives or images, because a
+///   model's handles don't hold them;
+/// - `asset.model_changed`, either way, if an image holds other than it held, such as colors where
+///   it held a normal map. Its texture keeps what it held;
 /// - `renderer.too_many_textures` if the textures lack room for the images added;
-/// - what [`model_meshes`] does.
+/// - what [`model_meshes`] fails with.
 #[cfg(feature = "dev")]
 pub(crate) fn reload(
     name: &str,
@@ -385,8 +409,8 @@ pub(crate) fn reload(
         );
         return Err(Error::new("asset.model_changed", message));
     }
-    // A texture keeps what it holds, so an image holding something else now (colors where it
-    // held a normal map) takes a texture of its own when the file is read afresh.
+    // A texture keeps what it holds. So an image holding something else now (colors where it held
+    // a normal map) takes a texture of its own when the file is read afresh.
     let held = |texels| match texels {
         Texels::Map(map) => Some(map),
         _ => None,
@@ -405,7 +429,7 @@ pub(crate) fn reload(
         return Err(Error::new("asset.model_changed", message));
     }
     room(name, counts.1.saturating_sub(made.images.len()), textures)?;
-    // Read again from files, as a development run does, each has one level.
+    // Each mesh has one level, because a development run reads it again from files.
     let packed = model_meshes(name, &primitives)?;
     let surfaces = Arc::new(packed.iter().map(|(_, mesh)| Surface::of(mesh)).collect());
     let skinned = skinned(&packed);
@@ -417,7 +441,8 @@ pub(crate) fn reload(
     let changed = changed.into_iter().filter(|&(changed, _)| changed);
     let changed = changed.map(|(_, what)| what).collect();
     let mut added = Vec::new();
-    // Made before any image's pixels are taken: a surface map's needs its normal map's.
+    // Made before any image's pixels are taken, because a surface map's levels need its normal
+    // map's pixels.
     let widened: Vec<_> = (0..images.len())
         .map(|i| widened_levels(&primitives, &images, i))
         .collect();
@@ -512,9 +537,10 @@ fn draws(made: &Made, materials: &Materials, shaders: &mut Shaders) -> Vec<MeshD
         .collect()
 }
 
-/// Each of `primitives`' meshes ([`model_mesh`]) with the renderer's name for it, checked as it
-/// checks one it adds, so a model adds or replaces all of itself or nothing. Fails with
-/// `engine.bad_model` as `model_mesh` and [`check_mesh`] do.
+/// Each of `primitives`' meshes ([`model_mesh`]) with the renderer's name for it.
+///
+/// Each mesh is checked like one the renderer adds, so a model adds or replaces all of itself or
+/// nothing. Fails with `engine.bad_model` like `model_mesh` and [`check_mesh`].
 fn model_meshes(name: &str, primitives: &[Primitive]) -> Result<Vec<(String, ModelMesh)>> {
     (primitives.iter())
         .map(|primitive| {
@@ -525,10 +551,12 @@ fn model_meshes(name: &str, primitives: &[Primitive]) -> Result<Vec<(String, Mod
         .collect()
 }
 
-/// `primitive`'s mesh as the cooker made it, else packed from glTF as one level of all its
-/// indices (a development run draws it whole).
+/// `primitive`'s mesh as the cooker made it, else packed from glTF.
 ///
-/// Fails as [`pack`] does.
+/// A mesh packed from glTF has one level of all its indices, because a development run draws it
+/// whole.
+///
+/// Fails like [`pack`].
 pub(crate) fn model_mesh(name: &str, primitive: &Primitive) -> Result<ModelMesh> {
     match &primitive.mesh {
         Some(mesh) => Ok(mesh.clone()),
@@ -536,11 +564,12 @@ pub(crate) fn model_mesh(name: &str, primitive: &Primitive) -> Result<ModelMesh>
     }
 }
 
-/// `primitive`'s vertices, model `name`'s, packed, with its indices: `levels` among them, or one
-/// level of all for none. Only vertices its triangles use are kept, in their order, as the cooker
-/// keeps them, so a run from glTF packs on the grid a run from its package does (physics'
-/// surfaces need it), not one stretched by unused vertices (as an accessor several primitives
-/// share has).
+/// Packs the vertices of model `name`'s `primitive`, with its indices.
+///
+/// The indices hold `levels`, or one level of all of them if `levels` is empty. Only vertices its
+/// triangles use are kept, in their order, like the cooker keeps them. So a run from glTF packs on
+/// the grid a run from its package does, which physics' surfaces need. The grid isn't stretched by
+/// unused vertices, as an accessor several primitives share has.
 ///
 /// Fails with `engine.bad_model`, naming the model and the mesh, for vertices that don't pack
 /// ([`ModelMesh::pack`]): those spanning more than packed vertices reach with an f32.
@@ -565,8 +594,10 @@ pub(crate) fn pack(
     packed.map_err(|error| refused(name, &error))
 }
 
-/// Which of `primitive`'s vertices its triangles use, in their order, and its indices of them. All
-/// of them if the triangles use each or there are none (a mesh of none packs as it did).
+/// Which of `primitive`'s vertices its triangles use, in their order, and its indices of them.
+///
+/// Gives all vertices if the triangles use each, or if there are no indices. A mesh of no indices
+/// packs as it did.
 fn used(primitive: &Primitive) -> (Vec<usize>, Vec<u32>) {
     let count = primitive.positions.len();
     let mut uses = vec![false; count];
@@ -590,8 +621,9 @@ fn used(primitive: &Primitive) -> (Vec<usize>, Vec<u32>) {
     (kept, indices)
 }
 
-/// Checks `mesh` as the renderer does ([`ModelMesh::check`]). Fails with `engine.bad_model`,
-/// naming the model and the mesh, if it doesn't hold together.
+/// Checks `mesh` like the renderer ([`ModelMesh::check`]).
+///
+/// Fails with `engine.bad_model`, naming the model and the mesh, if the mesh doesn't hold together.
 pub(crate) fn check_mesh(name: &str, primitive: &Primitive, mesh: &ModelMesh) -> Result<()> {
     let checked = mesh.check(&mesh_name(name, primitive));
     checked.map_err(|error| refused(name, &error))
@@ -651,12 +683,16 @@ fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> Material {
     }
 }
 
-/// What image `image` of `primitives`' model holds, so the texels its levels are made from: a map
-/// (by the first slot sampling it), levels averaging its values; or colors. Colors are
-/// alpha-weighted where a masked or blended material samples them as base color (alpha is then
-/// coverage), and keep their share at the cutoff if every such material is masked at one alpha
-/// byte (vertex colors aside); else plainly averaged (opaque materials ignore alpha in glTF;
-/// emitted too). Reading the model left no image sampled as two of these.
+/// What image `image` of `primitives`' model holds, so the texels its levels are made from.
+///
+/// - A map, by the first slot sampling it: levels average its values.
+/// - Colors sampled as base color by a masked or blended material, where alpha is coverage: levels
+///   are alpha-weighted. If every such material is masked at one alpha byte (vertex colors
+///   aside), colors keep their share at the cutoff.
+/// - Other colors: levels are plainly averaged. Opaque materials ignore alpha in glTF, and so do
+///   emitted colors.
+///
+/// Reading the model left no image sampled as two of these.
 pub(crate) fn texels(primitives: &[Primitive], image: usize) -> Texels {
     let mut uses = (primitives.iter()).flat_map(|primitive| {
         let material = &primitive.material;
@@ -673,8 +709,8 @@ pub(crate) fn texels(primitives: &[Primitive], image: usize) -> Texels {
     if let Some(map) = first.1.map(first.0) {
         return Texels::Map(map);
     }
-    // Each use reading alpha as coverage: a masked one's cutoff byte, or `None` for one blending
-    // or never drawn.
+    // Each use that reads alpha as coverage: a masked use's cutoff byte, or `None` for a use that
+    // blends or is never drawn.
     let mut cutoffs = iter::once(first)
         .chain(uses)
         .filter_map(|(slot, material)| match (slot, material.alpha) {
@@ -693,16 +729,19 @@ pub(crate) fn texels(primitives: &[Primitive], image: usize) -> Texels {
     }
 }
 
-/// The least alpha byte a masked material of `cutoff` and base color factor alpha `factor` draws,
-/// as its shaders compare them; `None` if it draws none.
+/// The least alpha byte a masked material draws, as its shaders compare them.
+///
+/// The material has `cutoff` and base color factor alpha `factor`. Gives `None` if it draws none.
 fn cutoff_byte(cutoff: f32, factor: f32) -> Option<u8> {
     (0..=255).find(|&byte| f32::from(byte) / 255.0 * factor >= cutoff)
 }
 
-/// The normal map and scale whose spread surface map `image`'s roughness widens by
-/// ([`widen_by_normals`]): those of every material sampling it as its metallic-roughness map, if
-/// all have one and it's the same. A material's textures all read one set of texture coordinates,
-/// so its maps' texels line up.
+/// The normal map and scale whose spread widens surface map `image`'s roughness
+/// ([`widen_by_normals`]).
+///
+/// They are those of every material sampling the image as its metallic-roughness map, if all such
+/// materials have one and it's the same. A material's textures all read one set of texture
+/// coordinates, so its maps' texels line up.
 pub(crate) fn spread_source(primitives: &[Primitive], image: usize) -> Option<(usize, f32)> {
     if texels(primitives, image) != Texels::Map(Map::Surface) {
         return None;
@@ -720,9 +759,10 @@ pub(crate) fn spread_source(primitives: &[Primitive], image: usize) -> Option<(u
     sources.all(|other| other == Some(first)).then_some(first)
 }
 
-/// Decoded `images`' `image` with its full chain of levels, roughness widened by its normal map's
-/// spread ([`spread_source`]), as the loader's threads make them; `None` unless it has one, both
-/// are decoded and their sizes pair, for its levels to be made plainly.
+/// Decoded `images`' `image` with its full chain of levels, like the loader's threads make them.
+///
+/// Its roughness is widened by its normal map's spread ([`spread_source`]). Gives `None` unless it
+/// has a normal map, both are decoded and their sizes pair. Its levels are then made plainly.
 pub(crate) fn widened_levels(
     primitives: &[Primitive],
     images: &[Image],
@@ -902,10 +942,12 @@ pub(crate) mod tests {
         surface(corners, vec![0, 1, 2, 0, 2, 3], Transform::IDENTITY)
     }
 
-    /// A model's triangles are where its nodes put its surfaces, whatever order the mesh holds
-    /// them in: a mesh as the cooker leaves it (vertices merged and reordered, triangles
-    /// reordered and turned, a coarser level after, no unused vertex) gives the glTF run's
-    /// triangles. Triangles covering nothing, or twins, are left out.
+    /// A model's triangles are where its nodes put its surfaces, at any order the mesh holds them
+    /// in.
+    ///
+    /// A mesh as the cooker leaves it gives the glTF run's triangles. The cooker merges and
+    /// reorders vertices, reorders and turns triangles, adds a coarser level after, and keeps no
+    /// unused vertex. Triangles covering nothing, or twins, are left out.
     #[test]
     fn a_models_triangles_are_where_its_surfaces_are_whatever_their_order() {
         let at = Transform {
@@ -913,14 +955,14 @@ pub(crate) mod tests {
             rotation: Quat::from_rotation_y(0.5),
             scale: Vec3::new(2.0, 1.0, 1.0),
         };
-        // Off the grid the unused vertex would stretch, so they'd pack apart.
+        // Off the grid the unused vertex would stretch, so the two runs would pack them apart.
         let corners = [
             [0.0, 0.0, 0.0],
             [1.1, 0.0, 0.0],
             [1.1, 0.0, 0.9],
             [0.0, 0.3, 0.9],
         ];
-        // An unused vertex far off, a corner twice, a triangle covering nothing, one twice.
+        // An unused vertex far off, a corner twice, a triangle covering nothing, a triangle twice.
         let mut read = corners.to_vec();
         read.extend([[50.0, -50.0, 50.0], corners[2]]);
         let indices = vec![0, 1, 2, 0, 5, 3, 0, 0, 1, 2, 0, 1];
@@ -951,7 +993,7 @@ pub(crate) mod tests {
         let (vertices, indices) = triangles(from_gltf);
         assert_eq!((vertices.len(), indices.len()), (4, 2));
         assert_eq!(triangles(from_package), (vertices.clone(), indices));
-        // Each where its node puts it, within half a step of the grid it packs on.
+        // Each corner is where its node puts it, within half a step of the grid it packs on.
         let matrix = at.matrix();
         for corner in corners {
             let placed = matrix.transform_point3(Vec3::from(corner).as_dvec3());
@@ -962,7 +1004,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// `imported` added to `cx`'s assets as a context does, and what it's made of.
+    /// Adds `imported` to `cx`'s assets like a context does, and gives what it's made of.
     pub(crate) fn added(cx: &mut Context, name: &str, imported: Imported) -> (Model, Made) {
         let mut owned = Owned::default();
         let (path, loader) = (Path::new("m.glb"), &mut Loader::inline());
@@ -997,7 +1039,7 @@ pub(crate) mod tests {
             (transform(node), draw(node), part(node)),
             (Some(turned()), None, Some(0))
         );
-        // A child per primitive of its mesh: an entity draws one.
+        // A child per primitive of its mesh, because an entity draws one.
         let parts = <[Entity; 2]>::try_from(children(node)).expect("a part for each primitive");
         assert_eq!(parts.map(part), [Some(1), Some(2)]);
         for part in parts {
@@ -1006,13 +1048,13 @@ pub(crate) mod tests {
         }
         let [first, second] = parts.map(|part| draw(part).expect("a draw"));
         assert_ne!(first, second);
-        // The second primitive again, the same mesh, so its draws batch.
+        // The second primitive again draws the same mesh, so its draws batch.
         assert_eq!(
             (transform(mirror), draw(mirror), part(mirror)),
             (Some(mirrored()), Some(second), Some(3))
         );
         assert_eq!(children(mirror), []);
-        // Each node's ID mixed from the root's, as the world finds them by.
+        // Each node's ID is mixed from the root's, and the world finds nodes by it.
         let root_id = world.id(root).expect("alive");
         for (entity, i) in [(node, 0), (parts[0], 1), (parts[1], 2), (mirror, 3)] {
             let id = crate::ecs::node_id(root_id, i).expect("an ID");
@@ -1020,10 +1062,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// A model read again replaces its meshes and images under their handles, gives its nodes and
-    /// draws now, adds no shader (not even for an alpha mode none had), and says which nodes and
-    /// materials changed. Unless it takes all, it gives the nodes it had and refuses other counts
-    /// of primitives or images; else it adds those past what it had.
+    /// A model read again replaces its meshes and images under their handles.
+    ///
+    /// It gives its nodes and draws now, and says which nodes and materials changed. It adds no
+    /// shader, not even for an alpha mode none had. Unless it takes all, it gives the nodes it had
+    /// and refuses other counts of primitives or images. If it takes all, it adds those past what
+    /// it had.
     #[cfg(feature = "dev")]
     #[test]
     fn a_model_read_again_replaces_its_meshes_and_images_and_says_what_else_changed() {
@@ -1050,7 +1094,8 @@ pub(crate) mod tests {
         assert_eq!(nodes.parts[0].transform, mirrored(), "taken");
         let mut recolored = imported();
         recolored.primitives[1].material.color = [0.5; 4];
-        // Masked and opaque before: the engine's blended model shader was added with them.
+        // The materials were masked and opaque before, but the engine's blended model shader was
+        // added with them.
         recolored.primitives[1].material.alpha = AlphaMode::Blend;
         recolored.parts.pop();
         let (nodes, changed, _) = again(recolored, true).0.expect("read again");
@@ -1104,13 +1149,13 @@ pub(crate) mod tests {
         let masked = colors(Mipmaps::Coverage { cutoff: 128 });
         assert_eq!(texels(&primitives, 0), masked);
         assert_eq!(texels(&primitives, 1), colors(Mipmaps::Averaged));
-        // Opaque, the second's alpha is unread; masked at another cutoff, or blended, it's no one
-        // cutoff's.
+        // An opaque second material's alpha is unread. A second material masked at another
+        // cutoff, or blended, leaves the image to no one cutoff.
         primitives[1].material.textures = primitives[0].material.textures;
         assert_eq!(texels(&primitives, 0), masked);
         primitives[1].material.alpha = AlphaMode::Mask { cutoff: 0.25 };
         assert_eq!(texels(&primitives, 0), colors(Mipmaps::AlphaWeighted));
-        // At 0.5 under a factor's alpha of 0.5, as at 1 under 1: both draw from 255.
+        // A cutoff of 0.5 under a factor's alpha of 0.5 draws from 255, like 1 under 1.
         primitives[0].material.color[3] = 0.5;
         primitives[1].material.alpha = AlphaMode::Mask { cutoff: 1.0 };
         let full = colors(Mipmaps::Coverage { cutoff: 255 });
@@ -1144,8 +1189,8 @@ pub(crate) mod tests {
         assert_eq!(texels(&primitives, 1), colors(Mipmaps::Averaged));
     }
 
-    /// `imported`, its primitives' materials sampling image 0 as their metallic-roughness map and
-    /// image 1 as their normal map, at scale 0.5.
+    /// `imported` with its primitives' materials sampling image 0 as their metallic-roughness map
+    /// and image 1 as their normal map, at scale 0.5.
     fn paired(mut imported: Imported) -> Imported {
         let sampling = |image| {
             Some(gltf::Sampling {
@@ -1165,7 +1210,9 @@ pub(crate) mod tests {
     }
 
     /// A metallic-roughness map widens by the normal map and scale its materials all share
-    /// ([`spread_source`]); a material sampling it for occlusion alone reads no roughness.
+    /// ([`spread_source`]).
+    ///
+    /// A material sampling it only for occlusion reads no roughness.
     #[test]
     fn surface_maps_pair_with_the_normal_map_their_materials_share() {
         let Imported { mut primitives, .. } = paired(imported());
@@ -1228,9 +1275,11 @@ pub(crate) mod tests {
         ]
     }
 
-    /// The cooker makes a paired surface map's levels as a run's loader does, roughness widened by
-    /// its normal map's spread, here at scale 0.5: 0.2 to 0.53, (0.2⁴ + 2 / κ)^¼ for r = cos 16°.
-    /// A normal map whose size doesn't pair leaves them plain.
+    /// The cooker makes a paired surface map's levels like a run's loader does.
+    ///
+    /// Roughness is widened by its normal map's spread, here at scale 0.5: 0.2 to 0.53,
+    /// (0.2⁴ + 2 / κ)^¼ for r = cos 16°. A normal map whose size doesn't pair leaves the levels
+    /// plain.
     #[test]
     fn a_surface_maps_cooked_levels_widen_by_its_normal_maps_spread() {
         for (side, roughness) in [(4, 135), (3, 51)] {
@@ -1245,8 +1294,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// A primitive's material goes into the table as read: its factors, and each texture as the
-    /// model's image, or white without one (but no normal map without one).
+    /// A primitive's material goes into the table as read.
+    ///
+    /// It takes its factors, and each texture as the model's image. A texture without an image is
+    /// white, except the normal map, which is none.
     #[test]
     fn a_material_takes_its_images_textures() {
         let workflow = Workflow::SpecularGlossiness {
@@ -1299,10 +1350,11 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("\"m\" has 2 images"), "{error}");
     }
 
-    /// A model whose second primitive spans more than packed vertices reach with an f32
-    /// (-f32::MAX beside 0) is refused, naming it and its mesh, not panicking, and adds nothing,
-    /// not even its first mesh or images. In development builds, read again so, it replaces
-    /// nothing.
+    /// A model whose mesh doesn't pack is refused, naming the model and its mesh, without a panic.
+    ///
+    /// Its second primitive spans more than packed vertices reach with an f32 (-f32::MAX beside 0).
+    /// It adds nothing, not even its first mesh or images. In development builds, a model read
+    /// again like this replaces nothing.
     #[test]
     fn a_model_whose_mesh_doesnt_pack_is_refused() {
         let mut far = imported();

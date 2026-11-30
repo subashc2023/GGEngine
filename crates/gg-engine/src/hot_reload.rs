@@ -1,20 +1,24 @@
 //! Hot reload of games' shaders, textures, models, fonts, prefabs, UIs, sounds and music, in
 //! development runs that serve the tool API.
 //!
-//! The `gg-watch` thread watches the files each asset read as it loaded (a shader's includes, a
-//! model's glTF file and those it names) and rereads the asset off the main thread as they change.
-//! The main thread puts the result in place of the asset, under the same handle. The renderer
-//! draws it once its frames have streamed it, the old asset until then; a shader draws from the
-//! next frame, a sound's next play plays it, and music's play crossfades to it.
+//! The `gg-watch` thread watches the files each asset read as it loaded, and rereads the asset off
+//! the main thread as they change. A shader's files include its includes. A model's are its glTF
+//! file and those it names. The main thread puts the result in place of the asset, under the same
+//! handle.
 //!
-//! A change that doesn't compile, decode, read or bake, or a shader's that breaks the contract
-//! `Shaders::add` describes, warns, and the asset keeps drawing or playing as it did. Until one
-//! reads, a change to any file beside its files rereads it too: a failed compile lists no files
-//! it read, so an include it couldn't find is otherwise missed.
+//! The renderer draws the new asset once its frames have streamed it, and the old asset until
+//! then. A shader draws from the next frame, a sound's next play plays it, and music's play
+//! crossfades to it.
 //!
-//! The thread follows a texture, model, font, prefab or UI whose file is renamed or moved, as the
-//! asset database has it; the main thread tells it. A sound or music has no asset ID, so it's
-//! watched where loaded from. A removed texture or model is watched no more.
+//! A change warns if it doesn't compile, decode, read or bake, or if a shader's change breaks the
+//! contract `Shaders::add` describes. The asset then keeps drawing or playing as it did. Until a
+//! change reads, a change to any file beside the asset's files rereads it too. A failed compile
+//! lists no files it read, so an include it couldn't find would otherwise be missed.
+//!
+//! The thread follows a texture, model, font, prefab or UI whose file is renamed or moved,
+//! according to the asset database. The main thread tells the thread. A sound or music has no
+//! asset ID, so it's watched where it was loaded from. A removed texture or model is watched no
+//! more.
 
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -45,17 +49,22 @@ use crate::{Font, Music, Prefab, Sound};
 /// How long the thread waits between looks. A change reads on the look after the one that sees it.
 const LOOK: Duration = Duration::from_millis(100);
 
-/// How long before an asset's loading read its files must have last changed for it to have read
-/// them as they are. File times can trail the read's clock (Windows and Linux stamp from a coarse
-/// clock; FAT keeps 2 s). A file changed within it rereads the asset, at worst for nothing.
+/// How long before an asset's loading read its files those files must have last changed.
+///
+/// Only then did the read see them as they are. File times can trail the read's clock: Windows and
+/// Linux stamp from a coarse clock, and FAT keeps 2 s. A file changed within the margin rereads the
+/// asset, at worst for nothing.
 const MARGIN: Duration = Duration::from_secs(2);
 
 /// How many looks a failing asset's change waits for the directories beside its files to hold too.
-/// Something may write there all the time (a log) and would block the reread.
+///
+/// Something may write there all the time (a log), which would block the reread.
 const SETTLE: u32 = 10;
 
-/// How long the run's end waits for a read under way, so a shader's compile (about 0.1 s) removes
-/// what slangc wrote. A read that hangs holds the end up no longer.
+/// How long the run's end waits for a read under way.
+///
+/// The wait lets a shader's compile (about 0.1 s) remove what slangc wrote. A read that hangs holds
+/// the end up no longer.
 const STOP: Duration = Duration::from_secs(1);
 
 /// An asset as it was loaded. Each file-backed kind has its handle, `name`, file `path` and
@@ -68,7 +77,7 @@ pub(crate) enum Source {
         path: PathBuf,
         read_at: SystemTime,
     },
-    /// `path` resolved to `file`; `files` is what the read read, its own first.
+    /// `path` resolved to `file`. `files` is what the read read, its own first.
     Model {
         file: PathBuf,
         name: String,
@@ -173,10 +182,11 @@ impl Source {
         }
     }
 
-    /// Rereads it as it was loaded (a shader is also checked against its types' contract).
+    /// Rereads it as it was loaded, and checks a shader against its types' contract too.
+    ///
     /// Returns what it read and the files it read, its own first.
     ///
-    /// Fails as loading it does.
+    /// Fails like loading it does.
     fn read(&self) -> Result<(Reloaded, Vec<PathBuf>)> {
         match self {
             Self::Shader(shader) => {
@@ -204,7 +214,7 @@ impl Source {
             } => {
                 let read = gltf::read_listing(name, path, &package::Files::default());
                 let (mut imported, files) = read?;
-                // Here, not by the loader: the model takes them at once.
+                // Decoded here, not by the loader, because the model takes them at once.
                 imported.decode_images(name, path)?;
                 let reloaded = Reloaded::Model {
                     file: file.clone(),
@@ -290,7 +300,7 @@ pub(crate) enum Reloaded {
         path: PathBuf,
         imported: Imported,
     },
-    /// Boxed: a bake is over 2 KiB and the rest are small.
+    /// Boxed, because a bake is over 2 KiB and the rest are small.
     Font {
         font: Font,
         path: PathBuf,
@@ -306,7 +316,7 @@ pub(crate) enum Reloaded {
         path: PathBuf,
         document: Document,
     },
-    /// Boxed: kira's data, settings included, is over 400 bytes, twice the next largest.
+    /// Boxed, because kira's data, settings included, is over 400 bytes, twice the next largest.
     Sound {
         sound: Sound,
         path: PathBuf,
@@ -322,7 +332,7 @@ pub(crate) enum Reloaded {
 /// What the main thread sends the thread.
 enum Message {
     Watch(Source),
-    /// `asset`'s file is at a path anew (renamed or moved) and holds what it did.
+    /// `asset`'s file is at a new path (renamed or moved) and holds what it did.
     Moved(Asset, PathBuf),
     /// A removed texture or model: watch it no more.
     Unwatch(Asset),
@@ -342,23 +352,28 @@ pub(crate) struct HotReload {
     looked_at: Option<SystemTime>,
 }
 
-/// When the look began, in ms since the Unix epoch, before which the thread has sent every file's
-/// change: 0 before a look. A change reads on the look after the one that sees it, so it's the
-/// look before the one that ended last. Stored after what that look sent, so a reader who then
+/// When the look began before which the thread has sent every file's change, in ms since the Unix
+/// epoch.
+///
+/// It's 0 before a look. A change reads on the look after the one that sees it, so this is the look
+/// before the one that ended last. It's stored after what that look sent, so a reader who then
 /// takes all that came back has it.
 #[derive(Default)]
 struct Seen(AtomicU64);
 
-/// An asset whose file is under the asset root, which [`HotReload::follow`] follows.
+/// An asset whose file is under the asset root. [`HotReload::follow`] follows it.
 struct Followed {
     asset: Asset,
     /// The name it was loaded as.
     name: String,
-    /// Its asset ID, once the database has one for its file (a stand-in's new file has none until
-    /// the next scan).
+    /// Its asset ID, once the database has one for its file.
+    ///
+    /// A stand-in's new file has none until the next scan.
     id: Option<AssetId>,
-    /// Its path from the asset root as the database last had it, else as loaded. `None` while the
-    /// thread doesn't watch it (a stand-in for a texture whose ID no asset has).
+    /// Its path from the asset root as the database last had it, else as loaded.
+    ///
+    /// `None` while the thread doesn't watch it, as for a stand-in for a texture whose ID no asset
+    /// has.
     at: Option<Arc<str>>,
 }
 
@@ -387,9 +402,10 @@ impl HotReload {
         })
     }
 
-    /// When the thread's look began before which it has sent back every watched file's change, as
-    /// [`Seen`] says; `None` before its second look. Read before taking what came back
-    /// ([`take`](Self::take)), and noted once all is taken ([`taken_up_to`](Self::taken_up_to)).
+    /// When the thread's look began before which it has sent back every watched file's change.
+    ///
+    /// See [`Seen`]. `None` before its second look. Read it before taking what came back
+    /// ([`take`](Self::take)), and note it once all is taken ([`taken_up_to`](Self::taken_up_to)).
     pub(crate) fn seen(&self) -> Option<SystemTime> {
         let ms = self.seen.0.load(Ordering::Acquire);
         (ms > 0).then(|| SystemTime::UNIX_EPOCH + Duration::from_millis(ms))
@@ -403,7 +419,9 @@ impl HotReload {
     }
 
     /// When the thread began a look before which each watched file's change is in place, or warned
-    /// why not, as the tool API's `files_looked` says; `None` until one is.
+    /// why not.
+    ///
+    /// It's what the tool API's `files_looked` says. `None` until there is such a look.
     pub(crate) fn looked_at(&self) -> Option<SystemTime> {
         self.looked_at
     }
@@ -432,8 +450,10 @@ impl HotReload {
         self.send(Message::Watch(source));
     }
 
-    /// Watches `asset` (loaded as `name`), a stand-in for the one with asset ID `id`, which no
-    /// asset has. Once one does, [`follow`](Self::follow) finds it and reads its file in place.
+    /// Watches `asset` (loaded as `name`), a stand-in for the one with asset ID `id`.
+    ///
+    /// No asset has that ID yet. Once one does, [`follow`](Self::follow) finds it and reads its
+    /// file in place.
     pub(crate) fn watch_for(&mut self, asset: Asset, name: &str, id: AssetId) {
         self.followed.push(Followed {
             asset,
@@ -443,10 +463,13 @@ impl HotReload {
         });
     }
 
-    /// Follows each watched texture, model and font whose file `catalog` (the database of asset
-    /// root `root`) has elsewhere since the last call, by ID; one without an ID takes it from the
-    /// database once it has one. It's watched at the new path, since a renamed or moved file holds
-    /// what it held. A stand-in, whose ID no asset had, reads the file now at its path.
+    /// Follows each watched texture, model and font whose file has moved since the last call, by
+    /// ID.
+    ///
+    /// `catalog` is the database of asset root `root`, and it has the file elsewhere. An asset
+    /// without an ID takes one from the database once the database has one. The asset is watched
+    /// at the new path, because a renamed or moved file holds what it held. A stand-in, whose ID no
+    /// asset had, reads the file now at its path.
     pub(crate) fn follow(&mut self, catalog: &Catalog, root: &Path) {
         let mut messages = Vec::new();
         for followed in &mut self.followed {
@@ -485,7 +508,7 @@ impl HotReload {
         }
     }
 
-    /// Stops watching removed `asset`; the main thread drops what was read of it meanwhile.
+    /// Stops watching removed `asset`. The main thread drops what was read of it meanwhile.
     pub(crate) fn unwatch(&mut self, asset: Asset) {
         self.followed.retain(|followed| followed.asset != asset);
         self.send(Message::Unwatch(asset));
@@ -504,9 +527,11 @@ impl HotReload {
 }
 
 impl Drop for HotReload {
-    /// Ends the thread, which starts no read once this side lets go, waiting up to [`STOP`] for one
-    /// under way so it removes what slangc wrote (slangc outlives a process that ends first).
-    /// What's read meanwhile isn't put in place.
+    /// Ends the thread, waiting up to [`STOP`] for a read under way.
+    ///
+    /// The thread starts no read once this side lets go. The wait lets a read under way remove
+    /// what slangc wrote, because slangc outlives a process that ends first. What's read meanwhile
+    /// isn't put in place.
     fn drop(&mut self) {
         drop(self.messages.take());
         let until = Instant::now() + STOP;
@@ -546,11 +571,13 @@ fn watch(messages: &Receiver<Message>, back: &Sender<Reloaded>, seen: &Seen) {
     }
 }
 
-/// Looks at each `watched` asset's files in order, rereading those that changed and held
-/// ([`Files::look`]) and sending `back` what reads ([`read`]). Before each read it takes `messages`
-/// ([`take`]), so no read starts once the main thread's side has let go. An asset sent meanwhile
-/// is looked at next look; one unwatched meanwhile isn't read and keeps its place as `None` until
-/// the look ends, so later places don't shift. Returns false once that side has let go.
+/// Looks at each `watched` asset's files in order, and rereads those that changed and held.
+///
+/// [`Files::look`] tells which changed and held, and [`read`] sends `back` what reads. Before each
+/// read it takes `messages` ([`take`]), so no read starts once the main thread's side has let go.
+/// An asset sent meanwhile is looked at next look. An asset unwatched meanwhile isn't read, and
+/// keeps its place as `None` until the look ends, so later places don't shift. Returns false once
+/// that side has let go.
 fn look(
     messages: &Receiver<Message>,
     watched: &mut Vec<Option<(Source, Files)>>,
@@ -575,7 +602,7 @@ fn look(
     true
 }
 
-/// Applies `message` to `watched`; unwatching leaves `None`.
+/// Applies `message` to `watched`. Unwatching leaves `None`.
 fn take(message: Message, watched: &mut Vec<Option<(Source, Files)>>) {
     match message {
         Message::Watch(source) => {
@@ -622,8 +649,9 @@ fn take_all(messages: &Receiver<Message>, watched: &mut Vec<Option<(Source, File
     }
 }
 
-/// Rereads `source` ([`Source::read`]), noting in `files` those it lists, and sends it `back`;
-/// on failure, warns why unless it did last time from the same files.
+/// Rereads `source` ([`Source::read`]), notes in `files` the files it lists, and sends it `back`.
+///
+/// On failure, warns why, unless it did last time from the same files.
 fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
     // Taken as the read begins, so a change while it fails rereads.
     let dirs = files.dirs(stamp);
@@ -692,12 +720,14 @@ fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
     }
 }
 
-/// A file's change time and length; `None` while unreadable (as while an editor replaces it).
+/// A file's change time and length. `None` while unreadable, as while an editor replaces it.
 type Stamp = Option<(SystemTime, u64)>;
 
-/// The stamp of `path`. A directory's is its latest entry's time and a digest of the entries'
-/// names and stamps, so it changes as a file in it is made, removed or changed, not one in a
-/// subdirectory.
+/// The stamp of `path`.
+///
+/// A directory's stamp is its latest entry's time and a digest of the entries' names and stamps.
+/// So it changes as a file in it is made, removed or changed, but not as one in a subdirectory
+/// does.
 fn stamp(path: &Path) -> Stamp {
     let metadata = fs::metadata(path).ok()?;
     if metadata.is_dir() {
@@ -706,12 +736,14 @@ fn stamp(path: &Path) -> Stamp {
     Some((metadata.modified().ok()?, metadata.len()))
 }
 
-/// The stamp of `dir`, read from its entries each time: a ceiling of a few thousand files, which
-/// the OS's change notifications would lift.
+/// The stamp of `dir`, read from its entries each time.
+///
+/// Reading them each time sets a ceiling of a few thousand files. The OS's change notifications
+/// would lift that ceiling.
 fn entries(dir: &Path) -> Stamp {
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir).ok()? {
-        // One removed as it's listed is gone.
+        // An entry removed as it's listed is gone.
         let Ok(entry) = entry else { continue };
         let Ok(metadata) = entry.metadata() else {
             continue;
@@ -734,15 +766,18 @@ struct Files {
     /// Its own first, then the rest its load or last successful read listed (a shader's includes,
     /// a model's buffers and images).
     files: Vec<(PathBuf, Stamp)>,
-    /// While its last read failed: those files' directories and their stamps as it began. A failed
-    /// read lists no files, so a change to any file there rereads the asset (such as an include it
-    /// couldn't find, or found broken).
+    /// While its last read failed: those files' directories, with their stamps as the read began.
+    ///
+    /// A failed read lists no files, so a change to any file there rereads the asset. Such a file
+    /// may be an include it couldn't find, or found broken.
     dirs: Vec<(PathBuf, Stamp)>,
-    /// Why its last read failed and its files' stamps as it began; failing alike isn't news.
+    /// Why its last read failed, and its files' stamps as it began. Failing alike isn't news.
     failure: Option<(String, Vec<Stamp>)>,
-    /// The last look's stamps (files, then directories) where they differed from those it was read
-    /// from. A change reads once it holds for a look, so an editor's partial writes and atomic
-    /// renames settle first.
+    /// The last look's stamps (files, then directories), where they differed from those it was
+    /// read from.
+    ///
+    /// A change reads once it holds for a look, so an editor's partial writes and atomic renames
+    /// settle first.
     changing: Option<Vec<Stamp>>,
     /// Looks in a row its changed files have held while its directories haven't.
     unsettled: u32,
@@ -750,9 +785,11 @@ struct Files {
 
 impl Files {
     /// The files `listed` (own first) of an asset loaded by a read begun at `read_at`, stamped
-    /// through `stamp` now. That's what it was read from if each file last changed more than
-    /// [`MARGIN`] before. If one changed since or about then, or is missing, the asset may be older
-    /// than its files, so it starts with no stamps and is reread once they hold for a look.
+    /// through `stamp` now.
+    ///
+    /// The stamps are what the asset was read from if each file last changed more than [`MARGIN`]
+    /// before. If one changed since or about then, or is missing, the asset may be older than its
+    /// files. Then it starts with no stamps and is reread once they hold for a look.
     fn new(listed: &[PathBuf], read_at: SystemTime, stamp: impl Fn(&Path) -> Stamp) -> Self {
         let mut files: Vec<(PathBuf, Stamp)> = (listed.iter())
             .map(|path| (path.clone(), stamp(path)))
@@ -776,11 +813,12 @@ impl Files {
         }
     }
 
-    /// Looks at the files (and the directories while its last read failed) through `stamp`.
-    /// Returns whether to reread: they differ from what it was last read from and match the
-    /// previous look. Its stamps then become theirs, as the read will find them, so a change during
-    /// the read rereads it; a failed read waits for the next change. A missing own file is waited
-    /// for. A held change to its files waits for the directories to hold too, for at most
+    /// Looks at the files, and at the directories while its last read failed, through `stamp`.
+    ///
+    /// Returns whether to reread: the stamps differ from what it was last read from and match the
+    /// previous look. Its stamps then become the new ones, as the read will find them, so a change
+    /// during the read rereads it. A failed read waits for the next change. A missing own file is
+    /// waited for. A held change to its files waits for the directories to hold too, for at most
     /// [`SETTLE`] looks.
     fn look(&mut self, stamp: impl Fn(&Path) -> Stamp) -> bool {
         let watched = || self.files.iter().chain(&self.dirs);
@@ -814,9 +852,11 @@ impl Files {
         held
     }
 
-    /// Takes the files `listed` by a successful read. Watched files keep their stamps from before
-    /// the read; new ones (a shader's new include) take `stamp`'s as it ends, so one that changes
-    /// during the read waits for the next change. The directories are watched no longer.
+    /// Takes the files `listed` by a successful read.
+    ///
+    /// Watched files keep their stamps from before the read. New ones, such as a shader's new
+    /// include, take `stamp`'s as it ends, so one that changes during the read waits for the next
+    /// change. The directories are watched no longer.
     fn succeeded(&mut self, listed: &[PathBuf], stamp: impl Fn(&Path) -> Stamp) {
         let files = (listed.iter())
             .map(|path| {
@@ -840,9 +880,11 @@ impl Files {
         dirs
     }
 
-    /// Notes a failed read: `why`, and the files' `dirs` as it began, watched until one succeeds.
-    /// Returns whether that's news: not if the last read failed the same way from the same files
-    /// (as when a change beside them alone set this one off).
+    /// Notes a failed read: `why`, and the files' `dirs` as it began.
+    ///
+    /// The directories are watched until a read succeeds. Returns whether the failure is news. It
+    /// isn't if the last read failed the same way from the same files, as when only a change beside
+    /// them set this one off.
     fn failed(&mut self, dirs: Vec<(PathBuf, Stamp)>, why: &str) -> bool {
         self.dirs = dirs;
         let read: Vec<Stamp> = self.files.iter().map(|&(_, stamped)| stamped).collect();
@@ -851,8 +893,10 @@ impl Files {
         news
     }
 
-    /// Takes `path` as the own file, with the stamp it was read with (a rename or move keeps time
-    /// and length). An edit since the read, at either path, rereads it; a rename alone doesn't.
+    /// Takes `path` as the own file, with the stamp it was read with.
+    ///
+    /// A rename or move keeps time and length. An edit since the read, at either path, rereads it.
+    /// A rename without an edit doesn't.
     fn moved(&mut self, path: &Path) {
         if let Some((own, _)) = self.files.first_mut() {
             path.clone_into(own);
@@ -924,13 +968,13 @@ mod tests {
         disk.set("own.slang", Some(2));
         assert!(!files.look(disk.stamp()));
         assert!(files.look(disk.stamp()));
-        // Changed again mid-compile; the compile lists files with their earlier stamps.
+        // Changed again mid-compile. The compile lists files with their earlier stamps.
         disk.set("own.slang", Some(3));
         let listed = ["own.slang", "shared.slang"].map(PathBuf::from);
         files.succeeded(&listed, disk.stamp());
         assert!(!files.look(disk.stamp()));
         assert!(files.look(disk.stamp()), "the change during the compile");
-        // That compile failed, noting nothing: the same files wait for the next change.
+        // That compile failed, noting nothing, so the same files wait for the next change.
         assert!(!files.look(disk.stamp()));
         assert!(!files.look(disk.stamp()));
         disk.set("own.slang", Some(4));
@@ -950,7 +994,7 @@ mod tests {
         disk.set("own.slang", Some(2));
         assert!(!files.look(disk.stamp()));
         assert!(files.look(disk.stamp()));
-        // A missing include does compile; slangc fails it and says why.
+        // A missing include does compile, and slangc fails it and says why.
         disk.set("shared.slang", None);
         assert!(!files.look(disk.stamp()));
         assert!(files.look(disk.stamp()));
@@ -978,14 +1022,14 @@ mod tests {
         disk.set("own.slang", Some(1));
         disk.set("shared.slang", Some(1));
         let listed = ["own.slang", "shared.slang"].map(PathBuf::from);
-        // Changed just before its compile began, by a file system clock that can trail: it may
+        // Changed just before its compile began, by a file system clock that can trail. So it may
         // have read the older text.
         let mut files = Files::new(&listed, SystemTime::UNIX_EPOCH + MARGIN / 2, disk.stamp());
         assert!(!files.look(disk.stamp()), "a look for them to hold");
         assert!(files.look(disk.stamp()), "held for a look");
         assert!(!files.look(disk.stamp()), "compiled from as they are");
 
-        // Its own file gone by the first look (an editor replacing it): it waits.
+        // Its own file is gone by the first look (an editor replacing it), so it waits.
         disk.set("own.slang", None);
         let mut files = Files::new(&listed, SystemTime::UNIX_EPOCH + MARGIN * 2, disk.stamp());
         for _ in 0..3 {
@@ -1017,11 +1061,11 @@ mod tests {
         assert!(files.failed(dirs, "no extra.slang"), "the first failure");
         assert!(!files.look(disk.stamp()), "nothing changed since");
 
-        // The include made beside them, which the directory shows: it compiles again.
+        // The include is made beside them and the directory shows it, so it compiles again.
         disk.set("shaders", Some(3));
         assert!(!files.look(disk.stamp()));
         assert!(files.look(disk.stamp()));
-        // Failing as it did, from the same files, isn't news; from a file changed since, it is.
+        // Failing as it did, from the same files, isn't news. Failing from a file changed since is.
         let dirs = files.dirs(disk.stamp());
         assert!(!files.failed(dirs, "no extra.slang"), "the same failure");
         disk.set("shaders/own.slang", Some(3));
@@ -1056,7 +1100,7 @@ mod tests {
         assert!(files.look(disk.stamp()));
         let dirs = files.dirs(disk.stamp());
         assert!(files.failed(dirs, "a syntax error"));
-        // Something writing beside it every look, as a log does, compiles nothing alone.
+        // Something writing beside it every look, like a log, compiles nothing by itself.
         let mut written = 1;
         let mut write = || {
             written += 1;
@@ -1080,7 +1124,7 @@ mod tests {
     fn a_file_moved_is_watched_where_it_is_as_it_was_read() {
         let disk = Disk::default();
         let mut files = watched(&disk);
-        // Renamed, keeping time and length: gone from the old path, as read at the new.
+        // Renamed, keeping time and length: gone from the old path, and as read at the new one.
         disk.set("own.slang", None);
         disk.set("moved.slang", Some(1));
         assert!(!files.look(disk.stamp()), "missing, so waiting");
@@ -1092,7 +1136,7 @@ mod tests {
         assert!(!files.look(disk.stamp()));
         assert!(files.look(disk.stamp()), "edited where it is");
 
-        // Renamed again and edited before the move is known: reread once it is.
+        // Renamed again and edited before the move is known, so reread once the move is known.
         disk.set("moved.slang", None);
         disk.set("again.slang", Some(3));
         assert!(!files.look(disk.stamp()), "missing, so waiting");
@@ -1122,8 +1166,10 @@ mod tests {
         (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
     }
 
-    /// The thread watching `sources`: its side (drop ends it), what it sends back, the codes of
-    /// the warnings it logs, and the thread. A failed read sends nothing back.
+    /// The thread watching `sources`.
+    ///
+    /// Gives its side (drop ends it), what it sends back, the codes of the warnings it logs, and
+    /// the thread. A failed read sends nothing back.
     fn started(
         sources: impl IntoIterator<Item = Source>,
     ) -> (
@@ -1268,7 +1314,7 @@ mod tests {
         let read_at = SystemTime::now();
         let (mut imported, files) =
             gltf::read_listing("m", &model, &package::Files::default()).expect("a model");
-        // As a reload reads it: images decoded.
+        // Read like a reload reads it: images decoded.
         imported
             .decode_images("m", &model)
             .expect("its images decode");
@@ -1349,9 +1395,10 @@ mod tests {
         thread.join().expect("the thread ends as its side drops");
     }
 
-    /// A texture unwatched mid-look (its message taken before the look reads a later changed one)
-    /// isn't read and shifts nothing after it. The changed one is read, and the look ends with the
-    /// unwatched one gone from `watched`.
+    /// A texture unwatched mid-look isn't read and shifts nothing after it.
+    ///
+    /// Its message is taken before the look reads a later changed texture. The changed one is
+    /// read, and the look ends with the unwatched one gone from `watched`.
     #[test]
     fn a_texture_unwatched_while_a_look_is_under_way_shifts_none_it_reads() {
         let scratch = Scratch::new("unwatched-mid-look");
@@ -1380,7 +1427,7 @@ mod tests {
         let (messages, to_watch) = mpsc::channel();
         let (back, reloaded) = mpsc::channel();
         fs::write(dir.join("changed.png"), png(2, 7)).expect("an edit");
-        // A look sees it change, and the next, as it holds, reads it.
+        // A look sees it change, and the next look reads it, because it holds.
         assert!(look(&to_watch, &mut watched, &back));
         assert!(reloaded.try_recv().is_err(), "read once it holds");
         let gone = Message::Unwatch(Asset::Texture(handles[0]));

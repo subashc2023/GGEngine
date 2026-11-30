@@ -1,5 +1,5 @@
-//! The rule windowed runs route the main window's input by: what reaches the layers in a
-//! dockspace, whose game view is a panel among egui's.
+//! The rule that windowed runs route the main window's input by. It says what reaches the layers
+//! in a dockspace, where the game view is a panel among egui's.
 
 use tracing::debug;
 
@@ -8,14 +8,14 @@ use crate::{Event, MouseButton};
 
 /// What of the main window's input reaches the layers in a dockspace:
 ///
-/// - Mouse presses and the wheel over the view, and the drags those start, but a press that closes
-///   an egui menu.
+/// - Mouse presses and the wheel over the view, and the drags those start, except a press that
+///   closes an egui menu.
 /// - Keys, as [`keys`](Self::keys) says.
 /// - Modifier presses anywhere while no egui widget has focus, so a modifier pressed over a panel
 ///   and held onto the view counts there.
 /// - Releases anywhere, so no layer is left holding what it saw pressed.
 pub(crate) struct ViewInput {
-    /// Whether the view has the keys; true from the start.
+    /// Whether the view has the keys. True from the start.
     focused: bool,
     /// The mouse buttons pressed over the view and not yet released, a [`bit`] each.
     held: u8,
@@ -30,7 +30,8 @@ pub(crate) struct ViewInput {
 pub(crate) enum Reach {
     Nothing,
     Event,
-    /// The cursor move to `x`, `y` they missed, then the event: a press that starts a drag.
+    /// The cursor move to `x`, `y` that the layers missed, then the event. This is a press that
+    /// starts a drag.
     MoveThen {
         x: f64,
         y: f64,
@@ -47,13 +48,15 @@ impl ViewInput {
         }
     }
 
-    /// Whether keys (presses, repeats, text, and Tab, which then bypasses egui) reach the layers.
+    /// Whether keys reach the layers: presses, repeats, text, and Tab, which then bypasses egui.
+    ///
     /// All must hold:
     ///
-    /// - No egui widget has focus and no egui modal is open: egui keeps keys then.
+    /// - No egui widget has focus and no egui modal is open. Otherwise egui keeps keys.
     /// - The view shows (`shown`).
     /// - The view has the keys, or the cursor is in the window over the view or the UI over it
-    ///   (`under`) while egui drags none of its own widgets, as a press there needs too.
+    ///   (`under`). In the second case egui must drag none of its own widgets, like a press there
+    ///   needs too.
     pub(crate) fn keys(&self, egui: &egui::Context, under: Under, shown: bool) -> bool {
         let free = !egui.egui_wants_keyboard_input()
             && egui.memory(|memory| memory.top_modal_layer()).is_none();
@@ -63,10 +66,12 @@ impl ViewInput {
         free && shown && (self.focused || hovered)
     }
 
-    /// What of `event` reaches the layers, given whether egui keeps it (`consumed`), what the
-    /// cursor is `under` and whether the view `shown` shows. Releases always reach them; so does
-    /// a modifier's press unless egui keeps it. A press over the view or the UI over it gives
-    /// the view focus and takes egui's.
+    /// What of `event` reaches the layers.
+    ///
+    /// It depends on whether egui keeps the event (`consumed`), what the cursor is `under`, and
+    /// whether the view shows (`shown`). Releases always reach the layers. A modifier's press does
+    /// too, unless egui keeps it. A press over the view or the UI over it gives the view focus and
+    /// takes egui's.
     pub(crate) fn route(
         &mut self,
         egui: &egui::Context,
@@ -83,7 +88,7 @@ impl ViewInput {
             }
         };
         match *event {
-            // A press while an egui menu is open closes it, and is the menu's alone.
+            // A press while an egui menu is open closes it, and only the menu gets it.
             Event::MouseButton { pressed: true, .. } if egui::Popup::is_any_open(egui) => {
                 Reach::Nothing
             }
@@ -91,8 +96,8 @@ impl ViewInput {
                 button,
                 pressed: true,
             } => match under {
-                // egui uses the pointer for the view's widget while a button is held there, else
-                // for its own, such as a splitter dragged over the view.
+                // egui uses the pointer for the view's widget while a button is held there.
+                // Otherwise egui uses it for its own, such as a splitter dragged over the view.
                 Under::View if self.held != 0 || !egui.egui_is_using_pointer() => {
                     self.held |= bit(button);
                     self.give_focus(egui);
@@ -121,7 +126,7 @@ impl ViewInput {
             Event::Scroll(_) => {
                 reach(self.held != 0 || (under == Under::View && !egui.egui_is_using_pointer()))
             }
-            // As keys do, or while a drag the view started goes on.
+            // Like keys, or while a drag the view started goes on.
             Event::MouseMotion { .. } => reach(self.held != 0 || self.keys(egui, under, shown)),
             // egui uses the pointer while a button pressed over the view is held.
             Event::CursorMoved { x, y } => {
@@ -149,15 +154,19 @@ impl ViewInput {
         }
     }
 
-    /// Whether the view has the keys: from the start or a press over it or the UI over it, until
-    /// a press elsewhere.
+    /// Whether the view has the keys.
+    ///
+    /// It has them from the start, or from a press over it or the UI over it, until a press
+    /// elsewhere.
     pub(crate) fn focused(&self) -> bool {
         self.focused
     }
 
-    /// Gives the view the keys, as a press on it does, and takes egui's focus, which would keep
-    /// them: a text field keeps it until a click elsewhere (a drag isn't one). Also for a layer's
-    /// control: [`Ui::focus_view`](crate::Ui::focus_view).
+    /// Gives the view the keys, like a press on it, and takes egui's focus.
+    ///
+    /// egui's focus would keep the keys: a text field keeps focus until a click elsewhere, and a
+    /// drag isn't a click. A layer's control calls this too:
+    /// [`Ui::focus_view`](crate::Ui::focus_view).
     pub(crate) fn give_focus(&mut self, egui: &egui::Context) {
         egui.memory_mut(|memory| memory.stop_text_input());
         self.focus(true);
@@ -191,7 +200,7 @@ fn modifier(key: crate::Key) -> bool {
     )
 }
 
-/// `button`'s bit in [`ViewInput`]'s held set; 0 for an unnamed button.
+/// `button`'s bit in [`ViewInput`]'s held set, or 0 for an unnamed button.
 fn bit(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 1,
@@ -293,8 +302,9 @@ mod tests {
         );
     }
 
-    /// A press while an egui menu is open closes it and is the menu's, over the view too; its
-    /// release reaches the layers, as any does. Once the menu is closed, a press reaches them.
+    /// A press while an egui menu is open closes it and only the menu gets it, over the view too.
+    /// Its release reaches the layers, like any release. Once the menu is closed, a press reaches
+    /// them.
     #[test]
     fn a_press_that_closes_a_menu_reaches_no_layer() {
         let egui = egui::Context::default();
@@ -368,7 +378,7 @@ mod tests {
             input.route(&egui, &right(true), true, Under::View, true),
             Reach::Event
         );
-        // egui now uses the pointer for the view's widget; the drag goes past the view.
+        // egui now uses the pointer for the view's widget. The drag goes past the view.
         let using = context(true);
         for event in [MOVE, WHEEL] {
             assert_eq!(
@@ -427,8 +437,8 @@ mod tests {
         );
     }
 
-    /// Raw mouse motion (it serves cursor grabs) reaches the layers as keys do, and during a drag
-    /// the view started.
+    /// Raw mouse motion reaches the layers like keys, and also during a drag the view started. Raw
+    /// motion serves cursor grabs.
     #[test]
     fn the_mouses_motion_reaches_the_layers_while_the_view_has_the_keys_or_a_drag() {
         let egui = context(false);
@@ -553,9 +563,10 @@ mod tests {
         input
     }
 
-    /// After a panel press takes the view's focus, keys follow the cursor: over the view or the
-    /// toolbar over it they reach the layers (repeats and text too); over a panel or a hidden
-    /// view they don't. Hovering gives no focus.
+    /// After a panel press takes the view's focus, keys follow the cursor.
+    ///
+    /// Over the view or the toolbar over it, keys reach the layers, repeats and text too. Over a
+    /// panel or a hidden view, they don't. Hovering gives no focus.
     #[test]
     fn keys_follow_the_cursor_onto_the_view_and_the_ui_over_it() {
         let egui = context(false);
@@ -617,7 +628,8 @@ mod tests {
         egui
     }
 
-    /// Under a modal keys reach nothing; modifiers do, while no egui widget has focus.
+    /// Under a modal, keys reach nothing. Modifiers reach the layers while no egui widget has
+    /// focus.
     #[test]
     fn keys_reach_nothing_under_a_modal() {
         let egui = showing_a_modal();
@@ -660,7 +672,7 @@ mod tests {
     }
 
     /// While egui drags its own widget (a splitter) across the view, the cursor over the view
-    /// gives it no keys, as it gives the layers no press.
+    /// gives the view no keys. It gives the layers no press either.
     #[test]
     fn keys_dont_follow_a_drag_of_egui_s_own_across_the_view() {
         let egui = context(false);
@@ -674,7 +686,7 @@ mod tests {
         assert!(input.keys(&egui, Under::View, true), "once it's let go");
     }
 
-    /// Modifiers pressed over a panel reach the layers unless an egui widget has them; other keys
+    /// Modifiers pressed over a panel reach the layers unless an egui widget has them. Other keys
     /// there don't.
     #[test]
     fn modifiers_pressed_over_a_panel_reach_the_layers() {

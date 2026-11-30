@@ -1,5 +1,7 @@
-//! Paths over a navmesh: A* over its polygons, portal to portal, then the funnel algorithm to
-//! pull the path taut through the portals to the corners where it turns.
+//! Paths over a navmesh.
+//!
+//! A* searches the navmesh's polygons, portal to portal. Then the funnel algorithm pulls the path
+//! taut through the portals, to the corners where it turns.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -12,10 +14,14 @@ use super::mesh::NavMesh;
 /// No polygon or portal, in a search's links.
 const NONE: u32 = u32::MAX;
 
-/// What a path search works in, kept between searches so one allocates nothing once sized to its
-/// navmesh. Per polygon: its best cost so far, where the search entered it, the polygon and portal
-/// it came through, and the searches it was seen and closed in. Also the open polygons by
-/// estimated cost, and the path's portals and gates.
+/// What a path search works in.
+///
+/// It's kept between searches, so a search allocates nothing once sized to its navmesh. It holds:
+///
+/// - per polygon: its best cost so far, where the search entered it, the polygon and portal it came
+///   through, and the searches it was seen and closed in;
+/// - the open polygons by estimated cost;
+/// - the path's portals and gates.
 #[derive(Default)]
 pub(super) struct Search {
     cost: Vec<f32>,
@@ -24,8 +30,8 @@ pub(super) struct Search {
     via: Vec<u32>,
     seen: Vec<u32>,
     closed: Vec<u32>,
-    /// The search under way, which `seen` and `closed` are stamped with, so a search starts
-    /// without clearing them.
+    /// The search under way. `seen` and `closed` are stamped with it, so a search starts without
+    /// clearing them.
     stamp: u32,
     open: BinaryHeap<Open>,
     /// The path's portals, start to end, each with the polygon it leads out of.
@@ -55,8 +61,8 @@ impl PartialOrd for Open {
 }
 
 impl Ord for Open {
-    /// Reversed, so the heap gives the least estimate first, then the least polygon, whatever
-    /// order they came in.
+    /// Reversed, so the heap gives the least estimate first, then the least polygon, at any order
+    /// they came in.
     fn cmp(&self, other: &Self) -> Ordering {
         let by_estimate = other.estimate.total_cmp(&self.estimate);
         by_estimate.then(other.polygon.cmp(&self.polygon))
@@ -72,8 +78,9 @@ struct Gate {
 }
 
 impl Search {
-    /// Sizes the search to `mesh` so searching allocates nothing: at the first search and after a
-    /// bake.
+    /// Sizes the search to `mesh`, so searching allocates nothing.
+    ///
+    /// It runs at the first search and after a bake.
     pub(super) fn fit(&mut self, mesh: &NavMesh) {
         let count = mesh.polygons.len();
         if self.cost.len() != count {
@@ -92,7 +99,7 @@ impl Search {
             .reserve((count + 2).saturating_sub(self.gates.len()));
     }
 
-    /// Starts a search: a new stamp, the stamps cleared when they wrap.
+    /// Starts a search with a new stamp. The stamps are cleared when they wrap.
     fn start(&mut self, mesh: &NavMesh) {
         self.fit(mesh);
         self.stamp = self.stamp.wrapping_add(1);
@@ -105,8 +112,9 @@ impl Search {
     }
 }
 
-/// The funnel algorithm's `triarea2`: twice the signed area of triangle `a`, `b`, `c`, positive
-/// where `c` turns clockwise from `b` about `a`, with X across and Z down.
+/// The funnel algorithm's `triarea2`: twice the signed area of triangle `a`, `b`, `c`.
+///
+/// It's positive where `c` turns clockwise from `b` about `a`, with X across and Z down.
 fn triarea2(a: Vec2, b: Vec2, c: Vec2) -> f32 {
     let (ab, ac) = (b - a, c - a);
     ac.x * ab.y - ab.x * ac.y
@@ -118,11 +126,12 @@ fn same(a: Vec2, b: Vec2) -> bool {
 }
 
 impl NavMesh {
-    /// The point of portal `portal` that makes the way from `from` through it to `to` shortest, at
-    /// the floor of the polygon it leads to: where the line from `from` to `to` crosses the
-    /// portal's, or to `to` mirrored across it if both are on one side, held to the portal's ends.
-    /// A search's costs then follow the taut path, as a portal's middle (Detour's choice) doesn't
-    /// across a long rectangle.
+    /// The point of portal `portal` that makes the way from `from` through it to `to` shortest.
+    ///
+    /// The point is at the floor of the polygon the portal leads to. It's where the line from
+    /// `from` to `to` crosses the portal's line, held to the portal's ends. If both are on one
+    /// side, the line goes to `to` mirrored across the portal. A search's costs then follow the
+    /// taut path. A portal's middle (Detour's choice) doesn't, across a long rectangle.
     fn entry(&self, portal: u32, from: Vec2, to: Vec2) -> Vec3 {
         let portal = self.portals[portal as usize];
         let (a, b) = (self.corner(portal.a), self.corner(portal.b));
@@ -146,10 +155,12 @@ impl NavMesh {
         Vec3::new(at.x, self.floor_in(portal.to, at), at.y)
     }
 
-    /// Replaces `corners` with those of the shortest path over the mesh from `from` to `to`:
-    /// points on the mesh, past `from`, the last `to`. Each end is on the mesh where it is, else
-    /// snapped to its nearest point within the agent's height ([`nearest`](Self::nearest)).
-    /// Returns whether a path joins them; `corners` is empty if not.
+    /// Replaces `corners` with those of the shortest path over the mesh from `from` to `to`.
+    ///
+    /// The corners are points on the mesh, past `from`. The last is `to`. Each end is on the mesh
+    /// where it is, else snapped to its nearest point within the agent's height
+    /// ([`nearest`](Self::nearest)). Returns whether a path joins the ends. If not, `corners` is
+    /// empty.
     pub(super) fn find_path(
         &self,
         search: &mut Search,
@@ -171,10 +182,11 @@ impl NavMesh {
         true
     }
 
-    /// A* from polygon `start`, at `from`, to polygon `goal`, at `to`, as Detour's `findPath`. A
-    /// polygon is entered at its portal's [`entry`](Self::entry) point from where its parent was
-    /// entered; the cost is the way there from that point, the estimate the way on to `to`. Leaves
-    /// the path's portals in the search's chain; returns whether a path joins them.
+    /// A* from polygon `start`, at `from`, to polygon `goal`, at `to`, like Detour's `findPath`.
+    ///
+    /// A polygon is entered at its portal's [`entry`](Self::entry) point from where its parent was
+    /// entered. The cost is the way there from that point. The estimate is the way on to `to`.
+    /// Leaves the path's portals in the search's chain. Returns whether a path joins the polygons.
     fn search(&self, search: &mut Search, start: u32, from: Vec3, goal: u32, to: Vec3) -> bool {
         search.start(self);
         let stamp = search.stamp;
@@ -241,11 +253,13 @@ impl NavMesh {
         true
     }
 
-    /// Pulls the path the search's chain of portals makes, from `from` in polygon `start` to `to`
-    /// in polygon `goal`, taut, writing its corners after `from` into `corners`. It's Mikko
-    /// Mononen's "Simple Stupid Funnel Algorithm" (2010), each portal's ends taken left and right
-    /// as seen from the middle of the polygon it leads out of. Each corner is at the floor of the
-    /// polygon past its portal; the last is `to`.
+    /// Pulls taut the path the search's chain of portals makes, and writes its corners after
+    /// `from` into `corners`.
+    ///
+    /// The path runs from `from` in polygon `start` to `to` in polygon `goal`. This is Mikko
+    /// Mononen's "Simple Stupid Funnel Algorithm" (2010). Each portal's ends are taken left and
+    /// right as seen from the middle of the polygon it leads out of. Each corner is at the floor of
+    /// the polygon past its portal. The last corner is `to`.
     fn funnel(
         &self,
         search: &mut Search,
@@ -300,7 +314,7 @@ impl NavMesh {
                     right = gate.right;
                     right_at = i;
                 } else {
-                    // The right side crossed the left: the left is a corner; restart from it.
+                    // The right side crossed the left, so the left is a corner. Restart from it.
                     push(left, gates[left_at].polygon);
                     apex = left;
                     right = left;

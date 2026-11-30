@@ -1,9 +1,11 @@
 //! A frame's render graph: the passes a frame runs, in the order they're added, and how each uses
-//! images (render into, compute into, sample, copy from) and buffers (shaders write and read, draws
-//! take commands from). The frame places every barrier and layout transition from those uses as
-//! each pass begins.
+//! images and buffers.
 //!
-//! The graph's own images and buffers last for a frame and are made from what the passes say of
+//! Passes render into, compute into, sample and copy from images. Their shaders write and read
+//! buffers, and their draws take commands from buffers. The frame places every barrier and layout
+//! transition from those uses as each pass begins.
+//!
+//! The graph's own images and buffers last for a frame. They're made from what the passes say of
 //! them. Images whose uses don't overlap share memory, as `transients` says.
 
 use std::ops::Range;
@@ -21,7 +23,7 @@ pub struct ImageId(pub(crate) u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferId(pub(crate) u32);
 
-/// A pass a [`Graph`] runs: the frame records them in the order they were added.
+/// A pass a [`Graph`] runs. The frame records passes in the order they were added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PassId(pub(crate) u32);
 
@@ -33,19 +35,20 @@ pub const MAX_BUFFER_READS: usize = 4;
 
 /// What a frame runs: its passes, in order, each with the images it uses and how.
 ///
-/// A frame places the barriers and layout transitions between passes from the image's last use
-/// before a pass and the pass's own, so no pass records one itself. Clear it and add the frame's
-/// passes every frame; it keeps its memory, so a frame that adds no more than the last allocates
-/// nothing.
+/// A frame places the barriers and layout transitions between passes, so no pass records one
+/// itself. It places them from the image's last use before a pass and the pass's own use. Clear
+/// the graph and add the frame's passes every frame. The graph keeps its memory, so a frame that
+/// adds no more than the last frame allocates nothing.
 ///
 /// Its own images ([`Graph::color`], [`Graph::hdr`], [`Graph::ids`], [`Graph::motion`],
 /// [`Graph::visibility`], [`Graph::depth`], [`Graph::scalar`], [`Graph::normals`]) last for a
-/// frame. Each is undefined until a pass writes it, so its first use writes it whole, and passes
-/// whose uses of two of them don't overlap may find them in the same memory. The frames keep them
-/// for the frames after, which add them alike, by name, kind and size.
+/// frame. Each is undefined until a pass writes it, so its first use writes it whole. Two of them
+/// may be in the same memory when the passes' uses of them don't overlap. The frames keep them for
+/// the frames after that add them alike, by name, kind and size.
 ///
-/// Its own buffers ([`Graph::buffer`]) last from frame to frame: the frames keep each for the
-/// frames after that add one of its name no larger, holding what the last of them left there.
+/// Its own buffers ([`Graph::buffer`]) last from frame to frame. The frames keep each buffer for
+/// the frames after that add one of its name no larger. The buffer holds what the last of those
+/// frames left there.
 #[derive(Default)]
 pub struct Graph {
     pub(crate) images: Vec<ImageDecl>,
@@ -77,7 +80,7 @@ pub(crate) enum ImageDecl {
     },
 }
 
-/// What a graph's own image holds, as [`Graph::image_named`] tells it.
+/// What a graph's own image holds. [`Graph::image_named`] tells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageKind {
     /// Colors in [`ColorImage::FORMAT`]. Passes render into and blend over them, later ones
@@ -94,28 +97,29 @@ pub enum ImageKind {
     /// unsigned integers. Vulkan requires every device to render into the format, copy from it and
     /// sample it.
     Ids,
-    /// Motion beside a pass's colors and IDs, as 16-bit floats in RGBA, the format of [`Hdr`]'s.
+    /// Motion beside a pass's colors and IDs, as 16-bit floats in RGBA, in [`Hdr`]'s format.
     /// Passes render it, the pipelines that write depth write it, compute passes write it as
     /// storage, and later passes sample it.
     ///
     /// [`Hdr`]: Self::Hdr
     Motion,
     /// A visibility buffer: two 32-bit unsigned integers a pixel, in the IDs' format. A pass
-    /// renders it as its color target, beside its IDs, telling what it drew there; later passes
-    /// sample it as unsigned integers.
+    /// renders it as its color target, beside its IDs, to tell what the pass drew there. Later
+    /// passes sample it as unsigned integers.
     Visibility,
-    /// Depth as 32-bit floats that draws test and write, from 1 at the near plane to 0 far away,
-    /// as the renderer's cameras project it. Later passes sample it by comparison, through the
-    /// bindless set's comparison sampler, as a shadow map's is, or a texel at a time, as the view's
-    /// is to build its depth pyramid. Every device the engine opens renders it and samples it both
-    /// ways.
+    /// Depth as 32-bit floats that draws test and write, from 1 at the near plane to 0 far away.
+    ///
+    /// The renderer's cameras project depth this way. Later passes sample it by comparison,
+    /// through the bindless set's comparison sampler, like a shadow map's depth. Or they sample it
+    /// a texel at a time, like the view's depth to build its depth pyramid. Every device the engine
+    /// opens renders it and samples it both ways.
     Depth,
-    /// A 32-bit float a pixel that compute passes write as storage and later passes sample, as
-    /// the view's ambient occlusion is. Vulkan requires every device to store to the format from
+    /// A 32-bit float a pixel. Compute passes write it as storage and later passes sample it, as
+    /// with the view's ambient occlusion. Vulkan requires every device to store to the format from
     /// shaders and to sample it.
     Scalar,
-    /// Unit normals in RGB, as [`Hdr`]'s format and uses, so passes render and write them alike;
-    /// a show reads them as normals rather than light.
+    /// Unit normals in RGB, with [`Hdr`]'s format and uses, so passes render and write them alike.
+    /// A show reads them as normals rather than light.
     ///
     /// [`Hdr`]: Self::Hdr
     Normals,
@@ -140,8 +144,9 @@ impl ImageKind {
                     | vk::ImageUsageFlags::SAMPLED
                     | vk::ImageUsageFlags::TRANSFER_SRC
             }
-            // Never read back: a frame reads back what it shows. Vulkan requires every device to
-            // support storage in the format, which compute passes write.
+            // These are never read back, because a frame reads back what it shows. Compute passes
+            // write them as storage, and Vulkan requires every device to support storage in the
+            // format.
             Self::Hdr | Self::Motion | Self::Normals => {
                 vk::ImageUsageFlags::COLOR_ATTACHMENT
                     | vk::ImageUsageFlags::SAMPLED
@@ -184,26 +189,26 @@ impl ImageKind {
 /// How a pass uses an image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Use {
-    /// Its color target, cleared first to this linear RGBA color (a visibility buffer, to 0, its
-    /// only clear); with `None`, drawn over as the image's last use left it.
+    /// The pass's color target, cleared first to this linear RGBA color. A visibility buffer
+    /// clears only to 0. With `None`, the pass draws over what the image's last use left.
     Color(Option<[f32; 4]>),
-    /// The IDs beside its color target, cleared first to 0, for none, unless `kept`: as the
-    /// image's last use left them.
+    /// The IDs beside the pass's color target, cleared first to 0, for none. With `kept`, the IDs
+    /// stay as the image's last use left them.
     Ids { kept: bool },
-    /// The motion beside its color target and IDs, cleared first to 0, unless `kept`: as the
-    /// image's last use left it.
+    /// The motion beside the pass's color target and IDs, cleared first to 0. With `kept`, the
+    /// motion stays as the image's last use left it.
     Motion { kept: bool },
-    /// The depth its draws test and write, cleared first to 0, as far away as depth goes, unless
-    /// `kept`: as the image's last use left it.
+    /// The depth the pass's draws test and write, cleared first to 0, as far away as depth goes.
+    /// With `kept`, the depth stays as the image's last use left it.
     Depth { kept: bool },
     /// Sampled by its fragment shaders, through the image's bindless slot.
     Sampled,
     /// Sampled by its compute shaders, through the image's bindless slot.
     ComputeSampled,
-    /// Written and read by its compute shaders, a level at a time, through the storage slots of a
-    /// storage image's levels or of a graph image of a kind they write, in the general layout.
-    /// With `kept`, as its last use left it; otherwise that is discarded, for shaders that write
-    /// every texel.
+    /// Written and read by the pass's compute shaders, a level at a time, in the general layout.
+    /// They go through the storage slots of a storage image's levels, or of a graph image of a
+    /// kind they write. With `kept`, the image stays as its last use left it. Otherwise that is
+    /// discarded, for shaders that write every texel.
     Storage { kept: bool },
     /// Copied from, as a read back is.
     CopySource,
@@ -223,7 +228,7 @@ impl Use {
             Self::Color(Some(_)) | Self::Ids { kept: false } | Self::Motion { kept: false } => {
                 color(vk::AccessFlags2::NONE, true)
             }
-            // Blending reads what's there, as loading what's kept does.
+            // Blending reads what's there, like loading what's kept.
             Self::Color(None) | Self::Ids { kept: true } | Self::Motion { kept: true } => {
                 color(vk::AccessFlags2::COLOR_ATTACHMENT_READ, false)
             }
@@ -278,7 +283,7 @@ impl Use {
 pub(crate) enum BufferUse {
     /// Read by its compute shaders, through the buffer's address.
     ComputeRead,
-    /// Written and read by its compute shaders, likewise.
+    /// Written and read by its compute shaders, through the buffer's address.
     ComputeWrite,
     /// Read by its draws' vertex, mesh or fragment shaders, through the buffer's address.
     Read,
@@ -294,7 +299,7 @@ impl BufferUse {
         self == Self::ComputeWrite
     }
 
-    /// What the use does to the buffer, in no layout, as buffers have none.
+    /// What the use does to the buffer, in no layout, because buffers have none.
     pub(crate) fn access(self) -> Access {
         let access = |stages, reads, writes| Access {
             stages,
@@ -328,7 +333,7 @@ impl BufferUse {
 }
 
 /// What a use does to an image: the stages it's in, the reads and writes they make there, the
-/// layout, and whether it discards what the image held, as a clear does.
+/// layout, and whether it discards what the image held, like a clear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Access {
     pub(crate) stages: vk::PipelineStageFlags2,
@@ -400,8 +405,8 @@ impl Graph {
         self.buffer_uses.clear();
     }
 
-    /// The frame's `target`th target, as [`Frames::begin`](crate::Frames::begin) takes them: the
-    /// same image each time it's asked for.
+    /// The frame's `target`th target, as [`Frames::begin`](crate::Frames::begin) takes them. It's
+    /// the same image each time it's asked for.
     pub fn target(&mut self, target: usize) -> ImageId {
         let decl = ImageDecl::Target(target);
         match self.images.iter().position(|&image| image == decl) {
@@ -410,8 +415,8 @@ impl Graph {
         }
     }
 
-    /// A graph image of colors, `size` pixels, named `name`, in [`ColorImage::FORMAT`] as a
-    /// target's, so the same pipelines draw into either.
+    /// A graph image of colors, `size` pixels, named `name`. It's in [`ColorImage::FORMAT`] like a
+    /// target, so the same pipelines draw into either.
     ///
     /// # Panics
     ///
@@ -457,8 +462,8 @@ impl Graph {
 
     /// A graph visibility buffer, `size` pixels, named `name`: two 32-bit unsigned integers a
     /// pixel. A pass draws into it as its color target ([`RenderPass::visibility`]), beside its
-    /// IDs, through pipelines made for [`Format::VISIBILITY`](crate::Format::VISIBILITY), telling
-    /// what it drew there. Later passes sample it as unsigned integers.
+    /// IDs, through pipelines made for [`Format::VISIBILITY`](crate::Format::VISIBILITY), to tell
+    /// what the pass drew there. Later passes sample it as unsigned integers.
     ///
     /// # Panics
     ///
@@ -469,7 +474,7 @@ impl Graph {
 
     /// A graph image of depth, `size` pixels, named `name`. A pass's draws test and write it, and
     /// later passes may sample it by comparison, through the bindless set's comparison sampler
-    /// [`COMPARISON_SAMPLER`], as a shadow map is, or a texel at a time.
+    /// [`COMPARISON_SAMPLER`], like a shadow map, or a texel at a time.
     ///
     /// [`COMPARISON_SAMPLER`]: crate::COMPARISON_SAMPLER
     ///
@@ -482,7 +487,7 @@ impl Graph {
 
     /// A graph image of a 32-bit float a pixel, `size` pixels, named `name`. Compute passes write
     /// it as storage, through a `RWTexture2DArray<float>` of format `r32f`, and later passes sample
-    /// it, as the view's ambient occlusion is.
+    /// it, like the view's ambient occlusion.
     ///
     /// # Panics
     ///
@@ -491,7 +496,7 @@ impl Graph {
         self.transient(name, ImageKind::Scalar, size)
     }
 
-    /// A graph image of unit normals, `size` pixels, named `name`, made and used as
+    /// A graph image of unit normals, `size` pixels, named `name`, made and used like
     /// [`Graph::hdr`]'s: passes draw into it and compute passes write it as storage.
     ///
     /// # Panics
@@ -510,8 +515,8 @@ impl Graph {
         })
     }
 
-    /// The last graph image added so far that's named `name`, and its kind, if any: so a pass added
-    /// after it may sample it, as one that shows it does.
+    /// The last graph image added so far that's named `name`, and its kind, if any. A pass added
+    /// after the image may then sample it, as a pass that shows it does.
     pub fn image_named(&self, name: &str) -> Option<(ImageId, ImageKind)> {
         let found = self.images.iter().rposition(
             |image| matches!(image, ImageDecl::Transient { name: named, .. } if *named == name),
@@ -534,12 +539,13 @@ impl Graph {
         ImageId(self.images.len() as u32 - 1)
     }
 
-    /// A graph buffer of `size` bytes, named `name`, in the GPU's own memory. Compute shaders write
-    /// it through its address, as a pass that writes it says; later passes' shaders read it, draws
-    /// take their commands from it, or frames read it back. The frames keep it by name: a pass
-    /// that writes it finds what the last frame to add it left, and zeros where no frame has
-    /// written since the frames made it. They make it anew after a frame that added none of its
-    /// name, and may after one that added it smaller.
+    /// A graph buffer of `size` bytes, named `name`, in the GPU's own memory.
+    ///
+    /// Compute shaders write it through its address, as a pass that writes it says. Later passes'
+    /// shaders read it, draws take their commands from it, or frames read it back. The frames keep
+    /// it by name. A pass that writes it finds what the last frame to add it left, and zeros where
+    /// no frame has written since the frames made it. The frames make it anew after a frame that
+    /// added none of its name, and may after one that added it smaller.
     ///
     /// # Panics
     ///
@@ -570,7 +576,7 @@ impl Graph {
     }
 
     /// A pass that dispatches compute shaders, named `label`. The builder takes its images and
-    /// buffers before [`ComputePass::add`] adds it, to run on the graphics queue unless
+    /// buffers before [`ComputePass::add`] adds it. It runs on the graphics queue unless
     /// [`ComputePass::on_compute_queue`] says otherwise.
     pub fn compute(&mut self, label: Label) -> ComputePass<'_> {
         let start = (self.uses.len(), self.buffer_uses.len());
@@ -582,7 +588,7 @@ impl Graph {
         }
     }
 
-    /// A pass, named `label`, that reads `buffer` back as an earlier pass left it, as
+    /// A pass, named `label`, that reads `buffer` back as an earlier pass left it.
     /// [`Frame::read_back`](crate::Frame::read_back) records it.
     ///
     /// # Panics
@@ -617,7 +623,7 @@ impl Graph {
         self.add_pass(label, PassKind::ReadBack, Queue::Graphics, start)
     }
 
-    /// A pass, named `label`, that reads pixels of `ids` back as an earlier pass left them, as
+    /// A pass, named `label`, that reads pixels of `ids` back as an earlier pass left them.
     /// [`Frame::read_ids`](crate::Frame::read_ids) records it.
     ///
     /// # Panics
@@ -633,8 +639,8 @@ impl Graph {
         self.read(label, PassKind::ReadIds, ids)
     }
 
-    /// A pass, named `label`, that reads `image`, a target or a graph color image, back as an
-    /// earlier pass left it, as [`Frame::read_image`](crate::Frame::read_image) records it.
+    /// A pass, named `label`, that reads `image` back as an earlier pass left it. `image` is a
+    /// target or a graph color image. [`Frame::read_image`](crate::Frame::read_image) records it.
     ///
     /// # Panics
     ///
@@ -654,7 +660,7 @@ impl Graph {
         self.add_pass(label, kind, Queue::Graphics, start)
     }
 
-    /// Adds the pass on `queue`, whose image and buffer uses start at `start`, once checked.
+    /// Checks and adds the pass on `queue`, whose image and buffer uses start at `start`.
     fn add_pass(
         &mut self,
         label: Label,
@@ -670,7 +676,7 @@ impl Graph {
                 "pass {label:?} uses image {}, which isn't the graph's",
                 image.0
             );
-            // What's undefined until a pass writes it can't be read before one has.
+            // A graph image is undefined until a pass writes it, so no pass may read it before then.
             let used = self.uses[..start].iter().any(|&(used, _)| used == image);
             assert!(
                 self.kind(image).is_none() || used || use_.access().discards,
@@ -744,9 +750,9 @@ impl Graph {
 
 /// A pass that draws, being built. [`RenderPass::add`] adds it to its graph.
 ///
-/// It holds its color target and any IDs and depth beside it, or its depth alone, as a shadow map's
-/// pass draws; the images it samples; and the buffers its shaders read and its draws take their
-/// commands from.
+/// It holds its color target and any IDs and depth beside it, or only its depth, as a shadow map's
+/// pass draws. It also holds the images it samples, and the buffers its shaders read and its draws
+/// take their commands from.
 #[must_use = "a pass is in its graph once it's added"]
 pub struct RenderPass<'g> {
     graph: &'g mut Graph,
@@ -762,12 +768,18 @@ impl RenderPass<'_> {
         self.with(image, Use::Color(Some(color)))
     }
 
-    /// Draws into `image` over what its last use left there, as [`clear`](Self::clear),
-    /// [`visibility`](Self::visibility), [`ids`](Self::ids), [`motion`](Self::motion) or
-    /// [`depth`](Self::depth) would but for the clear. `image` is a target or graph color image of
-    /// either range, whose colors its draws blend over; a visibility buffer; an image of IDs or
-    /// motion; or one of depth, which its draws test against. A target no pass has drawn into
-    /// since it was made, or since its swapchain's image was acquired, holds nothing to draw over.
+    /// Draws into `image` over what its last use left there.
+    ///
+    /// It works like [`clear`](Self::clear), [`visibility`](Self::visibility), [`ids`](Self::ids),
+    /// [`motion`](Self::motion) or [`depth`](Self::depth), except for the clear. `image` is one of:
+    ///
+    /// - a target or graph color image of either range, whose colors its draws blend over
+    /// - a visibility buffer
+    /// - an image of IDs or motion
+    /// - an image of depth, which its draws test against
+    ///
+    /// A target that no pass has drawn into since it was made, or since its swapchain's image was
+    /// acquired, holds nothing to draw over.
     pub fn keep(self, image: ImageId) -> Self {
         let use_ = match self.graph.kind(image) {
             Some(ImageKind::Ids) => Use::Ids { kept: true },
@@ -804,8 +816,8 @@ impl RenderPass<'_> {
         self.with(motion, Use::Motion { kept: false })
     }
 
-    /// Tests the draws against `depth`, a graph image of depth, and writes theirs into it as their
-    /// pipelines say, cleared first to 0, as far away as depth goes.
+    /// Tests the draws against `depth`, a graph image of depth, cleared first to 0, as far away as
+    /// depth goes. The draws write their depth into it as their pipelines say.
     pub fn depth(self, depth: ImageId) -> Self {
         self.with(depth, Use::Depth { kept: false })
     }
@@ -824,9 +836,10 @@ impl RenderPass<'_> {
         self
     }
 
-    /// Takes the commands of indirect draws from `buffer` as an earlier pass wrote them, as
-    /// [`Pass::draw_indexed_indirect`](crate::Pass::draw_indexed_indirect) draws them. Its draws'
-    /// shaders may read it too, through the address [`Pass::address`](crate::Pass::address) gives.
+    /// Takes the commands of indirect draws from `buffer` as an earlier pass wrote them.
+    /// [`Pass::draw_indexed_indirect`](crate::Pass::draw_indexed_indirect) draws them. The draws'
+    /// shaders may read the buffer too, through the address [`Pass::address`](crate::Pass::address)
+    /// gives.
     pub fn indirect(self, buffer: BufferId) -> Self {
         self.graph.buffer_uses.push((buffer, BufferUse::Indirect));
         self
@@ -841,10 +854,10 @@ impl RenderPass<'_> {
     ///
     /// # Panics
     ///
-    /// - It hasn't one color target, beside at most one image of IDs, one of motion beside those,
-    ///   and one of depth, or one image of depth alone.
+    /// - It has neither one color target, beside at most one image of IDs, one of motion beside
+    ///   those and one of depth, nor only one image of depth.
     /// - It uses an image twice, as another kind of image, or as graph images of different sizes.
-    /// - It clears a visibility buffer to anything but 0.
+    /// - It clears a visibility buffer to anything except 0.
     /// - It samples or draws over a graph image no earlier pass wrote.
     /// - It uses a buffer twice, or one no earlier pass wrote.
     pub fn add(self) -> PassId {
@@ -878,7 +891,7 @@ impl RenderPass<'_> {
             );
             let kind = graph.kind(image);
             let fits = match use_ {
-                // A visibility buffer clears to 0 alone, as its integers take no color.
+                // A visibility buffer clears only to 0, because its integers take no color.
                 Use::Color(clear) if kind == Some(ImageKind::Visibility) => {
                     clear.is_none_or(|clear| clear == [0.0; 4])
                 }
@@ -929,16 +942,19 @@ pub struct ComputePass<'g> {
 }
 
 impl ComputePass<'_> {
-    /// Runs the pass on the device's separate compute queue where it has one, as the RTX 4090 and
-    /// AMD's GPUs do, else on the graphics queue, as on lavapipe. The frame records it in its place
-    /// among the graph's passes either way.
+    /// Runs the pass on the device's separate compute queue where it has one, else on the graphics
+    /// queue.
     ///
-    /// A pass that must follow a pass on the other queue that used a buffer last waits by a
-    /// semaphore for every pass added before it on that queue. So a compute-queue pass runs beside
-    /// the graphics passes added after the last it waits for and before the first waiting for it.
+    /// The RTX 4090 and AMD's GPUs have a separate compute queue, and lavapipe doesn't. The frame
+    /// records the pass in its place among the graph's passes either way.
     ///
-    /// It uses buffers alone: images would need handing over between the queues' families, which
-    /// buffers, shared by every queue, don't.
+    /// A pass may need to follow a pass on the other queue that used a buffer last. Then it waits
+    /// by a semaphore for every pass added before it on that queue. So a compute-queue pass runs
+    /// beside the graphics passes added after the last pass it waits for, and before the first
+    /// pass waiting for it.
+    ///
+    /// The pass uses only buffers. Images would need handing over between the queues' families.
+    /// Buffers are shared by every queue, so they don't.
     pub fn on_compute_queue(mut self) -> Self {
         self.queue = Queue::Compute;
         self
@@ -950,15 +966,16 @@ impl ComputePass<'_> {
         self.with(image, Use::ComputeSampled)
     }
 
-    /// Writes and reads `image` through its levels' storage slots, which
-    /// [`Compute::storage`](crate::Compute::storage) gives, as its last use left it. It is a
-    /// storage target, undefined until a pass has written it since it was made, or a graph image
-    /// of HDR colors, motion or scalars that an earlier pass wrote.
+    /// Writes and reads `image` through its levels' storage slots, as its last use left it.
+    ///
+    /// [`Compute::storage`](crate::Compute::storage) gives the slots. `image` is a storage target,
+    /// undefined until a pass has written it since it was made. Or it's a graph image of HDR
+    /// colors, motion or scalars that an earlier pass wrote.
     pub fn write(self, image: ImageId) -> Self {
         self.with(image, Use::Storage { kept: true })
     }
 
-    /// Writes `image` as [`write`](Self::write) does but discards what it held, for shaders that
+    /// Writes `image` like [`write`](Self::write), but discards what it held, for shaders that
     /// write each texel of the level they write. A graph image takes it as its first use.
     pub fn overwrite(self, image: ImageId) -> Self {
         self.with(image, Use::Storage { kept: false })
@@ -973,9 +990,9 @@ impl ComputePass<'_> {
         self
     }
 
-    /// Writes and reads `buffer` from the compute shaders, through the address
-    /// [`Compute::address`](crate::Compute::address) gives, as an earlier pass left it. Unwritten
-    /// by the frame, it holds what the frames before left, as [`Graph::buffer`] says.
+    /// Writes and reads `buffer` from the compute shaders as an earlier pass left it, through the
+    /// address [`Compute::address`](crate::Compute::address) gives. If the frame hasn't written it,
+    /// it holds what the frames before left, as [`Graph::buffer`] says.
     pub fn write_buffer(self, buffer: BufferId) -> Self {
         self.graph
             .buffer_uses
@@ -1034,9 +1051,9 @@ impl ComputePass<'_> {
     }
 }
 
-/// What a resource's earlier uses left for a later one to wait for: the last write or layout
-/// transition, and the reads since that have seen it. A write waits for both; a read, for the
-/// write, unless its stages have seen it already.
+/// What a resource's earlier uses left for a later use to wait for: the last write or layout
+/// transition, and the reads since that have seen it. A write waits for both. A read waits only
+/// for the write, unless its stages have seen it already.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Hazard {
     write_stages: vk::PipelineStageFlags2,
@@ -1075,16 +1092,16 @@ impl Barrier {
 }
 
 impl Hazard {
-    /// A swapchain's image just acquired: the frame's submission waits for its semaphore at the
-    /// color attachment output stage, which a barrier from that stage follows.
+    /// A swapchain's image just acquired. The frame's submission waits for its semaphore at the
+    /// color attachment output stage, and a barrier from that stage follows the wait.
     pub(crate) const ACQUIRED: Self = Self {
         write_stages: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
         write_access: vk::AccessFlags2::NONE,
         reads: vk::PipelineStageFlags2::NONE,
     };
 
-    /// An image anything before the frame may have written, as an offscreen target an earlier
-    /// frame rendered or the CPU read back.
+    /// An image that anything before the frame may have written, such as an offscreen target an
+    /// earlier frame rendered or the CPU read back.
     pub(crate) const ANYTHING: Self = Self {
         write_stages: vk::PipelineStageFlags2::ALL_COMMANDS,
         write_access: vk::AccessFlags2::MEMORY_WRITE,
@@ -1107,13 +1124,13 @@ impl Hazard {
         let unseen = !self.write_stages.is_empty() && !self.reads.contains(access.stages);
         *layout = access.layout;
         if !writes && !unseen {
-            // A read with nothing to wait for, as of a buffer the other queue wrote, which a
-            // semaphore waited for: a write after it waits for it all the same.
+            // A read with nothing to wait for, such as of a buffer the other queue wrote and a
+            // semaphore waited for. A write after the read still waits for it.
             self.reads |= access.stages;
             return None;
         }
         // A write or layout transition (which writes too) waits for the reads since the last
-        // write and for the write; a read waits for the write alone.
+        // write and for the write. A read waits only for the write.
         let src_stages = if writes {
             self.write_stages | self.reads
         } else {
@@ -1128,9 +1145,10 @@ impl Hazard {
             new_layout: access.layout,
         };
         if writes {
-            // A transition alone is made visible to the barrier's second scope, whose reads have
-            // seen it; the next barrier waits for it. The use's own writes come after the barrier,
-            // which no read has seen, even in the stages that made them.
+            // A transition without writes of the use's own is made visible to the barrier's
+            // second scope, so that scope's reads have seen it. The next barrier waits for the
+            // transition. The use's own writes come after the barrier. No read has seen those
+            // writes, even in the stages that made them.
             let seen = access.writes.is_empty() && !access.reads.is_empty();
             *self = Self {
                 write_stages: access.stages,
@@ -1156,7 +1174,7 @@ impl Hazard {
         }
     }
 
-    /// What a barrier after every use so far waits for, as one before a present does: the last
+    /// What a barrier after every use so far waits for, like one before a present: the last
     /// write's access and stages, and the reads' stages since.
     pub(crate) fn last(&self) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
         (self.write_stages | self.reads, self.write_access)
@@ -1205,7 +1223,7 @@ mod tests {
         assert_eq!(
             found,
             [
-                // Memory nothing used yet: the transition alone.
+                // Memory nothing used yet: only the transition.
                 barrier(S::NONE, A::NONE, clear, L::UNDEFINED),
                 barrier(
                     color,
@@ -1230,9 +1248,9 @@ mod tests {
 
     #[test]
     fn a_read_in_a_new_stage_waits_for_the_write_and_a_write_after_reads_waits_for_them() {
-        // Two passes drawn over a target, then a read in the same layout from a stage no earlier
-        // use had, which isn't a transition and waits for the write alone; then a draw over it,
-        // which waits for that read.
+        // Two passes draw over a target. Then a read in the same layout comes from a stage no
+        // earlier use had. The read isn't a transition and waits only for the write. Then a draw
+        // over the target waits for that read.
         let mut hazard = Hazard::ACQUIRED;
         let mut layout = L::UNDEFINED;
         let clear = Use::Color(Some([1.0; 4])).access();
@@ -1341,7 +1359,7 @@ mod tests {
             graph.render(label()).clear(target, [0.0; 4]).add();
             graph.render(label()).keep(target).add();
         }));
-        // Depth alone draws without IDs, into one image of it.
+        // A pass of only depth draws without IDs, into one image of depth.
         assert!(refused(|graph| {
             let (ids, depth) = (graph.ids("ids", [4, 4]), graph.depth("depth", [4, 4]));
             graph.render(label()).ids(ids).depth(depth).add();
@@ -1355,9 +1373,9 @@ mod tests {
         }));
     }
 
-    /// Depth is drawn alone, as a shadow map's is, or beside a color target and IDs. Later passes
-    /// sample it, by drawing or computing, or draw over it, keeping it as they keep IDs and colors:
-    /// only what an earlier pass wrote can be kept.
+    /// Depth is drawn alone, like a shadow map's, or beside a color target and IDs. Later passes
+    /// sample it, by drawing or computing. Or they draw over it, keeping it as they keep IDs and
+    /// colors. Only what an earlier pass wrote can be kept.
     #[test]
     fn depth_draws_alone_or_beside_colors_and_later_passes_sample_or_keep_it() {
         let mut graph = Graph::default();
@@ -1412,8 +1430,8 @@ mod tests {
     }
 
     /// A graph's buffers are written by compute passes before passes read them, draws take
-    /// commands from them or frames read them back; they're named apart. Barriers between their
-    /// uses wait for writes, and a write for the reads since, with no layouts.
+    /// commands from them or frames read them back. Their names differ. Barriers between their
+    /// uses wait for writes, and a write waits for the reads since. The barriers have no layouts.
     #[test]
     fn buffers_are_written_before_theyre_read() {
         let refused = |build: fn(&mut Graph)| {
@@ -1463,7 +1481,7 @@ mod tests {
         let write = BufferUse::ComputeWrite.access();
         let first = hazard.follow(&mut layout, write).expect("a write");
         assert_eq!(first.src_stages, S::NONE, "nothing to wait for");
-        // Read in the stage that wrote it, by a later pass; the write's own pass doesn't wait.
+        // A later pass reads it in the stage that wrote it. The write's own pass doesn't wait.
         let read = (hazard.follow(&mut layout, BufferUse::ComputeRead.access()))
             .expect("a read of the write in its own stage");
         assert_eq!(
@@ -1484,9 +1502,9 @@ mod tests {
         assert_eq!(again.src_stages, S::COMPUTE_SHADER | draws);
     }
 
-    /// A visibility buffer is a pass's color target beside its IDs and depth, cleared to 0 alone.
-    /// A later pass draws over it and a compute pass samples it, writing HDR colors whole as
-    /// their first use, for a later pass to draw over after the compute shader's writes. Compute
+    /// A visibility buffer is a pass's color target beside its IDs and depth, cleared only to 0.
+    /// A later pass draws over it. A compute pass samples it and writes HDR colors whole as their
+    /// first use. A later pass draws over those colors after the compute shader's writes. Compute
     /// passes keep only what an earlier pass wrote, and write no other kind of graph image.
     #[test]
     fn a_visibility_buffer_is_drawn_then_computed_into_colors() {
@@ -1567,7 +1585,7 @@ mod tests {
     }
 
     /// An image of scalars is written by compute passes through a storage view of its own format
-    /// and sampled by later passes, computing or drawing; never drawn into, kept as an attachment,
+    /// and sampled by later passes, computing or drawing. Never drawn into, kept as an attachment,
     /// or read back.
     #[test]
     fn scalars_are_computed_then_sampled_but_never_drawn_into() {
@@ -1604,7 +1622,7 @@ mod tests {
         }));
     }
 
-    /// HDR colors draw and are drawn over as colors are, beside IDs and depth, and are sampled but
+    /// HDR colors draw and are drawn over like colors, beside IDs and depth. They're sampled but
     /// not read back.
     #[test]
     fn colors_of_high_dynamic_range_draw_and_sample_but_arent_read_back() {
@@ -1633,8 +1651,8 @@ mod tests {
         assert!(read.is_err(), "read back");
     }
 
-    /// A graph image is found by name, the last of that name added, with its kind; a target, which
-    /// has no name in the graph, and a name none has, aren't.
+    /// A graph image is found by name, with its kind: the last image of that name added. A target
+    /// has no name in the graph, so it isn't found. Neither is a name no image has.
     #[test]
     fn images_are_found_by_their_names() {
         let mut graph = Graph::default();

@@ -1,6 +1,7 @@
-//! The world as tools reach it, without its components' Rust types: component types by name,
-//! fields by path, values as reflection's [`Value`]s. The inspector is built on these, the world's
-//! IDs and its hierarchy, and so will the tool API be.
+//! The world as tools reach it, without its components' Rust types.
+//!
+//! Component types are reached by name, fields by path, and values as reflection's [`Value`]s. The
+//! inspector is built on these, the world's IDs and its hierarchy. The tool API will be too.
 
 use std::any::TypeId;
 use std::slice;
@@ -15,8 +16,9 @@ use crate::reflect::{self, Ident, Reflect, Resolved, Shape, Type, Types, Value};
 use crate::{ModelNode, ModelRoot, PrefabRoot};
 
 impl World {
-    /// Registers component type `T` with reflection, if it hasn't registered. A type also
-    /// registers when an entity first has one; call this to list a type before then.
+    /// Registers component type `T` with reflection, if it hasn't registered.
+    ///
+    /// A type also registers when an entity first has one. Call this to list a type before then.
     ///
     /// Fails with:
     ///
@@ -30,16 +32,16 @@ impl World {
         self.components.register::<T>().map(drop)
     }
 
-    /// Registers each component type of `B`, in order, as [`register`](Self::register) does.
+    /// Registers each component type of `B`, in order, like [`register`](Self::register).
     ///
     /// `B` is a type or a tuple of up to 8: `world.register_all::<(Player, Score)>()`.
     ///
-    /// Fails as `register` does at the first it refuses; those before stay registered.
+    /// Fails like `register` at the first type it refuses. The types before it stay registered.
     pub fn register_all<B: Bundle>(&mut self) -> Result<()> {
         B::register(self)
     }
 
-    /// Refuses, from now on, a Rust type that hasn't registered, as mods load in the world.
+    /// From now on, refuses a Rust type that hasn't registered, because mods load in the world.
     pub(crate) fn mods_loaded(&mut self) {
         self.components.mods_loaded = true;
     }
@@ -54,14 +56,20 @@ impl World {
         self.components.names()
     }
 
-    /// The default of component type `component`: [`Types::default_value`], with what's opaque
-    /// from [`Component::base`], so it works as an [`Operation::Add`](crate::ecs::Operation::Add)
-    /// value. It's the same each call, unless a script redeclares the type.
+    /// The default of component type `component`.
     ///
-    /// Fails with `reflect.unknown_type` if no component type is named `component`; with
-    /// `default_value`'s errors, such as `reflect.no_default` for an entity; and with an add's,
-    /// such as `reflect.opaque` for a type opaque as a whole without a `base`, like
-    /// [`MeshDraw`](crate::MeshDraw). Every error names the component and the failing path.
+    /// It is [`Types::default_value`], with what's opaque from [`Component::base`], so it works as
+    /// an [`Operation::Add`](crate::ecs::Operation::Add) value. It's the same each call, unless a
+    /// script redeclares the type.
+    ///
+    /// Fails with:
+    ///
+    /// - `reflect.unknown_type` if no component type is named `component`;
+    /// - `default_value`'s errors, such as `reflect.no_default` for an entity;
+    /// - an add's errors, such as `reflect.opaque` for a type opaque as a whole without a `base`,
+    ///   like [`MeshDraw`](crate::MeshDraw).
+    ///
+    /// Every error names the component and the failing path.
     pub fn default_of(&self, component: &str) -> Result<Value> {
         let id = self.named(component)?;
         let about = |error: Error| {
@@ -77,7 +85,9 @@ impl World {
     }
 
     /// The living entities in query order, table by table; with `with`, only those with that
-    /// component. Skipping skips whole tables: a page costs a step per table plus one per entity.
+    /// component.
+    ///
+    /// Skipping skips whole tables, so a page costs a step per table plus one per entity.
     ///
     /// Fails with `reflect.unknown_type` if no component type is named `with`.
     pub fn entities(&self, with: Option<&str>) -> Result<Entities<'_>> {
@@ -115,16 +125,26 @@ impl World {
         Ok(ids.map(|&id| self.components.name(id)))
     }
 
-    /// The value at `path` in `entity`'s `component`, such as `translation.x` or `rect[1]`; an
-    /// empty path is the whole component. A path is a field name, then `.name` for a struct's
-    /// field, `.x` to `.w` for a vector's component, `[i]` for an array's or list's element. Paths
-    /// don't go into enums, options or quaternions, which are set whole. What's opaque reads as
-    /// [`Value::Opaque`].
+    /// The value at `path` in `entity`'s `component`, such as `translation.x` or `rect[1]`.
     ///
-    /// Fails with `ecs.no_entity` if `entity` isn't alive; `reflect.unknown_type` if no component
-    /// type is named `component`; `reflect.missing_component` if `entity` lacks it;
-    /// `reflect.bad_path` for an unreadable path; `reflect.no_field` for a path to no field. Every
-    /// error names the entity (by ID while alive), the component and the path.
+    /// An empty path is the whole component. A path is a field name, then:
+    ///
+    /// - `.name` for a struct's field;
+    /// - `.x` to `.w` for a vector's component;
+    /// - `[i]` for an array's or list's element.
+    ///
+    /// Paths don't go into enums, options or quaternions, because those are set whole. What's
+    /// opaque reads as [`Value::Opaque`].
+    ///
+    /// Fails with:
+    ///
+    /// - `ecs.no_entity` if `entity` isn't alive;
+    /// - `reflect.unknown_type` if no component type is named `component`;
+    /// - `reflect.missing_component` if `entity` lacks it;
+    /// - `reflect.bad_path` for an unreadable path;
+    /// - `reflect.no_field` for a path to no field.
+    ///
+    /// Every error names the entity (by ID while alive), the component and the path.
     pub fn get_field(&self, entity: Entity, component: &str, path: &str) -> Result<Value> {
         let name = self.name_of(entity);
         let about = |error: Error| about(error, "get", name, component, path);
@@ -144,23 +164,29 @@ impl World {
         })
     }
 
-    /// Sets the field at `path` in `entity`'s `component` and returns the old value, which sets it
-    /// back (unless code stored one the checks below refuse, such as a number outside its bounds).
-    /// Paths are as in [`get_field`](Self::get_field).
+    /// Sets the field at `path` in `entity`'s `component` and returns the old value.
     ///
-    /// All of `value` is checked before anything changes, so a refusal changes nothing: its kinds,
-    /// its fields' bounds (a non-finite number is outside them), and unit length for a rotation.
-    /// What's opaque is set only to [`Value::Opaque`], which keeps it as is.
+    /// The old value sets the field back, unless code stored one the checks below refuse, such as
+    /// a number outside its bounds. Paths are as in [`get_field`](Self::get_field).
     ///
-    /// [`Parent`], [`ModelNode`] and [`PrefabRoot`] aren't set by name: the world keeps them.
-    /// [`World::set_parent`] changes a `Parent`; the tool API's operations change an instance's
-    /// link. A [`ModelRoot`] given another model gets that model's nodes in place of its own.
+    /// All of `value` is checked before anything changes, so a refusal changes nothing. The checks
+    /// cover its kinds, its fields' bounds (a non-finite number is outside them), and unit length
+    /// for a rotation. What's opaque is set only to [`Value::Opaque`], which keeps it as is.
     ///
-    /// Fails like `get_field`, and with `reflect.read_only` for `Parent`, `ModelNode` and
-    /// `PrefabRoot` at any path, whether or not the entity has one; `reflect.out_of_range` for a
-    /// number outside its field's bounds or its type's; and [`Reflect::with_value`]'s errors for a
-    /// value that doesn't fit. Every error names the entity (by ID while alive), the component and
-    /// the path down to the part refused.
+    /// [`Parent`], [`ModelNode`] and [`PrefabRoot`] aren't set by name, because the world keeps
+    /// them. [`World::set_parent`] changes a `Parent`, and the tool API's operations change an
+    /// instance's link. A [`ModelRoot`] given another model gets that model's nodes in place of its
+    /// own.
+    ///
+    /// Fails like `get_field`, and with:
+    ///
+    /// - `reflect.read_only` for `Parent`, `ModelNode` and `PrefabRoot` at any path, whether or
+    ///   not the entity has one;
+    /// - `reflect.out_of_range` for a number outside its field's bounds or its type's;
+    /// - [`Reflect::with_value`]'s errors for a value that doesn't fit.
+    ///
+    /// Every error names the entity (by ID while alive), the component and the path down to the
+    /// part refused.
     pub fn set_field(
         &mut self,
         entity: Entity,
@@ -171,8 +197,8 @@ impl World {
         self.write_field(entity, component, path, value, false)
     }
 
-    /// [`set_field`](Self::set_field), but sets a [`PrefabRoot`] too if `relinks`, as operations
-    /// and refits do; they respawn its instance's entities themselves.
+    /// [`set_field`](Self::set_field), but sets a [`PrefabRoot`] too if `relinks`, like operations
+    /// and refits do. They respawn its instance's entities themselves.
     pub(super) fn write_field(
         &mut self,
         entity: Entity,
@@ -181,7 +207,8 @@ impl World {
         value: &Value,
         relinks: bool,
     ) -> Result<Value> {
-        // Named before the closure, which would still borrow the world at `row_mut`.
+        // Named before the closure, because the closure would still borrow the world at
+        // `row_mut`.
         let name = self.name_of(entity);
         let about = |error: Error| about(error, "set", name, component, path);
         let (id, at) = self.find(entity, component).map_err(about)?;
@@ -217,7 +244,7 @@ impl World {
                 old
             }
         };
-        // Another model's nodes in place of its own.
+        // A root given another model gets that model's nodes in place of its own.
         if Some(id) == self.components.get(TypeId::of::<ModelRoot>()) && old != *value {
             self.despawn_nodes(entity);
             self.fit_nodes(entity, None);
@@ -258,7 +285,8 @@ impl World {
         self.components.named(name).ok_or_else(|| {
             let names = reflect::list(self.component_types());
             let types = self.types();
-            // A field's name given for its component's, as `translation` for `Transform`'s.
+            // A field's name given for its component's name, such as `translation` for
+            // `Transform`.
             let holding = |component: &&str| {
                 let shape = types.find(component).map(|index| &types.info(index).shape);
                 let fields = match shape {
@@ -285,12 +313,16 @@ impl World {
         })
     }
 
-    /// Gives `entity` a `component` at its [default](Self::default_of). This is how an entity gets
-    /// a script to run: the component type the script declares, by the name
-    /// [`Scripts::load`](crate::Scripts::load) returns.
+    /// Gives `entity` a `component` at its [default](Self::default_of).
     ///
-    /// Fails with `ecs.no_entity` if it isn't alive; `reflect.has_component` if it has one
-    /// already; and `default_of`'s errors, such as `reflect.unknown_type`.
+    /// This is how an entity gets a script to run: it gets the component type the script declares,
+    /// by the name [`Scripts::load`](crate::Scripts::load) returns.
+    ///
+    /// Fails with:
+    ///
+    /// - `ecs.no_entity` if it isn't alive;
+    /// - `reflect.has_component` if it has one already;
+    /// - `default_of`'s errors, such as `reflect.unknown_type`.
     pub fn add_default(&mut self, entity: Entity, component: &str) -> Result<()> {
         let value = self.default_of(component)?;
         let id = self.named(component)?;
@@ -359,8 +391,8 @@ impl World {
         self.components.declared(id).map(|declared| &**declared)
     }
 
-    /// The fields of component type `id`, a tuple struct's named `0`, `1`, and so on; none if it
-    /// isn't a struct.
+    /// The fields of component type `id`; none if it isn't a struct. A tuple struct's fields are
+    /// named `0`, `1`, and so on.
     pub(crate) fn fields_of(&self, id: ComponentId) -> &[reflect::Field] {
         let Type::Named(index) = self.components.ty(id) else {
             return &[];
@@ -371,7 +403,7 @@ impl World {
         }
     }
 
-    /// The doc of component type `id`; a declared type's names its script.
+    /// The doc of component type `id`. A declared type's doc names its script.
     pub(crate) fn doc_of(&self, id: ComponentId) -> &str {
         match self.components.ty(id) {
             Type::Named(index) => &self.types().info(index).doc,
@@ -379,11 +411,11 @@ impl World {
         }
     }
 
-    /// Field `index` of `entity`'s component `id`, a struct. Doesn't allocate:
-    /// scripts read fields every tick.
+    /// Field `index` of `entity`'s component `id`, a struct. Doesn't allocate, because scripts
+    /// read fields every tick.
     ///
-    /// Fails with `ecs.no_entity` if `entity` isn't alive, `reflect.missing_component` if it lacks
-    /// the component.
+    /// Fails with `ecs.no_entity` if `entity` isn't alive, and `reflect.missing_component` if it
+    /// lacks the component.
     pub(crate) fn field_at(
         &self,
         entity: Entity,
@@ -396,15 +428,17 @@ impl World {
         Ok(column.part(row, index).expect(FIELD))
     }
 
-    /// Field `index` of `entity`'s component `id`, a struct, to be set to
-    /// `value`, checked like [`set_field`](Self::set_field). Doesn't allocate unless it's refused:
-    /// scripts set fields every tick. To avoid allocating a `Value`, `value` is `None` for an
-    /// entity or none (no bounds apply), set as an `Option<Entity>`; for an option's field, a
-    /// value of the inner type stands for `Some` of it, checked as the option's would be.
+    /// Field `index` of `entity`'s component `id`, a struct, to be set to `value`.
     ///
-    /// Fails like [`field_at`](Self::field_at), and with `reflect.read_only` for `Parent`,
-    /// `ModelNode` and `PrefabRoot`; `reflect.out_of_range` for a number outside its field's bounds
-    /// (non-finite is outside).
+    /// `value` is checked like [`set_field`](Self::set_field). Doesn't allocate unless it's
+    /// refused, because scripts set fields every tick. To avoid allocating a `Value`, `value` is
+    /// `None` for an entity or none (no bounds apply), set as an `Option<Entity>`. For an option's
+    /// field, a value of the inner type stands for `Some` of it, checked as the option's would be.
+    ///
+    /// Fails like [`field_at`](Self::field_at), and with:
+    ///
+    /// - `reflect.read_only` for `Parent`, `ModelNode` and `PrefabRoot`;
+    /// - `reflect.out_of_range` for a number outside its field's bounds (non-finite is outside).
     pub(crate) fn field_to_set(
         &mut self,
         entity: Entity,
@@ -507,8 +541,9 @@ impl World {
     }
 }
 
-/// `error` from `doing` (getting, setting) the field at `path` of `entity`'s `component`, naming
-/// them and the whole path down to where it happened.
+/// `error` from `doing` (getting, setting) the field at `path` of `entity`'s `component`.
+///
+/// The message names them and the whole path down to where the error happened.
 pub(super) fn about(
     error: Error,
     doing: &str,
@@ -526,8 +561,8 @@ const FIELD: &str = "a resolved path's first step is a field of the component";
 
 const HAS: &str = "the table has the component";
 
-/// The part of `row` of `column` that the resolved path `steps` leads to; `None` for the whole row,
-/// which a declared type has no Rust value for.
+/// The part of `row` of `column` that the resolved path `steps` leads to. `None` for the whole row,
+/// because a declared type has no Rust value for it.
 ///
 /// Fails with `reflect.no_field` at an index past a list's end.
 fn reach<'a>(
@@ -542,7 +577,7 @@ fn reach<'a>(
     reflect::reach(field, rest).map(Some)
 }
 
-/// The steps to the opaque part `to` leads to: an opaque field isn't a part, so its struct is.
+/// The steps to the opaque part `to` leads to. An opaque field isn't a part, so its struct is.
 fn opaque_steps(to: &Resolved) -> &[u32] {
     match to.ty {
         Type::Opaque => to.steps.split_last().map_or(&[][..], |(_, before)| before),
@@ -564,7 +599,7 @@ pub struct Entities<'w> {
 }
 
 impl Entities<'_> {
-    /// Moves to the next listed table; whether there was one.
+    /// Moves to the next listed table, and returns whether there was one.
     fn next_table(&mut self) -> bool {
         let (with, without) = (self.with, self.without);
         match self.tables.find(|table| has(table, with, without)) {
@@ -592,7 +627,7 @@ impl Iterator for Entities<'_> {
         }
     }
 
-    /// Skips whole tables: a step per table.
+    /// Skips whole tables, a step per table.
     fn nth(&mut self, mut n: usize) -> Option<Entity> {
         loop {
             let left = self.rows.len();
@@ -697,7 +732,7 @@ mod tests {
         world
             .set_field(entity, "Everything", "byte", &Value::UInt(7))
             .expect("set back");
-        // Read whole, a component sets back whole.
+        // A component read whole sets back whole.
         let whole = world
             .get_field(entity, "Everything", "")
             .expect("everything");
@@ -708,7 +743,7 @@ mod tests {
         assert_eq!(world.get::<Everything>(entity), Some(&everything()));
     }
 
-    /// A sprite's texture reads as its handle, set whole or alone; none is the white texture.
+    /// A sprite's texture reads as its handle, set whole or on its own. None is the white texture.
     #[test]
     fn a_sprite_reads_and_sets_its_texture() {
         let texture = Textures::default().add("first", [1, 1], &[0; 4], Mipmaps::None);
@@ -1024,7 +1059,7 @@ mod tests {
             ),
             (dead, "Everything", "", point, "ecs.no_entity", "Everything"),
         ];
-        // A whole component, refused at the part that's wrong.
+        // A whole component is refused at the part that's wrong.
         let Value::Struct(mut whole) = world
             .get_field(entity, "Everything", "")
             .expect("everything")
@@ -1047,7 +1082,7 @@ mod tests {
                 .expect_err(path);
             let message = error.to_string();
             assert_eq!(error.code(), code, "{message}");
-            // By its ID while it's alive, and by its handle once it isn't.
+            // Named by its ID while it's alive, and by its handle once it isn't.
             let named = world
                 .id(at)
                 .map_or_else(|| at.to_string(), |id| id.to_string());
@@ -1057,7 +1092,7 @@ mod tests {
         }
         let all = world.get::<Everything>(entity).expect("everything");
         assert_eq!(all, &everything());
-        // Reading names the same.
+        // A read names the entity, component and path the same way.
         let error = world
             .get_field(entity, "Everything", "list[2]")
             .expect_err("past the end");
@@ -1082,7 +1117,7 @@ mod tests {
         );
     }
 
-    /// Writes a struct, as a game's macro might, taking its derive from where it's called.
+    /// Writes a struct like a game's macro might, taking its derive from where it's called.
     macro_rules! written {
         ($(#[$meta:meta])* $name:ident) => {
             $(#[$meta])*
@@ -1162,7 +1197,8 @@ mod tests {
         }
         let read = world.get_field(entity, "Held", "items[2].handle");
         assert_eq!(read.expect("a field"), Value::Opaque);
-        // What's opaque is kept by index: a list cut short keeps its first elements' own.
+        // What's opaque is kept by index, so a list cut short keeps its first elements' opaque
+        // parts.
         let Value::List(mut items) = world.get_field(entity, "Held", "items").expect("a list")
         else {
             panic!("a list");
@@ -1210,12 +1246,13 @@ mod tests {
             "{message}"
         );
         world.register::<second::Health2>().expect("renamed");
-        // Nor does a type take the name of the world's own, which it has from the start.
+        // Nor does a type take the name of the world's own type, which the world has from the
+        // start.
         let error = world
             .register::<second::Parent>()
             .expect_err("the world's own name");
         assert_eq!(error.code(), "reflect.name_taken");
-        // Nor does a type take another's description and name, whichever registers first.
+        // Nor does a type take another's description and name, at any registration order.
         for _ in 0..2 {
             let error = world
                 .register::<Posing<Transform>>()
@@ -1230,8 +1267,8 @@ mod tests {
             );
             world.register::<Transform>().expect("registered");
         }
-        // Nor does a type describe itself as something other than a struct or an enum, which
-        // reflection names.
+        // Nor does a type describe itself as something other than a struct or an enum. Reflection
+        // names only structs and enums.
         let error = world
             .register::<Posing<u32>>()
             .expect_err("a description without a name");
@@ -1240,7 +1277,7 @@ mod tests {
         assert_eq!(names, ["Parent", "Health", "Armor", "Transform"]);
     }
 
-    /// Describes itself as what it holds, as a type that passes everything to its field might.
+    /// Describes itself as what it holds, like a type that passes everything to its field might.
     #[derive(Clone)]
     struct Posing<T>(T);
 
@@ -1338,8 +1375,7 @@ mod tests {
     #[test]
     fn entities_are_listed_and_skipped_a_table_at_a_time() {
         let mut world = World::default();
-        // Tables of A, of A and B, of none, of B and Transform, which is emptied, and of B, in
-        // that order.
+        // Tables in this order: of A, of A and B, of none, of B and Transform (emptied), and of B.
         for _ in 0..3 {
             world.spawn(A);
         }
@@ -1391,8 +1427,10 @@ mod tests {
         );
     }
 
-    /// Panics unless `world`'s roots are its parentless living entities in query order, each at
-    /// its place when skipped to, and `gone` and the children aren't among them.
+    /// Panics unless `world`'s roots are its parentless living entities in query order.
+    ///
+    /// Each root must be at its place when skipped to, and `gone` and the children must not be
+    /// among them.
     fn check_roots(world: &World, gone: &[Entity]) {
         let living: Vec<Entity> = world.query::<Entity>().collect();
         let expected: Vec<Entity> = living
@@ -1420,7 +1458,7 @@ mod tests {
     fn roots_are_listed_and_placed_a_table_at_a_time() {
         let mut world = World::default();
         check_roots(&world, &[]);
-        // Tables of A, of A's children, which sit between tables of roots, of A and B, and of B.
+        // Tables of A, of A's children (between tables of roots), of A and B, and of B.
         let a: Vec<Entity> = (0..4).map(|_| world.spawn(A)).collect();
         world.set_parent(a[1], Some(a[0])).expect("no cycle");
         let both: Vec<Entity> = (0..3).map(|i| world.spawn((A, B(i)))).collect();
@@ -1428,7 +1466,7 @@ mod tests {
         world.set_parent(b[1], Some(both[2])).expect("no cycle");
         check_roots(&world, &[]);
         assert_eq!(world.parent(b[1]).expect("alive"), Some(both[2]));
-        // A root despawned from the middle of its table, whose last row takes its place.
+        // A root despawned from the middle of its table. The table's last row takes its place.
         world.despawn(both[0]).expect("alive");
         check_roots(&world, &[both[0]]);
         // A root moved to another table's end, and a child made a root again.

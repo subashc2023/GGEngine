@@ -12,38 +12,40 @@ use crate::ecs::ComponentId;
 use crate::reflect::{self, Value};
 use crate::{Component, Entity, Reflect, Tick, World};
 
-/// Fields of its entity's components eased from one value to another, each a [`Tween`], stepped
-/// in list order by [`step_animation`](super::step_animation).
+/// Fields of its entity's components, each eased from one value to another by a [`Tween`].
 ///
-/// Each sets its field as its time says, unless the field already holds that, so a tween at rest
-/// leaves the component's rows unmarked. A tween played once leaves the list at its end, its field
-/// at its end. One that can't set its field (a component the entity lacks, a value the field
-/// refuses, such as one past its bounds that an overshooting curve reaches) is warned of
-/// (`tween.failed`) and left out.
+/// [`step_animation`](super::step_animation) steps them in list order. Each tween sets its field
+/// as its time says, unless the field already holds that value. So a tween at rest leaves the
+/// component's rows unmarked. A tween played once leaves the list at its end, with its field at
+/// its end.
 ///
-/// Scenes list them. Code and scripts start them with [`World::tween`] and `gg.tween`, which give
-/// the entity a `Tweens` if it has none and replace a tween of the same field.
+/// A tween that can't set its field is warned of (`tween.failed`) and left out. It can't set its
+/// field when the entity lacks the component, or when the field refuses the value, such as one
+/// past its bounds that an overshooting curve reaches.
+///
+/// Scenes list tweens. Code and scripts start them with [`World::tween`] and `gg.tween`. These give
+/// the entity a `Tweens` if it has none, and replace a tween of the same field.
 #[derive(Clone, Debug, Default, PartialEq, Component)]
 pub struct Tweens(pub Vec<Tween>);
 
 /// Eases `field` of the entity's `component` from `from` to `to` over `seconds`, shaped by
 /// `curve` and `ease`, then as `playback` says.
 ///
-/// `field` is a field such as `Transform`'s `translation`, or one component of a vector field:
-/// `translation.y`, a `Sprite`'s `color.w` (alpha). `from` and `to` take the field's kind: a
-/// number, a vector of its size, or a rotation (shortest way, steady rate); a number for a
-/// vector's component. A field of another kind refuses them.
+/// `field` is a field such as `Transform`'s `translation`, or one component of a vector field,
+/// such as `translation.y` or a `Sprite`'s `color.w` (alpha). `from` and `to` take the field's
+/// kind: a number, a vector of its size, or a rotation (shortest way, steady rate). They take a
+/// number for a vector's component. A field of another kind refuses them.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct Tween {
     /// The component type's name, as scenes name it.
     pub component: String,
-    /// The field's name, or the name and a vector's component, as `translation.y`.
+    /// The field's name, or the name and a vector's component, such as `translation.y`.
     pub field: String,
     /// The field's start, of the kind it holds.
     pub from: TweenValue,
     /// The field's end, of the kind it holds.
     pub to: TweenValue,
-    /// Seconds from `from` to `to`. At 0 it's at `to` at once.
+    /// Seconds from `from` to `to`. At 0 the field is at `to` at once.
     #[reflect(min = 0.0, default = 1.0)]
     pub seconds: f32,
     /// The shape of the way from `from` to `to`.
@@ -52,8 +54,8 @@ pub struct Tween {
     pub ease: Ease,
     /// Plays once (leaving the list at its end), loops, or goes back and forth.
     pub playback: Playback,
-    /// Seconds played. Each tick advances it; looping wraps it within a round. Negative, it waits
-    /// that long before starting, leaving the field as it is.
+    /// Seconds played. Each tick advances it, and looping wraps it within a round. A negative time
+    /// waits that long before starting, and leaves the field as it is.
     pub time: f32,
 }
 
@@ -80,8 +82,8 @@ impl Tween {
         }
     }
 
-    /// How far along it is at its time, from 0 to 1 by its playback, wrapping its time within a
-    /// round as it loops; and whether it has ended (only one played once does).
+    /// How far along the tween is at its time, from 0 to 1 by its playback, and whether it has
+    /// ended. It wraps its time within a round as it loops. Only a tween played once ends.
     fn progress(&mut self) -> (f32, bool) {
         let seconds = self.seconds;
         let once = self.playback == Playback::Once;
@@ -108,7 +110,7 @@ impl Tween {
         }
     }
 
-    /// Advances its time by `dt` seconds and sets `entity`'s field; returns whether it has ended.
+    /// Advances its time by `dt` seconds and sets `entity`'s field. Returns whether it has ended.
     fn step(&mut self, world: &mut World, entity: Entity, dt: f32) -> Result<bool> {
         self.time += dt;
         if self.time < 0.0 {
@@ -204,11 +206,11 @@ impl TweenValue {
     }
 }
 
-/// The shape of a [`Tween`]'s way from start to end (its [`Ease`] picks the end shaped): Robert
-/// Penner's curves, as most tools have them.
+/// The shape of a [`Tween`]'s way from start to end: Robert Penner's curves, like most tools have
+/// them. The tween's [`Ease`] picks the end shaped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 pub enum Curve {
-    /// A steady rate, whatever the ease.
+    /// A steady rate, at any ease.
     #[default]
     Linear,
     /// A quarter of a sine wave: gentle.
@@ -222,7 +224,7 @@ pub enum Curve {
     Back,
     /// Springs about the start or end, past both.
     Elastic,
-    /// Bounces on the start or end, as a dropped ball.
+    /// Bounces on the start or end, like a dropped ball.
     Bounce,
 }
 
@@ -240,7 +242,9 @@ pub enum Ease {
 
 impl Curve {
     /// How far along a tween on this curve, eased at `ease`, is at `at`, from 0 at the start to 1
-    /// at the end: 0 at 0 and before, 1 at 1 and past. Between, `Back`, `Elastic` and `Bounce`
+    /// at the end.
+    ///
+    /// It's 0 at 0 and before, and 1 at 1 and past. Between, `Back`, `Elastic` and `Bounce`
     /// overshoot 0 or 1.
     pub fn eased(self, ease: Ease, at: f32) -> f32 {
         if at.is_nan() || at <= 0.0 {
@@ -305,8 +309,8 @@ struct Target {
 impl Target {
     /// Finds `field` of `component` in `world`, as [`Tween`] names it. Allocates only to fail.
     ///
-    /// Fails with `reflect.unknown_type` if there's no such component type, and `reflect.no_field`
-    /// if it has no such field, or the field no such vector component.
+    /// Fails with `reflect.unknown_type` if there's no such component type. Fails with
+    /// `reflect.no_field` if the type has no such field, or the field has no such vector component.
     fn find(world: &World, component: &str, field: &str) -> Result<Self> {
         let Some(id) = world.component_named(component) else {
             return Err(Error::new(
@@ -353,11 +357,12 @@ impl Target {
         Ok(Self { id, index, part })
     }
 
-    /// Sets `entity`'s field to `eased` of the way `between` a tween's ends, unless it holds that
-    /// already. Allocates only to fail.
+    /// Sets `entity`'s field to `eased` of the way `between` a tween's ends, unless the field holds
+    /// that already. Allocates only to fail.
     ///
-    /// Fails as [`World::field_to_set`] does (an entity without the component, a value outside the
-    /// field's bounds), and with `reflect.wrong_kind` for ends of another kind than the field.
+    /// Fails like [`World::field_to_set`], such as for an entity without the component or a value
+    /// outside the field's bounds. Fails with `reflect.wrong_kind` for ends of another kind than
+    /// the field.
     fn set(
         &self,
         world: &mut World,
@@ -375,9 +380,10 @@ impl Target {
     }
 }
 
-/// The value a field holding `held` takes `eased` of the way `between` a tween's ends (`part`
-/// alone, if the tween eases one vector component). Components go along a straight line, exactly
-/// at either end at 0 and 1; a rotation along the shortest arc at a steady rate.
+/// The value a field holding `held` takes `eased` of the way `between` a tween's ends.
+///
+/// If the tween eases one vector component, only `part` changes. Components go along a straight
+/// line, exactly at either end at 0 and 1. A rotation goes along the shortest arc at a steady rate.
 ///
 /// Fails with `reflect.wrong_kind` for ends of another kind than the field holds.
 fn eased_value(
@@ -453,15 +459,18 @@ fn unlike(held: &Value, part: Option<usize>, from: &TweenValue, to: &TweenValue)
 }
 
 impl World {
-    /// Starts `tween` on `entity` in its [`Tweens`]: replacing a tween of the same field, else
-    /// appended, creating the `Tweens` if there is none.
+    /// Starts `tween` on `entity` in its [`Tweens`].
+    ///
+    /// The tween replaces a tween of the same field, or else is appended. The `Tweens` is created
+    /// if there is none.
     ///
     /// Starts nothing and fails with:
+    ///
     /// - `ecs.no_entity` if `entity` isn't alive;
-    /// - what the tween's first step would: `reflect.unknown_type`, `reflect.missing_component` or
-    ///   `reflect.no_field` for a field it hasn't, `reflect.wrong_kind` for ends of another kind
-    ///   than the field;
-    /// - `reflect.out_of_range` for seconds that are negative or NaN, as a scene's are refused.
+    /// - what the tween's first step would fail with: `reflect.unknown_type`,
+    ///   `reflect.missing_component` or `reflect.no_field` for a field it hasn't, and
+    ///   `reflect.wrong_kind` for ends of another kind than the field;
+    /// - `reflect.out_of_range` for seconds that are negative or NaN, like a scene's are refused.
     pub fn tween(&mut self, entity: Entity, tween: Tween) -> Result<()> {
         if tween.seconds.is_nan() || tween.seconds < 0.0 {
             return Err(Error::new(
@@ -485,7 +494,7 @@ impl World {
 }
 
 /// Advances each tween a tick and sets its field, in query order over entities and list order
-/// within one. Tweens that end leave; those that fail are warned of and leave.
+/// within an entity. Tweens that end leave. Tweens that fail are warned of and leave.
 pub(super) fn step(world: &mut World) {
     let dt = Tick::DT.as_secs_f32();
     let mut entities = world.take_list();
@@ -535,7 +544,7 @@ mod tests {
     }
 
     /// A tween played once moves its field steadily and exactly from start to end over its
-    /// seconds, then leaves the list; a waiting one leaves the field alone until its time comes.
+    /// seconds, then leaves the list. A waiting tween leaves the field alone until its time comes.
     #[test]
     fn a_tween_moves_its_field_to_its_end_and_leaves() {
         let mut world = World::default();
@@ -569,8 +578,8 @@ mod tests {
         assert_eq!(moved, DVec3::new(4.0, 0.5, 0.0), "the rest left as it was");
     }
 
-    /// A tuple struct's field is named by its index, `0`, and one of a vector's components after
-    /// it, as `0.x`.
+    /// A tuple struct's field is named by its index, `0`. A vector's component follows the index,
+    /// as in `0.x`.
     #[test]
     fn a_tuple_struct_s_field_tweens_by_its_index() {
         use crate::Tint;
@@ -593,8 +602,8 @@ mod tests {
         assert!(error.to_string().contains("its fields are `0`"), "{error}");
     }
 
-    /// A translation 1,000 km out tweens in `f64`: halfway between two points 20 cm apart, to the
-    /// micrometer, where `f32` would be 6 mm off.
+    /// A translation 1,000 km out tweens in `f64`. It lands halfway between two points 20 cm apart,
+    /// to the micrometer, where `f32` would be 6 mm off.
     #[test]
     fn a_far_translation_tweens_in_f64() {
         let mut world = World::default();
@@ -608,8 +617,8 @@ mod tests {
         assert!(half.abs_diff_eq(want, 1e-6), "{half}");
     }
 
-    /// Loops restart and ping-pongs come back, both within a round; a rotation turns the shortest
-    /// way; a sprite's alpha fades alone.
+    /// Loops restart and ping-pongs come back, both within a round. A rotation turns the shortest
+    /// way. A sprite's alpha fades, and only its alpha.
     #[test]
     fn loops_ping_pongs_rotations_and_components_go_as_they_say() {
         let mut world = World::default();
@@ -651,8 +660,11 @@ mod tests {
         );
     }
 
-    /// Each curve starts at 0 and ends at 1 exactly, at either ease; `Back` goes back past its
-    /// start, and the rest stay within them except `Bounce` and `Elastic` at their far ends.
+    /// Each curve starts at 0 and ends at 1 exactly, at every ease.
+    ///
+    /// - `Back` goes back past its start easing in, and past its end easing out.
+    /// - `Elastic` goes past its end easing out.
+    /// - `Bounce` stays within 0 and 1 easing out, and lands three times before it rests.
     #[test]
     fn curves_start_at_0_end_at_1_and_overshoot_where_they_should() {
         let curves = [
@@ -691,9 +703,9 @@ mod tests {
         assert_eq!(landings.count(), 3);
     }
 
-    /// A tween of a field it can't set is refused at the start. One that comes to fail while
-    /// stepping (its entity lost the component) is warned of and leaves, the others going on. A
-    /// field already at the value leaves the component's rows unmarked.
+    /// A tween of a field it can't set is refused at the start. A tween that comes to fail while
+    /// stepping, such as when its entity lost the component, is warned of and leaves. The others
+    /// go on. A field already at the value leaves the component's rows unmarked.
     #[test]
     fn tweens_that_cant_set_their_fields_are_refused_or_leave() {
         let mut world = World::default();

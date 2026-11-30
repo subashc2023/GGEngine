@@ -10,8 +10,9 @@ use super::*;
 use crate::components::Shard;
 use crate::ui::{BUTTON, item_middle};
 
-/// The game as it attaches, rooted at its project as the app is, so the world's hash doesn't depend
-/// on where the repository is. IDs are drawn from `seed`.
+/// The game as it attaches, rooted at its project like the app.
+/// The root keeps the world's hash from depending on where the repository is. IDs are drawn from
+/// `seed`.
 fn attached(seed: u64) -> (Context, Shards) {
     let cx = Context::seeded(seed).project(env!("CARGO_MANIFEST_DIR"));
     let mut cx = cx.expect("the project reads");
@@ -40,9 +41,10 @@ fn scene(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The sample mod, `mods/rainbow`, runs with what the game grants, giving each shard a `Rainbow`
-/// that turns its color through the hues. A mod asking for more is refused, and the game runs
-/// without it.
+/// The sample mod, `mods/rainbow`, runs with what the game grants.
+///
+/// It gives each shard a `Rainbow` that turns the shard's color through the hues. A mod asking for
+/// more is refused, and the game runs without it.
 #[test]
 fn the_sample_mod_cycles_the_shards_colors_and_a_greedy_one_is_refused() {
     let game = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -78,7 +80,7 @@ fn the_sample_mod_cycles_the_shards_colors_and_a_greedy_one_is_refused() {
         .map(|(entity, _)| entity)
         .collect();
     assert_eq!(shards.len(), SHARDS);
-    // A quarter turn a second, once a tick: the greedy mod, which would turn it too, was refused.
+    // A quarter turn a second, once a tick. The greedy mod would turn the hue too, but was refused.
     let hue = 0.25 * 16.0 * Tick::DT.as_secs_f64();
     let colored = Vec4::new(1.0, (hue * 6.0) as f32, 0.0, 1.0);
     for shard in shards {
@@ -92,7 +94,7 @@ fn the_sample_mod_cycles_the_shards_colors_and_a_greedy_one_is_refused() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The manifest is canonical, writing back to its own bytes, and starts the game in the arena.
+/// The manifest is canonical: it writes back to its own bytes. It starts the game in the arena.
 #[test]
 fn the_project_is_canonical_and_starts_in_the_arena() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -102,9 +104,10 @@ fn the_project_is_canonical_and_starts_in_the_arena() {
     assert_eq!(project.start_path(dir), scene("arena.ron"));
 }
 
-/// Each texture and model under the game's asset root has a committed ID file beside it, each ID
-/// its own, and no ID file lacks its asset. So every checkout gives each asset the repository's ID,
-/// rather than its runs writing others.
+/// Each texture and model under the game's asset root has a committed ID file beside it.
+///
+/// Each ID is the asset's own, and no ID file lacks its asset. So every checkout gives each asset
+/// the repository's ID, rather than its runs writing other IDs.
 #[test]
 fn every_asset_has_its_id_file_beside_it() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -133,9 +136,10 @@ fn every_asset_has_its_id_file_beside_it() {
     assert!(found.unread.is_empty(), "{:?}", found.unread);
 }
 
-/// The arena's scene loads, with the textures and model it names, and saves to its own bytes, so a
-/// game type changing under it fails here. Its crystal's root spawns the model's two nodes, which
-/// the scene doesn't hold.
+/// The arena's scene loads with the textures and model it names, and saves to its own bytes.
+///
+/// So a game type changing under the scene fails here. The scene's crystal root spawns the model's
+/// two nodes, which the scene doesn't hold.
 #[test]
 fn the_arena_saves_as_it_is() {
     let path = scene("arena.ron");
@@ -150,8 +154,9 @@ fn the_arena_saves_as_it_is() {
     assert_eq!(nodes, 2, "the crystal and its splinter");
 }
 
-/// The game builds both players at their starts, and shards apart from them. A touched shard scores
-/// and turns up elsewhere; the tenth wins the match, sending the players back to their starts.
+/// The game builds both players at their starts, and shards apart from them.
+/// A touched shard scores and turns up elsewhere. The tenth wins the match and sends the players
+/// back to their starts.
 #[test]
 fn a_touched_shard_scores_and_turns_up_elsewhere() {
     let (mut cx, mut shards) = attached(0x5eed);
@@ -195,8 +200,11 @@ fn a_touched_shard_scores_and_turns_up_elsewhere() {
     assert!(player_at(world, 0).distance(STARTS[0]) < 0.2);
 }
 
-/// Ticks queue the game's sounds: a dash on its disc, none while it cools down; a collect where the
-/// shard was; and the fanfare for a match won.
+/// Ticks queue the game's sounds.
+///
+/// - A dash plays on its disc, and none plays while the dash cools down.
+/// - A collect plays where the shard was.
+/// - The fanfare plays for a match won.
 #[test]
 fn the_ticks_queue_the_games_sounds() {
     let (mut cx, mut shards) = attached(0x5eed);
@@ -228,9 +236,10 @@ fn the_ticks_queue_the_games_sounds() {
     assert_eq!(queued, won);
 }
 
-/// Keys and the left stick queue steers and dashes for the run's own player as they come, so the
-/// frame's ticks apply them: player 0 alone, player 1 as the joiner. A tick steers only the player
-/// its commands name.
+/// Keys and the left stick queue steers and dashes for the run's own player as they come.
+///
+/// The frame's ticks apply them. The run's own player is player 0 alone, and player 1 as the
+/// joiner. A tick steers only the player its commands name.
 #[test]
 fn the_keys_queue_commands_for_the_runs_own_player() {
     let (mut cx, mut shards) = attached(0x5eed);
@@ -282,11 +291,15 @@ fn the_keys_queue_commands_for_the_runs_own_player() {
     assert_eq!(player_at(world, 0), STARTS[0]);
 }
 
-/// Escape opens the menu, letting go of the disc's steer. While it's open, the keys move its focus,
-/// wrapping at either end, and choose, rather than steer and dash. Enter on New match queues one
-/// and closes the menu; Space on Resume closes it without a dash; each closing steers the disc as
-/// the keys are held. Escape also closes it, and Quit asks the run to end. A world brought back,
-/// as Quit's in the editor does, closes it too.
+/// Escape opens the menu and lets go of the disc's steer.
+///
+/// - While the menu is open, the keys move its focus and choose, rather than steer and dash. The
+///   focus wraps at either end.
+/// - Enter on New match queues a new match and closes the menu.
+/// - Space on Resume closes the menu without a dash.
+/// - Each closing steers the disc as the keys are held.
+/// - Escape also closes the menu, and Quit asks the run to end.
+/// - A world brought back closes the menu too, like the one Quit brings back in the editor.
 #[test]
 fn the_menu_takes_the_keys_while_its_open() {
     let (mut cx, mut shards) = attached(0x5eed);
@@ -303,7 +316,7 @@ fn the_menu_takes_the_keys_while_its_open() {
             );
         }
     };
-    // Held throughout, so each opening lets go of its steer and each closing takes it up.
+    // Held throughout, so each opening lets go of the steer and each closing takes it up.
     let _ = shards.event(&mut cx, &key(Key::KeyD, true));
     press(&mut shards, &mut cx, Key::Escape);
     assert_eq!(shards.menu, Some(0));
@@ -348,8 +361,8 @@ fn the_menu_takes_the_keys_while_its_open() {
     assert_eq!(shards.menu, None, "closed as the world came back");
 }
 
-/// The music plays from the game's load, quieter while the menu's open, and full again once it
-/// closes.
+/// The music plays from the game's load. It is quieter while the menu's open, and full again once
+/// the menu closes.
 #[test]
 fn the_music_plays_quieter_under_the_menu() {
     let (mut cx, mut shards) = attached(0x5eed);
@@ -390,7 +403,8 @@ fn a_new_match_starts_afresh() {
     }
 }
 
-/// The cursor finds each item over its button, to its corners, and none beside or between them.
+/// The cursor finds each item over its button, up to its corners, and no item beside or between
+/// the buttons.
 #[test]
 fn the_menu_finds_the_item_under_the_cursor() {
     for index in 0..ITEMS.len() {
@@ -406,7 +420,7 @@ fn the_menu_finds_the_item_under_the_cursor() {
 }
 
 /// A world restored from a snapshot simulates as before, through steers, dashes, bumps and
-/// collections: the game keeps the match in the world alone.
+/// collections. The game keeps the match only in the world.
 #[test]
 fn a_restored_world_simulates_as_before() {
     let (mut cx, mut shards) = attached(0x5eed);
@@ -431,9 +445,10 @@ fn a_restored_world_simulates_as_before() {
     assert_eq!(parted.map(|tick| 64 + tick), None, "the first tick to part");
 }
 
-/// Queues what both players' keys might before tick `number`, as `world` stands. Every 8 ticks,
-/// player 0 steers for the nearest shard and player 1 for player 0, dashing now and then, so they
-/// collect shards and bump.
+/// Queues what both players' keys might before tick `number`, as `world` stands.
+///
+/// Every 8 ticks, player 0 steers for the nearest shard and player 1 steers for player 0. Both dash
+/// now and then, so they collect shards and bump.
 fn script(shards: &mut Shards, world: &World, number: u64) {
     if !number.is_multiple_of(8) {
         return;
@@ -462,9 +477,11 @@ fn script(shards: &mut Shards, world: &World, number: u64) {
     }
 }
 
-/// The game's simulation, run without a GPU from a seed through a script's commands, hashes at
-/// attach and each tick as its reference says. Determinism, and so lockstep, needs it the same run
-/// to run, on four threads as on one, in debug and release builds, and on every platform.
+/// The game's simulation hashes at attach and each tick as its reference says.
+///
+/// It runs without a GPU, from a seed, through a script's commands. Determinism, and so lockstep,
+/// needs the same run to hash the same on four threads as on one, in debug and release builds, and
+/// on every platform.
 #[test]
 fn the_simulation_gives_its_reference_hashes() {
     let run = simulate();
@@ -502,8 +519,10 @@ fn the_simulation_gives_its_reference_hashes() {
     assert_eq!(run.len(), reference.lines().count(), "{}", path.display());
 }
 
-/// The game's simulation from a seed, as lines of the world's hash, content then layout: one after
-/// attach, and one at each of 512 ticks, between which the script queues commands.
+/// The game's simulation from a seed, as lines of the world's hash, content then layout.
+///
+/// One line follows attach, and one follows each of 512 ticks. The script queues commands between
+/// the ticks.
 fn simulate() -> Vec<String> {
     let (mut cx, mut shards) = attached(0x5eed);
     let hashed = |at: &dyn std::fmt::Display, world: &World| format!("{at} {}", world.hash());
@@ -522,9 +541,11 @@ fn simulate() -> Vec<String> {
     lines
 }
 
-/// The live recording, of a windowed run steered by its keys, edited through the tool API and its
-/// scene file saved, replays without a GPU to its hashes, in debug and release builds and on every
-/// platform. Shards' AGENTS.md says which changes need a new recording instead.
+/// The live recording replays without a GPU to its hashes, in debug and release builds and on
+/// every platform.
+///
+/// The recording is of a windowed run steered by its keys, edited through the tool API, and with
+/// its scene file saved. Shards' AGENTS.md says which changes need a new recording instead.
 #[test]
 fn the_live_recording_replays_to_its_hashes() {
     let path = live_recording();
@@ -553,8 +574,10 @@ fn live_recording() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/references/live.recording")
 }
 
-/// The game's package, as `tools/cook` cooks it, holds what its runs load but its mods, its assets
-/// by their IDs. The live recording replays from it to its hashes, as a build without `dev` runs.
+/// The game's package, as `tools/cook` cooks it, holds what its runs load except its mods.
+///
+/// It holds its assets by their IDs. The live recording replays from the package to its hashes,
+/// like a build without `dev` runs.
 #[test]
 fn the_live_recording_replays_from_the_games_package() {
     if std::env::var_os("GG_UPDATE_REFERENCES").is_some_and(|value| value == "1") {
@@ -596,12 +619,12 @@ fn the_live_recording_replays_from_the_games_package() {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// A copy of the live recording whose first steer goes another way diverges at that command's
-/// tick, and the worlds' first difference is the steered player's heading, as a desync between
-/// peers would be named.
+/// A copy of the live recording whose first steer goes another way diverges at that command's tick.
+/// The worlds' first difference is the steered player's heading, named as a desync between peers
+/// would be.
 #[test]
 fn a_forced_divergence_names_its_tick_entity_and_field() {
-    // Its hashes are being written again, by the test above.
+    // The test above is writing the live recording's hashes again.
     if std::env::var_os("GG_UPDATE_REFERENCES").is_some_and(|value| value == "1") {
         return;
     }

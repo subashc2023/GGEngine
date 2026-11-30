@@ -5,9 +5,9 @@ use crate::ecs::splitmix64;
 
 /// A seeded stream of random numbers: Sebastiano Vigna's SplitMix64.
 ///
-/// A seed draws the same numbers on every platform. Keep it in a component, as
-/// `deck: Rng` or a component of its own, so snapshots, recordings and restarts carry its state and
-/// a seeded run replays alike. A scene seeds it: `rng: (state: 42)`.
+/// A seed draws the same numbers on every platform. Keep it in a component, as a field like
+/// `deck: Rng` or as a component of its own. Then snapshots, recordings and restarts carry its
+/// state, and a seeded run replays alike. A scene seeds it: `rng: (state: 42)`.
 ///
 /// Its numbers aren't secret: one gives away the rest of its stream.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
@@ -39,7 +39,8 @@ impl Rng {
 
     /// A number from 0 up to 1, 1 excluded, in steps of 2^-24: each `f32` there is as likely.
     pub fn unit(&mut self) -> f32 {
-        // The top 24 bits, an `f32`'s precision: exact, so alike on every machine.
+        // Takes the top 24 bits, an `f32`'s precision. The result is exact, so alike on every
+        // machine.
         (self.next_u64() >> 40) as f32 / (1u32 << 24) as f32
     }
 

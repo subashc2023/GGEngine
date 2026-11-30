@@ -1,9 +1,10 @@
 //! Exposure that adapts to what the game's view sees, as eyes adapt between sunlight and shade.
-//! Compute passes meter the view's light each frame from a histogram of its luminance, after
-//! antialiasing and before bloom (`shaders/exposure.slang`). The frame two later reads the result
-//! back as it begins, so no frame waits. On the CPU, that frame's exposure moves from the last
-//! one's toward what the meter calls for, as [`Adaptation`] says, and every reader takes it as a
-//! fixed one.
+//!
+//! Compute passes meter the view's light each frame from a histogram of its luminance
+//! (`shaders/exposure.slang`). They run after antialiasing and before bloom. The frame two later
+//! reads the result back as it begins, so no frame waits. On the CPU, that frame's exposure moves
+//! from the last one's toward what the meter calls for, as [`Adaptation`] says. Every reader takes
+//! that exposure as a fixed one.
 
 use std::sync::Arc;
 
@@ -25,19 +26,20 @@ const LOWEST: f32 = -12.0;
 /// Pixels across and down per histogram workgroup: `GROUP` in `shaders/exposure.slang`.
 const GROUP: u32 = 16;
 
-/// The names of the buffers frames read the meter back from: the game's view's, and a tool's
-/// look's, which adapt apart, as [`RenderData::looked`](crate::RenderData::looked) says.
+/// The names of the buffers frames read the meter back from: the game's view's and a tool's
+/// look's. The two adapt separately: see [`RenderData::looked`](crate::RenderData::looked).
 pub(crate) const METERED: [&str; 2] = ["exposure metered", "exposure metered by a look"];
 
 /// The stops between the EV100 a reflected-light meter calls for and the log2 of the luminance it
-/// meters, in cd/m²: log2(100 / 12.5), for ISO 100 and K = 12.5, after Lagarde and de Rousiers
-/// (2014).
+/// meters, in cd/m².
+///
+/// It's log2(100 / 12.5), for ISO 100 and K = 12.5, after Lagarde and de Rousiers (2014).
 const METER: f32 = 3.0;
 
 /// What lit shading multiplies light by at exposure value `ev100`.
 ///
-/// It's 1 over the largest luminance that doesn't saturate a camera there, 1.2 × 2^EV100, as
-/// Frostbite and Filament do (Lagarde and de Rousiers, "Moving Frostbite to Physically Based
+/// It's 1 over the largest luminance that doesn't saturate a camera there, 1.2 × 2^EV100, like
+/// Frostbite and Filament (Lagarde and de Rousiers, "Moving Frostbite to Physically Based
 /// Rendering", 2014).
 pub fn light_scale(ev100: f32) -> f32 {
     1.0 / (1.2 * exp2f(ev100))
@@ -48,45 +50,48 @@ fn exposure_value(scale: f32) -> f32 {
     -log2f(1.2 * scale)
 }
 
-/// What colors kept from a frame exposed at `then` (antialiasing's history, reflections' colors)
-/// are multiplied by to match a frame exposed at `now`: `now` over `then`, or 1 where that isn't
-/// positive and finite.
+/// What colors kept from a frame exposed at `then` are multiplied by to match a frame exposed at
+/// `now`.
+///
+/// The colors kept are antialiasing's history and reflections' colors. The factor is `now` over
+/// `then`, or 1 where that isn't positive and finite.
 pub(crate) fn rescale(now: f32, then: f32) -> f32 {
     Some(now / then)
         .filter(|scale| scale.is_finite() && *scale > 0.0)
         .unwrap_or(1.0)
 }
 
-/// How the game's view's exposure adapts to what it sees, as
-/// [`RenderData::adaptation`](crate::RenderData::adaptation) takes it.
+/// How the game's view's exposure adapts to what it sees, given to
+/// [`RenderData::adaptation`](crate::RenderData::adaptation).
 ///
-/// Each frame meters the view's light as Unreal's histogram does: 2^-12 cd/m² (darker than
-/// starlight) to 2^20, in eighths of a stop, leaving out what's darker, black included. The meter
-/// takes the mean log2 luminance of the pixels between two percentiles. A reflected-light meter of
-/// ISO 100 and K = 12.5 calls for an exposure value of log2(luminance × 100 / 12.5). The exposure
-/// moves toward that, less the compensation and kept between `min` and `max`, at its own speeds up
-/// and down. Unlit things (sprites, text, unlit materials) show their colors at any exposure, and
-/// are metered as though lit.
+/// Each frame meters the view's light like Unreal's histogram: 2^-12 cd/m² (darker than
+/// starlight) to 2^20, in eighths of a stop. It leaves out what's darker, black included. The
+/// meter takes the mean log2 luminance of the pixels between two percentiles. A reflected-light
+/// meter of ISO 100 and K = 12.5 calls for an exposure value of log2(luminance × 100 / 12.5). The
+/// exposure moves toward that, less the compensation and kept between `min` and `max`, at its own
+/// speeds up and down. Unlit things (sprites, text, unlit materials) show their colors at any
+/// exposure, and are metered as though lit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Adaptation {
-    /// The lowest EV100 it adapts to; what calls for lower shows darker. 0 by default, about a
+    /// The lowest EV100 it adapts to. What calls for lower shows darker. 0 by default, about a
     /// street at night, so a moonlit world shows as dark as it is.
     pub min: f32,
-    /// The highest; what calls for higher shows brighter. 18 by default, past snow in sunlight.
+    /// The highest EV100 it adapts to. What calls for higher shows brighter. 18 by default, past
+    /// snow in sunlight.
     pub max: f32,
-    /// Stops brighter than the meter calls for, as a camera's exposure compensation: 1 is twice as
-    /// bright, -1 half. 0 by default.
+    /// Stops brighter than the meter calls for, like a camera's exposure compensation. 1 is twice
+    /// as bright, -1 half. 0 by default.
     pub compensation: f32,
     /// How fast the exposure value rises toward a brighter view's, in stops a second. 3 by default,
-    /// as Unreal's: eyes adapt to light within seconds.
+    /// like Unreal's, because eyes adapt to light within seconds.
     pub speed_up: f32,
-    /// How fast it falls toward a darker view's. 1 by default, as Unreal's: eyes adapt to dark
-    /// slower.
+    /// How fast it falls toward a darker view's. 1 by default, like Unreal's, because eyes adapt to
+    /// dark slower.
     pub speed_down: f32,
     /// The luminance percentile, as a fraction, below which pixels aren't metered. 0.1 by default,
-    /// leaving out the darkest tenth, as Unreal does.
+    /// which leaves out the darkest tenth, like Unreal.
     pub low_percentile: f32,
-    /// The percentile above which they aren't. 0.9 by default.
+    /// The percentile above which pixels aren't metered. 0.9 by default.
     pub high_percentile: f32,
 }
 
@@ -105,9 +110,12 @@ impl Default for Adaptation {
 }
 
 impl Adaptation {
-    /// It as the renderer adapts by it: fields but the speeds finite (else the default's), `max` at
-    /// least `min`, the speeds at least 0 (an infinite one moves at once), the percentiles within
-    /// 0..1, the high at least the low.
+    /// Returns it as the renderer adapts by it.
+    ///
+    /// - Fields except the speeds are finite, or else the default's.
+    /// - `max` is at least `min`.
+    /// - The speeds are at least 0, and an infinite one moves at once.
+    /// - The percentiles are within 0..1, the high at least the low.
     fn bounded(self) -> Self {
         let base = Self::default();
         let finite = |value: f32, or: f32| if value.is_finite() { value } else { or };
@@ -135,8 +143,10 @@ impl Adaptation {
     }
 
     /// The exposure value the meter calls for, before the compensation, for a metered mean log2
-    /// luminance `metered`. Kept within the bounds plus the compensation, so less it, it's within
-    /// them.
+    /// luminance `metered`.
+    ///
+    /// It's kept within the bounds plus the compensation. So less the compensation, it's within
+    /// the bounds.
     fn called(&self, metered: f32) -> f32 {
         let compensation = self.compensation;
         (metered + METER).clamp(self.min + compensation, self.max + compensation)
@@ -168,8 +178,10 @@ pub(crate) struct ExposurePass {
     average: ComputePipeline,
 }
 
-/// A frame's metering in its graph: the view's colors and size, the histogram and result buffers,
-/// and the passes that clear the histogram, count pixels into it, average it and read that back.
+/// A frame's metering in its graph.
+///
+/// It holds the view's colors and size, the histogram and result buffers, and the passes. The
+/// passes clear the histogram, count pixels into it, average it and read that back.
 pub(crate) struct Plan {
     colors: ImageId,
     size: [u32; 2],
@@ -192,8 +204,10 @@ impl ExposurePass {
     }
 
     /// Declares in `graph` the metering of `colors`, an HDR image an earlier pass wrote, and the
-    /// readback, which [`Frame::buffer_read`] gives by [`METERED`]'s name for the game's view, or a
-    /// tool's look if `looked`.
+    /// readback.
+    ///
+    /// [`Frame::buffer_read`] gives the readback by [`METERED`]'s name for the game's view, or for
+    /// a tool's look if `looked`.
     pub(crate) fn plan(graph: &mut Graph, colors: ImageId, size: [u32; 2], looked: bool) -> Plan {
         let bins = graph.buffer("exposure histogram", BINS * 4);
         let metered = graph.buffer(METERED[usize::from(looked)], 8);
@@ -272,8 +286,10 @@ pub(crate) fn metered((frame, read): (u64, &[u8])) -> Option<(u64, f32)> {
     (counted > 0.0).then_some((frame, mean))
 }
 
-/// Adapts an exposure from frame to frame. The bounds, compensation and speeds, read by the CPU
-/// alone, aren't kept but read each frame, so changing them leaves out no metering.
+/// Adapts an exposure from frame to frame.
+///
+/// Only the CPU reads the bounds, compensation and speeds. They aren't kept but read each frame,
+/// so changing them leaves out no metering.
 #[derive(Debug, Default)]
 pub(crate) struct Adapting {
     percentiles: Option<[f32; 2]>,
@@ -297,10 +313,11 @@ impl Adapting {
     /// What lit shading multiplies light by in frame `number`, at `time` seconds: `scale`, unless
     /// `adaptation` adapts it.
     ///
-    /// Then the exposure value called for, before the compensation, moves toward the last mean's,
-    /// by at most a speed's stops a second, never past it, and shows less the compensation, within
-    /// the bounds. It starts at `scale`'s value. It takes the first mean metered by its percentiles
-    /// at once, also after they change; until then it moves toward the last mean of those before.
+    /// When it adapts, the exposure value called for, before the compensation, moves toward the
+    /// last mean's. It moves by at most a speed's stops a second, and never past the last mean's.
+    /// It shows less the compensation, within the bounds. It starts at `scale`'s value. It takes
+    /// the first mean metered by its percentiles at once, also after they change. Until then it
+    /// moves toward the last mean of those before.
     pub(crate) fn step(
         &mut self,
         adaptation: Option<Adaptation>,
@@ -388,8 +405,8 @@ mod tests {
         shown_each(adapting, number, time, &frames)
     }
 
-    /// As [`shown`], each frame under its own adaptation: `frames[i]` is its adaptation and what
-    /// frame `number + i - 2` metered, if anything.
+    /// Like [`shown`], with each frame under its own adaptation. `frames[i]` is its adaptation and
+    /// what frame `number + i - 2` metered, if anything.
     fn shown_each(
         adapting: &mut Adapting,
         number: u64,
@@ -440,8 +457,8 @@ mod tests {
         assert_eq!(brighter.called(-20.0), -2.5);
     }
 
-    /// Until then, frames shade at the given exposure within the bounds. After it, down is slower
-    /// than up, and never past the target.
+    /// Until the first metering, frames shade at the given exposure within the bounds. After it,
+    /// down is slower than up, and never past the target.
     #[test]
     fn exposure_jumps_to_its_first_metering_then_moves_at_its_speeds() {
         let mut adapting = Adapting::default();
@@ -479,8 +496,8 @@ mod tests {
     }
 
     /// The bounds, compensation and speeds take effect the frame they change, even when they change
-    /// every frame, as a script easing the compensation does. The compensation shifts what's shown
-    /// at once; the called-for exposure moves at its speed. A `min` raised past what's shown holds
+    /// every frame, like a script easing the compensation. The compensation shifts what's shown at
+    /// once, and the called-for exposure moves at its speed. A `min` raised past what's shown holds
     /// it there at once.
     #[test]
     fn fields_the_cpu_alone_reads_apply_at_once_and_keep_it_adapting() {
@@ -511,8 +528,8 @@ mod tests {
         assert_near(&got, &[9.5, 9.5]);
     }
 
-    /// Earlier frames' meterings are left out; meanwhile the exposure moves on toward the last.
-    /// Turned off, the exposure is the given one; turned on again, it starts afresh.
+    /// Earlier frames' meterings are left out, and meanwhile the exposure moves on toward the last.
+    /// Turned off, the exposure is the given one. Turned on again, it starts afresh.
     #[test]
     fn changed_percentiles_wait_for_a_metering_by_them() {
         let mut adapting = Adapting::default();
@@ -536,9 +553,9 @@ mod tests {
         assert_near(&got, &[15.0, 15.0, 8.0]);
     }
 
-    /// NaN and infinite fields take the default's, a `max` below `min` is `min`, negative speeds 0,
-    /// and percentiles stay within 0..1, the high at least the low. An infinite speed jumps at
-    /// once.
+    /// NaN and infinite fields take the default's. A `max` below `min` is `min`, and negative
+    /// speeds are 0. Percentiles stay within 0..1, the high at least the low. An infinite speed
+    /// jumps at once.
     #[test]
     fn bounds_keep_an_adaptation_adapting() {
         let wild = Adaptation {
@@ -579,7 +596,7 @@ mod tests {
         assert_near(&got, &[15.0, 15.0, 10.0, 10.0, 10.0]);
     }
 
-    /// Nothing for a frame that metered no pixels or read none.
+    /// A frame that metered no pixels, or read none, gives nothing.
     #[test]
     fn a_metering_reads_back_as_its_mean_if_it_counted_any() {
         let bytes = |mean: f32, counted: f32| [mean, counted].map(f32::to_ne_bytes).concat();

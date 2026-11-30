@@ -17,8 +17,8 @@ fn dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The game's project's manifest is canonical, writing back to its own bytes, and starts the game
-/// in its welcome.
+/// The game's project's manifest is canonical, and it starts the game in its welcome.
+/// Canonical means it writes back to its own bytes.
 #[test]
 fn the_project_is_canonical_and_starts_in_its_welcome() {
     let text = fs::read_to_string(dir().join(Project::FILE)).expect("the manifest");
@@ -28,9 +28,11 @@ fn the_project_is_canonical_and_starts_in_its_welcome() {
     assert_eq!(project.start_path(dir()), start);
 }
 
-/// Each texture, model, font and prefab under the game's asset root has its ID file beside it,
-/// committed with it, each holding an ID of its own, and no ID file is left without its asset, so
-/// that every checkout gives each asset the ID the repository holds, which its scenes name it by.
+/// Each texture, model, font and prefab under the game's asset root has its ID file beside it.
+///
+/// Each ID file is committed with its asset and holds an ID of its own. No ID file is left without
+/// its asset. So every checkout gives each asset the ID the repository holds, and scenes name the
+/// asset by that ID.
 #[test]
 fn every_asset_has_its_id_file_beside_it() {
     let project = Project::read(dir()).expect("the project reads");
@@ -68,8 +70,8 @@ fn scenes() -> Vec<PathBuf> {
     scenes
 }
 
-/// A context of the game's root, its scripts loaded, as the game's layer loads them, which
-/// declares their components; and the layer.
+/// A context of the game's root with its scripts loaded, and the layer.
+/// The scripts load the way the game's layer loads them, and that declares their components.
 fn loaded() -> (Context, Showcase) {
     let mut cx = Context::seeded(1).root(dir());
     let mut showcase = Showcase::new();
@@ -77,8 +79,9 @@ fn loaded() -> (Context, Showcase) {
     (cx, showcase)
 }
 
-/// What scenes name the files the fetch list names that aren't there, as before `cargo gg fetch`
-/// has fetched them, by: their paths, and the IDs the list gives them.
+/// The names scenes use for the fetch list's files that aren't there yet.
+/// A file isn't there before `cargo gg fetch` has fetched it. Its names are its path and the ID
+/// the list gives it.
 fn unfetched() -> Vec<String> {
     let fetch = Fetch::read(dir()).expect("the fetch list reads");
     let missing = fetch.files().filter(|file| !file.at(dir()).is_file());
@@ -86,8 +89,8 @@ fn unfetched() -> Vec<String> {
     names.flatten().collect()
 }
 
-/// What the fetch list fetches stays out of the repository: each folder it fetches into is one
-/// the project's .gitignore leaves out.
+/// What the fetch list fetches stays out of the repository.
+/// The project's .gitignore leaves out each folder the list fetches into.
 #[test]
 fn fetched_files_stay_out_of_the_repository() {
     let fetch = Fetch::read(dir()).expect("the fetch list reads");
@@ -101,18 +104,19 @@ fn fetched_files_stay_out_of_the_repository() {
     }
 }
 
-/// Every scene loads, with the textures, models and font it names by their IDs or paths, holds a
-/// camera the view sees through, and saves to its own bytes, so that a type of the game's or the
-/// engine's, or a script's component, that changes under it fails here; but one naming a file the
-/// fetch list fetches, before it's fetched.
+/// Every scene loads, holds a camera the view sees through, and saves to its own bytes.
+///
+/// A scene loads with the textures, models and font it names by their IDs or paths. So a type of
+/// the game's or the engine's, or a script's component, that changes under a scene fails here. The
+/// exception is a scene naming a file the fetch list fetches, before the file is fetched.
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
     assert_eq!(scenes.len(), 44, "{scenes:?}");
     let unfetched = unfetched();
-    // One context for them all, each scene loaded into an empty world: what a scene names, by ID
-    // or path, it finds whether or not a scene before loaded it. The prefabs' own tests load
-    // theirs afresh.
+    // One context serves every scene, and each scene loads into an empty world. A scene finds what
+    // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
+    // load theirs afresh.
     let (mut cx, _showcase) = loaded();
     for path in scenes {
         let text = fs::read_to_string(&path).expect("the scene");
@@ -137,9 +141,10 @@ fn every_scene_loads_and_saves_as_it_is() {
     }
 }
 
-/// The world of cells' scene names the folder its cells are in, each of which is a cell's file, on
-/// the 8 by 8 grid of cells from the origin along x and z, and loads, beside the others, as cells
-/// come in, and saves to its own bytes.
+/// The world of cells' scene names the folder its cells are in, and each cell loads and saves.
+///
+/// Each file in the folder is a cell's file, on the 8 by 8 grid of cells from the origin along x
+/// and z. Each cell loads beside the others, as cells come in, and saves to its own bytes.
 #[test]
 fn every_cell_of_the_world_loads_and_saves_as_it_is() {
     let world = fs::read_to_string(dir().join("scenes/cells.ron")).expect("the world");
@@ -165,9 +170,11 @@ fn every_cell_of_the_world_loads_and_saves_as_it_is() {
     }
 }
 
-/// The world's scene names the folder of its cells, which holds no file, and the game makes each
-/// cell as a scene file would hold it: each loads, with what it names, and saves to its own bytes,
-/// each entity's ID its own, at the world's corners and between them.
+/// The cells the game makes for the world's scene load and save as they are.
+///
+/// The world's scene names the folder of its cells, and that folder holds no file. The game makes
+/// each cell as a scene file would hold it. Each cell loads, with what it names, and saves to its
+/// own bytes. Each entity's ID is its own, at the world's corners and between them.
 #[test]
 fn the_world_s_made_cells_load_and_save_as_they_are() {
     let world = fs::read_to_string(dir().join("scenes/world.ron")).expect("the world");
@@ -197,15 +204,21 @@ fn the_world_s_made_cells_load_and_save_as_they_are() {
     assert_eq!(ids.len(), 25, "each its own");
 }
 
-/// The crossing's recording, `tests/references/crossing.recording`, of a run of the world, its
-/// fliers crossing 1,000 km of cells the game makes as they come near, replays without a GPU to
-/// the hashes it recorded, in a debug build as in a release one and on every platform.
-/// `GG_UPDATE_REFERENCES=1` writes its hashes again, after a change meant to change the
-/// simulation or what the hash reads; a change to a command's type that its lines no longer read
-/// as, or to how the game makes its cells, needs a new recording: a run under `cargo gg run
-/// --release -- --headless --real-time --record tests/references/crossing.recording`, taken from
-/// the welcome to the world by Page Down twice, through `cargo gg input`, and quit through `cargo
-/// gg quit` some 2,160 ticks after the world's cells came in, both fliers across.
+/// The crossing's recording replays without a GPU to the hashes it recorded.
+///
+/// The recording, `tests/references/crossing.recording`, is of a run of the world. Its fliers
+/// cross 1,000 km of cells that the game makes as they come near. It replays in a debug build as
+/// in a release one, and on every platform.
+///
+/// - `GG_UPDATE_REFERENCES=1` writes its hashes again, after a change meant to change the
+///   simulation or what the hash reads.
+/// - A change to how the game makes its cells needs a new recording. So does a change to a
+///   command's type that the recording's lines no longer read as.
+///
+/// A new recording is a run under `cargo gg run
+/// --release -- --headless --real-time --record tests/references/crossing.recording`. It goes from
+/// the welcome to the world by Page Down twice, through `cargo gg input`. It quits through `cargo
+/// gg quit` some 2,160 ticks after the world's cells came in, with both fliers across.
 #[test]
 fn the_crossing_replays_to_its_hashes() {
     let path = dir().join("tests/references/crossing.recording");
@@ -221,8 +234,8 @@ fn the_crossing_replays_to_its_hashes() {
     let mut replay = gg_engine::recording::Replay::new(app(), &text);
     let replay = replay.as_mut().unwrap_or_else(|error| panic!("{error:#}"));
     let mut ticks = 0;
-    // Each flier's cells, at the ends of its way: the east one's starting near the origin and
-    // ending 976 cells east, the west one's the other way round, 976 cells south of it.
+    // Each flier's cells at the ends of its way. The east flier starts near the origin and ends
+    // 976 cells east. The west flier goes the other way round, 976 cells south of it.
     let near = |world: &World, x: i32, z: i32| {
         let mut cells = world.cells_in();
         cells.any(|cell| (cell.0.x - x).abs() <= 2 && (cell.0.z - z).abs() <= 2)
@@ -249,8 +262,8 @@ fn the_crossing_replays_to_its_hashes() {
     );
 }
 
-/// Each prefab under the game's asset root loads, as the scene of one subtree it is, and saves to
-/// its own bytes.
+/// Each prefab under the game's asset root loads and saves to its own bytes.
+/// A prefab loads as the scene of one subtree that it is.
 #[test]
 fn every_prefab_loads_and_saves_as_it_is() {
     for name in ["lantern", "lamppost"] {
@@ -266,9 +279,10 @@ fn every_prefab_loads_and_saves_as_it_is() {
     }
 }
 
-/// The prefabs scene's lanterns are the prefab's, each with what it changes itself, the
-/// lamppost's two among them, its right one's flame blue, and a caption of the prefab's on the
-/// one that changes nothing.
+/// The prefabs scene's lanterns are the prefab's, and each has the changes it makes itself.
+///
+/// The lamppost's two lanterns are among them, and its right one's flame is blue. The lantern that
+/// changes nothing has a caption of the prefab's.
 #[test]
 fn the_prefabs_scene_links_its_lanterns() {
     use gg_engine::{Name, PrefabRoot, Sprite, Text};
@@ -314,10 +328,12 @@ fn the_prefabs_scene_links_its_lanterns() {
     assert!(captions.contains(&"NESTED".to_owned()), "{captions:?}");
 }
 
-/// Spin turns its entity about its axis, about Z without one, a quarter turn in a second at 90°
-/// a second, and about the axis it's given, made a unit; and Bob moves it up and back, at its top
-/// a quarter of its period in, and where it started once the period's done, keeping the time it
-/// has run.
+/// Spin turns its entity, and Bob moves its entity up and back.
+///
+/// - Spin turns about the axis it's given, made a unit, or about Z without one. At 90° a second, it
+///   makes a quarter turn in a second.
+/// - Bob is at its top a quarter of its period in, and where it started once the period's done. It
+///   keeps the time it has run.
 #[test]
 fn the_scripts_turn_and_bob_what_theyre_on() {
     let (mut cx, mut showcase) = loaded();
@@ -369,8 +385,9 @@ fn the_scripts_turn_and_bob_what_theyre_on() {
     assert_eq!(time, Value::F64(2.0));
 }
 
-/// Pulse pops what it's on to its size once its seconds have passed, and a tween eases it back to
-/// its rest, springing past it as it settles, and there at its end.
+/// Pulse pops what it's on to its size once its seconds have passed.
+/// A tween then eases it back to its rest. It springs past its rest as it settles, and is there at
+/// the tween's end.
 #[test]
 fn a_pulse_pops_and_a_tween_eases_it_back() {
     let (mut cx, mut showcase) = loaded();
@@ -402,9 +419,12 @@ fn a_pulse_pops_and_a_tween_eases_it_back() {
     assert_eq!(settling.last(), Some(&Vec3::ONE));
 }
 
-/// Walk walks its character the way the keys say, forward along its -Z, turning about Y, and
-/// jumps as the jump key is pressed, once, if it stands; Follow keeps its camera behind and above
-/// the character, looking the way it faces, and nearer where a wall comes between them.
+/// Walk walks and jumps its character, and Follow keeps its camera behind the character.
+///
+/// - Walk moves the character the way the keys say: forward along its -Z, turning about Y.
+/// - Walk jumps once when the jump key is pressed, if the character stands.
+/// - Follow keeps its camera behind and above the character, looking the way it faces. The camera
+///   comes nearer where a wall comes between them.
 #[test]
 fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     use gg_engine::{
@@ -467,7 +487,7 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
         walked.z < start.z - 3.7 && (walked.x - start.x).abs() < 0.01,
         "{walked}"
     );
-    // The camera 5 behind, along +Z, and 2 above, as the last tick found the walker.
+    // The camera is 5 behind, along +Z, and 2 above, where the last tick found the walker.
     let followed = transform(cx.world(), camera);
     let want = DVec3::new(walked.x, walked.y + 2.0, walked.z + 5.0);
     assert!(followed.translation.distance(want) < 0.1, "{followed:?}");
@@ -493,7 +513,7 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     assert_eq!(jump, Value::Bool(false), "taken");
     run(&mut showcase, cx.world_mut(), 96);
     assert!(controller(cx.world()).grounded, "landed");
-    // A wall 2 behind it, the way the camera is: the camera comes in front of it.
+    // A wall goes 2 behind the walker, on the camera's side. The camera comes in front of the wall.
     let behind = transform(cx.world(), walker).rotation * Vec3::Z;
     let wall = Transform {
         translation: transform(cx.world(), walker).translation + (behind * 2.0).as_dvec3(),
@@ -509,11 +529,15 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     assert!(off.length() < 1.75, "in front of the wall: {off}");
 }
 
-/// The joints scene, played: its bridge's planks stay on their hinges; its rope keeps its ball no
-/// further than its length, its tether drawn from the hook to the ball; the door swings out one
-/// way, then, as its swing turns its motor around through the joint's fields, the other; and of
-/// the balls fired at the thin plate, the marbles, which have continuous collision, never pass it,
-/// where some of the orange balls, which don't, do.
+/// The joints scene, played, holds its bodies, and its thin plate stops only what's swept.
+///
+/// - Its bridge's planks stay on their hinges.
+/// - Its rope keeps its ball no further than its length. The rope's tether is drawn from the hook
+///   to the ball.
+/// - The door swings out one way, then the other. Its swing turns its motor around through the
+///   joint's fields.
+/// - Balls are fired at the thin plate. The marbles have continuous collision and never pass it.
+///   The orange balls don't have it, and some of them pass.
 #[test]
 fn the_joints_scene_holds_its_bodies_and_stops_only_whats_swept() {
     use gg_engine::{Joint3D, Name};
@@ -591,8 +615,8 @@ fn the_joints_scene_holds_its_bodies_and_stops_only_whats_swept() {
     }
 }
 
-/// A chime rings once its seconds have passed, its tone placed on its entity, its circle flashing
-/// full and thinning back to its ring; and again each time they pass once more.
+/// A chime rings once its seconds have passed, and again each time they pass once more.
+/// Its tone is placed on its entity. Its circle flashes full and thins back to its ring.
 #[test]
 fn a_chime_rings_from_its_entity_and_flashes() {
     let (mut cx, mut showcase) = loaded();
@@ -612,7 +636,7 @@ fn a_chime_rings_from_its_entity_and_flashes() {
     for number in 0..192 {
         let world = cx.world_mut();
         showcase.tick(world, Tick { number });
-        // The queue, which the engine would play and empty once each tick has run, grows here.
+        // The queue grows here. The engine would play and empty it once each tick has run.
         if world.sounds_queued().count() > rang.len() {
             let queued: Vec<_> = world.sounds_queued().skip(rang.len()).collect();
             assert_eq!(queued, [(tones[1], Place::On(bell))]);
@@ -629,13 +653,14 @@ fn a_chime_rings_from_its_entity_and_flashes() {
             _ => assert!((RING..=1.0).contains(&thickness)),
         }
     }
-    // Every second, 64 ticks, the first at the end of the first.
+    // It rings every second, 64 ticks, the first time at the end of the first second.
     assert_eq!(rang, [63, 127, 191]);
 }
 
-/// A burster raises its emitter's count of bursts once its seconds have passed, after its wait,
-/// and again each time they pass once more, which the frames after burst it by, as
-/// `particles.ron`'s sparks burst.
+/// A burster raises its emitter's count of bursts every so often.
+///
+/// It raises the count once its seconds have passed after its wait, and again each time they pass
+/// once more. The frames after a raise burst the emitter by it, as `particles.ron`'s sparks burst.
 #[test]
 fn a_burster_bursts_its_emitter_every_so_often() {
     let (mut cx, mut showcase) = loaded();
@@ -659,12 +684,13 @@ fn a_burster_bursts_its_emitter_every_so_often() {
             raised.push(number);
         }
     }
-    // Half a second in, a second apart: at the ends of ticks 31 and 95, of 64 a second.
+    // Half a second in, then a second apart, at 64 ticks a second: at the ends of ticks 31 and 95.
     assert_eq!(raised, [31, 95, 159]);
 }
 
-/// A HUD counts its ticks and the clicks on its button, which reach it as commands; and a plasma's
-/// entity gets its draw with the showcase's shader at a tick, again as its fields change.
+/// A HUD counts its ticks and the clicks on its button, and the clicks reach it as commands.
+/// A plasma's entity gets its draw with the showcase's shader at a tick, and again as its fields
+/// change.
 #[test]
 fn a_hud_counts_ticks_and_clicks_and_a_plasma_draws() {
     let (mut cx, mut showcase) = loaded();
@@ -692,9 +718,13 @@ fn a_hud_counts_ticks_and_clicks_and_a_plasma_draws() {
     assert_ne!(world.get::<MeshDraw>(square), Some(&drawn));
 }
 
-/// The menu's UI takes input while a menu is in the world, and none without one: a key moves its
-/// focus, past its disabled button, and Enter presses the button with the focus, and Escape asks
-/// for back, each queuing a command that the next tick records on the menu, as it counts its
+/// The menu's UI takes input only while a menu is in the world.
+///
+/// - A key moves its focus, past its disabled button.
+/// - Enter presses the button with the focus.
+/// - Escape asks for back.
+///
+/// Each press queues a command that the next tick records on the menu. The menu also counts its
 /// ticks.
 #[test]
 fn the_menus_presses_reach_the_world_as_commands() {
@@ -706,7 +736,7 @@ fn the_menus_presses_reach_the_world_as_commands() {
         pressed: true,
         repeat: false,
     };
-    // The arrows walk the walkers too, which queues commands of their own.
+    // The arrows also walk the walkers, and that queues commands of their own.
     let presses = |showcase: &Showcase| -> Vec<Command> {
         let presses = showcase.commands.iter();
         let presses = presses.filter(|command| matches!(command, Command::Press { .. }));
@@ -746,10 +776,11 @@ fn the_menus_presses_reach_the_world_as_commands() {
     showcase.update(&mut cx, frame);
 }
 
-/// Page Down and Page Up step through the scenes in the order of their names, from the scene the
-/// world's entities came from, the start scene before any change has gone in, each step queuing a
-/// command that the next tick asks for the scene with: a step whose change hasn't gone in steps
-/// from where the world still is.
+/// Page Down and Page Up step through the scenes in the order of their names.
+///
+/// A step starts from the scene the world's entities came from: the start scene before any change
+/// has gone in. Each step queues a command, and the next tick asks for the scene with it. A step
+/// whose change hasn't gone in steps from where the world still is.
 #[test]
 fn the_page_keys_step_through_the_scenes() {
     let (mut cx, mut showcase) = loaded();
@@ -775,9 +806,12 @@ fn the_page_keys_step_through_the_scenes() {
     assert_eq!(step(&mut cx, Key::PageUp), Some(names[start - 1].clone()));
 }
 
-/// The widgets' UI takes input while widgets are in the world, and none without them: the right
-/// arrow steps its slider, whose label follows it as it's drawn, and the down arrow and Enter flip
-/// its toggle, each change queuing a command that the next tick records on the widgets.
+/// The widgets' UI takes input only while widgets are in the world.
+///
+/// - The right arrow steps its slider, and the slider's label follows it as it's drawn.
+/// - The down arrow and Enter flip its toggle.
+///
+/// Each change queues a command that the next tick records on the widgets.
 #[test]
 fn the_widgets_changes_reach_the_world_as_commands() {
     let (mut cx, mut showcase) = loaded();
@@ -788,7 +822,7 @@ fn the_widgets_changes_reach_the_world_as_commands() {
         pressed: true,
         repeat: false,
     };
-    // The arrows walk the walkers too, which queues commands of their own.
+    // The arrows also walk the walkers, and that queues commands of their own.
     let changes = |showcase: &Showcase| -> Vec<Command> {
         let changes = showcase.commands.iter();
         let changes = changes.filter(|command| matches!(command, Command::Change { .. }));
@@ -821,10 +855,12 @@ fn the_widgets_changes_reach_the_world_as_commands() {
     assert!((volume - 0.75).abs() < 1e-5, "{volume}");
 }
 
-/// A click in the view grabs the cursor while the world has a look, and Escape lets go; the mouse's
-/// motion while it's grabbed, and only then, queues one turn a tick, adding up, which turns the
-/// look's camera to its right and up, level, no further up than 89°; and a world without a look
-/// lets go.
+/// A look turns its camera by the mouse while the cursor is grabbed.
+///
+/// - A click in the view grabs the cursor while the world has a look, and Escape lets go.
+/// - Only while the cursor is grabbed, the mouse's motion queues one turn a tick, adding up. The
+///   turn turns the look's camera to its right and up, level, no further up than 89°.
+/// - A world without a look lets go.
 #[test]
 fn a_look_turns_its_camera_by_the_mouse_while_the_cursor_is_grabbed() {
     let (mut cx, mut showcase) = loaded();
@@ -902,9 +938,12 @@ fn a_jukebox_plays_the_music_while_its_there() {
     assert_eq!(cx.music_playing(), None);
 }
 
-/// The states scene's fox stands surveying, then walks round, Walk alone at a walking speed, which
-/// Pace sets through `gg.set_param`, jogs on Walk and Run blended in step, and at its look stands
-/// and plays Look once before it walks on; and its label says each state and speed.
+/// The states scene's fox walks through its states, and its label says each state and speed.
+///
+/// - The fox stands surveying, then walks round on only Walk at a walking speed. Pace sets the
+///   speed through `gg.set_param`.
+/// - It jogs on Walk and Run blended in step.
+/// - At its look it stands and plays Look once, before it walks on.
 #[test]
 fn the_states_scene_walks_its_fox_through_its_states() {
     use gg_engine::{AnimationStates, Animator, Text};
@@ -975,9 +1014,10 @@ fn the_states_scene_walks_its_fox_through_its_states() {
     assert!((phases[0] - phases[1]).abs() < 1e-4, "in step: {phases:?}");
 }
 
-/// Moods cross-fades its fox to its model's next clip every so often, through `gg.play`: from
-/// Survey to Walk once its three seconds have passed, Walk's weight easing in over half a second as
-/// Survey's eases out and leaves; and the fox's joints move as its clips play.
+/// Moods cross-fades its fox to its model's next clip every so often, through `gg.play`.
+///
+/// It fades from Survey to Walk once its three seconds have passed. Walk's weight eases in over
+/// half a second as Survey's eases out and leaves. The fox's joints move as its clips play.
 #[test]
 fn a_mood_cross_fades_its_fox_to_its_next_clip() {
     let (mut cx, mut showcase) = loaded();
@@ -1016,8 +1056,10 @@ fn a_mood_cross_fades_its_fox_to_its_next_clip() {
     assert_eq!(plays(world), [("Walk".to_owned(), 1.0)]);
 }
 
-/// The navigation scene bakes its navmesh, and its agents walk their tours, each sent on by Tour to
-/// its stops in turn as it arrives at each, the platform up the ramp among them, round each other.
+/// The navigation scene bakes its navmesh, and its agents walk their tours round each other.
+///
+/// Tour sends each agent on to its stops in turn, as it arrives at each. The platform up the ramp
+/// is among the stops.
 #[test]
 fn the_navigation_scenes_agents_walk_their_tours() {
     use gg_engine::{NavAgent, Navigation};
@@ -1053,7 +1095,7 @@ fn the_navigation_scenes_agents_walk_their_tours() {
         !agent.corners.is_empty()
     });
     assert_eq!(walked.count(), touring.len(), "each has a path");
-    // Its first stop set off for, then at least two more reached in thirty seconds.
+    // Each agent set off for its first stop, then reached at least two more in thirty seconds.
     assert!(stops.iter().all(|&set| set >= 3), "{stops:?}");
     assert!(highest > 1.9, "up on the platform: {highest}");
 }

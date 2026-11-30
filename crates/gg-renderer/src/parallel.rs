@@ -1,6 +1,7 @@
-//! Making what's slow to make on threads of its own: pipelines, as a driver compiles their shaders
-//! as they're made. On macOS, Metal compiles each anew for an app the first time it starts, seconds
-//! in all made one after another.
+//! Makes what's slow to make on threads of its own: pipelines.
+//!
+//! A driver compiles a pipeline's shaders as the pipeline is made. On macOS, Metal compiles each
+//! anew for an app the first time it starts. Made one after another, they take seconds in all.
 
 use std::panic;
 use std::thread::{self, Scope, ScopedJoinHandle};
@@ -31,7 +32,7 @@ impl<T> Making<'_, T> {
     ///
     /// # Errors
     ///
-    /// - As making it failed.
+    /// - Making it failed: its error.
     /// - `renderer.threads`: its thread didn't start.
     pub(crate) fn made(self) -> Result<T> {
         match self.0?.join() {

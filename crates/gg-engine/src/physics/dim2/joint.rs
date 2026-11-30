@@ -1,5 +1,5 @@
-//! Joints: [`Joint2D`] components that hold two bodies together in the XY plane, as rapier's
-//! impulse joints do.
+//! Joints: [`Joint2D`] components that hold two bodies together in the XY plane, like rapier's
+//! impulse joints.
 
 use gg_core::math::{Vec2, Vec3};
 use rapier2d::prelude::{
@@ -20,35 +20,37 @@ pub enum JointKind2D {
     /// Nothing: the bodies move as one, turned alike.
     #[default]
     Fixed,
-    /// A pin: they turn about their anchors alone, held together there. Limits and motor apply.
+    /// A pin: the bodies only turn about their anchors, held together there. Limits and motor
+    /// apply.
     Revolute,
-    /// A slider: they slide along the axis alone, turned alike. Limits and motor apply.
+    /// A slider: the bodies only slide along the axis, turned alike. Limits and motor apply.
     Prismatic,
-    /// A rope: anything but the anchors going further apart than `length`.
+    /// A rope: the bodies may do anything except take their anchors further apart than `length`.
     Rope,
-    /// A spring: anything, the anchors pulled toward `length` apart by `stiffness` and `damping`.
+    /// A spring: the bodies may do anything. `stiffness` and `damping` pull the anchors toward
+    /// `length` apart.
     Spring,
 }
 
-/// Holds two 2D bodies together, as rapier's impulse joints do, in the ticks a layer runs
+/// Holds two 2D bodies together, like rapier's impulse joints, in the ticks a layer runs
 /// [`step_physics`](crate::step_physics) in.
 ///
-/// Each body is an entity with a [`RigidBody2D`](super::RigidBody2D) that physics moves. Its
-/// anchor is in its space, scaled with it as its colliders are. The joint sits on an entity of its
-/// own or on either body's; an entity has one.
+/// Each body is an entity with a [`RigidBody2D`](super::RigidBody2D) that physics moves. A body's
+/// anchor is in the body's space, and scales with the body like its colliders. The joint sits on
+/// an entity of its own or on either body's entity. An entity has only one joint.
 ///
-/// - The axis turns with the body but isn't scaled, so a fixed or prismatic joint holds its bodies
-///   turned alike whatever their scales, mirrored ones too, and a revolute's angle is 0 where
-///   they're turned alike.
-/// - A prismatic motor pushes the second body at its anchor, so it drives one anchored at its
-///   middle hardest: rapier's solver gives way to the turn a push from elsewhere makes.
+/// - The axis turns with the body but isn't scaled. So a fixed or prismatic joint holds its bodies
+///   turned alike at any scales, mirrored ones too. A revolute joint's angle is 0 where its bodies
+///   are turned alike.
+/// - A prismatic motor pushes the second body at its anchor. It drives a body anchored at its
+///   middle hardest, because rapier's solver gives way to the turn a push from elsewhere makes.
 /// - The bodies don't collide with each other unless `bodies_collide`.
 ///
-/// A joint naming an entity that physics doesn't move (gone, without a `RigidBody2D`, or under a
-/// parent) joins nothing, warned of once per reason (`physics.joint_no_body`). So does one naming
-/// one body twice (`physics.joint_one_body`). A change, or a body made again, is taken at the next
-/// step; rapier's joint goes with the component, its entity or either body. An edit's delete of
-/// either body clears the field naming it ([`Component::cleared`]).
+/// A joint joins nothing if it names an entity that physics doesn't move: one gone, without a
+/// `RigidBody2D`, or under a parent. It warns once per reason (`physics.joint_no_body`). A joint
+/// naming one body twice also joins nothing (`physics.joint_one_body`). A change, or a body made
+/// again, is taken at the next step. rapier's joint goes with the component, its entity or either
+/// body. An edit's delete of either body clears the field naming it ([`Component::cleared`]).
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Joint2D {
     /// The first body.
@@ -57,12 +59,12 @@ pub struct Joint2D {
     pub body_b: Option<Entity>,
     /// What the joint lets its bodies do.
     pub kind: JointKind2D,
-    /// Where it holds the first body, in its space.
+    /// Where the joint holds the first body, in that body's space.
     pub anchor_a: Vec2,
-    /// Where it holds the second body, in its space.
+    /// Where the joint holds the second body, in that body's space.
     pub anchor_b: Vec2,
-    /// The axis a prismatic joint slides along, in each body's space, turned with it but not
-    /// scaled, normalized: X if it has no length.
+    /// The axis a prismatic joint slides along, in each body's space.
+    /// It turns with the body but isn't scaled. It is normalized, and is X if it has no length.
     #[reflect(default = Vec2::X)]
     pub axis: Vec2,
     /// Whether a revolute or prismatic joint keeps within `lower` to `upper`.
@@ -79,17 +81,19 @@ pub struct Joint2D {
     /// says.
     pub target_position: f32,
     /// How hard a motor pulls toward its target position, or a spring toward its length, per
-    /// radian or unit away. A motor or spring with neither stiffness nor damping (the default)
-    /// drives or pulls nothing. A motor's are accelerations, so it drives a heavy body as a light
-    /// one; a spring's are forces, so a heavy body stretches it further.
+    /// radian or unit away.
+    ///
+    /// A motor or spring with neither stiffness nor damping, the default, drives or pulls nothing.
+    /// A motor's stiffness and damping are accelerations, so it drives a heavy body like a light
+    /// one. A spring's are forces, so a heavy body stretches it further.
     #[reflect(min = 0.0)]
     pub stiffness: f32,
     /// How hard a motor holds to its target velocity, or a spring against its anchors' speed
     /// apart, per radian or unit a second off.
     #[reflect(min = 0.0)]
     pub damping: f32,
-    /// The most force, or torque, a motor or spring drives with: infinity (the default) is
-    /// unlimited, 0 or below none.
+    /// The most force, or torque, a motor or spring drives with.
+    /// Infinity, the default, is unlimited. 0 or below is none.
     #[reflect(default = f32::INFINITY)]
     pub max_force: f32,
     /// How far apart a rope lets its anchors go, or a spring rests, in units.
@@ -131,7 +135,7 @@ impl Default for Joint2D {
 }
 
 impl Joint2D {
-    /// rapier's joint for bodies whose entities have `scales`, which scale the anchors.
+    /// rapier's joint for bodies whose entities have `scales`. The scales scale the anchors.
     fn generic(&self, scales: [Vec2; 2]) -> GenericJoint {
         let locked = match self.kind {
             JointKind2D::Fixed => JointAxesMask::LOCKED_FIXED_AXES,
@@ -143,7 +147,7 @@ impl Joint2D {
             .local_anchor1(vector(self.anchor_a * scales[0]))
             .local_anchor2(vector(self.anchor_b * scales[1]))
             .contacts_enabled(self.bodies_collide);
-        // Compared, so NaN drives with none.
+        // Compared, so a NaN `max_force` drives with no force.
         let max_force = if self.max_force > 0.0 {
             f64::from(self.max_force)
         } else {
@@ -152,8 +156,8 @@ impl Joint2D {
         let free = match self.kind {
             JointKind2D::Revolute => Some(JointAxis::AngX),
             JointKind2D::Prismatic => {
-                // Unscaled: scaled, a mirrored or stretched body would frame a turn unlike its
-                // fellow's, and the joint would turn it there.
+                // The axis is unscaled. Scaled, it would frame a mirrored or stretched body's turn
+                // unlike the other body's, and the joint would turn the body there.
                 let axis = vector(self.axis.try_normalize().unwrap_or(Vec2::X));
                 built = built.local_axis1(axis).local_axis2(axis);
                 Some(JointAxis::LinX)
@@ -164,7 +168,8 @@ impl Joint2D {
             if self.limited {
                 built = built.limits(free, [self.lower.into(), self.upper.into()]);
             }
-            // rapier's motor with neither drives as hard as it can toward nothing.
+            // rapier's motor with neither stiffness nor damping drives as hard as it can toward
+            // nothing.
             if self.stiffness > 0.0 || self.damping > 0.0 {
                 built = built
                     .set_motor(
@@ -177,9 +182,9 @@ impl Joint2D {
                     .motor_max_force(free, max_force);
             }
         }
-        // The distance between the anchors, limited to the length (rope) or driven toward it by a
-        // force motor (spring). With neither stiffness nor damping that motor would hold them
-        // rigidly apart.
+        // A rope limits the distance between the anchors to the length. A spring drives the
+        // distance toward the length with a force motor. With neither stiffness nor damping, that
+        // motor would hold the anchors rigidly apart.
         match self.kind {
             JointKind2D::Rope => {
                 built = built
@@ -202,7 +207,7 @@ impl Joint2D {
     }
 }
 
-/// A joint as the last step left it: a change since is a game's or an edit's.
+/// A joint as the last step left it. A change since then is a game's or an edit's.
 #[derive(Clone)]
 pub(super) struct Jointed {
     pub(super) entity: Entity,
@@ -212,7 +217,7 @@ pub(super) struct Jointed {
     pub(super) bodies: [RigidBodyHandle; 2],
     pub(super) scales: [Vec2; 2],
     pub(super) joint: Joint2D,
-    /// Why it joins nothing, as last warned, while it joins nothing.
+    /// Why the joint joins nothing, as last warned. Set only while it joins nothing.
     pub(super) warned: Option<String>,
 }
 
@@ -234,9 +239,11 @@ pub(super) struct SavedJoint {
 }
 
 impl Physics2D {
-    /// Takes out each joint whose entity has gone or lost its [`Joint2D`]. Then, for each entity
-    /// with one, in query order, makes the joint, takes in what changed, or takes it out where it
-    /// joins nothing, warning once per reason. Runs after the bodies are found.
+    /// Takes out each joint whose entity has gone or lost its [`Joint2D`].
+    ///
+    /// Then, for each entity with a `Joint2D`, in query order, it makes the joint or takes in what
+    /// changed. Where the joint joins nothing, it takes the joint out and warns once per reason.
+    /// Runs after the bodies are found.
     pub(super) fn join(&mut self, world: &World) {
         let joints = &mut self.rapier.impulse_joints;
         self.joints.retain(|jointed| {
@@ -281,8 +288,8 @@ impl Physics2D {
                 }
             };
             let (bodies, scales) = ([a, b], [scale_a, scale_b]);
-            // rapier's joint, if it still joins these bodies: a body taken out takes its joints,
-            // and one made again is another.
+            // rapier's joint, if it still joins these bodies. A body taken out takes its joints
+            // with it, and a body made again is another body.
             let held = jointed.handle.filter(|&handle| {
                 let held = joints.get(handle);
                 held.is_some_and(|held| [held.body1(), held.body2()] == bodies)
@@ -314,10 +321,12 @@ impl Physics2D {
     }
 }
 
-/// Has rapier find the contacts of `bodies`' colliders afresh at the next step, when a joint
-/// between them is made or starts letting them collide. rapier recycles a touching pair's contacts
-/// while the pair barely moves, skipping its joint check, unless a collider changed other than by
-/// moving, as one put back where it is has.
+/// Has rapier find the contacts of `bodies`' colliders afresh at the next step.
+///
+/// Call it when a joint between the bodies is made or starts letting them collide. rapier recycles
+/// a touching pair's contacts while the pair barely moves, and skips its joint check. It doesn't
+/// recycle them if a collider changed other than by moving. A collider put back where it is has
+/// changed that way.
 fn recollide(rigid: &RigidBodySet, colliders: &mut ColliderSet, bodies: [RigidBodyHandle; 2]) {
     for body in bodies {
         for &collider in rigid[body].colliders() {
@@ -460,8 +469,9 @@ mod tests {
         assert_eq!(hanging.z, 2.0, "its z as it was");
     }
 
-    /// A moving world of every joint kind steps bit for bit as its copies do: one with nothing
-    /// changed since the last step, one with a joint changed, one saved and loaded elsewhere.
+    /// A moving world of every joint kind steps bit for bit like its copies. The copies are one
+    /// with nothing changed since the last step, one with a joint changed, and one saved and
+    /// loaded elsewhere.
     #[test]
     fn a_world_with_joints_restored_steps_as_it_did() {
         let mut world = World::seeded(7);
@@ -512,9 +522,10 @@ mod tests {
         }
     }
 
-    /// A world rolled back with `clone_from` to a snapshot from before a joint was made or taken
-    /// out steps as a copy of the snapshot does, bit for bit: rapier's workspace, which keeps the
-    /// joints it last solved, goes with the world it stepped.
+    /// A world rolled back with `clone_from` steps bit for bit like a copy of the snapshot.
+    ///
+    /// The snapshot is from before a joint was made or taken out. rapier's workspace keeps the
+    /// joints it last solved, and the workspace goes with the world it stepped.
     #[test]
     fn a_world_rolled_back_past_a_joints_making_or_going_steps_as_a_copy() {
         let pin = Joint2D {
@@ -563,8 +574,10 @@ mod tests {
         }
     }
 
-    /// A slider to a box mirrored by a scale of -1 holds them turned alike, its axis framing each
-    /// unscaled: the mirrored box, started a little turned, turns back rather than on round.
+    /// A slider to a box mirrored by a scale of -1 holds the two turned alike.
+    ///
+    /// The slider's axis frames each body unscaled. The mirrored box starts a little turned, and
+    /// turns back rather than on round.
     #[test]
     fn a_slider_holds_a_mirrored_body_turned_as_the_other() {
         let mut world = World::default();
@@ -584,8 +597,10 @@ mod tests {
     }
 
     /// The world's hash after four seconds of the rig over a floor, its motor driving, and a small
-    /// fast ball with continuous collision fired at a thin wall. CI checks it on every platform: a
-    /// difference on some alone is a determinism bug, not a value to change here.
+    /// fast ball with continuous collision fired at a thin wall.
+    ///
+    /// CI checks it on every platform. A difference on only some platforms is a determinism bug,
+    /// not a value to change here.
     #[test]
     fn joints_hash_as_their_reference_says() {
         let mut world = World::seeded(7);

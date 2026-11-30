@@ -2,14 +2,17 @@
 //!
 //! # The file
 //!
-//! RON: `(focus: "play", nodes: [...])`. The optional `focus` names the node focused when the UI
-//! is added. Each node is its kind with its fields in the kind's parentheses, as
+//! The file is RON: `(focus: "play", nodes: [...])`. The optional `focus` names the node focused
+//! when the UI is added. Each node is its kind with its fields in the kind's parentheses, like
 //! `Button(name: "play", text: "PLAY")`. A left-out field takes its default. An optional field is
 //! written as its value: `name: "play"` reads like `Some("play")`.
 //!
-//! In [`file`](mod@file), `Fields` lists the fields, [`Kind::takes`] which kinds take each, and
-//! [`parse`](file::parse) the refusals and their `ui.*` codes; its constants are the limits and
-//! defaults.
+//! The [`file`](mod@file) module holds the format's details:
+//!
+//! - `Fields` lists the fields.
+//! - [`Kind::takes`] says which kinds take each field.
+//! - [`parse`](file::parse) lists the refusals and their `ui.*` codes.
+//! - Its constants are the limits and defaults.
 //!
 //! # Nodes
 //!
@@ -17,35 +20,42 @@
 //! - Focusable: button and the widgets (slider, toggle, drop-down, text field).
 //! - Containers: row, column, stack, and list (a column that clips and scrolls).
 //!
-//! A text, or a button's, breaks lines only at `\n`: it doesn't wrap to its node's width.
+//! A text, or a button's text, breaks lines only at `\n`. It doesn't wrap to its node's width.
 //!
 //! # Use
 //!
-//! A layer adds a UI ([`Context::add_ui`]), gets a [`GameUi`], and each frame passes it input
-//! ([`GameUi::event`] gives a [`UiEvent`]) and draws it ([`GameUi::draw`]) on the view's canvas,
-//! clipped where a list or clipping container says. The engine lays it out again when its tree,
-//! texts or the view's size change.
+//! A layer adds a UI ([`Context::add_ui`]) and gets a [`GameUi`]. Each frame, the layer passes the
+//! UI input ([`GameUi::event`] gives a [`UiEvent`]). The layer draws the UI on the view's canvas
+//! ([`GameUi::draw`]), clipped where a list or clipping container says. The engine lays the UI out
+//! again when its tree, texts or the view's size change.
 //!
 //! # Paint order and covering
 //!
-//! Nodes draw in file order, each over the ones before it (a node's children over it, a list's
-//! scroll bar over its children). A shown panel covers what drew before it: the pointer, as the
-//! cursor's hover, clicks and focus, doesn't reach a button or widget under it, and a key or pad
-//! move of the focus skips one it wholly covers. A panel drawn before a button, as its background
-//! or an earlier sibling, covers nothing of it. Texts and images don't cover.
+//! Nodes draw in file order, each over the ones before it. A node's children draw over it, and a
+//! list's scroll bar draws over its children.
+//!
+//! A shown panel covers what drew before it:
+//!
+//! - The pointer doesn't reach a button or widget under the panel. The pointer means the cursor's
+//!   hover, clicks and focus.
+//! - A key or pad move of the focus skips a node the panel wholly covers.
+//!
+//! A panel drawn before a button, like its background or an earlier sibling, covers nothing of it.
+//! Texts and images don't cover.
 //!
 //! # Hover and offsets
 //!
-//! [`GameUi::hovered`] names the button or widget under the cursor now, where
-//! [`GameUi::focused`] keeps the last the cursor was over. [`GameUi::set_offset`] moves a node and
-//! its subtree from where layout put them, as a lifted card or a shaken enemy: they draw and are
-//! found there, and nothing else moves.
+//! [`GameUi::hovered`] names the button or widget under the cursor now. [`GameUi::focused`] keeps
+//! the last one the cursor was over.
+//!
+//! [`GameUi::set_offset`] moves a node and its subtree from where layout put them, like a lifted
+//! card or a shaken enemy. They draw and are found there, and nothing else moves.
 //!
 //! # State
 //!
-//! The focus, widgets' values and what code set of nodes are the run's, not the world's: each
+//! The focus, widgets' values and what code set of nodes belong to the run, not the world. Each
 //! lockstep peer has its own, and none is hashed, snapshot or recorded. In development builds the
-//! file is read again as it changes; each node keeps, by name, what code and input set of it,
+//! file is read again as it changes. Each node keeps, by name, what code and input set of it,
 //! offsets included.
 
 mod draw;
@@ -76,27 +86,30 @@ use layout::{Laid, share};
 pub(crate) use scripted::{Sets, UiSet};
 pub(crate) use uis::Uis;
 
-/// A UI [`Context::add_ui`] added: its index among its context's.
+/// A UI that [`Context::add_ui`] added: its index among its context's UIs.
 ///
-/// A layer drives it each frame with [`event`](Self::event) and [`draw`](Self::draw), and sets its
-/// nodes' text, visibility and widgets' values by name. Its state is the run's (ARCHITECTURE.md's
-/// Events and layers).
+/// A layer drives it each frame with [`event`](Self::event) and [`draw`](Self::draw). The layer
+/// sets its nodes' text, visibility and widgets' values by name. Its state belongs to the run (see
+/// ARCHITECTURE.md's Events and layers).
 ///
 /// Each method panics if the UI is another context's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GameUi(u32);
 
 /// What input did to a UI, from [`GameUi::event`]. A choice that changes the game queues a command,
-/// as other input does.
+/// like other input does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiEvent {
-    /// The button of this name was pressed: a click released over the button it went down on, or
-    /// Enter, Space or a pad's South on the focused button. Enter or South on a text field also
-    /// presses it, so a game takes what's typed.
+    /// The button of this name was pressed.
+    ///
+    /// A press is a click released over the button it went down on, or Enter, Space or a pad's
+    /// South on the focused button. Enter or South on a text field also presses the field, so a
+    /// game takes what's typed.
     Pressed(Arc<str>),
-    /// The focus moved to the button or widget of this name: by the arrows, a pad's D-pad or left
-    /// stick, Tab or Shift+Tab, the cursor coming over it, or a click on a text field. For a move
-    /// sound.
+    /// The focus moved to the button or widget of this name.
+    ///
+    /// The focus moves by the arrows, a pad's D-pad or left stick, Tab or Shift+Tab, the cursor
+    /// coming over the node, or a click on a text field. Meant for a move sound.
     Focused(Arc<str>),
     /// The widget of this name took this value from input: a slider stepped or dragged, a toggle
     /// pressed, a drop-down's choice stepped or chosen, or a text field typed into or cut.
@@ -105,13 +118,13 @@ pub enum UiEvent {
     Back,
 }
 
-/// What a widget holds: [`UiEvent::Changed`] gives it, [`GameUi::value`] and [`GameUi::set_value`]
+/// What a widget holds. [`UiEvent::Changed`] gives it; [`GameUi::value`] and [`GameUi::set_value`]
 /// read and set it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiValue {
-    /// A slider's, from its `min` to its `max`.
+    /// A slider's value, from its `min` to its `max`.
     Number(f32),
-    /// A toggle's: whether it's on.
+    /// A toggle's value: whether it's on.
     On(bool),
     /// A drop-down's choice: its place among its options, from 0.
     Choice(usize),
@@ -132,11 +145,11 @@ pub(crate) struct Document {
 pub(crate) struct Node {
     pub(crate) name: Option<Arc<str>>,
     pub(crate) kind: Kind,
-    /// Past its subtree, among its UI's nodes, which are in pre-order.
+    /// The index just past its subtree among its UI's nodes. The nodes are in pre-order.
     pub(crate) end: u32,
     pub(crate) parent: Option<u32>,
     pub(crate) visible: bool,
-    /// Whether it takes its room while hidden, drawing nothing, as a slot in a HUD's row does.
+    /// Whether it takes its room while hidden, drawing nothing, like a slot in a HUD's row does.
     pub(crate) keeps_room: bool,
     pub(crate) disabled: bool,
     /// Across, then down.
@@ -146,7 +159,7 @@ pub(crate) struct Node {
     pub(crate) gap: f32,
     /// Where a container's children go, and a text's lines, across then down.
     pub(crate) align: [Align; 2],
-    /// Where it goes in its parent, instead of its parent's alignment, or in the view.
+    /// Where it goes in its parent instead of its parent's alignment, or where it goes in the view.
     pub(crate) anchor: Option<[Align; 2]>,
     /// What a text, button or toggle says, or what's typed in a text field.
     pub(crate) text: String,
@@ -155,10 +168,12 @@ pub(crate) struct Node {
     pub(crate) text_size: f32,
     /// Its rounded corners' reach, in canvas units, over a color without a texture.
     pub(crate) radius: f32,
-    /// Its texture cut into nine, as `(fraction, units)`: corners and edges `fraction` of the
-    /// texture in, drawn `units` wide, the rest stretched between.
+    /// Its texture cut into nine, as `(fraction, units)`.
+    ///
+    /// Corners and edges are `fraction` of the texture in and drawn `units` wide. The rest
+    /// stretches between them.
     pub(crate) slice: Option<(f32, f32)>,
-    /// A button's or widget's: normal, focused, pressed, disabled. Other kinds use the first.
+    /// A button's or widget's looks: normal, focused, pressed, disabled. Other kinds use the first.
     pub(crate) looks: [Look; 4],
     /// An image's texture size in pixels, once known.
     pub(crate) natural: Option<Vec2>,
@@ -166,14 +181,16 @@ pub(crate) struct Node {
     pub(crate) widget: Widget,
     /// The color of what's on, chosen or typed in a widget, and of a list's scroll bar.
     pub(crate) accent: Vec4,
-    /// Whether it clips what's under it to its rectangle less its padding, as a list does.
+    /// Whether it clips what's under it to its rectangle less its padding, like a list does.
     pub(crate) clips: bool,
-    /// How far a list's children are scrolled up, in canvas units. The run's: kept by name when
-    /// the file is read again.
+    /// How far a list's children are scrolled up, in canvas units.
+    ///
+    /// The scroll belongs to the run. It's kept by name when the file is read again.
     pub(crate) scroll: f32,
-    /// Where it and its subtree draw and are found, past where layout put them, in canvas units
-    /// (+Y down). Set by code only, so a file's nodes have none; kept by name when the file is read
-    /// again.
+    /// How far it and its subtree are moved from where layout put them, in canvas units (+Y down).
+    ///
+    /// They draw and are found there. Only code sets it, so a file's nodes have none. It's kept by
+    /// name when the file is read again.
     pub(crate) offset: Vec2,
 }
 
@@ -202,8 +219,10 @@ pub(crate) struct Named<T> {
     pub(crate) handle: Option<T>,
 }
 
-/// How a panel, image, text or one state of a button or widget draws: its color (tinting its
-/// texture) and its text's, in linear RGBA, alpha not multiplied in.
+/// How a panel, image, text or one state of a button or widget draws.
+///
+/// It holds the node's color, which tints its texture, and its text's color. Both are linear RGBA,
+/// alpha not multiplied in.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look {
     pub(crate) color: Vec4,
@@ -220,9 +239,11 @@ pub(crate) enum Size {
     Fill(f32),
 }
 
-/// What a node is. A panel is a background behind its stacked children. A button is a panel
-/// holding its text. Buttons and widgets (slider, toggle, drop-down, text field) take the focus;
-/// widgets hold a value. A list is a column that clips and scrolls.
+/// What a node is.
+///
+/// A panel is a background behind its stacked children. A button is a panel holding its text.
+/// Buttons and widgets (slider, toggle, drop-down, text field) take the focus. Widgets hold a
+/// value. A list is a column that clips and scrolls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Panel,
@@ -240,7 +261,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    /// Its name with an article, as refusals say it.
+    /// Its name with an article, like refusals say it.
     fn called(self) -> &'static str {
         match self {
             Self::Panel => "a panel",
@@ -275,7 +296,7 @@ impl Kind {
 /// What a widget holds, except a text field's text, which is its node's.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Widget {
-    /// Of a node that isn't a widget.
+    /// For a node that isn't a widget.
     None,
     /// Its value, from `min` to `max`, and its step, 0 for none.
     Slider {
@@ -293,7 +314,7 @@ pub(crate) enum Widget {
         choice: usize,
         backing: Vec4,
     },
-    /// What it says while empty, and its most characters.
+    /// What it says while empty, and the most characters it holds.
     Field {
         hint: String,
         most: usize,
@@ -303,8 +324,10 @@ pub(crate) enum Widget {
 /// How many texels across [`disc`] is.
 const DISC: u32 = 64;
 
-/// The texture each rounded corner shows a quarter of: a white disc [`DISC`] texels across, its
-/// edge smoothed over a texel. Returns its size and RGBA8 rows, top first.
+/// The texture each rounded corner shows a quarter of.
+///
+/// It is a white disc [`DISC`] texels across, its edge smoothed over a texel. Returns its size and
+/// RGBA8 rows, top first.
 pub(crate) fn disc() -> ([u32; 2], Vec<u8>) {
     let radius = DISC as f32 / 2.0;
     let mut pixels = Vec::with_capacity((DISC * DISC * 4) as usize);
@@ -329,8 +352,10 @@ pub(crate) struct Parts<'a> {
     pub(crate) input: &'a Input,
 }
 
-/// How a node is held pressed. The mouse presses a button on release over it and drags a slider or
-/// a text field's selection while down. A key or pad button pressed it as it went down.
+/// How a node is held pressed.
+///
+/// The mouse presses a button on release over it. While down, the mouse drags a slider or a text
+/// field's selection. A key or pad button presses the node as the key or button goes down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Press {
     Mouse,
@@ -343,7 +368,8 @@ const FOCUSED: usize = 1;
 const PRESSED: usize = 2;
 const DISABLED: usize = 3;
 
-/// What code set of a node, kept when its file is read again; input setting a widget's value too.
+/// What code set of a node, kept when its file is read again. Input setting a widget's value
+/// counts too.
 #[derive(Clone, Copy, Debug, Default)]
 struct Set {
     text: bool,
@@ -353,9 +379,12 @@ struct Set {
     offset: bool,
 }
 
-/// The focused text field's caret and the other end of its selection, as byte offsets at
-/// character boundaries (equal when nothing is selected); how far its text is scrolled left so the
-/// caret shows; and where the two are along its text, in canvas units, as last drawn.
+/// The focused text field's caret and selection.
+///
+/// - The caret and the other end of its selection, as byte offsets at character boundaries. They
+///   are equal when nothing is selected.
+/// - How far its text is scrolled left so the caret shows.
+/// - Where the caret and selection end lie along its text, in canvas units, as last drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Caret {
     at: usize,
@@ -364,8 +393,9 @@ struct Caret {
     xs: [f32; 2],
 }
 
-/// The open drop-down: its node, the lit option, and whether the mouse went down on an option,
-/// which it chooses on release over one.
+/// The open drop-down: its node, the lit option, and whether the mouse went down on an option.
+///
+/// If the mouse went down on an option, a release over an option chooses that option.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Open {
     node: usize,
@@ -402,8 +432,9 @@ struct State {
     caret: Caret,
     open: Option<Open>,
     input: bool,
-    /// Whether the left stick is pushed far enough to step, until it's back near rest: a push
-    /// steps once, however it wavers.
+    /// Whether the left stick is pushed far enough to step, until it's back near rest.
+    ///
+    /// A push steps once, however it wavers.
     pushed: bool,
     /// The frame that last drew it, as the number of frames handed off before it.
     drawn: Option<u64>,
@@ -446,10 +477,17 @@ impl State {
         }
     }
 
-    /// Takes the nodes of `document`, its file read again. A node of the same name keeps, where it
-    /// still takes it: what code set of its text, visibility or disabling; a widget's value set by
-    /// code or input; a list's scroll. The focus stays on the node of its name, else goes to the
-    /// one the file names. The layout waits for the next frame.
+    /// Takes the nodes of `document`, the UI's file read again.
+    ///
+    /// A node of the same name keeps these, where it still takes them:
+    ///
+    /// - What code set of its text, visibility or disabling.
+    /// - A widget's value set by code or input.
+    /// - The offset code set.
+    /// - A list's scroll.
+    ///
+    /// The focus stays on the node of its name, else goes to the one the file names. The layout
+    /// waits for the next frame.
     #[cfg(any(feature = "dev", test))]
     fn refit(&mut self, document: &Document) {
         let mut nodes = document.nodes.clone();
@@ -499,13 +537,14 @@ impl State {
         self.reset_caret();
     }
 
-    /// The node named `name`, by linear scan. Ceiling: a UI of thousands of nodes with many set per
-    /// frame; a name map would lift it.
+    /// The node named `name`, by linear scan.
+    ///
+    /// Ceiling: a UI of thousands of nodes with many set per frame. A name map would lift it.
     fn named(&self, name: &str) -> Option<usize> {
         (self.nodes.iter()).position(|node| node.name.as_deref() == Some(name))
     }
 
-    /// The node named `name`, if `takes` accepts its kind; `what` is the thing set, for messages.
+    /// The node named `name`, if `takes` accepts its kind. `what` is the thing set, for messages.
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for another kind.
     fn settable(&self, name: &str, what: &str, takes: impl Fn(Kind) -> bool) -> Result<usize> {
@@ -525,9 +564,10 @@ impl State {
         Ok(found)
     }
 
-    /// Lays it out for a view `view` units across and down ([`layout::lay_out`]), unless it is so
-    /// already. Each shown list's scroll is kept within what it can scroll; a hidden list keeps its
-    /// scroll for when it shows again.
+    /// Lays the UI out for a view `view` units across and down ([`layout::lay_out`]).
+    ///
+    /// It skips the layout if the UI is already laid out for that view. Each shown list's scroll is
+    /// kept within what it can scroll. A hidden list keeps its scroll for when it shows again.
     fn lay_out(&mut self, fonts: &mut Fonts, view: Vec2) {
         if self.laid_for != Some(view) {
             let _zone = gg_core::zone!("lay out a UI");
@@ -549,7 +589,7 @@ impl State {
         }
     }
 
-    /// Whether node `i` shows: it and each node above it visible.
+    /// Whether node `i` shows: it and each node above it are visible.
     fn shows(&self, i: usize) -> bool {
         let mut at = Some(i);
         while let Some(node) = at {
@@ -578,14 +618,14 @@ impl State {
             .filter(|&focus| self.nodes[focus].kind == Kind::Field)
     }
 
-    /// The name of node `i`; every focusable node has one.
+    /// The name of node `i`. Every focusable node has one.
     fn name_of(&self, i: usize) -> Arc<str> {
         let name = self.nodes[i].name.clone();
         name.expect("a node that takes the focus has a name, as its file is checked")
     }
 
     /// Which of node `i`'s looks it shows: disabled, pressed (a drop-down while open), focused or
-    /// normal; the first for non-focusable kinds.
+    /// normal. Non-focusable kinds show the first.
     fn look(&self, i: usize) -> usize {
         let node = &self.nodes[i];
         if !node.kind.focuses() {
@@ -610,8 +650,9 @@ impl State {
     }
 }
 
-/// A view's size in canvas units: 1,080 down, across by its aspect; 1,920 by 1,080 before the
-/// first frame is handed off.
+/// A view's size in canvas units: 1,080 down, and across by its aspect.
+///
+/// Before the first frame is handed off, the size is 1,920 by 1,080.
 fn units(view: Option<Viewport>) -> Vec2 {
     view.map_or(Vec2::new(1920.0, CANVAS_HEIGHT), |view| {
         let [width, height] = view.size.map(|side| side as f32);
@@ -619,8 +660,10 @@ fn units(view: Option<Viewport>) -> Vec2 {
     })
 }
 
-/// The cursor, given in the main window's pixels, on `view` in canvas units from its top left, +Y
-/// down. `None` outside the view or without either.
+/// The cursor on `view`, in canvas units from the view's top left, +Y down.
+///
+/// The cursor is given in the main window's pixels. `None` outside the view, or without a view or
+/// a cursor.
 fn cursor_on(view: Option<Viewport>, cursor: Option<[f64; 2]>) -> Option<Vec2> {
     let view = view?;
     let [x, y] = cursor?;
@@ -635,46 +678,51 @@ fn cursor_on(view: Option<Viewport>, cursor: Option<[f64; 2]>) -> Option<Vec2> {
 }
 
 impl GameUi {
-    /// What `event` does to the UI while it takes input. Each event does at most one thing, which
-    /// it gives back (`None` for nothing), so the layer can play a sound, queue a command or let
-    /// the event go on down the stack.
+    /// Applies `event` to the UI while the UI takes input.
+    ///
+    /// Each event does at most one thing and gives it back (`None` for nothing). The layer can then
+    /// play a sound, queue a command or let the event go on down the stack.
     ///
     /// - Focus: the arrows, a pad's D-pad and left stick go to the nearest button or widget that
-    ///   way; the stick once per push (the way it leans most past 0.6, until back under 0.3). Tab
-    ///   and Shift+Tab go to the next and previous in file order, coming round, scrolling it into
-    ///   view in its lists. The cursor over a button or widget focuses it, except while a text
-    ///   field has the focus. With no focus, a move focuses the node the file names, else the
-    ///   first.
-    /// - A hidden node, one under a hidden node, or a disabled one takes no focus or press; what a
-    ///   list or clipping container hides takes no click.
-    /// - What a panel drawn after it covers takes no cursor focus or click, nor a wheel turn. A key
-    ///   or pad move skips a node a panel wholly covers.
-    /// - Enter, Space and a pad's South press the focused button (shown pressed until released),
-    ///   or focus one if none is. A click presses a button on release over the one it went down
-    ///   on.
+    ///   way. The stick moves once per push: the way it leans most past 0.6, until it's back under
+    ///   0.3. Tab and Shift+Tab go to the next and previous node in file order, coming round, and
+    ///   scroll it into view in its lists. The cursor over a button or widget focuses it, except
+    ///   while a text field has the focus. With no focus, a move focuses the node the file names,
+    ///   else the first.
+    /// - A hidden node, a node under a hidden node, or a disabled node takes no focus or press.
+    ///   What a list or clipping container hides takes no click.
+    /// - A node that a panel drawn after it covers takes no cursor focus, click or wheel turn. A
+    ///   key or pad move skips a node a panel wholly covers.
+    /// - Enter, Space and a pad's South press the focused button, shown pressed until released.
+    ///   With no focus, they focus a node. A click presses a button on release over the button it
+    ///   went down on.
     /// - Escape and a pad's East are back.
-    /// - Slider: left and right step to the next point of the grid of its steps, else of twentieths
-    ///   of its range from `min`, or to `max` past the grid's last. Home and End set `min` and
-    ///   `max`. A click or drag sets the point nearest the cursor, or `max`; a drag ends if the
-    ///   slider is hidden or disabled.
-    /// - Drop-down: left and right step the choice. Enter, Space, South or a click open its
-    ///   options over the rest, which take every event until closed. Up and down light one; Enter,
-    ///   Space, South or a click released over one chooses it. Escape, East, a click outside or
-    ///   Tab close them as they were.
+    /// - Slider: left and right step to the next point of the grid of its steps from `min`.
+    ///   Without a step, the grid is twentieths of its range. Past the grid's last point, they step
+    ///   to `max`. Home and End set `min` and `max`. A click or drag sets the point nearest the
+    ///   cursor, or `max`. A drag ends if the slider is hidden or disabled.
+    /// - Drop-down: left and right step the choice. Enter, Space, South or a click open its options
+    ///   over the rest. The open options take every event until closed. Up and down light an
+    ///   option. Enter, Space, South or a click released over an option chooses it. Escape, East, a
+    ///   click outside or Tab close the options unchanged.
     /// - Toggle: Enter, Space, South or a click flip it.
-    /// - Text field: a click focuses it and puts the caret; a drag selects. It takes typing at the
-    ///   caret, replacing the selection, up to the characters it holds. The arrows move the
-    ///   caret, Shift selects, and Home, End, Ctrl+A, Backspace and Delete work. Enter or South
+    /// - Text field: a click focuses it and puts the caret, and a drag selects. It takes typing at
+    ///   the caret, replacing the selection, up to the characters it holds. The arrows move the
+    ///   caret and Shift selects. Home, End, Ctrl+A, Backspace and Delete work. Enter or South
     ///   presses it.
     /// - The mouse's wheel scrolls the list under the cursor.
     ///
-    /// A UI that takes input and drew in the last frame takes from the layers below the layer
-    /// that sent the event, as that layer handling it: the mouse's buttons and wheel over a button,
-    /// widget or list ([`pointer_over`](Self::pointer_over)) or anywhere while a drop-down is
-    /// open, so a click on a button isn't a click on the world behind it; a button's release
-    /// after a press it holds; and, while a text field has the focus, the keys and typed text, so
-    /// typing a name doesn't walk the player. A layer that handles the event itself too sees it,
-    /// and asks `pointer_over` of its own.
+    /// A UI that takes input and drew in the last frame takes some events from the layers below
+    /// the layer that sent the event. It takes them like that layer handling them:
+    ///
+    /// - The mouse's buttons and wheel over a button, widget or list
+    ///   ([`pointer_over`](Self::pointer_over)), or anywhere while a drop-down is open. So a click
+    ///   on a button isn't a click on the world behind it.
+    /// - A button's release after a press the UI holds.
+    /// - The keys and typed text, while a text field has the focus. So typing a name doesn't walk
+    ///   the player.
+    ///
+    /// A layer that handles the event itself also sees it, and asks `pointer_over` on its own.
     pub fn event(self, cx: &mut Context, event: &Event<'_>) -> Option<UiEvent> {
         let Parts {
             uis,
@@ -705,14 +753,16 @@ impl GameUi {
     }
 
     /// Whether the cursor is over a shown button, widget or list, within what clips it, or
-    /// anywhere while a drop-down's options are open. The layers below don't get the mouse's
-    /// buttons and wheel there, so a game keeps its own clicks and aiming off it.
+    /// anywhere while a drop-down's options are open.
+    ///
+    /// The layers below don't get the mouse's buttons and wheel there, so a game keeps its own
+    /// clicks and aiming off it.
     ///
     /// `false` while the UI takes no input ([`set_input`](Self::set_input)), didn't draw in the
     /// last frame, or the cursor is outside the view. A panel, text or image isn't pointed at, so
-    /// a HUD of them doesn't take the game's clicks; but a panel over a button, widget or list
-    /// still has the pointer there, so a click on the one it covers isn't one on the world behind.
-    /// The UI is laid out for the view as the last frame handed it off.
+    /// a HUD of them doesn't take the game's clicks. But a panel over a button, widget or list
+    /// still has the pointer there. So a click on the node it covers isn't a click on the world
+    /// behind. The UI is laid out for the view as the last frame handed it off.
     pub fn pointer_over(self, cx: &mut Context) -> bool {
         let Parts {
             uis,
@@ -733,16 +783,18 @@ impl GameUi {
         state.pointer_over(at)
     }
 
-    /// Draws the UI on the game's view's canvas this frame, laid out for the view as the last
-    /// frame handed it off. It lays out again only when its tree, texts, a list's scroll, the
-    /// view's size, or a font or texture it names, changed or reloaded.
+    /// Draws the UI on the game's view's canvas this frame.
     ///
-    /// Each top node is placed from the point of the view its anchor names (the middle by
-    /// default), so a resize keeps it there in the frame it comes in. Nodes under it draw in order
-    /// over what's before, within what clips them, a button or widget in the look its state shows,
-    /// each moved by its [offset](Self::set_offset).
-    /// An open drop-down's options draw over it all. The UI is of no entity, so a pick where it's
-    /// on top finds none.
+    /// The UI is laid out for the view as the last frame handed it off. It lays out again only
+    /// when its tree, texts, a list's scroll, the view's size, or a font or texture it names
+    /// changed or reloaded.
+    ///
+    /// Each top node is placed from the point of the view its anchor names, the middle by default.
+    /// So a resize keeps the node there in the frame the resize comes in. Nodes under it draw in
+    /// order over what's before, within what clips them. A button or widget draws in the look its
+    /// state shows. Each node is moved by its [offset](Self::set_offset).
+    /// An open drop-down's options draw over it all. The UI belongs to no entity, so a pick where
+    /// it's on top finds none.
     pub fn draw(self, cx: &mut Context) {
         let _zone = gg_core::zone!("draw a UI");
         let Parts {
@@ -793,10 +845,12 @@ impl GameUi {
         }
     }
 
-    /// Has the text, button, toggle or text field named `name` say `text` from now on, kept when
-    /// the file is read again, and laid out again at the next draw if it changed. A text field
-    /// takes the first line, up to the characters it holds, its caret at the end. Setting what the
-    /// node says already changes nothing, so a layer may set it each frame.
+    /// Has the text, button, toggle or text field named `name` say `text` from now on.
+    ///
+    /// The text is kept when the file is read again. The UI is laid out again at the next draw if
+    /// the text changed. A text field takes the first line, up to the characters it holds, with its
+    /// caret at the end. Setting what the node already says changes nothing, so a layer may set it
+    /// each frame.
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for a node that says
     /// nothing.
@@ -828,9 +882,11 @@ impl GameUi {
         set
     }
 
-    /// Shows or hides the node named `name` and what's under it from now on, kept when the file is
-    /// read again. A hidden node takes no room, unless its file gives it `keep_room: true`, as a
-    /// HUD's slot does. A button or widget under it takes no focus or press.
+    /// Shows or hides the node named `name` and what's under it from now on.
+    ///
+    /// The visibility is kept when the file is read again. A hidden node takes no room, unless its
+    /// file gives it `keep_room: true`, like a HUD's slot does. A button or widget under it takes
+    /// no focus or press.
     ///
     /// Fails with `ui.no_node` for a name no node has.
     pub fn set_visible(self, cx: &mut Context, name: &str, visible: bool) -> Result<()> {
@@ -844,8 +900,10 @@ impl GameUi {
         Ok(())
     }
 
-    /// Disables or enables the button or widget named `name` from now on, kept when the file is
-    /// read again. A disabled one shows its disabled look and takes no focus or press.
+    /// Disables or enables the button or widget named `name` from now on.
+    ///
+    /// The setting is kept when the file is read again. A disabled node shows its disabled look and
+    /// takes no focus or press.
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for a node that takes no
     /// focus.
@@ -857,13 +915,14 @@ impl GameUi {
         Ok(())
     }
 
-    /// The name of the button or widget under the cursor now, enabled or not; `None` while the
-    /// cursor is over none, or outside the view. Unlike [`focused`](Self::focused), which stays
-    /// where the cursor was, it goes with the cursor.
+    /// The name of the button or widget under the cursor now, enabled or not.
     ///
-    /// A shown node a panel drawn after it covers isn't under the cursor, and what a list or
-    /// clipping container hides isn't either. The cursor is where the last event left it, and the
-    /// node where its [offset](Self::set_offset) puts it, so lifting a node by its hover moves the
+    /// `None` while the cursor is over none, or outside the view. Unlike
+    /// [`focused`](Self::focused), which stays where the cursor was, it goes with the cursor.
+    ///
+    /// A shown node isn't under the cursor if a panel drawn after it covers it. Neither is what a
+    /// list or clipping container hides. The cursor is where the last event left it. The node is
+    /// where its [offset](Self::set_offset) puts it, so lifting a node by its hover moves the
     /// ground it's hovered on. A UI that takes no input ([`set_input`](Self::set_input)) still
     /// answers. The UI is laid out for the view as the last frame handed it off.
     pub fn hovered(self, cx: &mut Context) -> Option<Arc<str>> {
@@ -881,13 +940,15 @@ impl GameUi {
     }
 
     /// Moves the node named `name` and its subtree `offset` canvas units from where layout put
-    /// them (+X right, +Y down), from now on, kept when the file is read again. They draw there
-    /// and the pointer finds them there; a clipping node's clip moves with it. Nothing else
-    /// moves and nothing is laid out again, so a layer may set it each frame. Offsets add down the
-    /// tree. Zero puts the node back.
+    /// them (+X right, +Y down).
     ///
-    /// A node lifted by its hover moves out from under the cursor where it no longer reaches it:
-    /// a game keeps its hit area apart from what it moves.
+    /// The offset holds from now on and is kept when the file is read again. The nodes draw there
+    /// and the pointer finds them there. A clipping node's clip moves with it. Nothing else moves
+    /// and nothing is laid out again, so a layer may set it each frame. Offsets add down the tree.
+    /// Zero puts the node back.
+    ///
+    /// A node lifted by its hover moves out from under the cursor where the cursor no longer
+    /// reaches it. So a game keeps its hit area apart from what it moves.
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.bad_value` for an offset that isn't
     /// finite.
@@ -907,9 +968,11 @@ impl GameUi {
         Ok(())
     }
 
-    /// Has the UI take input or not ([`event`](Self::event)), as a menu takes none while the game
-    /// plays under it. It takes input when added. Turned off, it lets go of what it held pressed,
-    /// closes a drop-down's options, and keeps its focus.
+    /// Has the UI take input or not ([`event`](Self::event)).
+    ///
+    /// A menu, for example, takes none while the game plays under it. The UI takes input when
+    /// added. Turned off, it lets go of what it held pressed, closes a drop-down's options, and
+    /// keeps its focus.
     pub fn set_input(self, cx: &mut Context, input: bool) {
         let state = cx.ui_parts().uis.state(self);
         state.input = input;
@@ -919,17 +982,19 @@ impl GameUi {
         }
     }
 
-    /// The name of the focused button or widget. `None` with no focus, or if it's since hidden or
-    /// disabled.
+    /// The name of the focused button or widget. `None` with no focus, or if the node was hidden or
+    /// disabled since.
     pub fn focused(self, cx: &mut Context) -> Option<Arc<str>> {
         let state = cx.ui_parts().uis.state(self);
         state.focused().map(|focused| state.name_of(focused))
     }
 
-    /// Moves the focus to the button or widget named `name`, as a game does when it shows a page of
-    /// its menu. It scrolls the node into view in its lists, like a move by keys, and puts a text
-    /// field's caret at the end. A hidden or disabled node takes the focus once shown and enabled.
-    /// It gives no [`UiEvent::Focused`]; only input does.
+    /// Moves the focus to the button or widget named `name`, like a game does when it shows a page
+    /// of its menu.
+    ///
+    /// It scrolls the node into view in its lists, like a move by keys, and puts a text field's
+    /// caret at the end. A hidden or disabled node takes the focus once shown and enabled. It gives
+    /// no [`UiEvent::Focused`]; only input does.
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for a node that takes no
     /// focus.
@@ -955,10 +1020,11 @@ impl GameUi {
         Ok(widgets::value_of(&state.nodes[found]).expect("a widget holds a value"))
     }
 
-    /// Has the widget named `name` hold `value` from now on, kept when the file is read again. A
-    /// slider's number stays within its bounds; a text field's text is set as
-    /// [`set_text`](Self::set_text) does. It gives no [`UiEvent::Changed`]; only input does, so a
-    /// layer may set it each frame.
+    /// Has the widget named `name` hold `value` from now on.
+    ///
+    /// The value is kept when the file is read again. A slider's number stays within its bounds. A
+    /// text field's text is set like [`set_text`](Self::set_text) sets it. It gives no
+    /// [`UiEvent::Changed`]; only input does, so a layer may set it each frame.
     ///
     /// Fails with `ui.no_node` for a name no node has, `ui.wrong_kind` for a node that's no widget,
     /// and `ui.bad_value` for another widget's kind of value, a number that isn't finite or a

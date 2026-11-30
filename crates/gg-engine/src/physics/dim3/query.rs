@@ -13,13 +13,13 @@ use crate::{Entity, World};
 /// A cast through the world's 3D colliders.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cast {
-    /// Where it starts, in the world's space, in `f64` as positions are.
+    /// Where it starts, in the world's space, in `f64` like positions.
     pub from: DVec3,
     /// Which way it goes: any length but 0.
     pub toward: Vec3,
     /// How far it goes, in units: unlimited at `f32::INFINITY`.
     pub max_distance: f32,
-    /// An entity whose colliders it passes through, as a character's own, if any.
+    /// An entity whose colliders it passes through, if any, such as a character's own.
     pub exclude: Option<Entity>,
 }
 
@@ -49,14 +49,16 @@ impl Cast {
         self.toward.try_normalize().filter(|_| goes)
     }
 
-    /// Where this cast meets the plane through `point` whose normal is `normal` (any length but 0),
-    /// ahead of [`from`](Self::from) and within [`max_distance`](Self::max_distance): where a
-    /// cursor's [ray](crate::Context::ray) meets the ground (`DVec3::ZERO`, `Vec3::Y`) or a 2D
-    /// game's z = 0 plane (`DVec3::ZERO`, `Vec3::Z`).
+    /// Where this cast meets the plane through `point` whose normal is `normal` (any length but 0).
     ///
-    /// `None` for a cast that goes nowhere (as [`World::cast_ray`] reads one), one parallel to the
-    /// plane, a plane behind it or beyond its distance, or a `point` or `normal` that isn't finite
-    /// or is 0.
+    /// The meeting is ahead of [`from`](Self::from) and within
+    /// [`max_distance`](Self::max_distance). Use it for where a cursor's
+    /// [ray](crate::Context::ray) meets the ground (`DVec3::ZERO`, `Vec3::Y`) or a 2D game's z = 0
+    /// plane (`DVec3::ZERO`, `Vec3::Z`).
+    ///
+    /// `None` for a cast that goes nowhere (the way [`World::cast_ray`] reads one), one parallel
+    /// to the plane, a plane behind it or beyond its distance, or a `point` or `normal` that isn't
+    /// finite or is 0.
     pub fn meets_plane(&self, point: DVec3, normal: Vec3) -> Option<DVec3> {
         let way = self.way()?;
         let normal = normal.as_dvec3();
@@ -79,23 +81,23 @@ impl Cast {
     }
 }
 
-/// A shape that [`World::cast_shape`] sweeps through the world, unscaled, in the space it's cast
-/// from, like the colliders of the same names.
+/// A shape that [`World::cast_shape`] sweeps through the world, like the colliders of the same
+/// names. It's unscaled, in the space it's cast from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape3D {
     /// A box around its middle, `size` wide, tall and deep.
     Box { size: Vec3 },
     /// A sphere around its middle.
     Sphere { radius: f32 },
-    /// What's within `radius` of a segment along Y through its middle, `height` tall from the
-    /// bottom of its lower cap to the top of its upper. A sphere where `height` is at most twice
-    /// `radius`.
+    /// What's within `radius` of a segment along Y through its middle. It's `height` tall from the
+    /// bottom of its lower cap to the top of its upper. It's a sphere where `height` is at most
+    /// twice `radius`.
     Capsule { height: f32, radius: f32 },
 }
 
 impl Shape3D {
-    /// What `f` gives of the shape as rapier's, with sizes of at least 0, made in place so a
-    /// script's cast allocates nothing.
+    /// What `f` gives of the shape as rapier's, with sizes of at least 0. The shape is made in
+    /// place, so a script's cast allocates nothing.
     fn with<R>(self, f: impl FnOnce(&dyn Shape) -> R) -> R {
         let at_least_0 = |x: f32| f64::from(if x > 0.0 { x } else { 0.0 });
         match self {
@@ -117,7 +119,7 @@ impl Shape3D {
 pub struct Hit3D {
     /// The entity whose collider it was.
     pub entity: Entity,
-    /// Where it hit, in the world's space, in `f64` as positions are.
+    /// Where it hit, in the world's space, in `f64` like positions.
     pub point: DVec3,
     /// The unit vector out of the collider's surface there: none where the cast started inside.
     pub normal: Vec3,
@@ -126,17 +128,18 @@ pub struct Hit3D {
 }
 
 impl World {
-    /// What a ray from `cast.from` toward `cast.toward` hits first of the world's 3D colliders,
-    /// within `cast.max_distance`, skipping sensors, those of `cast.exclude` and those of entities
-    /// gone. Nothing for a world that has never stepped 3D physics, a zero direction, or a
-    /// distance that isn't 0 or more. It sees the colliders as the last step left them, none made
-    /// since; a ray that starts inside one hits it there.
+    /// What a ray from `cast.from` toward `cast.toward` hits first of the world's 3D colliders.
+    ///
+    /// It looks within `cast.max_distance`, skipping sensors, the colliders of `cast.exclude` and
+    /// those of entities gone. It finds nothing for a world that has never stepped 3D physics, a
+    /// zero direction, or a distance that isn't 0 or more. It sees the colliders as the last step
+    /// left them, none made since. A ray that starts inside a collider hits it there.
     pub fn cast_ray(&self, cast: Cast) -> Option<Hit3D> {
         self.ray(cast, false)
     }
 
-    /// As [`cast_ray`](Self::cast_ray), passing through the colliders `cast.from` is inside, as a
-    /// first-person camera is inside its player's.
+    /// Like [`cast_ray`](Self::cast_ray), but passes through the colliders `cast.from` is inside,
+    /// such as a first-person camera inside its player's.
     #[cfg(feature = "dev")]
     pub(crate) fn cast_ray_from_outside(&self, cast: Cast) -> Option<Hit3D> {
         self.ray(cast, true)
@@ -157,9 +160,11 @@ impl World {
     }
 
     /// What `shape`, turned by `rotation` and swept from `cast.from` toward `cast.toward`, hits
-    /// first, as for [`cast_ray`](Self::cast_ray): `point` is where its surface first touches the
-    /// collider's, with the shape at `distance` along the way. A shape that starts inside one
-    /// hits it there.
+    /// first.
+    ///
+    /// It works like [`cast_ray`](Self::cast_ray). `point` is where the shape's surface first
+    /// touches the collider's, with the shape at `distance` along the way. A shape that starts
+    /// inside a collider hits it there.
     pub fn cast_shape(&self, shape: Shape3D, rotation: Quat, cast: Cast) -> Option<Hit3D> {
         let physics = self.resource::<Physics3D>()?;
         let toward = cast.way()?;
@@ -181,8 +186,8 @@ impl World {
 }
 
 impl Physics3D {
-    /// Runs `cast` against the colliders, skipping sensors, `exclude`'s, those of entities gone
-    /// from `world` and those holding the point `inside`, and adds the entity hit.
+    /// Runs `cast` against the colliders and adds the entity hit. It skips sensors, `exclude`'s,
+    /// those of entities gone from `world` and those holding the point `inside`.
     fn cast(
         &self,
         world: &World,
@@ -309,8 +314,8 @@ mod tests {
         assert_eq!((inside.entity, inside.distance), (boxed, 0.0));
     }
 
-    /// A sphere, capsule and box swept down hit the box's top where their lowest points touch it;
-    /// a turned box reaches as its corner does.
+    /// A sphere, capsule and box swept down hit the box's top where their lowest points touch it.
+    /// A turned box reaches as far as its corner does.
     #[test]
     fn shapes_hit_where_their_surfaces_touch() {
         let (world, _, boxed) = stepped();
@@ -352,9 +357,11 @@ mod tests {
         );
     }
 
-    /// A cast finds nothing in a world that never stepped 3D physics, for a zero direction or a NaN
-    /// distance; nor the colliders of an entity gone since the last step, nor those made since,
-    /// as a character's.
+    /// A cast finds nothing in a world that never stepped 3D physics, or for a zero direction or a
+    /// NaN distance.
+    ///
+    /// It doesn't find the colliders of an entity gone since the last step, nor those made since,
+    /// such as a character's.
     #[test]
     fn casts_find_only_what_the_last_step_left() {
         let empty = World::default();

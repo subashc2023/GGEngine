@@ -1,8 +1,13 @@
 //! A game's package: the files under its project's asset root that its runs read, in one file.
-//! `tools/cook` writes it (see its root), and a build without `dev` runs from it. Files are cooked
-//! where the engine would otherwise make something of them as they load (a font's field, a
-//! shader's SPIR-V) or where they draw faster cooked (a compressed texture, a model's optimized
-//! meshes). [`Files`] is where a run reads them: its package or the disk.
+//!
+//! `tools/cook` writes it (see its root), and a build without `dev` runs from it. A file is cooked
+//! in two cases:
+//!
+//! - the engine would otherwise make something of it as it loads (a font's field, a shader's
+//!   SPIR-V);
+//! - it draws faster cooked (a compressed texture, a model's optimized meshes).
+//!
+//! [`Files`] is where a run reads the files: its package or the disk.
 //!
 //! The format, every number little-endian:
 //!
@@ -19,8 +24,8 @@
 //! ```
 //!
 //! Offsets are from the file's start and point nowhere else, so the file could be mapped into
-//! memory and read in place. A run reads it at those offsets instead: mapping a file is unsafe
-//! where another process may change it, and an error reading a mapped page ends the process.
+//! memory and read in place. A run reads the file at those offsets instead. Mapping a file is
+//! unsafe where another process may change it, and an error reading a mapped page ends the process.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -33,8 +38,10 @@ use gg_core::{Error, Result};
 use crate::dirs;
 
 const MAGIC: &[u8; 4] = b"GGPK";
-/// Changes whenever the format, or what an entry of some kind holds (a baked font's layout, a
-/// cooked model's), changes. 6 since the header names the project's relay.
+/// The format's version.
+///
+/// It changes whenever the format changes, or what an entry of some kind holds (a baked font's
+/// layout, a cooked model's). It is 6 since the header names the project's relay.
 const VERSION: u32 = 6;
 const HEADER: usize = 40;
 const ENTRY: usize = 32;
@@ -47,18 +54,21 @@ const ALIGN: u64 = 16;
 pub enum Kind {
     /// The file as it is under the asset root, such as a texture's PNG or a scene's text.
     File,
-    /// A font's file, baked as [`Context::add_font`](crate::Context::add_font) does.
+    /// A font's file, baked like [`Context::add_font`](crate::Context::add_font) does.
     Font,
-    /// A game's shader, compiled to SPIR-V as [`Context::add_shader`](crate::Context::add_shader)
-    /// does.
+    /// A game's shader, compiled to SPIR-V like
+    /// [`Context::add_shader`](crate::Context::add_shader) does.
     Shader,
-    /// A texture's PNG or JPEG compressed to BC7 in KTX2, with the one level
-    /// [`Context::add_texture`](crate::Context::add_texture) gives a texture; see
-    /// [`decode_ktx2`](crate::image::decode_ktx2).
+    /// A texture's PNG or JPEG compressed to BC7 in KTX2.
+    ///
+    /// It has the one level [`Context::add_texture`](crate::Context::add_texture) gives a texture.
+    /// See [`decode_ktx2`](crate::image::decode_ktx2).
     Texture,
-    /// A model's glTF file and the files it names, as
-    /// [`Context::add_model`](crate::Context::add_model) reads them, with optimized meshes, levels
-    /// of detail and compressed images (see gg-engine's `cooked` module).
+    /// A model's glTF file and the files it names, like
+    /// [`Context::add_model`](crate::Context::add_model) reads them.
+    ///
+    /// It holds optimized meshes, levels of detail and compressed images (see gg-engine's `cooked`
+    /// module).
     Model,
 }
 
@@ -84,7 +94,7 @@ impl Kind {
         })
     }
 
-    /// What it is, in words, for errors.
+    /// What the kind is, in words, for errors.
     fn words(self) -> &'static str {
         match self {
             Self::File => "a file",
@@ -105,7 +115,7 @@ struct Entry {
     kind: Kind,
 }
 
-/// A game's package, opened: its table, read whole, and its file, whose data is read on request.
+/// A game's package, opened: its table, read whole, and its file, with data read on request.
 #[derive(Debug)]
 pub(crate) struct Package {
     file: File,
@@ -129,10 +139,10 @@ impl Package {
     /// # Errors
     ///
     /// - `package.unreadable`: the file can't be opened or read.
-    /// - `package.bad`: it isn't a package of this version, or its table doesn't hold together: an
-    ///   entry past the file's end, a path that isn't UTF-8 or isn't inside the asset root on every
-    ///   OS (as [`Writer::add`] refuses), paths out of order or twice, an ID twice, or a kind or
-    ///   codec this engine doesn't know.
+    /// - `package.bad`: the file isn't a package of this version, or its table doesn't hold
+    ///   together. That covers an entry past the file's end, and a path that isn't UTF-8 or isn't
+    ///   inside the asset root on every OS (like [`Writer::add`] refuses). It also covers paths out
+    ///   of order or twice, an ID twice, and a kind or codec this engine doesn't know.
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let unreadable = |error: io::Error| {
             let message = format!("can't read the package {}", path.display());
@@ -145,7 +155,7 @@ impl Package {
             );
             Error::new("package.bad", message)
         };
-        // Before it's opened, since opening a FIFO waits for a writer.
+        // Checked before the file is opened, because opening a FIFO waits for a writer.
         let metadata = std::fs::metadata(path).map_err(unreadable)?;
         if !metadata.is_file() {
             return Err(bad("it isn't a regular file".to_owned()));
@@ -307,12 +317,13 @@ impl Package {
         Ok(bytes)
     }
 
-    /// The [`bytes_digest`](crate::ecs::bytes_digest) of the whole file. A session's hello names
-    /// the run's build by it (see [`Build`](crate::net::Build)), so runs of other packages, whose
-    /// simulations may go otherwise, don't join.
+    /// The [`bytes_digest`](crate::ecs::bytes_digest) of the whole file.
     ///
-    /// Reads the file whole, like the hello's digest of an executable. A package of hundreds of MB,
-    /// which no game's is yet, would need reading and digesting a piece at a time.
+    /// A session's hello names the run's build by it (see [`Build`](crate::net::Build)). So runs of
+    /// other packages don't join, because their simulations may go otherwise.
+    ///
+    /// Reads the file whole, like the hello's digest of an executable. A package of hundreds of MB
+    /// would need reading and digesting a piece at a time. No game's package is that big yet.
     ///
     /// # Errors
     ///
@@ -338,9 +349,10 @@ impl Package {
     }
 }
 
-/// Where a run reads the files under its asset root: the disk, or its game's package, where each is
-/// found by its path from `root` exactly as written, case and all, so a package runs alike
-/// wherever it's copied and on every OS.
+/// Where a run reads the files under its asset root: the disk, or its game's package.
+///
+/// In the package, each file is found by its path from `root` exactly as written, case and all. So
+/// a package runs alike wherever it's copied and on every OS.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Files {
     package: Option<(Arc<Package>, PathBuf)>,
@@ -357,8 +369,9 @@ impl Files {
         self.package.as_ref().map(|(package, _)| &**package)
     }
 
-    /// The paths of the files the package holds, each joined to the root by [`under`], in the order
-    /// of their paths' bytes. None for the disk.
+    /// The paths of the files the package holds, in the order of their paths' bytes.
+    ///
+    /// Each is joined to the root by [`under`]. The disk gives none.
     pub(crate) fn paths(&self) -> Vec<PathBuf> {
         let Some((package, root)) = &self.package else {
             return Vec::new();
@@ -367,14 +380,17 @@ impl Files {
         entries.map(|entry| under(root, &entry.path)).collect()
     }
 
-    /// Reads the first `most` bytes of the file at `path`, like [`dirs::read_file`]: from the
-    /// package, if the run reads one, the file as it is under the asset root.
+    /// Reads the first `most` bytes of the file at `path`, like [`dirs::read_file`].
+    ///
+    /// If the run reads a package, it reads the file from the package, as it is under the asset
+    /// root.
     pub(crate) fn read(&self, path: &Path, most: u64) -> io::Result<Vec<u8>> {
         self.read_as(path, Kind::File, most)
     }
 
-    /// Like [`read`](Self::read), but refuses a file on the disk that a link leads out of
-    /// `folder`, as a model's buffers and images may not leave its folder. A package holds no
+    /// Like [`read`](Self::read), but refuses a file on the disk that a link leads out of `folder`.
+    ///
+    /// This is because a model's buffers and images may not leave its folder. A package holds no
     /// links.
     pub(crate) fn read_within(&self, path: &Path, folder: &Path, most: u64) -> io::Result<Vec<u8>> {
         if self.package.is_none() {
@@ -392,9 +408,10 @@ impl Files {
         self.read(path, most)
     }
 
-    /// Reads the first `most` bytes of what the package holds of `kind` for the file at `path`,
-    /// like [`Package::read`]. Without a package, reads the file from the disk as it is, whatever
-    /// `kind` says.
+    /// Reads the first `most` bytes of what the package holds of `kind` for the file at `path`.
+    ///
+    /// It reads like [`Package::read`]. Without a package, it reads the file from the disk as it
+    /// is, at any `kind`.
     pub(crate) fn read_as(&self, path: &Path, kind: Kind, most: u64) -> io::Result<Vec<u8>> {
         match &self.package {
             None => dirs::read_file(path, most),
@@ -412,9 +429,11 @@ impl Files {
         }
     }
 
-    /// The file at `path`, one file however written, as [`assets::file_of`] resolves it on the
-    /// disk. In the package, that's its path from the root joined to the root, `.` and `..` taken
-    /// away as written. `None` for a path outside the root or one the package hasn't.
+    /// The file at `path`, one file however the path is written.
+    ///
+    /// On the disk, it is the file [`assets::file_of`] resolves. In the package, it is the file's
+    /// path from the root joined to the root, with `.` and `..` taken away as written. `None` for a
+    /// path outside the root or one the package hasn't.
     ///
     /// [`assets::file_of`]: crate::assets::file_of
     pub(crate) fn file_of(&self, path: &Path) -> Option<PathBuf> {
@@ -428,32 +447,36 @@ impl Files {
         }
     }
 
-    /// The path from the asset root of the file at `path`, as the package names entries, if the run
-    /// reads a package and the path is inside the root as written.
+    /// The path from the asset root of the file at `path`, in the form the package names entries.
+    ///
+    /// `None` unless the run reads a package and the path is inside the root as written.
     pub(crate) fn within(&self, path: &Path) -> Option<String> {
         let (_, root) = self.package.as_ref()?;
         within(root, path)
     }
 }
 
-/// Whether `path`, `/` between parts, is inside the directory it's from, as a manifest's check
-/// keeps paths on every OS: no part is empty, `.` or `..`, or holds `:` (a Windows drive's) or `\`
-/// (a separator there).
+/// Whether `path`, `/` between parts, is inside the directory it's from on every OS.
+///
+/// It checks like a manifest's check. No part is empty, `.` or `..`, or holds `:` (a Windows
+/// drive's) or `\` (a separator there).
 pub(crate) fn inside(path: &str) -> bool {
     !(path.split('/')).any(|part| matches!(part, "" | "." | "..") || part.contains([':', '\\']))
 }
 
-/// `path`, relative, `/` between parts, joined to `dir` a part at a time, so separators are the
-/// OS's. `.` gives `dir`, as gg-api joins a manifest's paths.
+/// `path`, relative, `/` between parts, joined to `dir` a part at a time.
+///
+/// So separators are the OS's. `.` gives `dir`, like gg-api joins a manifest's paths.
 pub(crate) fn under(dir: &Path, path: &str) -> PathBuf {
     let parts = path.split('/').filter(|&part| part != ".");
     parts.fold(dir.to_owned(), |under, part| under.join(part))
 }
 
-/// The path from `root` of the file at `path`, as written, `/` between parts, as a package names
-/// its entries. Both are taken as the disk takes them (a relative path from the working
-/// directory), without reading it and with `.` and `..` taken away as written. `None` for a path
-/// outside the root, or the root itself.
+/// The path from `root` of the file at `path`, as written, `/` between parts.
+///
+/// This is how a package names its entries. Both paths are taken like the disk takes them: a
+/// relative path is from the working directory. The disk isn't read, and `.` and `..` are taken
+/// away as written. `None` for a path outside the root, or the root itself.
 pub(crate) fn within(root: &Path, path: &Path) -> Option<String> {
     let (root, path) = (lexical(root)?, lexical(path)?);
     let parts = path.strip_prefix(root).ok()?.components();
@@ -462,14 +485,16 @@ pub(crate) fn within(root: &Path, path: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// `path` made absolute, from the working directory if relative, with `.` and `..` taken away as
-/// written, without reading the disk. `None` if the working directory can't be had.
+/// `path` made absolute without reading the disk.
+///
+/// A relative path is from the working directory. `.` and `..` are taken away as written. `None`
+/// if the working directory can't be had.
 fn lexical(path: &Path) -> Option<PathBuf> {
     let mut lexical = PathBuf::new();
     for component in std::path::absolute(path).ok()?.components() {
         match component {
             Component::CurDir => {}
-            // At the top, `..` is the top, as it is on the disk.
+            // At the top, `..` is the top, like on the disk.
             Component::ParentDir => {
                 lexical.pop();
             }
@@ -515,7 +540,7 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"))
 }
 
-/// A package as `tools/cook` makes it, entry by entry, written whole.
+/// A package like `tools/cook` makes it: built entry by entry, written whole.
 #[derive(Debug, Default)]
 pub struct Writer {
     assets: String,
@@ -526,8 +551,10 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// A package of a project whose asset root is `assets` from its directory, `/` between parts,
-    /// with the start scene `start` (a path likewise) and `relay`, if its manifest has them.
+    /// A package of a project whose asset root is `assets` from its directory, `/` between parts.
+    ///
+    /// It has the start scene `start` (a path in the same form) and `relay`, if the project's
+    /// manifest has them.
     pub fn new(assets: &str, start: Option<&str>, relay: Option<&str>) -> Self {
         Self {
             assets: assets.to_owned(),
@@ -537,14 +564,16 @@ impl Writer {
         }
     }
 
-    /// Adds the entry of `kind` at `path` from the asset root, `/` between parts, holding `data`,
-    /// with ID `id` if it has one.
+    /// Adds the entry of `kind` at `path` from the asset root, `/` between parts, holding `data`.
+    ///
+    /// The entry has ID `id` if it has one.
     ///
     /// # Errors
     ///
-    /// - `package.bad`: the package has `path`; `path` is longer than 65,535 bytes, or isn't inside
-    ///   the asset root on every OS (an empty part, `.` or `..`, or holding `:` or `\`); or another
-    ///   entry has the ID.
+    /// - `package.bad`: the package has `path`.
+    /// - `package.bad`: `path` is longer than 65,535 bytes, or isn't inside the asset root on every
+    ///   OS (an empty part, `.` or `..`, or holding `:` or `\`).
+    /// - `package.bad`: another entry has the ID.
     pub fn add(&mut self, path: &str, id: Option<u64>, kind: Kind, data: Vec<u8>) -> Result<()> {
         let bad = |problem: &str| {
             Error::new(
@@ -571,14 +600,15 @@ impl Writer {
         Ok(())
     }
 
-    /// The package as its file holds it: entries in the order of their paths' bytes, so the same
-    /// entries make the same bytes.
+    /// The package as its file holds it.
+    ///
+    /// Entries are in the order of their paths' bytes, so the same entries make the same bytes.
     ///
     /// # Errors
     ///
     /// - `package.bad`: past 4 GiB of paths or 2³² entries, which the table can't count.
-    // Made whole in memory, as packages are some megabytes: one of gigabytes would want writing as
-    // each entry is cooked.
+    // Made whole in memory, because packages are some megabytes. A package of gigabytes would want
+    // writing as each entry is cooked.
     pub fn bytes(&self) -> Result<Vec<u8>> {
         let too_big = || Error::new("package.bad", "a package's table can't count so many");
         let mut strings = Vec::new();
@@ -661,8 +691,10 @@ mod tests {
         path
     }
 
-    /// What's written reads back: each entry by path and kind, its ID both ways, the asset root,
-    /// the start scene and the relay. The same entries, added in any order, make the same bytes.
+    /// What's written reads back.
+    ///
+    /// That covers each entry by path and kind, its ID both ways, the asset root, the start scene
+    /// and the relay. The same entries, added in any order, make the same bytes.
     #[test]
     fn a_package_reads_back_what_was_written() {
         let relay = Some("relay.example.com:7800");
@@ -720,8 +752,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// A writer refuses a path twice, an ID twice, and paths with empty parts, `.` or `..`, or
-    /// holding `\` or `:`, which Windows reads as a separator and a drive's.
+    /// A writer refuses a path twice, an ID twice, and paths with empty parts, `.` or `..`.
+    ///
+    /// It also refuses paths holding `\` or `:`, because Windows reads them as a separator and a
+    /// drive's.
     #[test]
     fn a_writer_refuses_what_wouldnt_read_back() {
         let mut writer = Writer::new(".", None, None);
@@ -741,9 +775,14 @@ mod tests {
         }
     }
 
-    /// A file that isn't a package, whose table doesn't hold together, whose asset root or start
-    /// scene a manifest couldn't have, or with an entry's path outside the root, is refused with
-    /// `package.bad`. One that isn't there is `package.unreadable`.
+    /// A package that doesn't hold together is refused with `package.bad`.
+    ///
+    /// - A file that isn't a package.
+    /// - A table that doesn't hold together.
+    /// - An asset root or start scene a manifest couldn't have.
+    /// - An entry's path outside the root.
+    ///
+    /// A file that isn't there is `package.unreadable`.
     #[test]
     fn a_package_that_doesnt_hold_together_is_refused() {
         let mut writer = Writer::new("assets", None, None);
@@ -761,7 +800,7 @@ mod tests {
         let mut magic = good.clone();
         magic[0] = b'X';
         cases.push(("magic", magic));
-        // The next version's, and the last's, whose header is shorter.
+        // The next version's, and the last version's, whose header is shorter.
         for number in [VERSION + 1, VERSION - 1] {
             let mut version = good.clone();
             version[4..8].copy_from_slice(&number.to_le_bytes());
@@ -782,8 +821,8 @@ mod tests {
         let mut codec = good.clone();
         codec[HEADER + 31] = 1;
         cases.push(("codec", codec));
-        // The first entry's path, in the string table, up a folder, through Windows' separator, or
-        // to a drive, each still before the second's.
+        // The first entry's path in the string table, made to go up a folder, through Windows'
+        // separator, or to a drive. Each still sorts before the second entry's path.
         let at = (good.windows(5).position(|bytes| bytes == b"a.png")).unwrap();
         for path in [b"../ab", br"a\png", b"a:png"] {
             let mut outside = good.clone();
@@ -812,8 +851,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// A package's files are listed under the root, as layers name them, in path order, each found
-    /// again by its path. The disk lists none.
+    /// A package's files are listed under the root, like layers name them, in path order.
+    ///
+    /// Each is found again by its path. The disk lists none.
     #[test]
     fn a_packages_files_are_listed_under_the_root_in_the_order_of_their_paths() {
         let mut writer = Writer::new(".", Some("scenes/arena.ron"), None);
@@ -833,9 +873,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// A path is found in the package by its path from the root as written, with `.` and `..` taken
-    /// away and a relative path or root taken from the working directory, as on the disk. None
-    /// outside the root is.
+    /// A path is found in the package by its path from the root as written.
+    ///
+    /// `.` and `..` are taken away. A relative path or root is taken from the working directory,
+    /// like on the disk. No path outside the root is found.
     #[test]
     fn paths_are_found_by_their_paths_from_the_root() {
         let root = std::env::temp_dir().join("game");
@@ -851,7 +892,7 @@ mod tests {
             within(&root, &root.join("../game/x.png")).as_deref(),
             Some("x.png")
         );
-        // A relative root, as a project's directory may be, holds the relative paths under it.
+        // A relative root, like a project's directory may be, holds the relative paths under it.
         let relative = Path::new("games/arena");
         assert_eq!(
             within(relative, &relative.join("scenes/arena.ron")).as_deref(),

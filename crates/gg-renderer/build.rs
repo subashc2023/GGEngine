@@ -1,6 +1,7 @@
-//! Compiles `shaders/` to SPIR-V with `slangc`: `SLANGC` if set, else the Vulkan SDK's under
-//! `VULKAN_SDK`, else the first on the path. The crate compiles games' shaders with the same one,
-//! which it gets as `GG_SLANGC`.
+//! Compiles `shaders/` to SPIR-V with `slangc`.
+//!
+//! The `slangc` is `SLANGC` if set, else the Vulkan SDK's under `VULKAN_SDK`, else the first on the
+//! path. The crate gets the same one as `GG_SLANGC` and compiles games' shaders with it.
 
 use std::env;
 use std::path::{self, Path, PathBuf};
@@ -131,24 +132,24 @@ fn main() {
     for shader in SHADERS {
         compile(&slangc, &out, shader, shader, drawing);
     }
-    // The atmosphere's sky, drawn, apart from its tables' compute shaders.
+    // The atmosphere's drawn sky, compiled apart from its tables' compute shaders.
     compile(&slangc, &out, "atmosphere", "atmosphere_sky", drawing);
-    // The masked model shader's cut-out shadows, apart from it, which keeps to games' shaders'
-    // contract of two entry points.
+    // The masked model shader's cut-out shadows, compiled apart from it. So the masked model shader
+    // keeps to games' shaders' contract of two entry points.
     let shadow = &[("vertex_main", "vertex"), ("shadow_main", "fragment")];
     compile(&slangc, &out, "model_masked", "model_masked_shadow", shadow);
-    // The opaque and masked model shaders' meshlets, through vertex shaders or a mesh shader, each
-    // apart, so a device without mesh shaders takes no mesh shader's SPIR-V. The mesh shader alone:
-    // gg-gpu's `GraphicsDesc::mesh` says why.
+    // The opaque and masked model shaders' meshlets, through vertex shaders or a mesh shader. Each
+    // compiles apart, so a device without mesh shaders takes no mesh shader's SPIR-V. The mesh
+    // shader compiles only by itself: gg-gpu's `GraphicsDesc::mesh` says why.
     let meshlets = ("meshlet_vertex_main", "vertex");
     for name in ["model_opaque", "model_masked"] {
         let entries = &[meshlets, ("fragment_main", "fragment")];
         compile(&slangc, &out, name, &format!("{name}_meshlets"), entries);
         let mesh = &[("mesh_main", "mesh")];
         compile(&slangc, &out, name, &format!("{name}_mesh"), mesh);
-        // Their meshlets into the visibility buffer likewise: the mesh shader alone, and its
-        // fragment shader alone too, as it reads its primitive's ID, a capability only devices
-        // drawing through mesh shaders enable.
+        // Their meshlets into the visibility buffer compile the same way, with the mesh shader by
+        // itself. Its fragment shader is by itself too, because it reads its primitive's ID. Only
+        // devices drawing through mesh shaders enable that capability.
         let entries = &[
             ("meshlet_visibility_main", "vertex"),
             ("visibility_main", "fragment"),
@@ -165,9 +166,9 @@ fn main() {
         let fragment = &[("visibility_primitive_main", "fragment")];
         let spirv = format!("{name}_visibility_primitive");
         compile(&slangc, &out, name, &spirv, fragment);
-        // Their normals, for the view's reflections, apart, as the masked one's shadows are: by
-        // index, and by meshlets through vertex shaders. Mesh shader pipelines take the first's
-        // fragment shader.
+        // Their normals, for the view's reflections, compile apart like the masked one's shadows.
+        // There are two: by index, and by meshlets through vertex shaders. Mesh shader pipelines
+        // take the first's fragment shader.
         let normals = &[("vertex_main", "vertex"), ("normal_main", "fragment")];
         compile(&slangc, &out, name, &format!("{name}_normals"), normals);
         let normals = &[meshlets, ("normal_main", "fragment")];
@@ -195,7 +196,7 @@ fn compile(slangc: &Path, out: &Path, shader: &str, spirv: &str, entries: &[(&st
     let mut command = Command::new(slangc);
     command
         .arg(&source)
-        // As `compile` in src/shader/mod.rs compiles games' shaders, which says why.
+        // The same flags `compile` in src/shader/mod.rs uses for games' shaders; it says why.
         .args(["-target", "spirv", "-fvk-use-entrypoint-name"])
         .arg("-O0")
         .arg("-matrix-layout-column-major")
@@ -223,10 +224,11 @@ fn compile(slangc: &Path, out: &Path, shader: &str, spirv: &str, entries: &[(&st
     }
 }
 
-/// Warns if `slangc` isn't the release CI pins, its action's `SLANG`: each release's SPIR-V
-/// differs, so a shader test can pass under one and fail under another, as
-/// `the_model_shaders_load_the_frame_whole` did under 2025.23.2 and 2026.20. Silent where either
-/// release can't be read.
+/// Warns if `slangc` isn't the release CI pins, its action's `SLANG`.
+///
+/// Each release's SPIR-V differs, so a shader test can pass under one and fail under another.
+/// `the_model_shaders_load_the_frame_whole` did so under 2025.23.2 and 2026.20. Silent where
+/// either release can't be read.
 fn check_release(slangc: &Path) {
     const ACTION: &str = "../../.github/actions/slangc/action.yml";
     println!("cargo::rerun-if-changed={ACTION}");
@@ -260,8 +262,10 @@ fn check_release(slangc: &Path) {
     }
 }
 
-/// slangc's path, absolute unless it's a bare name to look up on the path: the build runs in the
-/// crate's directory, and games' shaders compile wherever they run.
+/// Returns slangc's path, absolute unless it's a bare name to look up on the path.
+///
+/// The path is absolute because the build runs in the crate's directory, and games' shaders
+/// compile wherever they run.
 fn slangc() -> PathBuf {
     let found = found();
     if found.components().count() > 1 {

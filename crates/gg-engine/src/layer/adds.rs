@@ -36,15 +36,17 @@ use crate::{Animator, MeshDraw, ModelRoot, PrefabRoot, World};
 use crate::{Model, Prefab, Shape, prefab};
 
 impl Context {
-    /// Compiles the Slang shader at `path` for layers to draw meshes of vertex type `V` with,
-    /// taking parameters of type `P` with each draw, such as a color or texture: `()` for none.
-    /// `name` names it in errors and GPU captures.
+    /// Compiles the Slang shader at `path` for layers to draw meshes of vertex type `V` with.
     ///
-    /// `blend` sets how its color goes over what's drawn before it, such as [`Blend::Alpha`] for
-    /// straight alpha, as PNGs store it, and so depth writes. Every shader draws only where it's
-    /// as near as what's there or nearer. An opaque one writes depth, so what's drawn behind it
-    /// later doesn't show over it. One that blends doesn't, so what's behind shows through. The
-    /// engine checks the contract in [`gg_renderer::Shaders::add`].
+    /// Each draw takes parameters of type `P`, such as a color or texture, or `()` for none.
+    /// `name` names the shader in errors and GPU captures.
+    ///
+    /// `blend` sets how the shader's color goes over what's drawn before it, and so whether it
+    /// writes depth. An example is [`Blend::Alpha`] for straight alpha, which is how PNGs store it.
+    /// Every shader draws only where it's as near as what's there or nearer. An opaque shader
+    /// writes depth, so what's drawn behind it later doesn't show over it. A shader that blends
+    /// doesn't write depth, so what's behind shows through. The engine checks the contract in
+    /// [`gg_renderer::Shaders::add`].
     ///
     /// In a development run that serves the tool API, the shader recompiles as its file or an
     /// include changes, and the next frame draws with it. A change that doesn't compile, or breaks
@@ -98,42 +100,45 @@ impl Context {
         Ok(shader)
     }
 
-    /// Loads the PNG or JPEG file at `path` as a texture for sprites and layers' shaders to sample
-    /// through the handle: a sprite's `texture`, or a field of a shader's parameters. Any PNG
-    /// loads, and any JPEG that's Huffman-coded at 8 bits, sequential or progressive. Colors are
-    /// taken as sRGB-encoded whatever the file's profile or gamma, as glTF requires, and alpha as
-    /// not multiplied in. Shaders sample colors decoded to linear, with coordinates from (0, 0) at
-    /// the top left to (1, 1) at the bottom right. `name` names it in errors and GPU captures.
+    /// Loads the PNG or JPEG file at `path` as a texture for sprites and layers' shaders to sample.
+    ///
+    /// They sample it through the handle: a sprite's `texture`, or a field of a shader's
+    /// parameters. Any PNG loads, and any JPEG that's Huffman-coded at 8 bits, sequential or
+    /// progressive. Colors are treated as sRGB-encoded at any profile or gamma of the file, as glTF
+    /// requires. Alpha is treated as not multiplied in. Shaders sample colors decoded to linear,
+    /// with coordinates from (0, 0) at the top left to (1, 1) at the bottom right. `name` names
+    /// the texture in errors and GPU captures.
     ///
     /// Adding reads the file and its header, which gives the size, and hands out the handle.
-    /// Pixels decode off the main thread and frames stream them to the GPU within their budget;
-    /// until then the texture samples white (see [`streaming`](Self::streaming)). A file whose
-    /// header reads but whose pixels don't decode loads anyway, warns `engine.bad_texture` as it
-    /// decodes, and samples white. A run from a game's package reads the cooker's BC7 compression.
+    /// Pixels decode off the main thread, and frames stream them to the GPU within their budget.
+    /// Until then the texture samples white (see [`streaming`](Self::streaming)). A file whose
+    /// header reads but whose pixels don't decode loads anyway: it warns `engine.bad_texture` as
+    /// it decodes, and samples white. A run from a game's package reads the cooker's BC7
+    /// compression.
     ///
-    /// In a development run that serves the tool API, the texture takes its file's image again at
-    /// any size as the file changes, once frames have streamed it (hot_reload.rs). A file that
+    /// In a development run that serves the tool API, the texture takes its file's image again as
+    /// the file changes, at any size, once frames have streamed it (hot_reload.rs). A file that
     /// doesn't decode warns, and the texture keeps drawing as before. A test's context,
-    /// [`Context::seeded`], decodes on the calling thread as it adds, warning at once. The add
-    /// logs `asset.texture_loaded` and the decode `asset.texture_decoded`, each at debug level
-    /// with its duration.
+    /// [`Context::seeded`], decodes on the calling thread as it adds, and warns at once. The add
+    /// logs `asset.texture_loaded` and the decode logs `asset.texture_decoded`, each at debug
+    /// level with its duration.
     ///
     /// A file added again, by any form of its path, gives the first texture without loading again
     /// (`assets::file_of` resolves it). So does an asset's file renamed or moved since, by its ID.
     /// `name` is then unused, and the texture keeps its first path. After
     /// [`remove_texture`](Self::remove_texture) the file loads anew. Scenes, snapshots, recordings
-    /// and the tool API name it by its asset ID where its file has one (ARCHITECTURE.md's Project
-    /// state), else by that path.
+    /// and the tool API name the texture by its asset ID where its file has one (ARCHITECTURE.md's
+    /// Project state), else by that path.
     ///
     /// # Errors
     ///
     /// - `engine.bad_texture` if the file can't be read, isn't a regular file, is over 1 GiB, isn't
     ///   a PNG or JPEG as far as its header shows, or has a side over 8,192 pixels, the most every
     ///   Vulkan 1.4 device takes.
-    /// - `renderer.too_many_textures` past the 61,440 a renderer holds, the engine's white one
-    ///   among them.
+    /// - `renderer.too_many_textures` past the 61,440 textures a renderer holds, the engine's white
+    ///   one among them.
     pub fn add_texture(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Texture> {
-        // `ping` says so, so `gg run` gives the load longer than a hang.
+        // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
         let path = path.as_ref();
@@ -167,11 +172,12 @@ impl Context {
         Ok(texture)
     }
 
-    /// Loads the PNG or JPEG file at `path` as a sprite sheet: a texture, loaded like
-    /// [`add_texture`](Self::add_texture)'s, cut into cells `cell` pixels across and down, packed
-    /// edge to edge from its top left, for [`SpriteSheet::sprite`] to draw. A file added before,
+    /// Loads the PNG or JPEG file at `path` as a sprite sheet, for [`SpriteSheet::sprite`] to draw.
+    ///
+    /// A sheet is a texture, loaded like [`add_texture`](Self::add_texture)'s, cut into cells
+    /// `cell` pixels across and down, packed edge to edge from its top left. A file added before,
     /// as a texture or sheet, isn't loaded again: its texture is cut into these cells. The
-    /// texture reloads like `add_texture`'s, but only at its size, where its sprites have its
+    /// texture reloads like `add_texture`'s, but only at its size, because its sprites have its
     /// cells. [`remove_texture`](Self::remove_texture) removes `sheet.texture`.
     ///
     /// Fails like `add_texture`, and with `engine.bad_sprite_sheet` if a side of `cell` is 0
@@ -222,8 +228,9 @@ impl Context {
         Ok(sheet)
     }
 
-    /// What's still on its way to the GPU (see [`Loading`]). A loading screen shows until it's
-    /// empty, as a test runs frames until it is.
+    /// What's still on its way to the GPU (see [`Loading`]).
+    ///
+    /// A loading screen shows until it's empty, like a test runs frames until it's empty.
     pub fn streaming(&self) -> Loading {
         Loading {
             decoding: self.loader.pending(),
@@ -231,9 +238,11 @@ impl Context {
         }
     }
 
-    /// When the engine started, the first time it's asked once the layers have attached and
-    /// [`streaming`](Self::streaming) is empty. The run then logs `engine.loaded`. `None` before
-    /// and after, and in a test's or replay's context.
+    /// When the engine started, given only the first time it's asked once loading is done.
+    ///
+    /// Loading is done once the layers have attached and [`streaming`](Self::streaming) is empty.
+    /// The run then logs `engine.loaded`. Returns `None` before and after, and in a test's or
+    /// replay's context.
     pub(crate) fn take_loaded(&mut self) -> Option<Instant> {
         if self.load_started.is_none() || !self.attached || !self.streaming().is_empty() {
             return None;
@@ -242,9 +251,10 @@ impl Context {
     }
 
     /// Adds a mesh for layers to draw: triangles, three of `indices` each, indexing `vertices`.
+    ///
     /// A vertex is any `#[repr(C)]` type without padding that derives bytemuck's `NoUninit`.
-    /// `name` names the mesh in errors and GPU captures. Frames stream it to the GPU within their
-    /// budget, and draws of it draw nothing until it's there.
+    /// `name` names the mesh in errors and GPU captures. Frames stream the mesh to the GPU within
+    /// their budget, and draws of it draw nothing until it's there.
     ///
     /// Fails with `renderer.bad_mesh` if it has no triangles, indices left over from whole
     /// triangles, or an index past its vertices.
@@ -259,36 +269,42 @@ impl Context {
         Ok(mesh)
     }
 
-    /// Loads the glTF 2.0 model at `path`, a `.gltf` or `.glb` file, and the files it names: what
-    /// its default scene draws, `scene` or else the first. [`Model::spawn`] places it in worlds as
-    /// entities, as does a [`ModelRoot`] naming it, as scenes do by its name. `name` names it in
-    /// errors and GPU captures.
+    /// Loads the glTF 2.0 model at `path`, a `.gltf` or `.glb` file, and the files it names.
+    ///
+    /// The model is what its default scene draws: `scene`, or else the first scene.
+    /// [`Model::spawn`] places it in worlds as entities. So does a [`ModelRoot`] naming it, and so
+    /// do scenes, by its name. `name` names the model in errors and GPU captures.
     ///
     /// Its meshes and images are added once, like [`add_mesh`](Self::add_mesh) and
     /// [`add_texture`](Self::add_texture). Each image is read as far as its header, then decoded
-    /// off the main thread with its mip levels, so one whose pixels don't decode warns and samples
-    /// white. Each draws once frames have streamed it. The add logs `asset.model_loaded` with its
-    /// duration and the meshes and images it added.
+    /// off the main thread with its mip levels. So an image whose pixels don't decode warns and
+    /// samples white. Each mesh and image draws once frames have streamed it. The add logs
+    /// `asset.model_loaded` with its duration and the meshes and images it added.
     ///
-    /// A run from a game's package reads the model as cooked (cooked.rs): meshes optimized, with
-    /// levels of detail each draw picks by its size on screen, and images compressed with their
-    /// levels (BC7 of colors or values, BC5 of normal maps, DDS blocks as they are).
+    /// A run from a game's package reads the model as cooked (cooked.rs):
     ///
-    /// A file added again gives the first model until [`remove_model`](Self::remove_model). It's
-    /// named by its asset ID where its file has one, else by its path, like a texture, and its
-    /// images by its name and their places in it, such as `5f3c9a1e07b2d846#0` or
-    /// `assets/truck.glb#0`. In a development run that serves the tool API, it takes what its
-    /// files hold again as they change (hot_reload.rs): meshes and images, and, unless the run is
-    /// recorded, in a lockstep session or follows another, nodes and materials, which its roots'
-    /// nodes take.
+    /// - meshes optimized, with levels of detail that each draw picks by its size on screen;
+    /// - images compressed with their levels: BC7 of colors or values, BC5 of normal maps, and DDS
+    ///   blocks as they are.
+    ///
+    /// A file added again gives the first model until [`remove_model`](Self::remove_model). The
+    /// model is named by its asset ID where its file has one, else by its path, like a texture.
+    /// Its images are named by the model's name and their places in it, such as
+    /// `5f3c9a1e07b2d846#0` or `assets/truck.glb#0`.
+    ///
+    /// In a development run that serves the tool API, the model takes what its files hold again
+    /// as they change (hot_reload.rs). It always takes meshes and images. It also takes nodes and
+    /// materials, which its roots' nodes take, unless the run is recorded, in a lockstep session
+    /// or follows another.
     ///
     /// # What it reads
     ///
     /// - Each node's transform (a matrix, or translation, rotation and scale) and its
     ///   KHR_lights_punctual light, which becomes a [`Light`] on the node's entity.
     /// - Each primitive's positions, normals, tangents, the texture coordinates its material's
-    ///   textures name, COLOR_0 (floats or normalized integers) and 8, 16 or 32-bit indices. No
-    ///   normals draws flat; a lit normal map without tangents takes MikkTSpace's.
+    ///   textures name, COLOR_0 (floats or normalized integers) and 8, 16 or 32-bit indices. A
+    ///   primitive without normals draws flat. A lit normal map without tangents takes
+    ///   MikkTSpace's tangents.
     /// - Each material's glTF metallic-roughness (ARCHITECTURE.md's Rendering), or
     ///   KHR_materials_pbrSpecularGlossiness in its place; normal map and scale; occlusion map and
     ///   strength; emissive factor times KHR_materials_emissive_strength, and its texture; each
@@ -299,8 +315,8 @@ impl Context {
     ///   or in buffer views: PNGs or JPEGs like `add_texture`'s, or BC7 DDS files with one level
     ///   or their full chain, named by a texture's MSFT_texture_dds in place of its source.
     ///   Formats are told apart by their bytes, not the declared types.
-    /// - Skins, moving skinned primitives' vertices by their first four joints (JOINTS_0,
-    ///   WEIGHTS_0), joints being nodes in the scene. Animations: clips of linear, stepped or
+    /// - Skins, which move skinned primitives' vertices by their first four joints (JOINTS_0,
+    ///   WEIGHTS_0). Joints are nodes in the scene. Animations: clips of linear, stepped or
     ///   cubic-spline translations, rotations and scales, played by an [`Animator`] on a root.
     ///
     /// # What it ignores
@@ -308,15 +324,15 @@ impl Context {
     /// It logs these at info level as `engine.model_ignored`, and the model draws as at rest:
     ///
     /// - cameras, animation channels of morph weights or of nodes outside the scene, JOINTS_1 and
-    ///   WEIGHTS_1, and extensions the model uses without requiring but this doesn't read;
+    ///   WEIGHTS_1, and extensions that the model uses without requiring and this doesn't read;
     /// - a material's texture that reads other texture coordinates than its others, or whose image
     ///   another texture samples as what it doesn't, as data where it samples colors;
     /// - a primitive's TANGENT with non-finite numbers, which glTF forbids: it draws without
     ///   tangents.
     ///
-    /// It ignores without a word: minification filters (it samples trilinearly and anisotropically
-    /// unless a texture magnifies to the nearest texel), morph targets while their weights are 0,
-    /// the other scenes, and whatever the scene doesn't reach.
+    /// It ignores these without a log: minification filters, morph targets while their weights are
+    /// 0, the other scenes, and anything the scene doesn't reach. It samples trilinearly and
+    /// anisotropically, unless a texture magnifies to the nearest texel.
     ///
     /// # Errors
     ///
@@ -325,7 +341,7 @@ impl Context {
     /// - `engine.unsupported_model` for glTF the engine doesn't draw: glTF 1, no scene, primitives
     ///   that aren't triangle lists, sparse accessors, accessors without a buffer view, morph
     ///   weights other than 0, a sampler that wraps across and down differently, a texture without
-    ///   an image, a required extension but KHR_materials_unlit, KHR_lights_punctual,
+    ///   an image, a required extension except KHR_materials_unlit, KHR_lights_punctual,
     ///   KHR_materials_emissive_strength, KHR_materials_pbrSpecularGlossiness and
     ///   MSFT_texture_dds, or over 8 GiB to read (buffers, images as read and as decoded, vertices
     ///   and nodes).
@@ -337,11 +353,11 @@ impl Context {
     ///   doesn't allow; a URI that's neither a data URI nor a relative path, or has a `..`; an
     ///   image that isn't a PNG, JPEG or BC7 DDS as far as its header; integers written as floats,
     ///   such as `1.0`, though glTF allows them; positions that span more than the packed vertices
-    ///   reach with an f32, as -f32::MAX beside 0 do.
+    ///   reach with an f32, like -f32::MAX beside 0.
     /// - `renderer.too_many_textures` if the renderer hasn't room for its images.
     pub fn add_model(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Model> {
         let zone = gg_core::zone!();
-        // `ping` says so, so `gg run` gives the load longer than a hang.
+        // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
         let path = path.as_ref();
@@ -357,7 +373,7 @@ impl Context {
             }
             None => {
                 let started = Instant::now();
-                // As a cell's preparing read it on a thread, if it did.
+                // The read a cell's preparing did on a thread, if it did one.
                 let read = self.cells.preparing.models.remove(path);
                 let read = read.unwrap_or_else(|| ModelRead::now(name, path, &self.files));
                 #[cfg(feature = "dev")]
@@ -381,7 +397,7 @@ impl Context {
                 let added = model::add(name, path, imported, stores, &mut self.loader);
                 let (nodes, made) = added?;
                 let id = self.texture_name(&named, path, file.as_deref(), None);
-                // Each named by the model's ID, or path, and its order in the model.
+                // Each image is named by the model's ID, or path, and its order in the model.
                 let images: Vec<_> = (made.images.iter().enumerate())
                     .map(|(i, &(image, _))| {
                         let at = Some(i);
@@ -419,9 +435,12 @@ impl Context {
         Ok(model)
     }
 
-    /// The model of built-in `shape`, added the first time it's asked for and given again after,
-    /// as [`add_model`](Self::add_model) gives a file's. Text names it by [`Shape::name`], as
-    /// `gg:cube`, which loads it alike. Once [removed](Self::remove_model), it's added anew.
+    /// The model of built-in `shape`.
+    ///
+    /// It's added the first time it's asked for and given again after, like
+    /// [`add_model`](Self::add_model) gives a file's. Text names it by [`Shape::name`], such as
+    /// `gg:cube`, and that name loads it the same way. Once [removed](Self::remove_model), it's
+    /// added anew.
     pub fn shape(&mut self, shape: Shape) -> Model {
         let name = shape.name();
         let model = match self.assets.live_model(name) {
@@ -438,7 +457,7 @@ impl Context {
                 let added = model::add(name, path, imported, stores, &mut self.loader);
                 // It has no image to find room for, and its mesh packs.
                 let (nodes, made) = added.expect("a shape adds");
-                // No file, so no ID: its name is its path.
+                // A shape has no file, so no ID: its name is its path.
                 let model =
                     self.add_assets(|assets| assets.add_model(name.into(), name.into(), nodes));
                 self.loaded.made.push(made);
@@ -450,24 +469,28 @@ impl Context {
     }
 
     /// Removes `texture`, a texture or a sprite sheet's (`sheet.texture`) that a layer added or
-    /// text named, as a game does with what it draws no more, such as a left level's. The GPU lets
-    /// go of its image once the frames and copies that may use it have finished, and what of it
-    /// was still decoding or streaming is dropped. From the frame that takes the removal on, what
-    /// samples it samples white. Its handle is never given out again, so a stale one in the world
-    /// or a snapshot never samples another texture. A development run watches its file no more.
-    /// Removing one removed already does nothing.
+    /// text named.
     ///
-    /// The simulation reads nothing that changes: the texture keeps its name and path, which the
+    /// A game removes what it draws no more, such as a left level's textures. The GPU lets go of
+    /// the texture's image once the frames and copies that may use it have finished. Any of it
+    /// still decoding or streaming is dropped. From the frame that takes the removal on, anything
+    /// sampling the texture samples white. Its handle is never given out again, so a stale handle
+    /// in the world or a snapshot never samples another texture. A development run stops watching
+    /// its file. Removing a texture removed already does nothing.
+    ///
+    /// The simulation reads nothing that changes. The texture keeps its name and path, which the
     /// world's hash, scenes and snapshots read, and its names still find it. The world's sprites
-    /// keep it, scene text a tick loads finds it, and a world hashes alike whenever a layer
-    /// removed it. But what loads a texture by name or file (a layer's add, a scene the tool API
-    /// or a scene file loads, a recorded or lockstep peer's command or edit, a restore) takes it
-    /// for none and loads the file anew, as another texture, which its names find from then on.
+    /// keep it, scene text a tick loads finds it, and a world hashes the same no matter when a layer
+    /// removed it. But anything that loads a texture by name or file treats a removed texture as
+    /// none, and loads the file anew as another texture. Its names find that texture from then on.
+    /// Such loaders are a layer's add, a scene the tool API or a scene file loads, a recorded or
+    /// lockstep peer's command or edit, and a restore.
     ///
     /// # Panics
     ///
-    /// If `texture` is the engine's white texture or a font's field, which aren't removed; a
-    /// model's image, which goes with its [model](Self::remove_model); or another context's.
+    /// - If `texture` is the engine's white texture or a font's field, which aren't removed.
+    /// - If `texture` is a model's image, which goes with its [model](Self::remove_model).
+    /// - If `texture` is another context's.
     pub fn remove_texture(&mut self, texture: Texture) {
         if let Some(why) = self.unremovable(texture) {
             panic!("texture {} {why}", texture.index());
@@ -475,16 +498,18 @@ impl Context {
         self.drop_texture(texture, true);
     }
 
-    /// Removes `mesh`, which a layer added, like [`remove_texture`](Self::remove_texture): the GPU
-    /// lets go of its buffers once the frames and copies that may use them have finished, and every
-    /// draw of it draws nothing from the frame that takes the removal on. Its handle is never
-    /// given out again. The simulation reads nothing of it: the world's hash reads nothing of a
-    /// [`MeshDraw`]. Removing one removed already does nothing.
+    /// Removes `mesh`, which a layer added, like [`remove_texture`](Self::remove_texture).
+    ///
+    /// The GPU lets go of the mesh's buffers once the frames and copies that may use them have
+    /// finished. Every draw of the mesh draws nothing from the frame that takes the removal on.
+    /// Its handle is never given out again. The simulation reads nothing of it, because the
+    /// world's hash reads nothing of a [`MeshDraw`]. Removing a mesh removed already does nothing.
     ///
     /// # Panics
     ///
-    /// If `mesh` is the engine's quad, which sprites, circles, lines and text are drawn on; a
-    /// model's, which goes with its [model](Self::remove_model); or another context's.
+    /// - If `mesh` is the engine's quad, which sprites, circles, lines and text are drawn on.
+    /// - If `mesh` is a model's, which goes with its [model](Self::remove_model).
+    /// - If `mesh` is another context's.
     pub fn remove_mesh<V>(&mut self, mesh: Mesh<V>) {
         if let Some(why) = self.unremovable_mesh(mesh.index()) {
             panic!("mesh {} {why}", mesh.index());
@@ -492,17 +517,19 @@ impl Context {
         self.drop_mesh(mesh.index());
     }
 
-    /// Removes `model`, which a layer added or text named, and its meshes and images with it, like
-    /// [`remove_mesh`](Self::remove_mesh) and [`remove_texture`](Self::remove_texture): what draws
-    /// them draws nothing, or samples white, from the frame that takes the removal on. A
-    /// development run watches its files no more. It keeps its name, path and nodes, so a root
-    /// naming it spawns what it did, whenever it was removed, of draws that draw nothing. What
-    /// loads it by name or file loads it anew, as another model, as for a texture. Removing one
-    /// removed already does nothing.
+    /// Removes `model`, which a layer added or text named, and its meshes and images with it.
+    ///
+    /// The meshes and images go like [`remove_mesh`](Self::remove_mesh) and
+    /// [`remove_texture`](Self::remove_texture). From the frame that takes the removal on, what
+    /// draws them draws nothing, or samples white. A development run stops watching the model's
+    /// files. The model keeps its name, path and nodes. So a root naming it spawns what it did,
+    /// at any time it was removed, as draws that draw nothing. Anything that loads the model by
+    /// name or file loads it anew, as another model, like for a texture. Removing a model removed
+    /// already does nothing.
     ///
     /// # Panics
     ///
-    /// If `model` is another context's.
+    /// - If `model` is another context's.
     pub fn remove_model(&mut self, model: Model) {
         let Some(made) = self.loaded.made.get(model.index()) else {
             panic!("model {} is another context's", model.index());
@@ -565,8 +592,10 @@ impl Context {
     }
 
     /// Removes `texture` unless it's removed already (see
-    /// [`remove_texture`](Self::remove_texture)). If `noted`, notes it among what the layers
-    /// added, by index and path; a model's image goes with its model's note.
+    /// [`remove_texture`](Self::remove_texture)).
+    ///
+    /// If `noted`, notes the removal among what the layers added, by index and path. A model's
+    /// image goes with its model's note.
     pub(super) fn drop_texture(&mut self, texture: Texture, noted: bool) {
         if self.assets.removed(texture) {
             return;
@@ -600,32 +629,33 @@ impl Context {
         }
     }
 
-    /// Loads the TrueType or OpenType font at `path`, a `.ttf` or `.otf` file, for
-    /// [`draw_text`](Self::draw_text) to draw text in, through the handle. Loading bakes its
-    /// field: a data texture of multi-channel signed distance fields, one for each glyph of the
-    /// characters Windows-1252 prints that the font has, and for its `.notdef`, which draws for
-    /// characters the font or field lacks except whitespace and control characters. The outlines
-    /// are the default instance's (a variable font's at its axes' defaults), unhinted, since the
-    /// field draws at any size.
+    /// Loads the TrueType or OpenType font at `path`, a `.ttf` or `.otf` file, to draw text in.
+    ///
+    /// [`draw_text`](Self::draw_text) draws text in the font through the handle. Loading bakes the
+    /// font's field: a data texture of multi-channel signed distance fields. The field has one for
+    /// each glyph of the characters Windows-1252 prints that the font has, and one for its
+    /// `.notdef`. The `.notdef` draws for characters the font or field lacks, except whitespace
+    /// and control characters. The outlines are the default instance's (a variable font's at its
+    /// axes' defaults). They're unhinted, because the field draws at any size.
     ///
     /// `name` names the font in errors and its field in GPU captures, as `<name> field`. Frames
-    /// stream the field to the GPU, and text draws nothing until it's there, as glyphs bake and
-    /// the field grows. The add logs `asset.font_loaded` with its duration.
+    /// stream the field to the GPU, and text draws nothing until it's there. The field grows as
+    /// glyphs bake. The add logs `asset.font_loaded` with its duration.
     ///
-    /// A file added again, by any form of its path, gives the first font without baking again, as
+    /// A file added again, by any form of its path, gives the first font without baking again. So
     /// does an asset's file renamed or moved since, by its ID. Scenes, snapshots, recordings and
-    /// the tool API name it by its asset ID where its file has one, else by its path, like a
-    /// texture. In a development run that serves the tool API, it bakes again off the main thread
-    /// as its file changes.
+    /// the tool API name the font by its asset ID where its file has one, else by its path, like a
+    /// texture. In a development run that serves the tool API, the font bakes again off the main
+    /// thread as its file changes.
     ///
     /// # Errors
     ///
     /// - `engine.bad_font` if the file can't be read, isn't a regular file, is over 256 MiB, isn't
     ///   a TrueType or OpenType font with outlines (a bitmap-only font isn't), or has glyphs that
-    ///   don't fit a field of 8,192 texels square, alone or together.
+    ///   don't fit a field of 8,192 texels square, singly or together.
     /// - `renderer.too_many_textures` if the renderer hasn't room for its field.
     pub fn add_font(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Font> {
-        // `ping` says so, so `gg run` gives the load longer than a hang.
+        // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
         let path = path.as_ref();
@@ -675,25 +705,26 @@ impl Context {
         Ok(font)
     }
 
-    /// Loads the prefab at `path`, a `.prefab` file holding a scene of one subtree, as
-    /// [`World::save_scene`] saves one, for [`Prefab::spawn`] and the [`PrefabRoot`]s naming it to
-    /// spawn instances of, through the handle. `name` names it in errors. A file added again, by
-    /// any form of its path, gives the first prefab, as does an asset's file renamed or moved
-    /// since, by its ID. It's named by its asset ID where its file has one, else by its path, like
-    /// a texture.
+    /// Loads the prefab at `path`, a `.prefab` file holding a scene of one subtree.
     ///
-    /// Its text is read as it loads, and the textures, models, fonts and prefabs it names that none
-    /// loaded has load after it, like a scene's. Its components are made as instances spawn, of
-    /// the types the world has registered, so a text that doesn't load is refused then. The load
-    /// logs `asset.prefab_loaded` with its duration, those loads among it. In a development run
-    /// that serves the tool API, it's read again as its file changes and every instance takes
-    /// what changed (see [`PrefabRoot`]), unless the run is recorded, in a lockstep session or
-    /// follows another.
+    /// The file is a scene like [`World::save_scene`] saves. [`Prefab::spawn`] and the
+    /// [`PrefabRoot`]s naming the prefab spawn instances of it, through the handle. `name` names
+    /// it in errors. A file added again, by any form of its path, gives the first prefab. So does
+    /// an asset's file renamed or moved since, by its ID. The prefab is named by its asset ID where
+    /// its file has one, else by its path, like a texture.
+    ///
+    /// Its text is read as it loads. The textures, models, fonts and prefabs it names that aren't
+    /// loaded yet load after it, like a scene's. Its components are made as instances spawn, of the
+    /// types the world has registered, so a text that doesn't load is refused then. The load logs
+    /// `asset.prefab_loaded` with its duration, those loads included. In a development run that
+    /// serves the tool API, the prefab is read again as its file changes, and every instance takes
+    /// what changed (see [`PrefabRoot`]). That doesn't happen if the run is recorded, in a lockstep
+    /// session or follows another.
     ///
     /// Fails with `engine.bad_prefab` if the file can't be read, isn't a regular file, is over
     /// 16 MiB, isn't UTF-8, or isn't a scene's RON as far as its syntax and entity IDs go.
     pub fn add_prefab(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Prefab> {
-        // `ping` says so, so `gg run` gives the load longer than a hang.
+        // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
         let path = path.as_ref();
@@ -721,8 +752,8 @@ impl Context {
                     self.loaded.prefabs.insert(file, prefab);
                 }
                 self.added("prefab", &named);
-                // What its text names, as a scene's load loads it, after it, so that a restored
-                // run loads them in the same order; a text that doesn't load is refused as its
+                // Loads what its text names after it, like a scene's load, so that a restored
+                // run loads them in the same order. A text that doesn't load is refused as its
                 // instances spawn.
                 let _ = self.load_scene_assets(&text);
                 info!(
@@ -739,18 +770,25 @@ impl Context {
     }
 
     /// Loads the UI at `path`, a `.ui` file holding a tree of named nodes (ARCHITECTURE.md's
-    /// Events and layers), or the UI file under the asset root whose asset ID `path` is, as text
-    /// names one. Adds a [`GameUi`] of it for the layer to drive through the handle, with its own
-    /// focus and what code sets of its nodes, apart from any other UI of the file, which is read
-    /// once, by any form of its path. `name` names it in errors, the log and the tool API's `ui`.
-    /// The file is named by its asset ID where it has one, else by its path, like a texture's.
+    /// Events and layers).
+    ///
+    /// `path` may also be an asset ID, as text names a UI: the UI file under the asset root with
+    /// that ID loads. Adds a [`GameUi`] of the file for the layer to drive through the handle. The
+    /// `GameUi` has its own focus and its own values that code sets of its nodes, apart from any
+    /// other UI of the file. The file is read once, by any form of its path. `name` names the UI
+    /// in errors, the log and the tool API's `ui`. The file is named by its asset ID where it has
+    /// one, else by its path, like a texture's.
     ///
     /// The fonts and textures its nodes name, by ID or path, load with it, like a scene's. The
-    /// load logs `asset.ui_loaded` with its duration, theirs among it. In a development run that
-    /// serves the tool API, the file is read again as it changes: every UI of it takes its nodes,
-    /// each node keeps what code set of it by name, the focus stays on the button of its name, and
-    /// it logs `UI reloaded`. A change that doesn't read warns with its code, the UI staying as it
-    /// was.
+    /// load logs `asset.ui_loaded` with its duration, their loads included. In a development run
+    /// that serves the tool API, the file is read again as it changes:
+    ///
+    /// - every UI of the file takes its nodes;
+    /// - each node keeps what code set of it, by name;
+    /// - the focus stays on the button of its name;
+    /// - the reload logs `UI reloaded`.
+    ///
+    /// A change that doesn't read warns with its code, and the UI stays as it was.
     ///
     /// # Errors
     ///
@@ -759,20 +797,20 @@ impl Context {
     /// - `ui.syntax`, `ui.bad_name`, `ui.duplicate_name`, `ui.bad_field`, `ui.unnamed_button`,
     ///   `ui.bad_value` or `ui.no_node` for a file that isn't a UI's (`game_ui::file::parse`),
     ///   with the line and column where it's refused.
-    /// - As finding an ID's file fails, such as `asset.unknown_id`.
+    /// - The error of finding an ID's file, such as `asset.unknown_id`, if that fails.
     /// - `asset.no_font` or `asset.no_texture` for a font or texture it names that doesn't load,
     ///   saying why.
-    /// - `renderer.too_many_textures` if the renderer hasn't room for the texture rounded corners
-    ///   are cut from, which the first UI adds.
+    /// - `renderer.too_many_textures` if the renderer hasn't room for the texture that rounded
+    ///   corners are cut from. The first UI adds that texture.
     pub fn add_ui(&mut self, name: &str, path: impl AsRef<Path>) -> Result<GameUi> {
-        // `ping` says so, so `gg run` gives the load longer than a hang.
+        // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
         let path = path.as_ref();
         let path = match path.to_str().filter(|given| assets::is_id(given)) {
             Some(id) => {
-                // A run that follows another loads a UI of its own, which names no asset of the
-                // world's, by its ID as its own database has it.
+                // A run that follows another loads a UI of its own by its ID, as the run's own
+                // database has it. The UI names no asset of the world's.
                 let at = self.asset_path(id, "UI", true)?;
                 self.named_file(id, &at)?
             }
@@ -812,9 +850,12 @@ impl Context {
         Ok(self.uis.add(found, name))
     }
 
-    /// Loads each font and texture the nodes of `document`, a UI's, name that none loaded has,
-    /// like [`load_named`](Self::load_named) for a scene. Gives each node what it names, and an
-    /// image its texture's size, where a layer's add or a scene loaded it from its file.
+    /// Loads each font and texture that the nodes of `document`, a UI's, name and that isn't
+    /// loaded yet.
+    ///
+    /// It loads them like [`load_named`](Self::load_named) does for a scene. Gives each node what
+    /// it names. Gives an image its texture's size, where a layer's add or a scene loaded the
+    /// texture from its file.
     ///
     /// Fails with `asset.no_font` or `asset.no_texture` for one that doesn't load, saying why.
     pub(super) fn load_ui_assets(&mut self, document: &mut game_ui::Document) -> Result<()> {
@@ -859,8 +900,10 @@ impl Context {
         Ok(())
     }
 
-    /// Records that a layer added an asset of `kind`, described by `what`: its name, and the types
-    /// a mesh's, shader's or model's draws hold the bytes of. [`Assets`] keeps it.
+    /// Records that a layer added an asset of `kind`, described by `what`.
+    ///
+    /// `what` is the asset's name, and for a mesh, shader or model, the types its draws hold the
+    /// bytes of. [`Assets`] keeps the record.
     pub(super) fn added(&mut self, kind: &str, what: &str) {
         let (meshes, shaders) = (self.meshes.count(), self.shaders.count());
         let added = format!("{kind} {meshes} {shaders} {} {what}", self.textures.count());
@@ -868,22 +911,26 @@ impl Context {
     }
 
     /// Notes `line` among what the layers added and removed, after
-    /// [`note_engine`](Self::note_engine)'s notes. Every note goes through here but the engine's
-    /// that [`load_restored`](Self::load_restored) takes again.
+    /// [`note_engine`](Self::note_engine)'s notes.
+    ///
+    /// Every note goes through here, except the engine's notes that
+    /// [`load_restored`](Self::load_restored) takes again.
     fn note(&mut self, line: String) {
         self.note_engine();
         self.add_assets(|assets| assets.note(line));
     }
 
-    /// Notes each shader and mesh the engine added when first asked for that no note names yet, as
-    /// `engine shader 5 text`: shaders, then meshes, each in the order added. Each shifted the
-    /// indices of what was added after it, which a restored run's frames don't, so that run adds
-    /// it again at its note ([`load_restored`](Self::load_restored)).
+    /// Notes each shader and mesh that the engine added when first asked for and no note names yet.
+    ///
+    /// A note reads like `engine shader 5 text`. Shaders come first, then meshes, each in the order
+    /// added. Each one shifted the indices of what was added after it. A restored run's frames
+    /// don't shift them, so that run adds each one again at its note
+    /// ([`load_restored`](Self::load_restored)).
     fn note_engine(&mut self) {
         let added = self.assets.added();
-        // Only this and `load_restored` note the engine's, once each and at its index, so a count
-        // tells whether any is new. Scanning the notes for each note is quadratic in them over a
-        // run: fine for hundreds; count them in `Assets` if runs note many thousands.
+        // Only this and `load_restored` note the engine's assets, once each and at its index, so a
+        // count tells whether any is new. Scanning the notes for each note is quadratic in them
+        // over a run. That's fine for hundreds; count them in `Assets` if runs note many thousands.
         let noted = added.iter().filter(|line| line.starts_with("engine "));
         if noted.count() == self.shaders.engine().count() + self.meshes.engine().count() {
             return;
@@ -910,9 +957,11 @@ impl Context {
         }
     }
 
-    /// Has `add` change the assets the layers added, which the world, and the world as edited while
-    /// a copy plays, share. Kept in the context so a world that took the world's place doesn't lose
-    /// them, and copied only where a copy of the world shares them.
+    /// Has `add` change the assets the layers added.
+    ///
+    /// The world shares these assets, and so does the world as edited while a copy plays. The
+    /// assets are kept in the context, so a world that took the world's place doesn't lose them.
+    /// They're copied only where a copy of the world shares them.
     pub(super) fn add_assets<R>(&mut self, add: impl FnOnce(&mut Assets) -> R) -> R {
         // The worlds let go of their shares for the change.
         self.world.share_assets(&Arc::default());
@@ -942,10 +991,12 @@ impl Context {
     }
 }
 
-/// Logs `asset.texture_loaded` at the debug level, as a game may add many: texture `named`, `size`
-/// pixels, added from its file in the time since `started`. Its pixels decode on the loader's
-/// threads from then on, as [`Loader`] logs; where the loader decodes inline, as a test's or
-/// replay's context's does, they decoded within that time.
+/// Logs `asset.texture_loaded` for texture `named`, of `size` pixels, added from its file in the
+/// time since `started`.
+///
+/// It logs at the debug level, because a game may add many textures. The pixels decode on the
+/// loader's threads from then on, and [`Loader`] logs the decode. Where the loader decodes inline,
+/// like a test's or replay's context's loader, the pixels decoded within that time.
 fn texture_loaded(named: &str, size: [u32; 2], started: Instant) {
     debug!(
         code = "asset.texture_loaded",
@@ -956,9 +1007,10 @@ fn texture_loaded(named: &str, size: [u32; 2], started: Instant) {
     );
 }
 
-/// Adds `image`, sprite sheet `name`'s from `path`, read as far as its header, to `textures`
-/// through `loader`, as a sheet of cells `cell` pixels across and down, if they fit, as [`fits`]
-/// checks; one that doesn't takes no texture.
+/// Adds `image` to `textures` through `loader`, as a sheet of cells `cell` pixels across and down.
+///
+/// `image` is sprite sheet `name`'s, from `path`, read as far as its header. It's added only if
+/// the cells fit, as [`fits`] checks. A sheet whose cells don't fit takes no texture.
 pub(super) fn add_sheet(
     loader: &mut Loader,
     textures: &mut Textures,
@@ -998,13 +1050,16 @@ fn fits(name: &str, path: &Path, size: [u32; 2], cell: [u32; 2]) -> Result<()> {
     Ok(())
 }
 
-/// Type `T`'s name and size, such as `glam::f32::vec3::Vec3 12`: what a snapshot's assets say a
-/// draw holds the bytes of, so a draw kept in one comes back only where they're the same.
+/// Type `T`'s name and size, such as `glam::f32::vec3::Vec3 12`.
+///
+/// A snapshot's assets say this for the types a draw holds the bytes of. A draw kept in a snapshot
+/// comes back only where the types are the same.
 fn layout<T>() -> String {
     format!("{} {}", type_name::<T>(), size_of::<T>())
 }
 
-/// The types a model's draws hold the bytes of, as its `asset` line says them after its path.
+/// The types a model's draws hold the bytes of, as the model's `asset` line says them after its
+/// path.
 pub(crate) fn model_types() -> String {
     format!("{} {}", layout::<ModelVertex>(), layout::<ModelParams>())
 }

@@ -35,8 +35,9 @@ fn the_game_runs_optimized_where_the_editor_is_given_release_game() {
     assert_eq!(gg_run(true), optimized);
 }
 
-/// The game's ends of [`serving`]'s layer's connections: requests and their answers, picks and
-/// theirs.
+/// The game's ends of the connections of [`serving`]'s layer.
+///
+/// They carry requests and their answers, and picks and their answers.
 struct Ends {
     asked: Receiver<(String, Value)>,
     answer: Sender<(String, Result<Value, Failure>)>,
@@ -46,8 +47,9 @@ struct Ends {
     read: Sender<(u64, Result<Probe, Failure>)>,
 }
 
-/// A layer with a game serving, as `serve` leaves it, told to play through its camera; and the
-/// game's ends.
+/// A layer with a game serving, and the game's ends.
+///
+/// The layer is as `serve` leaves it, told to play through the game's camera.
 fn serving() -> (Game, Ends) {
     let mut game = Game::new(Some(PathBuf::from(".")), Inspector::remote(CLIENT).link());
     let (asks, asked) = mpsc::channel();
@@ -99,8 +101,9 @@ fn status(stopped: bool, paused: bool) -> Result<Value, Failure> {
     Ok(json!(status))
 }
 
-/// The game's answer to a `status` or a `scene`, stopped, its open scene's file `scene`, `unsaved`
-/// or not.
+/// The game's answer to a `status` or a `scene`, stopped.
+///
+/// Its open scene's file is `scene`, and it has unsaved edits if `unsaved`.
 fn scene_status(scene: Option<&str>, unsaved: bool) -> Result<Value, Failure> {
     let status = Status {
         ticks: 0,
@@ -148,13 +151,16 @@ fn looks(ends: &Ends) -> Vec<Look> {
     looks.collect()
 }
 
-/// In Play, all the view gets goes to the game, in the view's pixels, whatever the tool, the view
-/// staying on the game's camera. That includes what the editor's camera takes otherwise: its
-/// buttons, Alt with the left, the left under Pan or Orbit, the wheel and Home. A press asks for no
-/// pick. Stopped, through the game's camera, nothing goes: a press off the handles asks for a pick,
-/// and what the editor's camera takes turns the view to it. In Simulate nothing goes either, and Q,
-/// W, E and R pick tools. Turning back to the game's camera while it plays gives the game the
-/// cursor, if it's over the view.
+/// In Play, all the view gets goes to the game, at any tool.
+///
+/// - In Play, the input goes in the view's pixels, and the view stays on the game's camera. It
+///   includes what the editor's camera takes otherwise: its buttons, Alt with the left, the left
+///   under Pan or Orbit, the wheel and Home. A press asks for no pick.
+/// - Stopped, through the game's camera, nothing goes. A press off the handles asks for a pick.
+///   What the editor's camera takes turns the view to the editor's camera.
+/// - In Simulate nothing goes either, and Q, W, E and R pick tools.
+/// - Turning back to the game's camera while the game plays gives the game the cursor, if the
+///   cursor is over the view.
 #[test]
 fn in_play_the_game_gets_all_the_views_input() {
     let (mut game, ends) = serving();
@@ -251,8 +257,8 @@ fn in_play_the_game_gets_all_the_views_input() {
         ends.picks.try_iter().collect::<Vec<_>>(),
         [(0, in_game, None)]
     );
-    // Back to the game's camera, with the toolbar's switch, for which a test sets the field
-    // and tells the game, since it can't run `ui`: the cursor over the view, and off it.
+    // Back to the game's camera with the toolbar's switch, with the cursor over the view and off
+    // it. The test sets the switch's field and tells the game, because it can't run `ui`.
     for (cursor, told) in [
         (at, vec![InputEvent::Cursor(in_game)]),
         ([20.0, 20.0], vec![]),
@@ -266,11 +272,13 @@ fn in_play_the_game_gets_all_the_views_input() {
     }
 }
 
-/// Play and Simulate each ask the game to play, whatever the editor last knew, Play turning the
-/// view to the game's camera and Simulate to the editor's, so a switch carries on. Stop asks it to
-/// stop. Until it answers, no view input goes to the game, unsent input included, but its letting
-/// go. The answer ends that, refused, playing on, or stopped, the view turning to the editor's
-/// camera; not if a Play clicked since awaits its answer.
+/// Play and Simulate each ask the game to play, and Stop asks it to stop.
+///
+/// Play and Simulate ask at anything the editor last knew. Play turns the view to the game's
+/// camera and Simulate to the editor's, so a switch carries on. Until the game answers a Stop, no
+/// view input goes to the game, unsent input included, except its letting go. The answer ends
+/// that: refused, playing on, or stopped, with the view turning to the editor's camera. The view
+/// doesn't turn if a Play clicked since awaits its answer.
 #[test]
 fn play_and_simulate_ask_the_game_to_play_and_stop_to_stop() {
     let (mut game, ends) = serving();
@@ -320,8 +328,8 @@ fn play_and_simulate_ask_the_game_to_play_and_stop_to_stop() {
     assert!(!game.stopping);
     assert_eq!(game.mode(), Mode::Edit, "stopped");
     assert!(!game.view.toolbar.world_camera, "the editor's camera");
-    // Stop, then Play before Stop's answer, which, to the request before, leaves the view
-    // where Play turned it, the play's answer finding it there.
+    // Stop, then Play before Stop's answer. Stop's answer belongs to the earlier request, so it
+    // leaves the view where Play turned it, and the play's answer finds it there.
     game.run(Mode::Play);
     let played = ("play".to_owned(), status(false, false));
     ends.answer.send(played).expect("sent");
@@ -337,9 +345,12 @@ fn play_and_simulate_ask_the_game_to_play_and_stop_to_stop() {
     assert!(game.view.toolbar.world_camera, "the game's camera");
 }
 
-/// The run controls ask for what they show: Pause and Resume while it plays; Play from stopped,
-/// which first resumes a game paused since before its stop; Step a step, a stopped game paused and
-/// played first, through the camera the view shows.
+/// The run controls ask for what they show.
+///
+/// - Pause and Resume, while the game plays.
+/// - Play from stopped, which first resumes a game paused since before its stop.
+/// - Step asks for a step. A stopped game is paused and played first, through the camera the view
+///   shows.
 #[test]
 fn the_controls_pause_resume_and_step_the_game() {
     let (mut game, ends) = serving();
@@ -366,8 +377,9 @@ fn the_controls_pause_resume_and_step_the_game() {
     }
 }
 
-/// Render has the view show paths traced in place of what the list showed, and its light again,
-/// asking the game nothing but the look.
+/// Render has the view show paths traced in place of what the list showed, and its light again.
+///
+/// It asks the game for nothing except the look.
 #[test]
 fn render_traces_the_view_and_lights_it_again() {
     let (mut game, ends) = serving();
@@ -379,11 +391,14 @@ fn render_traces_the_view_and_lights_it_again() {
     assert_eq!(methods(&ends), [] as [&str; 0]);
 }
 
-/// Another client's `play`, `pause` and `stop` reach the editor in its `status` polls. Playing:
-/// Play or Simulate lights as the camera switch says, and in Play the view's input goes to the
-/// game. Stopped: the view turns to the editor's camera, unsent input dropped and the game letting
-/// go of what's held; the next look sets the editor's viewpoint and the grid, though the user
-/// didn't turn the view. A game answering stopped as it starts leaves the view as it was.
+/// Another client's `play`, `pause` and `stop` reach the editor in its `status` polls.
+///
+/// - Playing: Play or Simulate lights as the camera switch says. In Play, the view's input goes
+///   to the game.
+/// - Stopped: the view turns to the editor's camera. Unsent input is dropped, and the game lets go
+///   of what's held. The next look sets the editor's viewpoint and the grid, though the user
+///   didn't turn the view.
+/// - A game answering stopped as it starts leaves the view as it was.
 #[test]
 fn another_clients_play_and_stop_reach_the_view() {
     let (mut game, ends) = serving();
@@ -444,9 +459,11 @@ fn another_clients_play_and_stop_reach_the_view() {
     assert_eq!(look, expected);
 }
 
-/// A stop the game answers drops the unsent input meant for it, but the letting go a turn from Play
-/// to Simulate queued after it. Not while a Play clicked since awaits its answer: the input then
-/// goes to the copy Play starts.
+/// A stop the game answers drops the unsent input meant for the game.
+///
+/// It keeps the letting go that a turn from Play to Simulate queued after the input. It drops
+/// nothing while a Play clicked since awaits its answer, because the input then goes to the copy
+/// Play starts.
 #[test]
 fn a_stop_drops_the_input_not_sent_but_the_letting_go() {
     let at = [300.0, 200.0];
@@ -475,8 +492,8 @@ fn a_stop_drops_the_input_not_sent_but_the_letting_go() {
         [InputEvent::Focused(false)],
         "the W not sent going"
     );
-    // In Simulate, Play, and W, before the answer to a status asked before the play, which
-    // says another client stopped the game.
+    // In Simulate: Play, then W, before the answer to a status asked before the play. The
+    // answer says another client stopped the game.
     let (mut game, ends) = serving();
     game.view.toolbar.world_camera = false;
     game.tell(Some(at), Some(VIEW));
@@ -526,9 +543,10 @@ fn the_game_is_asked_how_it_runs_a_status_at_a_time() {
     assert_eq!(asks(&mut game), 1);
 }
 
-/// An Open goes at once while the last status said no unsaved edits. Refused for edits made since,
-/// it prompts, logged but in no message; Don't Save asks again, discarding them, with the dialog's
-/// path.
+/// An Open goes at once while the last status said no unsaved edits.
+///
+/// If the game refuses it for edits made since, it prompts. The refusal is logged but shown in no
+/// message. Don't Save asks again with the dialog's path, discarding the edits.
 #[test]
 fn a_refusal_for_unsaved_edits_prompts_and_dont_save_discards_them() {
     let (mut game, ends) = serving();
@@ -566,8 +584,10 @@ fn a_refusal_for_unsaved_edits_prompts_and_dont_save_discards_them() {
     assert_eq!(scenes(&ends), [open(true)]);
 }
 
-/// The prompt's Save saves the open scene, then redoes what it asked about, an Open with the
-/// dialog's path. A refused save does nothing more, saying why in a message.
+/// The prompt's Save saves the open scene, then redoes what the prompt asked about.
+///
+/// What it asked about is an Open with the dialog's path. A refused save does nothing more, and
+/// says why in a message.
 #[test]
 fn the_prompts_save_saves_then_does_it_again() {
     let (mut game, ends) = serving();
@@ -622,9 +642,11 @@ fn the_prompts_save_saves_then_does_it_again() {
     assert!(game.files());
 }
 
-/// Save As saves to the dialog's file, adding `.ron` unless it ends in it, in any case, as the XDG
-/// portal's dialog may leave it. It refuses, saying so, a name with `.ron` added that a file
-/// already has, which the dialog didn't ask about replacing.
+/// Save As saves to the dialog's file, adding `.ron` unless the name ends in it, in any letter
+/// case.
+///
+/// The XDG portal's dialog may leave `.ron` off. Save As refuses, and says so, when a file already
+/// has the name with `.ron` added, because the dialog didn't ask about replacing that file.
 #[test]
 fn save_as_ends_the_name_in_ron_and_replaces_no_file_unasked() {
     let dir = std::env::temp_dir().join(format!("gg-editor-save-as-{}", std::process::id()));
@@ -656,8 +678,10 @@ fn save_as_ends_the_name_in_ron_and_replaces_no_file_unasked() {
     assert!(game.request.is_none());
 }
 
-/// Save saves the open scene to the file the last status named. Refused as untitled, as after
-/// another client's `new`, it goes to Save As, whose dialog the next UI shows, with no message.
+/// Save saves the open scene to the file the last status named.
+///
+/// If the game refuses it as untitled, as after another client's `new`, it goes to Save As. The
+/// next UI shows Save As's dialog, with no message.
 #[test]
 fn a_save_refused_as_untitled_goes_to_save_as() {
     let (mut game, ends) = serving();
@@ -681,8 +705,10 @@ fn a_save_refused_as_untitled_goes_to_save_as() {
     assert!(!game.files(), "until the dialog shows");
 }
 
-/// A Save refused as untitled while a close is checked goes to no Save As, which would open in
-/// the close's way; the close prompt's own Save, refused so, goes to Save As.
+/// A Save refused as untitled while a close is checked goes to no Save As.
+///
+/// A Save As would open in the close's way. Only the close prompt's own Save, refused the same
+/// way, goes to Save As.
 #[test]
 fn a_save_refused_as_untitled_mid_close_goes_to_save_as_from_the_prompt_alone() {
     let (mut game, ends) = serving();
@@ -719,8 +745,10 @@ fn a_save_refused_as_untitled_mid_close_goes_to_save_as_from_the_prompt_alone() 
     assert_eq!(game.due, Some(Item::SaveAs), "the prompt's own Save");
 }
 
-/// A status saying the world has cells has each poll ask for them, the answer kept for the Scenes
-/// panel. One saying it has none stops that, and forgets them.
+/// While a status says the world has cells, each poll asks for them.
+///
+/// The answer is kept for the Scenes panel. A status saying the world has none stops the asking
+/// and forgets the cells.
 #[test]
 fn a_worlds_cells_are_asked_with_each_status() {
     let (mut game, ends) = serving();
@@ -766,13 +794,15 @@ fn a_worlds_cells_are_asked_with_each_status() {
     assert_eq!(folder(&game).as_deref(), Some("scenes/cells"), "kept");
 }
 
-/// A close is vetoed while a game serves, until a status asked after it says whether there are
-/// unsaved edits; one asked before doesn't count. Then it's prompted for: Cancel drops it, and
-/// Don't Save grants it, letting the next close through.
+/// A close is vetoed while a game serves, until a status asked after the close says whether there
+/// are unsaved edits.
+///
+/// A status asked before the close doesn't count. Then the close is prompted for. Cancel drops it,
+/// and Don't Save grants it, letting the next close through.
 #[test]
 fn a_close_asks_a_fresh_status_and_prompts_for_unsaved_edits() {
     let (mut game, ends) = serving();
-    // Stopped, as it starts, so that it asks for statuses alone.
+    // Stopped, as it starts, so that it asks only for statuses.
     (game.stopped, game.told) = (true, false);
     let mut cx = Context::seeded(1);
     let close = Event::CloseRequested;
@@ -805,9 +835,11 @@ fn a_close_asks_a_fresh_status_and_prompts_for_unsaved_edits() {
     assert_eq!(game.event(&mut cx, &close), ControlFlow::Continue(()));
 }
 
-/// While no game serves after one has, a close goes by the last status: at once if it said no
-/// unsaved edits, else prompted for without Save, Don't Save granting it, as for a close checked as
-/// the game goes. Before any game serves, it goes at once.
+/// While no game serves after one has, a close goes by the last status.
+///
+/// The close goes at once if that status said no unsaved edits. Otherwise it's prompted for
+/// without Save, and Don't Save grants it. A close checked as the game goes is treated the same
+/// way. Before any game serves, a close goes at once.
 #[test]
 fn a_close_while_no_game_serves_goes_by_the_last_status() {
     let mut cx = Context::seeded(1);
@@ -841,11 +873,14 @@ fn a_close_while_no_game_serves_goes_by_the_last_status() {
 }
 
 /// Neither the File menu's request nor a close's status goes while the Inspector has an edit
-/// waiting, which goes on its own connection. Once it has none, both go, the request first.
+/// waiting.
+///
+/// The edit goes on its own connection. Once the Inspector has none waiting, both go, the request
+/// first.
 #[test]
 fn nothing_goes_while_the_inspector_has_edits_waiting() {
     let (mut game, ends) = serving();
-    // Stopped, as it starts, so that it asks for statuses alone.
+    // Stopped, as it starts, so that it asks only for statuses.
     (game.stopped, game.told) = (true, false);
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
@@ -867,8 +902,8 @@ fn nothing_goes_while_the_inspector_has_edits_waiting() {
     game.update(&mut cx, Duration::ZERO);
     assert!(methods(&ends).is_empty(), "the edit first");
     assert_eq!(game.closing, Closing::Checking(false));
-    // The Inspector's pass sends the set, and the game answers it, for which a test gives the
-    // layer a link with nothing waiting.
+    // The Inspector's pass sends the set, and the game answers it. The test stands in for that
+    // by giving the layer a link with nothing waiting.
     game.view.link = Inspector::remote(CLIENT).link();
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(methods(&ends), ["scene", "status"]);
@@ -876,11 +911,16 @@ fn nothing_goes_while_the_inspector_has_edits_waiting() {
 }
 
 /// A New or an Open turns the view to the game's camera, as at start, to frame the game's new
-/// scene. That holds for one that stopped a copy playing, though the stop turns the view to the
-/// editor's camera as another client's `stop` does; and for one from the editor's camera, as a Stop
-/// leaves it, the next look giving the viewpoint and the grid back to the game. Not one refused,
-/// nor one answered before a Simulate clicked since. The title bar names the open scene's file once
-/// a game has served, Untitled after a New, marked while unsaved.
+/// scene.
+///
+/// - It holds for one that stopped a copy playing, though the stop turns the view to the editor's
+///   camera like another client's `stop` does.
+/// - It holds for one from the editor's camera, where a Stop leaves the view. The next look gives
+///   the viewpoint and the grid back to the game.
+/// - It doesn't hold for one refused, nor for one answered before a Simulate clicked since.
+///
+/// The title bar names the open scene's file once a game has served. It says Untitled after a New,
+/// and marks the name while the scene is unsaved.
 #[test]
 fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
     let game = Game::new(Some(PathBuf::from(".")), Inspector::remote(CLIENT).link());
@@ -914,8 +954,8 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
     assert_eq!(game.mode(), Mode::Edit);
     assert!(game.view.toolbar.world_camera, "the game's camera");
     assert_eq!(game.scene_label().as_deref(), Some("Untitled"));
-    // Through the editor's camera, for which a test sets the switch, the game's look holding
-    // its viewpoint and the grid.
+    // Through the editor's camera, whose switch the test sets. The game's look holds the
+    // editor's viewpoint and the grid.
     game.view.toolbar.world_camera = false;
     game.update(&mut cx, Duration::ZERO);
     let sent = looks(&ends);
@@ -965,7 +1005,7 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
     game.update(&mut cx, Duration::ZERO);
     assert!(game.message.take().is_some(), "refused");
     assert!(!game.view.toolbar.world_camera, "refused");
-    // A Simulate clicked after the Open was asked, which its answer comes before.
+    // A Simulate clicked after the Open was asked. The Open's answer comes before the Simulate's.
     game.open(level.clone());
     game.update(&mut cx, Duration::ZERO);
     game.run(Mode::Simulate);
@@ -996,11 +1036,14 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
     assert_eq!(looks(&ends), [back]);
 }
 
-/// The game's camera, which the view sees through at start and after a New or an Open, only frames
-/// the scene. Stopped, the first frame drawn through it turns the view to the editor's camera from
-/// where it saw, the handles and the grid showing, its viewpoint going to the game with the grid.
-/// Not a frame drawn before the game gave its viewpoint back, whose answer it waits for; nor
-/// through the toolbar's switch, which the user turned.
+/// The game's camera only frames the scene. The view sees through it at start and after a New or
+/// an Open.
+///
+/// Stopped, the first frame drawn through the game's camera turns the view to the editor's camera,
+/// from where the game's camera saw. The handles and the grid show, and the editor camera's
+/// viewpoint goes to the game with the grid. A frame drawn before the game gave its viewpoint back
+/// doesn't turn the view, because the view waits for that answer. Nor does a frame through the
+/// toolbar's switch, which the user turned.
 #[test]
 fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
     let (mut game, ends) = serving();
@@ -1022,8 +1065,8 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
         let published = writer.publish([4, 4], 0, SystemTime::now(), viewpoint, look, |_| {});
         published.expect("published");
     };
-    // The game answers a look whose viewpoint and grid the editor set, or else the game's own,
-    // at `revision`.
+    // The game answers a look at `revision`, with the viewpoint and grid the editor set, or else
+    // the game's own.
     let answer = |parts: Parts, revision| {
         let mine = |set: bool| set.then(|| CLIENT.to_owned());
         let looked = Looked {
@@ -1069,7 +1112,7 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
     assert_eq!(looks(&ends), [sent]);
     answer(mine.clone(), 1);
     update(&mut game);
-    // An Open, done as a frame drawn from the editor's viewpoint comes.
+    // An Open, done as a frame comes that was drawn from the editor's viewpoint.
     game.open(PathBuf::from("scenes/level2.ron"));
     update(&mut game);
     let opened = scene_status(Some("scenes/level2.ron"), false);
@@ -1104,9 +1147,11 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
     assert!(game.view.toolbar.world_camera, "the user's turn");
 }
 
-/// In Play, a press or repeat with the command key of N, O or S, a File menu shortcut, or of D, Z
-/// or Y, the Inspector's, goes neither to the game nor to the view's tools. Its release does, as do
-/// other keys with it, and those keys without it.
+/// In Play, the editor's shortcut keys go neither to the game nor to the view's tools.
+///
+/// The shortcuts are a press or repeat with the command key of N, O or S (the File menu's), or of
+/// D, Z or Y (the Inspector's). Their release does go, and so do other keys with the command key,
+/// and these keys without it.
 #[test]
 fn the_editors_shortcuts_keys_dont_reach_the_game() {
     let (mut game, _ends) = serving();
@@ -1150,9 +1195,10 @@ fn the_editors_shortcuts_keys_dont_reach_the_game() {
     assert_eq!(game.input, expected);
 }
 
-/// Started outside a project, none opened before, the layer opens and runs nothing: the hub shows,
-/// the File menu's scene items and the Scenes panel do nothing, and the Assets and Scenes panels
-/// have no folder.
+/// Started outside a project, with none opened before, the layer opens and runs nothing.
+///
+/// The hub shows, the File menu's scene items and the Scenes panel do nothing, and the Assets and
+/// Scenes panels have no folder.
 #[test]
 fn outside_a_project_it_runs_nothing_and_shows_the_hub() {
     let mut game = Game::new(None, Inspector::remote(CLIENT).link());
@@ -1163,11 +1209,13 @@ fn outside_a_project_it_runs_nothing_and_shows_the_hub() {
     assert!(game.assets.is_none() && game.scenes.is_none());
 }
 
-/// The hub's pick of another project goes as a close does: at once before any game has served.
-/// Otherwise, with unsaved edits by a fresh status, the prompt asks to save them first: Cancel
-/// keeps the project, and Don't Save grants the switch rather than the editor's close. Closing the
-/// editor while the prompt shows is the editor's own close. Picking the open project opens nothing,
-/// the hub giving way to it.
+/// The hub's pick of another project goes like a close does.
+///
+/// - Before any game has served, it goes at once.
+/// - Otherwise, with unsaved edits by a fresh status, the prompt asks to save them first. Cancel
+///   keeps the project, and Don't Save grants the switch instead of the editor's close.
+/// - Closing the editor while the prompt shows is the editor's own close.
+/// - Picking the open project opens nothing, and the hub gives way to that project.
 #[test]
 fn another_project_opens_as_a_close_goes() {
     let other = PathBuf::from("other");
@@ -1218,24 +1266,29 @@ fn another_project_opens_as_a_close_goes() {
     assert_eq!(game.event(&mut cx, &close), ControlFlow::Continue(()));
 }
 
-/// A look's part goes to the game only as the user changes it. Not as the editor's camera adopts
-/// the frames' viewpoints through the game's camera, which the toolbar's switch turned the view to;
-/// nor as it takes another client's viewpoint while that drives, or settles after; nor as the
-/// Inspector makes the pick another client's outline asks for. A wheel, stopped, turns the view to
-/// the editor's camera from where the frames left it, its viewpoint going with the grid; the switch
-/// back gives both back. A pick of the user's goes as the outline, though the Inspector makes it in
-/// the outline's pass.
+/// A look's part goes to the game only as the user changes it.
+///
+/// - It doesn't go as the editor's camera adopts the frames' viewpoints through the game's camera,
+///   after the toolbar's switch turned the view there.
+/// - Nor as the editor's camera takes another client's viewpoint while that client drives, or
+///   settles after.
+/// - Nor as the Inspector makes the pick that another client's outline asks for.
+///
+/// Stopped, a wheel turns the view to the editor's camera from where the frames left it, and the
+/// editor camera's viewpoint goes with the grid. The switch back gives both back. A pick of the
+/// user's goes as the outline, though the Inspector makes it in the outline's pass.
 #[test]
 fn the_look_goes_to_the_game_as_the_user_changes_it() {
     let (mut game, ends) = serving();
-    // Stopped, so that the wheel is the editor's camera's, through the game's camera by the
-    // toolbar's switch, rather than as it starts, whose first frame would turn the view.
+    // Stopped, so that the wheel is the editor's camera's. The view is through the game's camera
+    // by the toolbar's switch, not as at start, because the first frame at start would turn the
+    // view.
     (game.stopped, game.told, game.adopting) = (true, false, false);
     let reader = Reader::create(4, 4).expect("memory");
     let mut writer = Writer::open(reader.name()).expect("opened");
     game.reader = Some(reader);
-    // A viewpoint at `position`, turned as the editor's camera starts, 4 units tall: its pivot
-    // off the grid's plane, onto which the camera settles it.
+    // A viewpoint at `position`, turned as the editor's camera starts, 4 units tall. Its pivot is
+    // off the grid's plane, and the camera settles the pivot onto that plane.
     let orthographic = |position| gg_api::Viewpoint {
         position,
         rotation: [0.0, 0.0, 0.0, 1.0],
@@ -1305,12 +1358,12 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
         ..Look::default()
     };
     assert_eq!(looks(&ends), [sent]);
-    // An agent sets the viewpoint and an outline, which a frame draws with: the editor reads
-    // the look, and takes them.
+    // An agent sets the viewpoint and an outline, and a frame draws with them. The editor reads
+    // the look and takes them.
     answer(mine.clone(), [Some(CLIENT), None, Some(CLIENT)], 1);
     let agents = orthographic([-3.0, 1.0, 4.0]);
     frame(agents, 2);
-    // At the update after the one that takes the frame, which sends before it takes.
+    // At the update after the one that takes the frame, because an update sends before it takes.
     for _ in 0..2 {
         update(&mut game);
     }
@@ -1333,7 +1386,7 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
     let seen = game.view.camera.viewpoint();
     assert_eq!(seen.position.truncate(), DVec2::new(-3.0, 1.0), "taken");
     assert_eq!(looks(&ends), [], "taken, and settled");
-    // Back to the game's camera, with the toolbar's switch, for which a test sets the field.
+    // Back to the game's camera with the toolbar's switch, whose field the test sets.
     game.view.toolbar.world_camera = true;
     update(&mut game);
     let back = Look {
@@ -1348,10 +1401,10 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
     };
     answer(outlined, [None, Some("agent"), None], 3);
     update(&mut game);
-    // The Inspector's pass after the agent's outline is taken, another entity picked before
-    // it: it picks the outline's, or unpicks, for an ID a read of the game has found gone,
-    // neither the user's doing; but a pick of the user's in the same pass is theirs, whose
-    // outline goes.
+    // The Inspector's pass after the agent's outline is taken, with another entity picked
+    // before. The pass picks the outline's entity, or unpicks for an ID a read of the game has
+    // found gone. Neither is the user's doing. A pick of the user's in the same pass is the
+    // user's, and its outline goes.
     let [before, users]: [EntityId; 2] =
         ["fedcba9876543210", "00000000000000ff"].map(|id| id.parse().expect("an ID"));
     let was = Wants {
@@ -1384,8 +1437,10 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
     }
 }
 
-/// The toolbar's switch to the editor's camera sends its viewpoint, adopted from the frames, with
-/// the grid, though the camera hasn't moved: from then on it drives the view.
+/// The toolbar's switch to the editor's camera sends the camera's viewpoint with the grid.
+///
+/// The viewpoint is adopted from the frames. It's sent though the camera hasn't moved, because
+/// from then on the camera drives the view.
 #[test]
 fn the_switch_to_the_editors_camera_sends_its_viewpoint() {
     let (mut game, ends) = serving();
@@ -1406,7 +1461,7 @@ fn the_switch_to_the_editors_camera_sends_its_viewpoint() {
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(looks(&ends), [], "the frame's viewpoint");
-    // The switch, for which a test sets the field, since it can't run `ui`.
+    // The switch, whose field the test sets because it can't run `ui`.
     game.view.toolbar.world_camera = false;
     game.update(&mut cx, Duration::ZERO);
     let seen = game.view.camera.viewpoint();
@@ -1423,9 +1478,11 @@ fn the_switch_to_the_editors_camera_sends_its_viewpoint() {
     assert_eq!(looks(&ends), [sent]);
 }
 
-/// Another client's viewpoint, which turns the view to the editor's camera, sends the toolbar's
-/// grid, as the user's turn does. Giving it back turns the view back and gives the grid back. A
-/// grid another client set stays as the view turns.
+/// Another client's viewpoint turns the view to the editor's camera and sends the toolbar's grid,
+/// like the user's turn does.
+///
+/// Giving the viewpoint back turns the view back and gives the grid back. A grid another client
+/// set stays as the view turns.
 #[test]
 fn the_grid_follows_a_turn_another_clients_viewpoint_makes() {
     let (mut game, ends) = serving();
@@ -1441,8 +1498,8 @@ fn the_grid_follows_a_turn_another_clients_viewpoint_makes() {
             far: 40.0,
         },
     };
-    // The game answers a look of `viewpoint` and `grid`, each set by the client `by` names, at
-    // `revision`; returns the looks the editor asks for in the update that takes it.
+    // The game answers a look of `viewpoint` and `grid` at `revision`, each set by the client
+    // `by` names. Returns the looks the editor asks for in the update that takes the answer.
     let mut answer = |viewpoint, grid, by: [Option<&str>; 2], revision| {
         let [viewpoint_by, grid_by] = by.map(|by| by.map(str::to_owned));
         let looked = Looked {
@@ -1492,8 +1549,10 @@ fn the_grid_follows_a_turn_another_clients_viewpoint_makes() {
     assert_eq!(sent, [], "the agent's grid stays");
 }
 
-/// The passes the toolbar's list leaves out go to the game as the user ticks them, null once
-/// all are drawn again; and those another client leaves out, or gives back, set the list.
+/// The passes the toolbar's list leaves out go to the game as the user ticks them.
+///
+/// They go as null once all are drawn again. The passes another client leaves out, or gives back,
+/// set the list.
 #[test]
 fn the_passes_left_out_go_to_the_game_and_are_taken_from_other_clients() {
     use gg_api::Pass;
@@ -1502,8 +1561,8 @@ fn the_passes_left_out_go_to_the_game_and_are_taken_from_other_clients() {
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(looks(&ends), [], "all the game's own");
-    // The game answers a look whose passes left out are `skip`, set by `by`, at `revision`;
-    // returns the looks the editor asks for in the update that takes it.
+    // The game answers a look at `revision` whose passes left out are `skip`, set by `by`.
+    // Returns the looks the editor asks for in the update that takes the answer.
     let answer = |game: &mut Game, cx: &mut Context, skip, by: Option<&str>, revision| {
         let looked = Looked {
             viewpoint: None,
@@ -1531,7 +1590,7 @@ fn the_passes_left_out_go_to_the_game_and_are_taken_from_other_clients() {
         skip: Some(skip),
         ..Look::default()
     };
-    // The list's ticks, for which a test sets the field, since it can't run `ui`.
+    // The list's ticks, whose field the test sets because it can't run `ui`.
     game.view.toolbar.skip = vec![Pass::Reflections];
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(looks(&ends), [skips(Some(vec![Pass::Reflections]))]);
@@ -1557,16 +1616,18 @@ fn the_passes_left_out_go_to_the_game_and_are_taken_from_other_clients() {
     assert_eq!(looks(&ends), [skips(None)], "the user's null");
 }
 
-/// The settings' frame rate limit caps the game: the cap goes as the user sets it, null as they
-/// turn it off, and again to a game served anew. One another client sets shows in the settings.
+/// The settings' frame rate limit caps the game.
+///
+/// The cap goes to the game as the user sets it, null as they turn it off, and again to a game
+/// served anew. A cap another client sets shows in the settings.
 #[test]
 fn the_settings_frame_rate_limit_caps_the_game() {
     let (mut game, ends) = serving();
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(looks(&ends), [], "all the game's own");
-    // The game answers a look capped at `max_fps`, set by `by`, at `revision`; returns the looks
-    // the editor asks for in the update that takes it.
+    // The game answers a look at `revision` capped at `max_fps`, set by `by`. Returns the looks
+    // the editor asks for in the update that takes the answer.
     let answer = |game: &mut Game, cx: &mut Context, max_fps, by: Option<&str>, revision| {
         let looked = Looked {
             viewpoint: None,
@@ -1595,7 +1656,7 @@ fn the_settings_frame_rate_limit_caps_the_game() {
         ..Look::default()
     };
     let (thirty, five) = (NonZeroU32::new(30), NonZeroU32::new(5));
-    // The settings' choice, which a test sets, since it can't run `ui`.
+    // The settings' choice, which the test sets because it can't run `ui`.
     cx.set_game_max_fps(thirty);
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(looks(&ends), [caps(thirty)]);
@@ -1616,17 +1677,18 @@ fn the_settings_frame_rate_limit_caps_the_game() {
     assert_eq!(looks(&ends), [caps(thirty)], "served anew");
 }
 
-/// The settings' game render scale scales the game: the scale goes as the user sets it, null as
-/// they go back to the game's own, and again to a game served anew. One another client sets shows in
-/// the settings.
+/// The settings' game render scale scales the game.
+///
+/// The scale goes to the game as the user sets it, null as they go back to the game's own, and
+/// again to a game served anew. A scale another client sets shows in the settings.
 #[test]
 fn the_settings_game_render_scale_scales_the_game() {
     let (mut game, ends) = serving();
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(looks(&ends), [], "all the game's own");
-    // The game answers a look scaled to `render_scale`, set by `by`, at `revision`; returns the
-    // looks the editor asks for in the update that takes it.
+    // The game answers a look at `revision` scaled to `render_scale`, set by `by`. Returns the
+    // looks the editor asks for in the update that takes the answer.
     let answer = |game: &mut Game, cx: &mut Context, render_scale, by: Option<&str>, revision| {
         let looked = Looked {
             viewpoint: None,
@@ -1655,7 +1717,7 @@ fn the_settings_game_render_scale_scales_the_game() {
         ..Look::default()
     };
     let (half, quarter) = (Some(0.5), Some(0.25));
-    // The settings' choice, which a test sets, since it can't run `ui`.
+    // The settings' choice, which the test sets because it can't run `ui`.
     cx.set_game_render_scale(half);
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(looks(&ends), [scales(half)]);
@@ -1680,9 +1742,10 @@ fn the_settings_game_render_scale_scales_the_game() {
     assert_eq!(looks(&ends), [scales(half)], "served anew");
 }
 
-/// A Probe press asks the game for a probe of its pixel, in the view's pixels, taking the press
-/// from the camera. Its answer fills the numbers beside it; an answer to a probe another replaced
-/// is dropped. Escape, or another tool, closes them.
+/// A Probe press asks the game for a probe of its pixel, in the view's pixels.
+///
+/// The press is taken from the camera. The answer fills the numbers beside the pixel. An
+/// answer to a probe that another replaced is dropped. Escape, or another tool, closes the numbers.
 #[test]
 fn a_probe_is_asked_and_its_numbers_shown_until_escape_or_another_tool() {
     let (mut game, ends) = serving();
@@ -1737,8 +1800,10 @@ fn a_probe_is_asked_and_its_numbers_shown_until_escape_or_another_tool() {
     assert!(game.probing.is_none(), "closed by another tool");
 }
 
-/// The images the game's frame makes are asked for as the list of what the view shows opens,
-/// and listed as the game answers; a refusal, as an older game's, says why in their place.
+/// The images the game's frame makes are asked for as the list of what the view shows opens.
+///
+/// They're listed as the game answers. A refusal, such as an older game's, says why in their
+/// place.
 #[test]
 fn the_images_are_asked_for_as_the_list_opens_and_listed() {
     use gg_api::{FrameImage, ImageKind};
@@ -1748,7 +1813,7 @@ fn the_images_are_asked_for_as_the_list_opens_and_listed() {
     game.update(&mut cx, Duration::ZERO);
     let asked = |ends: &Ends| methods(ends).iter().filter(|m| *m == "images").count();
     assert_eq!(asked(&ends), 0, "not before the list opens");
-    // The list's opening, for which a test sets the field, since it can't run `ui`.
+    // The list's opening, whose field the test sets because it can't run `ui`.
     game.view.toolbar.ask_images = true;
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(asked(&ends), 1, "as it opens");
@@ -1774,9 +1839,10 @@ fn the_images_are_asked_for_as_the_list_opens_and_listed() {
     assert_eq!(game.view.toolbar.images_refused.as_deref(), Some(why));
 }
 
-/// While the game hasn't answered the last `input`, as when a script stopped it, queued cursor
-/// moves replace each other, the presses between them kept in order, so the queue grows with
-/// presses alone.
+/// Queued cursor moves replace each other while the game hasn't answered the last `input`.
+///
+/// That happens when a script stopped the game. The presses between the moves are kept in order,
+/// so the queue grows only with presses.
 #[test]
 fn the_cursors_moves_queued_for_the_game_take_each_others_places() {
     let (mut game, _ends) = serving();
@@ -1804,8 +1870,10 @@ fn the_cursors_moves_queued_for_the_game_take_each_others_places() {
     assert_eq!(game.input, [in_game(at(499)), w_down, in_game(at(999))]);
 }
 
-/// A game asking for the cursor grabbed has the editor grab its own in Play, through Escape, which
-/// the game gets, as for its menu. Simulate lets go. Raw motion queued for the game adds up.
+/// A game asking for the cursor grabbed has the editor grab its own cursor in Play.
+///
+/// The grab holds through Escape, which the game gets, such as for its menu. Simulate lets go. Raw
+/// motion queued for the game adds up.
 #[test]
 fn a_games_grab_holds_the_editors_cursor_in_play_through_escape() {
     let (mut game, _ends) = serving();
@@ -1883,9 +1951,10 @@ fn shift_f1_lets_go_of_the_cursor_unseen_by_the_game() {
     assert!(cx.cursor_grabbed(), "grabbed again at a press in the view");
 }
 
-/// Play gives the view the keys its click took, as Resume in Play does, and Pause doesn't. The
-/// editor grabs the cursor only for a game that asks, Escape or not. Play and Resume in Play grab
-/// again what Shift+F1 let go of; Simulate and Stop let go.
+/// Play gives the view the keys its click took, like Resume in Play does. Pause doesn't.
+///
+/// The editor grabs the cursor only for a game that asks, after Escape or not. Play and Resume in
+/// Play grab again what Shift+F1 let go of. Simulate and Stop let go.
 #[test]
 fn play_gives_the_view_the_keys_and_grabs_only_for_a_game_that_asks() {
     let (mut game, ends) = serving();
@@ -1931,8 +2000,10 @@ fn play_gives_the_view_the_keys_and_grabs_only_for_a_game_that_asks() {
     assert!(!grabbed(&mut game), "Stop");
 }
 
-/// Through the editor's camera, the editor grabs the cursor while the camera looks about, from the
-/// right button's press in the view to its release; not while it pans.
+/// Through the editor's camera, the editor grabs the cursor while the camera looks about.
+///
+/// The grab lasts from the right button's press in the view to its release. The editor doesn't
+/// grab while the camera pans.
 #[test]
 fn the_editors_camera_grabs_the_cursor_while_it_looks_about() {
     let (mut game, _ends) = serving();
@@ -2021,14 +2092,15 @@ fn gg_runs_events_say_how_the_run_goes_and_reach_the_logs() {
     );
 }
 
-/// The Logs panel, holding its most, the oldest gone, lays out only the rows in view, a row per
-/// line. It fills with the latest lines in order, entries of several lines among them, the last at
-/// its bottom.
+/// The Logs panel lays out only the rows in view, a row per line.
+///
+/// The panel holds its most, and the oldest go. It fills with the latest lines in order, entries
+/// of several lines among them, with the last line at its bottom.
 #[test]
 fn the_logs_lay_out_only_the_rows_in_view_and_show_the_latest() {
     let mut game = Game::new(Some(PathBuf::from(".")), Inspector::remote(CLIENT).link());
-    // An entry of one to three lines, each its own text; but the one before the last, of more
-    // than the panel holds, so that its top row is inside an entry.
+    // An entry of one to three lines, each line its own text. The entry before the last has more
+    // lines than the panel holds, so that the panel's top row is inside an entry.
     let logged = LOGGED + 1000;
     let entry = |at: usize| {
         let lines = if at == logged - 2 { 40 } else { at % 3 + 1 };
@@ -2053,8 +2125,8 @@ fn the_logs_lay_out_only_the_rows_in_view_and_show_the_latest() {
         output.textures_delta.clear();
         output.shapes
     };
-    // The first finds how tall its rows are, the bottom of which the second scrolls to, and
-    // the third lays out only what the second did.
+    // The first frame finds how tall its rows are. The second scrolls to the rows' bottom. The
+    // third lays out only what the second did.
     frame();
     frame();
     let mut shown = texts(&frame());
@@ -2113,9 +2185,10 @@ fn a_build_says_where_it_has_come_to_in_the_title_bar() {
     assert_eq!(game.logs.len(), count, "each reaches the Logs too");
 }
 
-/// The game's events reach the Logs as they're read, at their level, with code, message and fields,
-/// but not where and when they were logged. `gg run`'s notes of a failed patch don't, as its own
-/// events show it.
+/// The game's events reach the Logs as they're read, at their level, with code, message and fields.
+///
+/// Where and when they were logged doesn't show. `gg run`'s notes of a failed patch don't reach the
+/// Logs, because `gg run`'s own events show the failed patch.
 #[test]
 fn the_games_events_reach_the_logs_with_their_codes_and_fields() {
     let mut game = Game::new(Some(PathBuf::from(".")), Inspector::remote(CLIENT).link());
@@ -2168,8 +2241,9 @@ fn the_games_events_reach_the_logs_with_their_codes_and_fields() {
     assert_eq!(logs, expected);
 }
 
-/// A primary-button drag from `from` to `to`, an event a frame: past a click's reach the frame
-/// after the press, then to `to`, then let go.
+/// A primary-button drag from `from` to `to`, an event a frame.
+///
+/// The pointer goes past a click's reach the frame after the press, then to `to`, then lets go.
 fn drag(from: egui::Pos2, to: egui::Pos2) -> Vec<egui::Event> {
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
@@ -2187,9 +2261,11 @@ fn drag(from: egui::Pos2, to: egui::Pos2) -> Vec<egui::Event> {
     ]
 }
 
-/// A texture dragged from the Assets panel outlines the view while it's held over it, until let go
-/// there, which asks for a pick there, in the view's pixels. One let go elsewhere asks nothing, nor
-/// does a file that isn't a texture or a model, which doesn't drag.
+/// A texture dragged from the Assets panel outlines the view while it's held over the view.
+///
+/// The outline lasts until the texture is let go there. That asks for a pick at that point, in the
+/// view's pixels. A texture let go elsewhere asks nothing. Nor does a file that isn't a texture or
+/// a model, because it doesn't drag.
 #[test]
 fn a_texture_dragged_from_the_assets_panel_is_let_go_on_the_view() {
     let scratch = Scratch::new("dragged");
@@ -2252,10 +2328,12 @@ fn a_texture_dragged_from_the_assets_panel_is_let_go_on_the_view() {
     assert_eq!(game.dropping.map(|dropping| dropping.ticket), Some(ticket));
 }
 
-/// A texture let go over the view asks for a pick there. The entity found is picked, and its
-/// sprite's texture set through the link, as an edit of its own, to the texture's ID from its ID
-/// file, or without one, its path from the asset root. Where no entity draws, nothing is set and
-/// the Logs say so. Of two let go before an answer, the latest alone is set.
+/// A texture let go over the view asks for a pick there.
+///
+/// The entity found is picked. Its sprite's texture is set through the link, as an edit of its
+/// own. The texture is set by its ID from its ID file or, without one, by its path from the asset
+/// root. Where no entity draws, nothing is set and the Logs say so. Of two let go before an
+/// answer, only the latest is set.
 #[test]
 fn a_texture_let_go_on_the_view_sets_the_texture_of_the_sprite_there() {
     let scratch = Scratch::new("texture-let-go");
@@ -2305,7 +2383,7 @@ fn a_texture_let_go_on_the_view_sets_the_texture_of_the_sprite_there() {
     assert_eq!(game.view.link.pending().len(), 2, "nothing more set");
     let said = game.logs.back().map(|logged| logged.text.as_str());
     assert_eq!(said, Some("new.png was let go where no entity draws"));
-    // Two before an answer: the latest's alone.
+    // Two before an answer: only the latest's.
     game.let_go(&texture("stone.png"), [300.0, 200.0], Some(VIEW), SCALE);
     game.let_go(&texture("new.png"), [300.0, 200.0], Some(VIEW), SCALE);
     let tickets: Vec<u64> = ends.picks.try_iter().map(|(ticket, ..)| ticket).collect();
@@ -2319,8 +2397,10 @@ fn a_texture_let_go_on_the_view_sets_the_texture_of_the_sprite_there() {
     assert_eq!(pending[2..], [set("textures/new.png"), None]);
 }
 
-/// A font let go over the view sets the font of the text there through the link, as an edit of its
-/// own, by its path from the asset root, without an ID file.
+/// A font let go over the view sets the font of the text there through the link.
+///
+/// The set is an edit of its own. The font goes by its path from the asset root, without an ID
+/// file.
 #[test]
 fn a_font_let_go_on_the_view_sets_the_font_of_the_text_there() {
     let scratch = Scratch::new("font-let-go");
@@ -2347,11 +2427,16 @@ fn a_font_let_go_on_the_view_sets_the_font_of_the_text_there() {
     assert_eq!(game.view.link.pending(), [set, None]);
 }
 
-/// A model let go over the view is a root the link creates, named after its file, by its path
-/// without an ID file, where the last frame shows the grid's plane there: through the editor's
-/// starting camera, the 2D games' plane. In perspective, where the ray meets the ground in front of
-/// the camera; above the horizon, on the plane through the pivot facing the view. Before a frame
-/// has come, it lands nowhere, and the Logs say so.
+/// A model let go over the view is a root the link creates, named after its file.
+///
+/// The model goes by its path, without an ID file. The root lands where the last frame shows the
+/// grid's plane at the cursor.
+///
+/// - Through the editor's starting camera, that's on the 2D games' plane.
+/// - In perspective, it's where the ray meets the ground in front of the camera.
+/// - Above the horizon, it's on the plane through the pivot, facing the view.
+///
+/// Before a frame has come, the model lands nowhere, and the Logs say so.
 #[test]
 fn a_model_let_go_on_the_view_lands_where_the_cursor_shows_the_grids_plane() {
     let scratch = Scratch::new("model-let-go");
@@ -2416,9 +2501,11 @@ fn a_model_let_go_on_the_view_lands_where_the_cursor_shows_the_grids_plane() {
     assert_eq!(game.view.link.creates().len(), 3);
 }
 
-/// A prefab let go over the view is an instance's root the link creates where it lands, as a
-/// model's is: its transform and its link, by asset ID where its ID file holds one, unnamed, as it
-/// takes its prefab root's name. Before a frame has come, nowhere.
+/// A prefab let go over the view is an instance's root that the link creates where it lands.
+///
+/// It lands like a model's root does. The root has its transform and its link, by asset ID where
+/// the prefab's ID file holds one. It's unnamed, because it takes its prefab root's name. Before a
+/// frame has come, it lands nowhere.
 #[test]
 fn a_prefab_let_go_on_the_view_is_an_instance_where_it_lands() {
     let scratch = Scratch::new("prefab-let-go");

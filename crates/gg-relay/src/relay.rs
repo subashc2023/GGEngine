@@ -1,9 +1,14 @@
 //! The relay that [`serve`] runs.
 //!
-//! A corner cut: a thread per connection (a host's two, to read and to write), one for all
-//! datagrams, and one closing refused connections. Its ceiling: some thousands of connections,
-//! under [`MOST`](super::MOST) by default, and the datagrams one thread forwards a second. The
-//! upgrade is polling the sockets from a few threads, as `mio` does.
+//! The relay cuts a corner: it uses threads, not polling.
+//!
+//! - It runs a thread per connection, and two for a host's (to read and to write).
+//! - It runs one thread for all datagrams.
+//! - It runs one thread that closes refused connections.
+//!
+//! Its ceiling is some thousands of connections, under [`MOST`](super::MOST) by default, and the
+//! datagrams one thread forwards a second. The upgrade is to poll the sockets from a few threads,
+//! like `mio` does.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -28,19 +33,42 @@ use super::{
 /// How often the datagrams' thread looks whether the relay is stopping.
 const WAKE: Duration = Duration::from_millis(250);
 
-/// Where [`listen`] picks a port for port 0, IANA's dynamic ports from 0xC000, and how many it
-/// tries. Where Hyper-V excludes ranges for one protocol, about one pick in six fails, so all 32
-/// fail about once in 10^25.
+/// Where [`listen`] picks a port for port 0, and how many ports it tries.
+///
+/// It picks among IANA's dynamic ports, from 0xC000. Where Hyper-V excludes ranges for one
+/// protocol, about one pick in six fails. So all 32 fail about once in 10^25.
 const DYNAMIC: u16 = 0xC000;
 const PICKS: u32 = 32;
 
-/// How many refused connections wait to close, past which they close at once, and how long each
-/// is read, so that it closes without a reset, which could lose the refusal.
+/// How many refused connections wait to close, and how long each is read.
+///
+/// Refused connections past that count close at once. Each one is read so that it closes without a
+/// reset, because a reset could lose the refusal.
 const CLOSING: usize = 64;
 const LINGER: Duration = Duration::from_secs(1);
 
-/// A relay [`serve`] started. It runs until [`stop`](Self::stop), not until dropped, as std's
-/// blocking accept can't be interrupted otherwise.
+/// Lines a second the relay reads from a host's connection, in bursts of up to 10.
+///
+/// A host says `k` once each [`KEEP`], so this is ten times what a client sends. Past it the relay
+/// reads more slowly and TCP holds the host back. It never drops a host for it.
+pub(crate) const HOST_LINES: Rate = Rate {
+    per_second: 10,
+    burst: 10,
+};
+
+/// Refusals a second the relay logs at info, in bursts of up to 10.
+///
+/// Refusals past it log at debug, so a flood of refused connections can't grow the log without
+/// bound. One line a second is at most 86,400 lines a day.
+pub(crate) const REFUSAL_LOGS: Rate = Rate {
+    per_second: 1,
+    burst: 10,
+};
+
+/// A relay [`serve`] started.
+///
+/// It runs until [`stop`](Self::stop), not until dropped, because std's blocking accept can't be
+/// interrupted otherwise.
 pub struct Relay {
     address: SocketAddr,
     shared: Arc<Shared>,
@@ -51,29 +79,60 @@ pub struct Relay {
 struct Shared {
     state: Mutex<State>,
     limits: Limits,
-    /// [`ANSWER`] and [`TAKE`], but in the tests that wait them out.
+    /// [`ANSWER`] and [`TAKE`], except in the tests that wait them out.
     answer: Duration,
     take: Duration,
     forwarded: AtomicU64,
     stopping: AtomicBool,
+    refusals: Mutex<Refusals>,
+}
+
+/// The rate at which refusals log at info, as [`REFUSAL_LOGS`] sets it.
+pub(crate) struct Refusals {
+    bucket: Bucket,
+    /// Refusals logged at debug since the last one logged at info.
+    unlogged: u64,
+}
+
+impl Refusals {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            bucket: Bucket::full(REFUSAL_LOGS, now),
+            unlogged: 0,
+        }
+    }
+
+    /// Counts a refusal at `now`. Returns how many went unlogged before it if it may log at info,
+    /// and `None` if it may not.
+    pub(crate) fn log(&mut self, now: Instant) -> Option<u64> {
+        if self.bucket.holds(REFUSAL_LOGS, 1, now) {
+            self.bucket.spend(1);
+            Some(std::mem::take(&mut self.unlogged))
+        } else {
+            self.unlogged += 1;
+            None
+        }
+    }
 }
 
 /// The relay's rooms, joiners, pairs and connections: one lock over them, never held across I/O.
 #[derive(Default)]
 struct State {
-    /// Each open connection's stream, cloned for [`Relay::stop`] to shut; its length is what the
-    /// relay holds.
+    /// Each open connection's stream, cloned for [`Relay::stop`] to shut. The map's length is how
+    /// many connections the relay holds.
     open: HashMap<u64, TcpStream>,
-    /// The connections each address holds, by [`key`], while it holds any.
+    /// How many connections each address holds, by [`key`]. An address is here only while it holds
+    /// any.
     addresses: HashMap<IpAddr, usize>,
     /// The last number a connection or a pair took.
     next: u64,
-    /// Whether it has refused a connection as full since it last took one, so that it logs once.
+    /// Whether the relay has refused a connection as full since it last took one, so that it logs
+    /// once.
     full: bool,
     rooms: HashMap<Room, Hosted>,
     waiting: HashMap<Ticket, Waiting>,
     pairs: HashMap<u64, Pair>,
-    /// The pair's end each token binds, and each bound socket's.
+    /// The pair's end that each token binds, and the end each bound socket belongs to.
     tokens: HashMap<Token, (u64, usize)>,
     bound: HashMap<SocketAddr, (u64, usize)>,
 }
@@ -85,22 +144,26 @@ impl State {
     }
 }
 
-/// A room's host; `come` takes joiners' tickets to its writing thread.
+/// A room's host. `come` takes joiners' tickets to the host's writing thread.
 struct Hosted {
     connection: u64,
     come: Sender<Ticket>,
 }
 
-/// A joiner waiting for its host; `paired` brings it the pair's number and the host's connection.
+/// A joiner waiting for its host. `paired` brings it the pair's number and the host's connection.
 struct Waiting {
     room: Room,
     joiner: TcpStream,
     paired: Sender<(u64, TcpStream)>,
 }
 
-/// A pair, its arrays by end, the joiner's first. `held`: how long its stream was held back.
-/// `datagrams` went on, `dropped` went past a rate. `counted` and `weighed`: the buckets of
-/// datagrams and their bytes. `limited`: whether it logged passing one. `ends`: threads running.
+/// A pair. Its arrays are by end, the joiner's first.
+///
+/// - `held`: how long the end's stream was held back.
+/// - `datagrams`: the datagrams that went on. `dropped`: those that went past a rate.
+/// - `counted` and `weighed`: the buckets of datagrams and of their bytes.
+/// - `limited`: whether the pair logged the end passing one of those rates.
+/// - `ends`: the threads still running.
 struct Pair {
     room: Room,
     tokens: [Token; 2],
@@ -117,8 +180,8 @@ struct Pair {
 }
 
 impl Pair {
-    /// Counts a datagram of `size` bytes from end `side` at `now`: `Ok` if `limits` let it on, else
-    /// the rate it's past.
+    /// Counts a datagram of `size` bytes from end `side` at `now`. Returns `Ok` if `limits` let it
+    /// on, else the rate it's past.
     fn datagram(
         &mut self,
         side: usize,
@@ -142,15 +205,15 @@ impl Pair {
     }
 }
 
-/// A token bucket a [`Rate`] fills. `tokens` falls below 0 while what passed owes them.
+/// A token bucket that a [`Rate`] fills. `tokens` falls below 0 while what passed owes tokens.
 struct Bucket {
     tokens: f64,
     filled: Instant,
 }
 
 impl Bucket {
-    /// A full bucket, as each end starts, so that what a session sends first, such as the world a
-    /// joiner takes, passes at once.
+    /// Makes a full bucket. Each end starts with one, so that what a session sends first, such as
+    /// the world a joiner takes, passes at once.
     fn full(rate: Rate, now: Instant) -> Self {
         Self {
             tokens: rate.burst as f64,
@@ -158,7 +221,7 @@ impl Bucket {
         }
     }
 
-    /// Fills it as `rate` has by `now`, up to its burst.
+    /// Fills the bucket as `rate` has by `now`, up to the rate's burst.
     fn fill(&mut self, rate: Rate, now: Instant) {
         let secs = now.saturating_duration_since(self.filled).as_secs_f64();
         self.tokens = (self.tokens + secs * rate.per_second as f64).min(rate.burst as f64);
@@ -174,8 +237,10 @@ impl Bucket {
         self.tokens -= n as f64;
     }
 
-    /// Takes `n` tokens at `now`, filled by `rate`, owing what it lacks. Returns how long `rate`
-    /// takes to repay that, which the taker waits before passing on what it took them for.
+    /// Takes `n` tokens at `now`, filled by `rate`, and owes what it lacks.
+    ///
+    /// Returns how long `rate` takes to repay the debt. The taker waits that long before it passes
+    /// on what it took the tokens for.
     fn owe(&mut self, rate: Rate, n: u64, now: Instant) -> Duration {
         self.fill(rate, now);
         self.spend(n);
@@ -187,8 +252,10 @@ impl Bucket {
     }
 }
 
-/// What a connection from `ip` counts as toward [`Limits::per_address`]: an IPv4 address, mapped
-/// or not, or an IPv6 address's /64, as one host holds a whole /64.
+/// What a connection from `ip` counts as toward [`Limits::per_address`].
+///
+/// That's an IPv4 address, mapped or not, or an IPv6 address's /64, because one host holds a whole
+/// /64.
 pub(crate) fn key(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => ip,
@@ -199,7 +266,7 @@ pub(crate) fn key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// A connection the relay holds until this drops, from `address`, by [`key`].
+/// A connection from `address`, by [`key`], that the relay holds until this drops.
 struct Open {
     shared: Arc<Shared>,
     number: u64,
@@ -221,16 +288,24 @@ impl Drop for Open {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        // A thread that panicked holding it left the maps whole: each change is one call.
+        // A thread that panicked holding the lock left the maps whole, because each change is one
+        // call.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts a refusal, like [`Refusals::log`].
+    fn refusal(&self) -> Option<u64> {
+        let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        refusals.log(Instant::now())
     }
 }
 
-/// Starts a relay at `address`, TCP and UDP on one port (for port 0, any free for both), holding
-/// connections and pairs to `limits`.
+/// Starts a relay at `address` that holds connections and pairs to `limits`.
 ///
-/// Fails with `InvalidInput` if a rate of `limits` is 0 a second, and if it can't bind both, at
-/// `address` or any port it tries for port 0, or start its threads.
+/// The relay takes TCP and UDP on one port. For port 0, that's any port free for both.
+///
+/// Fails with `InvalidInput` if a rate of `limits` is 0 a second. Also fails if it can't bind both,
+/// at `address` or at any port it tries for port 0, or can't start its threads.
 pub fn serve(address: &str, limits: Limits) -> io::Result<Relay> {
     serve_within(address, limits, ANSWER, TAKE)
 }
@@ -257,6 +332,7 @@ pub(crate) fn serve_within(
         take,
         forwarded: AtomicU64::new(0),
         stopping: AtomicBool::new(false),
+        refusals: Mutex::new(Refusals::new(Instant::now())),
     });
     let (close, closing) = mpsc::sync_channel(CLOSING);
     thread::Builder::new()
@@ -327,14 +403,14 @@ impl Relay {
         ]
     }
 
-    /// Waits until [`stop`](Self::stop) stops it: for the `gg-relay` executable, which relays until
-    /// the process ends.
+    /// Waits until [`stop`](Self::stop) stops the relay. It's for the `gg-relay` executable, which
+    /// relays until the process ends.
     pub fn wait(self) {
         let _ = self.accepting.join();
         let _ = self.forwarding.join();
     }
 
-    /// Shuts every connection and ends every thread, closing its port.
+    /// Shuts every connection, ends every thread, and closes the relay's port.
     pub fn stop(self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
         // Wakes the thread that accepts, which then ends.
@@ -351,10 +427,12 @@ impl Relay {
     }
 }
 
-/// TCP's listener and UDP's socket at `address`, on one port. Port 0 can't be left to the OS:
-/// Windows picks each protocol's port by a count of its own, and TCP's can be excluded for UDP, in
-/// stretches of hundreds, failing every relay until the count passes. So it picks at random among
-/// the dynamic ports until one is free for both, [`PICKS`] times at most, as `portpicker` does.
+/// Binds TCP's listener and UDP's socket at `address`, on one port.
+///
+/// Port 0 can't be left to the OS. Windows picks each protocol's port by a count of its own. TCP's
+/// port can be excluded for UDP, in stretches of hundreds, and that fails every relay until the
+/// count passes. So this picks at random among the dynamic ports until one is free for both,
+/// [`PICKS`] times at most, like `portpicker` does.
 fn listen(address: &str) -> io::Result<(TcpListener, UdpSocket)> {
     let mut at: Vec<SocketAddr> = address.to_socket_addrs()?.collect();
     if at.first().is_none_or(|at| at.port() != 0) {
@@ -384,8 +462,9 @@ fn both(at: &[SocketAddr]) -> io::Result<(TcpListener, UdpSocket)> {
     Ok((listener, udp))
 }
 
-/// Accepts connections until the relay stops, serving each on a thread of its own. Those past the
-/// most, in all or from one address, are refused and sent to `close`.
+/// Accepts connections until the relay stops, and serves each on a thread of its own.
+///
+/// Connections past the most, in all or from one address, are refused and sent to `close`.
 fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStream>) {
     let Limits {
         most, per_address, ..
@@ -395,35 +474,38 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
             Ok(stream) => stream,
             Err(error) => {
                 warn!(code = "relay.accept", "Can't accept a connection: {error}");
-                // As at running out of files, which would come again at once.
+                // For errors such as running out of files, which would come again at once.
                 thread::sleep(Duration::from_millis(100));
                 continue;
             }
         };
-        // Fails once its other end has gone again.
+        // Fails once the connection's other end has gone again.
         let Ok(address) = stream.peer_addr().map(|at| key(at.ip())) else {
             continue;
         };
         let admitted = {
             let mut state = shared.lock();
-            // Read under the lock: `stop` sets it before it shuts every open connection, so it
-            // shuts any taken before.
+            // Read under the lock, because `stop` sets it before it shuts every open connection.
+            // So `stop` shuts any connection taken before.
             if shared.stopping.load(Ordering::SeqCst) {
                 return;
             }
             let from_address = state.addresses.get(&address).copied().unwrap_or(0);
             if state.open.len() >= most {
-                if !std::mem::replace(&mut state.full, true) {
+                if !std::mem::replace(&mut state.full, true)
+                    && let Some(unlogged) = shared.refusal()
+                {
                     warn!(
                         code = "relay.refused",
                         most,
+                        unlogged,
                         "Refusing connections: the relay holds the most it holds, {most}, as \
                          those after are until one closes"
                     );
                 }
                 Err("full".to_owned())
             } else if from_address >= per_address {
-                // Without the address, as the relay logs none.
+                // Logged without the address, because the relay logs no addresses.
                 debug!(
                     code = "relay.refused",
                     per_address, "Refused a connection: its address holds the most it may"
@@ -470,29 +552,40 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
     }
 }
 
-/// Closes each refused connection from `closing` once its other end has, or after [`LINGER`],
-/// reading meanwhile, so that it closes without a reset, which could lose the refusal.
+/// Closes each refused connection from `closing` once its other end has closed, or after
+/// [`LINGER`].
+///
+/// It reads meanwhile, so that the connection closes without a reset. A reset could lose the
+/// refusal.
 fn close_all(closing: Receiver<TcpStream>) {
-    let mut buffer = [0; 1024];
     for mut stream in closing {
-        let deadline = Instant::now() + LINGER;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
-                break;
-            }
-            match stream.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
+        drain(&mut stream, LINGER);
+    }
+}
+
+/// Reads and discards what `stream` sends until its other end closes or `within` passes.
+///
+/// The deadline covers all reads together. A client that trickles bytes can't extend it.
+fn drain(stream: &mut TcpStream, within: Duration) {
+    let mut buffer = [0; 1024];
+    let deadline = Instant::now() + within;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return,
         }
     }
 }
 
-/// Serves `stream` by its first line, due within [`ANSWER`]: a host's, a joiner's or a take's.
-/// Closes it as it ends, `open` with it.
+/// Serves `stream` by its first line: a host's, a joiner's or a take's.
+///
+/// The first line is due within [`ANSWER`]. Closes `stream` as it ends, and `open` with it.
 fn serve_connection(mut stream: TcpStream, open: Open) {
     let within = open.shared.answer;
     let _ = stream.set_nodelay(true);
@@ -515,6 +608,7 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
             let theirs = rest.split(' ').next().unwrap_or_default();
             refuse(
                 &mut stream,
+                &open.shared,
                 &format!("it speaks gg-relay {theirs}, and the relay {VERSION}"),
             );
         } else {
@@ -528,34 +622,43 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
     match command.split_once(' ') {
         Some(("host", room)) => match room.parse() {
             Ok(room) => host(stream, &open, room),
-            Err(why) => refuse(&mut stream, &why),
+            Err(why) => refuse(&mut stream, &open.shared, &why),
         },
         Some(("join", room)) => match room.parse() {
             Ok(room) => join(stream, open, room),
-            Err(why) => refuse(&mut stream, &why),
+            Err(why) => refuse(&mut stream, &open.shared, &why),
         },
         Some(("take", ticket)) => match Ticket::parse(ticket) {
             Some(ticket) => take(stream, open, &ticket),
-            None => refuse(&mut stream, "a ticket is 64 hex digits"),
+            None => refuse(&mut stream, &open.shared, "a ticket is 64 hex digits"),
         },
-        _ => refuse(&mut stream, "its first line isn't one"),
+        _ => refuse(&mut stream, &open.shared, "its first line isn't one"),
     }
 }
 
-/// Answers `stream` `refused <why>`, which it logs, then closes it once its other end has, or after
-/// [`ANSWER`].
-fn refuse(stream: &mut TcpStream, why: &str) {
-    info!(code = "relay.refused", "Refused a connection: {why}");
+/// Sends `refused <why>` on `stream`, logs it, and returns once the client closes or after
+/// [`ANSWER`] in all, whichever comes first.
+///
+/// It reads and discards what the client sends meanwhile. Closing with unread bytes would send a
+/// reset, which could lose the refusal. Past [`REFUSAL_LOGS`] it logs at debug, not info.
+fn refuse(stream: &mut TcpStream, shared: &Shared, why: &str) {
+    match shared.refusal() {
+        Some(unlogged) => info!(
+            code = "relay.refused",
+            unlogged, "Refused a connection: {why}"
+        ),
+        None => debug!(code = "relay.refused", "Refused a connection: {why}"),
+    }
     if write_line(stream, &format!("refused {why}")).is_ok() {
         let _ = stream.shutdown(Shutdown::Write);
-        // Read to its end, so that closing sends no reset, which could lose the refusal.
-        let _ = stream.set_read_timeout(Some(ANSWER));
-        let _ = io::copy(&mut stream.take(64 << 10), &mut io::sink());
+        drain(stream, shared.answer);
     }
 }
 
-/// Serves a host of `room`, holding it for the first host alone. A writing thread tells it of
-/// joiners and says `k` each second. Drops it once silent for [`SILENT`], or at a line not `k`.
+/// Serves a host of `room`, and holds the room only for the first host.
+///
+/// A writing thread tells the host of joiners and says `k` each second. Drops the host once it's
+/// silent for [`SILENT`], or at a line that isn't `k`.
 fn host(mut stream: TcpStream, open: &Open, room: Room) {
     let shared = &open.shared;
     let (come, tickets) = mpsc::channel();
@@ -563,7 +666,7 @@ fn host(mut stream: TcpStream, open: &Open, room: Room) {
         let mut state = shared.lock();
         if state.rooms.contains_key(&room) {
             drop(state);
-            refuse(&mut stream, "another host holds the room");
+            refuse(&mut stream, shared, "another host holds the room");
             return;
         }
         state.rooms.insert(
@@ -583,10 +686,13 @@ fn host(mut stream: TcpStream, open: &Open, room: Room) {
     if writer.is_ok() {
         debug!(room = room.short(), "A host registered");
         let mut partial = Vec::new();
+        let mut lines = Bucket::full(HOST_LINES, Instant::now());
         while let Ok(Some(line)) = read_line(&mut stream, &mut partial, Instant::now() + SILENT) {
             if line != "k" {
                 break;
             }
+            // `read_line` makes two syscalls a byte, so a host's lines are read at a bounded rate.
+            thread::sleep(lines.owe(HOST_LINES, 1, Instant::now()));
         }
     }
     // Dropping its `come` ends the writing thread.
@@ -618,8 +724,11 @@ fn write_tickets(mut stream: TcpStream, tickets: &Receiver<Ticket>) {
     }
 }
 
-/// Serves a joiner of `room`: answers `none` if no host holds it, or tells the host and waits
-/// [`TAKE`] for its take, refusing the joiner after, and copying what it sends once taken.
+/// Serves a joiner of `room`.
+///
+/// - If no host holds the room, answers `none`.
+/// - Otherwise, tells the host and waits [`TAKE`] for its take. Refuses the joiner after that.
+/// - Once taken, copies what the joiner sends.
 fn join(mut stream: TcpStream, open: Open, room: Room) {
     let ticket = match Ticket::random() {
         Ok(ticket) => ticket,
@@ -628,7 +737,7 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
                 code = "relay.random",
                 "Can't make a joiner's ticket: {error}"
             );
-            return refuse(&mut stream, "the relay has no random numbers");
+            return refuse(&mut stream, &open.shared, "the relay has no random numbers");
         }
     };
     let Ok(joiner) = stream.try_clone() else {
@@ -658,12 +767,14 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
     let pair = match pairing.recv_timeout(open.shared.take) {
         Ok(pair) => pair,
         Err(_) => {
-            // The thread that takes it may have just now; whichever takes it from `waiting` has it.
+            // The thread that takes the joiner may have just done so. Whichever thread takes it
+            // from `waiting` has it.
             let gone = open.shared.lock().waiting.remove(&ticket).is_some();
             if gone {
                 let secs = open.shared.take.as_secs_f64();
                 return refuse(
                     &mut stream,
+                    &open.shared,
                     &format!("its host didn't take it within {secs} s"),
                 );
             }
@@ -677,14 +788,16 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
     copy(stream, to, &open, number, 0);
 }
 
-/// Serves a host's take of the joiner `ticket` names: pairs them, tells each end its token, and
-/// copies the host's bytes to the joiner, as the joiner's thread copies the other way.
+/// Serves a host's take of the joiner that `ticket` names.
+///
+/// Pairs them, tells each end its token, and copies the host's bytes to the joiner. The joiner's
+/// thread copies the other way.
 fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
     let tokens = match Token::random().and_then(|joiner| Ok([joiner, Token::random()?])) {
         Ok(tokens) => tokens,
         Err(error) => {
             warn!(code = "relay.random", "Can't make a pair's tokens: {error}");
-            return refuse(&mut stream, "the relay has no random numbers");
+            return refuse(&mut stream, &open.shared, "the relay has no random numbers");
         }
     };
     let Ok(host) = stream.try_clone() else { return };
@@ -692,7 +805,7 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
         let mut state = open.shared.lock();
         let Some(waiting) = state.waiting.remove(ticket) else {
             drop(state);
-            return refuse(&mut stream, "no joiner waits with its ticket");
+            return refuse(&mut stream, &open.shared, "no joiner waits with its ticket");
         };
         let number = state.number();
         let Limits {
@@ -734,23 +847,26 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
         pair = number,
         "Paired a host and a joiner"
     );
-    // Both ends told before either's bytes go across.
+    // Both ends are told before either end's bytes go across.
     let told = write_line(&mut joiner, &format!("paired {}", tokens[0]))
         .and_then(|()| write_line(&mut stream, &format!("paired {}", tokens[1])));
     if told.is_err() {
         let _ = joiner.shutdown(Shutdown::Both);
         let _ = stream.shutdown(Shutdown::Both);
     }
-    // The joiner's thread copies its way, and counts its end.
+    // The joiner's thread copies the joiner's way, and counts the joiner's end.
     if paired.send((number, host)).is_err() {
         end(&open.shared, number, 0, 0, Duration::ZERO);
     }
     copy(stream, joiner, &open, number, 1);
 }
 
-/// Copies `from`, end `side` of pair `number`, to the other end, `to`, then counts the end done. At
-/// `from`'s end it shuts `to`'s sending side; past [`IDLE`] or a failed read or write, both. Past
-/// the stream's rate it stops reading, so that TCP holds the sender back as its buffers fill.
+/// Copies `from`, end `side` of pair `number`, to the other end, `to`, then counts the end done.
+///
+/// - At `from`'s end, it shuts `to`'s sending side.
+/// - Past [`IDLE`], or at a failed read or write, it shuts both connections.
+/// - Past the stream's rate, it stops reading, so that TCP holds the sender back as its buffers
+///   fill.
 fn copy(mut from: TcpStream, mut to: TcpStream, open: &Open, number: u64, side: usize) {
     let _ = from.set_read_timeout(Some(IDLE));
     let _ = to.set_write_timeout(Some(IDLE));
@@ -762,8 +878,8 @@ fn copy(mut from: TcpStream, mut to: TcpStream, open: &Open, number: u64, side: 
     let ended = loop {
         match from.read(&mut buffer) {
             Ok(0) => {
-                // As the end shut its sending side: the other reads all that came, then the end,
-                // closing without a reset.
+                // Passes on the end shutting its sending side. The other end reads all that came,
+                // then the end, and closes without a reset.
                 let _ = to.shutdown(Shutdown::Write);
                 break Ok(());
             }
@@ -799,8 +915,10 @@ fn copy(mut from: TcpStream, mut to: TcpStream, open: &Open, number: u64, side: 
     end(&open.shared, number, side, bytes, held);
 }
 
-/// Counts end `side` of pair `number` done, having copied `bytes`, held back for `held`. Once both
-/// are, the pair, its tokens and bound sockets go, and it logs.
+/// Counts end `side` of pair `number` done. The end copied `bytes` and was held back for `held`.
+///
+/// Once both ends are done, the pair, its tokens and its bound sockets go, and the pair's end is
+/// logged.
 fn end(shared: &Shared, number: u64, side: usize, bytes: u64, held: Duration) {
     let mut state = shared.lock();
     let Some(pair) = state.pairs.get_mut(&number) else {
@@ -843,8 +961,10 @@ fn end(shared: &Shared, number: u64, side: usize, bytes: u64, held: Duration) {
     );
 }
 
-/// Takes datagrams until the relay stops. A bind binds its sender to its token's end, answered with
-/// the sender's address; another from a bound socket goes to the other end's, within its rates.
+/// Takes datagrams until the relay stops.
+///
+/// A bind binds its sender to its token's end, and the answer holds the sender's address. Any other
+/// datagram from a bound socket goes to the other end's socket, within the sending end's rates.
 fn forward(udp: &UdpSocket, shared: &Shared) {
     let mut buffer = [0; MAX_DATAGRAM + 1];
     while !shared.stopping.load(Ordering::SeqCst) {
@@ -858,7 +978,8 @@ fn forward(udp: &UdpSocket, shared: &Shared) {
             {
                 continue;
             }
-            // Windows' answer to a datagram sent where nothing listens, as to an end gone.
+            // Windows' answer to a datagram sent where nothing listens, such as to an end that's
+            // gone.
             Err(error) if error.kind() == ErrorKind::ConnectionReset => continue,
             Err(error) => {
                 warn!(code = "relay.datagrams", "Can't read a datagram: {error}");
@@ -918,7 +1039,9 @@ fn forward(udp: &UdpSocket, shared: &Shared) {
     }
 }
 
-/// Binds `from` to the pair's end `token` names, replacing any before; whether the token names one.
+/// Binds `from` to the pair's end that `token` names, replacing any socket bound before.
+///
+/// Returns whether the token names an end.
 fn bind(shared: &Shared, token: &Token, from: SocketAddr) -> bool {
     let mut state = shared.lock();
     let Some(&(number, side)) = state.tokens.get(token) else {

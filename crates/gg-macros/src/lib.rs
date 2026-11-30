@@ -1,9 +1,11 @@
-//! The derives `gg-engine` re-exports beside its traits of the same names: `Reflect`, which
-//! describes a type to the engine's reflection, and `Component`, which also makes it a component
-//! that code changes.
+//! The derives that `gg-engine` re-exports beside its traits of the same names.
 //!
-//! A derive must be a crate of its own. Games use these through `gg-engine`, as
-//! `#[derive(Clone, gg_engine::Component)]`, so their code names everything through `::gg_engine`.
+//! `Reflect` describes a type to the engine's reflection. `Component` also makes the type a
+//! component that code changes.
+//!
+//! A derive must be a crate of its own. Games use these through `gg-engine`, such as
+//! `#[derive(Clone, gg_engine::Component)]`. So the code the derives write names everything through
+//! `::gg_engine`.
 
 use proc_macro2::{Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
@@ -12,7 +14,7 @@ use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Expr, Fields, Ident, Lit, LitStr, Member, Meta, Token};
 
-/// Describes the type to the engine's reflection: `gg_engine::reflect::Reflect` says how.
+/// Describes the type to the engine's reflection. `gg_engine::reflect::Reflect` says how.
 #[proc_macro_derive(Reflect, attributes(reflect))]
 pub fn derive_reflect(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
@@ -22,7 +24,7 @@ pub fn derive_reflect(input: proc_macro::TokenStream) -> proc_macro::TokenStream
         .into()
 }
 
-/// Makes the type a component that code changes, described as `Reflect` does:
+/// Makes the type a component that code changes, and describes it like `Reflect`.
 /// `gg_engine::Component` says how.
 #[proc_macro_derive(Component, attributes(reflect))]
 pub fn derive_component(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
@@ -38,9 +40,10 @@ fn reflect() -> TokenStream {
     quote!(::gg_engine::reflect)
 }
 
-/// What `#[derive(Reflect)]`, or `#[derive(Component)]` if `component`, writes for `input`. Each
-/// name it binds starts with `__`: a const of that name where the type is would make the binding a
-/// pattern of the const, which doesn't compile.
+/// What `#[derive(Reflect)]`, or `#[derive(Component)]` if `component`, writes for `input`.
+///
+/// Each name it binds starts with `__`. A const of that name where the type is would make the
+/// binding a pattern of the const, and that doesn't compile.
 fn expand(input: &DeriveInput, component: bool) -> syn::Result<TokenStream> {
     let derive = if component { "Component" } else { "Reflect" };
     if let Some(param) = input.generics.params.first() {
@@ -102,7 +105,7 @@ fn expand(input: &DeriveInput, component: bool) -> syn::Result<TokenStream> {
     })
 }
 
-/// Refuses hints on the fields and variants of an opaque type, which reflection doesn't read.
+/// Refuses hints on the fields and variants of an opaque type, because reflection doesn't read it.
 fn unread(data: &Data) -> syn::Result<()> {
     let why = "an opaque type isn't read, so its fields and variants take no hints";
     let unhinted = |fields: &Fields| fields.iter().try_for_each(|f| no_hints(&f.attrs, why));
@@ -116,7 +119,7 @@ fn unread(data: &Data) -> syn::Result<()> {
     }
 }
 
-/// Refuses a `#[reflect(...)]` among `attrs`, at it, saying `why`.
+/// Refuses a `#[reflect(...)]` among `attrs`, with an error at that attribute that says `why`.
 fn no_hints(attrs: &[Attribute], why: &str) -> syn::Result<()> {
     match attrs.iter().find(|attr| attr.path().is_ident("reflect")) {
         Some(attr) => Err(syn::Error::new_spanned(attr, why)),
@@ -124,10 +127,11 @@ fn no_hints(attrs: &[Attribute], why: &str) -> syn::Result<()> {
     }
 }
 
-/// The methods of a type marked `#[reflect(opaque)]` at `hint`, which reflection keeps unread.
+/// The methods of a type marked `#[reflect(opaque)]` at `hint`. Reflection keeps such a type
+/// unread.
 fn opaque(name: &str, doc: &str, hint: Span) -> TokenStream {
     let r = reflect();
-    // At the hint, so that a type that isn't `Clone` is reported there.
+    // Spanned at the hint, so that a type that isn't `Clone` is reported there.
     let at = Span::call_site().located_at(hint);
     let keep = quote_spanned!(at=> ::gg_engine::reflect::keep(self, __value));
     quote! {
@@ -168,7 +172,9 @@ fn opaque(name: &str, doc: &str, hint: Span) -> TokenStream {
     }
 }
 
-/// A struct's methods: its fields described, read, made and kept by name, and reached by index.
+/// A struct's methods. They describe, read, make and keep its fields by name, and reach them by
+/// index.
+///
 /// Only a `component`'s own fields may be `hashed_when_set`.
 fn structure(
     name: &str,
@@ -214,8 +220,8 @@ fn structure(
         .iter()
         .map(|(index, _)| Literal::u32_unsuffixed(*index))
         .collect();
-    // At the field's type, as its tuple index is, so that an unreflected type is reported there, as
-    // for its other uses, not at the derive.
+    // Spanned at the field's type, like its tuple index, so that an unreflected type is reported
+    // there and not at the derive. Its other uses are reported there too.
     let parts = read.iter().map(|(_, field)| {
         let member = &field.member;
         quote_spanned!(at_type(field.ty)=> &self.#member as &dyn #r::Reflect)
@@ -229,7 +235,7 @@ fn structure(
         let digest =
             quote_spanned!(at_type(ty)=> <#ty as #r::Reflect>::digest(&self.#member, __to));
         match (&field.hints.hashed_when_set, &field.hints.default) {
-            // Its index first, so that two such fields set alike hash apart.
+            // Hashes the field's index first, so that two such fields set alike hash apart.
             (Some(_), Some(default)) => {
                 let index = Literal::u32_unsuffixed(*index);
                 quote! {
@@ -305,7 +311,8 @@ fn structure(
     })
 }
 
-/// Whether `ty` is an integer or a bool, as written: one word of the hash, whose `==` is its bits'.
+/// Whether `ty` is an integer or a bool, as written. Such a type is one word of the hash, and its
+/// `==` compares its bits.
 fn word(ty: &syn::Type) -> bool {
     const WORDS: [&str; 13] = [
         "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
@@ -319,8 +326,10 @@ fn word(ty: &syn::Type) -> bool {
     }
 }
 
-/// An enum's methods: its variants described, read and made by name, and kept while a value keeps
-/// its variant. An enum is set whole, so it has no parts.
+/// An enum's methods. They describe, read and make its variants by name, and keep a variant's
+/// fields while a value keeps its variant.
+///
+/// An enum is set whole, so it has no parts.
 fn enumeration(
     name: &str,
     doc: &str,
@@ -382,7 +391,8 @@ fn enumeration(
             ),
         });
 
-        // Its index as a `u32` is, so that the derive needs nothing more of `Digest`.
+        // Hashes the variant's index like a `u32`, so that the derive needs nothing more of
+        // `Digest`.
         let index = Literal::u32_unsuffixed(index);
         let fields_digested = fields
             .iter()
@@ -505,8 +515,10 @@ fn enumeration(
     })
 }
 
-/// A span located at `ty`, for errors, but resolved at the derive, as all it writes is, so that
-/// `self` is the method's own even in a type a macro wrote.
+/// A span located at `ty` for errors, but resolved at the derive.
+///
+/// Everything the derive writes resolves at the derive, so that `self` is the method's own even in
+/// a type a macro wrote.
 fn at_type(ty: &syn::Type) -> Span {
     Span::call_site().located_at(ty.span())
 }
@@ -524,7 +536,7 @@ struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
-    /// `fields`, each with its hints, whose checks of its type go in `checks`.
+    /// Collects `fields`, each with its hints. The checks of each field's type go in `checks`.
     fn all(fields: &'a Fields, checks: &mut Vec<TokenStream>) -> syn::Result<Vec<Self>> {
         let mut all = Vec::new();
         for (i, field) in fields.iter().enumerate() {
@@ -556,7 +568,8 @@ impl<'a> Field<'a> {
         let r = reflect();
         let Self { name, ty, doc, .. } = self;
         let default = match &self.hints.default {
-            // Bound to its type first, so that one of another type is reported there as a mismatch.
+            // Bound to the field's type first, so that a default of another type is reported there
+            // as a mismatch.
             Some(expr) => quote! {
                 ::std::option::Option::Some({
                     let __default: #ty = #expr;
@@ -599,7 +612,7 @@ impl<'a> Field<'a> {
         }
     }
 
-    /// Its name and value, read through `place`, a reference to it.
+    /// The field's name and value, read through `place`, a reference to the field.
     fn to_value(&self, place: &impl ToTokens) -> TokenStream {
         let r = reflect();
         let Self { name, ty, .. } = self;
@@ -610,7 +623,7 @@ impl<'a> Field<'a> {
         quote!((::std::borrow::Cow::Borrowed(#name), #value))
     }
 
-    /// It, made from the value `binding` holds.
+    /// Makes the field from the value `binding` holds.
     fn make(&self) -> TokenStream {
         let r = reflect();
         let Self {
@@ -623,14 +636,14 @@ impl<'a> Field<'a> {
         quote!(#made.map_err(|__error| #r::within(__error, #name))?)
     }
 
-    /// It as `place`, a reference to it, is with the value `binding` holds.
+    /// The field as `place`, a reference to it, is with the value `binding` holds.
     fn keep(&self, place: &TokenStream) -> TokenStream {
         let r = reflect();
         let Self {
             name, ty, binding, ..
         } = self;
         let kept = match self.hints.opaque {
-            // At its type, so that a type that isn't `Clone` is reported there.
+            // Spanned at the field's type, so that a type that isn't `Clone` is reported there.
             Some(_) => {
                 let place = respanned(place.clone(), ty.span());
                 quote_spanned!(at_type(ty)=> ::gg_engine::reflect::keep(#place, #binding))
@@ -670,7 +683,7 @@ impl TypeHints {
     }
 }
 
-/// Sets `hint`, the one `meta` gives, to `value`, refusing it if it's given twice.
+/// Sets `hint`, the one `meta` gives, to `value`. Refuses the hint if it's given twice.
 fn once<T>(hint: &mut Option<T>, value: T, meta: &ParseNestedMeta) -> syn::Result<()> {
     match hint.replace(value) {
         Some(_) => Err(meta.error(format!(
@@ -691,7 +704,7 @@ struct FieldHints {
     degrees: Option<Span>,
     color: Option<Span>,
     opaque: Option<Span>,
-    /// That the world's hash reads it only while it isn't its `default`.
+    /// Set when the world's hash reads the field only while it isn't its `default`.
     hashed_when_set: Option<Span>,
 }
 
@@ -765,8 +778,10 @@ impl FieldHints {
         Ok(hints)
     }
 
-    /// Adds to `checks` a check that each hint suits `ty`, at the hint, so that `degrees` on a
-    /// `Vec3` fails to compile where it's written.
+    /// Adds to `checks` a check that each hint suits `ty`.
+    ///
+    /// Each check is spanned at its hint, so that `degrees` on a `Vec3` fails to compile where it's
+    /// written.
     fn check(&self, ty: &syn::Type, checks: &mut Vec<TokenStream>) {
         let bounded = self.min.as_ref().or(self.max.as_ref());
         let hints = [
@@ -868,9 +883,10 @@ impl Bound {
     }
 }
 
-/// `tokens`, each located at `span` for errors but resolved as before. Literals, such as an array's
-/// length, keep their spans: lints read a literal's text at its span, and would take a hint's `0`
-/// for a length's `2`.
+/// Returns `tokens`, each located at `span` for errors but resolved as before.
+///
+/// Literals, such as an array's length, keep their spans. Lints read a literal's text at its span,
+/// so they would take a hint's `0` for a length's `2`.
 fn respanned(tokens: TokenStream, span: Span) -> TokenStream {
     tokens
         .into_iter()
@@ -888,8 +904,8 @@ fn respanned(tokens: TokenStream, span: Span) -> TokenStream {
         .collect()
 }
 
-/// The text of `attrs`' doc comments, as paragraphs: each one's lines joined by spaces, and a
-/// blank line between them.
+/// The text of `attrs`' doc comments, as paragraphs. Each paragraph's lines are joined by spaces,
+/// with a blank line between paragraphs.
 fn doc(attrs: &[Attribute]) -> String {
     let mut text = String::new();
     let mut paragraph_ended = false;
@@ -1012,7 +1028,7 @@ mod tests {
         ];
         for (input, says) in cases {
             let name = input.ident.to_string();
-            // `Inner` as a type nested in a component, which derives `Reflect` alone.
+            // `Inner` stands for a type nested in a component, which derives only `Reflect`.
             let error = expand(&input, name != "Inner").expect_err(&name);
             assert!(error.to_string().starts_with(says), "{name}: {error}");
         }

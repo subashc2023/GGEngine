@@ -1,18 +1,21 @@
-//! Frames in flight. Each frame records its commands and submits them, and a timeline semaphore
-//! paces them, so the CPU gets at most `FRAMES_IN_FLIGHT` frames ahead of the GPU.
+//! Frames in flight: each frame records its commands and submits them.
 //!
-//! - A frame runs the passes of a [`Graph`] in order, placing every barrier between them. It can
-//!   render into several targets, such as an app's windows, presenting all their swapchains at
-//!   once. Its later passes can sample what its earlier ones rendered offscreen.
-//! - Passes added to run on the compute queue run there, on a device that has one, in batches of
-//!   their own that semaphores order against the graphics queue's, as `batches` says.
-//! - It reads back a few pixels of the IDs its passes render and small buffers its compute shaders
-//!   write, with the times its passes took on the GPU. The frame two later, which reuses its
-//!   resources once it has finished, finds them read.
+//! A timeline semaphore paces the frames, so the CPU gets at most `FRAMES_IN_FLIGHT` frames ahead
+//! of the GPU.
+//!
+//! - A frame runs the passes of a [`Graph`] in order, and places every barrier between them. It
+//!   can render into several targets, such as an app's windows, and present all their swapchains
+//!   at once. Its later passes can sample what its earlier ones rendered offscreen.
+//! - On a device that has a compute queue, passes added to run on it run there. They run in
+//!   batches of their own, and semaphores order those against the graphics queue's (see
+//!   `batches`).
+//! - A frame reads back a few pixels of the IDs its passes render, small buffers its compute
+//!   shaders write, and the times its passes took on the GPU. The frame two later finds them read.
+//!   That frame reuses the first frame's resources once the first has finished.
 //! - On a device that uploads through a transfer queue, a frame's copies go in a submission of
-//!   their own, paced by another timeline that no frame waits for.
-//! - On a device with ray queries, it builds acceleration structures before its passes, as
-//!   `builds` says.
+//!   their own. Another timeline paces those submissions, and no frame waits for it.
+//! - On a device with ray queries, a frame builds acceleration structures before its passes (see
+//!   `builds`).
 
 mod batches;
 mod builds;
@@ -63,11 +66,10 @@ pub const MAX_READS: usize = 64;
 
 const ID_BYTES: usize = size_of::<[u32; 2]>();
 
-/// What the frames' arenas hold and the most a frame has taken, in bytes, as [`Frames::arenas`]
-/// gives them.
+/// What the frames' arenas hold and the most a frame has taken, in bytes.
 ///
-/// [`Frame::upload`] copies into the arenas. A run's log compares the two: an arena grows by
-/// doubling and keeps what it grew to.
+/// [`Frames::arenas`] gives them. [`Frame::upload`] copies into the arenas. A run's log compares
+/// the two, because an arena grows by doubling and keeps what it grew to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Arenas {
     /// The bytes of every slot's arena's buffers.
@@ -82,14 +84,14 @@ pub enum Target<'a> {
     Swapchain(&'a mut Swapchain),
     /// An offscreen image.
     Image(&'a mut ColorImage),
-    /// A storage image, which compute passes write and passes sample, but none draws into.
+    /// A storage image. Compute passes write it and passes sample it, but no pass draws into it.
     Storage(&'a mut StorageImage),
 }
 
 /// The resources of the frames in flight, and the timeline semaphore that paces them.
 ///
-/// A device's resources retire by its frames, so it has one `Frames` at a time, and once one has
-/// begun a frame, no other for its whole life.
+/// A device's resources retire by its frames, so a device has one `Frames` at a time. Once a
+/// `Frames` has begun a frame, the device has no other `Frames` for its whole life.
 pub struct Frames {
     device: Arc<Device>,
     /// Reaches N when the Nth frame has finished on the GPU, on every queue.
@@ -104,37 +106,40 @@ pub struct Frames {
     plan: Plan,
     batch_commands: Vec<vk::CommandBuffer>,
     /// Whether the frame being recorded has written a buffer outside its passes, in its first
-    /// batch, which a compute-queue batch then waits for.
+    /// batch. A compute-queue batch then waits for that batch.
     buffers_written: bool,
     arenas: Vec<Arena>,
     staging: Arena,
     /// For a device that uploads through a transfer queue, reaches N when the Nth submission of
     /// copies has finished; null otherwise.
     transfer_timeline: vk::Semaphore,
-    /// How many times copies have been submitted, counted apart from frames, since a frame may
-    /// submit none.
+    /// How many times copies have been submitted. They're counted apart from frames, because a
+    /// frame may submit none.
     transfers_submitted: u64,
     /// The command buffers copies record into, each with the submission it was last in. A frame
-    /// takes one whose submission has finished, or makes another, so none waits.
+    /// takes one whose submission has finished, or makes another, so no frame waits.
     transfers: Vec<TransferCommands>,
-    /// What the transfer timeline had reached as the frame being recorded began: copies submitted
+    /// What the transfer timeline had reached as the frame being recorded began. Copies submitted
     /// up to then have finished.
     transfers_finished: u64,
-    /// The submission of copies the frame being recorded waits on, the last that filled what it
-    /// takes over from the transfer queue; 0 for none.
+    /// The submission of copies the frame being recorded waits on, 0 for none. It's the last
+    /// submission that filled what the frame takes over from the transfer queue.
     transfer_wait: u64,
     /// What frames read IDs back into, [`MAX_READS`] for each slot, in slot order. Made by the
     /// first read, so apps that read none hold none.
     reads: Option<Buffer>,
-    /// What the last frame to use the slot of the frame being begun read back:
-    /// [`Frame::ids_read`]'s.
+    /// What the last frame to use the slot of the frame being begun read back. It's what
+    /// [`Frame::ids_read`] gives.
     read: Read,
-    /// What frames read buffers back into ([`Frame::read_back`]): [`MAX_BUFFER_READ`] bytes for
-    /// each of a frame's [`MAX_BUFFER_READS`], each slot's after the one before's. Made by the
-    /// first read.
+    /// What frames read buffers back into ([`Frame::read_back`]).
+    ///
+    /// It holds [`MAX_BUFFER_READ`] bytes for each of a frame's [`MAX_BUFFER_READS`]. Each slot's
+    /// part follows the part of the slot before. The first read makes it.
     buffer_reads: Option<Buffer>,
-    /// The number of the frame whose buffer reads the frame being begun gives (0 for none), what
-    /// it read, and the bytes of each read: [`Frame::buffer_read`]'s.
+    /// What [`Frame::buffer_read`] gives for the frame being begun.
+    ///
+    /// It holds the number of the frame whose buffer reads the frame being begun gives (0 for
+    /// none), what that frame read, and the bytes of each read.
     buffer_read: (
         u64,
         BufferReads,
@@ -152,20 +157,25 @@ pub struct Frames {
     /// The barriers before the pass being recorded, kept so frames don't allocate.
     barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
-    /// The last frame's list of targets, emptied, whose memory the next frame reuses.
+    /// The last frame's list of targets, emptied. The next frame reuses its memory.
     spare_targets: Vec<Target<'static>>,
     scratch: Scratch,
-    /// How long the last `begin` waited, which [`Frames::waited`] describes.
+    /// How long the last `begin` waited, as [`Frames::waited`] describes.
     waited: Duration,
-    /// Whether a frame begun is still being recorded: cleared as it's submitted or dropped, so a
-    /// forgotten one is caught as the next begins.
+    /// Whether a frame begun is still being recorded. It's cleared as the frame is submitted or
+    /// dropped, so a forgotten frame is caught as the next begins.
     recording: bool,
-    /// Whether a frame failed after acquiring an image (other than by another target's swapchain
-    /// failing), failed to submit, or lost the device. That can leave the semaphores its acquires
-    /// signaled with no wait pending, so no frame begins after. A swapchain's own failure is its
-    /// alone: a failed acquire signals nothing and a present waits on nothing of the frame's. A
-    /// failed submit can leave the frame's batches running, which the frame timeline never counts,
-    /// so the drop waits for the whole device after one.
+    /// Whether a frame failed in one of these ways:
+    ///
+    /// - It failed after acquiring an image, other than by another target's swapchain failing.
+    /// - It failed to submit.
+    /// - It lost the device.
+    ///
+    /// Such a failure can leave the semaphores its acquires signaled with no wait pending, so no
+    /// frame begins after it. A swapchain's own failure affects only that swapchain. A failed
+    /// acquire signals nothing, and a present waits on nothing of the frame's. A failed submit can
+    /// leave the frame's batches running, and the frame timeline never counts them. So the drop
+    /// waits for the whole device after a failed submit.
     failed: bool,
 }
 
@@ -176,16 +186,18 @@ struct Tracked {
     index: u32,
     /// The layout the frame's commands so far leave it in.
     layout: vk::ImageLayout,
-    /// What its uses before left for its next to wait for.
+    /// What the image's earlier uses left for its next use to wait for.
     hazard: Hazard,
 }
 
 /// What one frame in flight records into and synchronizes with.
 struct Slot {
-    /// Each queue's command pool, by [`Queue::index`]; null for a queue the device hasn't.
+    /// Each queue's command pool, by [`Queue::index`]; null for a queue the device doesn't have.
     pools: [vk::CommandPool; 2],
-    /// The command buffers made from each pool, which the frame's batches on its queue take in
-    /// turn, each with its name, kept to name it again as it's begun without allocating.
+    /// The command buffers made from each pool, each with its name.
+    ///
+    /// The frame's batches on the pool's queue take them in turn. The name is kept to name the
+    /// command buffer again as it's begun, without allocating.
     commands: [Vec<(vk::CommandBuffer, CString)>; 2],
     /// For each target, signaled when the swapchain image the frame renders into is ready. There
     /// are as many as the most targets a frame has had.
@@ -197,27 +209,30 @@ struct Slot {
     buffer_reads: BufferReads,
 }
 
-/// The buffers a frame read back, in order, each into its own part of its slot's: each one's name
-/// and bytes read, and how many it read.
+/// The buffers a frame read back, in order, each into its own part of its slot's part.
+///
+/// It holds each buffer's name and bytes read, and how many buffers the frame read.
 #[derive(Clone, Copy, Debug, Default)]
 struct BufferReads {
     reads: [(&'static str, usize); MAX_BUFFER_READS],
     count: usize,
 }
 
-/// A command buffer that copies on the transfer queue record into, for one submission at a time.
+/// A command buffer that copies on the transfer queue record into. It serves one submission at a
+/// time.
 struct TransferCommands {
     pool: vk::CommandPool,
     commands: vk::CommandBuffer,
-    /// The pool's and the commands' name, kept to name the commands again as they're begun
+    /// The pool's and the commands' name. It's kept to name the commands again as they're begun,
     /// without allocating.
     name: CString,
-    /// The submission of copies it was last in; 0 for none. Free once the transfer timeline has
-    /// reached it.
+    /// The submission of copies the commands were last in; 0 for none. The commands are free once
+    /// the transfer timeline has reached it.
     submitted: u64,
 }
 
-/// The IDs a frame read back, as the next frame in its slot found them once it had finished.
+/// The IDs a frame read back, as the next frame in its slot found them once the frame had
+/// finished.
 struct Read {
     /// The frame's number; 0 for none.
     frame: u64,
@@ -226,8 +241,9 @@ struct Read {
     values: [[u32; 2]; MAX_READS],
 }
 
-/// The buffer a slot's frames read an offscreen image back into, made or made larger by the first
-/// read that needs it, and what the last read.
+/// The buffer a slot's frames read an offscreen image back into, and what the last read was.
+///
+/// The first read that needs the buffer makes it or makes it larger.
 #[derive(Default)]
 struct ImageReads {
     buffer: Option<Buffer>,
@@ -236,8 +252,8 @@ struct ImageReads {
     size: [u32; 2],
 }
 
-/// An offscreen image as a frame read it back ([`Frame::read_image`]) once it finished, which
-/// [`Frames::image_read`] gives.
+/// An offscreen image as a frame read it back ([`Frame::read_image`]) once the frame finished.
+/// [`Frames::image_read`] gives it.
 pub struct ImageRead<'a> {
     size: [u32; 2],
     buffer: &'a Buffer,
@@ -249,8 +265,9 @@ impl ImageRead<'_> {
         self.size
     }
 
-    /// Copies the image's pixels into `out`, without allocating: rows of RGBA8, sRGB-encoded and
-    /// tightly packed, top row first.
+    /// Copies the image's pixels into `out`, without allocating.
+    ///
+    /// The pixels are rows of RGBA8, sRGB-encoded and tightly packed, top row first.
     ///
     /// # Panics
     ///
@@ -266,8 +283,10 @@ impl ImageRead<'_> {
     }
 }
 
-/// A batch's submission: its waits and signals, in `Scratch::waits` and `Scratch::signals`, and
-/// the value of the other queue's timeline it waits for, 0 for none.
+/// A batch's submission.
+///
+/// It holds its waits and signals, in `Scratch::waits` and `Scratch::signals`, and the value of
+/// the other queue's timeline it waits for, 0 for none.
 struct Submission {
     waits: Range<usize>,
     signals: Range<usize>,
@@ -283,7 +302,8 @@ struct Scratch {
     signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
     commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
     batches: Vec<Submission>,
-    /// The batches submitted in a call, emptied between calls: their lists borrow the ones above.
+    /// The batches submitted in a call. It's emptied between calls, because their lists borrow
+    /// the lists above.
     submits: Vec<vk::SubmitInfo2<'static>>,
     rendered: Vec<vk::Semaphore>,
     swapchains: Vec<vk::SwapchainKHR>,
@@ -296,18 +316,18 @@ impl Frames {
     ///
     /// # Panics
     ///
-    /// If the device has a `Frames`, or had one that began a frame, whose frame numbers this
-    /// one's would repeat.
+    /// If the device has a `Frames`, or had one that began a frame. This one's frame numbers
+    /// would repeat that one's.
     pub fn new(device: &Arc<Device>) -> Result<Self> {
-        // Before the claim: they hold nothing of the device's until a frame is timed, so neither a
-        // failure here nor a refused claim leaves anything to destroy.
+        // The timers are made before the claim. They hold nothing of the device's until a frame
+        // is timed, so neither a failure here nor a refused claim leaves anything to destroy.
         let timers = [
             Timer::new(device, Queue::Graphics)?,
             Timer::new(device, Queue::Compute)?,
         ];
         device.claim_frames();
-        // From here on, dropping `frames` destroys what has been made so far, and gives up the
-        // claim, as it began no frame.
+        // From here on, dropping `frames` destroys what has been made so far. It also gives up
+        // the claim, because it began no frame.
         let mut frames = Self {
             device: device.clone(),
             timeline: vk::Semaphore::null(),
@@ -386,7 +406,7 @@ impl Frames {
             }
         }
         for i in 0..FRAMES_IN_FLIGHT {
-            // In the list first, so dropping `frames` destroys the pools made.
+            // The slot goes in the list first, so dropping `frames` destroys the pools made.
             frames.slots.push(Slot {
                 pools: [vk::CommandPool::null(); 2],
                 commands: [Vec::new(), Vec::new()],
@@ -406,43 +426,52 @@ impl Frames {
         Ok(frames)
     }
 
-    /// Starts a frame that runs `graph`'s passes, rendering into `targets` (the graph's targets,
-    /// by index), once the GPU has finished the frame that last used this one's resources.
+    /// Starts a frame that runs `graph`'s passes and renders into `targets`.
+    ///
+    /// `targets` are the graph's targets, by index. The frame starts once the GPU has finished the
+    /// frame that last used this one's resources.
     ///
     /// Targets:
     ///
     /// - The first paces the frame: a swapchain waits until the display lets go of an image.
-    ///   Returns `None` if it has nothing to render into, as a minimized window's swapchain.
+    ///   Returns `None` if the first has nothing to render into, like a minimized window's
+    ///   swapchain.
     /// - The others are rendered into only if their swapchains have an image free at once, so a
-    ///   slower display doesn't slow the frame. An offscreen image always is.
-    /// - A later swapchain lost for good ([`Swapchain::lost`]), or whose acquire fails other than
-    ///   by device loss, is left out as one without an image free is, with a warning.
+    ///   slower display doesn't slow the frame. An offscreen image is always rendered into.
+    /// - A later swapchain is left out with a warning, like one without an image free, if it's
+    ///   lost for good ([`Swapchain::lost`]) or its acquire fails other than by device loss.
     /// - A swapchain whose surface was lost makes another for its window as it acquires.
     ///
-    /// The graph's own images are an earlier frame's, if its graph declared them alike by name,
-    /// kind and size and the uses of those sharing memory still don't overlap. Otherwise they're
-    /// made again, and the old ones retire.
+    /// The graph's own images are an earlier frame's if that frame's graph declared them alike by
+    /// name, kind and size. The uses of the images that share memory must also still not overlap.
+    /// Otherwise the images are made again, and the old ones retire.
     ///
     /// Once this slot's last frame has finished, its read-backs ([`Frame::read_ids`],
-    /// [`Frame::read_back`]) come out through [`Frame::ids_read`] and [`Frame::buffer_read`], and
-    /// its pass times through [`Frames::gpu_time`]. The slot forgets them only as a frame begins.
+    /// [`Frame::read_back`]) come out through [`Frame::ids_read`] and [`Frame::buffer_read`]. Its
+    /// pass times come out through [`Frames::gpu_time`]. The slot forgets them only as a frame
+    /// begins.
     ///
     /// Fails before anything is acquired:
     ///
-    /// - with the first target's error;
-    /// - if the graph's images can't be made, as with `gpu.image_too_large` for a side past the
-    ///   device's limit.
+    /// - With the first target's error.
+    /// - If the graph's images can't be made, such as with `gpu.image_too_large` for a side past
+    ///   the device's limit.
     ///
-    /// Fails with `gpu.frame_failed` once a frame has failed after acquiring an image (but by
-    /// another target's swapchain failing), failed to submit, or lost the device. Its acquires'
-    /// semaphores may have no wait pending, so no frame can begin again: the frames can only be
-    /// dropped. A swapchain's present that fails otherwise fails it alone.
+    /// Fails with `gpu.frame_failed` once a frame has failed in one of these ways:
+    ///
+    /// - It failed after acquiring an image, except by another target's swapchain failing.
+    /// - It failed to submit.
+    /// - It lost the device.
+    ///
+    /// That frame's acquires' semaphores may have no wait pending, so no frame can begin again,
+    /// and the frames can only be dropped. A swapchain's present that fails otherwise fails only
+    /// that swapchain.
     ///
     /// # Panics
     ///
     /// - `targets` is empty or holds one another device made.
-    /// - The graph uses a target `targets` hasn't, or uses a swapchain's other than to draw into
-    ///   it.
+    /// - The graph uses a target `targets` doesn't have, or uses a swapchain's image other than
+    ///   to draw into it.
     /// - The last frame was forgotten rather than submitted or dropped.
     pub fn begin<'a>(
         &'a mut self,
@@ -497,7 +526,8 @@ impl Frames {
         let mut list: Vec<Target<'a>> = std::mem::take(&mut self.spare_targets);
         list.extend(targets);
         assert!(!list.is_empty(), "a frame renders into at least one target");
-        // Before any image is acquired: a panic or failure would leave it unpresented.
+        // These checks come before any image is acquired, because a panic or failure would leave
+        // the image unpresented.
         for target in &list {
             match target {
                 Target::Swapchain(swapchain) => self
@@ -573,20 +603,23 @@ impl Frames {
         }))
     }
 
-    /// Acquires `targets`' images into `images`, as [`Frames::begin`] says. Given one for the
-    /// first, readies slot `slot`'s arena and the planned batches' commands and timestamps, and
-    /// begins recording them. `images` stays empty if the first target has no image.
+    /// Acquires `targets`' images into `images`, as [`Frames::begin`] says.
+    ///
+    /// If the first target has an image, readies slot `slot`'s arena and the planned batches'
+    /// commands and timestamps, and begins recording the commands. `images` stays empty if the
+    /// first target has no image.
     fn start(&mut self, slot: usize, targets: &mut [Target<'_>]) -> Result<()> {
         for (i, target) in targets.iter_mut().enumerate() {
             let acquired = self.slots[slot].acquired[i];
             let image = match target {
-                // Left out, as one without an image free is: it presents nothing again.
+                // A lost swapchain is left out, like one without an image free, because it
+                // presents nothing again.
                 Target::Swapchain(swapchain) if i > 0 && swapchain.lost() => None,
                 Target::Swapchain(swapchain) => {
-                    // SAFETY: the semaphore is new, or the frame that last used this slot waited
-                    // on it or left it unsignaled and has finished, so it's unsignaled with no
-                    // wait pending. A forgotten or failed frame, which could have left it
-                    // signaled, keeps frames from beginning.
+                    // SAFETY: the semaphore is unsignaled with no wait pending. It's new, or the
+                    // frame that last used this slot waited on it or left it unsignaled, and that
+                    // frame has finished. A forgotten or failed frame could have left it
+                    // signaled, but such a frame keeps frames from beginning.
                     let acquired = unsafe { swapchain.acquire(acquired, i == 0, &mut self.waited) };
                     skip_lost(acquired, i)?.map(|index| Tracked {
                         index,
@@ -652,8 +685,8 @@ impl Frames {
                 ],
                 Queue::Compute => &[vk::PipelineBindPoint::COMPUTE],
             };
-            // SAFETY: the command buffer's pool was just reset, and the sets and layout live as
-            // long as the device; the push constants are the layout's whole range, in every stage.
+            // SAFETY: the command buffer's pool was just reset. The sets and layout live as long
+            // as the device. The push constants are the layout's whole range, in every stage.
             unsafe {
                 begin_commands(device, batch_commands, name)?;
                 for &bind_point in bind_points {
@@ -666,10 +699,10 @@ impl Frames {
                         &[],
                     );
                 }
-                // Every push constant set to zeros before any pass: without maintenance4, a draw
-                // or dispatch whose shader uses one a pass didn't push is invalid
-                // (VUID-vkCmdDraw-maintenance4-08602), and with it reads what's undefined. Every
-                // pipeline shares the layout, so what's pushed holds across the batch.
+                // Every push constant is set to zeros before any pass. Without maintenance4, a
+                // draw or dispatch whose shader uses one a pass didn't push is invalid
+                // (VUID-vkCmdDraw-maintenance4-08602). With it, the shader reads what's undefined.
+                // Every pipeline shares the layout, so what's pushed holds across the batch.
                 raw.cmd_push_constants(
                     batch_commands,
                     bindless.pipeline_layout(),
@@ -687,8 +720,8 @@ impl Frames {
         Ok(())
     }
 
-    /// Copies what slot `slot`'s last frame read back, once finished, for the frame begun in the
-    /// slot to give.
+    /// Copies what slot `slot`'s last frame read back, once that frame has finished. The frame
+    /// begun in the slot gives it.
     fn find_read(&mut self, slot: usize) -> Result<()> {
         let (frame, count) = self.slots[slot].reads;
         let buffers = self.slots[slot].buffer_reads;
@@ -723,10 +756,12 @@ impl Frames {
         self.waited
     }
 
-    /// The GPU time of the last frame whose timestamps came back, which a frame's begin reads from
-    /// the frame two before it: from its first pass's beginning, on either queue, to its last's
-    /// end, barrier and semaphore waits included. `None` before then, after a frame of no passes,
-    /// and for a GPU whose graphics queue writes no timestamps.
+    /// The GPU time of the last frame whose timestamps came back.
+    ///
+    /// A frame's begin reads the timestamps of the frame two before it. The time runs from the
+    /// frame's first pass's beginning, on either queue, to its last pass's end, barrier and
+    /// semaphore waits included. `None` before then, after a frame of no passes, and for a GPU
+    /// whose graphics queue writes no timestamps.
     pub fn gpu_time(&self) -> Option<Duration> {
         let spans = self.timers.iter().filter_map(Timer::span);
         let (first, last) = spans.reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
@@ -737,19 +772,19 @@ impl Frames {
     }
 
     /// The bytes of GPU memory the graphs' own images are in, as the last frame begun made or
-    /// kept them. Images whose uses in a frame don't overlap share it.
+    /// kept them. Images whose uses in a frame don't overlap share memory.
     pub fn transient_bytes(&self) -> u64 {
         self.transients.bytes()
     }
 
-    /// How many frames have been submitted: the number of the last, as frames count from 1. A
-    /// [`Frames::begin`] that returns `None` begins none.
+    /// How many frames have been submitted. Frames count from 1, so it's the number of the last.
+    /// A [`Frames::begin`] that returns `None` begins no frame.
     pub fn submitted(&self) -> u64 {
         self.submitted
     }
 
-    /// What the frames' arenas hold, and the most a frame has taken of its own, as [`Arenas`]
-    /// says.
+    /// What the frames' arenas hold, and the most a frame has taken of its own arena. See
+    /// [`Arenas`].
     pub fn arenas(&self) -> Arenas {
         Arenas {
             held: self.arenas.iter().map(Arena::held).sum(),
@@ -757,8 +792,9 @@ impl Frames {
         }
     }
 
-    /// What the `frame`th frame read back of an offscreen image ([`Frame::read_image`]), once the
-    /// GPU has finished that frame, which this waits for. `None` if it read none, wasn't
+    /// What the `frame`th frame read back of an offscreen image ([`Frame::read_image`]).
+    ///
+    /// This waits for the GPU to finish that frame. `None` if the frame read none, wasn't
     /// submitted, or a later frame (the one two after, say) has read into its slot's buffer.
     pub fn image_read(&self, frame: u64) -> Result<Option<ImageRead<'_>>> {
         let Some(slot) = frame.checked_sub(1) else {
@@ -782,13 +818,13 @@ impl Frames {
     }
 }
 
-/// What a frame takes of acquiring the image of its swapchain target `target`: the image or none,
-/// as acquired.
+/// What a frame takes of acquiring the image of its swapchain target `target`: the image or none.
 ///
-/// For a target after the first, a failure other than the device's loss is logged and gives none,
-/// so the other targets' images, acquired already, are presented and the frame goes on without
-/// the window. Its swapchain tries again at the next acquire or is lost for good, as [`Failure`]
-/// says. Any other failure fails the frame, the first target's before it has acquired anything.
+/// For a target after the first, a failure other than the device's loss is logged and gives none.
+/// The other targets' images, acquired already, are then presented, and the frame goes on without
+/// the window. The window's swapchain tries again at the next acquire or is lost for good, as
+/// [`Failure`] says. Any other failure fails the frame. The first target's failure fails it before
+/// it has acquired anything.
 fn skip_lost(acquired: Result<Option<u32>>, target: usize) -> Result<Option<u32>> {
     match acquired {
         Err(error) if target > 0 && failure(&error) != Failure::Device => {
@@ -827,8 +863,12 @@ fn buffer_read_offset(slot: usize, read: usize) -> u64 {
     (slot * MAX_BUFFER_READS + read) as u64 * MAX_BUFFER_READ
 }
 
-/// Checks that `graph` uses only targets of `targets`, swapchains' only to draw into, storage
-/// images only to write and sample, and only storage images to write.
+/// Checks how `graph` uses its targets.
+///
+/// - It uses only targets of `targets`.
+/// - It uses swapchains' images only to draw into.
+/// - It uses storage images only to write and sample.
+/// - It writes only storage images.
 ///
 /// # Panics
 ///
@@ -886,19 +926,21 @@ fn target_range(target: &Target<'_>) -> vk::ImageSubresourceRange {
     }
 }
 
-/// Empties `list` for a next use that borrows for another lifetime, as the next frame's targets
-/// do, keeping its memory so frames don't allocate. `T` and `U` are one type but for their
-/// lifetimes. Not done by collecting, whose reuse of the memory std doesn't promise.
+/// Empties `list` and keeps its memory, so frames don't allocate.
+///
+/// The next use borrows for another lifetime, like the next frame's targets do. `T` and `U` are
+/// one type except for their lifetimes. This isn't done by collecting, because std doesn't promise
+/// that collecting reuses the memory.
 fn emptied<T, U>(mut list: Vec<T>) -> Vec<U> {
     const {
         assert!(size_of::<T>() == size_of::<U>() && align_of::<T>() == align_of::<U>());
     }
     list.clear();
     let mut list = ManuallyDrop::new(list);
-    // SAFETY: the memory is the global allocator's, made by a `Vec` for `capacity` values of a
-    // type as large and as aligned as `U`, as `from_raw_parts` requires, or, without capacity, a
-    // pointer as aligned as `U` that isn't null, which it requires then; it holds none; the old
-    // `Vec` is never dropped, so the new one alone frees it.
+    // SAFETY: the parts are what `from_raw_parts` requires. With capacity, the memory is the
+    // global allocator's, made by a `Vec` for `capacity` values of a type as large and as aligned
+    // as `U`. Without capacity, the pointer isn't null and is as aligned as `U`. The memory holds
+    // no values. The old `Vec` is never dropped, so only the new one frees the memory.
     unsafe { Vec::from_raw_parts(list.as_mut_ptr().cast::<U>(), 0, list.capacity()) }
 }
 
@@ -911,7 +953,7 @@ impl Drop for Frames {
                 "A frame was forgotten rather than submitted or dropped, so its images were never presented"
             );
         }
-        // The copies run apart from the frames, so both are waited for; a wait can fail. Frames
+        // The copies run apart from the frames, so both are waited for. A wait can fail. Frames
         // that submitted none may have failed to make their timeline.
         let frames_waited = if self.submitted > 0 {
             self.wait(self.submitted)
@@ -930,9 +972,9 @@ impl Drop for Frames {
                 Ok(())
             }
         });
-        // After a failed frame, the device is waited for whole too: a failed submit may follow
-        // others of the frame's batches, which run past the last frame submitted, as the frame
-        // timeline's signal is in its last batch.
+        // After a failed frame, the whole device is waited for too. A failed submit may follow
+        // submits of the frame's other batches. Those batches run past the last frame submitted,
+        // because the frame timeline's signal is in the frame's last batch.
         if self.failed || waited.is_err() {
             let _ = self.device.wait_idle();
         }
@@ -940,12 +982,12 @@ impl Drop for Frames {
         self.device.transfers_finished(self.transfers_submitted);
         let raw = self.device.raw();
         // SAFETY: the GPU has finished every frame, on every queue, and every copy, so nothing here
-        // is in use. Null handles, left by a failed `new` or by a device that doesn't upload
-        // through a transfer queue or has no compute queue, are allowed. The command pools go
-        // before the timers' query pools, as a forgotten frame's command buffer, still recording,
-        // writes timestamps to them: Vulkan allows either order, but KosmicKrisp, freeing such a
-        // buffer, ends its Metal encoder, which reads the timestamps' query pool, and crashes if
-        // it's gone.
+        // is in use. Null handles are allowed. A failed `new` leaves them, and so does a device
+        // that doesn't upload through a transfer queue or has no compute queue. The command pools
+        // go before the timers' query pools, because a forgotten frame's command buffer, still
+        // recording, writes timestamps to them. Vulkan allows either order. But KosmicKrisp,
+        // freeing such a buffer, ends its Metal encoder. The encoder reads the timestamps' query
+        // pool, and KosmicKrisp crashes if the pool is gone.
         unsafe {
             for slot in &self.slots {
                 for &semaphore in &slot.acquired {
@@ -967,13 +1009,14 @@ impl Drop for Frames {
                 raw.destroy_semaphore(timeline, None);
             }
         }
-        // Last: another `Frames` may then claim the device's frames, if these began none.
+        // This goes last. Another `Frames` may then claim the device's frames, if these began
+        // none.
         self.device.release_frames();
     }
 }
 
 /// A frame being recorded. Submitting or dropping it sends its commands to the GPU and presents
-/// its swapchains' images; forgetting it is caught as the next frame begins.
+/// its swapchains' images. Forgetting it is caught as the next frame begins.
 #[must_use = "a frame's commands reach the GPU when it's submitted"]
 pub struct Frame<'a> {
     frames: &'a mut Frames,
@@ -987,17 +1030,19 @@ pub struct Frame<'a> {
     transfers: Option<usize>,
     commands: vk::CommandBuffer,
     queue: Queue,
-    /// Whether a pass is open, which only its drop closes. The frame records nothing of its own
-    /// while one is, so a forgotten pass is caught at the frame's next call.
+    /// Whether a pass is open. Only the pass's drop closes it. The frame records nothing of its
+    /// own while a pass is open, so a forgotten pass is caught at the frame's next call.
     rendering: bool,
-    /// Whether a pass has begun in the frame. What the frame records outside its passes, its
-    /// writes and uploads, goes in its first batch, which runs before them all, so it's recorded
-    /// before them. A texture that comes to show an image takes it into its slot in the frame's
-    /// bindless set at once, which every pass recorded before it would sample as the frame is
+    /// Whether a pass has begun in the frame.
+    ///
+    /// What the frame records outside its passes, its writes and uploads, goes in its first batch.
+    /// That batch runs before all the passes, so those commands are recorded before the passes. A
+    /// texture that comes to show an image takes the image into its slot in the frame's bindless
+    /// set at once. Every pass recorded before then would sample the image as the frame is
     /// submitted, before what makes the image ready.
     pass_begun: bool,
     /// Whether the frame has built acceleration structures that no barrier has yet made visible
-    /// to ray queries: they're made visible together, before the first pass.
+    /// to ray queries. They're made visible together, before the first pass.
     built: bool,
 }
 
@@ -1007,19 +1052,23 @@ impl<'a> Frame<'a> {
         self.frames.submitted + 1
     }
 
-    /// What the finished frame that last used this one's resources, two before it, read back
-    /// ([`Frame::read_ids`]): its number, and the IDs it read, in order. None if it read none; the
-    /// number is 0 for no frame, as before the first two. A frame that doesn't begin, as a
-    /// minimized window's doesn't, leaves them for the next that does.
+    /// What the frame two before this one read back ([`Frame::read_ids`]).
+    ///
+    /// That frame has finished, and it last used this one's resources. Returns its number, and the
+    /// IDs it read, in order. No IDs if it read none. The number is 0 for no frame, like before
+    /// the first two. A frame that doesn't begin, like a minimized window's, leaves them for the
+    /// next frame that does.
     pub fn ids_read(&self) -> (u64, &[[u32; 2]]) {
         let read = &self.frames.read;
         (read.frame, &read.values[..read.count])
     }
 
-    /// What the finished frame that last used this one's resources, two before it, read back of
-    /// the buffer named `name` ([`Frame::read_back`]): its number, and the buffer's bytes as its
-    /// last read of that name found them. None if it read none of that name; the number is 0 for
-    /// no frame, as [`Frame::ids_read`] gives.
+    /// What the frame two before this one read back of the buffer named `name`
+    /// ([`Frame::read_back`]).
+    ///
+    /// That frame has finished, and it last used this one's resources. Returns its number, and the
+    /// buffer's bytes as its last read of that name found them. No bytes if it read none of that
+    /// name. The number is 0 for no frame, like [`Frame::ids_read`] gives.
     pub fn buffer_read(&self, name: &str) -> (u64, &[u8]) {
         let (frame, buffers, bytes) = &self.frames.buffer_read;
         let reads = buffers.reads[..buffers.count].iter().zip(bytes);
@@ -1034,7 +1083,7 @@ impl<'a> Frame<'a> {
     ///
     /// # Panics
     ///
-    /// If one is: a pass forgotten rather than dropped, whose rendering never ended.
+    /// If one is: a pass was forgotten rather than dropped, and its rendering never ended.
     fn outside_pass(&self) {
         assert!(
             !self.rendering,
@@ -1076,13 +1125,14 @@ impl<'a> Frame<'a> {
         decl
     }
 
-    /// The commands of the frame's first batch, the graphics queue's, which what it records
-    /// outside its passes goes in, to run before them all.
+    /// The commands of the frame's first batch, the graphics queue's.
+    ///
+    /// What the frame records outside its passes goes in this batch, to run before all the passes.
     ///
     /// # Panics
     ///
-    /// If a forgotten pass is still open, or a pass has begun in the frame: its writes and uploads
-    /// are recorded before its passes.
+    /// If a forgotten pass is still open, or a pass has begun in the frame. A frame's writes and
+    /// uploads are recorded before its passes.
     fn before_passes(&self) -> vk::CommandBuffer {
         self.outside_pass();
         assert!(
@@ -1092,18 +1142,20 @@ impl<'a> Frame<'a> {
         self.frames.batch_commands[0]
     }
 
-    /// Starts `pass`: its timestamp and label, and the barriers its uses need after the uses
-    /// before them, which put each image it uses in its layout.
+    /// Starts `pass`: records its timestamp, its label, and the barriers its uses need.
+    ///
+    /// The barriers order the pass's uses after the uses before them, and put each image the pass
+    /// uses in its layout.
     ///
     /// # Panics
     ///
-    /// If it draws over, samples or copies from a target no pass has drawn into or written since
-    /// it was made, or since its swapchain's image was acquired.
+    /// If the pass draws over, samples or copies from a target that no pass has drawn into or
+    /// written since it was made, or since its swapchain's image was acquired.
     fn open_pass(&mut self, pass: PassId) {
         let graph = self.graph;
         let decl = &graph.passes[pass.0 as usize];
-        // Before anything is recorded: a refusal records nothing. A storage image's first write
-        // finds it undefined, as it says.
+        // This check comes before anything is recorded, so a refusal records nothing. A storage
+        // image's first write finds it undefined, as it says.
         for &(image, use_) in graph.uses(pass) {
             if let ImageDecl::Target(target) = graph.images[image.0 as usize] {
                 let tracked = self.frames.images[target]
@@ -1127,8 +1179,8 @@ impl<'a> Frame<'a> {
         unsafe { device.begin_label(commands, decl.label.name()) };
         for &(buffer, _) in graph.buffer_uses(pass) {
             if let Some(raw) = self.frames.transients.fill(buffer, self.queue) {
-                // SAFETY: the commands are recording outside a pass, and the buffer, made to be
-                // filled, lives until the frame has finished.
+                // SAFETY: the commands are recording outside a pass. The buffer was made to be
+                // filled, and it lives until the frame has finished.
                 unsafe {
                     (self.frames.device.raw()).cmd_fill_buffer(commands, raw, 0, vk::WHOLE_SIZE, 0)
                 };
@@ -1199,12 +1251,12 @@ impl<'a> Frame<'a> {
         timer.end(device, commands, self.slot);
     }
 
-    /// `image`'s image, view and size, for recording commands that use it; for a target, the one
-    /// the frame acquired.
+    /// `image`'s image, view and size, for recording commands that use it. For a target, they're
+    /// those of the image the frame acquired.
     ///
     /// # Panics
     ///
-    /// If it's a swapchain's that had no image ready.
+    /// If `image` is a swapchain's target that had no image ready.
     fn parts(&self, image: ImageId) -> (vk::Image, vk::ImageView, vk::Extent2D) {
         match self.graph.images[image.0 as usize] {
             ImageDecl::Target(target) => {
@@ -1235,10 +1287,11 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Records `pass`, which must be the graph's next pass to record and read an image back: the
-    /// image as the passes before left it, for [`Frames::image_read`] to give once the frame has
-    /// finished. The slot's first read, and a read of a larger image than before, makes the buffer
-    /// it reads into, and fails if it can't be made.
+    /// Records `pass`, which must be the graph's next pass to record and must read an image back.
+    ///
+    /// It reads the image as the passes before left it. [`Frames::image_read`] gives the image
+    /// once the frame has finished. The slot's first read makes the buffer it reads into, and so
+    /// does a read of a larger image than before. The read fails if the buffer can't be made.
     ///
     /// # Panics
     ///
@@ -1260,7 +1313,7 @@ impl<'a> Frame<'a> {
             .as_ref()
             .is_none_or(|buffer| buffer.size() < bytes)
         {
-            // The slot's last frame has finished, and its read.
+            // The slot's last frame has finished, and so has its read.
             let name = format!("frame {} image read", self.slot);
             let usage = vk::BufferUsageFlags::TRANSFER_DST;
             let device = &self.frames.device;
@@ -1282,9 +1335,10 @@ impl<'a> Frame<'a> {
         let commands = self.commands;
         let raw = self.frames.device.raw();
         // SAFETY: the commands are recording outside a pass, with the image in the layout copies
-        // read it in; the region is the whole image and lies within the buffer, which is at least
-        // its size; and both live until the frame has finished: the image retires until then, and
-        // the buffer is replaced only once the slot's next frame begins, which waits for this one.
+        // read it in. The region is the whole image and lies within the buffer, which is at least
+        // the image's size. Both live until the frame has finished. The image retires until then.
+        // The buffer is replaced only once the slot's next frame begins, and that frame waits for
+        // this one.
         unsafe {
             raw.cmd_copy_image_to_buffer(
                 commands,
@@ -1304,13 +1358,16 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
-    /// Records `pass`, which must be the graph's next pass to record and read IDs back: the IDs at
-    /// `pixels`, each a pixel's column and row from its top left, as the passes before left them.
-    /// It reads the first in order, up to [`MAX_READS`] a frame less those this frame has read
-    /// already, and returns how many. They're read once the frame has finished, which the frame
-    /// that next uses its resources, two later, waits for as it begins: [`Frame::ids_read`] gives
-    /// them there. The first read makes the buffer the frames read into, of a kibibyte, and fails
-    /// if it can't be made.
+    /// Records `pass`, which must be the graph's next pass to record and must read IDs back.
+    ///
+    /// It reads the IDs at `pixels` as the passes before left them. Each pixel is a column and row
+    /// from the top left. It reads the first pixels in order, up to [`MAX_READS`] a frame less
+    /// those this frame has read already, and returns how many it read.
+    ///
+    /// The IDs are read once the frame has finished. The frame that next uses its resources, two
+    /// later, waits for that as it begins, and [`Frame::ids_read`] gives the IDs there. The first
+    /// read makes the buffer the frames read into, of a kibibyte. The read fails if that buffer
+    /// can't be made.
     ///
     /// # Panics
     ///
@@ -1321,7 +1378,7 @@ impl<'a> Frame<'a> {
         let [(ids, _)] = *self.graph.uses(pass) else {
             panic!("pass {} reads IDs back from an image alone", pass.0);
         };
-        // Before the pass is taken: a refusal records nothing.
+        // This check comes before the pass is taken, so a refusal records nothing.
         if let ImageDecl::Transient { size, .. } = self.graph.images[ids.0 as usize] {
             let [width, height] = size;
             if let Some(pixel) = pixels.iter().find(|&&[x, y]| x >= width || y >= height) {
@@ -1339,7 +1396,8 @@ impl<'a> Frame<'a> {
             let reads = Buffer::new(device, size, usage, memory, "ids read")?;
             self.frames.reads = Some(reads);
         }
-        // Whether it reads any, so the passes after find the IDs where it leaves them.
+        // The pass opens whether it reads any IDs or not, so the passes after find the IDs where
+        // it leaves them.
         self.open_pass(pass);
         if count > 0 {
             let buffer = (self.frames.reads.as_ref())
@@ -1360,10 +1418,10 @@ impl<'a> Frame<'a> {
             let commands = self.commands();
             let raw = self.frames.device.raw();
             // SAFETY: the commands are recording outside a pass, with the IDs in the layout copies
-            // read them in; the regions lie within the image and the slot's part of the buffer,
-            // past what the frame read before; and both live until the frame has finished: the
-            // image retires until then, and the buffer lives as long as the frames, which wait
-            // for theirs before they go.
+            // read them in. The regions lie within the image and the slot's part of the buffer,
+            // past what the frame read before. Both live until the frame has finished. The image
+            // retires until then. The buffer lives as long as the frames, and the frames wait for
+            // theirs before they go.
             unsafe {
                 raw.cmd_copy_image_to_buffer(
                     commands,
@@ -1384,12 +1442,13 @@ impl<'a> Frame<'a> {
         Ok(count)
     }
 
-    /// Records `pass`, which must be the graph's next pass to record and read a buffer back: the
-    /// buffer as the passes before left it, read once the frame has finished, which the frame that
-    /// next uses its resources, two later, waits for as it begins. [`Frame::buffer_read`] gives it
-    /// there, by the buffer's name. A frame reads up to [`MAX_BUFFER_READS`] buffers back, each
-    /// into its own part. The first read makes the buffer the frames read into, and fails if it
-    /// can't be made.
+    /// Records `pass`, which must be the graph's next pass to record and must read a buffer back.
+    ///
+    /// It reads the buffer as the passes before left it, once the frame has finished. The frame
+    /// that next uses its resources, two later, waits for that as it begins.
+    /// [`Frame::buffer_read`] gives the buffer there, by its name. A frame reads up to
+    /// [`MAX_BUFFER_READS`] buffers back, each into its own part. The first read makes the buffer
+    /// the frames read into. The read fails if that buffer can't be made.
     ///
     /// # Panics
     ///
@@ -1409,7 +1468,7 @@ impl<'a> Frame<'a> {
         }
         self.open_pass(pass);
         let BufferDecl { name, size } = self.graph.buffers[buffer.0 as usize];
-        // The graph reads back no more buffers than that, as it checked.
+        // The graph checked that it reads back no more buffers than that.
         let read = &mut self.frames.slots[self.slot].buffer_reads;
         let offset = buffer_read_offset(self.slot, read.count);
         read.reads[read.count] = (name, size as usize);
@@ -1434,11 +1493,11 @@ impl<'a> Frame<'a> {
         let commands = self.commands();
         let raw = self.frames.device.raw();
         // SAFETY: the commands are recording outside a pass, after the barrier that lets the copy
-        // read the buffer; the region lies within the graph's buffer, which the graph checked holds
-        // at most `MAX_BUFFER_READ` bytes, and within the read's part of the slot's part of what it
-        // reads into; and both live until the frame has finished: the graph's buffer retires until
-        // then, and what it reads into lives as long as the frames, which wait for theirs before
-        // they go.
+        // read the buffer. The region lies within the graph's buffer, which the graph checked
+        // holds at most `MAX_BUFFER_READ` bytes. The region also lies within the read's part of
+        // the slot's part of what it reads into. Both live until the frame has finished. The
+        // graph's buffer retires until then. What it reads into lives as long as the frames, and
+        // the frames wait for theirs before they go.
         unsafe {
             raw.cmd_copy_buffer(commands, source, read, slice::from_ref(&region));
             raw.cmd_pipeline_barrier2(
@@ -1450,10 +1509,11 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
-    /// The address shaders reach `buffer`, one of the graph's own, through during the frame, for
-    /// data a pass reads in place, as a table of where compute shaders write. A pass that reaches
-    /// it must use it as its graph declared, as [`Pass::address`] and [`Compute::address`] give
-    /// it.
+    /// The address shaders reach `buffer`, one of the graph's own, through during the frame.
+    ///
+    /// It's for data a pass reads in place, such as a table of where compute shaders write. A pass
+    /// that reaches the buffer must use it as its graph declared, as it must through
+    /// [`Pass::address`] and [`Compute::address`].
     ///
     /// # Panics
     ///
@@ -1483,12 +1543,13 @@ impl<'a> Frame<'a> {
         self.finish()
     }
 
-    /// Ends the frame: submits and presents it, unless a forgotten pass is still open. Its
-    /// rendering never ended, so the frame's commands can't end either and its images go
-    /// unpresented; that's an error rather than a panic, since a drop may already be unwinding.
-    /// After a failure to submit, or the device's loss, no frame begins again. A present that
-    /// fails otherwise is its swapchain's alone, as [`Frame::present`] says, since the submission
-    /// waited on what the frame's acquires signaled.
+    /// Ends the frame: submits and presents it, unless a forgotten pass is still open.
+    ///
+    /// A forgotten pass's rendering never ended, so the frame's commands can't end either, and its
+    /// images go unpresented. That's an error rather than a panic, because a drop may already be
+    /// unwinding. After a failure to submit, or the device's loss, no frame begins again. A
+    /// present that fails otherwise fails only its swapchain, as [`Frame::present`] says. That's
+    /// because the submission waited on what the frame's acquires signaled.
     fn finish(&mut self) -> Result<()> {
         // Set first, so dropping the frame after a failure doesn't submit it again.
         self.submitted = true;
@@ -1524,8 +1585,8 @@ impl<'a> Frame<'a> {
         } = &mut *self.frames;
         arenas[self.slot].flush()?;
         staging.flush()?;
-        // Its buffers retire with this frame and the copies being recorded, so they last until
-        // the GPU has finished both.
+        // Staging's buffers retire with this frame and the copies being recorded, so they last
+        // until the GPU has finished both.
         staging.clear();
         let frame = *submitted + 1;
         scratch.waits.clear();
@@ -1536,8 +1597,8 @@ impl<'a> Frame<'a> {
         scratch.swapchains.clear();
         scratch.images.clear();
         self.submit_uploads(frame)?;
-        // The presents' barriers end the graphics queue's last batch, which signals what the
-        // presents wait on after every command, layout changes included, so the barriers need no
+        // The presents' barriers end the graphics queue's last batch. That batch signals what the
+        // presents wait on after every command, layout changes included. So the barriers need no
         // second scope.
         let last = self.frames.plan.last_graphics();
         self.ready_presents(last);
@@ -1586,8 +1647,8 @@ impl<'a> Frame<'a> {
             {
                 let _zone = gg_core::zone!("submit uploads");
                 let work = format_args!("frame {frame}'s uploads");
-                // SAFETY: what the copies use lives until they finish: the command buffer is
-                // reused only once the timeline has passed this submission, and staging and the
+                // SAFETY: what the copies use lives until they finish. The command buffer is
+                // reused only once the timeline has passed this submission. Staging and the
                 // resources retire until then.
                 unsafe { device.submit_transfers(slice::from_ref(&submit), work) }?;
             }
@@ -1661,9 +1722,9 @@ impl<'a> Frame<'a> {
             ..
         } = &mut *self.frames;
         let acquired = &slots[self.slot].acquired;
-        // Each batch's waits and signals. A semaphore's wait takes in all the other queue did
-        // before it signaled, and makes it visible to all its own queue does after, through every
-        // stage.
+        // Each batch's waits and signals. A semaphore's wait covers all the other queue did
+        // before the signal. The wait makes that visible to all its own queue does after, through
+        // every stage.
         let all = vk::PipelineStageFlags2::ALL_COMMANDS;
         let first_compute = (plan.batches.iter()).position(|batch| batch.queue == Queue::Compute);
         for (i, batch) in plan.batches.iter().enumerate() {
@@ -1672,8 +1733,8 @@ impl<'a> Frame<'a> {
             let first = i == 0 || Some(i) == first_compute;
             let mut waits_on = batch.waits;
             if Some(i) == first_compute && *buffers_written {
-                // What the frame wrote outside its passes, in its first batch, the graphics
-                // queue's, which a compute-queue pass may read.
+                // This waits for what the frame wrote outside its passes, in its first batch, the
+                // graphics queue's. A compute-queue pass may read it.
                 waits_on = waits_on.max(plan.batches[0].value);
                 timelines.waited[own] = timelines.waited[own].max(waits_on);
             }
@@ -1683,10 +1744,10 @@ impl<'a> Frame<'a> {
                 scratch.waits.push(wait.value(waits_on).stage_mask(all));
             }
             if first && *transfer_wait > 0 {
-                // For what the frame takes over from the transfer queue, whose copies have
-                // finished already: a texture's ownership transfer still needs the semaphore
-                // between its halves. Without maintenance8, which ash's headers predate, a wait
-                // for an ownership transfer's release is for all commands.
+                // This waits for what the frame takes over from the transfer queue. Its copies
+                // have finished already, but a texture's ownership transfer still needs the
+                // semaphore between its halves. Without maintenance8, a wait for an ownership
+                // transfer's release is for all commands. ash's headers predate maintenance8.
                 let wait = vk::SemaphoreSubmitInfo::default().semaphore(*transfer_timeline);
                 scratch
                     .waits
@@ -1752,9 +1813,10 @@ impl<'a> Frame<'a> {
             plan,
             ..
         } = &mut *self.frames;
-        // Runs of one queue's batches, each after the other's batches it waits for, which were
-        // planned before it. The compute queue's go first where they can, so its work begins as
-        // soon as it can. Each queue's batches up to the frame's are submitted.
+        // Submits runs of one queue's batches. Each run goes after the other queue's batches it
+        // waits for, which were planned before it. The compute queue's runs go first where they
+        // can, so its work begins as soon as it can. Each queue's batches up to the frame's are
+        // submitted.
         let mut done = [Queue::Graphics, Queue::Compute].map(|queue| {
             let first = plan.batches.iter().find(|batch| batch.queue == queue);
             first.map_or(timelines.made[queue.index()], |batch| batch.value - 1)
@@ -1798,8 +1860,8 @@ impl<'a> Frame<'a> {
             let _zone = gg_core::zone!("submit");
             let work = format_args!("frame {frame}");
             // SAFETY: what the submissions use lives until the frame's timeline reaches `frame`,
-            // which follows every batch: the slot and its arena are reused only after waiting for
-            // it, and resources retire until then.
+            // and that follows every batch. The slot and its arena are reused only after waiting
+            // for the timeline. Resources retire until then.
             sent = unsafe {
                 match queue {
                     Queue::Graphics => device.submit(&submits, work),
@@ -1808,15 +1870,17 @@ impl<'a> Frame<'a> {
             };
         }
         scratch.submits = emptied(submits);
-        // The frame's copies, if any, run on regardless: the frames' drop waits for them.
+        // The frame's copies, if any, run on regardless, because the frames' drop waits for them.
         sent
     }
 
-    /// Presents the frame's swapchains' images, which its submission readied. Each swapchain's
-    /// result says how its own present went; each swapchain tries again at its next acquire, or is
-    /// lost for good, as [`Failure`] says. Returns the device's loss, whether a swapchain's result
-    /// or the whole present's said it, else the first target's failure that lost its swapchain for
-    /// good. The other failures are logged, as [`heard`] sorts them.
+    /// Presents the frame's swapchains' images, which its submission readied.
+    ///
+    /// Each swapchain's result says how its own present went. After a failure, each swapchain
+    /// tries again at its next acquire, or is lost for good, as [`Failure`] says. Returns the
+    /// device's loss, whether a swapchain's result or the whole present's said it. Otherwise
+    /// returns the first target's failure that lost its swapchain for good. The other failures are
+    /// logged, as [`heard`] sorts them.
     fn present(&mut self) -> Result<()> {
         let Frames {
             device,
@@ -1841,13 +1905,13 @@ impl<'a> Frame<'a> {
             .results(&mut scratch.results);
         let presented = {
             let _zone = gg_core::zone!("present");
-            // SAFETY: each image was acquired for this frame, whose submission signals its
-            // semaphore.
+            // SAFETY: each image was acquired for this frame, and the frame's submission signals
+            // the image's semaphore.
             unsafe { device.present(&info) }
         };
-        // A present that failed for lack of memory enqueued nothing and may not have said so of
-        // each swapchain: each left as presented takes the failure, so none goes on with an image
-        // it never presented.
+        // A present that failed for lack of memory enqueued nothing, and it may not have said so
+        // of each swapchain. Each swapchain left as presented takes the failure, so none goes on
+        // with an image it never presented.
         if let Err(
             e @ (vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY),
         ) = presented
@@ -1859,7 +1923,7 @@ impl<'a> Frame<'a> {
             }
         }
         let (mut device_lost, mut first) = (None, None);
-        // The device's loss, which no swapchain's own result need say.
+        // The device's loss, which no swapchain's own result needs to say.
         if let Err(e @ vk::Result::ERROR_DEVICE_LOST) = presented {
             let swapchains = scratch.swapchains.len();
             let subject = format_args!("frame {frame}'s presents to {swapchains} swapchain(s)");
@@ -1890,17 +1954,18 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// How a frame's present takes the failure of target `target`'s swapchain, which `lost` says is
-/// lost for good after it.
+/// How a frame's present takes the failure of target `target`'s swapchain. `lost` says whether the
+/// swapchain is lost for good after the failure.
 #[derive(Debug, PartialEq, Eq)]
 enum Heard {
-    /// The device's loss, which the present returns before any other failure and which fails every
+    /// The device's loss. The present returns it before any other failure, and it fails every
     /// frame after.
     Device,
-    /// The first target's swapchain lost for good, which the present returns unless the device was
+    /// The first target's swapchain lost for good. The present returns it unless the device was
     /// lost.
     Returned,
-    /// Logged: another target's, or one the swapchain tries again from at its next acquire.
+    /// Logged: another target's failure, or one the swapchain tries again from at its next
+    /// acquire.
     Logged,
 }
 
@@ -1913,8 +1978,10 @@ fn heard(target: usize, error: &Error, lost: bool) -> Heard {
 }
 
 /// What a frame's present returns, given the device's loss and the first target's failure it
-/// heard ([`heard`]), if any. The device's loss wins, failing the frames after as [`fails_frames`]
-/// says, with the first target's logged.
+/// heard ([`heard`]), if any.
+///
+/// The device's loss wins, and fails the frames after as [`fails_frames`] says. The first target's
+/// failure is then logged.
 fn outcome(device_lost: Option<Error>, first: Option<Error>) -> Result<()> {
     match (device_lost, first) {
         (Some(device_lost), first) => {
@@ -1928,9 +1995,10 @@ fn outcome(device_lost: Option<Error>, first: Option<Error>) -> Result<()> {
     }
 }
 
-/// Whether a frame's present that went as `presented` keeps frames from beginning. Only the
-/// device's loss does: the frame's submission waited on what its acquires signaled, and a
-/// swapchain's other failure is its alone.
+/// Whether a frame's present that went as `presented` keeps frames from beginning.
+///
+/// Only the device's loss does, because the frame's submission waited on what its acquires
+/// signaled. A swapchain's other failure affects only that swapchain.
 fn fails_frames(presented: &Result<()>) -> bool {
     presented
         .as_ref()
@@ -1949,8 +2017,8 @@ impl Drop for Frame<'_> {
     }
 }
 
-/// A command pool of `family`'s, named `name`, which its errors give. Its command buffers are each
-/// recorded for one submission at a time.
+/// A command pool of `family`'s, named `name`. Its errors give the name. Its command buffers are
+/// each recorded for one submission at a time.
 fn command_pool(device: &Device, family: u32, name: &str) -> Result<vk::CommandPool> {
     let pool_info = vk::CommandPoolCreateInfo::default()
         .flags(vk::CommandPoolCreateFlags::TRANSIENT)
@@ -1965,9 +2033,10 @@ fn command_pool(device: &Device, family: u32, name: &str) -> Result<vk::CommandP
     Ok(pool)
 }
 
-/// A command buffer made from `pool`, a pool of the device's, named `name`, which its errors give.
-/// The name comes back as a C string, to name the commands again as they're begun without
-/// allocating.
+/// A command buffer made from `pool`, a pool of the device's, named `name`.
+///
+/// Its errors give the name. The name comes back as a C string, to name the commands again as
+/// they're begun, without allocating.
 fn allocate_commands(
     device: &Device,
     pool: vk::CommandPool,
@@ -1989,8 +2058,10 @@ fn allocate_commands(
     Ok((commands, name))
 }
 
-/// A command pool of `family`'s and its one command buffer, for one submission at a time, as
-/// [`command_pool`] and [`allocate_commands`] make them, both named `name`.
+/// A command pool of `family`'s and its one command buffer, both named `name`.
+///
+/// The command buffer is for one submission at a time. They're made like [`command_pool`] and
+/// [`allocate_commands`] make them.
 fn command_buffer(
     device: &Device,
     family: u32,
@@ -2007,8 +2078,8 @@ fn command_buffer(
     }
 }
 
-/// Resets `pool` and begins recording `commands`, its command buffer, for one submission, as
-/// [`begin_commands`] does. Both are named `name`, which their errors give.
+/// Resets `pool` and begins recording `commands`, its command buffer, for one submission, like
+/// [`begin_commands`] does. Both are named `name`, and their errors give it.
 ///
 /// # Safety
 ///
@@ -2032,8 +2103,9 @@ unsafe fn begin_recording(
     }
 }
 
-/// Begins recording `commands`, whose pool was reset since its last recording, for one
-/// submission, naming it for captures `name`, which its errors give.
+/// Begins recording `commands` for one submission, and names it `name` for captures.
+///
+/// The pool of `commands` was reset since its last recording. Its errors give the name.
 ///
 /// # Safety
 ///
@@ -2056,8 +2128,8 @@ unsafe fn begin_commands(device: &Device, commands: vk::CommandBuffer, name: &CS
 mod tests {
     use super::*;
 
-    /// A list emptied for another lifetime keeps its memory, as frames keep their lists of targets
-    /// and submissions; one never filled stays without memory.
+    /// A list emptied for another lifetime keeps its memory, like frames keep their lists of
+    /// targets and submissions. A list never filled stays without memory.
     #[test]
     fn emptied_lists_keep_their_memory() {
         let borrowed = String::from("a target");
@@ -2071,8 +2143,8 @@ mod tests {
         assert_eq!(never_filled.capacity(), 0);
     }
 
-    /// A swapchain after the first that's lost is left out and the frame goes on with the images
-    /// acquired before it; the first target's loss, or the device's, fails the frame.
+    /// A swapchain after the first that's lost is left out, and the frame goes on with the images
+    /// acquired before it. The first target's loss, or the device's, fails the frame.
     #[test]
     fn a_swapchain_lost_alone_is_left_out_unless_its_the_first_target() {
         let failed = |result| vk_error("vkAcquireNextImageKHR", "a swapchain", result);
@@ -2090,9 +2162,11 @@ mod tests {
         assert_eq!(skip_lost(Ok(None), 0).ok(), Some(None));
     }
 
-    /// The device's loss in a present wins over the first target's failure, however the targets
-    /// come, so the frames after fail. Otherwise the first target's swapchain lost for good is
-    /// returned, and the rest, which their swapchains try again from, are logged.
+    /// The device's loss in a present wins over the first target's failure, in any order of
+    /// targets, so the frames after fail.
+    ///
+    /// Otherwise the first target's swapchain lost for good is returned. The rest are logged, and
+    /// their swapchains try again from them.
     #[test]
     fn a_presents_device_loss_wins_over_a_surface_lost() {
         let failed = |result| vk_error("vkQueuePresentKHR", "a swapchain", result);
@@ -2119,8 +2193,8 @@ mod tests {
         assert!(outcome(None, None).is_ok());
     }
 
-    /// Only the device's loss in a frame's present keeps frames from beginning; a swapchain whose
-    /// present fails otherwise is lost alone.
+    /// Only the device's loss in a frame's present keeps frames from beginning. A swapchain whose
+    /// present fails otherwise is the only one lost.
     #[test]
     fn only_the_devices_loss_in_a_present_fails_the_frames_after() {
         let failed = |result| Err(vk_error("vkQueuePresentKHR", "a swapchain", result));

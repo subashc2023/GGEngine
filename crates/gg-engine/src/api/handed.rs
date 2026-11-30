@@ -1,17 +1,20 @@
-//! Input the tool API hands the main window, for egui as well as the layers: `gg input` reaches
-//! the debug overlays' bar and panels as a person's clicks do.
+//! Input the tool API hands the main window, for egui as well as the layers.
+//!
+//! So `gg input` reaches the debug overlays' bar and panels like a person's clicks do.
 
 use gg_api::{Button, InputEvent, Scroll};
 
-/// What the tool API handed since egui's last pass, as egui hears it, and whether egui keeps each
-/// event from the layers, as a window's events are kept ([`hand`](Self::hand)).
+/// What the tool API handed since egui's last pass, as egui hears it.
+///
+/// It also says whether egui keeps each event from the layers, like a window's events are kept
+/// ([`hand`](Self::hand)).
 #[derive(Default)]
 pub(crate) struct Handed {
-    /// The passes' egui, from the first on; `None` while frames run no pass.
+    /// The passes' egui, from the first on. `None` while frames run no pass.
     egui: Option<egui::Context>,
-    /// For the next pass, in points.
+    /// The events for the next pass, in points.
     events: Vec<egui::Event>,
-    /// Where the handed cursor is, in points: egui hears it only at its next pass.
+    /// Where the handed cursor is, in points. egui hears it only at its next pass.
     cursor: Option<egui::Pos2>,
     /// The modifier keys the handed keys hold down.
     modifiers: egui::Modifiers,
@@ -19,13 +22,15 @@ pub(crate) struct Handed {
 
 impl Handed {
     /// Queues `given` for egui's next pass, a cursor at `origin` in the window as the layers get
-    /// it. Returns whether egui keeps it from the layers:
+    /// it.
     ///
-    /// - a press or a scroll over one of egui's areas but the background, or while egui drags;
-    /// - a press while an egui menu is open, which it closes;
+    /// Returns whether egui keeps it from the layers. egui keeps:
+    ///
+    /// - a press or a scroll over one of egui's areas except the background, or while egui drags;
+    /// - a press while an egui menu is open, which the press closes;
     /// - a key's press or text while an egui widget has the keys.
     ///
-    /// Releases and cursor moves reach the layers either way, as a window's do.
+    /// Releases and cursor moves reach the layers either way, like a window's do.
     pub(crate) fn hand(&mut self, given: &InputEvent, origin: [u32; 2]) -> bool {
         let Some(egui) = &self.egui else {
             return false;
@@ -60,14 +65,14 @@ impl Handed {
                     pressed,
                     modifiers: self.modifiers,
                 };
-                // A press while a menu is open closes it, as a window's does.
+                // A press while a menu is open closes the menu, like a window's press does.
                 (
                     event,
                     pressed && (over(self.cursor) || egui::Popup::is_any_open(egui)),
                 )
             }
             InputEvent::Scroll(scroll) => {
-                // Both say which way the content moves as winit does.
+                // Both say which way the content moves, like winit does.
                 let (unit, delta) = match scroll {
                     Scroll::Lines([x, y]) => (egui::MouseWheelUnit::Line, egui::vec2(x, y)),
                     Scroll::Pixels([x, y]) => {
@@ -127,7 +132,7 @@ impl Handed {
         input.events.append(&mut self.events);
     }
 
-    /// For a frame that runs no pass: nothing handed waits for one.
+    /// For a frame that runs no pass, so that nothing handed waits for a pass.
     pub(crate) fn no_pass(&mut self) {
         self.egui = None;
         self.events.clear();
@@ -239,8 +244,8 @@ mod tests {
         output.textures_delta.clear();
     }
 
-    /// A click off egui's areas while its menu is open closes the menu, and is egui's alone; the
-    /// next reaches the layers.
+    /// A click off egui's areas while its menu is open closes the menu, and only egui gets it. The
+    /// next click reaches the layers.
     #[test]
     fn a_handed_click_that_closes_a_menu_is_kept_from_the_layers() {
         let egui = egui::Context::default();

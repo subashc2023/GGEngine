@@ -1,9 +1,9 @@
 //! Lines: straight lines a width in the view's pixels, drawn on the engine's quad by their own
 //! shader.
 //!
-//! Quads rather than Vulkan's lines: those share one width per draw, and wide and smooth lines are
-//! optional features. As quads, a run of lines of any widths is one instanced draw, and draws the
-//! same on every device.
+//! Lines are drawn as quads rather than Vulkan's lines. Vulkan's lines share one width per draw,
+//! and wide and smooth lines are optional features. As quads, a run of lines of any widths is one
+//! instanced draw, and draws the same on every device.
 
 use bytemuck::NoUninit;
 use gg_core::math::{Vec3, Vec4};
@@ -13,19 +13,19 @@ pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/line.
 
 /// A straight line from `from` to `to`, in the space the draw's transform takes to the world's.
 ///
-/// It's `width` pixels wide at any distance, whatever the transform's scale. Its ends are squared
-/// off half its width past its points, so lines meeting at a point leave no gap, though a
-/// translucent color shows darker where they overlap. Its edges are smoothed over a pixel. It
-/// blends by straight alpha over what's drawn before it, testing depth without writing it, and is
-/// cut at the near plane.
+/// It's `width` pixels wide at any distance and any transform's scale. Its ends are squared off
+/// half its width past its points, so lines meeting at a point leave no gap. A translucent color
+/// shows darker where they overlap, though. Its edges are smoothed over a pixel. It blends by
+/// straight alpha over what's drawn before it, and tests depth without writing depth. It's cut at
+/// the near plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
     pub from: Vec3,
     pub to: Vec3,
     /// Linear RGBA, alpha not premultiplied.
     pub color: Vec4,
-    /// In the view's pixels. Thinner than a pixel draws a pixel wide and fainter by as much, so it
-    /// neither breaks up nor vanishes.
+    /// In the view's pixels. A line thinner than a pixel draws a pixel wide and fainter by as much,
+    /// so it neither breaks up nor vanishes.
     pub width: f32,
 }
 

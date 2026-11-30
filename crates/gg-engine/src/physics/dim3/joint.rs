@@ -19,37 +19,37 @@ pub enum JointKind3D {
     /// Nothing: the bodies move as one, turned alike.
     #[default]
     Fixed,
-    /// A hinge: they turn about the axis alone. Limits and motor apply.
+    /// A hinge: they turn only about the axis. Limits and motor apply.
     Revolute,
-    /// A slider: they slide along the axis alone, turned alike. Limits and motor apply.
+    /// A slider: they slide only along the axis, turned alike. Limits and motor apply.
     Prismatic,
     /// A ball joint: they turn every way about their anchors, held together there.
     Spherical,
-    /// A rope: anything but the anchors going further apart than `length`.
+    /// A rope: anything except the anchors going further apart than `length`.
     Rope,
-    /// A spring: anything, the anchors pulled toward `length` apart by `stiffness` and `damping`.
+    /// A spring: anything, while `stiffness` and `damping` pull the anchors toward `length` apart.
     Spring,
 }
 
-/// Holds two 3D bodies together, as rapier's impulse joints do, in the ticks a layer runs
-/// [`step_physics`](crate::step_physics) in.
+/// Holds two 3D bodies together, like rapier's impulse joints do.
 ///
-/// Each body is an entity that physics moves: a [`RigidBody3D`](super::RigidBody3D)'s or a
-/// character's. Its anchor is in its space, scaled with it as its colliders are. The joint sits on
-/// an entity of its own or on either body's; an entity has one.
+/// It holds them in the ticks a layer runs [`step_physics`](crate::step_physics) in. Each body is
+/// an entity that physics moves: a [`RigidBody3D`](super::RigidBody3D)'s or a character's. Its
+/// anchor is in its space, scaled with it like its colliders are. The joint sits on an entity of
+/// its own or on either body's entity. An entity has one joint.
 ///
-/// - The axis turns with the body but isn't scaled, so a fixed or prismatic joint holds its bodies
-///   turned alike whatever their scales, and a revolute's angle is 0 where they're turned alike.
-/// - A prismatic motor pushes the second body at its anchor, so it drives one anchored at its
-///   middle hardest: rapier's solver gives way to the turn a push from elsewhere makes.
+/// - The axis turns with the body but isn't scaled. So a fixed or prismatic joint holds its
+///   bodies turned alike at any scales, and a revolute's angle is 0 where they're turned alike.
+/// - A prismatic motor pushes the second body at its anchor. So it drives a body anchored at its
+///   middle hardest, because rapier's solver gives way to the turn a push from elsewhere makes.
 /// - The bodies don't collide with each other unless `bodies_collide`. A character's sweep passes
-///   through what it's joined to as their contacts do.
+///   through what it's joined to, like their contacts do.
 ///
 /// A joint naming an entity that physics doesn't move (gone, without a `RigidBody3D`, or under a
-/// parent) joins nothing, warned of once per reason (`physics.joint_no_body`). So does one naming
-/// one body twice (`physics.joint_one_body`). A change, or a body made again, is taken at the next
-/// step; rapier's joint goes with the component, its entity or either body. An edit's delete of
-/// either body clears the field naming it ([`Component::cleared`]).
+/// parent) joins nothing. It's warned of once per reason (`physics.joint_no_body`). A joint naming
+/// one body twice does the same (`physics.joint_one_body`). A change, or a body made again, is
+/// taken at the next step. rapier's joint goes with the component, its entity or either body. An
+/// edit's delete of either body clears the field naming it ([`Component::cleared`]).
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Joint3D {
     /// The first body.
@@ -63,34 +63,38 @@ pub struct Joint3D {
     /// Where it holds the second body, in its space.
     pub anchor_b: Vec3,
     /// The axis a revolute joint turns about and a prismatic one slides along, in each body's
-    /// space, turned with it but not scaled, normalized: X if it has no length.
+    /// space. It's turned with the body but not scaled, and normalized: X if it has no length.
     #[reflect(default = Vec3::X)]
     pub axis: Vec3,
     /// Whether a revolute or prismatic joint keeps within `lower` to `upper`.
     pub limited: bool,
-    /// The least a limited revolute joint turns, in radians counterclockwise as its axis points at
-    /// the viewer, or a prismatic one slides along its axis, in units.
+    /// The least a limited revolute joint turns, or a prismatic one slides along its axis.
+    ///
+    /// A turn is in radians, counterclockwise as the axis points at the viewer. A slide is in
+    /// units.
     pub lower: f32,
     /// The most a limited revolute joint turns, or a prismatic one slides.
     pub upper: f32,
-    /// How fast a revolute or prismatic motor drives, in radians or units a second, as hard as
-    /// `damping` says.
+    /// How fast a revolute or prismatic motor drives, in radians or units a second. `damping` says
+    /// how hard.
     pub target_velocity: f32,
-    /// Where a revolute or prismatic motor drives to, in radians or units, as hard as `stiffness`
-    /// says.
+    /// Where a revolute or prismatic motor drives to, in radians or units. `stiffness` says how
+    /// hard.
     pub target_position: f32,
     /// How hard a motor pulls toward its target position, or a spring toward its length, per
-    /// radian or unit away. A motor or spring with neither stiffness nor damping (the default)
-    /// drives or pulls nothing. A motor's are accelerations, so it drives a heavy body as a light
-    /// one; a spring's are forces, so a heavy body stretches it further.
+    /// radian or unit away.
+    ///
+    /// A motor or spring with neither stiffness nor damping (the default) drives or pulls nothing.
+    /// A motor's stiffness and damping are accelerations, so it drives a heavy body like a light
+    /// one. A spring's are forces, so a heavy body stretches it further.
     #[reflect(min = 0.0)]
     pub stiffness: f32,
     /// How hard a motor holds to its target velocity, or a spring against its anchors' speed
     /// apart, per radian or unit a second off.
     #[reflect(min = 0.0)]
     pub damping: f32,
-    /// The most force, or torque, a motor or spring drives with: infinity (the default) is
-    /// unlimited, 0 or below none.
+    /// The most force, or torque, a motor or spring drives with. Infinity (the default) is
+    /// unlimited, and 0 or below is none.
     #[reflect(default = f32::INFINITY)]
     pub max_force: f32,
     /// How far apart a rope lets its anchors go, or a spring rests, in units.
@@ -132,7 +136,7 @@ impl Default for Joint3D {
 }
 
 impl Joint3D {
-    /// rapier's joint for bodies whose entities have `scales`, which scale the anchors.
+    /// rapier's joint for bodies whose entities have `scales`. The scales scale the anchors.
     fn generic(&self, scales: [Vec3; 2]) -> GenericJoint {
         let locked = match self.kind {
             JointKind3D::Fixed => JointAxesMask::LOCKED_FIXED_AXES,
@@ -157,14 +161,15 @@ impl Joint3D {
             _ => None,
         };
         if let Some(free) = free {
-            // Unscaled: scaled, a mirrored or stretched body would frame a turn unlike its
-            // fellow's, and the joint would turn it there.
+            // The axis is unscaled. Scaled, a mirrored or stretched body would frame a turn unlike
+            // its fellow's, and the joint would turn it there.
             let axis = vector(self.axis.try_normalize().unwrap_or(Vec3::X));
             built = built.local_axis1(axis).local_axis2(axis);
             if self.limited {
                 built = built.limits(free, [self.lower.into(), self.upper.into()]);
             }
-            // rapier's motor with neither drives as hard as it can toward nothing.
+            // rapier's motor with neither stiffness nor damping drives as hard as it can toward
+            // nothing.
             if self.stiffness > 0.0 || self.damping > 0.0 {
                 built = built
                     .set_motor(
@@ -234,9 +239,11 @@ pub(super) struct SavedJoint {
 }
 
 impl Physics3D {
-    /// Takes out each joint whose entity has gone or lost its [`Joint3D`]. Then, for each entity
-    /// with one, in query order, makes the joint, takes in what changed, or takes it out where it
-    /// joins nothing, warning once per reason. Runs after the bodies and characters are found.
+    /// Takes out each joint whose entity has gone or lost its [`Joint3D`], then updates the rest.
+    ///
+    /// For each entity with a joint, in query order, it makes the joint, takes in what changed, or
+    /// takes the joint out where it joins nothing, warning once per reason. Runs after the bodies
+    /// and characters are found.
     pub(super) fn join(&mut self, world: &World) {
         let joints = &mut self.rapier.impulse_joints;
         self.joints.retain(|jointed| {
@@ -280,8 +287,8 @@ impl Physics3D {
                 }
             };
             let (bodies, scales) = ([a, b], [scale_a, scale_b]);
-            // rapier's joint, if it still joins these bodies: a body taken out takes its joints,
-            // and one made again is another.
+            // rapier's joint, if it still joins these bodies. A body taken out takes its joints,
+            // and a body made again is another body.
             let held = jointed.handle.filter(|&handle| {
                 let held = joints.get(handle);
                 held.is_some_and(|held| [held.body1(), held.body2()] == bodies)
@@ -322,10 +329,12 @@ impl Physics3D {
     }
 }
 
-/// Has rapier find the contacts of `bodies`' colliders afresh at the next step, when a joint
-/// between them is made or starts letting them collide. rapier recycles a touching pair's contacts
-/// while the pair barely moves, skipping its joint check, unless a collider changed other than by
-/// moving, as one put back where it is has.
+/// Has rapier find the contacts of `bodies`' colliders afresh at the next step.
+///
+/// It runs when a joint between them is made or starts letting them collide. rapier recycles a
+/// touching pair's contacts while the pair barely moves, skipping its joint check. rapier doesn't
+/// recycle them when a collider changed other than by moving. A collider put back where it is has
+/// changed that way.
 fn recollide(rigid: &RigidBodySet, colliders: &mut ColliderSet, bodies: [RigidBodyHandle; 2]) {
     for body in bodies {
         for &collider in rigid[body].colliders() {
@@ -398,8 +407,8 @@ mod tests {
         libm::atan2f(-x.z, x.x)
     }
 
-    /// A welded box stays beside its post, turned as it is; one on a ball joint, pushed aside,
-    /// swings about the post's anchor; one on a rope falls until it's taut, no further.
+    /// A welded box stays beside its post, turned as it is. A box on a ball joint, pushed aside,
+    /// swings about the post's anchor. A box on a rope falls until the rope is taut, no further.
     #[test]
     fn joints_hold_their_bodies_together() {
         let mut world = World::default();
@@ -461,8 +470,8 @@ mod tests {
         );
     }
 
-    /// A hinged door turns no further than its limit as its motor drives it at a speed, then,
-    /// given a target position instead, turns there and holds: the next step takes the change.
+    /// A hinged door turns no further than its limit as its motor drives it at a speed. Given a
+    /// target position instead, it turns there and holds. The next step takes the change.
     #[test]
     fn a_revolute_joint_keeps_to_its_limits_and_its_motor_drives_it() {
         let mut world = World::default();
@@ -499,9 +508,9 @@ mod tests {
         );
     }
 
-    /// A joint goes with its component or either body's entity, the body falling free. One naming
-    /// an entity gone or not a body, or one body twice, joins nothing, warned of once per reason,
-    /// until it joins two bodies again.
+    /// A joint goes with its component or either body's entity, and the body falls free. A joint
+    /// naming an entity gone or not a body, or one body twice, joins nothing until it joins two
+    /// bodies again. It's warned of once per reason.
     #[test]
     fn a_joint_goes_with_its_component_and_its_bodies() {
         let logged = crate::testing::logged();
@@ -576,10 +585,12 @@ mod tests {
         );
     }
 
-    /// An edit's delete of a jointed body clears the field of each joint naming it, as sets of the
-    /// same edit, so the scene saves (a name of an entity gone is refused, `ecs.no_entity`): a
-    /// joint on its own entity and one on the other body's, not one the delete takes with it.
-    /// Undone, they name it again and join as before; redone, they're cleared again.
+    /// An edit's delete of a jointed body clears the field of each joint naming it.
+    ///
+    /// The clears are sets of the same edit, so the scene saves (a name of an entity gone is
+    /// refused, `ecs.no_entity`). They cover a joint on its own entity and one on the other
+    /// body's, not one the delete takes with it. Undone, the joints name the body again and join
+    /// as before. Redone, they're cleared again.
     #[test]
     fn a_delete_of_a_body_clears_the_joints_naming_it() {
         let mut world = World::default();
@@ -598,7 +609,7 @@ mod tests {
             ..ball
         };
         world.insert(other, on_other).expect("alive");
-        // Under the body deleted, which goes with it.
+        // A joint under the deleted body, so it goes with the body.
         let under = join(&mut world, held, hung, ball);
         world.set_parent(under, Some(hung)).expect("no cycle");
         step(&mut world, 4);
@@ -636,8 +647,8 @@ mod tests {
         assert_eq!(named(&world, other), [None, Some(other)]);
     }
 
-    /// A default spring pulls nothing: a box hung 3 below a post on one of length 1 falls as one
-    /// beside it on no joint does.
+    /// A default spring pulls nothing: a box hung 3 below a post on a spring of length 1 falls like
+    /// a box beside it on no joint.
     #[test]
     fn a_spring_without_stiffness_or_damping_pulls_nothing() {
         let mut world = World::default();
@@ -656,7 +667,8 @@ mod tests {
     }
 
     /// Two resting boxes welded at runtime by a non-colliding joint lose their contact at once,
-    /// though rapier recycles a resting pair's, and keep it lost until the joint lets them collide.
+    /// though rapier recycles a resting pair's contacts. The contact stays lost until the joint
+    /// lets them collide.
     #[test]
     fn a_joint_made_between_touching_bodies_parts_their_contacts() {
         let mut world = World::default();
@@ -693,8 +705,8 @@ mod tests {
         assert!(touching(&world), "colliding again");
     }
 
-    /// A character walks through a wall it's joined to by a non-colliding joint, its sweep leaving
-    /// the wall out; one not joined to its wall stops at it.
+    /// A character walks through a wall it's joined to by a non-colliding joint, because its sweep
+    /// leaves the wall out. A character not joined to its wall stops at it.
     #[test]
     fn a_character_passes_through_what_its_joined_to_without_colliding() {
         use super::super::CharacterController3D;
@@ -809,8 +821,9 @@ mod tests {
         [turned, slid]
     }
 
-    /// A moving world of every joint kind steps bit for bit as its copies do: one with nothing
-    /// changed since the last step, one with a joint changed, one saved and loaded elsewhere.
+    /// A moving world of every joint kind steps bit for bit like its copies. The copies are one
+    /// with nothing changed since the last step, one with a joint changed, and one saved and
+    /// loaded elsewhere.
     #[test]
     fn a_world_with_joints_restored_steps_as_it_did() {
         let mut world = World::seeded(7);
@@ -895,9 +908,11 @@ mod tests {
         join(world, held, hung, other);
     }
 
-    /// A world rolled back with `clone_from` to a snapshot from before a joint was made or taken
-    /// out steps as a copy of the snapshot does, bit for bit: rapier's workspace, which keeps the
-    /// joints it last solved, goes with the world it stepped.
+    /// A world rolled back past a joint's making or going steps bit for bit like a snapshot's copy.
+    ///
+    /// The world is rolled back with `clone_from` to a snapshot from before a joint was made or
+    /// taken out. rapier's workspace keeps the joints it last solved, and the workspace goes with
+    /// the world it stepped.
     #[test]
     fn a_world_rolled_back_past_a_joints_making_or_going_steps_as_a_copy() {
         for made in [true, false] {
@@ -926,9 +941,11 @@ mod tests {
         }
     }
 
-    /// Physics rolled back past a joint's making steps rapier as a copy does, bit for bit, at
-    /// rapier's own steps: rapier keeps the joints it last solved in its workspace, which goes
-    /// with the physics it stepped. A world's step would mask it, marking every body changed.
+    /// Physics rolled back past a joint's making steps rapier bit for bit like a copy.
+    ///
+    /// The test compares at rapier's own steps. rapier keeps the joints it last solved in its
+    /// workspace, and the workspace goes with the physics it stepped. A world's step would mask a
+    /// difference, because it marks every body changed.
     #[test]
     fn physics_copied_back_past_a_joints_making_steps_rapier_as_a_copy() {
         let mut world = World::seeded(7);
@@ -964,7 +981,7 @@ mod tests {
     }
 
     /// A joint's lines run from its first body to its anchor there, on to its second anchor, and
-    /// to its second body, with the joint's entity's ID; a joint naming a body gone has none.
+    /// to its second body, with the joint's entity's ID. A joint naming a body gone has no lines.
     #[test]
     fn a_joints_lines_go_from_its_bodies_to_its_anchors() {
         let mut world = World::default();
@@ -1006,7 +1023,8 @@ mod tests {
 
     /// The world's hash after four seconds of the rig over a floor, its motors driving, and a
     /// small fast ball with continuous collision fired at a thin wall. CI checks it on every
-    /// platform: a difference on some alone is a determinism bug, not a value to change here.
+    /// platform: a difference on only some platforms is a determinism bug, not a value to change
+    /// here.
     #[test]
     fn joints_hash_as_their_reference_says() {
         let mut world = World::seeded(7);

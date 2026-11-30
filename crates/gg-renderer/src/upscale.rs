@@ -1,6 +1,8 @@
 //! The view rendered below its size and upscaled to it (`shaders/upscale.slang`), as
-//! [`RenderData::render_scale`](crate::RenderData::render_scale) asks. Everything before the canvas
-//! renders at the scaled size; the canvas, tonemap and outline draw at the view's own.
+//! [`RenderData::render_scale`](crate::RenderData::render_scale) asks.
+//!
+//! Everything before the canvas renders at the scaled size. The canvas, tonemap and outline draw at
+//! the view's own size.
 
 use std::sync::Arc;
 
@@ -10,7 +12,7 @@ use gg_gpu::{Blend, Device, Format, GraphicsDesc, Pass, Pipeline};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/upscale.spv"));
 
-/// The least render scale: below, the view would blur past use.
+/// The least render scale. Below it, the view would blur past use.
 pub const MIN_RENDER_SCALE: f32 = 0.25;
 
 /// The size a view of `size` pixels renders at by `scale`, as
@@ -60,8 +62,9 @@ impl UpscalePass {
         Ok(Self { pipeline })
     }
 
-    /// Draws the rendered `colors` and `ids`, sampled through those indices and `rendered` pixels,
-    /// over the whole of `pass`'s targets, `size` pixels.
+    /// Draws the rendered `colors` and `ids` over the whole of `pass`'s targets, `size` pixels.
+    ///
+    /// They are sampled through those indices and `rendered` pixels.
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,

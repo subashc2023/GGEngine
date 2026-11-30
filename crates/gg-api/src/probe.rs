@@ -1,7 +1,7 @@
 //! A probe: what shading takes and makes at one pixel of a game's view.
 //!
-//! For `gg probe` and the editor's Probe tool. It reads captures of the pixel, one per part of
-//! shading, a `pick` and a `look`, all of one world.
+//! `gg probe` and the editor's Probe tool use it. A probe reads captures of the pixel, one per part
+//! of shading, then a `pick` and a `look`, all of one world.
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{Captured, Failure, Looked, Picked, Projection, while_paused};
 
-/// The parts of shading a probe captures, as a capture's `show` and [`Probe`]'s fields name them.
+/// The parts of shading a probe captures, named like a capture's `show` and [`Probe`]'s fields.
 pub const SHADING: [&str; 13] = [
     "base_color",
     "normal",
@@ -32,12 +32,13 @@ const DEPTH: &str = "view depth";
 /// How many captures a probe takes: the view as shown, each part of shading, and the depth.
 pub const CAPTURES: usize = SHADING.len() + 2;
 
-/// What the answer says of the precision of its numbers.
+/// What the answer says about the precision of its numbers.
 const QUANTIZED: &str = "every value is read from an 8-bit pixel, so it's good to about 1/255; \
                          `distance` to about 3%";
 
-/// What shading took and made at a pixel of the view, as [`probe`] answers; each value `None` where
-/// the pixel is outside the view.
+/// What shading took and made at a pixel of the view, as [`probe`] answers.
+///
+/// Each value is `None` where the pixel is outside the view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Probe {
     /// The pixel, `[x, y]` from the view's top left.
@@ -46,44 +47,50 @@ pub struct Probe {
     pub size: [u32; 2],
     /// The ticks the simulation had run in the frame the captures show.
     pub ticks: u64,
-    /// Linear RGB, each channel from 0, its sRGB byte decoded; past 1 is shown as 1.
+    /// Linear RGB, each channel from 0, its sRGB byte decoded. Past 1 is shown as 1.
     pub base_color: Option<[f64; 3]>,
-    /// With its normal map: a world-space unit vector, `[x, y, z]`, each axis from -1 to 1, its
-    /// byte over 255, times 2, less 1. Read from bytes, it isn't exactly of unit length.
+    /// The normal with its normal map: a world-space unit vector, `[x, y, z]`.
+    ///
+    /// Each axis is from -1 to 1: its byte over 255, times 2, less 1. Because it's read from
+    /// bytes, it isn't exactly of unit length.
     pub normal: Option<[f64; 3]>,
-    /// As `normal`, without its normal map.
+    /// Like `normal`, without its normal map.
     pub surface_normal: Option<[f64; 3]>,
-    /// 0 to 1, its byte over 255, read from red.
+    /// 0 to 1: its byte over 255, read from red.
     pub metallic: Option<f64>,
-    /// As `metallic`, from 0.045, the least shading takes.
+    /// Like `metallic`, from 0.045, the least shading takes.
     pub roughness: Option<f64>,
-    /// As `metallic`: the share of the light from all around that reaches the point.
+    /// Like `metallic`: the share of the light from all around that reaches the point.
     pub occlusion: Option<f64>,
-    /// As `base_color`.
+    /// Like `base_color`.
     pub emission: Option<[f64; 3]>,
-    /// What the point reflects head-on, as `base_color`.
+    /// What the point reflects head-on, like `base_color`.
     pub specular_color: Option<[f64; 3]>,
-    /// The frame's lights' light as the view shows it, exposed and tonemapped: sRGB bytes,
-    /// `[r, g, b]`, not linear nor in physical units.
+    /// The frame's lights' light as the view shows it, exposed and tonemapped.
+    ///
+    /// It's sRGB bytes, `[r, g, b]`, neither linear nor in physical units.
     pub direct_light: Option<[u8; 3]>,
-    /// As `direct_light`, the light from all around.
+    /// Like `direct_light`: the light from all around.
     pub sky_light: Option<[u8; 3]>,
-    /// As `direct_light`, the light from the view's reflection.
+    /// Like `direct_light`: the light from the view's reflection.
     pub reflection: Option<[u8; 3]>,
-    /// As `direct_light`, the light the point diffuses, of all three.
+    /// Like `direct_light`: the light the point diffuses, of all three.
     pub diffuse_light: Option<[u8; 3]>,
-    /// As `direct_light`, the light the point reflects, of all three.
+    /// Like `direct_light`: the light the point reflects, of all three.
     pub specular_light: Option<[u8; 3]>,
-    /// The view's pixel as it's drawn, with all the view adds to the light, as `direct_light`.
+    /// The view's pixel as it's drawn, with all the view adds to the light, like `direct_light`.
     pub shown: Option<[u8; 3]>,
-    /// The reversed depth the view drew, 1 at the near plane and smaller farther off:
-    /// `2^(24 * (byte / 255 - 1))`. 0 where the byte is 0: nothing drew, or past about 2^-24.
+    /// The reversed depth the view drew, 1 at the near plane and smaller farther off.
+    ///
+    /// It's `2^(24 * (byte / 255 - 1))`. 0 where the byte is 0: nothing drew, or the depth is past
+    /// about 2^-24.
     pub depth: Option<f64>,
-    /// `near / depth` in world units: how far the point is along the way the viewpoint faces, not
-    /// from its position. `None` where `depth` is 0, and for a view without a perspective
-    /// projection, whose depth isn't reversed this way.
+    /// `near / depth` in world units: how far the point is along the way the viewpoint faces.
+    ///
+    /// It isn't the distance from the viewpoint's position. `None` where `depth` is 0. `None` for a
+    /// view without a perspective projection too, because its depth isn't reversed this way.
     pub distance: Option<f64>,
-    /// The entity there, as `pick` answers it.
+    /// The entity at the pixel, as `pick` answers it.
     pub entity: Picked,
     /// A note that the values are 8-bit.
     pub quantized: String,
@@ -91,11 +98,11 @@ pub struct Probe {
 
 /// Probes pixel `at` of the game's view as shown, or its own with `own`, through `call`.
 ///
-/// It pauses a playing game meanwhile ([`while_paused`]), so that all is of one world, and takes a
-/// frame per capture: the view as shown, each of [`SHADING`] and the depth; then a `pick` and a
-/// `look`.
+/// It pauses a playing game meanwhile ([`while_paused`]), so everything it reads is of one world.
+/// It takes a frame per capture: the view as shown, each of [`SHADING`] and the depth. Then it
+/// calls `pick` and `look`.
 ///
-/// Fails as the calls do, and with `api.protocol` for an answer that isn't what the API says.
+/// Fails as the calls fail. Fails with `api.protocol` for an answer that isn't what the API says.
 pub fn probe(
     call: impl FnMut(&str, Value) -> Result<Box<RawValue>, Failure>,
     at: [f64; 2],
@@ -136,8 +143,9 @@ pub fn probe(
     Ok(decode(&captured, at, &picked, &looked))
 }
 
-/// The probe of pixel `at` from its captures' answers, `captured` (the view as shown, each of
-/// [`SHADING`], then the depth), its `pick` and its `look`.
+/// The probe of pixel `at`, from its captures' answers, its `pick` and its `look`.
+///
+/// `captured` holds the view as shown, each of [`SHADING`], then the depth.
 pub fn decode(
     captured: &[Captured; CAPTURES],
     at: [f64; 2],
@@ -193,7 +201,7 @@ pub fn decode(
     }
 }
 
-/// The reversed depth at a capture of the depth's pixel: 0 for byte 0, where nothing drew.
+/// The reversed depth at a capture of the depth's pixel. 0 for byte 0, where nothing drew.
 // The workspace bans std's powers for the simulation's bits. These read 8-bit bytes, good to 1/255
 // on any platform.
 #[allow(clippy::disallowed_methods)]
@@ -215,7 +223,7 @@ fn signed(byte: u8) -> f64 {
 }
 
 /// The linear value of `byte`, an sRGB-encoded channel.
-// As for `captured_depth`, the platform's precision of `powf` is beyond what a byte holds.
+// Like in `captured_depth`, the platform's precision of `powf` is beyond what a byte holds.
 #[allow(clippy::disallowed_methods)]
 pub fn linear(byte: u8) -> f64 {
     let encoded = unit(byte);

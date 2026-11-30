@@ -1,6 +1,11 @@
-//! Dioxus's `dx`, for `gg run`'s patches: checking its release, building the game to take patches,
-//! printing progress, building patches, and mending their thunks on Windows on x86-64. On macOS,
-//! gg builds patches itself ([`hotpatch`]).
+//! Runs Dioxus's `dx` for `gg run`'s patches.
+//!
+//! - Checks dx's release.
+//! - Builds the game to take patches, printing progress.
+//! - Builds patches.
+//! - Mends the patches' thunks on Windows on x86-64.
+//!
+//! On macOS, gg builds patches itself ([`hotpatch`]).
 
 use std::collections::HashSet;
 use std::fs::{self, File, TryLockError};
@@ -19,37 +24,47 @@ use crate::build::{self, Package};
 use crate::hotpatch::{self, Failed, Restart, Symbols};
 use crate::run::{event, millis};
 
-/// The most often a build prints crate progress; a new stage prints at once.
+/// How often, at most, a build prints crate progress. A new stage prints at once.
 const PROGRESS: Duration = Duration::from_secs(5);
 
-/// How dx builds a game's package, with a session cache per package, which patches build from.
+/// How dx builds a game's package.
+///
+/// Each package has a session cache, and patches build from that cache.
 #[derive(Clone)]
 pub(crate) struct Dx {
     package: String,
     bin: String,
     root: PathBuf,
     cache: PathBuf,
-    /// Held across each build, by every package's in the target directory ([`Dx::hold`]).
+    /// The lock every package's build in the target directory holds across the build
+    /// ([`Dx::hold`]).
     lock: PathBuf,
 }
 
-/// A build patches are built against: its executable, and `BuildsFinished`'s `client` as JSON,
-/// which `dx tools hotpatch` reads. It holds the build's environment, which may hold secrets (API
-/// keys): kept in memory, given to dx, rustc and the linker alone, never printed, logged or
-/// written; no `Debug`. dx also writes it into its session cache; [`Dx::build`] removes that.
+/// A build that patches are built against.
+///
+/// It holds the build's executable, and `BuildsFinished`'s `client` as JSON. `dx tools hotpatch`
+/// reads that JSON. The JSON holds the build's environment, and the environment may hold secrets
+/// (API keys). So the JSON is kept in memory and given only to dx, rustc and the linker. It is
+/// never printed, logged or written, and this type has no `Debug`. dx also writes the JSON into its
+/// session cache; [`Dx::build`] removes that.
 #[derive(Clone)]
 pub(crate) struct Fat {
     pub(crate) exe: PathBuf,
     client: String,
-    /// How long the build waited for the lock of dx's builds ([`Dx::hold`]): not part of its time.
+    /// How long the build waited for the lock of dx's builds ([`Dx::hold`]).
+    ///
+    /// The wait isn't part of the build's time.
     pub(crate) queued: Duration,
-    /// The executable's symbols for gg's own patches, read once: on a thread as the build lands,
-    /// or by the first patch, which waits for that thread if it's reading.
+    /// The executable's symbols for gg's own patches.
+    ///
+    /// They are read once: by a thread as the build lands, or by the first patch. The first patch
+    /// waits for that thread if the thread is reading.
     symbols: Arc<OnceLock<Result<Symbols, String>>>,
 }
 
 impl Fat {
-    /// A build without patches, as cargo makes: its executable alone.
+    /// A build without patches, like cargo makes: only its executable.
     pub(crate) fn unpatchable(exe: PathBuf) -> Self {
         Self {
             exe,
@@ -64,9 +79,11 @@ impl Fat {
     }
 }
 
-/// Whether gg builds patches itself, not `dx tools hotpatch`: on macOS, unless `GG_DX_PATCHES` is
-/// `1`, to compare or to fall back. Only gg's own patches map a restart in place's functions by
-/// name, which reaches a layer type that restart added ([`Restart`]).
+/// Whether gg builds patches itself instead of `dx tools hotpatch`.
+///
+/// gg does on macOS, unless `GG_DX_PATCHES` is `1`, to compare or to fall back. Only gg's own
+/// patches map a restart in place's functions by name. Mapping by name reaches a layer type that
+/// the restart added ([`Restart`]).
 pub(crate) fn own_patches() -> bool {
     cfg!(target_os = "macos") && std::env::var_os("GG_DX_PATCHES").is_none_or(|dx| dx != "1")
 }
@@ -83,10 +100,12 @@ impl Dx {
         }
     }
 
-    /// Builds with `dx build --fat-binary`, holding the target directory's builds ([`hold`]),
-    /// printing `building` as [`Progress`] says, and [`forget`](Self::forget)s the environment dx
-    /// wrote, success or not. After a build, [`prune`](Self::prune)s dx's archives, printing
-    /// `pruned` if it removed any.
+    /// Builds with `dx build --fat-binary`.
+    ///
+    /// - Holds the target directory's builds ([`hold`]).
+    /// - Prints `building` when [`Progress`] says it's due.
+    /// - [`forget`](Self::forget)s the environment dx wrote, success or not.
+    /// - After a build, [`prune`](Self::prune)s dx's archives, printing `pruned` if it removed any.
     ///
     /// Fails with `gg.build` if the lock can't be taken, dx can't run, the build fails, or no
     /// executable results (dx's own link failed).
@@ -95,7 +114,7 @@ impl Dx {
     pub(crate) fn build(&self) -> Result<Fat, Failure> {
         let (_held, queued) = self.hold()?;
         let started = SystemTime::now();
-        // dx makes it too, but says less if it can't.
+        // dx makes the cache too, but says less if it can't.
         let _ = fs::create_dir_all(&self.cache);
         let args = ["build", "--fat-binary"];
         let mut child = self.command(&args).spawn().map_err(cant)?;
@@ -112,8 +131,9 @@ impl Dx {
             Some(fat) if status.success() => fat,
             _ => return Err(self.failed(&args, status, said.errors)),
         };
-        // dx's linker writes an empty object file where the executable goes, which dx's own link
-        // replaces. If that fails, dx logs why, says the build finished and leaves the object file.
+        // dx's linker writes an empty object file where the executable goes. dx's own link then
+        // replaces it. If that link fails, dx logs why, says the build finished and leaves the
+        // object file.
         let mut head = Vec::new();
         let read = File::open(&fat.exe).and_then(|file| file.take(18).read_to_end(&mut head));
         let why = match read {
@@ -148,23 +168,27 @@ impl Dx {
         Err(Failure::new("gg.build", message))
     }
 
-    /// Removes the session cache's rustc wrapper files: each rustc's arguments and environment,
-    /// which may hold secrets (API keys). dx reads them within the build alone; a patch takes the
-    /// build's record on stdin.
+    /// Removes the session cache's rustc wrapper files.
+    ///
+    /// Each file holds one rustc's arguments and environment, and these may hold secrets (API
+    /// keys). dx reads the files only within the build. A patch takes the build's record on stdin.
     fn forget(&self) {
         for dir in fs::read_dir(&self.cache).into_iter().flatten().flatten() {
             let _ = fs::remove_file(dir.path().join("rustc_wrapper_args.txt"));
         }
     }
 
-    /// Takes the lock of dx's builds in the target directory, held until the file drops: printing
-    /// `building` at stage `queued` first if another process holds it.
+    /// Takes the lock of dx's builds in the target directory.
     ///
-    /// dx links each game against an archive of its libraries, written beside the executable and
-    /// named by a hash of their names, sizes and times. Games of the same dependencies share it,
-    /// and one's link while another's writes it fails: `Failed to write executable`.
+    /// The lock is held until the file drops. If another process holds the lock, this first prints
+    /// `building` at stage `queued`.
     ///
-    /// Returns the file with how long it waited for the lock, zero if it was free.
+    /// dx links each game against an archive of the game's libraries. The archive is written beside
+    /// the executable and named by a hash of the libraries' names, sizes and times. Games with the
+    /// same dependencies share an archive. One game's link fails while another's writes the
+    /// archive: `Failed to write executable`.
+    ///
+    /// Returns the file and how long it waited for the lock: zero if the lock was free.
     ///
     /// Fails with `gg.build` if the file can't be opened or locked.
     fn hold(&self) -> Result<(File, Duration), Failure> {
@@ -194,15 +218,17 @@ impl Dx {
         Ok((file, queued.elapsed()))
     }
 
-    /// Removes the archives in `dir`, beside the executable, that no package's last build linked
-    /// against, with their lists; returns how many and their bytes. None if this build's archive
-    /// can't be told, as when dx didn't link: then it removes nothing.
+    /// Removes the archives in `dir` that no package's last build linked against, with their lists.
     ///
-    /// dx writes `libdeps-{hash}.a`, about 1 GB, unless it's there, and never removes one: a
-    /// change to any library makes another. It writes `rlibs-{hash}.txt` after each link of the
-    /// archive. Holding the lock, the list written since `started` is this build's, whose hash
-    /// gg records under the package's name in `gg/dx-archives`. Another package's archive stays
-    /// while it's that package's record.
+    /// `dir` is beside the executable. Returns how many archives it removed and their bytes.
+    /// Returns None if this build's archive can't be told, such as when dx didn't link. Then it
+    /// removes nothing.
+    ///
+    /// dx writes `libdeps-{hash}.a`, about 1 GB, unless it's already there, and never removes one.
+    /// A change to any library makes another. dx writes `rlibs-{hash}.txt` after each link of the
+    /// archive. While gg holds the lock, the list written since `started` is this build's. gg
+    /// records that list's hash under the package's name in `gg/dx-archives`. Another package's
+    /// archive stays while it's that package's record.
     fn prune(&self, dir: &Path, started: SystemTime) -> Option<(usize, u64)> {
         let mut files = Vec::new();
         let mut linked: Option<(String, SystemTime)> = None;
@@ -241,10 +267,12 @@ impl Dx {
         Some((archives, bytes))
     }
 
-    /// Builds a patch of the modules as they are now, for a process of build `fat` whose `main` is
-    /// at `aslr_reference`; returns dx's jump table, thunks mended as [`keep_rax`] says. A patch
-    /// carries every edit since the build. gg's own patches also map `restart`'s functions, the
-    /// last restart in place's, if given; dx's can't.
+    /// Builds a patch of the modules as they are now.
+    ///
+    /// The patch is for a process of build `fat` whose `main` is at `aslr_reference`. Returns dx's
+    /// jump table, with its thunks mended (see [`keep_rax`]). A patch carries every edit since the
+    /// build. gg's own patches also map the functions of `restart`, the last restart in place, if
+    /// given. dx's patches can't.
     ///
     /// Fails with `gg.build` if dx can't run, the patch doesn't build, or its thunks can't be
     /// mended.
@@ -264,8 +292,8 @@ impl Dx {
         let mut stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let said = thread::scope(|scope| {
-            // Written as dx's output is read, so neither waits on a full pipe; dx reads stdin to
-            // its end, so dropping it closes it.
+            // Written while dx's output is read, so neither waits on a full pipe. dx reads stdin
+            // to its end, so dropping stdin closes it.
             scope.spawn(move || {
                 let _ = stdin.write_all(fat.client.as_bytes());
             });
@@ -288,7 +316,7 @@ impl Dx {
         Ok(table)
     }
 
-    /// Builds a patch as [`hotpatch`](Self::hotpatch) does, but in gg ([`hotpatch::hotpatch`]).
+    /// Builds a patch like [`hotpatch`](Self::hotpatch), but in gg ([`hotpatch::hotpatch`]).
     ///
     /// Fails with `gg.build` if the executable's symbols can't be read or the patch doesn't build.
     fn own_hotpatch(
@@ -328,7 +356,9 @@ impl Dx {
         })
     }
 
-    /// dx with `args`, run from the workspace's root, stdout piped: a JSON line per thing it says.
+    /// The dx command with `args`, run from the workspace's root, with stdout piped.
+    ///
+    /// dx prints a JSON line on stdout per thing it says.
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("dx");
         command
@@ -337,13 +367,14 @@ impl Dx {
             .arg("--session-cache-dir")
             .arg(&self.cache)
             .arg("--json-output")
-            // Games use no `asset!`; scanning costs 0.6 s or more a build of the showcase.
+            // Games use no `asset!`. Scanning for assets costs 0.6 s or more per build of the
+            // showcase.
             .arg("--skip-assets");
-        // A console, as cargo's build has; dx omits it otherwise.
+        // A console, like cargo's build has. dx omits it otherwise.
         if cfg!(windows) {
             command.args(["--windows-subsystem", "CONSOLE"]);
         }
-        // Not shown: a panic could print the build's environment.
+        // stderr isn't shown, because a panic could print the build's environment.
         command
             .current_dir(&self.root)
             .stdin(Stdio::null())
@@ -364,8 +395,9 @@ impl Dx {
     }
 }
 
-/// The hash of a file dx writes beside an executable to link it, `libdeps-{hash}.a` or
-/// `rlibs-{hash}.txt`, and whether it's the list. dx's hash is 8 hexadecimal digits.
+/// The hash of a file dx writes beside an executable to link it, and whether the file is the list.
+///
+/// The file is `libdeps-{hash}.a` or `rlibs-{hash}.txt`. dx's hash is 8 hexadecimal digits.
 fn archived(name: &str) -> Option<(&str, bool)> {
     let (hash, list) = match name.strip_prefix("libdeps-") {
         Some(rest) => (rest.strip_suffix(".a")?, false),
@@ -414,10 +446,15 @@ fn version(said: &str) -> Option<&str> {
     words.next()
 }
 
-/// Whether `head`, a file's first 18 bytes or fewer, begins an executable, not an object file:
-/// PE (`MZ`; an object file starts with its machine), or little-endian (as on every machine gg
-/// runs on) ELF or 64-bit Mach-O of executable type: `e_type` 2 (3 if position-independent) or
-/// `filetype` 2; an object file's is 1.
+/// Whether `head` begins an executable, not an object file.
+///
+/// `head` is a file's first 18 bytes or fewer. An executable is one of these:
+///
+/// - PE (`MZ`). An object file starts with its machine instead.
+/// - Little-endian ELF of executable type: `e_type` 2, or 3 if position-independent.
+/// - Little-endian 64-bit Mach-O of executable type: `filetype` 2.
+///
+/// Every machine gg runs on is little-endian. An object file's type is 1.
 fn executable(head: &[u8]) -> bool {
     let elf = head.starts_with(b"\x7FELF") && matches!(head.get(16..18), Some([2 | 3, 0]));
     let mach_o = head.starts_with(&0xFEED_FACFu32.to_le_bytes())
@@ -448,15 +485,21 @@ fn said(stdout: impl Read, mut stage: impl FnMut(Value)) -> Said {
     said
 }
 
-/// What a `--json-output` line says, of what gg reads.
+/// What a `--json-output` line says, limited to what gg reads.
 enum Record {
     Built(Fat),
     Patch(Value),
-    /// A stage, with `building`'s fields: `stage`, snake case; at the start, `crates`, dx's count;
-    /// after each crate, `compiled` of `crates` (fresh ones included) and the last's name, `crate`.
+    /// A stage, with `building`'s fields.
+    ///
+    /// - `stage`: the stage's name, in snake case.
+    /// - At the start, `crates`: dx's count of crates.
+    /// - After each crate, `compiled` of `crates` (fresh ones included), and `crate`: the last
+    ///   crate's name.
     Stage(Value),
-    /// rustc's error as rendered, or dx's as plain text; one dx ends on, or logs and carries on
-    /// past, as when its own link fails.
+    /// rustc's error as rendered, or dx's error as plain text.
+    ///
+    /// dx ends on its error, or logs the error and carries on past it, such as when its own link
+    /// fails.
     Error(String),
     Other,
 }
@@ -474,8 +517,10 @@ impl Progress {
         }
     }
 
-    /// The `building` event for `stage` at `now`, if due: at each new stage, and within one every
-    /// [`PROGRESS`], so the event after a long wait names the crate that took that long.
+    /// The `building` event for `stage` at `now`, if one is due.
+    ///
+    /// An event is due at each new stage, and within a stage every [`PROGRESS`]. So the event
+    /// after a long wait names the crate that took that long.
     fn take(&mut self, mut stage: Value, now: Instant) -> Option<Value> {
         let name = stage["stage"].as_str().unwrap_or_default().to_owned();
         let due = (self.printed.as_ref())
@@ -490,9 +535,11 @@ impl Progress {
     }
 }
 
-/// What `line` says: an object whose `json` is one of dx's records as a JSON string, such as
-/// `{"BuildUpdate":{"stage":"Linking"}}`; without it, a log line whose `ERROR` `message` says what
-/// failed.
+/// What `line` says.
+///
+/// `line` is an object whose `json` is one of dx's records as a JSON string, such as
+/// `{"BuildUpdate":{"stage":"Linking"}}`. A line without `json` is a log line, and its `ERROR`
+/// `message` says what failed.
 fn record(line: &str) -> Record {
     let Ok(line) = serde_json::from_str::<Value>(line) else {
         return Record::Other;
@@ -514,7 +561,7 @@ fn record(line: &str) -> Record {
             symbols: Arc::default(),
         });
     }
-    // Its `artifacts` hold the environment again: dropped.
+    // Its `artifacts` hold the environment again, so they are dropped.
     if let Some(table) = record.pointer("/Hotpatch/jump_table") {
         return Record::Patch(table.clone());
     }
@@ -533,9 +580,10 @@ fn record(line: &str) -> Record {
     }
 }
 
-/// The [`Record::Stage`] for dx's `BuildStage` `variant`, `"Linking"` or
-/// `{"Compiling":{"current":3,"total":9,"krate":"gg_core"}}`; only starting's and compiling's
-/// fields are kept. `None` if it's neither.
+/// The [`Record::Stage`] for dx's `BuildStage` `variant`.
+///
+/// `variant` is like `"Linking"` or `{"Compiling":{"current":3,"total":9,"krate":"gg_core"}}`.
+/// Only starting's and compiling's fields are kept. `None` if `variant` has neither shape.
 fn stage(variant: &Value) -> Option<Value> {
     let (name, fields) = match variant {
         Value::String(name) => (name, &Value::Null),
@@ -570,7 +618,8 @@ pub(crate) fn plain(text: &str) -> String {
             plain.push(c);
             continue;
         }
-        // `ESC [`, parameters, a final character `@` to `~`; other escapes are 1 character.
+        // An `ESC [` escape runs through parameters to a final character `@` to `~`. Other
+        // escapes are 1 character.
         if chars.next() == Some('[') {
             for c in chars.by_ref() {
                 if ('@'..='~').contains(&c) {
@@ -583,15 +632,17 @@ pub(crate) fn plain(text: &str) -> String {
     plain
 }
 
-/// Mends patch library `lib`, which dx built for Windows on x86-64 for a process whose `main` is at
-/// `aslr_reference`; returns how many thunks. dx's thunks to the executable's functions,
-/// `movabs rax, imm64; jmp rax` (12 bytes in a slot of 16), lose RAX, but `__chkstk`, called by
-/// every function with a frame past a page, takes the frame size in RAX: through a thunk it probes
-/// up to the address and the game overflows its stack. Each becomes `jmp [rip+0]` and the address
-/// (14 bytes), as dx writes them elsewhere.
+/// Mends the thunks of patch library `lib`; returns how many it mended.
 ///
-/// dx's `create_undefined_symbol_stub`, in packages/cli/src/build/patch.rs, writes them so in 0.7.2,
-/// 0.7.10 and main at 0.8.0-alpha.3; once its thunks keep RAX, this goes.
+/// dx built `lib` for Windows on x86-64, for a process whose `main` is at `aslr_reference`. dx's
+/// thunks to the executable's functions are `movabs rax, imm64; jmp rax` (12 bytes in a slot of
+/// 16), and they lose RAX. But `__chkstk` takes the frame size in RAX, and every function with a
+/// frame past a page calls `__chkstk`. Through a thunk, `__chkstk` probes up to the address, and
+/// the game overflows its stack. Each thunk becomes `jmp [rip+0]` and the address (14 bytes), the
+/// form dx writes elsewhere.
+///
+/// dx's `create_undefined_symbol_stub`, in packages/cli/src/build/patch.rs, writes the thunks this
+/// way in 0.7.2, 0.7.10 and main at 0.8.0-alpha.3. Once dx's thunks keep RAX, this function goes.
 fn keep_rax(lib: &Path, aslr_reference: u64) -> io::Result<usize> {
     let mut image = fs::read(lib)?;
     let mended = mend(&mut image, aslr_reference).ok_or_else(|| {
@@ -603,10 +654,11 @@ fn keep_rax(lib: &Path, aslr_reference: u64) -> io::Result<usize> {
     Ok(mended)
 }
 
-/// Mends the thunks in PE image `image`; returns how many, or `None` if it isn't for x86-64. A
-/// thunk is dx's 12 bytes at an 8-aligned slot in a code section, targeting within 4 GiB of
-/// `aslr_reference`, and followed by 2 padding bytes (zeros or `int3`s), which the mended thunk
-/// takes.
+/// Mends the thunks in PE image `image`; returns how many, or `None` if `image` isn't for x86-64.
+///
+/// A thunk is dx's 12 bytes at an 8-aligned slot in a code section. It targets within 4 GiB of
+/// `aslr_reference`. It is followed by 2 padding bytes (zeros or `int3`s), and the mended thunk
+/// takes those bytes.
 fn mend(image: &mut [u8], aslr_reference: u64) -> Option<usize> {
     let mut mended = 0;
     for code in code_sections(image)? {
@@ -687,7 +739,7 @@ mod tests {
         let kept: Value = serde_json::from_str(&fat.client).expect("JSON");
         assert_eq!(kept, client);
 
-        // A patch's table, addresses exact however large, without its artifacts.
+        // A patch's table, with addresses exact at any size, and without its artifacts.
         let patched = line(
             r#"{"Hotpatch":{"jump_table":{"lib":"C:\\t\\libgg-sandbox-patch-1.dll",
             "map":{"23552":23552,"140737488355328":18446744073709551615},"aslr_reference":26064,
@@ -719,7 +771,7 @@ mod tests {
         let warning = "warning: failed to connect to jobserver from environment variable";
         assert!(matches!(record(&rustc("warning", warning)), Record::Other));
 
-        // dx's own.
+        // dx's own errors.
         let failed = json!({"Error": {"message": "\u{1b}[31mERROR\u{1b}[0m dx tools: Cargo build \
             failed - no output location."}});
         let Record::Error(error) = record(&line(&failed.to_string())) else {
@@ -730,7 +782,7 @@ mod tests {
             "ERROR dx tools: Cargo build failed - no output location."
         );
 
-        // Its log's errors, which it carries on past, as when its link fails.
+        // Errors in dx's log: dx carries on past them, such as when its link fails.
         let lld = "rust-lld: error: could not open 'kernel32.lib': no such file or directory";
         let logged = json!({"timestamp": "  10.212s", "level": "ERROR",
             "message": format!("Failed to generate fat binary: {lld}\n{lld}\n"),
@@ -910,8 +962,8 @@ mod tests {
         );
     }
 
-    /// A build keeps the archive it linked against and another package's record, removing the
-    /// rest with their lists; one that can't tell its own removes nothing.
+    /// A build keeps the archive it linked against and another package's record. It removes the
+    /// rest, with their lists. A build that can't tell its own archive removes nothing.
     #[test]
     fn a_build_removes_the_archives_no_packages_last_build_links_against() {
         assert_eq!(archived("libdeps-0216e4f8.a"), Some(("0216e4f8", false)));
@@ -939,7 +991,7 @@ mod tests {
         };
         let before = started - Duration::from_secs(60);
         let after = started + Duration::from_secs(1);
-        // fps's record, two no build links against any more, and this build's.
+        // fps's record, two archives no build links against any more, and this build's archive.
         for hash in ["0000aaaa", "1111bbbb", "2222cccc"] {
             archive(hash, before);
         }
@@ -1003,8 +1055,8 @@ mod tests {
             .concat()
         };
         let mended = |to: u64| [&[0xFF, 0x25, 0, 0, 0, 0][..], &to.to_le_bytes(), &[0, 0]].concat();
-        // Two thunks into the executable, the second padded with `int3`s; one far from it; one
-        // with no padding.
+        // Two thunks into the executable, the second padded with `int3`s. Then one far from the
+        // executable, and one with no padding.
         let mut padded = thunk(main - 0x100);
         padded[12..].fill(0xCC);
         let mut tight = thunk(main + 8);

@@ -1,12 +1,18 @@
-//! `gg run`'s patches, as ARCHITECTURE.md's Game code describes: building the game with dx and
-//! watching its sources. A change to function bodies, functions added, removed or re-signed,
-//! `use`s, or constants only bodies use, is built into a patch the game applies through the tool
-//! API, as [`classify`] tells. Another change to the game's modules, or to code only the game's
-//! start reaches ([`reach`]), is built into a patch the game restarts in place with, if it can. The
-//! rest rebuilds, as do edits to code only `main` reaches and `gg rebuild`'s asks, and the run
-//! restarts the game from a snapshot. The API's `note` has the game log failed patches, restarts
-//! and rebuilds, and edits to code only `attach` reaches, which won't show. Without dx, or where
-//! patches can't reach the game's code, it builds with cargo and each change rebuilds.
+//! `gg run`'s patches: building the game with dx and watching its sources.
+//!
+//! ARCHITECTURE.md's Game code describes the design.
+//!
+//! - A change to function bodies, functions added, removed or re-signed, `use`s, or constants only
+//!   bodies use is built into a patch. The game applies it through the tool API. [`classify`] tells
+//!   these changes from others.
+//! - Another change to the game's modules, or to code only the game's start reaches ([`reach`]),
+//!   is built into a patch the game restarts in place with, if it can.
+//! - The rest rebuilds, as do edits to code only `main` reaches and `gg rebuild`'s asks. The run
+//!   then restarts the game from a snapshot.
+//!
+//! The API's `note` has the game log failed patches, restarts and rebuilds. It also logs edits to
+//! code only `attach` reaches, because those edits won't show. Without dx, or where patches can't
+//! reach the game's code, gg builds with cargo and each change rebuilds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -31,17 +37,23 @@ use crate::run::{self, Run, Stamp, event, millis};
 use crate::runs::{self, Asked, MOST_KEPT, State};
 use crate::test_code::TestCode;
 
-/// How long the sources must stay the same before a change is acted on: an editor's save may
-/// write twice (a file, then its rename). A later save while the patch builds supersedes it.
+/// How long the sources must stay the same before a change is acted on.
+///
+/// An editor's save may write twice (a file, then its rename). A later save while the patch builds
+/// supersedes that patch.
 const QUIET: Duration = Duration::from_millis(50);
 
-/// How often the files outside the game's modules are scanned, rather than each turn of the run's
-/// loop: their edits rebuild, which takes seconds.
+/// How often the files outside the game's modules are scanned.
+///
+/// They aren't scanned each turn of the run's loop, because an edit to one rebuilds, and a rebuild
+/// takes seconds.
 const REST: Duration = Duration::from_millis(100);
 
-/// How long connecting to the game for a patch may take. Its answer is awaited as long as the
-/// process lives: a file dialog or the window menu may hold the main thread, which applies it, for
-/// minutes. A hung process is ended, closing the connection.
+/// How long connecting to the game for a patch may take.
+///
+/// The game's answer is awaited as long as the process lives. The main thread applies the patch,
+/// and a file dialog or the window menu may hold the main thread for minutes. A hung process is
+/// ended, which closes the connection.
 const CONNECT: Duration = Duration::from_secs(10);
 
 const OUTSIDE: &str = "a change outside the game's modules";
@@ -66,8 +78,9 @@ type Hashes = BTreeMap<PathBuf, u64>;
 /// Modules' texts, by path.
 type Texts = BTreeMap<PathBuf, String>;
 
-/// The modules patches changed, each with its hash and text as the processes run them: an edit
-/// since, of doc comments or tests alone, changes nothing they run.
+/// The modules patches changed, each with its hash and text as the processes run them.
+///
+/// A later edit of only doc comments or tests changes nothing the processes run.
 type Ran = BTreeMap<PathBuf, (u64, String)>;
 
 /// A run's patches: its builds, the sources it watches, and what the game's processes run.
@@ -76,76 +89,95 @@ pub(crate) struct Patches {
     sources: Sources,
     fat: Fat,
     baseline: Baseline,
-    /// The sources as the last restart in place built them, which the process runs since, edits
-    /// being compared with them; `None` while the processes run the build's layouts. Patches stay
-    /// against the build, carrying every edit since.
+    /// The sources as the last restart in place built them.
+    ///
+    /// The process runs these sources since that restart, and edits are compared with them. `None`
+    /// while the processes run the build's layouts. Patches stay against the build, carrying every
+    /// edit since.
     layout: Option<Baseline>,
-    /// The last restart in place's patch in each process, by ID, whose functions gg's own patches
-    /// map by name while the process runs the layers it built ([`Restart`]). Each process loaded
-    /// its own, at its own address. Empty while `layout` is `None`, under dx, or from an engine
-    /// that doesn't say where it loaded the patch.
+    /// The last restart in place's patch in each process, by ID.
+    ///
+    /// gg's own patches map that patch's functions by name while the process runs the layers it
+    /// built ([`Restart`]). Each process loaded its own patch, at its own address. Empty while
+    /// `layout` is `None`, under dx, or from an engine that doesn't say where it loaded the patch.
     restarts: BTreeMap<u32, Restart>,
-    /// Where a restart in place writes each peer's snapshot, in the peers' order: the one the run
-    /// restarts it from, set by [`restart_into`](Self::restart_into); none keeps the game from
-    /// restarting in place.
+    /// Where a restart in place writes each peer's snapshot, in the peers' order.
+    ///
+    /// Each is the snapshot the run restarts that peer from, set by
+    /// [`restart_into`](Self::restart_into). With none, the game doesn't restart in place.
     snapshots: Vec<PathBuf>,
     /// The snapshots the last restart in place wrote, each with its peer's place, until the run
     /// takes them ([`taken`](Self::taken)).
     taken: Vec<(usize, Snapshotted)>,
-    /// When the newest file a rebuild under way or landed was for was saved, until the game it
-    /// started serves: its outcome's `saved_ms` counts to then.
+    /// When the newest file that a rebuild under way or landed was for was saved.
+    ///
+    /// Kept until the game the rebuild started serves. The rebuild's outcome's `saved_ms` counts
+    /// from this save to then.
     saved: Option<SystemTime>,
-    /// The rebuild that succeeded, until the game starts on it: its build, its sources, and whether
-    /// `gg rebuild --fresh` asked for it, so the game starts afresh.
+    /// The rebuild that succeeded, until the game starts on it.
+    ///
+    /// Holds its build, its sources, and whether `gg rebuild --fresh` asked for it. If it did, the
+    /// game starts afresh.
     rebuilt: Option<(Fat, Baseline, bool)>,
-    /// Whether a rebuild failed since the game's build, which may have left its packages'
-    /// libraries, which patches build with, unlike the build's: until one succeeds, a change
-    /// rebuilds.
+    /// Whether a rebuild failed since the game's build.
+    ///
+    /// A failed rebuild may have left the packages' libraries unlike the build's, and patches build
+    /// with those libraries. Until a rebuild succeeds, a change rebuilds.
     stale: bool,
     started: bool,
-    /// The game's processes once all serve (each peer of a lockstep session), and the modules'
-    /// hashes as of the code they run: the build's plus the patches they applied, all alike.
+    /// The game's processes once all serve (each peer of a lockstep session).
+    ///
+    /// With them, the modules' hashes as of the code the processes run: the build's plus the
+    /// patches they applied, alike in every process.
     processes: Vec<u32>,
     applied: Hashes,
     ran: Ran,
-    /// Whether to look at the sources once quiet, changed or not: a process starts serving, or the
-    /// run starts waiting for a rebuild.
+    /// Whether to look at the sources once quiet, changed or not.
+    ///
+    /// It is set when a process starts serving, or when the run starts waiting for a rebuild.
     fresh: bool,
     seen: Stamps,
     since: Instant,
     looked: Stamps,
     /// The stamps of the files watched outside the game's modules, as scanned at `rested`.
     rest: Stamps,
-    /// The stamps of the game's integration tests, as scanned at `rested`, which only
-    /// [`TestCode`] checks.
+    /// The stamps of the game's integration tests, as scanned at `rested`. Only [`TestCode`]
+    /// checks these tests.
     tested: Stamps,
     /// `None` in tests, which run no cargo.
     test_code: Option<TestCode>,
     rested: Option<Instant>,
     job: Option<Job>,
     libs: Vec<PathBuf>,
-    /// The failure of the last rebuild or patch, until one succeeds or a look at the sources finds
-    /// the processes run what they hold.
+    /// The failure of the last rebuild or patch.
+    ///
+    /// Kept until a rebuild or patch succeeds, or a look at the sources finds the processes run
+    /// what the sources hold.
     failed: Option<Failure>,
-    /// The last patch or rebuild that succeeded, as [`State::reload`] tells it.
+    /// The last patch or rebuild that succeeded, for [`State::reload`].
     reload: Option<Value>,
-    /// The latest [`MOST_KEPT`] outcomes of patches and rebuilds, failed ones too, oldest first, as
-    /// [`State::reloads`] tells them.
+    /// The latest [`MOST_KEPT`] outcomes of patches and rebuilds, failed ones too, oldest first,
+    /// for [`State::reloads`].
     reloads: Vec<Value>,
-    /// The `gg rebuild`s not yet acted on, as one, as
+    /// The `gg rebuild`s not yet acted on, merged into one.
+    ///
     /// [`Told::asked_to_rebuild`](runs::Told::asked_to_rebuild) gives them.
     asked: Option<Asked>,
     /// The asked rebuild that landed, not yet answered, and its failure.
     answered: Option<(Asked, Option<Failure>)>,
-    /// The prints of the build the world was built by, as the game last started afresh, its layers'
-    /// `attach` building it; `None` if gg couldn't read that build's modules.
+    /// The prints of the build that built the world.
+    ///
+    /// That is the build the game last started afresh on, when its layers' `attach` built the
+    /// world. `None` if gg couldn't read that build's modules.
     world: Option<Prints>,
-    /// The code only `attach` reaches whose edits the game was told of, with their prints: each is
-    /// told once.
+    /// The code only `attach` reaches whose edits the game was told of, with their prints.
+    ///
+    /// Each edit is told once.
     told: BTreeMap<Code, u64>,
 }
 
-/// With dx, which patches build against, or with cargo, for a game patches can't reach.
+/// What builds the game: dx, which patches build against, or cargo, for a game patches can't
+/// reach.
 #[derive(Clone)]
 enum Builder {
     Dx(Dx),
@@ -180,11 +212,18 @@ pub(crate) struct Process<'a> {
 }
 
 impl Patches {
-    /// Builds `run`'s game with dx and watches its sources, if patches are on: dx is the game's
-    /// subsecond release, the package has no library beside its binary (subsecond patches the
-    /// binary's crate alone), and [`Run::unpatched`] finds nothing against. Otherwise prints
-    /// `patches_off` with why; then, unless restarts are off or `--no-patch` asks to build the game
-    /// itself, builds with cargo and watches, each change rebuilding; else returns `None`.
+    /// Builds `run`'s game with dx and watches its sources, if patches are on.
+    ///
+    /// Patches are on when all of these hold:
+    ///
+    /// - dx is the game's subsecond release.
+    /// - The package has no library beside its binary, because subsecond patches only the
+    ///   binary's crate.
+    /// - [`Run::unpatched`] finds nothing against.
+    ///
+    /// Otherwise prints `patches_off` with why. Then it builds with cargo and watches, each change
+    /// rebuilding. It returns `None` instead if restarts are off or `--no-patch` asks to build the
+    /// game itself.
     ///
     /// Fails with `gg.cargo` if cargo can't say what the package is, and `gg.build` if the
     /// workspace has no such package, or it doesn't build.
@@ -242,7 +281,8 @@ impl Patches {
         let mut baseline = Baseline::new(&sources);
         let fat = builder.build().map_err(|failure| {
             let message = match &builder {
-                // First: dx's own failures follow pages of the linker's warnings.
+                // The hint goes first, because dx's own failures follow pages of the linker's
+                // warnings.
                 Builder::Dx(_) => format!(
                     "`--no-patch` builds with cargo, if dx fails where cargo doesn't; {}",
                     failure.message
@@ -299,8 +339,10 @@ impl Patches {
         }))
     }
 
-    /// What the run is doing as far as patches tell, as [`State`] has it; `changed` once the
-    /// sources changed and it hasn't acted; running is current unless a rebuild or patch failed.
+    /// What the run is doing as far as patches tell, as a [`State`].
+    ///
+    /// The phase is `changed` once the sources changed and the run hasn't acted. Running is
+    /// current unless a rebuild or patch failed.
     pub(crate) fn state(&self, games: &[Process]) -> State {
         let mut state = State::new("running");
         state.pids = games.iter().map(|game| game.pid).collect();
@@ -332,8 +374,9 @@ impl Patches {
         self.fat.queued
     }
 
-    /// How long ago the newest of `files` was saved, as the look that patched them stamped it: the
-    /// wait from a save to the game running it. `None` if none of them is left.
+    /// How long ago the newest of `files` was saved, by the stamp of the look that patched them.
+    ///
+    /// This is the wait from a save to the game running it. `None` if none of `files` is left.
     fn saved_ms(&self, files: &[PathBuf]) -> Option<u64> {
         let stamps = files
             .iter()
@@ -342,15 +385,18 @@ impl Patches {
         Some(since_ms(newest))
     }
 
-    /// When the newest of the files the last look stamped was saved: the save a rebuild it starts
-    /// is for.
+    /// When the newest of the files the last look stamped was saved.
+    ///
+    /// A rebuild that look starts is for this save.
     fn newest_save(&self) -> Option<SystemTime> {
         let stamps = self.looked.values().flatten();
         stamps.map(|(at, _)| *at).max()
     }
 
-    /// As the game's processes all serve again after a rebuild: its outcome gets `saved_ms`, the
-    /// wait from the save it was for to now, as `patched` and `restarted` have.
+    /// Notes that the game's processes all serve again after a rebuild.
+    ///
+    /// The rebuild's outcome gets `saved_ms`: the wait from the save it was for to now. `patched`
+    /// and `restarted` have the same field.
     fn served(&mut self) {
         let Some(saved) = self.saved.take() else {
             return;
@@ -378,9 +424,11 @@ impl Patches {
         self.reloads.push(outcome);
     }
 
-    /// Notes that the game's processes, which started from the rebuild before the newest, ended to
-    /// restart from the newest, having warned as each's events in `games` say, by its pid: `wait`
-    /// lists them with the rebuild that started them, as the restart that follows hides them.
+    /// Notes the warnings of the game's processes that ended to restart from the newest rebuild.
+    ///
+    /// Those processes started from the rebuild before the newest. `games` holds each process's
+    /// events, by its pid. `wait` lists the warnings with the rebuild that started the processes,
+    /// because the restart that follows hides them.
     pub(crate) fn warned(&mut self, games: &[(u32, Vec<Box<serde_json::value::RawValue>>)]) {
         let (warnings, _) = runs::about_games_warnings(games, runs::MOST_WARNINGS);
         let rebuilds = self.reloads.iter_mut().rev();
@@ -392,8 +440,9 @@ impl Patches {
         }
     }
 
-    /// Notes that `gg rebuild` asked for a rebuild, which [`tend`](Self::tend) starts once no job
-    /// is under way.
+    /// Notes that `gg rebuild` asked for a rebuild.
+    ///
+    /// [`tend`](Self::tend) starts the rebuild once no job is under way.
     pub(crate) fn ask(&mut self, asked: Asked) {
         self.asked = Some(self.asked.map_or(asked, |was| was.and(asked)));
     }
@@ -404,22 +453,28 @@ impl Patches {
         self.answered.take()
     }
 
-    /// Whether the rebuild that succeeded, which the game hasn't started on yet, was asked to start
-    /// it afresh.
+    /// Whether the rebuild that succeeded was asked to start the game afresh.
+    ///
+    /// The game hasn't started on that rebuild yet.
     pub(crate) fn afresh(&self) -> bool {
         self.rebuilt.as_ref().is_some_and(|(_, _, fresh)| *fresh)
     }
 
-    /// A turn of the run's loop: notes a finished job, scans the sources, and once they've been
-    /// quiet for [`QUIET`], starts a rebuild `gg rebuild` asked for, or looks at them if they
-    /// changed or the processes all serve. `games` is empty while it waits for a rebuild. Returns
-    /// whether a rebuild succeeded, which the run restarts from.
+    /// Runs one turn of the run's loop.
+    ///
+    /// - Notes a finished job.
+    /// - Scans the sources.
+    /// - Once the sources have been quiet for [`QUIET`]: starts a rebuild `gg rebuild` asked for,
+    ///   or looks at the sources if they changed or the processes all serve.
+    ///
+    /// `games` is empty while it waits for a rebuild. Returns whether a rebuild succeeded. The run
+    /// restarts from a rebuild that succeeded.
     pub(crate) fn tend(&mut self, games: &[Process], now: Instant) -> bool {
         let rebuilt = self.job.as_ref().is_some_and(Job::done) && self.land(games);
         let modules = self.sources.scan_modules();
         if self.rested.is_none_or(|at| now.duration_since(at) >= REST) {
             let mut rest = self.sources.scan_rest(self.baseline.inputs.as_ref());
-            // A module the build read is watched as a module alone.
+            // A module the build read is watched only as a module.
             rest.retain(|path, _| !modules.contains_key(path));
             (self.rest, self.rested) = (rest, Some(now));
             self.tested = self.sources.scan_tests();
@@ -457,8 +512,10 @@ impl Patches {
         rebuilt
     }
 
-    /// Tends [`TestCode`]: it checks while the game's code holds every edit, nothing builds and
-    /// the last build or patch didn't fail, whose errors the test code would repeat.
+    /// Tends [`TestCode`].
+    ///
+    /// The test code checks only while the game's code holds every edit, nothing builds, and the
+    /// last build or patch didn't fail. After a failure, the test code would repeat its errors.
     fn check_tests(&mut self) {
         let idle = self.job.is_none()
             && self.rebuilt.is_none()
@@ -478,11 +535,13 @@ impl Patches {
         }
     }
 
-    /// Notes that the game starts as new processes on the build: the succeeded rebuild's, if any,
-    /// which edits are compared with from then on. `afresh` if none starts from a snapshot, so the
-    /// build's `attach` builds the world. Returns whether the build is new, so the run copies its
-    /// executable again; restarts from the same build run the last copies, as a rebuild under way
-    /// may be writing the executable.
+    /// Notes that the game starts as new processes on the build.
+    ///
+    /// The build is the succeeded rebuild's, if any, and edits are compared with it from then on.
+    /// `afresh` if no process starts from a snapshot, so the build's `attach` builds the world.
+    ///
+    /// Returns whether the build is new, so the run copies its executable again. Restarts from the
+    /// same build run the last copies, because a rebuild under way may be writing the executable.
     pub(crate) fn starting(&mut self, afresh: bool) -> bool {
         let mut built = !std::mem::replace(&mut self.started, true);
         if let Some((fat, baseline, _)) = self.rebuilt.take() {
@@ -505,8 +564,9 @@ impl Patches {
         built
     }
 
-    /// Notes that the processes ended: once quiet, the sources are looked at, and the game
-    /// rebuilt if they differ from what ran.
+    /// Notes that the processes ended.
+    ///
+    /// Once quiet, the sources are looked at, and the game is rebuilt if they differ from what ran.
     pub(crate) fn waiting(&mut self) {
         self.processes.clear();
         self.fresh = true;
@@ -558,7 +618,7 @@ impl Patches {
         };
         match act(diff, games, &self.applied, self.stale, patches) {
             Act::Nothing => {
-                // The processes run what the sources hold, once each serves: after a restart, a
+                // The processes run what the sources hold, once each serves. After a restart, a
                 // rebuild's edits to `attach` are told of here.
                 let sessions: Option<Vec<Session>> =
                     games.iter().map(|game| game.session.cloned()).collect();
@@ -616,20 +676,25 @@ impl Patches {
         }
     }
 
-    /// Has restarts in place write each peer's snapshot at its own of `paths`, in the peers'
-    /// order: the one the run restarts it from.
+    /// Has restarts in place write each peer's snapshot at that peer's path in `paths`.
+    ///
+    /// `paths` is in the peers' order. Each is the snapshot the run restarts that peer from.
     pub(crate) fn restart_into(&mut self, paths: Vec<PathBuf>) {
         self.snapshots = paths;
     }
 
-    /// The snapshots the last restart in place wrote, if one did since the last call, each with
-    /// its peer's place: the newest of that peer's world, which the run restarts it from.
+    /// The snapshots the last restart in place wrote, if one did since the last call.
+    ///
+    /// Each comes with its peer's place. Each is the newest of that peer's world, and the run
+    /// restarts the peer from it.
     pub(crate) fn taken(&mut self) -> Vec<(usize, Snapshotted)> {
         mem::take(&mut self.taken)
     }
 
-    /// As a game's process ends: waits for a restart in place under way, as its failure may have
-    /// ended it, and notes how it went, so [`taken`](Self::taken) gives its snapshot.
+    /// Waits, as a game's process ends, for a restart in place under way, and notes how it went.
+    ///
+    /// The restart's failure may have ended the process. Noting how it went lets
+    /// [`taken`](Self::taken) give its snapshot.
     pub(crate) fn settle(&mut self) {
         if matches!(
             &self.job,
@@ -642,10 +707,12 @@ impl Patches {
         }
     }
 
-    /// As a game's process ended to restart from its snapshot: whether it had restarted in place,
-    /// running layouts its build lacks, which the snapshot may hold (a new component type, a field's
-    /// value). Then the build is rebuilt first, starting now unless a rebuild is under way; a patch
-    /// under way lands first. A rebuild that succeeded since, which the restart takes, is current.
+    /// Whether a game's process, which ended to restart from its snapshot, had restarted in place.
+    ///
+    /// A process that restarted in place runs layouts its build lacks, and the snapshot may hold
+    /// them (a new component type, a field's value). If it had, the build is rebuilt first. The
+    /// rebuild starts now unless one is under way, and a patch under way lands first. A rebuild
+    /// that succeeded since is current, and the restart takes it.
     pub(crate) fn outdated(&mut self) -> bool {
         if self.layout.is_none() || self.rebuilt.is_some() {
             return false;
@@ -661,7 +728,9 @@ impl Patches {
     }
 
     /// The code only `attach` reaches that differs, as of `prints`, from what built the world, and
-    /// that the game wasn't told of; it's told of from then on.
+    /// that the game wasn't told of.
+    ///
+    /// The game counts as told of that code from then on.
     fn attached(&mut self, prints: Option<&Prints>) -> Vec<Code> {
         match (prints, &self.world) {
             (Some(now), Some(world)) => now.attached(world, &mut self.told),
@@ -670,7 +739,7 @@ impl Patches {
     }
 
     fn rebuild(&mut self, file: &Path, why: &str) {
-        // Once, though each peer's failed restart asks.
+        // Only once, even though each peer's failed restart asks.
         if matches!(self.job, Some(Job::Rebuild { .. })) {
             return;
         }
@@ -679,8 +748,9 @@ impl Patches {
         self.saved = self.newest_save();
     }
 
-    /// Rebuilds the game, as `gg rebuild` asked, with every edit since the last look: the build
-    /// takes the sources as they are.
+    /// Rebuilds the game, as `gg rebuild` asked, with every edit since the last look.
+    ///
+    /// The build takes the sources as they are.
     fn rebuild_asked(&mut self, asked: Asked) {
         let why = if asked.fresh { ASKED_FRESH } else { ASKED };
         event(&json!({"event": "rebuilding", "file": null, "why": why}));
@@ -690,12 +760,12 @@ impl Patches {
 
     /// Starts a rebuild for `why`, as `gg rebuild` asked, if it did.
     fn start_rebuild(&mut self, why: String, asked: Option<Asked>) {
-        // A save's rebuild sets it after; an asked or outdated one is for none.
+        // A save's rebuild sets it after this. An asked or outdated rebuild is for no save.
         self.saved = None;
         let (builder, sources) = (self.builder.clone(), self.sources.clone());
         let thread = thread::spawn(move || {
-            // The sources as the build starts, but for the lock file, which the build itself writes
-            // as a manifest's dependencies change.
+            // The sources as the build starts, except the lock file. The build itself writes the
+            // lock file as a manifest's dependencies change.
             let mut baseline = Baseline::new(&sources);
             let fat = builder.build()?;
             baseline.refresh(&sources.lock);
@@ -710,14 +780,17 @@ impl Patches {
         });
     }
 
-    /// On its own thread, builds a patch of edits to `files` for each of `processes` (ID and
-    /// session), against its `main`, and has them apply it at once; a lockstep joiner waits for its
-    /// own at the tick its host's applies before. Afterwards the modules' hashes are `hashes`, and
-    /// their functions' prints `prints`, and the modules it changed run as `ran` says. A patch
-    /// whose sources changed as it built is dropped; with `unreadable`, one that builds isn't
-    /// applied. With `restart`, each process restarts in place with it, writing its own snapshot
-    /// first ([`Patch::restart`]), peers before the same tick, and the game's warnings since are
-    /// kept.
+    /// Builds a patch of edits to `files` for each of `processes`, on its own thread.
+    ///
+    /// - Each process (ID and session) gets a patch against its own `main`, and the processes apply
+    ///   it at once. A lockstep joiner waits for its own at the tick its host's applies before.
+    /// - Afterwards the modules' hashes are `hashes`, and their functions' prints are `prints`. The
+    ///   modules the patch changed run as `ran` says.
+    /// - A patch whose sources changed as it built is dropped. With `unreadable`, a patch that
+    ///   builds isn't applied.
+    /// - With `restart`, each process restarts in place with the patch, writing its own snapshot
+    ///   first ([`Patch::restart`]). Peers restart before the same tick, and the game's warnings
+    ///   since are kept.
     #[expect(clippy::too_many_arguments)]
     fn patch(
         &mut self,
@@ -741,7 +814,7 @@ impl Patches {
             unreadable.is_none(),
         );
         let pids = processes.iter().map(|(pid, _)| *pid).collect();
-        // Each process's own snapshot, in the peers' order, as `games` has them.
+        // Each process's own snapshot, in the peers' order, the order `games` has.
         let snapshots = self.snapshots.clone();
         let restarting = restart.is_some();
         let snapshot = move |at: usize| snapshots.get(at).cloned().filter(|_| restarting);
@@ -766,7 +839,7 @@ impl Patches {
             let built = start.elapsed();
             let outcomes = match failed {
                 Some(failure) => vec![(None, Outcome::Failed(failure))],
-                // dx built what the files held as it read them: a later save may differ.
+                // dx built what the files held when it read them. A later save may differ.
                 None if sources.scan(inputs.as_ref()) != looked => {
                     vec![(None, Outcome::Superseded)]
                 }
@@ -818,9 +891,10 @@ impl Patches {
         });
     }
 
-    /// Notes what the finished job gave; returns whether it was a successful rebuild. Has `games`
-    /// log failures, and edits to code only `attach` reaches that a patch brought in, as [`note`]
-    /// says.
+    /// Notes what the finished job gave; returns whether it was a successful rebuild.
+    ///
+    /// Has `games` log failures, and edits to code only `attach` reaches that a patch brought in
+    /// (see [`note`]).
     fn land(&mut self, games: &[Process]) -> bool {
         let panicked = || Failure::new("gg.build", "the thread making it panicked");
         // The serving sessions: `pid`'s, or all.
@@ -977,10 +1051,10 @@ impl Patches {
                         Outcome::Failed(failure)
                             if matches!(failure.code.as_str(), "api.closed" | "api.timeout") =>
                         {
-                            // Sent, but no answer came: the process may yet apply it, or may have,
-                            // so what it runs isn't known. Look again at once, patching every edit
-                            // since the build once each serves; an ended process gets them as it
-                            // restarts.
+                            // The patch was sent, but no answer came. The process may yet apply
+                            // it, or may have, so what it runs isn't known. Look again at once,
+                            // and patch every edit since the build once each process serves. An
+                            // ended process gets those edits as it restarts.
                             if current {
                                 self.applied.clear();
                                 self.ran.clear();
@@ -1039,18 +1113,25 @@ impl Patches {
 }
 
 impl Patches {
-    /// Notes how the restart in place `restarted` went for process `pid` (`None` for a failure to
-    /// build it), its patch built, with the functions' prints `prints` after it;
-    /// `current` if the processes are still those it was for, `to` the serving sessions it was
-    /// for, which log what it told.
+    /// Notes how the restart in place `restarted` went for process `pid`, once its patch built.
     ///
-    /// Restarted, the process runs the sources the patch built, which edits are compared with from
-    /// then on, and its snapshot is its peer's newest ([`taken`](Self::taken)). gg's own patches
-    /// map its patch's functions from then on, as that process loaded them, if it said where. A
-    /// failure to build leaves the game as it was, as a patch's does. The game's refusal or
-    /// failure rebuilds it instead, every peer, restoring the snapshots if the restart ended it.
-    /// The run's outcomes list a restart once: `told` once it has, with the edits to code only
-    /// `attach` reaches that the first answer found, which each process is told of.
+    /// - `pid` is `None` for a failure to build the patch.
+    /// - `prints` are the functions' prints after the patch.
+    /// - `current` if the processes are still those the restart was for.
+    /// - `to` holds the serving sessions the restart was for. They log what it told.
+    ///
+    /// Once restarted, the process runs the sources the patch built, and edits are compared with
+    /// them from then on. Its snapshot is its peer's newest ([`taken`](Self::taken)). gg's own
+    /// patches map the restart's patch's functions from then on, as that process loaded them, if it
+    /// said where.
+    ///
+    /// A failure to build leaves the game as it was, like a patch's failure does. The game's
+    /// refusal or failure rebuilds it instead, every peer, restoring the snapshots if the restart
+    /// ended it.
+    ///
+    /// The run's outcomes list a restart once. `told` is set once the outcome is listed. It holds
+    /// the edits to code only `attach` reaches that the first answer found, and each process is
+    /// told of them.
     #[expect(clippy::too_many_arguments)]
     fn restarted(
         &mut self,
@@ -1092,7 +1173,7 @@ impl Patches {
                     self.applied = restart.layout.modules.clone();
                     self.ran.clear();
                     self.failed = None;
-                    // Found with the first process's answer, and told each.
+                    // Found with the first process's answer, and told to each process.
                     match told {
                         Some(attach) => attach.clone(),
                         None => self.attached(prints),
@@ -1131,8 +1212,8 @@ impl Patches {
                     outcome["more_warnings"] = json!(more);
                 }
                 if told.is_some() {
-                    // The later peer's answer: the restart took as long as its own did, and its
-                    // warnings the first's lacks join them.
+                    // This is a later peer's answer. The restart took as long as this peer's own
+                    // did, if longer, and this peer's warnings that the first's lacks join them.
                     if let Some(listed) = self.reloads.last_mut() {
                         listed["restart_ms"] = json!(
                             restart_ms.max(listed["restart_ms"].as_u64().unwrap_or_default())
@@ -1177,7 +1258,8 @@ impl Patches {
                     "error": error(&failure),
                 }));
                 let fields = json!({"files": files, "error": failure.code});
-                // Unbuilt, the game runs its code as it was, as after a failed patch.
+                // If the patch didn't build, the game runs its code as it was, like after a
+                // failed patch.
                 if pid.is_none() {
                     let message = format!(
                         "A patch of {} to restart the game in place failed to build, so it runs \
@@ -1212,7 +1294,9 @@ impl Patches {
 
 impl Patches {
     /// Takes the snapshot process `pid` wrote since `since`, if it did, as its peer's newest
-    /// ([`taken`](Self::taken)); its peer is its place among the processes.
+    /// ([`taken`](Self::taken)).
+    ///
+    /// The process's peer is its place among the processes.
     fn take_snapshot(&mut self, pid: Option<u32>, since: SystemTime) {
         let at = match (pid, &self.processes[..]) {
             (Some(pid), processes) => processes.iter().position(|&of| of == pid),
@@ -1235,7 +1319,7 @@ fn since_ms(then: SystemTime) -> u64 {
     millis(SystemTime::now().duration_since(then).unwrap_or_default())
 }
 
-/// What a run watches while it has no build, its first having failed.
+/// What a run watches while it has no build, because its first build failed.
 pub(crate) struct Watcher {
     sources: Sources,
     seen: Stamps,
@@ -1259,8 +1343,8 @@ impl Watcher {
         })
     }
 
-    /// Scans at `now`; returns whether they changed since watching began and have since been quiet
-    /// for [`QUIET`].
+    /// Scans the sources at `now`; returns whether they changed since watching began and have
+    /// since been quiet for [`QUIET`].
     pub(crate) fn changed(&mut self, now: Instant) -> bool {
         let stamps = self.sources.scan(None);
         if stamps != self.seen {
@@ -1272,17 +1356,21 @@ impl Watcher {
 
 /// A build or patch on its own thread.
 enum Job {
-    /// A rebuild, which `gg rebuild` asked for if `asked`; gives the build and its sources as they
-    /// started.
+    /// A rebuild, which `gg rebuild` asked for if `asked`.
+    ///
+    /// It gives the build, and its sources as they were when it started.
     Rebuild {
         started: Instant,
         why: String,
         asked: Option<Asked>,
         thread: JoinHandle<Result<(Fat, Baseline), Failure>>,
     },
-    /// A patch of edits to `files` for processes `pids`; `files`, `hashes` and `unreadable` are
-    /// [`Act::Patch`]'s, `prints` the functions' prints after it, and `ran` how `files` run after
-    /// it ([`ran_after`]). With `restart`, the process restarts in place with it.
+    /// A patch of edits to `files` for processes `pids`.
+    ///
+    /// - `files`, `hashes` and `unreadable` are [`Act::Patch`]'s.
+    /// - `prints` are the functions' prints after the patch.
+    /// - `ran` is how `files` run after the patch ([`ran_after`]).
+    /// - With `restart`, the process restarts in place with the patch.
     Patch {
         pids: Vec<u32>,
         files: Vec<PathBuf>,
@@ -1295,8 +1383,10 @@ enum Job {
     },
 }
 
-/// A restart in place under way: the change it's for and why, the sources its patch built, which
-/// its process runs once it's done, and when it started, before its snapshot.
+/// A restart in place under way.
+///
+/// Holds the change it's for and why, and the sources its patch built. Its process runs those
+/// sources once the restart is done. Also holds when it started, before its snapshot.
 struct Restarting {
     file: PathBuf,
     why: String,
@@ -1322,8 +1412,9 @@ impl Job {
     }
 }
 
-/// How a patch went: a library per process, by its ID, the build time, and the outcome for each
-/// process, or for all, `None`.
+/// How a patch went: a library per process, by its ID, the build time, and the outcomes.
+///
+/// Each outcome is for one process, or for all with `None`.
 struct Patching {
     libs: Vec<(u32, PathBuf)>,
     built: Duration,
@@ -1331,20 +1422,22 @@ struct Patching {
 }
 
 enum Outcome {
-    /// Applied, the game answering in this long; with a restart in place, its warnings since.
+    /// Applied. Holds how long the game took to answer and, with a restart in place, its warnings
+    /// since.
     Applied(Patched, Duration, Vec<Box<RawValue>>),
     Failed(Failure),
-    /// The sources changed as it built: dropped, to be looked at again.
+    /// The sources changed as the patch built. The patch is dropped, and the sources are looked at
+    /// again.
     Superseded,
-    /// It built a module gg can't read: not applied, the game rebuilt.
+    /// The patch built a module gg can't read. It isn't applied, and the game is rebuilt.
     Unreadable,
 }
 
 enum Diff {
-    /// In what a patch can't carry: a change to a file, for a reason.
+    /// A change in what a patch can't carry: a change to a file, for a reason.
     Rebuild(PathBuf, String),
-    /// In what a patch carries only with a restart in place: a change to a module, for a reason;
-    /// then as `Bodies`.
+    /// A change in what a patch carries only with a restart in place: a change to a module, for a
+    /// reason. The other fields are like `Bodies`.
     Restart(
         PathBuf,
         String,
@@ -1353,9 +1446,12 @@ enum Diff {
         Option<Prints>,
         Texts,
     ),
-    /// In function bodies of modules, if at all: each module's hash, the module gg can't read, if
-    /// any, the functions' prints, unless a module doesn't parse, and the texts of the modules
-    /// that differ from what the processes run.
+    /// A change only in function bodies of modules, if any change at all.
+    ///
+    /// - Each module's hash.
+    /// - The module gg can't read, if any.
+    /// - The functions' prints, unless a module doesn't parse.
+    /// - The texts of the modules that differ from what the processes run.
     Bodies(Hashes, Option<PathBuf>, Option<Prints>, Texts),
 }
 
@@ -1363,19 +1459,22 @@ enum Diff {
 enum Act {
     /// The processes run what the sources hold, or take a patch of it once they serve.
     Nothing,
-    /// A patch of these modules, after which each module's hash is as given; and the module gg
+    /// A patch of these modules, after which each module's hash is as given. Also the module gg
     /// can't read, if any.
     Patch(Vec<PathBuf>, Hashes, Option<PathBuf>),
-    /// A patch and a restart in place, for a change to a module and why; then as `Patch`.
+    /// A patch and a restart in place, for a change to a module and why. The other fields are like
+    /// `Patch`.
     Restart(PathBuf, String, Vec<PathBuf>, Hashes, Option<PathBuf>),
     Rebuild(PathBuf, String),
 }
 
-/// `diff`, but an edit a patch would carry restarts the game in place once a restart in place gave
-/// it a layer type the build lacks, one of `new`, unless gg's patches map the restart's functions
-/// (`mapped`). That type's methods run the restart's code. dx's patches reach it only through
-/// functions the build has (the engine's `patch::compose`), so they'd change nothing it runs.
-/// `applied` are the modules' hashes as of the code the processes run.
+/// `diff`, except an edit a patch would carry restarts the game in place after a new layer type.
+///
+/// This holds once a restart in place gave the game a layer type the build lacks, one of `new`. It
+/// doesn't hold if gg's patches map the restart's functions (`mapped`). That type's methods run the
+/// restart's code. dx's patches reach that code only through functions the build has (the engine's
+/// `patch::compose`), so dx's patches would change nothing it runs. `applied` are the modules'
+/// hashes as of the code the processes run.
 fn past_new_layers(diff: Diff, new: &[(PathBuf, String)], applied: &Hashes, mapped: bool) -> Diff {
     let Diff::Bodies(hashes, unreadable, prints, texts) = diff else {
         return diff;
@@ -1393,19 +1492,20 @@ fn past_new_layers(diff: Diff, new: &[(PathBuf, String)], applied: &Hashes, mapp
     }
 }
 
-/// What the sources, as `diff` says, call for, given the processes (none while the game waits for
-/// a rebuild), the modules' hashes as of the code they run or last ran, `applied`, and whether a
-/// rebuild failed since the build, `stale`.
+/// What the sources, as `diff` says, call for.
+///
+/// `games` are the processes, none while the game waits for a rebuild. `applied` are the modules'
+/// hashes as of the code they run or last ran. `stale` is whether a rebuild failed since the build.
 ///
 /// - A change a patch can't carry rebuilds.
-/// - Processes that all serve take a patch of what changed since what they run, unless one can't
-///   (its executable exports no `main`) or the build is stale; until all serve, nothing.
+/// - Processes that all serve take a patch of what changed since what they run. They don't if one
+///   can't (its executable exports no `main`) or the build is stale. Until all serve, nothing.
 /// - A change a patch carries only with a restart in place restarts a game whose processes all
-///   can ([`Session::hot`]): a lone process, or lockstep peers, both before the same tick.
-///   Another rebuilds, saying why it can't ([`Session::cold`]).
+///   can ([`Session::hot`]). That is a lone process, or lockstep peers, which both restart before
+///   the same tick. Another game rebuilds, saying why it can't ([`Session::cold`]).
 /// - A game waiting for a rebuild (crashed or hung) gets one at any change since what its
-///   processes ran, as a patch made after they restart could come too late.
-/// - Without `patches`, as for a game built with cargo, what a patch would carry rebuilds.
+///   processes ran, because a patch made after they restart could come too late.
+/// - Without `patches`, such as for a game built with cargo, what a patch would carry rebuilds.
 fn act(diff: Diff, games: &[Process], applied: &Hashes, stale: bool, patches: bool) -> Act {
     let (hashes, unreadable, restart) = match diff {
         Diff::Rebuild(file, why) => return Act::Rebuild(file, why),
@@ -1499,20 +1599,22 @@ fn changed(from: &Hashes, to: &Hashes) -> Vec<PathBuf> {
     changed
 }
 
-/// How the sources, with `stamps`, differ from what the processes run, `baseline`: the build's, or
-/// the sources as of the last restart in place.
+/// How the sources, with `stamps`, differ from what the processes run.
 ///
-/// - A file outside the game's modules added, removed or changed needs a rebuild, as does an edit
-///   to a function only `main` reaches ([`reach`]), given with that function's module if it
-///   changed, else with the edited constant's.
-/// - A module added or removed, or a change outside function bodies of modules, as
-///   [`classify::classify`] tells, needs a restart in place, the first by path being the one
-///   given. So does an edit to a constant used outside function bodies of the modules, as
-///   [`classify::uses`] tells, given with the constant's module, and one that changes a function
-///   only the game's start reaches.
-/// - A new stamp with the same content is no change, nor is an edit, since the text a patch left in
-///   a module (`ran`), of doc comments or tests alone, nor a module added that no module declares
-///   ([`undeclared`]).
+/// `baseline` is what the processes run: the build's sources, or the sources as of the last
+/// restart in place.
+///
+/// - A file outside the game's modules added, removed or changed needs a rebuild. So does an edit
+///   to a function only `main` reaches ([`reach`]). That rebuild is given with the function's
+///   module if the module changed, else with the edited constant's module.
+/// - A module added or removed, or a change outside function bodies of modules
+///   ([`classify::classify`]), needs a restart in place. The first by path is the one given. So
+///   does an edit to a constant used outside function bodies of the modules ([`classify::uses`]),
+///   given with the constant's module. So does an edit that changes a function only the game's
+///   start reaches.
+/// - These are no change: a new stamp with the same content; an edit of only doc comments or
+///   tests, since the text a patch left in a module (`ran`); and a module added that no module
+///   declares ([`undeclared`]).
 fn diff(sources: &Sources, baseline: &Baseline, stamps: &Stamps, ran: &Ran) -> Diff {
     let undeclared = undeclared(sources, baseline, stamps);
     let added = (stamps.keys())
@@ -1585,7 +1687,7 @@ fn diff(sources: &Sources, baseline: &Baseline, stamps: &Stamps, ran: &Ran) -> D
             hashes.insert(path.clone(), hash);
         }
     }
-    // The game's modules as they are now, but for those built only for tests.
+    // The game's modules as they are now, except those built only for tests.
     let now: Vec<(&Path, Option<&str>)> = (hashes.keys())
         .filter(|path| !tests_only(path, baseline))
         .map(|path| {
@@ -1641,9 +1743,11 @@ fn diff(sources: &Sources, baseline: &Baseline, stamps: &Stamps, ran: &Ran) -> D
     }
 }
 
-/// The game's modules added since `baseline` that no module declares: a module's file saved before
-/// the `mod` line that makes it one isn't the crate's yet, and the save with that line restarts the
-/// game in place. Nothing counts as undeclared where a module can't be read.
+/// The game's modules added since `baseline` that no module declares.
+///
+/// A module's file saved before the `mod` line that makes it a module isn't the crate's yet. The
+/// save with that line restarts the game in place. Nothing counts as undeclared where a module
+/// can't be read.
 fn undeclared(sources: &Sources, baseline: &Baseline, stamps: &Stamps) -> BTreeSet<PathBuf> {
     let added: Vec<&PathBuf> = (stamps.keys())
         .filter(|path| sources.module(path) && !baseline.files.contains_key(*path))
@@ -1664,10 +1768,12 @@ fn undeclared(sources: &Sources, baseline: &Baseline, stamps: &Stamps) -> BTreeS
         .collect()
 }
 
-/// Whether some module, of `texts`, may declare `path`, a module's file under `modules`: one has
-/// `mod` and its name as words, or its file's name, as `#[path]` or `include!` give it. It may
-/// match a comment or the wrong parent: a restart for nothing, where missing a declaration would
-/// leave a module out. The crate's roots and binaries, which cargo finds itself, always count.
+/// Whether some module of `texts` may declare `path`, a module's file under `modules`.
+///
+/// A module may declare it if the module has `mod` and the name as words, or the file's name, as
+/// `#[path]` or `include!` give it. This may match a comment or the wrong parent. That costs a
+/// restart for nothing, while missing a declaration would leave a module out. The crate's roots
+/// and binaries always count, because cargo finds them itself.
 fn declared(path: &Path, modules: &Path, texts: &[String]) -> bool {
     let Some(file) = path.file_name().and_then(|name| name.to_str()) else {
         return true;
@@ -1705,9 +1811,11 @@ fn declares(text: &str, name: &str) -> bool {
     })
 }
 
-/// How `files`, a patch's modules, run once it's applied: those whose hash after it, in `hashes`,
-/// is their text's, in `texts`, run that text. The others run what the build or an earlier patch
-/// left, whose own text gg compares edits with.
+/// How `files`, a patch's modules, run once the patch is applied.
+///
+/// A module whose hash after the patch, in `hashes`, is its text's hash, in `texts`, runs that
+/// text. The others run what the build or an earlier patch left, and gg compares edits with that
+/// code's own text.
 fn ran_after(files: &[PathBuf], hashes: &Hashes, texts: &Texts) -> Ran {
     let ran = files.iter().filter_map(|file| {
         let (hash, text) = (*hashes.get(file)?, texts.get(file)?);
@@ -1716,8 +1824,9 @@ fn ran_after(files: &[PathBuf], hashes: &Hashes, texts: &Texts) -> Ran {
     ran.collect()
 }
 
-/// The prints of the game's `modules`, each its path and text; `None` if one has no text, not
-/// being UTF-8, or doesn't parse.
+/// The prints of the game's `modules`, each given as its path and text.
+///
+/// `None` if one has no text because it isn't UTF-8, or one doesn't parse.
 fn read_prints(modules: &[(&Path, Option<&str>)]) -> Option<Prints> {
     let modules: Option<Vec<(&Path, &str)>> = (modules.iter())
         .map(|&(path, text)| Some((path, text?)))
@@ -1725,8 +1834,10 @@ fn read_prints(modules: &[(&Path, Option<&str>)]) -> Option<Prints> {
     reach::prints(&modules?)
 }
 
-/// Whether the module at `path` is built only for tests: declared apart under `#[cfg(test)]`, as
-/// `#[cfg(test)] mod tests;`, in a module of the build's, as a file of its own or of one that is.
+/// Whether the module at `path` is built only for tests.
+///
+/// Such a module is declared apart under `#[cfg(test)]`, as `#[cfg(test)] mod tests;`, in a module
+/// of the build's. It is a file of its own, or a file of a module that is built only for tests.
 fn tests_only(path: &Path, baseline: &Baseline) -> bool {
     let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else {
         return false;
@@ -1763,11 +1874,15 @@ fn tests_only(path: &Path, baseline: &Baseline) -> bool {
     })
 }
 
-/// What patches watch, as cargo says of the game's package: its modules (the `.rs` files under its
-/// binary's root module's directory, which a patch may carry edits of) and what rebuilds it: the
-/// workspace's manifest and lock file, the game's manifest and build script, and what the last
-/// build read, as its [`Inputs`] list, or before that, the directories of the workspace packages
-/// it depends on. [`walk`] says what's skipped.
+/// What patches watch, as cargo says of the game's package.
+///
+/// - The game's modules: the `.rs` files under its binary's root module's directory. A patch may
+///   carry edits of these.
+/// - What rebuilds the game: the workspace's manifest and lock file, the game's manifest and build
+///   script, and what the last build read, as its [`Inputs`] list. Before that build, the
+///   directories of the workspace packages the game depends on.
+///
+/// [`walk`] says what's skipped.
 #[derive(Clone)]
 struct Sources {
     modules: PathBuf,
@@ -1779,7 +1894,7 @@ struct Sources {
     files: Vec<PathBuf>,
     /// The workspace's lock file, among `files`.
     lock: PathBuf,
-    /// The directory cargo builds into, whose files builds write rather than read.
+    /// The directory cargo builds into. Builds write its files rather than read them.
     target: PathBuf,
 }
 
@@ -1810,7 +1925,7 @@ impl Sources {
         }
     }
 
-    /// The directories and files watched, with `inputs`, but for the files those list.
+    /// The directories and files watched, with `inputs`, except the files `inputs` list.
     fn paths<'a>(&'a self, inputs: Option<&'a Inputs>) -> Vec<&'a Path> {
         let dirs = inputs.map_or(&self.dirs, |inputs| &inputs.dirs);
         let paths = iter::once(&self.modules).chain(dirs).chain(&self.files);
@@ -1851,12 +1966,12 @@ impl Sources {
         stamps
     }
 
-    /// The stamps of the other files watched, as [`scan`](Self::scan) says; the modules the build
-    /// read among them.
+    /// The stamps of the other files watched (see [`scan`](Self::scan)), with the modules the
+    /// build read among them.
     fn scan_rest(&self, inputs: Option<&Inputs>) -> Stamps {
         let mut stamps = Stamps::new();
-        // A package's directory leaves out what no build reads; a directory a build script watches
-        // is read whole, as cargo does.
+        // A package's directory leaves out what no build reads. A directory a build script watches
+        // is read whole, like cargo does.
         let dirs = inputs.map_or(&self.dirs, |inputs| &inputs.dirs);
         for dir in dirs {
             walk(dir, inputs.is_none(), &|_: &Path| true, &mut stamps);
@@ -1871,12 +1986,15 @@ impl Sources {
     }
 }
 
-/// What a build read, as cargo's dep-info beside its executable lists it: the files rustc read for
-/// each path package the game builds with, its modules and what they embed (`include_str!`), and
-/// what their build scripts watch. So an edit to a package's docs, or to a module built only for
-/// its tests, isn't watched. Left out: what builds wrote, under the target directory, and the
-/// `src` directories the game's build script watches whole for its source digest
-/// (`gg_api::build`), which names the build alone.
+/// What a build read, as cargo's dep-info beside its executable lists it.
+///
+/// It holds the files rustc read for each path package the game builds with: the package's modules
+/// and what they embed (`include_str!`). It also holds what their build scripts watch. So an edit
+/// to a package's docs, or to a module built only for its tests, isn't watched.
+///
+/// Left out are what builds wrote, under the target directory, and the `src` directories the
+/// game's build script watches whole for its source digest (`gg_api::build`). That digest only
+/// names the build.
 #[derive(Clone, Debug, PartialEq)]
 struct Inputs {
     /// The dep-info file.
@@ -1906,9 +2024,11 @@ impl Inputs {
     }
 }
 
-/// The paths a dep-info file's first rule depends on, as cargo writes it: `target: path path…`,
-/// a space in a path escaped by a backslash. `None` if it has no rule, or a path is relative, as
-/// cargo's `build.dep-info-basedir` makes them.
+/// The paths a dep-info file's first rule depends on.
+///
+/// cargo writes the rule as `target: path path…`, with a space in a path escaped by a backslash.
+/// `None` if the file has no rule, or a path is relative, like cargo's `build.dep-info-basedir`
+/// makes them.
 fn dep_info(text: &str) -> Option<Vec<PathBuf>> {
     let line = text.lines().next()?;
     let (_, deps) = line.split_once(": ")?;
@@ -1926,9 +2046,14 @@ fn dep_info(text: &str) -> Option<Vec<PathBuf>> {
     paths.iter().all(|path| path.is_absolute()).then_some(paths)
 }
 
-/// Adds the stamp of each file under `dir` that `keep` keeps, skipping hidden entries (an editor's
-/// locks), backups ending in `~`, other packages' directories, and, with `root` (`dir` is a
-/// package's own), directories no build reads, [`UNBUILT`].
+/// Adds the stamp of each file under `dir` that `keep` keeps.
+///
+/// It skips:
+///
+/// - Hidden entries (an editor's locks).
+/// - Backups ending in `~`.
+/// - Other packages' directories.
+/// - With `root` (`dir` is a package's own), directories no build reads, [`UNBUILT`].
 fn walk(dir: &Path, root: bool, keep: &impl Fn(&Path) -> bool, stamps: &mut Stamps) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let (path, name) = (entry.path(), entry.file_name());
@@ -1955,7 +2080,7 @@ fn walk(dir: &Path, root: bool, keep: &impl Fn(&Path) -> bool, stamps: &mut Stam
 struct Baseline {
     files: BTreeMap<PathBuf, Known>,
     modules: Hashes,
-    /// The prints of the functions of the game's modules, but for those built only for tests;
+    /// The prints of the functions of the game's modules, except those built only for tests.
     /// `None` if gg can't read one.
     prints: Option<Prints>,
     /// What the build read, once it [narrowed](Self::narrow) `files` to them.
@@ -1998,9 +2123,11 @@ impl Baseline {
     }
 
     /// Narrows the files to what the build of the executable at `exe` read, as its [`Inputs`] list
-    /// them; a file newly watched is taken as it is now. Keeps them all if the dep-info can't be
-    /// read. A module added since the build's start, or a file watched still but removed, stays so,
-    /// which rebuilds.
+    /// them.
+    ///
+    /// A file newly watched is taken as it is now. Keeps all the files if the dep-info can't be
+    /// read. A module added since the build's start, or a file still watched but removed, stays
+    /// so. That rebuilds.
     fn narrow(&mut self, sources: &Sources, exe: &Path) {
         let Some(inputs) = Inputs::read(exe, sources) else {
             return;
@@ -2023,9 +2150,11 @@ impl Baseline {
         self.inputs = Some(inputs);
     }
 
-    /// The sources as a restart in place's patch builds them: these, with the game's modules as
-    /// `stamps` have them, those that differ holding `texts`, and the functions' prints `prints`.
-    /// Its process runs them once restarted.
+    /// The sources as a restart in place's patch builds them.
+    ///
+    /// They are these sources, with the game's modules as `stamps` have them. The modules that
+    /// differ hold `texts`, and the functions' prints are `prints`. The restart's process runs
+    /// these sources once restarted.
     fn restarted(
         &self,
         sources: &Sources,
@@ -2085,10 +2214,12 @@ fn error(failure: &Failure) -> Value {
     json!({"code": failure.code, "message": failure.message})
 }
 
-/// Has each game of `sessions` log a warning through the API's `note` with `code`, `message` (cut
-/// as [`fit`] says) and `fields`, an object, so that a client following its logs learns what
-/// `gg run` prints. On its own thread, as an ended game takes a while to refuse the connection on
-/// Windows. A game that doesn't take it (ended, or older than `note`) goes without.
+/// Has each game of `sessions` log a warning through the API's `note`.
+///
+/// The warning has `code`, `message` (cut by [`fit`]) and `fields`, an object. A client following
+/// the game's logs then learns what `gg run` prints. This runs on its own thread, because an ended
+/// game takes a while to refuse the connection on Windows. A game that doesn't take the note
+/// (ended, or older than `note`) goes without.
 fn note(sessions: Vec<Session>, code: &str, message: &str, fields: &Value) {
     if sessions.is_empty() {
         return;
@@ -2172,8 +2303,10 @@ mod tests {
     }
 
     /// Once a build says what it read, its docs, a module built only for its tests, and what builds
-    /// write aren't watched; what it embeds, a directory its build script watches, and a file
-    /// outside the packages' directories are.
+    /// write aren't watched.
+    ///
+    /// What it embeds, a directory its build script watches, and a file outside the packages'
+    /// directories are watched.
     #[test]
     fn a_build_watches_what_its_dep_info_says_it_read() {
         let root = std::env::temp_dir().join(format!("gg-inputs-{}", std::process::id()));
@@ -2256,7 +2389,7 @@ mod tests {
             )
         };
         assert!(matches!(now(), Diff::Bodies(hashes, None, _, _) if hashes == baseline.modules));
-        // Not read: docs, a module built for tests alone, what a build wrote. A walk of the
+        // Not read: docs, a module built only for tests, and what a build wrote. A walk of the
         // engine's directory would have rebuilt for the first two.
         write("engine/AGENTS.md", "How to work here, and why.");
         write("engine/src/tests.rs", "#[test]\nfn ticks_twice() {}\n");
@@ -2343,15 +2476,15 @@ mod tests {
         };
         assert_eq!(hashes, baseline.modules);
         assert!(prints.is_some() && prints == baseline.prints);
-        // An edit in a function body the running game reaches; each edit here changes the file's
-        // length, as one within the clock's resolution of the last may leave its time.
+        // An edit in a function body the running game reaches. Each edit here changes the file's
+        // length, because an edit within the clock's resolution of the last may leave its time.
         write("game/src/main.rs", &game.replace("step(1)", "step(22)"));
         let Diff::Bodies(hashes, None, Some(_), _) = now() else {
             panic!("bodies");
         };
         assert_ne!(hashes[&main], baseline.modules[&main]);
-        // Once a patch carried it, an edit of tests and doc comments alone keeps the patch's hash,
-        // and one in a body doesn't.
+        // Once a patch carried it, an edit of only tests and doc comments keeps the patch's hash,
+        // and an edit in a body doesn't.
         let Diff::Bodies(patched, None, _, texts) = now() else {
             panic!("bodies");
         };
@@ -2371,7 +2504,8 @@ mod tests {
             panic!("bodies");
         };
         assert_ne!(hashes[&main], patched[&main]);
-        // One in a layer's `attach`, which only a start afresh runs: told of against the world.
+        // An edit in a layer's `attach`, which only a start afresh runs, is told of against the
+        // world.
         let attached = game.replace("step(1)", "step(22)");
         write(
             "game/src/main.rs",
@@ -2392,8 +2526,8 @@ mod tests {
         assert!(matches!(now(), Diff::Rebuild(file, why) if file == lib && why == OUTSIDE));
         write("engine/src/lib.rs", "pub fn tick() {}\n");
         assert!(matches!(now(), Diff::Bodies(..)));
-        // A function re-signed patches. An edit outside function bodies, a module added, or one
-        // in code only the game's start reaches, restarts the game in place, naming the function.
+        // A function re-signed patches. An edit outside function bodies, a module added, or an
+        // edit in code only the game's start reaches restarts the game in place.
         write("game/src/main.rs", &game.replace("u32", "u128"));
         assert!(matches!(now(), Diff::Bodies(_, None, _, _)));
         write("game/src/main.rs", &game.replace("paint(1)", "paint(4444)"));
@@ -2410,8 +2544,8 @@ mod tests {
         assert_eq!((file, why.as_str()), (main.clone(), outside));
         assert_ne!(hashes[&main], baseline.modules[&main]);
         assert!(texts[&main].contains("struct Ship;"));
-        // One in code only `main` reaches, which a restart in place doesn't run again, rebuilds,
-        // whatever else changed.
+        // An edit in code only `main` reaches rebuilds, naming the function. It rebuilds even if
+        // other things changed, because a restart in place doesn't run that code again.
         write("game/src/main.rs", &game.replace("show(1)", "show(55555)"));
         let main_only = "an edit changing `title`, which only `main` calls, as the game's process \
                          starts";
@@ -2422,7 +2556,7 @@ mod tests {
             matches!(now(), Diff::Rebuild(_, why) if why == main_only),
             "first"
         );
-        // A module's file saved before its `mod` line is no change; the line restarts the game.
+        // A module's file saved before its `mod` line is no change. The line restarts the game.
         write("game/src/main.rs", game);
         write("game/src/extra.rs", "pub fn more() {}\n");
         let extra = root.join("game/src/extra.rs");
@@ -2441,8 +2575,9 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// A module's file counts as declared by `mod` and its name, raw or not, or by its file's name;
-    /// a name that merely starts the same doesn't.
+    /// A module's file counts as declared by `mod` and its name, raw or not, or by its file's name.
+    ///
+    /// A name that merely starts the same doesn't count.
     #[test]
     fn a_module_is_declared_by_its_mod_line_or_its_file_name() {
         let src = Path::new("/game/src");
@@ -2472,9 +2607,11 @@ mod tests {
         assert!(declared(&src.join("bin/tool.rs"), src, &[]));
     }
 
-    /// After a restart in place, edits are compared with the sources it built: an edit inside a
-    /// function body patches, as the process lays out each type as they do. A new process runs the
-    /// build's layouts again, against which the same sources restart it in place.
+    /// After a restart in place, edits are compared with the sources it built.
+    ///
+    /// An edit inside a function body patches, because the process lays out each type as those
+    /// sources do. A new process runs the build's layouts again. Against those layouts, the same
+    /// sources restart it in place.
     #[test]
     fn edits_after_a_restart_in_place_are_compared_with_what_it_built() {
         let root = std::env::temp_dir().join(format!("gg-layout-{}", std::process::id()));
@@ -2512,7 +2649,7 @@ mod tests {
         };
         let layout = baseline.restarted(&sources, &stamps, &texts, prints);
         assert_eq!(layout.modules, hashes);
-        // As the restart left them, nothing; a body edited since patches.
+        // The sources as the restart left them call for nothing. A body edited since patches.
         let since = |layout: &Baseline| diff(&sources, layout, &sources.scan(None), &Ran::new());
         let Diff::Bodies(same, None, Some(_), _) = since(&layout) else {
             panic!("bodies");
@@ -2526,9 +2663,9 @@ mod tests {
             changed(&layout.modules, &edited),
             std::slice::from_ref(&main)
         );
-        // Against the build, as a new process runs, the same sources restart it again.
+        // Against the build, which a new process runs, the same sources restart it again.
         assert!(matches!(since(&baseline), Diff::Restart(..)));
-        // A module the restart added, removed since, restarts it.
+        // Removing a module the restart added restarts it.
         fs::remove_file(root.join("game/src/extra.rs")).expect("removed");
         let Diff::Restart(_, why, hashes, ..) = since(&layout) else {
             panic!("a restart");
@@ -2540,8 +2677,10 @@ mod tests {
     }
 
     /// Once a restart in place added a layer type the build lacks, a body edit patches where gg's
-    /// own patches map the restart's functions, and restarts in place again under dx's. With no
-    /// new layer, or no edit, the diff stays.
+    /// own patches map the restart's functions.
+    ///
+    /// Under dx's patches, the edit restarts in place again. With no new layer, or no edit, the
+    /// diff stays.
     #[test]
     fn a_new_layer_takes_patches_only_where_they_map_the_restarts_functions() {
         let main = PathBuf::from("/g/src/main.rs");
@@ -2562,9 +2701,11 @@ mod tests {
         assert!(matches!(same, Diff::Bodies(..)), "no edit");
     }
 
-    /// An edit to a constant patches where other modules' function bodies alone use it, as a
-    /// layer's `attach`, which it tells of. A use in a type restarts the game in place, and one in a
-    /// function only `main` reaches rebuilds, each naming the constant's module.
+    /// An edit to a constant patches where only other modules' function bodies use it.
+    ///
+    /// One such body is a layer's `attach`, and the edit tells of it. A use in a type restarts the
+    /// game in place. A use in a function only `main` reaches rebuilds. Each names the constant's
+    /// module.
     #[test]
     fn edits_to_constants_patch_where_function_bodies_alone_use_them() {
         let root = std::env::temp_dir().join(format!("gg-consts-{}", std::process::id()));
@@ -2599,14 +2740,14 @@ mod tests {
         let baseline = Baseline::new(&sources);
         let path = root.join("game/src/consts.rs");
         let now = || diff(&sources, &baseline, &sources.scan(None), &Ran::new());
-        // Each edit here changes the file's length, as one within the clock's resolution of the
-        // last may leave its time.
+        // Each edit here changes the file's length, because an edit within the clock's resolution
+        // of the last may leave its time.
         write("game/src/consts.rs", &consts.replace("2.0", "3.75"));
         let Diff::Bodies(hashes, None, Some(_), _) = now() else {
             panic!("bodies");
         };
         assert_ne!(hashes[&path], baseline.modules[&path]);
-        // One `attach` uses, told of against the world.
+        // A constant `attach` uses, told of against the world.
         write("game/src/consts.rs", &consts.replace("1.0", "-1.5"));
         let Diff::Bodies(_, None, Some(prints), _) = now() else {
             panic!("bodies");
@@ -2615,21 +2756,23 @@ mod tests {
         let told = prints.attached(world, &mut BTreeMap::new());
         let told: Vec<&str> = told.iter().map(|code| code.name.as_str()).collect();
         assert_eq!(told, ["<Game as Layer>::attach"]);
-        // One a function only `main` reaches uses, in a format string: named with the constant's
-        // module, the function's being unedited.
+        // A constant used in a format string by a function only `main` reaches. It's named with
+        // the constant's module, because the function's module is unedited.
         write("game/src/consts.rs", &consts.replace("Road", "Long road"));
         let starts = "an edit changing `show`, which only `main` calls, as the game's process \
                       starts";
         assert!(matches!(now(), Diff::Rebuild(file, why) if file == path && why == starts));
-        // One a type uses, which a restart in place carries.
+        // A constant a type uses, which a restart in place carries.
         write("game/src/consts.rs", &consts.replace("3;", "12;"));
         let typed = classify::IN_A_TYPE;
         assert!(matches!(now(), Diff::Restart(file, why, ..) if file == path && why == typed));
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// What the game's binary doesn't hold, test code, changes nothing: the module's `mod tests {}`
-    /// and the files declared apart under `#[cfg(test)]`, a file of one included.
+    /// What the game's binary doesn't hold, test code, changes nothing.
+    ///
+    /// Test code is the module's `mod tests {}` and the files declared apart under `#[cfg(test)]`,
+    /// including a file of such a file.
     #[test]
     fn edits_to_test_code_change_nothing() {
         let root = std::env::temp_dir().join(format!("gg-tested-{}", std::process::id()));
@@ -2666,8 +2809,8 @@ mod tests {
             };
             hashes == baseline.modules
         };
-        // Each edit here changes the file's length, as one within the clock's resolution of the
-        // last may leave its time.
+        // Each edit here changes the file's length, because an edit within the clock's resolution
+        // of the last may leave its time.
         write(
             "game/src/main.rs",
             &game.replace("fn one() {}", "fn one() { two(); }"),
@@ -2727,7 +2870,7 @@ mod tests {
     }
 
     /// The patches of a game cargo builds, in `root`, whose process 7 runs the build of `sources`
-    /// as they are. Where cargo can't run: a rebuild fails at once.
+    /// as they are. It builds where cargo can't run, so a rebuild fails at once.
     fn cargo_patches(root: &Path, sources: Sources) -> Patches {
         let baseline = Baseline::new(&sources);
         let seen = baseline.stamps();
@@ -2771,9 +2914,10 @@ mod tests {
         }
     }
 
-    /// Each turn scans the game's modules, and the other files watched every [`REST`]: a module's
-    /// save is seen at once, a manifest's within it. `saved_ms` counts from the newest save of an
-    /// outcome's files, as the look stamped them.
+    /// Each turn scans the game's modules, and the other files watched every [`REST`].
+    ///
+    /// A module's save is seen at once, and a manifest's within that time. `saved_ms` counts from
+    /// the newest save of an outcome's files, as the look stamped them.
     #[test]
     fn modules_are_scanned_each_turn_and_the_rest_less_often() {
         let root = std::env::temp_dir().join(format!("gg-turns-{}", std::process::id()));
@@ -2802,7 +2946,7 @@ mod tests {
         patches.seen = patches.sources.scan(None);
         patches.looked = patches.seen.clone();
         let start = Instant::now();
-        // Each turn's change is too fresh to look at: the stamps alone move.
+        // Each turn's change is too fresh to look at, so only the stamps move.
         patches.tend(&[], start);
         let was = patches.seen.clone();
         fs::write(&main, "fn main() { run(); }\n").expect("written");
@@ -2830,9 +2974,10 @@ mod tests {
         assert_eq!(patches.saved_ms(&[root.join("game/src/gone.rs")]), None);
     }
 
-    /// Lockstep peers restarted in place each take their own snapshot as their peer's newest, and
-    /// gg's own patches map each one's restart as that process loaded it. The run lists the
-    /// restart once, as long as the slower peer's took.
+    /// Lockstep peers restarted in place each take their own snapshot as their peer's newest.
+    ///
+    /// gg's own patches map each peer's restart as that process loaded it. The run lists the
+    /// restart once, taking as long as the slower peer's restart took.
     #[test]
     fn peers_restarted_in_place_take_their_own_snapshots_and_maps() {
         let root = std::env::temp_dir().join(format!("gg-peers-restarted-{}", std::process::id()));
@@ -2923,8 +3068,10 @@ mod tests {
         }
     }
 
-    /// A rebuild for a save notes when the newest file was saved, and its outcome counts
-    /// `saved_ms` to when its game serves again; an asked rebuild, for no save, gets none.
+    /// A rebuild for a save notes when the newest file was saved.
+    ///
+    /// Its outcome counts `saved_ms` to when its game serves again. An asked rebuild, for no save,
+    /// gets none.
     #[test]
     fn a_rebuilds_saved_ms_counts_to_when_its_game_serves() {
         let root = std::env::temp_dir().join(format!("gg-rebuilt-saved-{}", std::process::id()));
@@ -2947,7 +3094,7 @@ mod tests {
         patches.looked.insert(main.clone(), Some((saved, 1)));
         patches.rebuild(&main, "a manifest changed");
         assert_eq!(patches.saved, Some(saved));
-        // Once, though each peer's failed restart asks.
+        // Only once, even though each peer's failed restart asks.
         patches.rebuild(&main, "again");
         assert_eq!(patches.saved, Some(saved));
         patches.finish();
@@ -2970,10 +3117,13 @@ mod tests {
         patches.finish();
     }
 
-    /// The run's state: waiting without processes, starting until each serves, then running
-    /// current; changed once the sources change; not current after a failure, until a look finds
-    /// the processes run what the sources hold; and, built with cargo, rebuilding at an edit a
-    /// patch would carry.
+    /// The run's state at each point.
+    ///
+    /// - Waiting without processes.
+    /// - Starting until each serves, then running current.
+    /// - Changed once the sources change.
+    /// - Not current after a failure, until a look finds the processes run what the sources hold.
+    /// - Built with cargo, rebuilding at an edit a patch would carry.
     #[test]
     fn a_runs_state_tells_a_change_and_a_failure_from_current_code() {
         let root = std::env::temp_dir().join(format!("gg-state-{}", std::process::id()));
@@ -3027,7 +3177,7 @@ mod tests {
         patches.seen = looked;
         patches.failed = Some(Failure::new("gg.build", "error: expected `;`"));
         assert_eq!(told(&patches, &serving), ("running", Some(false), true));
-        // A look finding the processes run what the sources hold, as when an edit is undone.
+        // A look finding the processes run what the sources hold, like when an edit is undone.
         patches.fresh = true;
         patches.look(&serving);
         assert_eq!(told(&patches, &serving), ("running", Some(true), false));
@@ -3035,7 +3185,7 @@ mod tests {
             recovered(&Failure::new("gg.build", "x")),
             json!({"event": "recovered", "was": "gg.build"})
         );
-        // An edit a patch would carry rebuilds a cargo-built game, which here fails.
+        // An edit a patch would carry rebuilds a cargo-built game. Here the rebuild fails.
         fs::write(&main, "fn main() {}\n\nfn run() {\n    step(22);\n}\n").expect("written");
         patches.seen = patches.sources.scan(None);
         patches.look(&serving);
@@ -3050,8 +3200,8 @@ mod tests {
         }
         assert!(!patches.land(&[]));
         assert_eq!(told(&patches, &serving), ("running", Some(false), true));
-        // An unanswered patch isn't a build failure: the run looks again at once; one that
-        // failed to build is.
+        // An unanswered patch isn't a build failure: the run looks again at once. A patch that
+        // failed to build is a failure.
         for (code, failed) in [("api.closed", false), ("gg.build", true)] {
             patches.failed = None;
             let outcome = Outcome::Failed(Failure::new(code, "it went"));
@@ -3089,8 +3239,8 @@ mod tests {
             .map(|outcome| outcome["event"].clone())
             .collect();
         assert_eq!(events, ["rebuild_failed", "patch_failed"]);
-        // The warnings of the game that ends as a rebuild restarts it go with the rebuild before the
-        // newest, the one that started it.
+        // The warnings of the game that ends as a rebuild restarts it go with the rebuild before
+        // the newest: the one that started that game.
         patches.outcome(json!({"event": "rebuilt", "build_ms": 5}));
         patches.outcome(json!({"event": "rebuilt", "build_ms": 6}));
         let line = json!({"level": "WARN", "code": "snapshot.changed", "message": "lives added"});
@@ -3107,8 +3257,8 @@ mod tests {
             Some(&json!([{"code": "snapshot.changed", "message": "lives added"}]))
         );
         assert_eq!(kept[3], None);
-        // A rebuild `gg rebuild` asks for waits for the job under way, the asks made meanwhile
-        // one, afresh as one was, and answers how it went, here failing.
+        // A rebuild `gg rebuild` asks for waits for the job under way. The asks made meanwhile
+        // become one, afresh if one was. The rebuild answers how it went: here, a failure.
         let (go, going) = std::sync::mpsc::channel::<()>();
         patches.job = Some(Job::Patch {
             pids: vec![7],
@@ -3190,7 +3340,7 @@ mod tests {
             session: None,
         }];
         let bodies = || Diff::Bodies(edited.clone(), None, None, Texts::new());
-        // A change a patch can't carry rebuilds, whatever the process is doing.
+        // A change a patch can't carry rebuilds, no matter what the process is doing.
         let lock = PathBuf::from("Cargo.lock");
         for games in [vec![], starting.clone(), serving(&patchable)] {
             let rebuild = Diff::Rebuild(lock.clone(), OUTSIDE.to_owned());
@@ -3198,7 +3348,7 @@ mod tests {
             assert_eq!(acted, Act::Rebuild(lock.clone(), OUTSIDE.to_owned()));
         }
         // An edit in function bodies patches a serving process with what changed since what it
-        // runs (nothing, once patched); a process not yet serving, once it does.
+        // runs (nothing, once patched). A process not yet serving gets the patch once it serves.
         let main = vec![PathBuf::from("game/src/main.rs")];
         let patch = Act::Patch(main.clone(), edited.clone(), None);
         assert_eq!(
@@ -3224,13 +3374,13 @@ mod tests {
         let acted = act(unreadable, &serving(&patchable), &built, false, true);
         let carried = Act::Patch(main.clone(), edited.clone(), Some(main[0].clone()));
         assert_eq!(acted, carried);
-        // A process that can't take patches rebuilds, as after a failed rebuild.
+        // A process that can't take patches rebuilds, like any process after a failed rebuild.
         for (session, stale) in [(&unpatchable, false), (&patchable, true)] {
             let acted = act(bodies(), &serving(session), &built, stale, true);
             assert!(matches!(acted, Act::Rebuild(..)), "{acted:?}");
         }
-        // A game waiting for a rebuild gets one at a change since what it ran, an edit or one
-        // undone after a patch, but not for sources as it had them.
+        // A game waiting for a rebuild gets one at a change since what it ran: an edit, or an
+        // edit undone after a patch. It gets none for sources as it had them.
         for (now, ran) in [(&edited, &built), (&built, &edited)] {
             let waiting = act(
                 Diff::Bodies(now.clone(), None, None, Texts::new()),
@@ -3248,8 +3398,8 @@ mod tests {
         let acted = act(bodies(), &serving(&patchable), &edited, false, false);
         assert_eq!(acted, Act::Nothing);
         // A change a patch carries only with a restart in place restarts a lone game that can,
-        // and lockstep peers that both can, and rebuilds one that can't, peers one of which
-        // can't, saying why, and a game waiting for a rebuild.
+        // and lockstep peers that both can. It rebuilds a game that can't, peers one of which
+        // can't (saying why), and a game waiting for a rebuild.
         let (field, why) = (
             main[0].clone(),
             "an edit outside function bodies".to_owned(),

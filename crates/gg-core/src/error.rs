@@ -18,7 +18,7 @@ pub struct Error {
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
-    /// An error of `code`, saying `message`.
+    /// Creates an error of `code` that says `message`.
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -34,20 +34,22 @@ impl Error {
         self
     }
 
-    /// Replaces the message, keeping the code and cause: for context added as it's passed up.
+    /// Replaces the message and keeps the code and cause.
+    ///
+    /// It adds context as the error is passed up.
     #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         self.message = message.into();
         self
     }
 
-    /// Its code.
+    /// The error's code.
     pub fn code(&self) -> &'static str {
         self.code
     }
 }
 
-/// `{}` writes the message; `{:#}` follows it with each cause in turn, after `: `.
+/// `{}` writes the message. `{:#}` writes the message, then each cause in turn after `: `.
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)?;

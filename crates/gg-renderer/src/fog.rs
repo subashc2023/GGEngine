@@ -1,12 +1,13 @@
-//! Height fog, and the pass that applies it. The fog thins exponentially with height. It dims the
-//! light from what the view shows by its optical depth to the eye, integrated in closed form, and
-//! scatters the sky's light and the sun's toward the eye (`shaders/fog.slang`). The pass fogs
-//! what's opaque, the sky included, from the view's depth, before what blends, which fogs itself as
-//! it draws.
+//! Height fog, and the pass that applies it.
 //!
-//! Under an atmosphere, the fog is nearer the eye than the air's haze: what's lit is hazed as it
-//! shades and fogged after, as is the sky from the atmosphere's table. The atmosphere's ambient
-//! light and its sun, dimmed by the air, light the fog.
+//! The fog thins exponentially with height. It dims the light from what the view shows by its
+//! optical depth to the eye, integrated in closed form. It scatters the sky's light and the sun's
+//! toward the eye (`shaders/fog.slang`). The pass fogs what's opaque, the sky included, from the
+//! view's depth. The pass runs before what blends. What blends fogs itself as it draws.
+//!
+//! Under an atmosphere, the fog is nearer the eye than the air's haze. What's lit is hazed as it
+//! shades and fogged after. The sky from the atmosphere's table is treated the same way. The
+//! atmosphere's ambient light and its sun, dimmed by the air, light the fog.
 
 use std::sync::Arc;
 
@@ -28,39 +29,45 @@ const SHARPEST: f32 = 0.99;
 
 /// Height fog, as [`RenderData::fog`](crate::RenderData::fog) gives it.
 ///
-/// Its density is `density` at `height`, thinning exponentially above by `falloff` and thickening
-/// below, from `start` along the way from the eye. It scatters `color` of the light reaching it:
-/// the sky's from all around (`luminance` without a sky), and the sun's (the brightest directional
-/// light) in a lobe as sharp as `sharpness`. It casts and takes no shadows, so `sun` scales the
-/// sun's light.
+/// The fog's density is `density` at `height`. It thins exponentially above by `falloff` and
+/// thickens below. It starts at `start` along the way from the eye. It scatters `color` of the
+/// light reaching it. That light is the sky's from all around (`luminance` without a sky), and the
+/// sun's (the brightest directional light) in a lobe as sharp as `sharpness`. The fog casts and
+/// takes no shadows, so `sun` scales the sun's light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fog {
-    /// The extinction at `height`: the share of light taken out per world unit. 0.02 by default,
-    /// letting a third of the light through from 50 units away. 0 shows no fog.
+    /// The extinction at `height`: the share of light taken out per world unit.
+    ///
+    /// 0.02 by default, which lets a third of the light through from 50 units away. 0 shows no fog.
     pub density: f32,
-    /// How fast it thins with height, per unit: the density at `height + h` is `density ×
-    /// e^(-falloff × h)`, halving every 0.69 / `falloff` units up. 0.2 by default; 0 is alike at
-    /// every height.
+    /// How fast the fog thins with height, per unit.
+    ///
+    /// The density at `height + h` is `density × e^(-falloff × h)`, which halves every 0.69 /
+    /// `falloff` units up. 0.2 by default. At 0, the density is alike at every height.
     pub falloff: f32,
     /// Along +Y.
     pub height: f32,
-    /// Its distance from the eye, in world units: what's nearer shows unfogged. 0 by default.
+    /// Where the fog starts, as a distance from the eye in world units. What's nearer shows
+    /// unfogged. 0 by default.
     pub start: f32,
-    /// The most of the light from behind it that it takes out, 0 to 1. 1 (the default) hides what's
-    /// far enough away, the sky included; less lets that much show through at any distance.
+    /// The most of the light from behind the fog that the fog takes out, 0 to 1.
+    ///
+    /// 1 (the default) hides what's far enough away, the sky included. Less lets the rest show
+    /// through at any distance.
     pub opacity: f32,
-    /// The share of the light reaching it that it scatters toward the eye rather than absorbs, in
-    /// linear RGB. White by default, as water droplets scatter every color alike.
+    /// The share of the light reaching the fog that it scatters toward the eye rather than absorbs,
+    /// in linear RGB. White by default, because water droplets scatter every color alike.
     pub color: Vec3,
     /// The luminance of the light from all around in a world without a sky, in cd/m², before
     /// exposure. 10,000 by default, about a bright day's sky.
     pub luminance: f32,
-    /// How much of the sun's light reaches it. 1 (the default) is the open; less stands in for
-    /// shadows the fog doesn't take, as of a courtyard's walls.
+    /// How much of the sun's light reaches the fog. 1 (the default) is the open. Less stands in for
+    /// shadows the fog doesn't take, such as a courtyard's walls.
     pub sun: f32,
-    /// How much more of the sun's light it scatters forward than other ways: Henyey-Greenstein's g.
-    /// 0 is alike every way; toward 1, a glow round the sun narrows and brightens. Clamped to 0.99.
-    /// 0.6 by default.
+    /// How much more of the sun's light the fog scatters forward than other ways.
+    ///
+    /// This is Henyey-Greenstein's g. At 0 the fog scatters alike every way. Toward 1, a glow round
+    /// the sun narrows and brightens. Clamped to 0.99. 0.6 by default.
     pub sharpness: f32,
 }
 
@@ -81,8 +88,9 @@ impl Default for Fog {
 }
 
 impl Fog {
-    /// The name of its first field that's a NaN or an infinity, if any. Such fog would turn the
-    /// view black, so it shows as none.
+    /// The name of the first field that's a NaN or an infinity, if any.
+    ///
+    /// Such fog would turn the view black, so it shows as none.
     pub fn non_finite(&self) -> Option<&'static str> {
         let numbers = [
             ("density", self.density),
@@ -100,13 +108,15 @@ impl Fog {
         (numbers.into_iter()).find_map(|(name, number)| (!number.is_finite()).then_some(name))
     }
 
-    /// Whether it fogs anything: not with a density of 0 or less, or a non-finite field.
+    /// Whether the fog fogs anything. It doesn't with a density of 0 or less, or a non-finite
+    /// field.
     pub(crate) fn shows(&self) -> bool {
         self.density > 0.0 && self.non_finite().is_none()
     }
 }
 
-/// `Fog` in `shaders/mesh.slang`, field for field, which documents them. The default fogs nothing.
+/// `Fog` in `shaders/mesh.slang`, field for field. The shader documents the fields. The default
+/// fogs nothing.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, NoUninit)]
 pub(crate) struct FogData {
@@ -123,8 +133,10 @@ pub(crate) struct FogData {
 }
 
 impl FogData {
-    /// `fog`'s data at `exposure`, or the default if it doesn't show. It's lit from all around by
-    /// the sky's luminance `sky`, or its own without a sky, and by [`sun`].
+    /// Returns `fog`'s data at `exposure`, or the default if the fog doesn't show.
+    ///
+    /// The fog is lit from all around by the sky's luminance `sky`, or by its own without a sky.
+    /// It's also lit by [`sun`].
     pub(crate) fn new(fog: Option<Fog>, sky: Option<f32>, lights: &[Light], exposure: f32) -> Self {
         let Some(fog) = fog.filter(Fog::shows) else {
             return Self::default();
@@ -149,8 +161,10 @@ impl FogData {
     }
 }
 
-/// The way toward the sun, a unit vector, and its light in lux: the brightest directional light
-/// that shines some way, the first among equals, as for shadows.
+/// Returns the way toward the sun, a unit vector, and the sun's light in lux.
+///
+/// The sun is the brightest directional light that shines some way. Among equals it's the first,
+/// like for shadows.
 fn sun(lights: &[Light]) -> Option<(Vec3, Vec3)> {
     let luminance = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     (lights.iter())
@@ -216,8 +230,8 @@ impl FogPass {
         }
     }
 
-    /// Records `plan`'s pass, the frame's next. `clip_from_world` includes antialiasing's offset.
-    /// `data` is the frame's data, which the fog and sky shaders read.
+    /// Records `plan`'s pass as the frame's next. `clip_from_world` includes antialiasing's offset.
+    /// `data` is the frame's data, read by the fog and sky shaders.
     pub(crate) fn record(
         &self,
         frame: &mut Frame<'_>,
@@ -255,8 +269,8 @@ mod tests {
         }
     }
 
-    /// Fog that doesn't show fogs nothing. Each light is times the exposure, and at least what the
-    /// opacity leaves comes through.
+    /// Fog that doesn't show fogs nothing. Each light is multiplied by the exposure. At least what
+    /// the opacity leaves comes through.
     #[test]
     fn fog_takes_its_light_from_the_sky_or_its_own_and_the_brightest_sun() {
         let lights = [

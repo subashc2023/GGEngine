@@ -16,13 +16,15 @@ pub struct Swapchain {
     raw: vk::SwapchainKHR,
     format: vk::SurfaceFormatKHR,
     present_mode: vk::PresentModeKHR,
-    /// The surface's, which [`Swapchain::set_vsync`] chooses from.
+    /// The surface's present modes, which [`Swapchain::set_vsync`] chooses from.
     present_modes: Vec<vk::PresentModeKHR>,
-    /// Signaled by each paced acquire once the display has let go of the image; reset after the
+    /// Signaled by each paced acquire once the display has let go of the image. Reset after the
     /// wait on it.
     available: vk::Fence,
-    /// Whether a paced acquire's wait on `available`, or its reset, failed: the next paced
-    /// acquire waits and resets first, so none signals it while it may be signaled.
+    /// Whether a paced acquire's wait on `available`, or its reset, failed.
+    ///
+    /// If so, the next paced acquire waits and resets first. So no acquire signals the fence while
+    /// it may be signaled.
     available_owed: bool,
     extent: vk::Extent2D,
     /// The window's size, for surfaces that take their size from the swapchain.
@@ -30,27 +32,31 @@ pub struct Swapchain {
     images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
     /// Per image: signaled when the frame rendering into it finishes, waited on by its present.
-    /// Per image, not per frame in flight, because a present may still wait on its semaphore when
-    /// the next frame starts; acquiring the image again shows the wait is over
+    ///
+    /// They are per image, not per frame in flight, because a present may still wait on its
+    /// semaphore when the next frame starts. Acquiring the image again shows the wait is over
     /// (<https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html>).
     rendered: Vec<vk::Semaphore>,
     /// Set when the swapchain no longer matches the window and must be rebuilt.
     stale: bool,
-    /// Set when the window's surface was lost: the next acquire makes another, and the swapchain
-    /// again.
+    /// Set when the window's surface was lost. The next acquire makes another surface, and the
+    /// swapchain again.
     surface_lost: bool,
-    /// Set once a failure is for good, as [`Swapchain::lost`] says: it presents nothing again, and
-    /// frames leave it out, but for one it's the first target of, which [`Swapchain::acquire`]
-    /// fails.
+    /// Set once a failure is for good, as [`Swapchain::lost`] says.
+    ///
+    /// The swapchain presents nothing again, and frames leave it out. The exception is a frame
+    /// it's the first target of: [`Swapchain::acquire`] fails for that frame.
     lost: bool,
 }
 
 impl Swapchain {
-    /// A swapchain for `surface`, sized to the window's `width` and `height` where the surface
-    /// doesn't set its own size. The device's graphics queue must be able to present to the
-    /// surface. With `vsync`, it presents at the display's refresh rate; otherwise as fast as
-    /// frames render, where the device can without tearing. Its objects are named after the
-    /// surface's window, as [`Surface::new`] says.
+    /// A swapchain for `surface`.
+    ///
+    /// It is sized to the window's `width` and `height` where the surface doesn't set its own
+    /// size. The device's graphics queue must be able to present to the surface. With `vsync`, it
+    /// presents at the display's refresh rate. Otherwise it presents as fast as frames render,
+    /// where the device can without tearing. Its objects are named after the surface's window, as
+    /// [`Surface::new`] says.
     ///
     /// # Panics
     ///
@@ -119,23 +125,29 @@ impl Swapchain {
         Ok(swapchain)
     }
 
-    /// The format of the images it presents, which pipelines drawing into them are made for.
+    /// The format of the images it presents. Pipelines drawing into them are made for it.
     pub fn format(&self) -> crate::Format {
         crate::Format::new(self.format.format)
     }
 
-    /// Whether the swapchain is lost for good and presents nothing again. Either acquiring,
-    /// rebuilding or presenting failed, other than by running out of memory (after which it's
-    /// rebuilt) or the device's loss (which fails every frame); or its window's surface was lost
-    /// and another couldn't be made, as when the window is gone. Frames go on without it, into
-    /// their other targets; a frame it's the first target of fails to begin, with
-    /// `gpu.swapchain_lost`. Only another swapchain, with another surface, presents to the window.
+    /// Whether the swapchain is lost for good and presents nothing again.
+    ///
+    /// It is lost in either case:
+    ///
+    /// - Acquiring, rebuilding or presenting failed. Running out of memory doesn't count, because
+    ///   the swapchain is then rebuilt. Nor does the device's loss, which fails every frame.
+    /// - Its window's surface was lost and another couldn't be made, as when the window is gone.
+    ///
+    /// Frames go on without it, into their other targets. A frame it's the first target of fails
+    /// to begin, with `gpu.swapchain_lost`. Only another swapchain, with another surface, presents
+    /// to the window.
     pub fn lost(&self) -> bool {
         self.lost
     }
 
-    /// Tells the swapchain the window is now `width` by `height`, so it's rebuilt before the next
-    /// frame if its size no longer matches.
+    /// Tells the swapchain the window is now `width` by `height`.
+    ///
+    /// The swapchain is rebuilt before the next frame if its size no longer matches.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.window_extent = vk::Extent2D { width, height };
         if self.window_extent != self.extent {
@@ -143,8 +155,10 @@ impl Swapchain {
         }
     }
 
-    /// Presents at the display's refresh rate from the next frame with `vsync`, or as fast as
-    /// frames render without, as [`Swapchain::new`] says. A change rebuilds the swapchain.
+    /// Sets whether the swapchain presents at the display's refresh rate, from the next frame.
+    ///
+    /// With `vsync`, it presents at the refresh rate. Without, it presents as fast as frames
+    /// render, as [`Swapchain::new`] says. A change rebuilds the swapchain.
     pub fn set_vsync(&mut self, vsync: bool) {
         let mode = choose_present_mode(&self.present_modes, vsync);
         if mode != self.present_mode {
@@ -154,22 +168,27 @@ impl Swapchain {
         }
     }
 
-    /// Acquires the next image and signals `acquired` for the GPU to wait on. With `pace`, it
-    /// waits until the display has let go of the image; without, it takes an image only if one is
-    /// free at once. Returns `None` when there's nothing to present to: the window has no area,
-    /// the swapchain went out of date and is rebuilt for the next frame, or, without `pace`, no
-    /// image is free yet. With `pace`, it adds the display wait to `waited`, excluding a rebuild
-    /// first.
+    /// Acquires the next image and signals `acquired` for the GPU to wait on.
+    ///
+    /// With `pace`, it waits until the display has let go of the image. Without, it takes an image
+    /// only if one is free at once. With `pace`, it adds the display wait to `waited`, excluding a
+    /// rebuild first. Returns `None` when there's nothing to present to:
+    ///
+    /// - The window has no area.
+    /// - The swapchain went out of date and is rebuilt for the next frame.
+    /// - Without `pace`, no image is free yet.
     ///
     /// A failure leaves `acquired` unsignaled:
+    ///
     /// - A lost surface is made again, with the swapchain, then acquired from once more.
     /// - Running out of memory leaves the swapchain to rebuild at the next acquire.
     /// - The device's loss fails every frame.
     /// - Any other failure, or a surface that can't be made again, leaves the swapchain lost
     ///   ([`Swapchain::lost`]), and every acquire after fails with `gpu.swapchain_lost`.
     ///
-    /// An image acquired is given whatever follows, so it's presented and its semaphore waited
-    /// on: a failed wait for the display only goes unpaced, and the next paced acquire waits first.
+    /// An image acquired is given at any outcome that follows, so it's presented and its semaphore
+    /// waited on. A failed wait for the display only leaves the frame unpaced, and the next paced
+    /// acquire waits first.
     ///
     /// # Safety
     ///
@@ -195,14 +214,15 @@ impl Swapchain {
             if self.surface_lost {
                 remade = true;
                 if let Err(error) = self.remake_surface() {
-                    // Lost for good unless out of memory, after which the next acquire tries
-                    // again: a gone window has no surface to make.
+                    // The swapchain is lost for good unless the device was lost or memory ran out.
+                    // After either, the next acquire tries again. A gone window has no surface to
+                    // make.
                     let again = matches!(failure(&error), Failure::Device | Failure::Memory);
                     self.lost |= !again;
                     return Err(error);
                 }
             }
-            // SAFETY: the caller guarantees the semaphore, which a failure leaves unsignaled.
+            // SAFETY: the caller guarantees the semaphore, and a failure leaves it unsignaled.
             let tried = unsafe { self.try_acquire(acquired, pace, waited) };
             if let Err(error) = &tried {
                 self.note(error);
@@ -226,15 +246,17 @@ impl Swapchain {
         }
     }
 
-    /// Replaces a lost surface once the device is idle and the lost surface's swapchain and
-    /// objects are destroyed. The next acquire rebuilds the swapchain on it, in the format and
-    /// present mode chosen before. Fails if the window is gone, or the new surface can't take
+    /// Replaces a lost surface.
+    ///
+    /// It does so once the device is idle and the lost surface's swapchain and objects are
+    /// destroyed. The next acquire rebuilds the swapchain on the new surface, in the format and
+    /// present mode chosen before. Fails if the window is gone, or if the new surface can't take
     /// that format or present from the graphics queue.
     fn remake_surface(&mut self) -> Result<()> {
         let _zone = gg_core::zone!();
         self.device.wait_idle()?;
-        // SAFETY: the device is idle, so nothing uses the swapchain or its objects; the surface
-        // goes after it, as it's replaced below.
+        // SAFETY: the device is idle, so nothing uses the swapchain or its objects. The surface
+        // goes after the swapchain, because it's replaced below.
         unsafe {
             self.destroy_views_and_semaphores();
             self.swapchain_fn().destroy_swapchain(self.raw, None);
@@ -267,8 +289,9 @@ impl Swapchain {
         Ok(())
     }
 
-    /// Waits for the fence a paced acquire signaled and resets it; a failure is noted for the next
-    /// paced acquire to wait again.
+    /// Waits for the fence a paced acquire signaled and resets it.
+    ///
+    /// A failure is noted, so that the next paced acquire waits again.
     fn wait_available(&mut self) -> Result<()> {
         let fences = [self.available];
         let raw = self.device.raw();
@@ -285,7 +308,7 @@ impl Swapchain {
         })
     }
 
-    /// As [`Swapchain::acquire`], less what a failure leaves the swapchain to do.
+    /// Does what [`Swapchain::acquire`] does, except what a failure leaves the swapchain to do.
     ///
     /// # Safety
     ///
@@ -311,20 +334,20 @@ impl Swapchain {
         };
         let start = Instant::now();
         let _zone = pace.then(|| gg_core::zone!("wait for the display"));
-        // SAFETY: the swapchain is live, the caller guarantees the semaphore, and the fence is
+        // SAFETY: the swapchain is live, and the caller guarantees the semaphore. The fence is
         // unsignaled, since it's reset after each wait on it.
         let acquired =
             unsafe { swapchain_fn.acquire_next_image(self.raw, timeout, acquired, fence) };
         let image = match acquired {
-            // A suboptimal image is still presented; the swapchain is rebuilt after it.
+            // A suboptimal image is still presented. The swapchain is rebuilt after it.
             Ok((image, suboptimal)) => {
                 self.stale |= suboptimal;
-                // Waits until the display has let go of the image, which under FIFO is at a
+                // Waits until the display has let go of the image. Under FIFO that is at a
                 // vertical sync, so frames start once per refresh. Waiting only for the GPU to
-                // finish the frame before last let them start in pairs, 1 ms apart and then 7 ms
-                // at 240 Hz, though the display still showed one per refresh. The image is
-                // acquired and its semaphore signaled whether or not the wait succeeds: a failure
-                // leaves it to the next paced acquire, and the image is still given, to present.
+                // finish the frame before last let frames start in pairs at 240 Hz: 1 ms apart,
+                // then 7 ms. The display still showed one per refresh. The image is acquired and
+                // its semaphore signaled whether or not the wait succeeds. A failure leaves the
+                // wait to the next paced acquire, and the image is still given, to present.
                 if pace && let Err(error) = self.wait_available() {
                     warn!(
                         code = error.code(),
@@ -353,11 +376,12 @@ impl Swapchain {
         Ok(image)
     }
 
-    /// Notes how presenting an image went:
-    /// - Suboptimal, out of date, or out of memory (which left its image acquired and its
-    ///   semaphore signaled): rebuilt, with its semaphores, before the next frame.
-    /// - A lost surface: made again at the next acquire.
-    /// - Any other failure but the device's loss: the swapchain is lost ([`Swapchain::lost`]).
+    /// Notes how presenting an image went.
+    ///
+    /// - Suboptimal, out of date, or out of memory: the swapchain is rebuilt, with its semaphores,
+    ///   before the next frame. Out of memory left its image acquired and its semaphore signaled.
+    /// - A lost surface: the surface is made again at the next acquire.
+    /// - Any other failure except the device's loss: the swapchain is lost ([`Swapchain::lost`]).
     pub(crate) fn presented(&mut self, result: vk::Result) -> Result<()> {
         let presented = self.present_result(result);
         if let Err(error) = &presented {
@@ -410,8 +434,10 @@ impl Swapchain {
             .expect("a swapchain's device was opened for a surface")
     }
 
-    /// Rebuilds the swapchain at the surface's current size. Returns `false`, leaving it stale,
-    /// if the window has no area, as when minimized.
+    /// Rebuilds the swapchain at the surface's current size.
+    ///
+    /// Returns `false` and leaves the swapchain stale if the window has no area, as when
+    /// minimized.
     fn rebuild(&mut self) -> Result<bool> {
         let _zone = gg_core::zone!();
         let device = self.device.clone();
@@ -427,10 +453,10 @@ impl Swapchain {
             let subject = format_args!("surface \"{name} surface\" on device {gpu:?}");
             vk_error("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", subject, e)
         })?;
-        // The window can resize between this query and the swapchain's creation below, which
-        // then uses a size the surface just left. No query closes that race; validation passes
-        // it, as it checks the size against this query; the next acquire or present reports out
-        // of date, and the swapchain is rebuilt again.
+        // The window can resize between this query and the swapchain's creation below. The
+        // creation then uses a size the surface just left. No query closes that race. Validation
+        // passes it, because it checks the size against this query. The next acquire or present
+        // reports out of date, and the swapchain is rebuilt again.
         // A current width of u32::MAX means the surface takes its size from the swapchain.
         let extent = if capabilities.current_extent.width == u32::MAX {
             let (min, max) = (capabilities.min_image_extent, capabilities.max_image_extent);
@@ -446,7 +472,7 @@ impl Swapchain {
         }
         // Frames in flight may still use the old swapchain's images and semaphores. Waiting for
         // the device doesn't cover presents, whose semaphore waits could in theory still be
-        // pending; VK_KHR_swapchain_maintenance1's present fences would close that.
+        // pending. VK_KHR_swapchain_maintenance1's present fences would close that gap.
         device.wait_idle()?;
 
         let max_images = match capabilities.max_image_count {
@@ -481,14 +507,14 @@ impl Swapchain {
             .expect("a swapchain's device was opened for a surface");
         let first = self.raw == vk::SwapchainKHR::null();
         // SAFETY: the surface is live, and the device is idle, so nothing uses the old swapchain,
-        // its views or its semaphores. Creating the new swapchain retires the old one; the new
+        // its views or its semaphores. Creating the new swapchain retires the old one. The new
         // one's objects are live as they're named.
         unsafe {
             let created = swapchain_fn.create_swapchain(&info, None);
             if created.is_err() {
-                // The old swapchain is retired whether or not the new one is made, and a create
-                // may name only one that isn't (VUID-VkSwapchainCreateInfoKHR-oldSwapchain-01933),
-                // so it goes and the next rebuild starts afresh.
+                // The old swapchain is destroyed here, and the next rebuild starts afresh. The old
+                // swapchain is retired whether or not the new one is made, and a create may name
+                // only one that isn't retired (VUID-VkSwapchainCreateInfoKHR-oldSwapchain-01933).
                 self.destroy_views_and_semaphores();
                 swapchain_fn.destroy_swapchain(self.raw, None);
                 self.raw = vk::SwapchainKHR::null();
@@ -581,8 +607,9 @@ impl Drop for Swapchain {
     fn drop(&mut self) {
         // Frames in flight may still use the images and semaphores.
         let _ = self.device.wait_idle();
-        // An acquire whose fence wait failed may still signal it: wait again, for a second at
-        // most, else leave it undestroyed: a fence's leak beats a signal into a destroyed fence.
+        // An acquire whose fence wait failed may still signal the fence. So wait again, for a
+        // second at most, else leave the fence undestroyed. A fence's leak beats a signal into a
+        // destroyed fence.
         let fence_done = !self.available_owed || {
             let fences = [self.available];
             // SAFETY: the fence is live, and nothing else uses it.
@@ -595,9 +622,9 @@ impl Drop for Swapchain {
                 "The swapchain's acquire fence never signaled, so it's left undestroyed"
             );
         }
-        // SAFETY: the device is idle, so nothing uses the swapchain or its objects, and the fence
-        // is destroyed only once every acquire that signaled it was waited on. The surface, a
-        // field, is destroyed after it.
+        // SAFETY: the device is idle, so nothing uses the swapchain or its objects. The fence is
+        // destroyed only once every acquire that signaled it was waited on. The surface is a
+        // field, so it is destroyed after the swapchain.
         unsafe {
             self.destroy_views_and_semaphores();
             self.swapchain_fn().destroy_swapchain(self.raw, None);
@@ -613,15 +640,15 @@ impl Drop for Swapchain {
 pub(crate) enum Failure {
     /// The device was lost, which fails every frame.
     Device,
-    /// The window's surface was lost: the next acquire makes another, and the swapchain on it.
+    /// The window's surface was lost. The next acquire makes another, and the swapchain on it.
     Surface,
-    /// Memory ran out: the next acquire rebuilds the swapchain.
+    /// Memory ran out. The next acquire rebuilds the swapchain.
     Memory,
     /// Lost for good ([`Swapchain::lost`]).
     Lost,
 }
 
-/// What `error`, a swapchain's, leaves it to do, by its code.
+/// What a swapchain's `error` leaves the swapchain to do, by the error's code.
 pub(crate) fn failure(error: &Error) -> Failure {
     match error.code() {
         "gpu.device_lost" => Failure::Device,
@@ -631,8 +658,9 @@ pub(crate) fn failure(error: &Error) -> Failure {
     }
 }
 
-/// What `surface` offers `device`: formats and present modes, after checking that the graphics
-/// queue presents to it.
+/// The formats and present modes `surface` offers `device`.
+///
+/// It first checks that the graphics queue presents to the surface.
 fn support(
     device: &Device,
     surface: &Surface,
@@ -675,9 +703,11 @@ fn support(
     Ok((formats, modes))
 }
 
-/// FIFO with `vsync`, else mailbox where available: it renders as fast as the GPU can and shows
-/// the newest finished frame at each vertical sync, without tearing. FIFO, which every device
-/// supports, waits for vertical sync, so the frame rate is the display's.
+/// Chooses FIFO with `vsync`, else mailbox where available.
+///
+/// Mailbox renders as fast as the GPU can and shows the newest finished frame at each vertical
+/// sync, without tearing. Every device supports FIFO. FIFO waits for vertical sync, so the frame
+/// rate is the display's.
 fn choose_present_mode(modes: &[vk::PresentModeKHR], vsync: bool) -> vk::PresentModeKHR {
     if !vsync && modes.contains(&vk::PresentModeKHR::MAILBOX) {
         vk::PresentModeKHR::MAILBOX
@@ -705,8 +735,10 @@ fn choose_format(formats: &[vk::SurfaceFormatKHR]) -> Option<vk::SurfaceFormatKH
 mod tests {
     use super::*;
 
-    /// A lost surface is made again, out of memory rebuilds, the device's loss fails every frame,
-    /// and the rest lose the swapchain for good.
+    /// Each failure maps to what it leaves the swapchain to do.
+    ///
+    /// A lost surface is made again, and out of memory rebuilds. The device's loss fails every
+    /// frame. The rest lose the swapchain for good.
     #[test]
     fn a_swapchains_failures_remake_its_surface_rebuild_it_or_lose_it() {
         let failed = |result| failure(&vk_error("vkAcquireNextImageKHR", "a swapchain", result));

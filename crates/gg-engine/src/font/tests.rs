@@ -57,9 +57,10 @@ fn median([r, g, b]: [f32; 3]) -> f32 {
     r.min(g).max(r.max(g).min(b))
 }
 
-/// Compares `character`'s coverage of each pixel of a square `pixels` across an em, as the text
-/// shader draws it from `field` and as the outline covers it (sampled 4 by 4): pixels differing by
-/// over half, and pixels covered.
+/// Compares `character`'s coverage of each pixel of a square `pixels` across an em.
+///
+/// It compares the coverage the text shader draws from `field` with the outline's coverage
+/// (sampled 4 by 4). Returns the pixels differing by over half, and the pixels covered.
 fn coverage(baked: &Baked, field: &Field, character: char, pixels: u32) -> (usize, usize) {
     let font = FontRef::new(INTER).expect("Inter reads");
     let id = font.charmap().map(character).expect("Inter maps it");
@@ -123,9 +124,10 @@ fn coverage(baked: &Baked, field: &Field, character: char, pixels: u32) -> (usiz
     (wrong, covered)
 }
 
-/// A field draws glyphs as their outlines cover pixels, above and below its own size: at most 1%
-/// of covered pixels are over half wrong (a corner rounding off). A misplaced, flipped or misscaled
-/// cell, or a wrong distance sign, would get most wrong.
+/// A field draws glyphs as their outlines cover pixels, above and below its own size.
+///
+/// At most 1% of covered pixels are over half wrong (a corner rounding off). A misplaced, flipped
+/// or misscaled cell, or a wrong distance sign, would get most pixels wrong.
 #[test]
 fn a_field_draws_its_glyphs_as_their_outlines_cover() {
     let (baked, field) = inter();
@@ -140,8 +142,10 @@ fn a_field_draws_its_glyphs_as_their_outlines_cover() {
     }
 }
 
-/// A baked font reads back from its package bytes. Bytes cut short, bytes past the field, or under
-/// 1 unit per em (positions divide by it) are refused.
+/// A baked font reads back from its package bytes.
+///
+/// Bytes cut short, bytes past the field, or under 1 unit per em (positions divide by it) are
+/// refused.
 #[test]
 fn a_baked_font_reads_back_from_its_bytes() {
     let bake = bake_inter();
@@ -170,9 +174,10 @@ fn a_baked_font_reads_back_from_its_bytes() {
     assert!(Bake::read(&longer).is_err(), "a byte past its field");
 }
 
-/// A field holds a glyph per mapped Windows-1252 character (a space's without a cell) and the
-/// `.notdef`, which draws for a character the font lacks, not whitespace or controls; and fits a
-/// texture every device takes.
+/// A field holds a glyph per mapped Windows-1252 character, and the `.notdef`.
+///
+/// A space's glyph has no cell. The `.notdef` draws for a character the font lacks, except
+/// whitespace or controls. The field fits a texture every device takes.
 #[test]
 fn a_field_holds_windows_1252s_glyphs() {
     let (baked, field) = inter();
@@ -198,8 +203,9 @@ fn a_field_holds_windows_1252s_glyphs() {
     assert_eq!(field.pixels.len(), width as usize * height as usize * 4);
 }
 
-/// Text lays out in lines a line apart, aligned as the style says; and kerned: `AV` is narrower
-/// than `A` and `V` apart.
+/// Text lays out in lines a line apart, aligned as the style says, and kerned.
+///
+/// `AV` is narrower than `A` and `V` apart.
 #[test]
 fn text_lays_out_in_aligned_lines_kerned() {
     let (baked, _) = inter();
@@ -227,7 +233,7 @@ fn text_lays_out_in_aligned_lines_kerned() {
     };
     assert_eq!(a, a_kerned);
     assert!(v_kerned.x < v.x, "{v_kerned} is kerned toward the A");
-    // First line's ascent at the top; the next baseline a line below.
+    // The first line's ascent is at the top, and the next baseline is a line below.
     let lines = fonts.fonts[0].baked.as_ref().expect("baked").lines;
     assert!(a.y < 0.0 && a.y > -lines.ascent * 2.0, "{a}");
     let [first, second] = middles(&mut fonts, "A\nA", start)[..] else {
@@ -253,8 +259,10 @@ fn text_lays_out_in_aligned_lines_kerned() {
     assert!((b.x - centered.x).abs() < 1e-5, "{b} {centered}");
 }
 
-/// Text measures as it lays out: its widest line's kerned advance across, its box down, a line more
-/// per line. Empty text is a line tall, no width.
+/// Text measures as it lays out.
+///
+/// Across, it measures its widest line's kerned advance. Down, it measures its box, a line more
+/// per line. Empty text is a line tall, with no width.
 #[test]
 fn text_measures_as_it_lays_out() {
     let (baked, _) = inter();
@@ -287,8 +295,9 @@ fn text_measures_as_it_lays_out() {
     assert!((start - end - av.x).abs() < 1e-4, "{start} {end} {av}");
 }
 
-/// Inter with `units` per em in its `head` table, outlines unchanged: glyphs `2048 / units` times
-/// as large.
+/// Inter with `units` per em in its `head` table, outlines unchanged.
+///
+/// Its glyphs are `2048 / units` times as large.
 fn inter_of(units: u16) -> Vec<u8> {
     let mut bytes = INTER.to_vec();
     let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
@@ -304,10 +313,13 @@ fn inter_of(units: u16) -> Vec<u8> {
     bytes
 }
 
-/// A font with a cell larger than a field can be, or cells totaling more than one holds, is
-/// refused with `engine.bad_font` before any cell is made, saying which. Inter at 1 unit to the em
-/// has cells of tens of gigabytes each; at 64, megabytes each and gigabytes together; either would
-/// otherwise be made, or fail and abort. A non-finite outline point is refused too.
+/// A font too large for a field is refused with `engine.bad_font` before any cell is made, saying
+/// which.
+///
+/// Too large means a cell larger than a field can be, or cells totaling more than one holds. Inter
+/// at 1 unit to the em has cells of tens of gigabytes each. At 64, its cells are megabytes each and
+/// gigabytes together. Either would otherwise be made, or fail and abort. A non-finite outline
+/// point is refused too.
 #[test]
 fn a_font_too_large_for_a_field_is_refused_before_its_cells_are_made() {
     let path = Path::new("large.ttf");
@@ -328,9 +340,10 @@ fn a_font_too_large_for_a_field_is_refused_before_its_cells_are_made() {
     assert!(error.contains("isn't a finite number"), "{error}");
 }
 
-/// A process bakes a font's bytes once; other bytes bake apart. Uses Inter at 8,192 and 16,384
-/// units to the em (quick to bake), which no other test bakes, so each first bake here is the
-/// process's first.
+/// A process bakes a font's bytes once, and other bytes bake apart.
+///
+/// The test uses Inter at 8,192 and 16,384 units to the em (quick to bake). No other test bakes
+/// those, so each first bake here is the process's first.
 #[test]
 fn a_process_bakes_a_fonts_bytes_once() {
     let bytes = inter_of(8192);
@@ -350,8 +363,9 @@ fn a_process_bakes_a_fonts_bytes_once() {
 
 /// Threads asking for two fonts at once share one bake a font.
 ///
-/// Each font bakes once, the first asker's, the rest waiting for it and taking its field: its
-/// units, its texels. Uses Inter at 4,096 and 12,288 units to the em, which no other test bakes.
+/// Each font bakes once, by the first asker. The rest wait for that bake and take its field: its
+/// units, its texels. The test uses Inter at 4,096 and 12,288 units to the em, which no other test
+/// bakes.
 #[test]
 fn threads_asking_at_once_share_one_bake_a_font() {
     let fonts = [inter_of(4096), inter_of(12288)].map(Arc::new);
@@ -384,9 +398,9 @@ fn threads_asking_at_once_share_one_bake_a_font() {
 
 /// A bake in flight is waited for off the pool, and a failed one isn't kept.
 ///
-/// Threads outside the job system's pool asking meanwhile wait for it, and take its error when it
-/// fails; a pool thread asking bakes alone instead, as it may be running that bake itself. The
-/// next ask after the failure bakes again.
+/// Threads outside the job system's pool that ask meanwhile wait for the bake, and take its error
+/// when it fails. A pool thread that asks bakes on its own instead, because it may be running that
+/// bake itself. The next ask after the failure bakes again.
 #[test]
 fn a_bake_in_flight_is_waited_for_off_the_pool_and_a_failed_one_isnt_kept() {
     fn tiny() -> Field {
@@ -435,7 +449,7 @@ fn a_bake_in_flight_is_waited_for_off_the_pool_and_a_failed_one_isnt_kept() {
         Ok(false),
         "it baked alone"
     );
-    // The cache's, the baker's, this test's and each waiter's.
+    // The flight is held by the cache, the baker, this test and each waiter.
     let deadline = Instant::now() + ANSWERED;
     while Arc::strong_count(&flight) < 6 {
         assert!(Instant::now() < deadline, "the waiters never asked");

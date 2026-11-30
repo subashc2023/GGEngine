@@ -13,7 +13,7 @@ use crate::particles::ParticleDraws;
 use crate::{DrawCounts, Draws};
 
 /// The addresses of a frame's draws' transforms, IDs and parameters, as [`MeshPass::upload_draws`]
-/// copied them; 0 for none.
+/// copied them. 0 for none.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Uploaded {
     pub(super) transforms: u64,
@@ -22,8 +22,9 @@ pub(crate) struct Uploaded {
 }
 
 impl MeshPass {
-    /// Copies `draws`' transforms, IDs and parameters into the frame, each array once for every
-    /// pass and the culling.
+    /// Copies `draws`' transforms, IDs and parameters into the frame.
+    ///
+    /// Each array is copied once, for every pass and the culling.
     pub(crate) fn upload_draws(frame: &mut Frame<'_>, draws: &Draws) -> Result<Uploaded> {
         // An upload per array, so each starts 16-byte aligned.
         let mut address = |bytes: &[u8]| -> Result<u64> {
@@ -40,12 +41,16 @@ impl MeshPass {
         })
     }
 
-    /// Draws `runs` of `draws` and the scene into the pass's target (`view` pixels), `frame` being
-    /// a [`FrameData`]'s address. Culled runs draw first, then the rest in the draws' order, the
-    /// scene's at its place. A culled run draws what its view kept, a draw per level; any other is
-    /// one instanced draw, or one per stretch of instances at one level. The scene's runs draw only
-    /// culled. Runs of undrawable or removed meshes or shaders draw nothing. Particles draw in
-    /// their place where the pass shades. Returns what it drew of the unculled runs.
+    /// Draws `runs` of `draws` and the scene into the pass's target (`view` pixels).
+    ///
+    /// `frame` is a [`FrameData`]'s address. Returns what it drew of the unculled runs.
+    ///
+    /// - Culled runs draw first, then the rest in the draws' order, with the scene's at its place.
+    /// - A culled run draws what its view kept, a draw per level.
+    /// - Any other run is one instanced draw, or one draw per stretch of instances at one level.
+    /// - The scene's runs draw only culled.
+    /// - Runs of undrawable or removed meshes or shaders draw nothing.
+    /// - Particles draw in their place where the pass shades.
     ///
     /// # Panics
     ///
@@ -53,7 +58,7 @@ impl MeshPass {
     /// - If vertices or parameters aren't the size the shader reads.
     /// - If a run has more instances than Vulkan's 32-bit count.
     /// - If the target isn't what `way` draws into: a [`Format::HDR`] image or a visibility buffer,
-    ///   with IDs and depth, or depth alone.
+    ///   with IDs and depth, or only depth.
     #[expect(
         clippy::too_many_arguments,
         reason = "what a pass draws by, each apart"
@@ -73,8 +78,8 @@ impl MeshPass {
         let _zone = gg_core::zone!();
         let mut drawn = DrawCounts::default();
         let lod_view = LodView::new(&view_projection, view);
-        // State set so far, which binding a pipeline leaves alone. The scissor is the view's own
-        // until a run's clip.
+        // State set so far. Binding a pipeline leaves this state alone. The scissor is the view's
+        // own until a run's clip.
         let (mut bound, mut faces, mut clipped) = (None, None, None);
         // The draws before the scene's place, the scene's runs, then the draws after.
         let scene_at = draws.scene_at.unwrap_or(0);
@@ -91,7 +96,7 @@ impl MeshPass {
             Runs::Rest(plan) => (Some((plan, FIRST)), false, true),
             Runs::All => (None, false, true),
         };
-        // The culled runs, then the rest, which don't hide them.
+        // The culled runs, then the rest. The rest don't hide the culled runs.
         let culled_order = (culled.filter(|_| culled_drawn))
             .into_iter()
             .flat_map(|_| order().map(|run| (run, true)));
@@ -112,7 +117,7 @@ impl MeshPass {
                 }
             };
             let (mesh, shader, run_faces, run) = run;
-            // Each in its turn, and the scene's runs only culled.
+            // Each run draws in its turn, and the scene's runs draw only culled.
             if culled_run.is_some() != culling || (run.is_none() && culled_run.is_none()) {
                 continue;
             }
@@ -129,7 +134,7 @@ impl MeshPass {
             let (Some(mesh), Some(shader)) = (mesh.ready(), shader) else {
                 continue;
             };
-            // Its clip as a scissor; nothing for a clip the view doesn't show.
+            // The run's clip as a scissor. A run whose clip the view doesn't show draws nothing.
             let clip = run.and_then(|run| run.clip);
             if clip != clipped {
                 let (origin, size) =
@@ -140,7 +145,7 @@ impl MeshPass {
                 pass.set_scissor(origin, size);
                 clipped = clip;
             }
-            // An emitter's particles, never culled, on the quad, whose indices they take.
+            // An emitter's particles draw on the quad and take its indices. They are never culled.
             if let Some(index) = run.and_then(|run| run.particles) {
                 if let (Way::Shaded { .. }, Some(particles)) = (way, particles) {
                     pass.begin_label(c"particles");
@@ -158,7 +163,8 @@ impl MeshPass {
                 Some((geometry, depth_only)) if by_meshlets => (geometry, depth_only),
                 _ => (&shader.pipeline, &shader.depth_only),
             };
-            // A model shader's such run draws into the view's visibility buffer, if it has one.
+            // A model shader's run culled by meshlets draws into the view's visibility buffer, if
+            // the view has one.
             let visible = shader.visibility.as_ref().filter(|_| by_meshlets);
             let pipeline = match (way, visible) {
                 (Way::Shaded { beside_visibility }, visible) => {
@@ -233,7 +239,7 @@ impl MeshPass {
                 params: 0,
                 view: view.map(|side| side as f32),
                 frame,
-                // A meshlet draw sets them, and a culled draw of the game's view its last-frame
+                // A meshlet draw sets them. A culled draw of the game's view sets its last-frame
                 // transforms.
                 meshlets: 0,
                 draw: 0,
@@ -263,8 +269,10 @@ impl MeshPass {
     }
 
     /// Whether culled run `run` draws by its kept meshlets as `way` draws into `culled`'s view
-    /// (its plan and slot): if the view has meshlet room and the culling kept them, but its far
-    /// sides by its levels' indices, as the culling drops meshlets facing away.
+    /// (its plan and slot).
+    ///
+    /// It does if the view has meshlet room and the culling kept the meshlets. The run's far sides
+    /// draw by its levels' indices instead, because the culling drops meshlets facing away.
     pub(super) fn by_meshlets(
         &self,
         (plan, slot): (&CullPlan, usize),
@@ -275,9 +283,10 @@ impl MeshPass {
     }
 }
 
-/// The pixels of a `view`-sized view (origin and size, from its top left) inside `clip`
-/// ([`Draws::clip`]) as `view_projection` shows it: the box round its corners, at the nearest pixel
-/// edges, within the view.
+/// The pixels of a `view`-sized view inside `clip` ([`Draws::clip`]) as `view_projection` shows it.
+///
+/// The pixels are the box round the clip's corners, at the nearest pixel edges, within the view.
+/// Returns their origin and size, from the view's top left.
 pub(super) fn scissor(
     clip: [Vec2; 2],
     view_projection: Mat4,
@@ -300,7 +309,7 @@ pub(super) fn scissor(
     }
     let [low, high] = [low, high].map(|edge| edge.round().clamp(Vec2::ZERO, size));
     let extent = (high - low).max(Vec2::ZERO);
-    // A NaN clip, as one past the camera, casts to none.
+    // A NaN clip, such as one past the camera, casts to none.
     (
         [low.x as u32, low.y as u32],
         [extent.x as u32, extent.y as u32],
@@ -310,20 +319,25 @@ pub(super) fn scissor(
 /// How [`MeshPass::draw`] draws a pass's runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Way {
-    /// Into HDR colors: every run, or beside a visibility buffer, all but those it shades.
+    /// Into HDR colors: every run. Beside a visibility buffer, every run except those the buffer
+    /// shades.
     Shaded { beside_visibility: bool },
     /// Into a shadow map, by the shadow pipelines of runs that write depth.
     Shadows,
-    /// Depth alone, for the view's ambient occlusion, by the depth pipelines of runs that write
-    /// depth; beside a visibility buffer, not those it holds.
+    /// Only depth, for the view's ambient occlusion, by the depth pipelines of runs that write
+    /// depth. Beside a visibility buffer, not the runs the buffer holds.
     Depth { beside_visibility: bool },
-    /// Normals for reflections, where nearest in [`Way::Depth`]'s depth, by the opaque and masked
-    /// model shaders' normals pipelines; beside a visibility buffer, not those it covers.
-    /// Reflections find the rest's from depth.
+    /// Normals for reflections, where nearest in [`Way::Depth`]'s depth.
+    ///
+    /// They are drawn by the opaque and masked model shaders' normals pipelines. Beside a
+    /// visibility buffer, not the runs the buffer covers. Reflections find the rest's normals from
+    /// depth.
     Normals { beside_visibility: bool },
-    /// The depth of the far sides of what's opaque, for reflections: culled runs, by the depth
-    /// pipelines of those that write depth, with faces flipped; meshlet runs by their levels'
-    /// indices. Double-sided runs draw both sides, covering what's behind them.
+    /// The depth of the far sides of what's opaque, for reflections.
+    ///
+    /// It draws culled runs, by the depth pipelines of those that write depth, with faces flipped.
+    /// Meshlet runs draw by their levels' indices. Double-sided runs draw both sides, covering
+    /// what's behind them.
     BackFaces,
     /// Into a visibility buffer: culled runs drawn by meshlets, of the opaque and masked model
     /// shaders.
@@ -333,13 +347,13 @@ pub(crate) enum Way {
 /// Which of a frame's runs [`MeshPass::draw`] draws.
 #[derive(Clone, Copy)]
 pub(crate) enum Runs<'p> {
-    /// What the culling's view in that slot kept, alone: the game's view's first pass, or a
+    /// Only what the culling's view in that slot kept: the game's view's first pass, or a
     /// cascade's.
     Culled(&'p CullPlan, usize),
     /// What the culling's view in that slot kept, then the rest: the game's view's second pass.
     CulledThenRest(&'p CullPlan, usize),
-    /// The unculled runs alone, what blends: the game's view's pass after fog, which fogs the
-    /// earlier passes.
+    /// Only the unculled runs, which are what blends: the game's view's pass after fog. Fog fogs
+    /// the earlier passes.
     Rest(&'p CullPlan),
     /// Every run, at CPU-picked levels: the canvas, or a view whose frame culls none.
     All,
@@ -352,16 +366,20 @@ enum Drawn {
     Scene(usize),
 }
 
-/// Pixels a level's error may span on screen for a draw to use it: one, the least a view resolves.
+/// Pixels a level's error may span on screen for a draw to use the level.
+///
+/// It is one, the least a view resolves.
 const LOD_ERROR_PIXELS: f32 = 1.0;
 
-/// What picking levels of detail needs of a pass's view, from `C`, its world-to-clip matrix: a
-/// projection times a rigid view. In both projections clip W is the distance ahead of the camera:
-/// perspective's fourth row is (0, 0, -1, 0), orthographic's (0, 0, 0, 1). Clip X's and Y's rows
-/// are the projection's scale times a rotation row, so their XYZ's length is the scale: clip units
-/// (half the view) per world unit where W is 1.
+/// What picking levels of detail needs of a pass's view.
+///
+/// It comes from `C`, the view's world-to-clip matrix: a projection times a rigid view. In both
+/// projections, clip W is the distance ahead of the camera. Perspective's fourth row is
+/// (0, 0, -1, 0), and orthographic's is (0, 0, 0, 1). Clip X's and Y's rows are the projection's
+/// scale times a rotation row. So their XYZ's length is the scale: clip units (half the view) per
+/// world unit where W is 1.
 pub(super) struct LodView {
-    /// `C`'s fourth row: a point's clip W is its dot product with the point, W 1.
+    /// `C`'s fourth row. A point's clip W is the row's dot product with the point, with W 1.
     pub(super) w: Vec4,
     /// The length of `w`'s XYZ: W's change per world unit of distance, 1 under perspective and 0
     /// under orthographic.
@@ -385,9 +403,11 @@ impl LodView {
     }
 
     /// The coarsest of `lods`' levels whose error spans at most [`LOD_ERROR_PIXELS`] where the mesh
-    /// is nearest; else level 0, as when the mesh reaches the camera's plane. The error spans
-    /// `error * scale * pixels_per_unit / near` pixels, `scale` being `transform`'s longest axis
-    /// and `near` the W of the sphere's nearest point (W less the radius).
+    /// is nearest.
+    ///
+    /// Else level 0, such as when the mesh reaches the camera's plane. The error spans
+    /// `error * scale * pixels_per_unit / near` pixels. `scale` is `transform`'s longest axis, and
+    /// `near` is the W of the sphere's nearest point (W less the radius).
     pub(super) fn level(&self, lods: &Lods, transform: &Mat4) -> usize {
         let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
         let scale_squared = axes.map(|axis| axis.truncate().length_squared());
@@ -418,9 +438,10 @@ struct Instances<'a> {
     params_size: usize,
 }
 
-/// Draws `instances` of `mesh` directly with `push`, setting the instances per draw: one instanced
-/// draw, or one per stretch of consecutive instances at the level `view` picks, in order. Returns
-/// what it drew.
+/// Draws `instances` of `mesh` directly with `push`, setting the instances per draw.
+///
+/// It makes one instanced draw, or one draw per stretch of consecutive instances at the level
+/// `view` picks, in order. Returns what it drew.
 fn draw_run(
     pass: &mut Pass<'_, '_>,
     mesh: &GpuMesh,
@@ -449,7 +470,7 @@ fn draw_run(
         }
         let count =
             u32::try_from(i - start).expect("a run's instances fit the 32-bit count Vulkan takes");
-        // Its parameters are its run's from where its instances are in the run.
+        // The draw's parameters are the run's, from where the draw's instances are in the run.
         let params = if params_size == 0 {
             0
         } else {
@@ -475,11 +496,12 @@ fn draw_run(
     drawn
 }
 
-/// What the mesh pass pushes before each draw: `Push` in `shaders/mesh.slang`. Games' shaders read
-/// its start ([`Shaders::add`](crate::Shaders::add)). The matrix leads, so offsets match under
-/// every Slang push-constant layout. IDs precede parameters, so a shader taking none ends its
-/// struct after its last member. Later fields were appended, moving no offset games declare;
-/// shaders without parameters can't read them.
+/// What the mesh pass pushes before each draw: `Push` in `shaders/mesh.slang`.
+///
+/// Games' shaders read its start ([`Shaders::add`](crate::Shaders::add)). The matrix leads, so
+/// offsets match under every Slang push-constant layout. IDs precede parameters, so a shader taking
+/// no parameters ends its struct after its last member. Later fields were appended, moving no
+/// offset games declare. Shaders without parameters can't read the later fields.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 pub(crate) struct Push {
@@ -497,21 +519,24 @@ pub(crate) struct Push {
     pub(crate) view: [f32; 2],
     /// The address of a [`FrameData`].
     pub(crate) frame: u64,
-    /// For a culled run's meshlet draw, the culling's draw address, its kept meshlets following;
-    /// else 0.
+    /// For a culled run's meshlet draw, the culling's draw address, with its kept meshlets
+    /// following. Else 0.
     pub(crate) meshlets: u64,
     /// For a visibility-buffer draw: 1 past twice its culled run's index, plus 1 in the second
-    /// pass, as the buffer holds it; else 0, none.
+    /// pass, as the buffer holds it. Else 0, for none.
     pub(crate) draw: u32,
-    /// Transforms past each instance's to its last-frame one, by which the view moves draws. For
-    /// the game's view's culled draws, where the culling kept them; else 0, reading their own (a
-    /// layer's draws are made each frame), so they move with the camera alone.
+    /// Transforms past each instance's transform to its last-frame one.
+    ///
+    /// The view moves draws by the last-frame transforms. For the game's view's culled draws, they
+    /// are where the culling kept them. Else 0: draws read their own transforms, because a layer's
+    /// draws are made each frame. So those draws move only with the camera.
     pub(crate) previous: u32,
 }
 
-/// What every draw's shader may read of the frame, through [`Push::frame`]: `Frame` in
-/// `shaders/mesh.slang`, field for field. Fields are added at its end, so a shader reading those
-/// before them keeps to the contract.
+/// What every draw's shader may read of the frame, through [`Push::frame`].
+///
+/// It is `Frame` in `shaders/mesh.slang`, field for field. Fields are added at its end, so a
+/// shader that reads only the earlier fields keeps to the contract.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, NoUninit)]
 pub(crate) struct FrameData {
@@ -526,7 +551,7 @@ pub(crate) struct FrameData {
     pub(crate) light_count: u32,
     /// Address of its lights ([`GpuLight`](crate::light::GpuLight)), in
     /// [`Lighting::lights`](crate::cluster::Lighting::lights)' order, or 0. In the game's view with
-    /// lights binned, the copies the clusters follow
+    /// lights binned, it addresses the copies the clusters follow
     /// ([`Lighting::bin`](crate::cluster::Lighting::bin)).
     pub(crate) lights: u64,
     /// The address of the materials table, by index, or 0 before any is added.
@@ -541,8 +566,8 @@ pub(crate) struct FrameData {
     /// The clusters lights are binned into ([`ClusterData`](crate::cluster::ClusterData)).
     pub(crate) clusters: crate::cluster::ClusterData,
     /// The bindless slot of the view's ambient occlusion
-    /// ([`AmbientOcclusion`](crate::AmbientOcclusion)); 0 for none, read as 1, as in all passes but
-    /// the view's shading.
+    /// ([`AmbientOcclusion`](crate::AmbientOcclusion)). 0 for none, read as 1. Every pass except
+    /// the view's shading has none.
     pub(crate) ambient_occlusion: u32,
     /// What lit shading returns in place of light, by [`Channel::index`](crate::Channel::index); 0
     /// for light.
@@ -551,7 +576,7 @@ pub(crate) struct FrameData {
     pub(crate) fog: crate::fog::FogData,
     /// The atmosphere's haze ([`AerialData`](crate::atmosphere::AerialData)).
     pub(crate) aerial: crate::atmosphere::AerialData,
-    /// The game's view's reflections ([`ReflectionData`](crate::reflections::ReflectionData)); none
-    /// but in the passes shading the view.
+    /// The game's view's reflections ([`ReflectionData`](crate::reflections::ReflectionData)). None
+    /// except in the passes shading the view.
     pub(crate) reflections: crate::reflections::ReflectionData,
 }

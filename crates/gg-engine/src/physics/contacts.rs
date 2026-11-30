@@ -1,9 +1,11 @@
-//! Contacts: which entities' colliders touch (or overlap, where either is a sensor) after each
-//! step, and which started and stopped. Ordered by entity IDs, so every platform, peer and replay
-//! has them alike.
+//! Contacts: which entities' colliders touch after each step, and which contacts started and
+//! stopped.
 //!
-//! They come from rapier's contact and intersection pairs, not its events: an event names
-//! colliders, some gone by the time it's read.
+//! Colliders overlap instead of touching where either is a sensor. Contacts are ordered by entity
+//! IDs, so every platform, peer and replay has them alike.
+//!
+//! They come from rapier's contact and intersection pairs, not its events. An event names
+//! colliders, and some of those colliders are gone by the time the event is read.
 
 use std::mem;
 
@@ -16,12 +18,13 @@ use crate::{Entity, EntityId, World};
 /// either collider is a sensor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contact {
-    /// The two, the lower ID first. Either may have gone since: an entity that went is in the
-    /// event of its contacts stopping.
+    /// The two entities, the lower ID first. Either may have gone since. An entity that went is
+    /// in the event of its contacts stopping.
     pub entities: [Entity; 2],
-    /// Whether either collider is a sensor, so they overlap rather than push. Two entities whose
-    /// colliders both touch and overlap, as a body's box and its sensor's circle may, are in a
-    /// contact of each kind.
+    /// Whether either collider is a sensor, so they overlap rather than push.
+    ///
+    /// Two entities can have colliders that both touch and overlap, like a body's box and its
+    /// sensor's circle. Those entities are in a contact of each kind.
     pub sensor: bool,
 }
 
@@ -40,12 +43,12 @@ impl Contact {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContactEvent {
     pub contact: Contact,
-    /// Whether it started; otherwise it stopped, as its colliders came apart or one of them, or
-    /// its entity, went.
+    /// Whether the contact started. Otherwise it stopped, because its colliders came apart, or one
+    /// of the colliders or its entity went.
     pub started: bool,
 }
 
-/// A contact as physics keeps it: its entities' IDs order it and name it in a snapshot file.
+/// A contact as physics keeps it. Its entities' IDs order it and name it in a snapshot file.
 #[derive(Clone, Copy, Debug)]
 struct Pair {
     ids: [u64; 2],
@@ -54,7 +57,7 @@ struct Pair {
 }
 
 impl Pair {
-    /// What orders it and tells it from every other.
+    /// The key that orders the pair and tells it from every other pair.
     fn key(&self) -> ([u64; 2], bool) {
         (self.ids, self.sensor)
     }
@@ -75,12 +78,12 @@ pub(super) struct Contacts {
     touching: Vec<Pair>,
     /// Each pair, sorted by key, and whether it started.
     events: Vec<(Pair, bool)>,
-    /// The pairs a step finds; the memory is kept between steps.
+    /// The pairs a step finds. Its memory is kept between steps.
     found: Vec<Pair>,
 }
 
 impl Clone for Contacts {
-    /// Leaves out `found`: no step carries anything in it over.
+    /// Leaves out `found`, because no step carries over anything in it.
     fn clone(&self) -> Self {
         Self {
             touching: self.touching.clone(),
@@ -97,10 +100,11 @@ impl Clone for Contacts {
 }
 
 impl Contacts {
-    /// Takes the pairs `found` gives (entities, sensor flag), in rapier's order, sorted by entity
-    /// IDs, once per kind, minus those of an entity gone or with itself. Makes the events of what
-    /// started and stopped since the last step, in that order too. Allocates only for more
-    /// contacts than it held.
+    /// Takes the pairs `found` gives, as entities and a sensor flag, in rapier's order.
+    ///
+    /// It keeps them sorted by entity IDs, once per kind. It drops pairs with an entity gone and
+    /// pairs of an entity with itself. It makes the events of what started and stopped since the
+    /// last step, in the same order. It allocates only for more contacts than it held.
     pub(super) fn take(
         &mut self,
         world: &World,
@@ -129,7 +133,7 @@ impl Contacts {
             };
             now.push(pair);
         }
-        // Equal keys mean the same entities, so which goes first doesn't show.
+        // Equal keys mean the same entities, so their order makes no difference.
         now.sort_unstable_by_key(Pair::key);
         now.dedup_by_key(|pair| pair.key());
         self.events.clear();
@@ -177,8 +181,10 @@ impl Contacts {
         }
     }
 
-    /// From a snapshot file, in `world`: an entity gone is [`Entity::DEAD`]. The order is made
-    /// again, as the text may come from elsewhere.
+    /// Loads contacts from a snapshot file, in `world`.
+    ///
+    /// An entity gone becomes [`Entity::DEAD`]. The order is made again, because the text may come
+    /// from elsewhere.
     pub(super) fn load(saved: SavedContacts, world: &World) -> Self {
         let pair = |ids: [u64; 2], sensor| {
             let entity = |id| {
@@ -209,8 +215,10 @@ impl Contacts {
     }
 }
 
-/// [`Contacts`] in a snapshot file: each by its entities' IDs and sensor flag, each event with
-/// whether it started. Text without them reads as none.
+/// [`Contacts`] in a snapshot file.
+///
+/// Each contact is saved as its entities' IDs and sensor flag. Each event also saves whether it
+/// started. Text without them reads as none.
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct SavedContacts {
     touching: Vec<([u64; 2], bool)>,
@@ -218,24 +226,28 @@ pub(super) struct SavedContacts {
 }
 
 impl World {
-    /// The contacts the last step of physics left: each two entities whose colliders touch (or
-    /// overlap, where either is a sensor), 2D's then 3D's, each sorted by entity IDs. Contacts are
-    /// rapier's, between a dynamic body and another; a sensor finds kinematic bodies and
-    /// characters too, and static ones only from a static body's sensor. A world that never
-    /// stepped physics has none.
+    /// The contacts the last step of physics left.
+    ///
+    /// Each is two entities whose colliders touch, or overlap where either is a sensor. 2D's
+    /// contacts come first, then 3D's, each sorted by entity IDs. Contacts are rapier's, between a
+    /// dynamic body and another. A sensor finds kinematic bodies and characters too. A sensor
+    /// finds static bodies only when it is a static body's sensor. A world that never stepped
+    /// physics has none.
     pub fn contacts(&self) -> impl Iterator<Item = Contact> + '_ {
         self.physics_contacts().flat_map(Contacts::touching)
     }
 
-    /// The contacts that started and stopped at the last step of physics, ordered as
-    /// [`contacts`](Self::contacts) are, for a system after [`step_physics`](crate::step_physics)
-    /// or a script at the next tick. A world restored, as by rollback, has those of the step its
-    /// snapshot was taken after. A collider changed is made again, but its contacts go on.
+    /// The contacts that started and stopped at the last step of physics.
+    ///
+    /// They are ordered like [`contacts`](Self::contacts). They are for a system after
+    /// [`step_physics`](crate::step_physics) or a script at the next tick. A restored world, for
+    /// example by rollback, has the events of the step its snapshot was taken after. A changed
+    /// collider is made again, but its contacts go on.
     pub fn contact_events(&self) -> impl Iterator<Item = ContactEvent> + '_ {
         self.physics_contacts().flat_map(Contacts::events)
     }
 
-    /// 2D's contacts, then 3D's, of those the world has.
+    /// 2D's contacts, then 3D's, for the physics resources the world has.
     fn physics_contacts(&self) -> impl Iterator<Item = &Contacts> {
         let two = self
             .resource::<Physics2D>()
@@ -251,8 +263,8 @@ impl World {
 mod tests {
     use super::*;
 
-    /// A step's pairs, in any order, repeated, with itself or gone, are kept once each by ID, and
-    /// each started or stopped in that order.
+    /// A step's pairs are kept once each, sorted by ID, and each started or stopped in that order.
+    /// The pairs come in any order, repeated, and with an entity paired with itself or gone.
     #[test]
     fn contacts_are_sorted_and_events_follow_them() {
         let mut world = World::seeded(4);

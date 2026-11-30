@@ -1,7 +1,9 @@
-//! A Windows executable's resources, in the `.res` file link.exe takes: the version info Explorer's
-//! Details and Task Manager show, and the icon, a PNG, which Windows reads in an icon resource
-//! since Vista. The layouts are Microsoft's documented ones: `RESOURCEHEADER` in "Resource File
-//! Formats", `GRPICONDIR` and `VS_VERSIONINFO`.
+//! A Windows executable's resources, in the `.res` file link.exe takes.
+//!
+//! The resources are the version info that Explorer's Details and Task Manager show, and the icon,
+//! a PNG. Windows has read a PNG in an icon resource since Vista. The layouts are Microsoft's
+//! documented ones: `RESOURCEHEADER` in "Resource File Formats", `GRPICONDIR` and
+//! `VS_VERSIONINFO`.
 
 use crate::Failure;
 
@@ -10,12 +12,12 @@ const ICON: u16 = 3;
 const GROUP_ICON: u16 = 14;
 const VERSION: u16 = 16;
 
-/// Memory flags, moveable, pure and discardable, as rc.exe marks an icon group. Windows has ignored
+/// Memory flags: moveable, pure and discardable, as rc.exe marks an icon group. Windows has ignored
 /// them since its 32-bit versions.
 const FLAGS: u16 = 0x1030;
 
-/// The resources' language, U.S. English, and the version strings' code page, Unicode: rc.exe's
-/// defaults.
+/// The resources' language, U.S. English, and the version strings' code page, Unicode. Both are
+/// rc.exe's defaults.
 const LANGUAGE: u16 = 0x0409;
 const CODE_PAGE: u16 = 1200;
 
@@ -23,8 +25,9 @@ const CODE_PAGE: u16 = 1200;
 const BINARY: u16 = 0;
 const TEXT: u16 = 1;
 
-/// The empty resource a 32-bit resource file begins with, which tells it from a 16-bit one: no
-/// data, a header of 32 bytes, and type and name number 0.
+/// The empty resource a 32-bit resource file begins with, which tells it from a 16-bit one.
+///
+/// It has no data, a header of 32 bytes, and type and name number 0.
 const EMPTY: [u8; 32] = {
     let mut empty = [0; 32];
     empty[4] = 32;
@@ -32,11 +35,13 @@ const EMPTY: [u8; 32] = {
     empty
 };
 
-/// A resource file of game `name`'s version info, its executable `<name>.exe`, and, with `icon`, a
-/// PNG of 256 by 256 pixels as icon 1 in icon group 1, which Explorer shows as the first group.
+/// A resource file of game `name`'s version info, with its executable named `<name>.exe`.
+///
+/// With `icon`, the file also holds a PNG of 256 by 256 pixels as icon 1 in icon group 1.
+/// Explorer shows that group as the first.
 ///
 /// Fails with `build.version` if `version`, before semver's pre-release or build, isn't three
-/// numbers of at most 65,535 each, as the version info's fixed part holds them.
+/// numbers of at most 65,535 each. The version info's fixed part holds them that way.
 pub(super) fn resources(
     name: &str,
     version: &str,
@@ -58,17 +63,19 @@ pub(super) fn resources(
     Ok(file)
 }
 
-/// Adds resource 1 of type `kind`, holding `data`, to `file`: its header, its data, and zeros to
-/// the next multiple of 4 bytes, where the next header begins.
+/// Adds resource 1 of type `kind`, holding `data`, to `file`.
+///
+/// It adds the header, the data, and zeros to the next multiple of 4 bytes, where the next header
+/// begins.
 fn resource(file: &mut Vec<u8>, kind: u16, data: &[u8]) {
     let words = [data.len() as u32, 32];
     file.extend(words.iter().flat_map(|word| word.to_le_bytes()));
-    // The type and the name, each a number, which 0xffff before it says.
+    // The type and the name, each a number. The 0xffff before each says it's a number.
     for half in [0xffff, kind, 0xffff, 1] {
         file.extend(half.to_le_bytes());
     }
-    // The data's version, the flags, the language, and a version and characteristics of the
-    // resource's own, which no tool reads.
+    // The data's version, the flags, the language, and the resource's own version and
+    // characteristics, which no tool reads.
     file.extend(0u32.to_le_bytes());
     file.extend(FLAGS.to_le_bytes());
     file.extend(LANGUAGE.to_le_bytes());
@@ -80,7 +87,7 @@ fn resource(file: &mut Vec<u8>, kind: u16, data: &[u8]) {
 /// The icon group naming icon 1: a PNG of `bytes` bytes, 256 by 256 (a size of 0), 32 bits a pixel.
 fn group(bytes: usize) -> Vec<u8> {
     let mut group = Vec::new();
-    // Reserved, a group of icons rather than cursors, and one of them.
+    // Reserved, a group of icons rather than cursors, and a count of one icon.
     for half in [0u16, 1, 1] {
         group.extend(half.to_le_bytes());
     }
@@ -94,16 +101,18 @@ fn group(bytes: usize) -> Vec<u8> {
     group
 }
 
-/// Game `name`'s version info for `version`, whose numbers are `fixed`: Windows' fixed part, for an
-/// application, and the strings Explorer's Details show, in [`LANGUAGE`].
+/// Game `name`'s version info for `version`, whose numbers are `fixed`.
+///
+/// It holds Windows' fixed part, for an application, and the strings Explorer's Details show, in
+/// [`LANGUAGE`].
 fn version_info(name: &str, version: &str, [major, minor, patch]: [u16; 3]) -> Vec<u8> {
     let (high, low) = (
         (u32::from(major) << 16) | u32::from(minor),
         u32::from(patch) << 16,
     );
-    // `VS_FIXEDFILEINFO`: its signature and structure's version, the file's and the product's
-    // versions, the mask of the flags that follow and none of them, for Windows NT's 32-bit and
-    // later APIs, an application, and no subtype or date.
+    // `VS_FIXEDFILEINFO`, in order: its signature and structure's version; the file's and the
+    // product's versions; the mask of the flags that follow, then no flags; Windows NT's 32-bit
+    // and later APIs; an application; no subtype; no date.
     let fixed = [
         0xfeef_04bd,
         0x0001_0000,
@@ -156,10 +165,14 @@ fn version_info(name: &str, version: &str, [major, minor, patch]: [u16; 3]) -> V
     )
 }
 
-/// A node of the version info's tree, as each of its structures is: its length, leaving out the
-/// zeros after its last child; `value_length`, in bytes for binary, in characters for text, NUL
-/// counted; `kind`; its key, UTF-16 ending in NUL; then its value and children, each at a multiple
-/// of 4 bytes from the node's start, itself one.
+/// A node of the version info's tree. Each of the tree's structures is one.
+///
+/// - Its length, leaving out the zeros after its last child.
+/// - `value_length`: in bytes for binary, in characters for text, NUL counted.
+/// - `kind`.
+/// - Its key, UTF-16 ending in NUL.
+/// - Its value and children, each at a multiple of 4 bytes from the node's start. The node's
+///   start is itself at a multiple of 4 bytes.
 fn node(key: &str, kind: u16, value_length: u16, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
     let mut node = vec![0; 2];
     node.extend(value_length.to_le_bytes());
@@ -187,8 +200,9 @@ fn pad(bytes: &mut Vec<u8>) {
     bytes.resize(bytes.len().next_multiple_of(4), 0);
 }
 
-/// The three numbers of semver `version` before any pre-release or build; `None` unless each fits
-/// the fixed part's 16 bits.
+/// The three numbers of semver `version` before any pre-release or build.
+///
+/// `None` unless each number fits the fixed part's 16 bits.
 fn fixed(version: &str) -> Option<[u16; 3]> {
     let numbers = version.split(['-', '+']).next()?;
     let mut parts = numbers.split('.').map(|part| part.parse::<u16>().ok());
@@ -241,8 +255,9 @@ mod tests {
         children: Vec<Node>,
     }
 
-    /// The node at the start of `bytes`, and its children, read as Windows reads them: the value's
-    /// length in characters for text.
+    /// The node at the start of `bytes`, and its children, read the way Windows reads them.
+    ///
+    /// For text, the value's length is in characters.
     fn parse(bytes: &[u8]) -> Node {
         let half = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
         let (length, value_length, kind) = (half(0) as usize, half(2) as usize, half(4));

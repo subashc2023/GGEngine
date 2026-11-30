@@ -13,25 +13,32 @@ use crate::{Component, Parent, Reflect, Transform, World};
 /// How a [`Light`] shines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 pub enum LightKind {
-    /// Like the sun: all one way, along the entity's -Z. Lux, what reaches a surface facing it,
-    /// wherever it is. Under an image sky with a sun, it gives way to that sun, as
-    /// [`Sky::Image`](crate::Sky::Image) says.
+    /// Shines all one way along the entity's -Z, like the sun.
+    ///
+    /// Its intensity is in lux: what reaches a surface facing it, at any position. Under an image
+    /// sky with a sun, it gives way to that sun; see [`Sky::Image`](crate::Sky::Image).
     #[default]
     Directional,
-    /// From the entity, every way alike. Candela, falling with the square of distance.
+    /// Shines from the entity, every way alike. Its intensity is in candela, falling with the
+    /// square of distance.
     Point,
-    /// From the entity in a cone round -Z: full inside the inner angle, fading to nothing at the
-    /// outer. Candela, as for a point light.
+    /// Shines from the entity in a cone round -Z.
+    ///
+    /// It is full inside the inner angle and fades to nothing at the outer angle. Its intensity is
+    /// in candela, like a point light's.
     Spot,
 }
 
 /// A KHR_lights_punctual light.
 ///
-/// It lights the world's models from where its entity draws (ancestors carry it), facing as the
-/// entity does. Materials shade by every light each frame, as glTF's metallic-roughness model says,
-/// scaled by the environment's exposure. Without lights, models draw unlit in base colors. An
-/// entity with a light but no [`Transform`] lights nothing. A model's nodes have the lights its
-/// file gives them.
+/// It lights the world's models from where its entity draws, facing the way the entity faces.
+/// Ancestors carry it.
+///
+/// - Materials shade by every light each frame, following glTF's metallic-roughness model, scaled
+///   by the environment's exposure.
+/// - Without lights, models draw unlit in base colors.
+/// - An entity with a light but no [`Transform`] lights nothing.
+/// - A model's nodes have the lights its file gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct Light {
     /// How it shines: directional, from a point, or as a spot.
@@ -39,30 +46,32 @@ pub struct Light {
     /// Its color, in linear RGB.
     #[reflect(color, default = Vec3::ONE)]
     pub color: Vec3,
-    /// Lux for a directional light, candela for the rest. 100,000 by default: a sunny day, which
-    /// an [`Environment`]'s default exposure suits.
+    /// Lux for a directional light, candela for the rest.
+    ///
+    /// The default is 100,000: a sunny day. An [`Environment`]'s default exposure suits that.
     ///
     /// [`Environment`]: crate::Environment
     #[reflect(min = 0.0, default = 100_000.0)]
     pub intensity: f32,
-    /// Reach of a point or spot light in world units; its falloff eases to zero there. `None`
-    /// is as far as the falloff goes.
+    /// Reach of a point or spot light in world units. Its falloff eases to zero there. `None`
+    /// means as far as the falloff goes.
     pub range: Option<f32>,
-    /// Angle from -Z within which a spot is at full strength, up to the outer cone's (larger
-    /// counts as that).
+    /// Angle from -Z within which a spot is at full strength. It is at most the outer cone's
+    /// angle: a larger one counts as that.
     #[reflect(degrees, min = 0.0, default = 0.0)]
     pub inner_cone: f32,
-    /// Angle from -Z where a spot fades to nothing, at most a quarter turn (larger counts as
-    /// that).
+    /// Angle from -Z where a spot fades to nothing. It is at most a quarter turn: a larger one
+    /// counts as that.
     #[reflect(degrees, min = 0.0, default = FRAC_PI_4)]
     pub outer_cone: f32,
-    /// Whether it casts shadows. Only a world's brightest directional light does; point and spot
-    /// lights cast none yet. Opaque things between it and a model shade the model, out to the
-    /// shadow distance.
+    /// Whether it casts shadows.
+    ///
+    /// Only a world's brightest directional light does. Point and spot lights cast none yet.
+    /// Opaque things between the light and a model shade the model, out to the shadow distance.
     #[reflect(default = true)]
     pub shadows: bool,
-    /// Shadow reach ahead of the camera in world units, fading over the last tenth. Farther is
-    /// less sharp: the shadow maps spread wider.
+    /// Shadow reach ahead of the camera in world units. Shadows fade over its last tenth. A
+    /// farther reach is less sharp, because the shadow maps spread wider.
     #[reflect(min = 0.0, default = 100.0)]
     pub shadow_distance: f32,
 }
@@ -85,9 +94,10 @@ impl Default for Light {
 }
 
 impl Light {
-    /// It as the renderer shades with it, at `position` from the frame's origin, along `direction`.
+    /// Returns the light the renderer shades with, at `position` from the frame's origin, along
+    /// `direction`.
     fn lit(&self, position: Vec3, direction: Vec3) -> gg_renderer::Light {
-        // KHR_lights_punctual keeps a spot's angles to 0 <= inner < outer <= a quarter turn; the
+        // KHR_lights_punctual keeps a spot's angles to 0 <= inner < outer <= a quarter turn. The
         // renderer also keeps them apart once inner reaches outer.
         let outer = self.outer_cone.clamp(0.0, FRAC_PI_2);
         let kind = match self.kind {
@@ -109,15 +119,18 @@ impl Light {
     }
 }
 
-/// The world's lights as frames draw them, kept between frames and found again only when their
-/// inputs change, so a frame with unchanged lights costs nothing.
+/// The world's lights as frames draw them, kept between frames.
+///
+/// They are found again only when their inputs change, so a frame with unchanged lights costs
+/// nothing.
 #[derive(Default)]
 pub(crate) struct Lit {
     lights: Vec<gg_renderer::Light>,
-    /// The world they were found in by serial, its version and change tick then, and the frame's
-    /// origin.
+    /// When the lights were last found: the world's serial, its version and change tick then, and
+    /// the frame's origin.
     seen: Option<(u64, u64, u64, DVec3)>,
-    /// Whether a light was moving between ticks then; the next frame finds them again.
+    /// Whether a light was moving between ticks then. If one was, the next frame finds the lights
+    /// again.
     moving: bool,
 }
 
@@ -127,11 +140,17 @@ impl Lit {
         &self.lights
     }
 
-    /// Finds the lights of `world` as [`lights`] does, for `alpha`, `past`, `placed` and `origin`;
-    /// `started` is the latest tick's change tick. It finds them again if the world is another or
-    /// has changed rows, a light, its transform or its parent changed, `placed` placed one again,
-    /// one is moving between ticks or was last frame, or `origin` moved. Else they stay. Its
-    /// checks cost the lights, not what `placed` placed or moved.
+    /// Finds the lights of `world` like [`lights`], for `alpha`, `past`, `placed` and `origin`.
+    ///
+    /// `started` is the latest tick's change tick. It finds the lights again if any of these hold:
+    ///
+    /// - The world is another one or has changed rows.
+    /// - A light, its transform or its parent changed.
+    /// - `placed` placed one again.
+    /// - One is moving between ticks, or was last frame.
+    /// - `origin` moved.
+    ///
+    /// Otherwise the lights stay. Its checks cost the lights, not what `placed` placed or moved.
     pub(crate) fn find(
         &mut self,
         world: &World,
@@ -184,9 +203,11 @@ impl Lit {
     }
 }
 
-/// Replaces `lit` with the lights of `world` drawn `alpha` of the way on from `past`, placed as
-/// `placed` has it. Each is where its entity draws, from the frame's `origin`, shining along the
-/// entity's -Z as it then faces.
+/// Replaces `lit` with the lights of `world` drawn `alpha` of the way on from `past`, placed by
+/// `placed`.
+///
+/// Each light is where its entity draws, from the frame's `origin`. It shines along the entity's
+/// -Z as the entity then faces.
 pub(crate) fn lights(
     world: &World,
     past: &Past,
@@ -222,9 +243,9 @@ mod tests {
     use super::*;
     use crate::Entity;
 
-    /// A light shines along its entity's -Z from where the entity draws, its parent carrying it,
-    /// at color times intensity. One without a transform lights nothing. A spot's angles stay
-    /// within a quarter turn, inner within outer.
+    /// A light shines along its entity's -Z from where the entity draws, at color times intensity.
+    /// Its parent carries it. One without a transform lights nothing. A spot's angles stay within a
+    /// quarter turn, inner within outer.
     #[test]
     fn lights_shine_from_where_their_entities_draw() {
         let mut world = World::default();
@@ -291,9 +312,14 @@ mod tests {
         assert_eq!(lit(shadowless), None);
     }
 
-    /// Kept lights equal those found afresh, across frames that change nothing, move a carrier,
-    /// change a light, move one, move one between ticks and after, carry one on its way through
-    /// frames between ticks, and remove one.
+    /// Kept lights equal those found afresh, across frames that do each of these:
+    ///
+    /// - change nothing,
+    /// - move a carrier,
+    /// - change a light,
+    /// - move one, between ticks and after,
+    /// - carry one on its way through frames between ticks,
+    /// - remove one.
     #[test]
     fn kept_lights_are_found_again_as_they_change() {
         let mut world = World::default();
@@ -322,7 +348,7 @@ mod tests {
             ("a light changed", false, 1.0, |world, [lone, ..]| {
                 world.get_mut::<Light>(lone).expect("alive").intensity = 3.0;
             }),
-            // Placing leaves a root carrying nothing out of `placed_again`: its table's marks alone
+            // Placing leaves a root carrying nothing out of `placed_again`. Only its table's marks
             // say it moved.
             ("one moved", false, 1.0, |world, [lone, ..]| {
                 world

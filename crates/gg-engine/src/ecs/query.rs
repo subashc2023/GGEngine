@@ -8,15 +8,20 @@ use super::table::{AnyColumn, ComponentId, Components, Table};
 use super::{Component, Entity, Writable};
 use crate::jobs;
 
-/// Rows per job: a fixed number, never a share of the threads, so rows split the same way on
-/// every machine. 1,024 of the sandbox's drifters take about 17 µs in a release build.
+/// Rows per job.
+///
+/// It's a fixed number, never a share of the threads, so rows split the same way on every machine.
+/// 1,024 of the sandbox's drifters take about 17 µs in a release build.
 const CHUNK: usize = 1024;
 
 /// What a query takes of each entity: `&T`, `&mut T`, `Entity`, or a tuple of up to 8 of them.
 ///
-/// `&T` reads its `T`, `&mut T` changes it ([`Writable`] only), `Entity` is the entity; a component
-/// is named once. [`World::query_mut`](super::World::query_mut) takes any;
-/// [`World::query`](super::World::query) only readers.
+/// - `&T` reads its `T`.
+/// - `&mut T` changes its `T` ([`Writable`] only).
+/// - `Entity` is the entity.
+///
+/// A query names each component once. [`World::query_mut`](super::World::query_mut) takes any
+/// term; [`World::query`](super::World::query) takes only readers.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a query",
     note = "a query's terms are `&T` and `&mut T` for components `T`, and `Entity`, alone or in a \
@@ -47,7 +52,7 @@ pub struct QueryIterMut<'w, Q: Query> {
     tables: slice::IterMut<'w, Table>,
     needs: Option<Q::Needs>,
     rows: Option<Q::Fetch<'w>>,
-    /// The tick each reached table marks its `&mut` terms' columns changed with, all rows.
+    /// The tick that marks the `&mut` terms' columns changed, at all rows, in each table reached.
     tick: u64,
 }
 
@@ -139,24 +144,25 @@ impl<'w, Q: Query> Iterator for QueryIterMut<'w, Q> {
 }
 
 impl<'w, Q: Query> QueryIterMut<'w, Q> {
-    /// Calls `f` on each entity found, like `for_each`, with each table's rows in runs of 1,024
-    /// that the job system's threads take, the calling thread included. Outside the pool it runs
-    /// on the calling thread, in `for_each` order.
+    /// Calls `f` on each entity found, like `for_each`, on the job system's threads.
     ///
-    /// Rows [`next`](Iterator::next) left of a table come first, on the calling thread, like a
-    /// table of one run or less. Each table finishes before the next starts.
+    /// Each table's rows go in runs of 1,024. The job system's threads take the runs, the calling
+    /// thread included. Outside the pool it runs on the calling thread, in `for_each` order.
     ///
-    /// `f` gets its row's terms and no world, so a row's result can't depend on thread count or
-    /// assignment, as determinism needs. Writes through captures, such as a `Mutex` or an atomic,
-    /// follow the threads' order.
+    /// The rows of a table that [`next`](Iterator::next) left come first, on the calling thread,
+    /// like a table of one run or less. Each table finishes before the next starts.
     ///
-    /// In the pool, a thread waiting on another's rows runs other rows meanwhile. So `f` mustn't
-    /// hold a lock `f` takes, or a `RefCell` it borrows, while it joins (`par_for_each` or
-    /// anything else): the thread could run another row's `f`, which would wait on the held lock
-    /// or find the `RefCell` borrowed.
+    /// `f` gets its row's terms and no world, so a row's result can't depend on the thread count or
+    /// on which thread runs the row. Determinism needs this. Writes through captures, such as a
+    /// `Mutex` or an atomic, follow the threads' order.
     ///
-    /// If `f` panics, this panics with its payload, and in the pool other runs may have changed
-    /// by then.
+    /// In the pool, a thread waiting on another's rows runs other rows meanwhile. So while `f`
+    /// joins (`par_for_each` or anything else), `f` mustn't hold a lock that `f` takes, or a
+    /// `RefCell` that `f` borrows. The thread could run another row's `f`, and that `f` would wait
+    /// on the held lock or find the `RefCell` borrowed.
+    ///
+    /// If `f` panics, this panics with its payload. In the pool, other runs may have changed by
+    /// then.
     pub fn par_for_each(self, f: impl Fn(Q::Item<'w>) + Sync) {
         if let Some(rows) = self.rows {
             rows.for_each(&f);
@@ -173,8 +179,10 @@ impl<'w, Q: Query> QueryIterMut<'w, Q> {
     }
 }
 
-/// Calls `f` on each of the `len` rows of `slices`, splitting them in two at a multiple of `CHUNK`
-/// for two jobs, until each run is a chunk or less.
+/// Calls `f` on each of the `len` rows of `slices`.
+///
+/// It splits the rows in two at a multiple of `CHUNK`, for two jobs, until each run is a chunk or
+/// less.
 fn split<'w, Q: Query, F: Fn(Q::Item<'w>) + Sync>(slices: Q::Slices<'w>, len: usize, f: &F) {
     if len <= CHUNK {
         // A shorter run can take less than the 10 µs or so a zone is for.
@@ -212,8 +220,9 @@ mod seal {
 
         fn matches(needs: Self::Needs, table: &Table) -> bool;
 
-        /// The matching `table`'s rows as slices; `&mut` terms' columns are marked changed at
-        /// `tick`, all rows.
+        /// The matching `table`'s rows as slices.
+        ///
+        /// The `&mut` terms' columns are marked changed at `tick`, at all rows.
         fn slices_mut<'w>(needs: Self::Needs, table: &'w mut Table, tick: u64) -> Self::Slices<'w>;
 
         /// The first `mid` rows of `slices`, and the rest.
@@ -224,7 +233,7 @@ mod seal {
 
         fn rows<'w>(slices: Self::Slices<'w>) -> Self::Fetch<'w>;
 
-        /// The matching `table`'s rows, marked as [`slices_mut`](Self::slices_mut) does.
+        /// The matching `table`'s rows, marked like [`slices_mut`](Self::slices_mut) marks them.
         fn fetch_mut<'w>(needs: Self::Needs, table: &'w mut Table, tick: u64) -> Self::Fetch<'w> {
             Self::rows(Self::slices_mut(needs, table, tick))
         }
@@ -247,7 +256,7 @@ mod seal {
         type Slice<'w>: Send;
         /// What it needs of a table: its component's id, or nothing for `Entity`.
         type Need: Copy;
-        /// Whether it changes the values it takes, as `&mut T` does.
+        /// Whether it changes the values it takes, like `&mut T`.
         const CHANGES: bool;
 
         /// Its component's type and name; `None` for `Entity`.
@@ -260,7 +269,7 @@ mod seal {
         /// Whether the column of component `id` is the one it takes.
         fn takes(need: Self::Need, id: ComponentId) -> bool;
 
-        /// Its rows of a table, from the column it takes, which the table has, or the entities.
+        /// Its rows of a table: the column it takes, or the entities. The table has that column.
         fn slice_mut<'w>(
             column: Option<&'w mut Box<dyn AnyColumn>>,
             entities: &'w [Entity],
@@ -476,7 +485,7 @@ impl seal::ReadOnlyQuery for Entity {
 
 impl ReadOnlyQuery for Entity {}
 
-/// Panics if two of `components`, a query's, are the same type.
+/// Panics if two of a query's `components` are the same type.
 fn check_twice(components: &[Option<(TypeId, &'static str)>]) {
     for (i, component) in components.iter().enumerate() {
         let Some((id, name)) = component else {
@@ -523,9 +532,11 @@ macro_rules! zipped {
     };
 }
 
-/// A tuple of terms is a query. `$Rows` is a table's rows: its terms' slice iterators zipped,
-/// items flattened from the nested tuples. Zipped slice iterators take std's indexed path, so
-/// each row costs one count check, in a `for` loop or a `for_each` fold.
+/// A tuple of terms is a query.
+///
+/// `$Rows` is a table's rows: its terms' slice iterators zipped, with items flattened from the
+/// nested tuples. Zipped slice iterators take std's indexed path, so each row costs one count
+/// check, in a `for` loop or a `for_each` fold.
 macro_rules! tuple_query {
     ($Rows:ident; $($T:ident $t:ident $i:tt),+) => {
         /// A table's rows, for a query of a tuple of this many terms.
@@ -661,13 +672,13 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq, Component)]
     struct M3;
 
-    /// Six tables of 0, 1, a chunk less 1, a chunk, a chunk and 1, and 5 chunks and 3 rows;
-    /// entities are in `Order` order.
+    /// A world of six tables, of 0, 1, a chunk less 1, a chunk, a chunk and 1, and 5 chunks and 3
+    /// rows. Its entities are in `Order` order.
     fn world() -> (World, Vec<Entity>) {
         let mut world = World::default();
         let mut entities = Vec::new();
         let sizes = [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 5 * CHUNK + 3];
-        // Leaves its table, empty.
+        // Leaves its table empty.
         let gone = world.spawn((Visits(0), Order(u32::MAX)));
         world.despawn(gone).expect("alive");
         for (table, size) in sizes.into_iter().enumerate() {
@@ -687,8 +698,10 @@ mod tests {
         (world, entities)
     }
 
-    /// `par_for_each` gives each row to `f` once, whatever its table's size, after the rows `next`
-    /// took, on one thread and on four; on one, in the order `for_each` takes them.
+    /// `par_for_each` gives each row to `f` once, at any table size, after the rows `next` took.
+    ///
+    /// It does so on one thread and on four. On one thread, it gives rows in the order `for_each`
+    /// takes them.
     #[test]
     fn par_for_each_gives_each_row_once() {
         for threads in [1, 4] {

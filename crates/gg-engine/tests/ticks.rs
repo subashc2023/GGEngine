@@ -1,19 +1,26 @@
-//! Steady-state ticks allocate nothing, on any thread, once their first ticks have run. A layer's
-//! ticks apply its commands, run a system on the job system's threads and another on the ticks'
-//! thread alone, and hash the world, as a recorded run's do. They also run scripts that respawn
-//! their entities, a Luau script, flipbooks and tweens, skinned foxes' state machines (blending
-//! and cutting), and agents planning and steering paths round a wall's ends over a navmesh.
+//! Steady-state ticks allocate nothing, on any thread, once their first ticks have run.
 //!
-//! This holds before the job system's threads start, as in a run on one thread, and after, once
-//! each thread has waited for jobs and slept (it allocates the first time). Separate ticks
-//! despawn entities and spawn others in their place, as a game's bullets and particles do.
+//! Like a recorded run's ticks, a layer's ticks:
 //!
-//! It runs in one process with a main of its own, so no other test's threads run beside it. It
-//! counts every allocation the process makes while the ticks run, on any thread, keeping where the
-//! first was made.
+//! - Apply its commands.
+//! - Run a system on the job system's threads, and another only on the ticks' thread.
+//! - Hash the world.
+//!
+//! They also run scripts that respawn their entities, a Luau script, flipbooks and tweens, skinned
+//! foxes' state machines (blending and cutting), and agents planning and steering paths round a
+//! wall's ends over a navmesh.
+//!
+//! This holds before the job system's threads start, like in a run on one thread. It holds after
+//! too, once each thread has waited for jobs and slept (it allocates the first time).
+//! Separate ticks despawn entities and spawn others in their place, like a game's bullets and
+//! particles do.
+//!
+//! The test runs in one process with a main of its own, so no other test's threads run beside it.
+//! It counts every allocation the process makes while the ticks run, on any thread. It keeps where
+//! the first was made.
 
-// For the allocator that counts, in `common`, and reading whether a thread sleeps on macOS; see
-// their SAFETY comments.
+// Unsafe code is for the allocator that counts, in `common`, and for reading whether a thread
+// sleeps on macOS. See their SAFETY comments.
 #![allow(unsafe_code)]
 
 mod common;
@@ -38,7 +45,7 @@ use gg_engine::{
 
 use crate::common::Counted;
 
-/// Ticks run before counting, on one thread and again on four: a run's first ticks size what the
+/// Ticks run before counting, on one thread and again on four. A run's first ticks size what the
 /// world and the layer keep, and the pool's threads make allocations as they first wait.
 const WARM_UP: u64 = 64;
 /// Ticks counted.
@@ -46,8 +53,8 @@ const COUNTED: u64 = 1_000;
 /// The parents, each with a child, that churn, and how many of them each tick replaces.
 const SUBTREES: usize = 2_000;
 const REPLACED: usize = 20;
-/// Ticks of churn counted: far more than the world's map of IDs takes, at this population, to run
-/// out of room, so a growth at a time its keys pick would land among them.
+/// Ticks of churn counted. They are far more than the world's map of IDs takes to run out of room
+/// at this population, so a growth at a time its keys pick would land among them.
 const CHURNED: u64 = 20_000;
 
 /// The allocations the process makes while `f` runs, on every thread, and where the first was made.
@@ -64,11 +71,11 @@ struct Velocity(Vec3);
 #[derive(Clone, Component)]
 struct Heavy;
 
-/// The scripted entities, of which each tick replaces a `LIFETIME`th.
+/// The scripted entities. Each tick replaces a `LIFETIME`th of them.
 const EPHEMERA: u32 = 256;
 const LIFETIME: u32 = 64;
 
-/// Drifts its entity; once its ticks are up, despawns it and spawns another.
+/// Drifts its entity. Once its ticks are up, it despawns the entity and spawns another.
 #[derive(Clone, Component)]
 struct Ephemeral {
     left: u32,
@@ -129,8 +136,10 @@ end
 return Drift
 "#;
 
-/// Foxes blending Walk and Run along a speed (half set by the layer, half by a Luau script), and
-/// foxes cutting from a walk to a hop (Run once) at a trigger pulled every `HOPS` ticks.
+/// Foxes blending Walk and Run along a speed, and foxes cutting from a walk to a hop.
+///
+/// The layer sets half the speeds, and a Luau script the other half. The hop is Run once, at a
+/// trigger pulled every `HOPS` ticks.
 const BLENDING: u32 = 8;
 const CUTTING: u32 = 4;
 const HOPS: u64 = 48;
@@ -164,7 +173,7 @@ fn state(name: &str, motion: StateMotion, speed: f32, playback: Playback) -> Ani
     }
 }
 
-/// A cutting transition; `from` of `None` is any state.
+/// A cutting transition. A `from` of `None` is any state.
 fn cut(
     from: Option<&str>,
     to: &str,
@@ -223,17 +232,18 @@ enum Command {
 /// Rows of `Movers`' system that ran on the job system's threads, not the ticks' thread.
 static ON_WORKERS: AtomicU64 = AtomicU64::new(0);
 
-/// Whether this is a job system thread; the ticks' thread isn't.
+/// Whether this is a job system thread. The ticks' thread isn't one.
 fn on_a_worker() -> bool {
     thread::current()
         .name()
         .is_some_and(|name| name.starts_with("gg-job-"))
 }
 
-/// 5,000 movers, in tables of six chunks between them: each tick moves them at its speed on the
-/// job system's threads, and turns the heavy ones back on the ticks' thread alone. The layer's
-/// tick drives the first half of the blending foxes and the cutting ones. Walkers are sent back
-/// the way they came on arrival.
+/// 5,000 movers, in tables of six chunks between them.
+///
+/// Each tick moves them at its speed on the job system's threads, and turns the heavy ones back
+/// only on the ticks' thread. The layer's tick drives the first half of the blending foxes, and
+/// the cutting ones. Walkers are sent back the way they came on arrival.
 struct Movers {
     commands: Vec<Command>,
     speed: f32,
@@ -409,7 +419,7 @@ fn ticks(movers: &mut Movers, cx: &mut Context, number: &mut u64, count: u64) {
     }
 }
 
-/// Parents with a child each: every tick despawns the oldest `REPLACED` and spawns as many anew.
+/// Parents with a child each. Every tick despawns the oldest `REPLACED` and spawns as many anew.
 struct Churn {
     roots: VecDeque<Entity>,
 }
@@ -441,15 +451,17 @@ impl Churn {
     }
 }
 
-/// How long a pool thread holds its job for the ticks' thread to sleep where the OS's view of the
-/// thread isn't read ([`asleep`]). A waiting thread sleeps after 33 rounds of looking.
+/// How long a pool thread holds its job, for the ticks' thread to sleep. Used where the OS's view
+/// of the thread isn't read ([`asleep`]). A waiting thread sleeps after 33 rounds of looking.
 #[cfg(not(target_os = "macos"))]
 const NAP: Duration = Duration::from_millis(100);
 
-/// Has the ticks' thread sleep in the job system, as it does when a wait for another thread's job
-/// drags on. On macOS its first sleep allocates (std makes the condition variable then), which the
-/// counted ticks mustn't catch. The ticks' thread runs one job and waits for the other, which a
-/// pool thread holds until the ticks' thread sleeps ([`asleep`]).
+/// Has the ticks' thread sleep in the job system, like it does when a wait for another thread's
+/// job drags on.
+///
+/// On macOS its first sleep allocates, because std makes the condition variable then. The counted
+/// ticks mustn't catch that. The ticks' thread runs one job and waits for the other. A pool thread
+/// holds the other job until the ticks' thread sleeps ([`asleep`]).
 fn sleep_the_ticks_thread() {
     let ticks_thread = this_thread();
     let taken = AtomicBool::new(false);
@@ -471,7 +483,7 @@ fn sleep_the_ticks_thread() {
     assert!(done[1], "the ticks' thread didn't sleep in 10 s");
 }
 
-/// The calling thread, as [`asleep`] reads it: its Mach port.
+/// The calling thread in the form [`asleep`] reads: its Mach port.
 #[cfg(target_os = "macos")]
 fn this_thread() -> libc::mach_port_t {
     // SAFETY: `pthread_self` is the calling thread, alive as the call runs. The port isn't a new
@@ -480,7 +492,7 @@ fn this_thread() -> libc::mach_port_t {
 }
 
 /// Waits until the OS shows `thread` blocked for 10 ms running: asleep on a condition variable, not
-/// held a moment by a lock. False at `deadline`.
+/// held a moment by a lock. Returns false at `deadline`.
 #[cfg(target_os = "macos")]
 fn asleep(thread: libc::mach_port_t, deadline: Instant) -> bool {
     let mut since = None;
@@ -504,7 +516,7 @@ fn waiting(thread: libc::mach_port_t) -> bool {
     // SAFETY: all zeros is a `thread_basic_info`, a struct of integers.
     let mut info: libc::thread_basic_info = unsafe { std::mem::zeroed() };
     let mut count = libc::THREAD_BASIC_INFO_COUNT;
-    // SAFETY: `info` has room for the `count` words of `THREAD_BASIC_INFO` the kernel writes, and
+    // SAFETY: `info` has room for the `count` words of `THREAD_BASIC_INFO` the kernel writes.
     // `thread` is the ticks' thread, which runs as long as the process.
     let result = unsafe {
         libc::thread_info(
@@ -517,22 +529,22 @@ fn waiting(thread: libc::mach_port_t) -> bool {
     result == libc::KERN_SUCCESS && info.run_state == libc::TH_STATE_WAITING
 }
 
-/// Elsewhere a first sleep allocates nothing, and the OS's view isn't read: its ID stands in.
+/// On other OSes a first sleep allocates nothing and the OS's view isn't read, so the ID stands in.
 #[cfg(not(target_os = "macos"))]
 fn this_thread() -> thread::ThreadId {
     thread::current().id()
 }
 
-/// Holds for [`NAP`]: elsewhere a sleep the counted ticks catch allocates nothing.
+/// Holds for [`NAP`]. On other OSes a sleep the counted ticks catch allocates nothing.
 #[cfg(not(target_os = "macos"))]
 fn asleep(_: thread::ThreadId, _: Instant) -> bool {
     thread::sleep(NAP);
     true
 }
 
-/// Checks that the job system's other threads' allocations are counted: a pass whose rows
-/// allocate once each there must count at least that many. The ticks' thread holds its rows until
-/// another thread has taken one.
+/// Checks that the job system's other threads' allocations are counted. A pass whose rows allocate
+/// once each on those threads must count at least that many. The ticks' thread holds its rows
+/// until another thread has taken one.
 fn workers_are_counted(world: &mut World) {
     let elsewhere = AtomicU64::new(0);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -632,7 +644,7 @@ fn main() {
     let machines = world.query::<&AnimationStates>();
     let states: Vec<&str> = machines.map(|machine| machine.state.as_str()).collect();
     let count = |state| states.iter().filter(|&&of| of == state).count();
-    // The cutting ones are 16 ticks into a hop of 38 (Run's 1.16 seconds at twice its speed).
+    // The cutting ones are 16 ticks into a hop of 38 ticks: Run's 1.16 seconds at twice its speed.
     assert_eq!(number % HOPS, 16);
     let counted = (count("Move"), count("Hop"));
     assert_eq!(counted, (BLENDING as usize, CUTTING as usize), "{states:?}");
@@ -643,7 +655,7 @@ fn main() {
     workers_are_counted(cx.world_mut());
     println!("allocations on the job system's other threads count");
 
-    // A turn of the pool first: a run's first churn ticks size what its tables keep.
+    // A turn of the pool first, because a run's first churn ticks size what its tables keep.
     let mut churn = Churn::new(cx.world_mut());
     for _ in 0..SUBTREES / REPLACED {
         churn.tick(cx.world_mut());

@@ -42,9 +42,9 @@
 //! # Models and animation
 //!
 //! - `models.ron`: glTF models, lit, flat and smooth, textured, and unlit of several nodes.
-//! - `skeletal.ron`: Khronos's Fox, skinned, playing Survey, Walk and Run alone, blended and
-//!   cross-faded. `models/fox` is CC0 by PixelMannen, rigged and animated by tomkranis, and made
-//!   glTF by AsoboStudio and scurest under CC BY 4.0, as its README says.
+//! - `skeletal.ron`: Khronos's Fox, skinned, playing Survey, Walk and Run each on its own, blended
+//!   and cross-faded. `models/fox` is CC0 by PixelMannen, rigged and animated by tomkranis, and
+//!   made glTF by AsoboStudio and scurest under CC BY 4.0. See its README.
 //! - `states.ron`: the Fox on a state machine, blending by speed round a circle, with a trigger
 //!   once a round.
 //! - `prefabs.ron`: `prefabs/lantern.prefab` placed four times, three overriding a field, and
@@ -56,14 +56,14 @@
 //! - `bloom.ron`: neon tubes, sparks and a glowing sphere at night.
 //! - `grading.ron`: a golden hour's grade: warmer, more contrast and saturation, teal shadows.
 //! - `lights.ron`: metallic-roughness materials under a sun, a point light and a spot.
-//! - `sky.ron`: the same under a sky alone: Poly Haven's Kloofendal 48d Partly Cloudy Puresky at
+//! - `sky.ron`: the same under only a sky: Poly Haven's Kloofendal 48d Partly Cloudy Puresky at
 //!   1K, CC0.
 //! - `atmosphere.ron`: Hillaire's atmosphere through a two-minute day, haze deepening on towers
 //!   300 m to 12 km off.
 //! - `exposure.ron`: exposure adapting from noon to two lamps at night, faster to light than to
 //!   dark.
 //! - `shadows.ron`: a sun's shadows.
-//! - `ambient_occlusion.ron`: shapes piled in a corner, lit by the Puresky alone.
+//! - `ambient_occlusion.ron`: shapes piled in a corner, lit only by the Puresky.
 //! - `reflections.ron`: screen-space reflections in steel, stone and bronze (`models/gloss.gltf`),
 //!   blurring with roughness.
 //! - `antialiasing.ron`: SMAA on thin slats, rails and a pole, without ghosts.
@@ -81,9 +81,9 @@
 //! - `navigation.ron`: a navmesh baked from a maze, a dozen agents walking it, shown as lines.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character.
-//! - `world.ron`: 1,024 m cells reaching 1,000 km out, which [`world_cell`] makes. Two fliers
-//!   1,000 km apart cross it in 32 s, each a viewer. A gate of the cells' models at the east one's
-//!   start keeps them loaded, as a server's session loads nothing as it plays.
+//! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers
+//!   1,000 km apart cross the world in 32 s, and each is a viewer. A gate of the cells' models at
+//!   the east one's start keeps them loaded, as a server's session loads nothing as it plays.
 //!
 //! # Sponza and Bistro
 //!
@@ -104,7 +104,7 @@
 //! defines, and the world's cells.
 
 // A build without `dev`, as it ships, shows no console on Windows. Its JSON log still records the
-// run, and output piped to another process still arrives.
+// run. Output piped to another process still arrives.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 mod components;
@@ -135,7 +135,7 @@ fn main() -> ExitCode {
     gg_engine::run(app())
 }
 
-/// The game, as `main` runs it, its recordings replay it, and a restart in place builds it again
+/// The game. `main` runs it, its recordings replay it, and a restart in place builds it again
 /// (`App::hot`).
 fn app() -> App {
     let app = App::new("Showcase")
@@ -158,7 +158,7 @@ const SCRIPTS: [&str; 9] = [
     "scripts/walk.luau",
 ];
 
-/// What the keys and a pad do: walk the walkers, `walk.luau`'s, and have them jump.
+/// What the keys and a pad do: walk the walkers of `walk.luau`, and have them jump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Walk,
@@ -168,7 +168,8 @@ enum Act {
 /// What the keys, a pad and the mouse do, queued for the next tick. Recordings keep them.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Sets every walker's heading until the next: across turns, up walks forward.
+    /// Sets every walker's heading until the next walk command.
+    /// The heading's across part turns the walkers, and its up part walks them forward.
     Walk { heading: Vec2 },
     /// Has every walker jump, if it stands.
     Jump,
@@ -178,8 +179,8 @@ enum Command {
     Look { by: Vec2 },
     /// Records a press of the menu's button named `button`, or `back` for back, on each [`Menu`].
     Press { button: String },
-    /// Records on each [`Widgets`] that the widget named `widget` changed to `value`, or was
-    /// pressed.
+    /// Records on each [`Widgets`] that the widget named `widget` changed to `value`, or that it
+    /// was pressed.
     Change { widget: String, value: String },
     /// Replaces the world's entities with the scene at `path`, from the game's directory.
     Scene { path: String },
@@ -193,7 +194,7 @@ struct Corner {
     uv: Vec2,
 }
 
-/// What `shaders/plasma.slang` draws a square in, as it reads it: a [`Plasma`]'s fields.
+/// What `shaders/plasma.slang` draws a square in, laid out as it reads it: a [`Plasma`]'s fields.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct Waves {
@@ -212,15 +213,15 @@ const VOLUME_FADE: Duration = Duration::from_millis(100);
 /// The start scene, as the project's manifest names it.
 const START: &str = "scenes/welcome.ron";
 
-/// The folder of `world.ron`'s cells. It holds no file: [`world_cell`] makes each cell.
+/// The folder of `world.ron`'s cells. It holds no file, because [`world_cell`] makes each cell.
 const WORLD_FOLDER: &str = "scenes/world";
 
-/// The world's first and last cells, each 1,024 m on a side: 977 along x and z, reaching 1,000 km
-/// from the origin, at y 0.
+/// The world's first and last cells, each 1,024 m on a side.
+/// The world is 977 cells along x and z, reaching 1,000 km from the origin, at y 0.
 const WORLD_CELLS: [[i32; 3]; 2] = [[0, 0, 0], [976, 0, 976]];
 
-/// The props a cell of the world holds, by kind: its name, its model, and its middle's height over
-/// the ground by its size.
+/// The props a cell of the world holds, by kind.
+/// Each has its name, its model, and its middle's height over the ground as a multiple of its size.
 const PROPS: [(&str, &str, f64); 4] = [
     ("Crate", "11d32c53785146e8", 0.5),
     ("Torus", "25ea9ac40f5d8623", 1.0),
@@ -228,12 +229,13 @@ const PROPS: [(&str, &str, f64); 4] = [
     ("Crystal", "48899f3b379ae447", 0.5),
 ];
 
-/// Cell `cell` of the world, as a canonical scene file would hold it: a tile of ground to stand on
-/// and four props, which a hash of the cell picks.
+/// Cell `cell` of the world, as a canonical scene file would hold it.
 ///
-/// Each entity's ID is the cell's place and its number, so every run, peer and platform makes the
-/// cell the same, and no other entity shares an ID. Each entity stands within the cell, as a
-/// streamed root belongs to the cell it stands in, so the cell goes out keeping nothing.
+/// The cell holds a tile of ground to stand on and four props. A hash of the cell picks the props.
+///
+/// Each entity's ID is the cell's place and its number. So every run, peer and platform makes the
+/// cell the same, and no other entity shares an ID. Each entity stands within the cell, because a
+/// streamed root belongs to the cell it stands in. So the cell goes out keeping nothing.
 fn world_cell(cell: Cell) -> String {
     let [x, _, z] = cell.0.to_array();
     let place = u64::from(x.unsigned_abs()) << 28 | u64::from(z.unsigned_abs()) << 8;
@@ -293,7 +295,7 @@ fn world_cell(cell: Cell) -> String {
 "#,
             id = id(n),
             x = x + east,
-            // On the ground, whose top is half a unit up.
+            // On the ground. The ground's top is half a unit up.
             y = 0.5 + size * up,
             z = z + south,
         )
@@ -302,7 +304,7 @@ fn world_cell(cell: Cell) -> String {
     text + "    },\n)\n"
 }
 
-/// SplitMix64's step of `seed`: a hash, the same on every platform.
+/// SplitMix64's step of `seed`: a hash that is the same on every platform.
 fn mix(seed: u64) -> u64 {
     let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -310,8 +312,9 @@ fn mix(seed: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// The game's scenes, by their paths from `root`, in name order: the package's in a run from one
-/// (a build without `dev`), else the scenes folder's.
+/// The game's scenes, by their paths from `root`, in name order.
+/// A run from a package (a build without `dev`) lists the package's. Otherwise it lists the scenes
+/// folder's.
 fn scenes(cx: &Context, root: &Path) -> Vec<String> {
     let mut paths = cx.package_files();
     if paths.is_empty() {
@@ -334,8 +337,8 @@ fn scenes(cx: &Context, root: &Path) -> Vec<String> {
 struct Assets {
     /// The sounds, by [`Tone`].
     tones: [Sound; 2],
-    /// The menu's and widgets' cues, quiet and short: `focus` as the focus moves, `press` as a
-    /// button is pressed.
+    /// The menu's and widgets' cues, quiet and short.
+    /// `focus` plays as the focus moves, and `press` plays as a button is pressed.
     focus: Sound,
     press: Sound,
     music: Music,
@@ -351,8 +354,8 @@ struct Assets {
 }
 
 impl Assets {
-    /// Loads them from the game's directory, `root`. Fails with the first that doesn't load, as a
-    /// shader that doesn't compile.
+    /// Loads the assets from the game's directory, `root`.
+    /// Fails with the first that doesn't load, such as a shader that doesn't compile.
     fn load(cx: &mut Context, root: &Path) -> Result<Self, Error> {
         let sound = |cx: &mut Context, name: &str| {
             cx.add_sound(name, root.join(format!("sounds/{name}.wav")))
@@ -395,13 +398,13 @@ struct Showcase {
     rang: Vec<(Entity, Tone)>,
     drawn: Vec<(Entity, MeshDraw)>,
     tethered: Vec<(Entity, Transform)>,
-    /// The HUD's numbers' text, kept so that frames reuse its room.
+    /// The text of the HUD's numbers, kept so that frames reuse its room.
     text: String,
     /// Each tick's scratch for the state labels, kept so ticks reuse its room.
     labeled: Vec<(Entity, Option<Entity>)>,
     label: String,
-    /// Whether a look wants the cursor grabbed: from a click in the view until Escape, or until no
-    /// look is left.
+    /// Whether a look wants the cursor grabbed. It does from a click in the view until Escape, or
+    /// until no look is left.
     grab: bool,
     /// The scenes, in name order, for Page Up and Page Down.
     scenes: Vec<String>,
@@ -471,7 +474,7 @@ impl Showcase {
 impl Layer for Showcase {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        // Development builds watch each one and reload it as it's saved.
+        // Development builds watch each script and reload it as it's saved.
         for script in SCRIPTS {
             self.scripts.load(cx, root.join(script))?;
         }
@@ -479,7 +482,7 @@ impl Layer for Showcase {
         let [from, to] = WORLD_CELLS.map(|cell| Cell(IVec3::from_array(cell)));
         cx.make_cells(WORLD_FOLDER, from, to, world_cell);
         self.scenes = scenes(cx, root);
-        // Only a scene with a navmesh volume, `navigation.ron`, has any to show.
+        // Only a scene with a navmesh volume, `navigation.ron`, has a navmesh to show.
         cx.set_navmesh_shown(true);
         self.assets = Some(Assets::load(cx, root)?);
         Ok(())
@@ -492,7 +495,7 @@ impl Layer for Showcase {
         }
     }
 
-    /// Lets go of what may have been held as the world was taken.
+    /// Lets go of what may have been held when the world was taken.
     fn restored(&mut self, _: &mut Context) {
         let heading = Vec2::ZERO;
         self.commands.push(Command::Walk { heading });
@@ -529,8 +532,8 @@ impl Layer for Showcase {
         self.actions.controls()
     }
 
-    /// Grabs the cursor while it wants it for the looks, plays the music while a jukebox is in the
-    /// world, and draws the HUD while a HUD is.
+    /// Grabs the cursor while the looks want it, plays the music while a jukebox is in the world,
+    /// and draws the HUD while a HUD is in the world.
     fn update(&mut self, cx: &mut Context, _: Duration) {
         self.grab &= cx.world().query::<&Look>().next().is_some();
         cx.set_cursor_grabbed(self.grab);
@@ -554,8 +557,8 @@ impl Layer for Showcase {
         if let Some(menu) = menu {
             drive_menu(cx, ui, &menu, &mut self.text);
         }
-        // Read in place, its record written into the text that shows it, so that a frame copies
-        // none of the world's strings.
+        // The widgets are read in place, and their record is written into the text that shows it.
+        // So a frame copies none of the world's strings.
         let widgets = cx.world().query::<&Widgets>().next();
         let shown = widgets.map(|widgets| write_changed(widgets, &mut self.text));
         widgets_ui.set_input(cx, shown.is_some());
@@ -586,7 +589,7 @@ impl Layer for Showcase {
             commands.push(Command::Click);
         }
         if let Some(assets) = &self.assets {
-            // The menu is this run's own, as a lockstep peer's is. A press reaches the world as a
+            // The menu is this run's own, like a lockstep peer's. A press reaches the world as a
             // command.
             let (menu, focus, press) = (assets.menu, assets.focus, assets.press);
             match menu.event(cx, event) {
@@ -602,7 +605,7 @@ impl Layer for Showcase {
                 Some(UiEvent::Focused(_)) => cx.play_sound(focus, Place::Nowhere),
                 Some(UiEvent::Changed(..)) | None => {}
             }
-            // As the menu's: a change or a press reaches the world as a command.
+            // Like the menu's, a change or a press of a widget reaches the world as a command.
             let change = match assets.widgets.event(cx, event) {
                 Some(UiEvent::Changed(widget, value)) => Some((widget, said(&value))),
                 Some(UiEvent::Pressed(widget)) => {
@@ -636,7 +639,8 @@ impl Layer for Showcase {
                 pressed: true,
                 ..
             } if !self.scenes.is_empty() => {
-                // From the world's scene: the last change's, which a refused change leaves.
+                // Steps from the world's scene, the one the last change loaded. A refused change
+                // leaves that scene in place.
                 let count = self.scenes.len();
                 let shown = cx.world().scene().unwrap_or(START);
                 let at = self.scenes.iter().position(|scene| scene == shown);

@@ -1,8 +1,10 @@
-//! Whether a script's compiled bytecode has a function assign a local of its chunk, which
-//! [`Scripts`](super::Scripts) refuses. It reads the bytecode as Luau's loader does (`luau_load` in
-//! luau0-src's `VM/src/lvmload.cpp`), with the opcodes, their lengths and the capture types of
-//! `Common/include/Luau/Bytecode.h` and `BytecodeUtils.h`. A Luau upgrade that changes them fails
-//! the script tests, since every script's load reads through here.
+//! Whether a script's compiled bytecode has a function assign a local of its chunk.
+//!
+//! [`Scripts`](super::Scripts) refuses such a script. This module reads the bytecode like Luau's
+//! loader does (`luau_load` in luau0-src's `VM/src/lvmload.cpp`). It uses the opcodes, their
+//! lengths and the capture types of `Common/include/Luau/Bytecode.h` and `BytecodeUtils.h`. A Luau
+//! upgrade that changes them fails the script tests, because every script's load reads through
+//! here.
 
 /// Opcodes, by their values in `LuauOpcode`.
 const SETUPVAL: u8 = 10;
@@ -10,17 +12,20 @@ const NEWCLOSURE: u8 = 19;
 const DUPCLOSURE: u8 = 64;
 const CAPTURE: u8 = 70;
 
-/// The opcodes followed by an auxiliary word (`getOpLength`): GETGLOBAL, SETGLOBAL, GETIMPORT,
-/// GETTABLEKS, SETTABLEKS and NAMECALL; the six JUMPIFs from JUMPIFEQ; NEWTABLE, SETLIST, FORGLOOP,
-/// FASTCALL3, LOADKX, FASTCALL2 and FASTCALL2K; the four JUMPXEQKs; and GETUDATAKS, SETUDATAKS,
-/// NAMECALLUDATA, NEWCLASSMEMBER, CALLFB, CMPPROTO and NEWCLASS.
+/// The opcodes followed by an auxiliary word (`getOpLength`).
+///
+/// - GETGLOBAL, SETGLOBAL, GETIMPORT, GETTABLEKS, SETTABLEKS and NAMECALL.
+/// - The six JUMPIFs from JUMPIFEQ.
+/// - NEWTABLE, SETLIST, FORGLOOP, FASTCALL3, LOADKX, FASTCALL2 and FASTCALL2K.
+/// - The four JUMPXEQKs.
+/// - GETUDATAKS, SETUDATAKS, NAMECALLUDATA, NEWCLASSMEMBER, CALLFB, CMPPROTO and NEWCLASS.
 const WITH_AUX: [u8; 30] = [
     7, 8, 12, 15, 16, 20, 27, 28, 29, 30, 31, 32, 53, 55, 58, 60, 66, 74, 75, 77, 78, 79, 80, 83,
     84, 85, 86, 87, 88, 90,
 ];
 
-/// The capture type, by its value in `LuauCaptureType`, of a function's own upvalue; the others
-/// capture a register, by value or by reference.
+/// The capture type, by its value in `LuauCaptureType`, of a function's own upvalue. The other
+/// capture types capture a register, by value or by reference.
 const CAPTURE_UPVAL: u8 = 2;
 
 /// Constants' kinds, by their values in `LuauBytecodeTag`.
@@ -57,14 +62,14 @@ struct Proto {
     closures: Vec<(usize, usize)>,
     /// The functions it makes, by index among its own.
     children: Vec<usize>,
-    /// Its upvalues' names, as string-table indexes from 1; 0 for none.
+    /// Its upvalues' names, as string-table indexes from 1. 0 means none.
     names: Vec<u32>,
     /// Its instructions' lines: the gap's log2, each instruction's offset, each gap's line.
     lines: Option<(u8, Vec<u8>, Vec<i32>)>,
 }
 
 impl Proto {
-    /// The line of instruction `pc`, as `luaG_getline` reads it.
+    /// The line of instruction `pc`, read like `luaG_getline` reads it.
     fn line(&self, pc: usize) -> u32 {
         self.lines.as_ref().map_or(0, |(gap, offsets, lines)| {
             let line = lines[pc >> gap] + i32::from(offsets[pc]);
@@ -73,14 +78,17 @@ impl Proto {
     }
 }
 
-/// The first place a function in `bytecode` (Luau's compiler's) assigns a local of the chunk,
-/// through an upvalue that is it or that a function between them took from it; `None` if none
-/// does. The chunk's own code may assign them, as it runs once, and a function may assign its own
-/// locals and its enclosing functions', but not the chunk's.
+/// The first place a function in `bytecode` assigns a local of the chunk, or `None` if none does.
+///
+/// `bytecode` is Luau's compiler's. The function assigns the local through an upvalue that is the
+/// local, or that a function between them took from it. The chunk's own code may assign its locals,
+/// because it runs once. A function may assign its own locals and its enclosing functions', but not
+/// the chunk's.
 ///
 /// # Errors
 ///
-/// Why it can't read the bytecode, which no compiler of the Luau the engine builds writes.
+/// - Why it can't read the bytecode. No compiler of the Luau the engine builds writes such
+///   bytecode.
 pub(super) fn assigned(bytecode: &[u8]) -> Result<Option<Assigned>, String> {
     let mut read = Reader {
         bytes: bytecode,
@@ -119,8 +127,8 @@ pub(super) fn assigned(bytecode: &[u8]) -> Result<Option<Assigned>, String> {
         }
     }
     let main = read.var()? as usize;
-    // Whether each function's upvalues are locals of the chunk, found as the function that makes
-    // it is scanned, from the chunk down.
+    // Whether each function's upvalues are locals of the chunk. It is found as the function that
+    // makes it is scanned, from the chunk down.
     let mut chunk_locals: Vec<Option<Vec<bool>>> = (0..protos.len()).map(|_| None).collect();
     let main_proto = protos.get(main).ok_or("no chunk's function")?;
     chunk_locals[main] = Some(vec![false; main_proto.upvalues]);
@@ -188,7 +196,7 @@ pub(super) fn assigned(bytecode: &[u8]) -> Result<Option<Assigned>, String> {
     Ok(None)
 }
 
-/// Reads bytecode from where it's at, as the loader's `read` and `readVarInt` do.
+/// Reads bytecode from where it's at, like the loader's `read` and `readVarInt` do.
 struct Reader<'b> {
     bytes: &'b [u8],
     at: usize,
@@ -227,7 +235,8 @@ impl<'b> Reader<'b> {
         Err("a varint of more than 64 bits".to_owned())
     }
 
-    /// A function of `version` with type information `types`, as the loader's proto loop reads it.
+    /// Reads a function of `version` with type information `types`, like the loader's proto loop
+    /// reads it.
     fn proto(&mut self, version: u8, types: u8) -> Result<Proto, String> {
         let _stack = self.byte()?;
         let _params = self.byte()?;

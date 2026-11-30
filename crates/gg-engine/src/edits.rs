@@ -1,9 +1,10 @@
-//! Edits the engine applies to the world for authors outside the simulation: the tool API's
-//! clients, scene files a game loaded, saved while it runs, and the game's own Inspector
-//! ([`Authored`]). Each author undoes and redoes its own through its own [`Log`]. Edits apply
-//! between ticks, as a frame starts, before the next tick's commands. A recording keeps them as
-//! values as their authors gave them; a replay applies them there. So do reloads of saved scripts,
-//! which no author undoes.
+//! Edits the engine applies to the world for authors outside the simulation.
+//!
+//! The authors are the tool API's clients, scene files a game loaded when saved while it runs, and
+//! the game's own Inspector ([`Authored`]). Each author undoes and redoes its own edits through its
+//! own [`Log`]. Edits apply between ticks, as a frame starts, before the next tick's commands. A
+//! recording keeps them as values, as their authors gave them, and a replay applies them there.
+//! Reloads of saved scripts are kept and replayed the same way, and no author undoes them.
 
 use gg_core::{Error, Result};
 
@@ -19,40 +20,50 @@ pub(crate) enum Edit {
         author: String,
         operations: Vec<Operation>,
     },
-    /// Like [`Log::append`]: applies `operations`, whose values hold entities `author`'s edit just
-    /// before made, as part of that edit.
+    /// Like [`Log::append`]: applies `operations` as part of `author`'s edit just before.
+    ///
+    /// The values of `operations` hold entities that edit made.
     Append {
         author: String,
         operations: Vec<Operation>,
     },
     /// Like [`Log::amend_all`]: applies `operations`, sets of one field, as part of `author`'s
-    /// gesture `gesture` (a drag, say), joining its last edit if that's sets of the same field in
-    /// the same gesture, of one entity or several, so the gesture undoes whole.
+    /// gesture `gesture` (a drag, say).
+    ///
+    /// The operations join the author's last edit if that edit is sets of the same field in the
+    /// same gesture, of one entity or several. So the gesture undoes whole.
     Amend {
         author: String,
         gesture: u64,
         operations: Vec<Operation>,
     },
-    /// Undoes `author`'s last edit; if `force`d, over other authors' later sets of what it
-    /// changes ([`Log::undo_forced`]).
+    /// Undoes `author`'s last edit.
+    ///
+    /// If `force`d, it undoes over other authors' later sets of what it changes
+    /// ([`Log::undo_forced`]).
     Undo { author: String, force: bool },
     /// Redoes the last edit `author` undid, `force`d like an undo.
     Redo { author: String, force: bool },
     /// Reloads the script at `path` from the project's root, now `text`, through the
     /// [`Scripts`](crate::Scripts) that loaded it. The context applies it.
     Script { path: String, text: String },
-    /// Keeps `text` as the scene file at `path` from the asset root, for the next
-    /// [`World::change_scene`](crate::World::change_scene), when it's saved. The context applies
+    /// Keeps `text` as the scene file at `path` from the asset root when the file is saved.
+    ///
+    /// The next [`World::change_scene`](crate::World::change_scene) uses it. The context applies
     /// it.
     Scene { path: String, text: String },
-    /// Drops every author's log and what they kept, and renews the world through the context, as
-    /// [`World::renew`](crate::World::renew) says. A lockstep host does it as it sends its joiner
-    /// its world, which no joiner log could undo into; a replay does it at the same place.
+    /// Drops every author's log and what they kept, and renews the world through the context.
+    ///
+    /// The renewal works as [`World::renew`](crate::World::renew) says. A lockstep host renews as
+    /// it sends its joiner its world, because no joiner log could undo into that world. A replay
+    /// renews at the same place.
     Renew,
 }
 
-/// What an edit did: the IDs an apply's creates and duplicates spawned, in order, or the
-/// operations of the edit an undo or redo stepped through, if any.
+/// What an edit did.
+///
+/// For an apply, it is the IDs the apply's creates and duplicates spawned, in order. For an undo
+/// or redo, it is the operations of the edit it stepped through, if any.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Done {
     Applied(Vec<EntityId>),
@@ -60,15 +71,16 @@ pub(crate) enum Done {
 }
 
 /// Each author's log, in the order the authors first edited, for the world with serial `world`.
-/// Another world (cleared, replaced or restored) starts them afresh: their entries are refused
-/// there.
+///
+/// Another world (cleared, replaced or restored) starts the logs afresh, because their entries are
+/// refused there.
 #[derive(Default)]
 pub(crate) struct Authors {
     logs: Vec<Author>,
     world: Option<u64>,
 }
 
-/// An author's log, and the gesture its last edit is part of, if an amend's.
+/// An author's log, and the gesture its last edit is part of, if that edit is an amend.
 struct Author {
     name: String,
     log: Log,
@@ -78,20 +90,22 @@ struct Author {
 impl Authors {
     /// Applies `edit` to `world` and says what it did.
     ///
-    /// Fails as [`Log::apply_all`], [`Log::amend_all`], [`Log::undo`] and [`Log::redo`] do.
+    /// Fails like [`Log::apply_all`], [`Log::amend_all`], [`Log::undo`] and [`Log::redo`].
     ///
     /// # Panics
     ///
-    /// For a script's reload, which no author makes: the context reloads it.
+    /// - For a script's reload, a scene file's text or a renewal. No author makes one, because the
+    ///   context applies each itself.
     pub(crate) fn edit(&mut self, world: &mut World, edit: Edit) -> Result<Done> {
         if self.world != Some(world.serial()) {
-            // Their entries are another world's, which keeps what they kept, if still about.
+            // Their entries belong to another world. That world keeps what the logs kept, if it's
+            // still about.
             self.logs.clear();
             self.world = Some(world.serial());
         }
-        // Any other edit of the author's ends its gesture, refused or not; the log's own ends it
-        // too, except for a refused apply. An edit the API refuses as it reads it never comes
-        // here or to a recording, and leaves the gesture going.
+        // Any other edit of the author's ends its gesture, refused or not. The log ends the
+        // gesture on its own too, except for a refused apply. An edit the API refuses as it reads
+        // it never comes here or to a recording, and leaves the gesture going.
         if !matches!(edit, Edit::Amend { .. })
             && let Some(author) = self.logs.iter_mut().find(|a| a.name == edit.author())
         {
@@ -155,7 +169,7 @@ impl Authors {
         }
     }
 
-    /// Ends `author`'s gesture, as any edit of theirs but an amend does.
+    /// Ends `author`'s gesture, like any edit of theirs except an amend does.
     #[cfg(feature = "dev")]
     pub(crate) fn seal(&mut self, author: &str) {
         if let Some(author) = self.logs.iter_mut().find(|a| a.name == author) {
@@ -165,16 +179,19 @@ impl Authors {
     }
 
     #[cfg(feature = "dev")]
-    /// Each author's log, in first-edit order: none for a world that replaced the edited one.
+    /// Each author's log, in first-edit order. There are none for a world that replaced the edited
+    /// one.
     pub(crate) fn logs(&self, world: &World) -> impl Iterator<Item = (&str, &Log)> {
         let current = self.world == Some(world.serial());
         let logs = self.logs.iter().filter(move |_| current);
         logs.map(|author| (author.name.as_str(), &author.log))
     }
 
-    /// Copies of the logs, for a copy of their world: their world has serial `from`, and the copy
-    /// `to`. Each copy steps the copy as its log steps their world ([`Log::copied`]), so an undo
-    /// of the copy steps on into edits made before it. None if the logs are another world's.
+    /// Copies of the logs, for a copy of their world.
+    ///
+    /// Their world has serial `from`, and the copy has serial `to`. Each copied log steps the copy
+    /// like its log steps their world ([`Log::copied`]). So an undo of the copy steps on into
+    /// edits made before it. There are none if the logs are another world's.
     #[cfg(feature = "dev")]
     pub(crate) fn copied(&self, from: u64, to: u64) -> Authors {
         if self.world != Some(from) {
@@ -214,7 +231,7 @@ impl Authors {
         &mut self.logs[at]
     }
 
-    /// How many edits the logs hold, done and undone: none if they're another world's.
+    /// How many edits the logs hold, done and undone. None if the logs are another world's.
     pub(crate) fn entries(&self, world: &World) -> usize {
         let current = self.world == Some(world.serial());
         let logs = self.logs.iter().filter(|_| current);
@@ -222,7 +239,7 @@ impl Authors {
             .sum()
     }
 
-    /// Drops every log and what they kept from `world`, if its.
+    /// Drops every log, and what the logs kept from `world` if they are `world`'s.
     pub(crate) fn clear(&mut self, world: &mut World) {
         if self.world == Some(world.serial()) {
             for author in &mut self.logs {
@@ -234,16 +251,18 @@ impl Authors {
 }
 
 /// The edits the game's own Inspectors made since the run last applied them, and what those did.
-/// As a frame starts the run applies them in order, between ticks, as the tool API's
-/// ([`Stack::author`](crate::layer::Stack::author)). The Inspectors read what each did as they
+///
+/// As a frame starts, the run applies them in order, between ticks, like the tool API's edits
+/// ([`Stack::author`](crate::layer::Stack::author)). The Inspectors read what each did when they
 /// next update.
 #[cfg(feature = "dev")]
 #[derive(Default)]
 pub(crate) struct Authored {
     /// Each edit, tagged as its Inspector [drew](Self::draw) it.
     pub(crate) edits: Vec<(u64, Edit)>,
-    /// What each did, by tag, as the frame's start applied it or a lockstep tick did. The next
-    /// frame's start clears it: an Inspector updates in between.
+    /// What each edit did, by tag, as the frame's start or a lockstep tick applied it.
+    ///
+    /// The next frame's start clears it, because an Inspector updates in between.
     pub(crate) done: Vec<(u64, Result<Done>)>,
     /// The tags of the edits a lockstep session applies at a tick to come, by ticket.
     pub(crate) offered: Vec<(crate::net::Ticket, u64)>,
@@ -252,7 +271,7 @@ pub(crate) struct Authored {
 
 #[cfg(feature = "dev")]
 impl Authored {
-    /// A number no earlier call gave: an edit's tag, or a gesture's.
+    /// Returns a number no earlier call gave, for an edit's tag or a gesture's.
     pub(crate) fn draw(&mut self) -> u64 {
         self.drawn += 1;
         self.drawn
@@ -271,7 +290,7 @@ fn made(log: &Log) -> Vec<EntityId> {
 }
 
 impl Edit {
-    /// Its author's name: empty for a renewal, which no author makes.
+    /// Its author's name. It is empty for a renewal, because no author makes one.
     pub(crate) fn author(&self) -> &str {
         match self {
             Self::Apply { author, .. }
@@ -284,10 +303,17 @@ impl Edit {
         }
     }
 
-    /// The edit as a value, which a recording keeps. Variants: `Apply` and `Append` (author,
-    /// operations), `Amend` (author, gesture, operations), `Undo` and `Redo` (author, and
-    /// `force: true` if forced), `Script` and `Scene` (path, text), and `Renew`. Each operation is
-    /// a variant named as its [`Operation`]'s, with entity IDs as text.
+    /// The edit as a value, which a recording keeps.
+    ///
+    /// Variants:
+    ///
+    /// - `Apply` and `Append` (author, operations).
+    /// - `Amend` (author, gesture, operations).
+    /// - `Undo` and `Redo` (author, and `force: true` if forced).
+    /// - `Script` and `Scene` (path, text).
+    /// - `Renew`.
+    ///
+    /// Each operation is a variant named like its [`Operation`]'s, with entity IDs as text.
     pub(crate) fn to_value(&self) -> Value {
         let text = |text: &str| Value::String(text.to_owned());
         let author = |author: &str| ("author".into(), text(author));
@@ -353,8 +379,9 @@ impl Edit {
         }
     }
 
-    /// The edit `value` is, as [`to_value`](Self::to_value) writes it. Fails as
-    /// [`Reflect::from_value`](crate::Reflect::from_value) does, saying where.
+    /// The edit `value` is, as [`to_value`](Self::to_value) writes it.
+    ///
+    /// Fails like [`Reflect::from_value`](crate::Reflect::from_value), saying where.
     pub(crate) fn from_value(value: &Value) -> Result<Self> {
         let (name, fields) = reflect::variant(value)?;
         match name {
@@ -432,8 +459,9 @@ impl Edit {
     }
 }
 
-/// The operations in list `value`, as [`Edit::to_value`] writes them; errors are within
-/// `operations`.
+/// The operations in list `value`, as [`Edit::to_value`] writes them.
+///
+/// Errors are located within `operations`.
 fn operation_list(value: &Value) -> Result<Vec<Operation>> {
     let Value::List(operations) = value else {
         let error = reflect::wrong_kind("List", value);
@@ -698,9 +726,11 @@ mod tests {
         }
     }
 
-    /// An author's sets of one field in one gesture undo whole. Another gesture, or any other edit
-    /// of the author's between them (refused or not), starts another edit. Another author's edits
-    /// of other fields leave the gesture going; one of its field starts another edit too.
+    /// An author's sets of one field in one gesture undo whole.
+    ///
+    /// Another gesture, or any other edit of the author's between them (refused or not), starts
+    /// another edit. Another author's edits of other fields leave the gesture going. Another
+    /// author's edit of the gesture's field starts another edit too.
     #[test]
     fn a_gestures_sets_undo_whole() {
         let (mut world, id) = world();
@@ -753,7 +783,7 @@ mod tests {
         edit(&mut authors, &mut world, amend(3, set(id, 6.0)));
         edit(&mut authors, &mut world, undo());
         assert_eq!(y(&world), 5.0, "another gesture, another edit");
-        // A gesture going on, which the log's own refusal would leave open.
+        // A gesture going on. On its own, the log's refusal would leave this gesture open.
         edit(&mut authors, &mut world, amend(4, set(id, 7.0)));
         let refused = Edit::Apply {
             author: "editor".to_owned(),
@@ -782,8 +812,9 @@ mod tests {
         assert_eq!(error.code(), "reflect.wrong_kind", "{error}");
     }
 
-    /// An amend of several operations reads back as itself; a format 5 recording's amend, with
-    /// one `operation`, reads as an amend of that one.
+    /// An amend of several operations reads back as itself.
+    ///
+    /// A format 5 recording's amend, with one `operation`, reads as an amend of that one operation.
     #[test]
     fn an_amend_of_several_sets_reads_back_and_an_older_one_reads_as_one() {
         let (_, id) = world();
@@ -808,8 +839,9 @@ mod tests {
         assert_eq!(older, amend(3, set(id, 1.0)));
     }
 
-    /// A link reads back with its prefab, as a recording keeps it; one whose prefab isn't one (a
-    /// name no loaded prefab has) is refused.
+    /// A link reads back with its prefab, as a recording keeps it.
+    ///
+    /// A link whose prefab isn't one (a name no loaded prefab has) is refused.
     #[test]
     fn a_link_reads_back_with_its_prefab() {
         let (_, id) = world();
@@ -829,8 +861,9 @@ mod tests {
         assert_eq!(error.code(), "reflect.wrong_kind", "{error}");
     }
 
-    /// An author's undo over another's later set is refused, naming them, until forced; a forced
-    /// undo or redo reads back as itself, and an unforced one is written as before.
+    /// An author's undo over another author's later set is refused, naming them, until forced.
+    ///
+    /// A forced undo or redo reads back as itself. An unforced one is written as before.
     #[test]
     fn an_undo_over_another_authors_set_is_refused_until_forced() {
         let (mut world, id) = world();

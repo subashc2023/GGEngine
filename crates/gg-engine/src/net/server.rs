@@ -1,15 +1,18 @@
 //! A server that owns the world (`--serve`; [Networking](../../../../ARCHITECTURE.md#networking))
-//! and serves it to [`Client`](super::Client)s (`--connect`). It runs ticks in real time on its own
-//! layers' commands and the clients' inputs. A client's inputs apply in tick order, each tick's at
-//! the first tick the server runs that is its tick or later, once the earlier ones have.
+//! and serves it to [`Client`](super::Client)s (`--connect`).
 //!
-//! After every [`STATES`]th tick it sends each client its state: the text of what the client sees,
-//! the world but for the cells near none of its viewers (`World::seen_by`), with its hash. The text
-//! holds what changed since the latest state the client says it has, the rest named as kept, and is
-//! compressed against that state's text ([`states`](super::states)). A thread of the server's
-//! writes it from a copy of the world taken as the tick ends.
+//! The server runs ticks in real time on its own layers' commands and the clients' inputs. A
+//! client's inputs apply in tick order. Each tick's inputs apply at the first tick the server runs
+//! that is their tick or later, once the earlier ticks' inputs have applied.
 //!
-//! A client's stream is lines like [a lockstep session's](super), but for these:
+//! After every [`STATES`]th tick, the server sends each client its state, with its hash. The state
+//! is the text of what the client sees: the world except the cells near none of its viewers
+//! (`World::seen_by`). The text holds what changed since the latest state the client says it has,
+//! and names the rest as kept. The text is compressed against that state's text
+//! ([`states`](super::states)). A thread of the server's writes it from a copy of the world taken
+//! as the tick ends.
+//!
+//! A client's stream is lines like [a lockstep session's](super), except for these:
 //!
 //! ```text
 //! hello\tgg-server 5\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
@@ -23,9 +26,9 @@
 //! joined 1234                                        the client, once it has restored it
 //! ```
 //!
-//! A client's packets, sent at each tick it runs and again a tick's time after the last, carry its
-//! inputs from the first tick the server hasn't said it applied, as many as fit
-//! [`MAX_PACKET_TEXT`], so a lost packet loses none:
+//! A client sends its packets at each tick it runs, and again a tick's time after the last one.
+//! They carry its inputs from the first tick the server hasn't said it applied, as many as fit
+//! [`MAX_PACKET_TEXT`]. So a lost packet loses no inputs:
 //!
 //! ```text
 //! i 1238 1240                                        the latest tick the client has the state
@@ -36,9 +39,10 @@
 //! t 1241
 //! ```
 //!
-//! The server's packets carry the client's state, after every [`STATES`]th tick the states thread
-//! was idle at the end of. Each is a line, then its part of the state's bytes: its text compressed
-//! by zstd, with the whole text of the state it's against as the dictionary:
+//! The server's packets carry the client's state. They go after every [`STATES`]th tick at whose
+//! end the states thread was idle. Each packet is a line, then its part of the state's bytes. The
+//! bytes are the state's text compressed by zstd, with the whole text of the state it's against as
+//! the dictionary:
 //!
 //! ```text
 //! s 1240 1238 1241 2 58183b6352a09a44 fb695ce29daa8479 0 1 34183
@@ -72,38 +76,41 @@ use crate::cells::{Cell, Seen};
 use crate::layer::Commands;
 use crate::recording::text;
 
-/// The hello's first part, the protocol and its version, which a client's must match. A change to
-/// the lines or the packets takes it to the next.
+/// The hello's first part: the protocol and its version.
+///
+/// A client's must match it. A change to the lines or the packets takes it to the next version.
 pub(super) const PROTOCOL: &str = "gg-server 5";
 
-/// How many of the latest ticks the server keeps the world's text after, and a client its states:
-/// half a second. Past it a client's state is sent whole.
+/// How many of the latest ticks the server keeps the world's text after: half a second.
+///
+/// A client keeps its states for as many ticks. Past that, a client's state is sent whole.
 pub(super) const KEPT: usize = 32;
 
 /// The most bytes of a state a packet carries, past its line.
 pub(super) const PART: usize = MAX_PACKET_TEXT - 128;
 
-/// Ticks between the clients' states: two, 32 a second. That takes a client's download to about
-/// half of a state each tick's, as a state holds about as many bytes whichever tick it's against.
-/// Corrections come up to a tick later, and the other players draw further behind
-/// ([`Client`](super::Client)).
+/// Ticks between the clients' states: two, so 32 states a second.
+///
+/// That takes a client's download to about half of a state each tick's, because a state holds about
+/// as many bytes whichever tick it's against. Corrections come up to a tick later,
+/// and the other players draw further behind ([`Client`](super::Client)).
 const STATES: u64 = 2;
 
 pub(crate) struct Server {
     accepted: Accepted,
-    /// Where the server listens, for tests, which listen where the OS picks.
+    /// Where the server listens, for tests. Tests listen where the OS picks.
     #[cfg(test)]
     pub(super) listening: Option<SocketAddr>,
     pub(super) app: &'static str,
-    /// The run's [build name](super::Build::name), which a client's must match.
+    /// The run's [build name](super::Build::name). A client's must match it.
     build: String,
-    /// The layers' names, bottom up, which a client's must match.
+    /// The layers' names, bottom up. A client's must match them.
     layers: String,
     /// What `--link` has the links do, and the state of the random numbers it draws.
     pub(super) conditions: Option<Conditions>,
     pub(super) random: u64,
     clients: Vec<Remote>,
-    /// How many clients have connected: numbers each.
+    /// How many clients have connected. It numbers each client.
     numbered: u64,
     /// The server's own commands for the tick about to run, each with its layer's index.
     ours: Vec<(usize, String)>,
@@ -111,39 +118,47 @@ pub(crate) struct Server {
     buffer: Vec<u8>,
     /// What [`Server::ended`] logs, in its order.
     served: [u64; 8],
-    /// Whether the world couldn't be written as a state, warned of once.
+    /// Whether the world couldn't be written as a state. It is warned of once.
     unsaved: bool,
 }
 
 struct Remote {
-    /// Which client it is among those that connected, as the states thread names it.
+    /// Which client this is among those that connected. The states thread names it by this number.
     number: u64,
     link: Link,
-    /// Whether its hello has been taken. After it the client has a player, unless the server has
-    /// none left, and is owed its world.
+    /// Whether the client's hello has been taken.
+    ///
+    /// After the hello, the client has a player, unless the server has none left. It is also owed
+    /// its world.
     hello: bool,
     player: Option<u8>,
     owed: bool,
-    /// Its inputs come whole, by tick, from `next`, the first tick not applied; and the lines so
-    /// far of a tick's that come on the stream.
+    /// The client's inputs that came whole, by tick, from `next`, the first tick not applied.
+    ///
+    /// `stream` holds the lines so far of a tick's inputs that come on the stream.
     inputs: BTreeMap<u64, Vec<(usize, String)>>,
     next: u64,
     stream: String,
-    /// The latest tick of its inputs come, and how many ticks before the server ran it they came.
+    /// The latest tick of the client's inputs that came, and how many ticks before the server ran
+    /// that tick they came.
     newest: Option<u64>,
     lead: i64,
-    /// The latest tick it has said it has the state after.
+    /// The latest tick the client has said it has the state after.
     have: Option<u64>,
-    /// The cells it saw as its last state was written ([`World::seen_by`]); and each of its latest
-    /// [`KEPT`] states whole, by tick, which its next is against, shared with the clients that saw
-    /// the world alike against the same.
+    /// The cells the client saw as its last state was written ([`World::seen_by`]).
+    ///
+    /// `texts` holds each of the client's latest [`KEPT`] states whole, by tick. The client's next
+    /// state is against one of them. Each is shared with the clients that saw the world alike
+    /// against the same state.
     cells: BTreeSet<Cell>,
     texts: BTreeMap<u64, Arc<Base>>,
 }
 
 impl Server {
     /// Starts taking clients of app `app`, [build](super::Build::name) `build` and `layers`
-    /// (bottom up), where `at` says ([`listen`]), given the session's `code`.
+    /// (bottom up).
+    ///
+    /// It listens where `at` says ([`listen`]), given the session's `code`.
     ///
     /// Fails with `net.start` if it can't listen at its address or start the states thread.
     pub(crate) fn start(
@@ -178,12 +193,16 @@ impl Server {
         })
     }
 
-    /// Between ticks, as a frame starts, `next` being the next tick to run. First sends the states
-    /// the states thread has written since. Then takes the connections whose handshakes held,
-    /// refusing the rest, and the lines and packets each link has, as `--link` holds them. Refuses
-    /// a hello of another protocol, app, engine, build or layers, and gives one taken the least
-    /// player no other client has. Returns whether a client is owed its world. Logs a client lost:
-    /// its connection closed, nothing came from it for [`LOST`](super::LOST), or no hello within
+    /// Runs between ticks, as a frame starts; `next` is the next tick to run.
+    ///
+    /// - First sends the states the states thread has written since.
+    /// - Takes the connections whose handshakes held, and refuses the rest.
+    /// - Takes the lines and packets each link has, as `--link` holds them.
+    /// - Refuses a hello of another protocol, app, engine, build or layers. Gives a client whose
+    ///   hello it took the least player no other client has.
+    ///
+    /// Returns whether a client is owed its world. Logs a client lost when its connection closed,
+    /// nothing came from it for [`LOST`](super::LOST), or no hello came within
     /// [`HELLO`](super::HELLO).
     pub(crate) fn turn(&mut self, next: u64) -> Turn {
         self.send_written(None);
@@ -282,10 +301,12 @@ impl Server {
         }
     }
 
-    /// Between ticks, `next` being the next to run: sends each client owed its world what `write`
-    /// gives of `world`, a snapshot file's text of what the client sees ([`World::seen_by`]), with
-    /// its player and where the server's packets come from. Its inputs are then needed from `next`
-    /// on. A client whose world `write` doesn't give stays owed it.
+    /// Sends each client owed its world what `write` gives of `world`; runs between ticks.
+    ///
+    /// `next` is the next tick to run. `write` gives a snapshot file's text of what the client sees
+    /// ([`World::seen_by`]). The client also gets its player and where the server's packets come
+    /// from. The client's inputs are then needed from `next` on. A client whose world `write`
+    /// doesn't give stays owed it.
     pub(crate) fn send_world(
         &mut self,
         world: &World,
@@ -316,7 +337,8 @@ impl Server {
                     info!(player, tick = next, "Sent a client the world");
                     self.served[0] += 1;
                 }
-                // Lost at the next turn: the link's stopped writing thread closed the connection.
+                // The client is lost at the next turn, because the link's stopped writing thread
+                // closed the connection.
                 Err(error) => {
                     warn!(
                         code = "net.link",
@@ -327,7 +349,7 @@ impl Server {
         }
     }
 
-    /// As a tick starts: empties each layer's queue into the server's own commands for the tick.
+    /// Empties each layer's queue into the server's own commands for the tick, as the tick starts.
     pub(crate) fn start_tick<'q>(
         &mut self,
         queues: impl Iterator<Item = (usize, &'q mut dyn Commands)>,
@@ -343,9 +365,11 @@ impl Server {
         }
     }
 
-    /// What tick `tick` runs on: the server's own commands, then each joined client's, by player:
-    /// its inputs that have come, from the first not applied, tick by tick until one hasn't. So
-    /// they apply in order, those that came late at the first tick after theirs, which are counted.
+    /// What tick `tick` runs on: the server's own commands, then each joined client's, by player.
+    ///
+    /// A client's commands are its inputs that have come, from the first tick not applied, tick by
+    /// tick until a tick's inputs haven't come. So they apply in order. Inputs that came late apply
+    /// at the first tick after theirs, and are counted.
     pub(crate) fn inputs(&mut self, tick: u64) -> Merged {
         let mut merged = Merged {
             commands: Queued::of(mem::take(&mut self.ours), None, false).collect(),
@@ -371,14 +395,18 @@ impl Server {
         merged
     }
 
-    /// Once tick `tick` has run, leaving `world`: sends the states the states thread has written
-    /// since. At every [`STATES`]th tick, if the thread is idle, gives it a copy of the world to
-    /// write each joined client's state ([`states`](super::states)): against the latest state the
-    /// client has said it has, if the server still keeps it, else whole, with the first tick of its
-    /// inputs not applied and how early its latest came. If it isn't idle the tick sends no states,
-    /// and each client's next is against its latest, as ever. Then moves the world's change tick
-    /// on, as a run that draws does as each tick starts, so what changes after, between ticks too,
-    /// is marked as changed since the tick.
+    /// Runs once tick `tick` has run, leaving `world`.
+    ///
+    /// - Sends the states the states thread has written since.
+    /// - At every [`STATES`]th tick, if the thread is idle, gives it a copy of the world. The
+    ///   thread writes each joined client's state from it ([`states`](super::states)).
+    /// - Moves the world's change tick on, like a run that draws does as each tick starts. So what
+    ///   changes after, between ticks too, is marked as changed since the tick.
+    ///
+    /// A client's state is against the latest state the client has said it has, if the server
+    /// still keeps that state. Otherwise the state is whole. It carries the first tick of the
+    /// client's inputs not applied, and how early its latest inputs came. If the thread isn't idle,
+    /// the tick sends no states, and each client's next state is against its latest, as always.
     pub(crate) fn end_tick(&mut self, tick: u64, world: &mut World) {
         self.send_written(None);
         let joined = |client: &&Remote| client.link.joined && client.player.is_some();
@@ -403,15 +431,17 @@ impl Server {
         world.advance();
     }
 
-    /// Between frames, until `until`: sends the states as the thread writes them.
+    /// Sends the states as the thread writes them, between frames, until `until`.
     pub(crate) fn wait(&mut self, until: Instant) {
         self.send_written(Some(until));
         std::thread::sleep(until.saturating_duration_since(Instant::now()));
     }
 
-    /// Sends each client its state the thread has written, waiting for it until `until` (`None`:
-    /// not at all), and keeps it whole for the client's next state to be against. Warns once if the
-    /// world can't be written as a state (`net.link` and the codes `World::save_seen` fails with).
+    /// Sends each client the state the thread has written for it.
+    ///
+    /// It waits for the states until `until`, or not at all for `None`. It keeps each state whole,
+    /// for the client's next state to be against. Warns once if the world can't be written as a
+    /// state (`net.link` and the codes `World::save_seen` fails with).
     fn send_written(&mut self, until: Option<Instant>) {
         let Some((tick, written)) = self.states.take(until) else {
             return;
@@ -439,7 +469,7 @@ impl Server {
             state,
         } in written
         {
-            // It may have been lost since.
+            // The client may have been lost since.
             let Some(client) = self
                 .clients
                 .iter_mut()
@@ -489,10 +519,15 @@ impl Server {
         }
     }
 
-    /// Logs, as the run ends, each client's link ([`Link::ended`]) and what the server sent
-    /// (`net.served`): worlds, states and their bytes; ticks that sent none, as the states thread
-    /// was still writing; tables the states wrote, and kept as the client's base had them; and
-    /// ticks of the clients' inputs that came late, applying after their tick, and the most after.
+    /// Logs, as the run ends, each client's link ([`Link::ended`]) and what the server sent.
+    ///
+    /// What the server sent is logged as `net.served`:
+    ///
+    /// - worlds, states and their bytes;
+    /// - ticks that sent no states, because the states thread was still writing;
+    /// - tables the states wrote, and tables kept because the client's base had them;
+    /// - ticks of the clients' inputs that came late and applied after their tick, and the most
+    ///   ticks after.
     pub(crate) fn ended(&self) {
         for client in &self.clients {
             client.ended();
@@ -536,10 +571,13 @@ impl Remote {
         self.link.ended(&whose);
     }
 
-    /// Takes `line` from the client: its hello (the protocol, app, engine, build and layers must
-    /// be `ours`), that it joined, or a line of a tick's inputs; `next` is the next tick to run.
-    /// Fails with `None` for a hello refused, which it logs, and with why for any other line, for a
-    /// tick's lines past [`MAX_LINE`] bytes together, and for inputs past [`AHEAD`].
+    /// Takes `line` from the client; `next` is the next tick to run.
+    ///
+    /// The line is the client's hello, a line saying it joined, or a line of a tick's inputs. A
+    /// hello's protocol, app, engine, build and layers must be `ours`.
+    ///
+    /// Fails with `None` for a hello refused, and logs the refusal. Fails with why for any other
+    /// line, for a tick's lines past [`MAX_LINE`] bytes together, and for inputs past [`AHEAD`].
     fn read(
         &mut self,
         line: &str,
@@ -548,7 +586,7 @@ impl Remote {
     ) -> std::result::Result<(), Option<String>> {
         let (kind, rest) = line.split_once([' ', '\t']).unwrap_or((line, ""));
         match kind {
-            // The client's writing thread, saying it's there.
+            // The client's writing thread says it's there.
             "k" => Ok(()),
             "at" => self.link.at(rest).map_err(Some),
             "hello" if !self.hello => match port_of(line, ours, "the server") {
@@ -604,10 +642,14 @@ impl Remote {
         }
     }
 
-    /// Takes `packet` from the client once it has joined, `next` being the next tick to run: the
-    /// latest state it has, and its inputs that haven't come. The ticks before the first it holds
-    /// that the server hasn't applied had none, as before the tick it went on from once its world
-    /// came. `None` for a packet that isn't one or holds inputs past [`AHEAD`], those before taken.
+    /// Takes `packet` from the client once it has joined; `next` is the next tick to run.
+    ///
+    /// The packet holds the latest state the client has, and its inputs that haven't come. The
+    /// ticks the server hasn't applied before the first tick the packet holds had no inputs. Those
+    /// ticks are like the ticks before the one the client went on from once its world came.
+    ///
+    /// Returns `None` for a packet that isn't one, or that holds inputs past [`AHEAD`]. The inputs
+    /// before those are still taken.
     fn read_packet(&mut self, packet: &[u8], next: u64) -> Option<()> {
         let mut lines = std::str::from_utf8(packet).ok()?.lines();
         let (have, first) = lines.next()?.strip_prefix("i ")?.split_once(' ')?;
@@ -766,9 +808,10 @@ mod tests {
         }
     }
 
-    /// A client's inputs stay within a second of ticks past the server's next, and a tick's stream
-    /// lines within a line's bytes: a client is lost at inputs past them (ticks however far on, a
-    /// tick's lines without end, a tick no run reaches).
+    /// A client's inputs stay within a second of ticks past the server's next tick.
+    ///
+    /// A tick's stream lines also stay within a line's bytes. A client is lost at inputs past
+    /// those limits: ticks however far on, a tick's lines without end, or a tick no run reaches.
     #[test]
     fn a_client_s_inputs_are_kept_to_a_second_and_a_line() {
         let _real_time = crate::testing::real_time();
@@ -815,8 +858,9 @@ mod tests {
         assert!(client.read(&half, ours, next).is_err());
     }
 
-    /// The server counts a client's inputs that apply after their tick, and the most ticks after;
-    /// those applied at their tick aren't late.
+    /// The server counts a client's inputs that apply after their tick, and the most ticks after.
+    ///
+    /// Inputs applied at their tick aren't late.
     #[test]
     fn a_server_counts_the_inputs_that_came_late() {
         let _real_time = crate::testing::real_time();
@@ -841,7 +885,8 @@ mod tests {
             cells: BTreeSet::new(),
             texts: BTreeMap::new(),
         });
-        // Ticks 10 and 11's inputs at tick 12, 2 and 1 ticks late; 12's and 13's at theirs.
+        // Ticks 10 and 11's inputs apply at tick 12, 2 and 1 ticks late. 12's and 13's apply at
+        // their own ticks.
         for tick in 12..14 {
             server.inputs(tick);
         }
@@ -849,11 +894,13 @@ mod tests {
         assert!(server.clients[0].inputs.is_empty());
     }
 
-    /// A server and three clients over a link that slows. Each client predicts its own player
-    /// exactly, though the server applies its commands late; each command applies once, though they
-    /// come late, lost and out of order; its ticks go ahead as the link slows, so inputs come in
-    /// time again. Each, corrected toward the server's states, comes to the server's world without
-    /// a desync, bad command, bad state or client lost.
+    /// A server and three clients play over a link that slows.
+    ///
+    /// - Each client predicts its own player exactly, though the server applies its commands late.
+    /// - Each command applies once, though commands come late, lost and out of order.
+    /// - A client's ticks go ahead as the link slows, so inputs come in time again.
+    /// - Each client, corrected toward the server's states, comes to the server's world. There is
+    ///   no desync, bad command, bad state or client lost.
     #[test]
     fn clients_predict_their_own_player_and_correct_toward_the_server_s_world() {
         let _real_time = crate::testing::real_time();
@@ -888,7 +935,7 @@ mod tests {
         assert_eq!(players, [0, 1, 2]);
         assert!(clients.iter().all(|client| client.cx.networked()));
 
-        // Its own command runs at its next tick, before the server has it.
+        // A client's own command runs at its next tick, before the server has the command.
         let first = clients
             .iter()
             .position(|client| client.cx.player() == Some(0));
@@ -938,7 +985,8 @@ mod tests {
                     _ => {}
                 }
                 client.turn();
-                // Once its ticks took all it queued, its own player's points are all it queued.
+                // Once the client's ticks took all it queued, its own player's points are all it
+                // queued.
                 let mine = client.cx.player().map(usize::from).filter(|&mine| mine < 2);
                 let taken = client
                     .stack
@@ -963,8 +1011,9 @@ mod tests {
             let [corrections, ..] = client.client().corrected;
             assert!(corrections > 1, "corrected {corrections} times");
         }
-        // Ticks go ahead again until inputs come `LEAD` ticks before theirs run (at real time's
-        // pace, 2 or 3 late); longer where turns come late, as on a loaded runner.
+        // Ticks go ahead again until inputs come `LEAD` ticks before their ticks run. At real
+        // time's pace that is 2 or 3 late, and longer where turns come late, like on a loaded
+        // runner.
         until(&mut server, &mut clients, |_, clients| {
             let near = |client: &mut Node| (client.client().lead - LEAD as f64).abs() < 1.0;
             clients.iter_mut().all(near)
@@ -978,8 +1027,11 @@ mod tests {
     }
 
     /// A client whose world comes a second after the server wrote it starts behind and catches up
-    /// at once: within 2.5 s of joining begins a second in which none of its inputs come more than
-    /// a few ticks late. Catching up at its pace, none would for some 3.5 s.
+    /// at once.
+    ///
+    /// Within 2.5 s of joining, a second begins in which none of its inputs come more than a few
+    /// ticks late. Catching up at its own pace, its inputs would come later than that for some
+    /// 3.5 s.
     #[test]
     fn a_client_that_starts_behind_catches_up_at_once() {
         let _real_time = crate::testing::real_time();
@@ -991,7 +1043,7 @@ mod tests {
         };
         let connect = Net::Connect(crate::args::Toward::Address(address));
         let mut clients = [Node::new(&connect, Context::seeded(2))];
-        // 150 ms each way: some 20 ticks there and back.
+        // 150 ms each way, so some 20 ticks there and back.
         let link = Conditions {
             latency: Duration::from_millis(150),
             ..SLOW
@@ -1010,7 +1062,7 @@ mod tests {
         until(&mut server, &mut clients, |server, _| {
             served(server)[0] == 1
         });
-        // The world held a second before the client takes it.
+        // The world is held a second before the client takes it.
         let held = Instant::now();
         while held.elapsed() < Duration::from_secs(1) {
             server.turn();
@@ -1018,8 +1070,9 @@ mod tests {
         }
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
         let joined = Instant::now();
-        // Jitter and lost packets make inputs 2 ticks late at most; a stall, as on a loaded
-        // runner, more, restarting the second. Caught up at its pace: more than `LATE` for 3.5 s.
+        // Jitter and lost packets make inputs 2 ticks late at most. A stall, like on a loaded
+        // runner, makes them later and restarts the second. Caught up at the client's own pace,
+        // inputs would be more than `LATE` late for 3.5 s.
         let (mut last, mut late, mut most_late) = (joined, 0, 0);
         let within = Duration::from_millis(2500);
         until(&mut server, &mut clients, |server, _| {
@@ -1038,9 +1091,10 @@ mod tests {
         );
     }
 
-    /// A server registered at a relay alone and two clients given the relay and the code meet there
-    /// and play: each client's command applies everywhere, and the packets go through the relay
-    /// until each link goes direct.
+    /// A server registered only at a relay meets two clients there and plays.
+    ///
+    /// The clients are given the relay and the code. Each client's command applies everywhere. The
+    /// packets go through the relay until each link goes direct.
     #[test]
     fn a_server_and_its_clients_meet_through_a_relay() {
         let _real_time = crate::testing::real_time();
@@ -1079,8 +1133,8 @@ mod tests {
                     .all(|client| client.cx.world().hash() == hash)
         });
         assert!(relay.forwarded() > 0);
-        // Each link's packets go direct (the server's two and each client's): no router stands on
-        // the loopback.
+        // Each link's packets go direct (the server's two and each client's), because no router
+        // stands on the loopback.
         let mut direct = 0;
         until(&mut server, &mut clients, |_, _| {
             direct += logged
@@ -1094,8 +1148,10 @@ mod tests {
         relay.stop();
     }
 
-    /// A client's command naming another client's player is refused, by the server and by the
-    /// client as it predicts it; its command for its own player applies.
+    /// A client's command naming another client's player is refused.
+    ///
+    /// The server refuses it, and so does the client as it predicts it. The client's command for
+    /// its own player applies.
     #[test]
     fn a_client_s_command_for_another_s_player_is_refused() {
         let _real_time = crate::testing::real_time();
@@ -1145,9 +1201,10 @@ mod tests {
         assert!(!codes.iter().any(|code| code == "net.lost"), "{codes:?}");
     }
 
-    /// A client given another code than the server's is refused in its handshake, by the server and
-    /// by itself, and tries again only after [`REFUSED`](super::super::REFUSED); a client given the
-    /// server's joins.
+    /// A client given a code other than the server's is refused in its handshake.
+    ///
+    /// Both the server and the client itself refuse. The client tries again only after
+    /// [`REFUSED`](super::super::REFUSED). A client given the server's code joins.
     #[test]
     fn a_client_given_another_code_is_refused() {
         let _real_time = crate::testing::real_time();
@@ -1160,7 +1217,7 @@ mod tests {
             Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
             _ => panic!("a server"),
         };
-        // The server's app and layers: only the code differs.
+        // The server's app and layers, so only the code differs.
         let (other, layers) = ("0000-0000-0000-0000".parse(), server.stack.names().to_vec());
         let other = other.expect("a code");
         let toward = crate::args::Toward::Address(address.clone());
@@ -1174,7 +1231,7 @@ mod tests {
             refused += codes.filter(|code| code == "net.refused").count();
             thread::sleep(Duration::from_millis(1));
         }
-        // Each side's.
+        // One refusal from each side.
         assert_eq!(refused, 2);
         let mut clients = [Node::new(
             &Net::Connect(crate::args::Toward::Address(address)),
@@ -1190,9 +1247,11 @@ mod tests {
         x: f32,
     }
 
-    /// The cells [`project`](crate::cells::tests::project) makes, 10 units on a side, with a
-    /// viewer of radius 10 for each of players 0 and 1, at x 5 and 35, moved by commands. Cell 0's
-    /// entity, if it's in, moves a unit up, so cell 0 keeps it as it goes out.
+    /// The cells [`project`](crate::cells::tests::project) makes, 10 units on a side, with a viewer
+    /// for each of players 0 and 1.
+    ///
+    /// The viewers have radius 10, start at x 5 and 35, and are moved by commands. With each move,
+    /// cell 0's entity, if it's in, moves a unit up, so cell 0 keeps it as it goes out.
     #[derive(Default)]
     struct Players(Vec<Move>);
 
@@ -1235,9 +1294,11 @@ mod tests {
     }
 
     /// A server brings cells in and out around its clients' viewers and sends each client only what
-    /// it sees, with its cells' state; what the cells out keep stays on the server. Each client
-    /// hashes as the server's view for it, though its own ticks bring no cell in. A client joining
-    /// late has no cell's entities or file while it has no viewer.
+    /// it sees.
+    ///
+    /// Each client also gets its cells' state. What the cells that are out keep stays on the
+    /// server. Each client hashes like the server's view for it, though its own ticks bring no cell
+    /// in. A client joining late has no cell's entities or file while it has no viewer.
     #[test]
     fn a_server_s_clients_get_their_own_cells() {
         use crate::cells::CellState;
@@ -1270,7 +1331,7 @@ mod tests {
         });
         clients.sort_by_key(|client| client.cx.player());
         assert_eq!(clients[1].cx.player(), Some(1));
-        // Whether each client holds the cells it sees, hashing as the server's view for it.
+        // Whether each client holds the cells it sees, and hashes like the server's view for it.
         let viewing = |server: &Node, clients: &[Node], cells: &[&[i32]]| {
             let world = server.cx.world();
             clients.iter().zip(cells).all(|(client, &cells)| {
@@ -1281,9 +1342,9 @@ mod tests {
                 xs(theirs) == cells && theirs.hash() == world.hash_seen(Some(&seen))
             })
         };
-        // Each step's move, the server's cells in, and the cells players 0 and 1 see. Player 1's
-        // viewer, at x 35, keeps cell 1 in on the server (within its radius and half a cell) but
-        // doesn't see it; player 0's, at x 24, still sees cell 0.
+        // Each step holds its move, the server's cells in, and the cells players 0 and 1 see.
+        // Player 1's viewer, at x 35, keeps cell 1 in on the server (within its radius and half a
+        // cell) but doesn't see it. Player 0's viewer, at x 24, still sees cell 0.
         type Step = (Option<Move>, &'static [i32], [&'static [i32]; 2]);
         let walk: [Step; 4] = [
             (None, &[0, 1, 2, 3], [&[0, 1], &[2, 3]]),
@@ -1358,7 +1419,9 @@ mod tests {
         );
     }
 
-    /// A resource that saves once its lock is free, waiting while the test holds it, at most 5 s.
+    /// A resource that saves once its lock is free.
+    ///
+    /// It waits while the test holds the lock, for at most 5 s.
     #[derive(Clone, Default)]
     struct Gate(Arc<std::sync::Mutex<()>>);
 
@@ -1400,9 +1463,11 @@ mod tests {
         }
     }
 
-    /// The states thread: while it waits, ticks send no states, and count them; once done, states
-    /// go on after every [`STATES`]th tick, each against the latest the client has, without a
-    /// desync or bad state.
+    /// States are written on a thread of the server's own.
+    ///
+    /// While the thread waits, ticks send no states, and the server counts those ticks. Once the
+    /// thread is done, states go on after every [`STATES`]th tick. Each is against the latest
+    /// state the client has, without a desync or bad state.
     #[test]
     fn states_are_written_on_a_thread_of_the_server_s_own() {
         let _real_time = crate::testing::real_time();
@@ -1434,8 +1499,8 @@ mod tests {
             server.stepper.ticks >= ticks + 16
         });
         let [_, held_sent, _, held_skipped, ..] = served(&mut server);
-        // At most the states of the tick the thread was given; the 8 or so of 16 ticks that would
-        // have sent states are skipped.
+        // At most the states of the tick the thread was given are sent. The 8 or so of 16 ticks
+        // that would have sent states are skipped.
         assert!(held_sent <= sent + 1, "sent {held_sent} for {sent}");
         assert!(
             held_skipped >= skipped + 7,
@@ -1451,7 +1516,7 @@ mod tests {
             kept > 0 && written > 0,
             "wrote {written} tables, kept {kept}"
         );
-        // States after every second tick alone.
+        // States come only after every second tick.
         let sent: Vec<u64> = match server.stack.session_mut() {
             Some(Session::Server(server)) => server.clients[0].texts.keys().copied().collect(),
             _ => panic!("a server"),
@@ -1476,9 +1541,11 @@ mod tests {
         z: f32,
     }
 
-    /// A networked 3D world: on a floor, two foxes their players' [`Walk`]s walk and a third
-    /// steered over the navmesh, all pushing a ball. A state machine plays each skinned model,
-    /// standing, or walking blended with running by speed. An emitter bursts every half second.
+    /// A networked 3D world of three foxes pushing a ball on a floor.
+    ///
+    /// Two foxes walk by their players' [`Walk`]s, and a third is steered over the navmesh. A state
+    /// machine plays each skinned model: standing, or walking blended with running by speed. An
+    /// emitter bursts every half second.
     struct Arena {
         root: PathBuf,
         fox: Option<Model>,
@@ -1490,7 +1557,8 @@ mod tests {
     type Hashes = Rc<RefCell<BTreeMap<u64, WorldHash>>>;
 
     impl Arena {
-        /// An arena of the Fox's files in `root` ([`fox_files`]), keeping its hashes in `hashes`.
+        /// Makes an arena of the Fox's files in `root` ([`fox_files`]) that keeps its hashes in
+        /// `hashes`.
         fn new(root: &Path, hashes: Hashes) -> Self {
             let (root, fox, walks) = (root.to_owned(), None, Vec::new());
             Self {
@@ -1551,7 +1619,7 @@ mod tests {
                     };
                     world.insert(body, agent)
                 };
-                // The model's units centimeters, its feet at the capsule's foot.
+                // The model's units are centimeters, and its feet go at the capsule's foot.
                 let feet = Transform {
                     translation: DVec3::new(0.0, -0.5, 0.0),
                     scale: Vec3::splat(0.02),
@@ -1610,7 +1678,7 @@ mod tests {
         }
     }
 
-    /// A fox's state machine: Survey standing, Walk blended with Run by `speed`.
+    /// A fox's state machine: Survey while standing, and Walk blended with Run by `speed`.
     fn fox_states() -> AnimationStates {
         let state = |name: &str, motion| AnimationState {
             name: name.to_owned(),
@@ -1682,8 +1750,10 @@ mod tests {
         queue.push(&walk.to_value()).expect("the arena takes walks");
     }
 
-    /// An [`Arena`]'s ticks, each run again on a copy of the world (a SyncTest), leave the copy as
-    /// they leave the world, as rollback needs, while its foxes walk and push the ball.
+    /// An [`Arena`]'s ticks, each run again on a copy of the world (a SyncTest), leave the copy
+    /// like the world.
+    ///
+    /// Rollback needs this. It holds while the foxes walk and push the ball.
     #[test]
     fn a_3d_world_s_ticks_run_again_alike_as_a_sync_test() {
         let _alone = crate::testing::alone();
@@ -1694,7 +1764,7 @@ mod tests {
         stack.sync_test();
         stack.attach(&mut cx).expect("loaded");
         let (ball, agent) = (ball_at(cx.world()), Vec3::new(-3.0, 0.5, -3.0));
-        // Player 0's fox walks into the ball, player 1's about, and both stand from tick 120.
+        // Player 0's fox walks into the ball, player 1's walks about, and both stand from tick 120.
         let walks = [(0, 0, 0.0, 3.0), (1, 1, -2.0, 1.0), (60, 1, 2.0, 1.0)];
         let stand = [(120, 0, 0.0, 0.0), (120, 1, 0.0, 0.0)];
         let mut moved = [false; 3];
@@ -1729,11 +1799,13 @@ mod tests {
         assert!(!stack.failed());
     }
 
-    /// A server's [`Arena`] and two clients over a slow link: each walks its fox, predicting the
-    /// other's and correcting toward the server's states. Once both foxes stand, so predictions are
-    /// right, each client's ticks over two seconds hash as the server's did, though the ball still
-    /// rolls: a 3D world read from a state steps as the server's does, navmesh and all. A debug
-    /// build's client may catch up past some ticks, reading each state whole.
+    /// A server's [`Arena`] and two clients over a slow link come to the same 3D world.
+    ///
+    /// Each client walks its fox, predicts the other's fox, and corrects toward the server's
+    /// states. Once both foxes stand, predictions are right. Then each client's ticks over two
+    /// seconds hash like the server's did, though the ball still rolls. So a 3D world read from a
+    /// state steps like the server's, navmesh and all. A debug build's client may catch up past
+    /// some ticks, reading each state whole.
     #[test]
     fn a_server_s_clients_come_to_its_3d_world() {
         let _alone = crate::testing::alone();
@@ -1757,8 +1829,8 @@ mod tests {
             clients.iter().all(Node::joined)
         });
         let ball = ball_at(server.cx.world());
-        // For 1.5 s player 0's fox walks into the ball and player 1's turns about every quarter
-        // second, which the other client can't predict.
+        // For 1.5 s, player 0's fox walks into the ball and player 1's turns about every quarter
+        // second. The other client can't predict the turns.
         let start = Instant::now();
         let mut next = 0;
         until(&mut server, &mut clients, |_, clients| {
@@ -1792,8 +1864,8 @@ mod tests {
                 .query::<(&Owner, &CharacterController3D)>();
             foxes.all(|(_, fox)| fox.velocity.x == 0.0 && fox.velocity.z == 0.0)
         });
-        // From half a second after both stand on the server, when each client knows it. At least
-        // a quarter of the ticks run; a client on a loaded runner may catch up past many.
+        // Checks from half a second after both stand on the server, when each client knows it. At
+        // least a quarter of the ticks run. A client on a loaded runner may catch up past many.
         let from = server.stepper.ticks + 30;
         let to = from + 120;
         until(&mut server, &mut clients, |server, clients| {

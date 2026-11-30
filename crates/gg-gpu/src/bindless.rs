@@ -1,9 +1,13 @@
-//! The bindless descriptor sets: every texture shaders sample, a fixed set of samplers, and the
-//! levels of the storage images compute shaders write. There is one set per frame in flight, all
-//! of one layout that every pipeline shares. Shaders pick a texture, sampler and storage image by
-//! index and read buffers by device address, so nothing else is ever bound. A frame binds the set
-//! of its slot. A slot's view changes at once in the set of the frame being recorded, and in each
-//! other set as its next frame begins, once the frame that last used it has finished.
+//! The bindless descriptor sets.
+//!
+//! A set holds every texture shaders sample, a fixed set of samplers, and the levels of the
+//! storage images compute shaders write. There is one set per frame in flight. All sets have one
+//! layout, and every pipeline shares it. Shaders pick a texture, sampler and storage image by index
+//! and read buffers by device address, so nothing else is ever bound.
+//!
+//! A frame binds the set of its slot. A slot's view changes at once in the set of the frame being
+//! recorded. It changes in each other set as that set's next frame begins, once the frame that
+//! last used that set has finished.
 
 use std::collections::HashSet;
 use std::iter;
@@ -21,20 +25,24 @@ const SETS: usize = FRAMES_IN_FLIGHT as usize;
 /// How many textures the set holds. A device with descriptor indexing holds at least 500,000.
 pub(crate) const TEXTURES: u32 = 65_536;
 
-/// How many of the set's slots, from the first, are placed: a texture names its slot, as
-/// [`Texture::placed`](crate::Texture::placed) does, so its index is known before it's made.
-/// The other 4,096 are given out wherever one is free.
+/// How many of the set's slots, from the first, are placed.
+///
+/// A texture in a placed slot names its slot, like [`Texture::placed`](crate::Texture::placed)
+/// does, so its index is known before it's made. The other 4,096 slots are given out wherever one
+/// is free.
 pub const PLACED_TEXTURES: u32 = TEXTURES - 4_096;
 
-/// How many storage images the set holds, a mip level each, which compute shaders write and read
-/// by index, in the general layout. A device with descriptor indexing holds at least 500,000.
+/// How many storage images the set holds, a mip level each.
+///
+/// Compute shaders write and read them by index, in the general layout. A device with descriptor
+/// indexing holds at least 500,000.
 pub(crate) const STORAGE_IMAGES: u32 = 4_096;
 
-/// The bytes of push constants every pipeline gets: 128, the most every device allows. Shaders
-/// see them from offset 0, in every stage.
+/// The bytes of push constants every pipeline gets: 128, the most that every device allows.
+/// Shaders see them from offset 0, in every stage.
 pub(crate) const PUSH_CONSTANTS: u32 = 128;
 
-/// A texture's filter and what lies past its edges. Shaders take the sampler from the set by
+/// A texture's filter and what lies past its edges. Shaders find the sampler in the set by
 /// [`Sampler::index`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sampler {
@@ -101,10 +109,11 @@ pub enum Wrap {
 impl Wrap {
     const ALL: [Self; 3] = [Self::Clamp, Self::Repeat, Self::Mirror];
 
-    /// Where shaders find, after every [`Sampler`], the anisotropic sampler that wraps this way.
-    /// It filters linearly within and between mip levels, with up to 16 samples along the way a
-    /// surface recedes, for models' textures; on lavapipe without those samples, as
-    /// `Candidate::anisotropy` in src/device/candidate.rs says. Not for sprites: its samples
+    /// The index of the anisotropic sampler that wraps this way. It comes after every [`Sampler`].
+    ///
+    /// The sampler is for models' textures. It filters linearly within and between mip levels,
+    /// with up to 16 samples along the way a surface recedes. On lavapipe it takes no such samples;
+    /// see `Candidate::anisotropy` in src/device/candidate.rs. It is not for sprites: its samples
     /// spread around the requested point and read past their texels.
     pub fn anisotropic(self) -> u32 {
         Sampler::ALL.len() as u32 + self as u32
@@ -118,9 +127,10 @@ impl Wrap {
         }
     }
 
-    /// Its anisotropic sampler: 16 samples at most, the least `maxSamplerAnisotropy` a device with
-    /// anisotropy may have, which every Vulkan 1.4 device has; without `anisotropy`, linear
-    /// filtering alone.
+    /// The create info of this wrap's anisotropic sampler.
+    ///
+    /// It takes 16 samples at most: the least `maxSamplerAnisotropy` a device with anisotropy may
+    /// have, which every Vulkan 1.4 device has. Without `anisotropy`, it filters only linearly.
     fn anisotropic_info(self, anisotropy: bool) -> vk::SamplerCreateInfo<'static> {
         let address = self.address();
         vk::SamplerCreateInfo::default()
@@ -136,14 +146,15 @@ impl Wrap {
     }
 }
 
-/// Where shaders find the sampler that compares depth, after every [`Sampler`] and [`Wrap`]'s
+/// The index of the sampler that compares depth, after every [`Sampler`] and [`Wrap`]'s
 /// anisotropic ones.
 ///
-/// It's a `SamplerComparisonState` for `SampleCmp`, to sample a shadow map, an image of depth
-/// ([`Graph::depth`](crate::Graph::depth)). Each of the four texels nearest the point is 1 where
-/// the depth compared is as near as the texel's or nearer (depth runs from 1 at the near plane),
-/// else 0, and the four filter linearly, as percentage-closer filtering takes them. Past the edges,
-/// the edge texels. Shaders sample nothing else through it, and nothing but by comparison.
+/// It's a `SamplerComparisonState` for `SampleCmp`, to sample a shadow map: an image of depth
+/// ([`Graph::depth`](crate::Graph::depth)). Each of the four texels nearest the point gives 1 if
+/// the depth compared is as near as the texel's or nearer, else 0. Depth runs from 1 at the near
+/// plane. The four results filter linearly, like percentage-closer filtering takes them. Past the
+/// edges, the sampler gives the edge texels. Shaders sample nothing else through it, and only by
+/// comparison.
 pub const COMPARISON_SAMPLER: u32 = (Sampler::ALL.len() + Wrap::ALL.len()) as u32;
 
 /// How many samplers the set has: every [`Sampler`], [`Wrap`]'s anisotropic ones, then the
@@ -173,8 +184,10 @@ fn sampler_names() -> impl Iterator<Item = String> {
     .chain(iter::once("Comparison sampler".to_owned()))
 }
 
-/// The sets, their layout and pipeline layout, which texture slots are free, and the writes each
-/// set takes as its next frame begins.
+/// The bindless sets and what goes with them.
+///
+/// That is their layout and pipeline layout, which texture slots are free, and the writes each set
+/// takes as its next frame begins.
 pub(crate) struct Bindless {
     samplers: Vec<vk::Sampler>,
     layout: vk::DescriptorSetLayout,
@@ -182,7 +195,7 @@ pub(crate) struct Bindless {
     /// One per frame in flight, in the order of their slots.
     sets: Vec<vk::DescriptorSet>,
     pipeline_layout: vk::PipelineLayout,
-    /// Also held while writing a set, which Vulkan requires one thread at a time to do.
+    /// Also held while writing a set, because Vulkan requires one thread at a time to write one.
     state: Mutex<State>,
 }
 
@@ -192,9 +205,11 @@ struct State {
     rewrites: Rewrites,
 }
 
-/// Which storage image slots are in use: by a level of a storage image, or retired until the GPU
-/// is done with the frames that may write it. Each takes its view in every set at once and keeps
-/// it until freed.
+/// Which storage image slots are in use.
+///
+/// A slot in use holds a level of a storage image, or is retired until the GPU is done with the
+/// frames that may write it. Each slot takes its view in every set at once and keeps the view
+/// until freed.
 struct StorageSlots {
     /// Slots whose views were destroyed, to reuse first.
     free: Vec<u32>,
@@ -222,8 +237,9 @@ impl StorageSlots {
     }
 }
 
-/// The views queued for texture slots in the sets of frames that may still be running, each
-/// written into its set as that set's next frame begins.
+/// The views queued for texture slots in the sets of frames that may still be running.
+///
+/// Each view is written into its set as that set's next frame begins.
 struct Rewrites {
     /// Per set, the slots to write and their views. A slot is in a list at most once, with the
     /// last view queued for it.
@@ -237,10 +253,13 @@ impl Rewrites {
         }
     }
 
-    /// Notes that texture slot `index` took `view` in set `written`, written at once, and queues
-    /// `view` for it in every other set, replacing any view queued before: the last wins. Nothing
-    /// is queued for `written`, the set of the frame being recorded: its list was emptied as that
-    /// frame began, and only the frame being recorded queues.
+    /// Notes that texture slot `index` took `view` in set `written`, and queues `view` in every
+    /// other set.
+    ///
+    /// Set `written` was written at once. In each other set, `view` replaces any view queued
+    /// before for the slot: the last wins. Nothing is queued for `written`, the set of the frame
+    /// being recorded. Its list was emptied as that frame began, and only the frame being recorded
+    /// queues.
     fn queue(&mut self, written: usize, index: u32, view: vk::ImageView) {
         debug_assert!(
             !self.queued[written].iter().any(|&(slot, _)| slot == index),
@@ -257,7 +276,8 @@ impl Rewrites {
         }
     }
 
-    /// Forgets what's queued for slot `index` in every set: it was written into them all.
+    /// Forgets what's queued for slot `index` in every set, because the slot was written into them
+    /// all.
     fn clear(&mut self, index: u32) {
         for queued in &mut self.queued {
             queued.retain(|&(slot, _)| slot != index);
@@ -270,8 +290,8 @@ impl Rewrites {
     }
 }
 
-/// Which texture slots are in use: by a texture, or retired until the GPU is done with the frames
-/// that may sample it.
+/// Which texture slots are in use. A slot in use holds a texture, or is retired until the GPU is
+/// done with the frames that may sample it.
 struct Slots {
     /// The placed slots in use.
     placed: HashSet<u32>,
@@ -290,7 +310,7 @@ impl Slots {
         }
     }
 
-    /// Takes `slot`, a placed one, or with `None` a free unplaced one, for the image `name`.
+    /// Takes a slot for the image `name`: `slot`, a placed one, or with `None` a free unplaced one.
     ///
     /// # Panics
     ///
@@ -335,12 +355,12 @@ impl Slots {
 }
 
 impl Bindless {
-    /// The set; its [`Wrap::anisotropic`] samplers filter anisotropically if `anisotropy`.
+    /// Makes the sets. Their [`Wrap::anisotropic`] samplers filter anisotropically if `anisotropy`.
     ///
     /// # Safety
     ///
-    /// The device must be live, with the bindless features enabled, and outlive the set, which
-    /// it must [`destroy`](Bindless::destroy).
+    /// The device must be live, with the bindless features enabled. It must outlive the set, and
+    /// it must [`destroy`](Bindless::destroy) the set.
     pub(crate) unsafe fn new(device: &ash::Device, anisotropy: bool) -> Result<Self> {
         let mut bindless = Self {
             samplers: Vec::new(),
@@ -357,8 +377,8 @@ impl Bindless {
                 rewrites: Rewrites::new(),
             }),
         };
-        // SAFETY: the caller guarantees the device; on failure, what was made so far is
-        // destroyed, null handles included, which Vulkan allows.
+        // SAFETY: the caller guarantees the device. On failure, what was made so far is
+        // destroyed, null handles included. Vulkan allows destroying null handles.
         let made = unsafe { bindless.make(device, anisotropy) };
         if made.is_err() {
             // SAFETY: as above.
@@ -371,7 +391,7 @@ impl Bindless {
     ///
     /// As for [`Bindless::new`].
     unsafe fn make(&mut self, device: &ash::Device, anisotropy: bool) -> Result<()> {
-        // SAFETY: the caller guarantees the device; every handle is made from live ones, and
+        // SAFETY: the caller guarantees the device. Every handle is made from live ones, and
         // the infos outlive the calls.
         unsafe {
             let infos = (Sampler::ALL.map(Sampler::info).into_iter())
@@ -383,9 +403,10 @@ impl Bindless {
                     .map_err(vk_failed("vkCreateSampler", format_args!("{name:?}")))?;
                 self.samplers.push(sampler);
             }
-            // Textures change while frames using other textures are in flight, and a slot of the
-            // recording frame's set changes while the frame before samples it through the other
-            // set; storage images come and go while frames using others are.
+            // Textures change while frames using other textures are in flight. A slot of the
+            // recording frame's set changes while the frame before samples the slot through the
+            // other set. Storage images come and go while frames using other storage images are in
+            // flight.
             let texture_flags = vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
                 | vk::DescriptorBindingFlags::UPDATE_UNUSED_WHILE_PENDING
                 | vk::DescriptorBindingFlags::PARTIALLY_BOUND;
@@ -458,10 +479,10 @@ impl Bindless {
             self.sets = device
                 .allocate_descriptor_sets(&allocate_info)
                 .map_err(vk_failed("vkAllocateDescriptorSets", "the bindless sets"))?;
-            // Written into each set once, before any pipeline uses it, not made immutable in the
-            // layout: AMD's driver (25.10.30) reads immutable samplers that shaders index
-            // non-uniformly as a sampler of zeros, which filters by the nearest texel and never
-            // leaves a texture's first level.
+            // The samplers are written into each set once, before any pipeline uses it. They are
+            // not made immutable in the layout. AMD's driver (25.10.30) reads immutable samplers
+            // that shaders index non-uniformly as a sampler of zeros. A sampler of zeros filters by
+            // the nearest texel and never leaves a texture's first level.
             let samplers: Vec<_> = (self.samplers.iter())
                 .map(|&sampler| vk::DescriptorImageInfo::default().sampler(sampler))
                 .collect();
@@ -507,7 +528,7 @@ impl Bindless {
     ///
     /// `device` must be the sets'.
     pub(crate) unsafe fn set_names(&self, device: &Device) {
-        // SAFETY: the caller guarantees the objects are the device's, and they live as long as
+        // SAFETY: the caller guarantees the objects are the device's. The objects live as long as
         // the sets.
         unsafe {
             for (&sampler, name) in self.samplers.iter().zip(sampler_names()) {
@@ -527,16 +548,18 @@ impl Bindless {
         self.pipeline_layout
     }
 
-    /// Puts `view`, of the image `name`, in texture slot `slot`, a placed one, or with `None` a
-    /// free unplaced one, and returns its index: [`Bindless::reserve`], then [`Bindless::write`].
+    /// Puts `view`, of the image `name`, in a texture slot and returns the slot's index.
+    ///
+    /// The slot is `slot`, a placed one, or with `None` a free unplaced one. This is
+    /// [`Bindless::reserve`], then [`Bindless::write`].
     ///
     /// # Safety
     ///
-    /// As for [`Bindless::write`], but for the slot, which is free as it's reserved.
+    /// As for [`Bindless::write`], except the slot: the slot is free as it's reserved.
     ///
     /// # Panics
     ///
-    /// As [`Bindless::reserve`] does.
+    /// Like [`Bindless::reserve`].
     pub(crate) unsafe fn add(
         &self,
         device: &ash::Device,
@@ -545,15 +568,17 @@ impl Bindless {
         name: &str,
     ) -> Result<u32> {
         let index = self.reserve(slot, name)?;
-        // SAFETY: the caller guarantees the device and view, and no frame uses the slot, which was
+        // SAFETY: the caller guarantees the device and view. No frame uses the slot, because it was
         // free when it was reserved.
         unsafe { self.write(device, view, index) };
         Ok(index)
     }
 
-    /// Takes texture slot `slot`, a placed one, or with `None` a free unplaced one, for the view
-    /// [`Bindless::write`] puts in it, of the image `name`, and returns its index. A texture
-    /// reserves its slot before making its image, so a refused slot leaks nothing.
+    /// Takes a texture slot for a view of the image `name`, and returns the slot's index.
+    ///
+    /// The slot is `slot`, a placed one, or with `None` a free unplaced one. [`Bindless::write`]
+    /// puts the view in it. A texture reserves its slot before making its image, so a refused slot
+    /// leaks nothing.
     ///
     /// # Panics
     ///
@@ -562,39 +587,44 @@ impl Bindless {
         self.lock().slots.take(slot, name)
     }
 
-    /// Puts `view` in texture slot `index`, which [`Bindless::reserve`] gave, in every set at
-    /// once: for a slot just reserved, which no frame uses.
+    /// Puts `view` in texture slot `index` in every set at once.
+    ///
+    /// [`Bindless::reserve`] gave `index`. This is for a slot just reserved, which no frame uses.
     ///
     /// # Safety
     ///
-    /// `device` must be the sets', and `view` a live view of a sampled image of it, in the
-    /// shader-read-only layout whenever a shader samples it. No submitted frame the GPU may still
-    /// run may use the slot, as the binding's flags allow updating only while unused; a frame
-    /// still recording takes the new view.
+    /// `device` must be the sets'. `view` must be a live view of a sampled image of `device`, in
+    /// the shader-read-only layout whenever a shader samples it. No submitted frame the GPU may
+    /// still run may use the slot, because the binding's flags allow updating only while unused.
+    /// A frame still recording takes the new view.
     pub(crate) unsafe fn write(&self, device: &ash::Device, view: vk::ImageView, index: u32) {
         let mut state = self.lock();
         for set in 0..SETS {
             // SAFETY: the caller guarantees the device and view, and that no submitted frame uses
-            // the slot; the lock is held.
+            // the slot. The lock is held.
             unsafe { write_slot(device, self.sets[set], index, view) };
         }
-        // Nothing queued for the slot before, for a texture that had it, may write over it.
+        // A view queued before for a texture that had the slot must not write over the new view.
         state.rewrites.clear(index);
     }
 
     /// Puts `view` in texture slot `index`, which frames the GPU may still run may sample through
-    /// their sets: at once in the set of slot `recording`, the frame being recorded, and in each
-    /// other set as its next frame begins ([`Bindless::apply`]), once the frame that last used it
-    /// has finished. The view the slot held stays in use until then, so it retires by frames as
-    /// any resource does.
+    /// their sets.
+    ///
+    /// The view goes in at once in the set of slot `recording`, the frame being recorded. It goes
+    /// in each other set as that set's next frame begins ([`Bindless::apply`]), once the frame that
+    /// last used that set has finished. The view the slot held stays in use until then, so it
+    /// retires by frames like any resource.
     ///
     /// # Safety
     ///
-    /// `device` must be the sets', `view` as for [`Bindless::write`], and `recording` the slot of
-    /// the frame being recorded, whose set no submitted frame the GPU may still run uses: the
-    /// frame that last used it has finished. `view` must also live until the frame being
-    /// recorded has finished, as a view that retires by frames does: each other set takes it as
-    /// its next frame begins, having waited only for frames before this one.
+    /// - `device` must be the sets'.
+    /// - `view` must be as for [`Bindless::write`].
+    /// - `recording` must be the slot of the frame being recorded. No submitted frame the GPU may
+    ///   still run uses that slot's set: the frame that last used it has finished.
+    /// - `view` must also live until the frame being recorded has finished, like a view that
+    ///   retires by frames. Each other set takes it as that set's next frame begins, having waited
+    ///   only for frames before this one.
     pub(crate) unsafe fn rewrite(
         &self,
         device: &ash::Device,
@@ -603,43 +633,44 @@ impl Bindless {
         recording: usize,
     ) {
         let mut state = self.lock();
-        // SAFETY: the caller guarantees the device, the view and the set; the lock is held.
+        // SAFETY: the caller guarantees the device, the view and the set. The lock is held.
         unsafe { write_slot(device, self.sets[recording], index, view) };
         state.rewrites.queue(recording, index, view);
     }
 
-    /// Writes into the set of slot `slot` the views [`Bindless::rewrite`] queued for it, as the
-    /// slot's next frame begins.
+    /// Writes the views [`Bindless::rewrite`] queued for the set of slot `slot` into that set. It
+    /// runs as the slot's next frame begins.
     ///
     /// # Safety
     ///
-    /// `device` must be the sets', and no submitted frame the GPU may still run may use the set:
-    /// the frame that last used the slot has finished.
+    /// `device` must be the sets'. No submitted frame the GPU may still run may use the set: the
+    /// frame that last used the slot has finished.
     pub(crate) unsafe fn apply(&self, device: &ash::Device, slot: usize) {
         let mut state = self.lock();
         for (index, view) in state.rewrites.take(slot) {
-            // SAFETY: the caller guarantees the device and the set; the lock is held. The view was
-            // queued by a frame begun since the set's last, on another set, and lives until that
-            // frame has finished, as `rewrite` requires. The frame beginning has waited only for
-            // the set's last, and destroyed only what no later frame may use, so the view is live.
+            // SAFETY: the caller guarantees the device and the set. The lock is held. The view was
+            // queued by a frame begun since the set's last frame, on another set. The view lives
+            // until that frame has finished, as `rewrite` requires. The frame beginning has waited
+            // only for the set's last frame, and destroyed only what no later frame may use. So the
+            // view is live.
             unsafe { write_slot(device, self.sets[slot], index, view) };
         }
     }
 
-    /// Frees a texture slot: once the GPU is done with the frames that may use it, or at once for
-    /// one reserved and never written.
+    /// Frees a texture slot once the GPU is done with the frames that may use the slot, or at
+    /// once for a slot reserved and never written.
     pub(crate) fn remove(&self, index: u32) {
         self.lock().slots.release(index);
     }
 
     /// Puts `view`, of a level of the storage image `name`, in a free storage slot in every set at
-    /// once, and returns its index.
+    /// once, and returns the slot's index.
     ///
     /// # Safety
     ///
-    /// `device` must be the sets', and `view` a live view of one level of a storage image of it,
-    /// in the general layout whenever a shader reads or writes it; no frame uses the slot, which
-    /// is free as it's taken.
+    /// `device` must be the sets'. `view` must be a live view of one level of a storage image of
+    /// `device`, in the general layout whenever a shader reads or writes it. No frame uses the
+    /// slot, because it is free as it's taken.
     pub(crate) unsafe fn add_storage(
         &self,
         device: &ash::Device,
@@ -658,8 +689,8 @@ impl Bindless {
                 .dst_array_element(index)
                 .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                 .image_info(&image_info);
-            // SAFETY: the caller guarantees the device and view, and that no frame uses the slot;
-            // the lock is held.
+            // SAFETY: the caller guarantees the device and view, and that no frame uses the slot.
+            // The lock is held.
             unsafe { device.update_descriptor_sets(&[write], &[]) };
         }
         Ok(index)
@@ -679,8 +710,8 @@ impl Bindless {
     ///
     /// `device` must be the sets', and the GPU must be done with them.
     pub(crate) unsafe fn destroy(&self, device: &ash::Device) {
-        // SAFETY: the caller guarantees it; null handles are allowed, and destroying the pool
-        // frees the sets.
+        // SAFETY: the caller guarantees the device and that the GPU is done. Null handles are
+        // allowed, and destroying the pool frees the sets.
         unsafe {
             device.destroy_pipeline_layout(self.pipeline_layout, None);
             device.destroy_descriptor_pool(self.pool, None);
@@ -696,8 +727,10 @@ impl Bindless {
 ///
 /// # Safety
 ///
-/// `device` must be `set`'s, `view` as for [`Bindless::write`], no submitted frame the GPU may
-/// still run may use the set, and the lock must be held.
+/// - `device` must be `set`'s.
+/// - `view` must be as for [`Bindless::write`].
+/// - No submitted frame the GPU may still run may use the set.
+/// - The lock must be held.
 unsafe fn write_slot(
     device: &ash::Device,
     set: vk::DescriptorSet,
@@ -723,9 +756,11 @@ mod tests {
 
     use super::*;
 
-    /// A view queued for a slot reaches every set but the one written at once, as each set's turn
-    /// comes. A later view queued by the same frame replaces it in the sets not yet reached. One
-    /// queued by the next frame, whose set took the first as it began, is owed to the first
+    /// A view queued for a slot reaches every set except the one written at once, as each set's
+    /// turn comes.
+    ///
+    /// A later view queued by the same frame replaces it in the sets not yet reached. A view
+    /// queued by the next frame, whose set took the first view as it began, is owed to the first
     /// frame's set.
     #[test]
     fn a_rewrite_reaches_each_other_set_in_turn_and_the_last_queued_wins() {
@@ -747,7 +782,7 @@ mod tests {
         assert_eq!(rewrites.take(0).collect::<Vec<_>>(), [(5, view(4))]);
         assert!(rewrites.take(0).next().is_none(), "taken once");
         assert!(rewrites.take(1).next().is_none());
-        // A slot written into every set at once owes no set anything, whatever was queued.
+        // A slot written into every set at once owes no set anything, no matter what was queued.
         rewrites.queue(0, 7, view(4));
         rewrites.queue(1, 8, view(5));
         rewrites.clear(7);

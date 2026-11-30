@@ -13,15 +13,15 @@ use crate::net::Code;
 #[derive(Debug, PartialEq)]
 pub(crate) struct Args {
     pub(crate) headless: bool,
-    /// Offscreen in real time, its view published through the tool API to the tool (such as the
-    /// editor) that started it.
+    /// The run renders offscreen in real time and publishes its view through the tool API to the
+    /// tool that started it, such as the editor.
     pub(crate) embedded: bool,
-    /// The run ends once stdin ends, as when its supervisor (`gg run`) ends.
+    /// The run ends once stdin ends, for example when its supervisor (`gg run`) ends.
     pub(crate) supervised: bool,
     /// A headless run ticks in real time instead of a tick a frame as fast as it can.
     pub(crate) real_time: bool,
     pub(crate) frames: Option<u64>,
-    /// A headless run's frame in pixels, if not 1280 by 720; a docked view takes less.
+    /// A headless run's frame size in pixels, if not 1280 by 720. A docked view takes less.
     pub(crate) size: Option<[u32; 2]>,
     /// The frame captured through RenderDoc, from 1.
     pub(crate) capture: Option<NonZeroU64>,
@@ -32,7 +32,7 @@ pub(crate) struct Args {
     pub(crate) max_fps: Option<NonZeroU32>,
     /// The view's render scale ([`Context::set_render_scale`](crate::Context::set_render_scale)).
     pub(crate) render_scale: f32,
-    /// Threads for the simulation's jobs, the main thread among them.
+    /// Threads for the simulation's jobs, including the main thread.
     pub(crate) threads: NonZeroUsize,
     /// Where the run is recorded: its seed, layers' commands and the world's hash each tick.
     pub(crate) record: Option<PathBuf>,
@@ -40,22 +40,23 @@ pub(crate) struct Args {
     pub(crate) replay: Option<PathBuf>,
     /// Where the replay stops to write the world.
     pub(crate) dump: Option<Dump>,
-    /// Each tick, a replay's too, runs again on a copy of the world from its start.
+    /// Each tick runs again on a copy of the world from the tick's start, in a replay too.
     pub(crate) sync_test: bool,
     /// A development build serves the tool API.
     pub(crate) api: bool,
     /// The snapshot to start from, instead of the world the layers attach.
     pub(crate) restore: Option<PathBuf>,
-    /// Without a snapshot, start stopped, the world as edited, until the tool API's `play`.
+    /// Without a snapshot, the run starts stopped on the world as edited, until the tool API's
+    /// `play`.
     pub(crate) stopped: bool,
-    /// Without a snapshot, start paused at tick 0, until the tool API's `resume`.
+    /// Without a snapshot, the run starts paused at tick 0, until the tool API's `resume`.
     pub(crate) paused: bool,
-    /// The session the run hosts, joins, serves or connects to; a host or server makes a code if
+    /// The session the run hosts, joins, serves or connects to. A host or server makes a code if
     /// not given one.
     pub(crate) net: Option<Net>,
     pub(crate) code: Option<Code>,
     /// The relay for sessions started from the game's UI ([`Context::host`](crate::Context::host)),
-    /// instead of its project's: `--relay` without a session flag.
+    /// instead of its project's relay. It comes from `--relay` without a session flag.
     pub(crate) relay: Option<String>,
     /// Peers predict inputs and roll back on a miss, instead of waiting.
     pub(crate) rollback: bool,
@@ -65,7 +66,8 @@ pub(crate) struct Args {
     pub(crate) mods: Option<PathBuf>,
     /// The package the run reads its asset root's files from.
     pub(crate) package: Option<PathBuf>,
-    /// The debug overlays on as the run starts, by name, in place of those kept: `none` for none.
+    /// The debug overlays on as the run starts, by name. They replace those kept. `none` means
+    /// none.
     pub(crate) overlays: Option<Vec<String>>,
 }
 
@@ -78,8 +80,8 @@ pub(crate) enum Net {
     Connect(Toward),
 }
 
-/// Where a host or server takes joiners or clients from: its listen address, the relay it
-/// registers its room at, or both; one at least.
+/// Where a host or server takes joiners or clients from: its listen address, the relay where it
+/// registers its room, or both. At least one is set.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Listen {
     pub(crate) address: Option<String>,
@@ -87,7 +89,7 @@ pub(crate) struct Listen {
 }
 
 impl Listen {
-    /// Listening at `address` alone.
+    /// Listening only at `address`.
     #[cfg(test)]
     pub(crate) fn at(address: &str) -> Self {
         Self {
@@ -105,9 +107,11 @@ pub(crate) enum Toward {
     Relay(String),
 }
 
-/// What `--link` does to what a peer receives: holds each packet `latency` plus up to `jitter`
-/// (may reorder) and loses `loss` of them, 0 up to 1. The session's stream is held `latency` in
-/// order, losing none, as TCP does.
+/// What `--link` does to what a peer receives.
+///
+/// Each packet is held `latency` plus up to `jitter`, which may reorder packets. A share `loss` of
+/// packets is lost, from 0 up to 1. The session's stream is held `latency` in order and loses
+/// none, like TCP.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Conditions {
     pub(crate) latency: Duration,
@@ -115,7 +119,7 @@ pub(crate) struct Conditions {
     pub(crate) loss: f64,
 }
 
-/// The session flag given, kept until `--relay`, which may follow it, is known.
+/// The session flag given. It's kept until `--relay` is known, because `--relay` may follow it.
 #[derive(Clone, Copy)]
 enum End {
     Host,
@@ -142,7 +146,7 @@ pub(crate) enum Dump {
     Tick(u64),
 }
 
-/// The run flags a replay refuses: it renders, records and serves nothing.
+/// The run flags a replay refuses, because a replay renders, records and serves nothing.
 const NOT_REPLAYED: [&str; 26] = [
     "--record",
     "--restore",
@@ -270,9 +274,10 @@ diverges run again; 2 on bad arguments.
     )
 }
 
-/// Parses the arguments after the program name, or returns `None` for `--help`. A networked run
-/// given no `--code` takes the session's code from `GG_CODE`, which, unlike arguments, other users
-/// can't read in the process list.
+/// Parses the arguments after the program name, or returns `None` for `--help`.
+///
+/// A networked run given no `--code` takes the session's code from `GG_CODE`. Other users can read
+/// arguments in the process list, but they can't read `GG_CODE` there.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Args>> {
     parse_with(args, std::env::var_os(CODE_VAR))
 }
@@ -334,7 +339,7 @@ fn parse_with(
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
             _ => (arg.as_str(), None),
         };
-        // A session flag's address; left out where the next argument is another flag.
+        // A session flag's address. It's left out where the next argument is another flag.
         let address = |value: &mut Option<String>, args: &mut std::iter::Peekable<_>| {
             value.take().or_else(|| {
                 let next = args.peek().and_then(|next: &OsString| next.to_str());
@@ -421,7 +426,8 @@ fn parse_with(
             (End::Connect, None, Some(relay)) => Net::Connect(Toward::Relay(relay)),
         }),
     };
-    // Not echoed in its error either. Read only by a networked run: a single player's ignores it.
+    // The code isn't echoed in its error either. Only a networked run reads it: a single player's
+    // run ignores it.
     if parsed.code.is_none()
         && parsed.net.is_some()
         && let Some(code) = code_var
@@ -442,8 +448,9 @@ fn parse_with(
     Ok(Some(parsed))
 }
 
-/// Takes `flag` into `parsed` if it's one of `--help`'s options, reading its value with
-/// `value_of`. Returns whether it was.
+/// Takes `flag` into `parsed` if `flag` is one of `--help`'s options.
+///
+/// Reads the flag's value with `value_of`. Returns whether `flag` was taken.
 fn option(
     parsed: &mut Args,
     flag: &str,
@@ -528,7 +535,7 @@ fn development(
         "--no-api" => parsed.api = false,
         "--stopped" => parsed.stopped = true,
         "--paused" => parsed.paused = true,
-        // The last wins: `gg run` gives it after the game's own.
+        // The last one wins, because `gg run` gives its own after the game's.
         "--restore" => parsed.restore = Some(value_of(flag)?.into()),
         "--overlays" => {
             let list = value_of(flag)?;
@@ -570,8 +577,8 @@ fn determinism(
     Ok(true)
 }
 
-/// Like `option`, for networking flags but the session flags `parse` takes; `--relay` goes into
-/// `relay`.
+/// Like `option`, for networking flags except the session flags `parse` takes. `--relay` goes
+/// into `relay`.
 fn networking(
     parsed: &mut Args,
     relay: &mut Option<String>,
@@ -591,7 +598,7 @@ fn networking(
             })?);
         }
         "--relay" => *relay = Some(value_of(flag)?),
-        // Not echoed in its error: it's nearly a session's key.
+        // Not echoed in its error, because the code is nearly a session's key.
         "--code" => {
             parsed.code = Some(value_of(flag)?.parse().map_err(|why| {
                 bad(format!(
@@ -605,7 +612,8 @@ fn networking(
     Ok(true)
 }
 
-/// Fails at the first flag another rules out or that lacks one it needs, in the order met.
+/// Fails at the first flag, in the order met, that another flag rules out or that lacks a flag
+/// it needs.
 fn check(parsed: &Args) -> Result<()> {
     if parsed.restore.is_some() && parsed.record.is_some() {
         return Err(bad(
@@ -783,8 +791,9 @@ fn bad(message: String) -> Error {
     Error::new("engine.args", message)
 }
 
-/// Parses `--size`'s `text`, as `320x180`: width and height in pixels, each from 1 to the largest
-/// texture side every device takes.
+/// Parses `--size`'s `text`, such as `320x180`: width and height in pixels.
+///
+/// Each side is from 1 to the largest texture side every device takes.
 fn sides(text: &str) -> Option<[u32; 2]> {
     let (width, height) = text.split_once('x')?;
     let side = |text: &str| {
@@ -795,8 +804,10 @@ fn sides(text: &str) -> Option<[u32; 2]> {
     Some([side(width)?, side(height)?])
 }
 
-/// Parses `--link`'s `text`, as `100,20,5`: whole milliseconds held, up to this many more, and
-/// the percent lost, from 0 to under 100 (100 would lose all).
+/// Parses `--link`'s `text`, such as `100,20,5`.
+///
+/// The parts are whole milliseconds held, up to this many more, and the percent lost. The percent
+/// is from 0 to under 100, because 100 would lose all.
 fn conditions(text: &str) -> Option<Conditions> {
     let mut parts = text.split(',');
     let mut millis = || parts.next()?.parse().ok().map(Duration::from_millis);
@@ -858,7 +869,7 @@ mod tests {
             let args = parse_strs(&["--headless", "--size", size]);
             assert_eq!(args.unwrap().unwrap().size, Some(expected), "{size}");
         }
-        // A CPU each but the render thread's.
+        // One thread per CPU, except the render thread's CPU.
         let cpus = std::thread::available_parallelism().unwrap().get();
         assert_eq!(
             parse_strs(&[]).unwrap().unwrap().threads.get(),
@@ -876,7 +887,7 @@ mod tests {
             let capture = parse_strs(args).unwrap().unwrap().capture;
             assert_eq!(capture, NonZeroU64::new(3), "{args:?}");
         }
-        // A replay takes any thread count: ticks go the same on any.
+        // A replay takes any thread count, because ticks run the same on any count.
         let args = parse_strs(&["--replay", "run.recording", "--threads", "1"]);
         assert_eq!(args.unwrap().unwrap().threads, NonZeroUsize::MIN);
         let args = parse_strs(&["--record=run.recording", "--headless"])
@@ -905,11 +916,12 @@ mod tests {
             Err("engine.args")
         };
         assert_eq!(embedded.map_err(|error| error.code()), expected);
-        // So does a stopped start (only the API plays), also with the snapshot `gg run` gives.
+        // A stopped start needs the API too, because only the API plays. That holds with the
+        // snapshot `gg run` gives as well.
         let stopped = parse_strs(&["--stopped", "--restore", "a.snapshot"]);
         let stopped = stopped.map(|args| args.unwrap().stopped);
         assert_eq!(stopped.map_err(|error| error.code()), expected);
-        // And a paused start (only the API resumes), recorded or not.
+        // A paused start needs the API too, recorded or not, because only the API resumes.
         let paused = parse_strs(&["--paused", "--record", "run.recording"]);
         let paused = paused.map(|args| args.unwrap().paused);
         assert_eq!(paused.map_err(|error| error.code()), expected);
@@ -917,7 +929,7 @@ mod tests {
         let args = parse_strs(&["--restore", "a.snapshot", "--restore=b.snapshot"]);
         let restore = args.unwrap().unwrap().restore;
         assert_eq!(restore, Some(PathBuf::from("b.snapshot")));
-        // `gg run` gives every game `--supervised`, a replay too, which still ends at its end.
+        // `gg run` gives every game `--supervised`, a replay too. A replay still ends at its end.
         assert!(!parse_strs(&[]).unwrap().unwrap().supervised);
         for args in [
             &["--supervised"][..],
@@ -942,8 +954,8 @@ mod tests {
         }
         let host = parse_strs(&["--host", "0.0.0.0:7700", "--code=7KQ2-9XMB-4TZD-P0WH"]);
         assert_eq!(host.unwrap().unwrap().code, Some(code));
-        // A networked run given no `--code` takes `GG_CODE`'s; `--code` wins, and a single
-        // player's run ignores it. A bad one isn't echoed.
+        // A networked run given no `--code` takes `GG_CODE`'s code. `--code` wins, and a single
+        // player's run ignores `GG_CODE`. A bad code isn't echoed.
         let var = |args: &[&str], var: &str| {
             parse_with(args.iter().map(OsString::from), Some(OsString::from(var)))
         };
@@ -1045,8 +1057,10 @@ mod tests {
         }
     }
 
-    /// `--relay` with each session flag: a host or server at the relay alone or with an address
-    /// (left out before another flag); a joiner or client through the relay alone.
+    /// `--relay` with each session flag.
+    ///
+    /// A host or server meets at the relay only, or with an address too. The address is left out
+    /// before another flag. A joiner or client meets only through the relay.
     #[test]
     fn a_session_meets_through_a_relay() {
         let relay = Some("relay.example.com:7800".to_owned());
@@ -1196,7 +1210,7 @@ mod tests {
             &["--serve", "0.0.0.0:7700", "--headless", "--size", "320x180"],
             &["--stopped", "--serve", "0.0.0.0:7700"],
             &["--stopped", "--connect", "127.0.0.1:7700"],
-            // A joiner or client needs the code; only sessions take one; it's 16 symbols.
+            // A joiner or client needs the code. Only sessions take one. A code is 16 symbols.
             &["--join", "127.0.0.1:7700"],
             &["--connect", "127.0.0.1:7700"],
             &["--code", "7KQ2-9XMB-4TZD-P0WH"],

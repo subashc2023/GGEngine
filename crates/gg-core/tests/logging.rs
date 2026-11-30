@@ -1,10 +1,13 @@
-//! Under each filter, `off` among them, a panic reaches the console and the JSON log. Targets alone
-//! keep the default for the rest. A value that isn't a filter keeps the default, warning with
-//! `log.filter`. The events kept in memory are the JSON log's lines. Without the console, nothing
-//! reaches stderr.
+//! Checks logging under several filters.
 //!
-//! Logging and the panic hook are the process's, so the test reruns itself for each filter, as a
-//! run that logs and panics, and reads what it printed and wrote.
+//! - Under each filter, including `off`, a panic reaches the console and the JSON log.
+//! - A value of only targets keeps the default for the other targets.
+//! - A value that isn't a filter keeps the default and warns with `log.filter`.
+//! - The events kept in memory are the JSON log's lines.
+//! - Without the console, nothing reaches stderr.
+//!
+//! Logging and the panic hook belong to the process. So for each filter, the test reruns itself as
+//! a run that logs and panics, then reads what the run printed and wrote.
 
 use std::path::Path;
 use std::process::Command;
@@ -12,7 +15,7 @@ use std::time::Duration;
 
 use tracing::Level;
 
-/// Set in the test's reruns: where they log.
+/// Where the test's reruns log. Only the reruns set it.
 const RUN: &str = "GG_LOGGING_TEST_DIR";
 
 /// Set in a rerun that logs without the console.
@@ -31,7 +34,7 @@ fn main() {
         ("gg_gpu=trace", &EVENTS, false, true),
         ("info,gg_gpu=debug", &EVENTS[..1], false, true),
         ("off", &[], false, true),
-        // `loud` is no level, so the default applies.
+        // `loud` isn't a level, so the default applies.
         ("gg_gpu=loud", &EVENTS[..1], true, true),
         ("gg_gpu=trace", &EVENTS, false, false),
     ];
@@ -100,9 +103,11 @@ fn main() {
     }
 }
 
-/// Checks the panic's line, `panic`: a backtrace, whatever `RUST_BACKTRACE` says, and frames,
-/// innermost first. The first is in the test's executable, which links the panic hook: its file
-/// name and an offset within the file.
+/// Checks the panic's line, `panic`.
+///
+/// The line has a backtrace at any `RUST_BACKTRACE`, and frames, innermost first. The first frame
+/// is in the test's executable, which links the panic hook. That frame gives the
+/// executable's file name and an offset within the file.
 fn check_frames(panic: &str) {
     let field = |name: &str| {
         let rest = panic.split(&format!(r#""{name}":""#)).nth(1)?;

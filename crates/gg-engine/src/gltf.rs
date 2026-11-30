@@ -1,5 +1,7 @@
-//! glTF 2.0 models: reads a `.gltf` or `.glb` file, and the buffers and images it names, into what
-//! its default scene draws. Reading adds nothing anywhere, so a failed read leaves no trace.
+//! glTF 2.0 models: reads a `.gltf` or `.glb` file into what its default scene draws.
+//!
+//! Reading also reads the buffers and images the file names. Reading adds nothing anywhere, so a
+//! failed read leaves no trace.
 
 mod animation;
 mod buffers;
@@ -39,19 +41,21 @@ use crate::package::Files;
 use crate::{Light, Transform};
 
 /// What `read` gives: the default scene's parts, the primitives they draw and the images those
-/// sample. The cooker reads it through [`cook`](crate::cook).
+/// primitives sample. The cooker reads it through [`cook`](crate::cook).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Imported {
     /// The scene's nodes, plus a child per primitive of a mesh with several, in pre-order.
     pub(crate) parts: Vec<Part>,
     /// Each primitive the scene draws, once, in first-reached order.
     pub primitives: Vec<Primitive>,
-    /// Each image a reached material samples, once, in first-reached order. Read as far as its
-    /// header for the loader to decode, unless already decoded (hot reload).
+    /// Each image a reached material samples, once, in first-reached order.
+    ///
+    /// Each image is read only as far as its header, for the loader to decode, unless it's already
+    /// decoded (hot reload).
     pub images: Vec<Image>,
     /// Each skin a part's node names, once, in first-reached order.
     pub(crate) skins: Vec<Skin>,
-    /// Each animation in the file's order, its channels of nodes in the scene.
+    /// Each animation in the file's order, with its channels of nodes in the scene.
     pub(crate) clips: Vec<Clip>,
     /// What the engine ignores, for an info event: "1 camera", "extension KHR_texture_transform".
     pub(crate) ignored: Vec<String>,
@@ -61,7 +65,7 @@ impl Imported {
     /// Decodes its images like [`Image::decoded`], for model `name` at `path`. Hot reload and the
     /// cooker need them decoded.
     ///
-    /// Fails with `engine.bad_model`, naming the image, for one that doesn't decode.
+    /// Fails with `engine.bad_model`, naming the image, for an image that doesn't decode.
     pub(crate) fn decode_images(&mut self, name: &str, path: &Path) -> Result<()> {
         let images = mem::take(&mut self.images).into_iter().enumerate();
         let decoded = images.map(|(i, image)| {
@@ -79,12 +83,12 @@ impl Imported {
 /// A node of the scene, or a primitive of a node's mesh: what an entity holds.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Part {
-    /// Its node's name if not empty (see [`World::name`](crate::World::name)); None for a
+    /// Its node's name if not empty (see [`World::name`](crate::World::name)). None for a
     /// primitive's part.
     pub(crate) name: Option<Arc<str>>,
-    /// In its parent's space, or the model's if it has none.
+    /// Its transform in its parent's space, or the model's if it has no parent.
     pub(crate) transform: Transform,
-    /// Its parent's index in `parts`, before its own.
+    /// Its parent's index in `parts`, which comes before its own.
     pub(crate) parent: Option<usize>,
     /// The index in `primitives` of what it draws.
     pub(crate) primitive: Option<usize>,
@@ -94,19 +98,24 @@ pub(crate) struct Part {
     pub(crate) skin: Option<usize>,
 }
 
-/// The most memory, in bytes, reading a model may take: its JSON parsed, buffers, image files and
-/// decoded pixels (held until the loader decodes them), primitives' vertices, indices and names,
-/// parts, and while reading, accessors and the vertices of primitives made flat or split for
-/// MikkTSpace.
+/// The most memory, in bytes, reading a model may take.
+///
+/// - Its JSON parsed.
+/// - Buffers, image files and decoded pixels (held until the loader decodes them).
+/// - Primitives' vertices, indices and names, and parts.
+/// - While reading: accessors, and the vertices of primitives made flat or split for MikkTSpace.
 ///
 /// The Amazon Lumberyard Bistro (2 GB of BC7 images, 4 million triangles) takes about 4.2 GiB at
 /// most. The limit stops a small file filling memory by naming data many times (one PNG as many
-/// images) or through flat vertices: a corner takes 64 bytes, though a byte indexes it.
+/// images). It also stops one filling memory through flat vertices: a corner takes 64 bytes,
+/// though a byte indexes it.
 pub(crate) const MAX_MEMORY: u64 = 8 << 30;
 
-/// Like [`read`] through [`Files::read`], from `from` (the disk or the game's package). Lists the
-/// files read, its own first, each once: those hot reload watches and a package holds. A file it
-/// names that a link leads out of its folder can't be read ([`Files::read_within`]).
+/// Like [`read`] through [`Files::read`], from `from` (the disk or the game's package).
+///
+/// Also lists the files read, the model's own first, each once. Hot reload watches these files and
+/// a package holds them. A file the model names that a link leads out of its folder can't be read
+/// ([`Files::read_within`]).
 pub(crate) fn read_listing(
     name: &str,
     path: &Path,
@@ -129,9 +138,10 @@ pub(crate) fn read_listing(
     Ok((imported, files.into_inner()))
 }
 
-/// Reads model `name`'s file at `path`, and the files it names, through `read_file`
-/// ([`dirs::read_file`](crate::dirs::read_file), or tests' memory), counting at most `memory` bytes
-/// as [`MAX_MEMORY`] does. Takes, ignores and refuses what
+/// Reads model `name`'s file at `path`, and the files it names, through `read_file`.
+///
+/// `read_file` is [`dirs::read_file`](crate::dirs::read_file), or tests' memory. The read counts at
+/// most `memory` bytes, like [`MAX_MEMORY`] counts. It takes, ignores and refuses what
 /// [`Context::add_model`](crate::Context::add_model) says. A failed check names its element:
 /// "accessor 7 reads past buffer view 2".
 pub(crate) fn read(
@@ -143,14 +153,14 @@ pub(crate) fn read(
     let zone = gg_core::zone!();
     zone.text(path.display());
     let model = Model { name, path };
-    // As far as a GLB's header can say it reaches; a .gltf's JSON cut short doesn't parse.
+    // Read as far as a GLB's header can say it reaches. A .gltf's JSON cut short doesn't parse.
     let file = read_file(path, u32::MAX.into())
         .map_err(|error| model.bad("can't be read").with_source(error))?;
     let (json, bin) = container(model, &file)?;
     // JSON may start with a byte-order mark.
     let json = json.strip_prefix(b"\xef\xbb\xbf").unwrap_or(json);
     let not_gltf = |error: serde_json::Error| model.bad("isn't glTF's JSON").with_source(error);
-    // Version first: another version's fields may have other types.
+    // Check the version first, because another version's fields may have other types.
     let versioned: json::Versioned = serde_json::from_slice(json).map_err(not_gltf)?;
     check_version(model, &versioned.asset)?;
     let mut memory = Memory {
@@ -202,10 +212,16 @@ pub(crate) fn read(
     Ok(reader.imported)
 }
 
-/// The most memory parsing `json` into glTF's types can take, in bytes, counted before parsing it:
-/// serde_json would take some 64 times the text of a list of empty nodes. Each object counts as
-/// the largest type a list holds, each string as a list's or map's slot plus its bytes, and each
-/// value after a comma as a number, with room for a list's growth doubling them.
+/// The most memory parsing `json` into glTF's types can take, in bytes, counted before parsing it.
+///
+/// It's counted first because serde_json would take some 64 times the text of a list of empty
+/// nodes.
+///
+/// - Each object counts as the largest type a list holds.
+/// - Each string counts as a list's or map's slot plus its bytes.
+/// - Each value after a comma counts as a number.
+///
+/// Room for a list's growth doubles these counts.
 ///
 /// Bistro's 4.8 MB of JSON counts 20 MB, in 3 ms in a release build.
 fn parsed_size(json: &[u8]) -> usize {
@@ -243,10 +259,13 @@ struct Memory<'a> {
 }
 
 impl Memory<'_> {
-    /// Counts `bytes` more held, before allocating them, failing past the most. A file's or data
-    /// URI's bytes are counted once read, so each may overshoot: a buffer's file by a byte (it's
-    /// read to one past the room left), an image's by [`image::MAX_FILE`], a data URI's by fewer
-    /// bytes than the model's own file holds.
+    /// Counts `bytes` more held, before allocating them. Fails past the most.
+    ///
+    /// A file's or data URI's bytes are counted once read, so each may overshoot:
+    ///
+    /// - A buffer's file by a byte, because it's read to one past the room left.
+    /// - An image's by [`image::MAX_FILE`].
+    /// - A data URI's by fewer bytes than the model's own file holds.
     fn hold(&mut self, bytes: usize) -> Result<()> {
         self.hold_for(bytes, "its buffers, images, vertices and nodes")
     }
@@ -319,13 +338,13 @@ impl Model<'_> {
         self.error("engine.unsupported_model", problem)
     }
 
-    /// `items[index]`, the file's `what` `index`.
+    /// `items[index]`: the file's `what` numbered `index`.
     fn item<'i, T>(self, items: &'i [T], what: &str, index: u32) -> Result<&'i T> {
         (items.get(index as usize)).ok_or_else(|| self.bad(format!("has no {what} {index}")))
     }
 }
 
-/// Splits `file` into its JSON and, for a GLB with one, its BIN chunk. Other files are JSON alone.
+/// Splits `file` into its JSON and, for a GLB with one, its BIN chunk. Other files are only JSON.
 fn container<'f>(model: Model, file: &'f [u8]) -> Result<(&'f [u8], Option<&'f [u8]>)> {
     if word(file, 0) != Some(GLB_MAGIC) {
         return Ok((file, None));
@@ -369,7 +388,7 @@ fn container<'f>(model: Model, file: &'f [u8]) -> Result<(&'f [u8], Option<&'f [
             (0, JSON_CHUNK) => json = Some(&file[start..end]),
             (0, _) => return Err(model.bad("is a GLB that doesn't start with a JSON chunk")),
             (1, BIN_CHUNK) => bin = Some(&file[start..end]),
-            // A type glTF leaves to extensions, and says to skip.
+            // A chunk type glTF leaves to extensions. glTF says to skip it.
             _ => {}
         }
         (at, chunk) = (end, chunk + 1);
@@ -392,7 +411,7 @@ fn check_version(model: Model, asset: &json::Asset) -> Result<()> {
         ))
     };
     let version = &asset.version;
-    // Only the major number: glTF 1's versions can have more parts, as "1.0.1".
+    // Only the major number counts, because glTF 1's versions can have more parts, like "1.0.1".
     match version.split('.').next().map(str::parse::<u32>) {
         Some(Ok(2)) => {}
         Some(Ok(_)) => {
@@ -432,16 +451,17 @@ struct Reader<'a, F> {
     /// Each buffer read, by index: exactly its byteLength.
     buffers: BTreeMap<u32, Cow<'a, [u8]>>,
     /// Each accessor read as an attribute, by index: its components in order, and whether all are
-    /// finite. Primitives copy it.
+    /// finite. Primitives copy these.
     floats: BTreeMap<u32, (Vec<f32>, bool)>,
-    /// Each accessor read as indices, by index. Primitives copy it.
+    /// Each accessor read as indices, by index. Primitives copy these.
     indices: BTreeMap<u32, Vec<u32>>,
     /// Each mesh read, by index: its range in `imported.primitives`.
     meshes: BTreeMap<u32, Range<usize>>,
     /// Each image read, by index: its place in `imported.images`.
     images: BTreeMap<u32, usize>,
-    /// What each image in `imported.images` holds, per the first texture sampling it: colors
-    /// (`None`) or a data map.
+    /// What each image in `imported.images` holds: colors (`None`) or a data map.
+    ///
+    /// The first texture sampling the image decides.
     holds: BTreeMap<usize, Option<Map>>,
     /// By node: the part it is, if the scene reaches it.
     parts_of: Vec<Option<usize>>,

@@ -20,15 +20,16 @@ use crate::{Context, MeshCollider3D, Model};
 /// | `Cube` | 1 by 1 by 1 | flat |
 /// | `Sphere` | 1 across, 32 segments around and 16 down | smooth |
 /// | `Capsule` | 1 across and 2 tall along Y, hemispheres of radius 0.5 | smooth |
-/// | `Plane` | 1 by 1 in XZ at y 0, facing +Y, drawn from above alone | flat |
+/// | `Plane` | 1 by 1 in XZ at y 0, facing +Y, drawn only from above | flat |
 ///
-/// Each has texture coordinates and tangents, and a white material of metallic 0 and roughness
+/// Each has texture coordinates and tangents. Its material is white, of metallic 0 and roughness
 /// 0.5, opaque and one-sided. As a model it spawns nodes, collides through [`MeshCollider3D`] and is
-/// picked like a glTF one.
+/// picked like a glTF model.
 ///
 /// Code gets one through [`Context::shape`]. Scenes, prefabs and the tool API name it by
-/// [`name`](Self::name), as `ModelRoot("gg:cube")`, which loads it as a file's model loads. It has
-/// no file, so no asset ID, no hot reload and no place in a package: every run makes the same.
+/// [`name`](Self::name), as `ModelRoot("gg:cube")`, and that loads it like a file's model. A shape
+/// has no file, so it has no asset ID, no hot reload and no place in a package. Every run makes the
+/// same shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
     Cube,
@@ -37,7 +38,9 @@ pub enum Shape {
     Plane,
 }
 
-/// What a shape's name starts with, reserved: a path that every OS reads alike holds no `:`.
+/// The reserved start of a shape's name.
+///
+/// It can't clash with an asset's path, because a path that every OS reads alike holds no `:`.
 const PREFIX: &str = "gg:";
 
 /// Segments around a sphere or capsule.
@@ -50,7 +53,7 @@ impl Shape {
     /// Every shape, in the order of its variants.
     pub const ALL: [Self; 4] = [Self::Cube, Self::Sphere, Self::Capsule, Self::Plane];
 
-    /// The name text gives it: `gg:cube`, `gg:sphere`, `gg:capsule` or `gg:plane`.
+    /// The shape's name in text: `gg:cube`, `gg:sphere`, `gg:capsule` or `gg:plane`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Cube => "gg:cube",
@@ -60,7 +63,9 @@ impl Shape {
         }
     }
 
-    /// The shape text names `name`; `None` for a name without the `gg:` prefix, an asset's.
+    /// The shape that `name` names in text.
+    ///
+    /// Returns `None` for a name without the `gg:` prefix, which is an asset's name.
     ///
     /// Fails with `asset.unknown_shape` for a `gg:` name that isn't a shape's.
     pub(crate) fn named(name: &str) -> Option<Result<Self>> {
@@ -77,12 +82,12 @@ impl Shape {
         }))
     }
 
-    /// The model it is, as reading a glTF file would give it.
+    /// The shape's model, as reading a glTF file would give it.
     pub(crate) fn imported(self) -> Imported {
         let mut mesh = Builder::default();
         match self {
             Self::Cube => {
-                // Each face's normal, then its across and up, across × up = normal.
+                // Each face's normal, then its across and up, where across × up = normal.
                 for (normal, across, up) in [
                     (DVec3::X, DVec3::NEG_Z, DVec3::Y),
                     (DVec3::NEG_X, DVec3::Z, DVec3::Y),
@@ -123,7 +128,9 @@ struct Builder {
 
 impl Builder {
     /// Adds a vertex at `at` with `normal`, `tangent` along the texture's U, and texture
-    /// coordinates `uv`. W is 1: cross(normal, tangent) points up the texture, as V falls.
+    /// coordinates `uv`.
+    ///
+    /// The tangent's W is 1, so cross(normal, tangent) points up the texture, the way V falls.
     fn vertex(&mut self, at: DVec3, normal: DVec3, tangent: DVec3, uv: [f64; 2]) -> u32 {
         let index = u32::try_from(self.positions.len()).expect("a shape's few vertices");
         let float = |v: DVec3| v.as_vec3().to_array();
@@ -135,21 +142,25 @@ impl Builder {
         index
     }
 
-    /// Adds a square 1 across around `center`, facing `normal`, its texture's U along `across` and
-    /// V down `up` (glTF's texture coordinates start at the image's top left).
+    /// Adds a square 1 across around `center`, facing `normal`.
+    ///
+    /// Its texture's U runs along `across` and V down `up`, because glTF's texture coordinates
+    /// start at the image's top left.
     fn square(&mut self, center: DVec3, normal: DVec3, across: DVec3, up: DVec3) {
         let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let [a, b, c, d] = corners.map(|[s, t]: [f64; 2]| {
             let at = center + across * (s - 0.5) + up * (t - 0.5);
             self.vertex(at, normal, across, [s, 1.0 - t])
         });
-        // Counterclockwise seen from in front, as glTF's front faces are.
+        // Counterclockwise seen from in front, like glTF's front faces.
         self.indices.extend([a, b, c, a, c, d]);
     }
 
-    /// Adds a surface turned about Y through `rings`, from the bottom up: each the angle from the
-    /// downward pole of its normals and the height of the center they point from, the surface 0.5
-    /// from it. A ring of angle 0 or π is a pole. U goes once around, V down the profile by length.
+    /// Adds a surface turned about Y through `rings`, from the bottom up.
+    ///
+    /// Each ring is the angle of its normals from the downward pole, and the height of the center
+    /// they point from. The surface lies 0.5 from that center. A ring of angle 0 or π is a pole. U
+    /// goes once around, and V goes down the profile by length.
     fn lathe(&mut self, rings: &[(f64, f64)]) {
         // Sine and cosine through libm, so the vertices are the same bits on every platform.
         let sin_cos = |angle: f64| {
@@ -188,7 +199,7 @@ impl Builder {
             let high = low + stride;
             for i in 0..AROUND {
                 let [a, b, c, d] = [low + i, low + i + 1, high + i + 1, high + i];
-                // A pole's corners meet: its band is triangles alone.
+                // A pole's corners meet, so its band is only triangles.
                 if !pole(ring) {
                     self.indices.extend([a, b, c]);
                 }
@@ -199,7 +210,7 @@ impl Builder {
         }
     }
 
-    /// The model of one node drawing what's built, its primitive named after `name`.
+    /// The model of one node that draws what's built, with its primitive named after `name`.
     fn imported(self, name: &str) -> Imported {
         let count = self.positions.len();
         let material = gltf::Material {
@@ -270,10 +281,13 @@ mod tests {
         node
     }
 
-    /// Each shape's mesh holds together: as many of each attribute as vertices, unit normals,
-    /// tangents at right angles to them, texture coordinates within the image, and every triangle
-    /// covering something, wound counterclockwise seen from where its corners' normals point
-    /// (outward), as glTF's front faces are. Its bounds are its size.
+    /// Each shape's mesh holds together, and its bounds are its size.
+    ///
+    /// - It has as many of each attribute as vertices.
+    /// - Its normals are unit, and its tangents are at right angles to them.
+    /// - Its texture coordinates lie within the image.
+    /// - Every triangle covers something, and is wound counterclockwise seen from where its
+    ///   corners' normals point (outward), like glTF's front faces.
     #[test]
     fn each_shapes_mesh_faces_out_and_has_its_size() {
         for shape in Shape::ALL {
@@ -359,8 +373,8 @@ mod tests {
         assert!(error.to_string().contains("`gg:cone`"), "{error}");
     }
 
-    /// A shape is added once, its add noted each time as a file's is; its name and path are its
-    /// `gg:` name, which text finds it by.
+    /// A shape is added once, and its add is noted each time, like a file's. Its name and path are
+    /// its `gg:` name, and text finds it by that name.
     #[test]
     fn a_shape_is_added_once_and_named_by_its_gg_name() {
         let mut cx = Context::seeded(1);
@@ -377,9 +391,9 @@ mod tests {
         drawing_node(cx.world(), root);
     }
 
-    /// A scene file naming a shape loads it first, as a file's model, and its root spawns the
-    /// shape's node; saved, it names the shape again. A `gg:` name that's no shape's is refused,
-    /// saying why.
+    /// A scene file naming a shape loads it first, like a file's model, and its root spawns the
+    /// shape's node. The saved scene names the shape again. A `gg:` name that's no shape's is
+    /// refused, saying why.
     #[test]
     fn a_scene_naming_a_shape_loads_it_and_saves_its_name() {
         let dir = Scratch::new("shape-scene");
@@ -402,7 +416,8 @@ mod tests {
         assert!(error.to_string().contains("asset.unknown_shape"), "{error}");
     }
 
-    /// A run from a game's package, which holds no shape, makes those its scenes name.
+    /// A run from a game's package makes the shapes its scenes name, because the package holds no
+    /// shape.
     #[test]
     fn a_run_from_a_package_makes_the_shapes_its_scenes_name() {
         let dir = Scratch::new("shape-package");

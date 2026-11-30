@@ -15,7 +15,7 @@ use crate::{MeshDraw, halves};
 ///
 /// Renderers keep them on the GPU. Each is an instance of a mesh with a depth-writing shader, with
 /// a transform, parameters and ID, in a slot its caller picks. Frames draw them at
-/// [`Draws::draw_scene`](crate::Draws::draw_scene), culled and batched as other opaque runs are: by
+/// [`Draws::draw_scene`](crate::Draws::draw_scene), culled and batched like other opaque runs: by
 /// shader, mesh, faces and ID. A frame without changes writes nothing, and one changing no more
 /// than the last allocates nothing.
 #[derive(Debug, Default)]
@@ -40,9 +40,10 @@ pub(crate) enum Change {
 }
 
 impl Scene {
-    /// Puts in `slot` an instance of `draw` at `transform` with ID `id`, replacing what it held. It
-    /// draws only its mesh's fronts if it culls, as [`Draws::push_draw`](crate::Draws::push_draw)
-    /// does.
+    /// Puts in `slot` an instance of `draw` at `transform` with ID `id`, replacing what it held.
+    ///
+    /// If `draw` culls, the instance draws only its mesh's fronts, like
+    /// [`Draws::push_draw`](crate::Draws::push_draw).
     ///
     /// # Panics
     ///
@@ -71,8 +72,9 @@ impl Scene {
         self.changes.push(Change::Clear);
     }
 
-    /// What's changed, in order: each slot set (transform, ID and draw) or emptied, and `None` for
-    /// a clear. For tests.
+    /// What's changed, in order, for tests.
+    ///
+    /// It gives each slot set (transform, ID and draw) or emptied, and `None` for a clear.
     #[doc(hidden)]
     pub fn changes(&self) -> impl Iterator<Item = Option<(u32, Option<Set>)>> {
         self.changes.iter().map(|change| match *change {
@@ -107,10 +109,10 @@ struct Member {
 /// An instance's record: `Record` in `shaders/gather.slang`.
 ///
 /// - Its transform, column-major.
-/// - Its transform as of the frame it changed in; its own if new to its slot.
+/// - Its transform as of the frame it changed in. Its own transform if new to its slot.
 /// - Its ID's low and high halves.
-/// - The frame its transform last changed in, low and high words. Only in that frame does the
-///   gather take the earlier transform, and the current one after.
+/// - The frame its transform last changed in, low and high words. The gather takes the earlier
+///   transform only in that frame, and the current one after.
 /// - Its parameters, up to [`MeshDraw::MAX_PARAMS`] bytes, zero-padded.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -135,15 +137,18 @@ pub(crate) struct SceneRun {
     pub(crate) count: u32,
 }
 
-/// What a renderer keeps of its scene: each slot's instance, its record on the CPU and in a GPU
-/// table, and the instances by batch then ID, on both. A GPU table full of slots is made again at
-/// twice the size from the CPU's records, the old one retiring until the GPU is done with it.
+/// What a renderer keeps of its scene.
+///
+/// It keeps each slot's instance, and the instance's record on the CPU and in a GPU table. It keeps
+/// the instances by batch then ID on both. A GPU table full of slots is made again at twice the
+/// size from the CPU's records. The old table retires until the GPU is done with it.
 #[derive(Default)]
 pub(crate) struct Kept {
     /// By slot: its instance, if any.
     slots: Vec<Option<Member>>,
     records: Vec<Record>,
-    /// By slot: whether its record changed since last written; then the slots that did.
+    /// By slot: whether its record changed since last written. The next field lists the slots that
+    /// did.
     dirty: Vec<bool>,
     changed: Vec<u32>,
     /// In draw order.
@@ -158,7 +163,7 @@ pub(crate) struct Kept {
     order: Vec<u32>,
     /// Whether `order` changed since last written.
     reordered: bool,
-    /// The GPU's records table and its room; then the order's, likewise.
+    /// The GPU's records table and its room. The next field holds the order's, likewise.
     table: Option<(GpuBuffer, usize)>,
     ordered: Option<(GpuBuffer, usize)>,
     /// The bytes, and their offsets, a frame writes into the table.
@@ -187,10 +192,11 @@ fn faces_of(faces: u8) -> Faces {
 }
 
 impl Kept {
-    /// Moves its records into the space of a frame whose origin is `by` past the last's, before
-    /// that frame's changes. Each transform and last-frame transform moves by `-by`, so a record
-    /// set again (as the engine sets every one when the origin moves) moves from where it was, and
-    /// one that isn't stays put. All are written again.
+    /// Moves its records into the space of a frame whose origin is `by` past the last frame's.
+    ///
+    /// It runs before that frame's changes. Each transform and last-frame transform moves by `-by`.
+    /// So a record set again moves from where it was, and one that isn't stays put. The engine sets
+    /// every record again when the origin moves. All are written again.
     pub(crate) fn moved(&mut self, by: Vec3) {
         let by = by.to_array();
         for (slot, record) in self.records.iter_mut().enumerate() {
@@ -208,11 +214,12 @@ impl Kept {
         }
     }
 
-    /// Takes `changes` in order as frame `frame`'s, the next to begin. If any instance came, went
-    /// or changed batch or ID, it reorders by merging the sorted arrivals into those that stayed,
-    /// costing one pass plus the sort. An instance set again keeps the transform from the frame's
-    /// first change, where last frame drew it. A frame that doesn't begin carries its changes into
-    /// the next, of the same number.
+    /// Takes `changes` in order as frame `frame`'s, the next to begin.
+    ///
+    /// If any instance came, went or changed batch or ID, it reorders. It merges the sorted
+    /// arrivals into those that stayed, costing one pass plus the sort. An instance set again keeps
+    /// the transform from the frame's first change, where last frame drew it. A frame that doesn't
+    /// begin carries its changes into the next frame, which has the same number.
     pub(crate) fn apply(&mut self, changes: &mut Vec<Change>, frame: u64) {
         if changes.is_empty() {
             return;
@@ -295,7 +302,7 @@ impl Kept {
         if self.added.is_empty() && !self.removed {
             return;
         }
-        // Those that stayed are still in order; arrivals, sorted, merge into them.
+        // Those that stayed are still in order. The arrivals are sorted, then merged into them.
         let slots = &self.slots;
         let held = |member: &Member| slots[member.slot as usize] == Some(*member);
         self.members.retain(held);
@@ -313,8 +320,8 @@ impl Kept {
             };
             self.merged.extend(next.copied());
         }
-        // An instance set again as it was into a slot these changes emptied (as a clear empties
-        // each) both stayed and came: it's drawn once.
+        // An instance set again as it was, into a slot these changes emptied, both stayed and
+        // came. A clear empties each slot this way. Such an instance is drawn once.
         self.merged.dedup();
         std::mem::swap(&mut self.members, &mut self.merged);
         self.added.clear();
@@ -364,9 +371,10 @@ impl Kept {
         })
     }
 
-    /// Writes to its GPU tables what changed since last time: changed records at their slots, and
-    /// the whole order if it changed; or every record, into a new table, if slots outgrew the old
-    /// or none existed. Before the frame's passes, which read them.
+    /// Writes to its GPU tables what changed since last time, before the frame's passes read them.
+    ///
+    /// It writes changed records at their slots, and the whole order if it changed. If slots
+    /// outgrew the old table, or none existed, it writes every record into a new table.
     pub(crate) fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
         let slots = self.slots.len();
         if self.table.as_ref().is_none_or(|&(_, room)| room < slots) && slots > 0 {
@@ -411,7 +419,7 @@ impl Kept {
         Ok(())
     }
 
-    /// The GPU addresses of its records table and order; 0 for one not made.
+    /// The GPU addresses of its records table and order. 0 for one not made.
     pub(crate) fn addresses(&self) -> [u64; 2] {
         let address = |table: &Option<(GpuBuffer, usize)>| {
             table.as_ref().map_or(0, |(table, _)| table.address())
@@ -440,9 +448,11 @@ mod tests {
             .collect()
     }
 
-    /// Instances order by shader, mesh, faces and ID, whatever their slots, as they come, go and
-    /// change batch; a run per batch; and a slot set again with what it held keeps its place, only
-    /// its record changing.
+    /// Instances order by shader, mesh, faces and ID, at any slot, as they come, go and change
+    /// batch.
+    ///
+    /// There is a run per batch. A slot set again with what it held keeps its place, and only its
+    /// record changes.
     #[test]
     fn instances_order_by_batch_then_id_as_they_come_and_go() {
         let [a, b] = [draw(0), draw(1)];
@@ -465,7 +475,7 @@ mod tests {
         ];
         assert_eq!(runs(&kept), want);
 
-        // Moved, its record alone changes.
+        // Once moved, only its record changes.
         kept.reordered = false;
         scene.set(7, Mat4::from_translation(Vec3::X), &a, 20);
         kept.apply(&mut scene.changes, 2);
@@ -515,7 +525,7 @@ mod tests {
     }
 
     /// A record keeps last frame's transform from a frame's first change, and the frame it changed
-    /// in; an instance new to its slot (another entity's before) starts where it is.
+    /// in. An instance new to its slot (another entity's before) starts where it is.
     #[test]
     fn records_keep_where_the_frame_before_drew_them() {
         let a = draw(0);
@@ -530,7 +540,7 @@ mod tests {
         kept.apply(&mut scene.changes, 5);
         assert_eq!(record(&kept), (1.0, 1.0, [5, 0]));
 
-        // Moved twice in a frame, as a frame that didn't begin leaves its changes.
+        // Moved twice in a frame, as when a frame that didn't begin leaves its changes.
         scene.set(3, at(2.0), &a, 9);
         kept.apply(&mut scene.changes, 6);
         scene.set(3, at(3.0), &a, 9);

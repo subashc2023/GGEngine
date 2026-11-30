@@ -1,6 +1,7 @@
-//! What tells two worlds apart, as their hashes' content does: the first differing entity,
-//! component and field (where a replay diverged), and a world written a field a line, so two
-//! machines' dumps diff to the field where they part.
+//! What tells two worlds apart, like their hashes' content does.
+//!
+//! - The first differing entity, component and field: where a replay diverged.
+//! - A world written a field a line, so two machines' dumps diff to the field where they part.
 
 #[cfg(feature = "dev")]
 use std::collections::{HashMap, HashSet};
@@ -23,10 +24,10 @@ use crate::reflect::{self, Value};
 pub struct Difference {
     /// The entity, by its ID.
     pub entity: EntityId,
-    /// Its component's type, by name; `None` where one world alone has the entity.
+    /// Its component's type, by name; `None` where only one world has the entity.
     pub component: Option<String>,
-    /// The field's path, as [`World::get_field`] reads it: empty for the whole component, as
-    /// where one world alone has it.
+    /// The field's path, as [`World::get_field`] reads it. Empty for the whole component, like
+    /// where only one world has the component.
     pub path: String,
     /// The field's value in the world `difference` was called on; `None` if it lacks the entity
     /// or component.
@@ -37,20 +38,21 @@ pub struct Difference {
 
 /// A [`Difference`] as a diagnostic writes it, by [`Difference::written`].
 pub(crate) struct Written {
-    /// The component's field as [`reflect::join`] writes it; empty where one world alone has the
+    /// The component's field as [`reflect::join`] writes it; empty where only one world has the
     /// entity.
     pub(crate) field: String,
-    /// Where it is: the entity's ID and its field, if any.
+    /// Where the difference is: the entity's ID and its field, if any.
     pub(crate) at: String,
     /// The value in the world `difference` was called on, as recordings write values; `none`
-    /// without the component. For an entity one world alone has: `alive` or `none`.
+    /// without the component. For an entity only one world has, it is `alive` or `none`.
     pub(crate) ours: String,
     /// The same in the other world.
     pub(crate) theirs: String,
 }
 
 impl Difference {
-    /// As a diagnostic writes it; `ours` is the world [`World::difference`] was called on.
+    /// The difference as a diagnostic writes it. `ours` is the world [`World::difference`] was
+    /// called on.
     pub(crate) fn written(&self, ours: &World, theirs: &World) -> Written {
         let entity = self.entity;
         let Some(component) = &self.component else {
@@ -88,15 +90,18 @@ impl World {
     /// [`content`](crate::ecs::WorldHash::content) tells them apart.
     ///
     /// The walk goes by entity ID, component type name, then fields in declared order, down
-    /// through structs, lists, arrays and vectors. Options, variants and quaternions compare
-    /// whole, as paths take them. Floats compare by bits, every NaN as one, -0.0 apart from 0.0;
-    /// an entity by its ID in each world, or none if dead there; opaque values as equal.
+    /// through structs, lists, arrays and vectors. How values compare:
     ///
-    /// An entity in one world alone differs, even without components, which the content leaves to
-    /// the layout. `None` where nothing differs, though layouts (where entities sit, where ID
-    /// streams are) may.
+    /// - Options, variants and quaternions compare whole, because paths take them whole.
+    /// - Floats compare by bits, every NaN as one, -0.0 apart from 0.0.
+    /// - An entity compares by its ID in each world, or none if dead there.
+    /// - Opaque values compare as equal.
     ///
-    /// It reads by name and allocates, for a replay that has diverged.
+    /// An entity in only one world differs, even without components. The content leaves such an
+    /// entity to the layout. `None` where nothing differs, though layouts (where entities sit,
+    /// where ID streams are) may differ.
+    ///
+    /// It reads by name and allocates, because it is for a replay that has diverged.
     pub fn difference(&self, other: &World) -> Option<Difference> {
         let _zone = gg_core::zone!();
         let mut ids: Vec<EntityId> = ids(self).chain(ids(other)).collect();
@@ -105,32 +110,33 @@ impl World {
         ids.into_iter().find_map(|id| differs(id, self, other))
     }
 
-    /// The operations taking this world from what scene `old` held to what `new` holds, as when a
-    /// scene file a game loaded is saved while it runs:
+    /// The operations taking this world from what scene `old` held to what `new` holds.
     ///
-    /// - an entity the file now holds is created; one it held no more is deleted with its
+    /// They serve, for example, when a scene file a game loaded is saved while it runs:
+    ///
+    /// - an entity the file now holds is created; one it no longer holds is deleted with its
     ///   descendants;
-    /// - a component it gives is added, one it takes away is removed;
-    /// - each field it changes is set, as [`difference`](Self::difference) walks them;
+    /// - a component the file gives is added, and one it takes away is removed;
+    /// - each field it changes is set, in the order [`difference`](Self::difference) walks them;
     /// - a parent it changes is changed.
     ///
-    /// What the world holds already (a game's own change) is left out, and so is an entity the
-    /// file held that the world has since deleted, as [`scene_left_out`](Self::scene_left_out)
+    /// What the world holds already (a game's own change) is left out. So is an entity the file
+    /// held that the world has since deleted, which [`scene_left_out`](Self::scene_left_out)
     /// lists. The world keeps what the file doesn't change.
     ///
     /// New entities come first, alone, as [`SceneEdit::Creates`], so the rest may hold them once
-    /// made; the caller asks again for the rest. So do changed instance links:
+    /// made. The caller asks again for the rest. Changed instance links also come first:
     ///
-    /// - a removed link unlinks the instance; the rest then sets or deletes its entities as the
-    ///   file holds them;
+    /// - a removed link unlinks the instance. The rest then sets or deletes its entities as the
+    ///   file holds them.
     /// - a given or changed link first deletes the world's own entities holding the IDs the
     ///   prefab gives, as an unlink leaves them, with what's under them. The rest then treats
-    ///   the instance's root and link-given entities as without `old`, as the world holds them
-    ///   as the link gave them.
+    ///   the instance's root and link-given entities as without `old`, because the world holds
+    ///   them as the link gave them.
     ///
-    /// Without `old` (the last applied file no longer loads, say after a rebuild removed a field)
-    /// the world's entities stand for what the file held: each field of `new`'s entities the
-    /// world holds otherwise is set, and nothing is removed or deleted.
+    /// Without `old`, the world's entities stand for what the file held. That happens when the
+    /// last applied file no longer loads, say after a rebuild removed a field. Then each field of
+    /// `new`'s entities that the world holds otherwise is set, and nothing is removed or deleted.
     ///
     /// Fails like [`load_scene`](Self::load_scene) for `new` and `old`.
     #[cfg(feature = "dev")]
@@ -142,7 +148,7 @@ impl World {
         }
         let mut after = self.emptied();
         after.load_scene(new)?;
-        // The entities instances give, which come and go with their roots' links.
+        // The entities instances give. They come and go with their roots' links.
         let given_after = given(&after)?;
         let parent_id = |world: &World, entity: Entity| {
             let parent = world.parent(entity).expect("alive");
@@ -163,7 +169,7 @@ impl World {
         let mut creates = Vec::new();
         let mut made = Vec::new();
         let link = |world: &World, entity: Option<Entity>| world.get_field(entity?, LINK, "").ok();
-        // A prefab's value names it alone, whatever world it's read in.
+        // A prefab's value names only the prefab, in any world it's read in.
         let same_link = |a: &Option<Value>, b: &Option<Value>| match (a, b) {
             (Some(a), Some(b)) => same(a, self, b, &after),
             (a, b) => a.is_none() && b.is_none(),
@@ -174,7 +180,8 @@ impl World {
             }
             let linked = link(&after, after.entity(id));
             if let Some(entity) = self.entity(id) {
-                // A link the file changes, taken first so the rest may set what the prefab gives.
+                // A link the file changes is taken first, so the rest may set what the prefab
+                // gives.
                 let was = match old {
                     Some(_) => link(&before, before.entity(id)),
                     None => link(self, Some(entity)),
@@ -185,12 +192,14 @@ impl World {
                     continue;
                 }
                 let Some(value) = linked else {
-                    // Its entities stay its own; the rest sets or deletes them as the file holds.
+                    // Its entities stay its own. The rest sets or deletes them as the file holds
+                    // them.
                     creates.push(Operation::Unlink { entity: id });
                     continue;
                 };
-                // Its own entities that hold the IDs the link gives, as an unlink left them: the
-                // file holds them as the prefab's; an entity of its own under one goes with it.
+                // The world's own entities that hold the IDs the link gives, as an unlink left
+                // them. The file holds them as the prefab's. An entity of the world's own under one
+                // goes with it.
                 let mut expanding = Expanding::default();
                 let giving = self.instance(entity, &mut expanding)?;
                 let giving = giving.map_or_else(Vec::new, |instance| instance.ids);
@@ -232,13 +241,13 @@ impl World {
                 continue;
             }
             let parent = parent_id(&after, after.entity(id).expect("alive"));
-            // Under an entity the game deleted: the world moved on.
+            // Skipped under an entity the game deleted: the world moved on.
             if parent.is_some_and(|parent| self.entity(parent).is_none() && !made.contains(&parent))
             {
                 continue;
             }
             made.push(id);
-            // With its link, so the entities its prefab gives come with it.
+            // Created with its link, so the entities its prefab gives come with it.
             let components = linked.map(|value| (reflect::Ident::from(LINK), value));
             creates.push(Operation::Create {
                 entity: Some(id),
@@ -249,13 +258,13 @@ impl World {
         if !creates.is_empty() {
             return Ok(SceneEdit::Creates(creates));
         }
-        // The entities the world's instances give, whose links match the file's now; they come and
-        // go with them. One the file gave through a link the world has since dropped is the
-        // world's own.
+        // The entities the world's instances give. Their links now match the file's, and they
+        // come and go with those links. An entity the file gave through a link the world has since
+        // dropped is the world's own.
         let given_now = given(self)?;
         // Roots of instances whose links the file changed and the world took, with the entities
-        // those links give now: the world holds them as the links gave them, so each stands for
-        // what the file held, as without `old`.
+        // those links give now. The world holds them as the links gave them, so each stands for
+        // what the file held, like without `old`.
         let mut relinked = HashSet::new();
         if old.is_some() {
             let mut expanding = Expanding::default();
@@ -277,7 +286,7 @@ impl World {
         }
         let mut operations = Vec::new();
         for &id in &order {
-            // Deleted since: the world moved on.
+            // Skipped if deleted since: the world moved on.
             let Some(entity) = self.entity(id) else {
                 continue;
             };
@@ -305,7 +314,7 @@ impl World {
                         entity: id,
                         component: component(),
                     }),
-                    // Unless the game took away what the file holds as it held it.
+                    // Added unless the game took away what the file holds as the file held it.
                     (was, Some(is), None)
                         if was.as_ref().is_none_or(|was| !same(was, held, &is, &after)) =>
                     {
@@ -349,8 +358,8 @@ impl World {
                 operations.push(Operation::Reparent { entity: id, parent });
             }
         }
-        // The file's entities no more, except those that will be under another of them once the
-        // reparents above have moved what they move: those go with it.
+        // The entities the file no longer holds. An entity that will be under another of them,
+        // once the reparents above have moved what they move, is left out: it goes with that one.
         let mut gone: Vec<EntityId> = scene_ids(&before)
             .filter(|&id| after.entity(id).is_none() && self.entity(id).is_some())
             .filter(|id| !given_now.contains(id))
@@ -384,11 +393,13 @@ impl World {
         Ok(SceneEdit::Changes(operations))
     }
 
-    /// The entities scene `new` holds otherwise than `old` that the world has deleted since, which
-    /// [`scene_edit`](Self::scene_edit) leaves out, in ID order, each with the
+    /// The entities scene `new` holds otherwise than `old` that the world has deleted since.
+    ///
+    /// [`scene_edit`](Self::scene_edit) leaves them out. They come in ID order, each with the
     /// [`Name`](crate::Name) the file gives it.
     ///
-    /// - Asked once the edit applied, it also has each new entity left out under one deleted.
+    /// - Asked once the edit applied, the list also has each new entity left out under a deleted
+    ///   one.
     /// - The entities a prefab's instance gives are left to its root.
     ///
     /// Fails like [`load_scene`](Self::load_scene) for `new` and `old`.
@@ -427,8 +438,10 @@ impl World {
         self.emptied().load_scene(text).map(drop)
     }
 
-    /// Scene `text` in canonical form: loaded as [`scene_loads`](Self::scene_loads) checks, saved
-    /// again by [`save_scene`](Self::save_scene), so hand-written text compares with engine-saved.
+    /// Scene `text` in canonical form, so hand-written text compares with engine-saved.
+    ///
+    /// The text is loaded as [`scene_loads`](Self::scene_loads) checks, then saved again by
+    /// [`save_scene`](Self::save_scene).
     ///
     /// Fails like `scene_loads` and `save_scene`.
     #[cfg(feature = "dev")]
@@ -438,11 +451,13 @@ impl World {
         loaded.save_scene(&roots)
     }
 
-    /// The world's content as text, a line per field as [`difference`](Self::difference) walks
-    /// them: entity ID, component and field path as an error names them (`Sprite.color.x`), and
-    /// the value as a recording writes it, every NaN as one. An entity without components gets
-    /// its ID alone. Two machines' dumps of worlds that should match, diffed, give where they
-    /// part.
+    /// The world's content as text, a line per field, in the order
+    /// [`difference`](Self::difference) walks them.
+    ///
+    /// A line holds the entity ID, then the component and field path as an error names them
+    /// (`Sprite.color.x`), then the value as a recording writes it, every NaN as one. An entity
+    /// without components gets only its ID. Diffing two machines' dumps of worlds that should
+    /// match gives where they part.
     pub(crate) fn dump(&self) -> String {
         let _zone = gg_core::zone!();
         let mut ids: Vec<EntityId> = ids(self).collect();
@@ -469,18 +484,18 @@ impl World {
 #[cfg(feature = "dev")]
 #[derive(Debug, PartialEq)]
 pub(crate) enum SceneEdit {
-    /// Bare creates, under their parents, of entities the scene holds and the world lacks; each
-    /// parent before its children.
+    /// Bare creates, under their parents, of entities the scene holds and the world lacks. Each
+    /// parent comes before its children.
     Creates(Vec<Operation>),
-    /// With every entity there: adds, removes, sets, reparents, then deletes.
+    /// The changes once every entity is there: adds, removes, sets, reparents, then deletes.
     Changes(Vec<Operation>),
 }
 
-/// The name of [`Parent`](super::Parent)'s type, which reparents change, not sets.
+/// The name of [`Parent`](super::Parent)'s type. Reparents change it, not sets.
 #[cfg(feature = "dev")]
 const PARENT: &str = "Parent";
 
-/// The name of [`PrefabRoot`](crate::PrefabRoot)'s type, changed before the rest as the
+/// The name of [`PrefabRoot`](crate::PrefabRoot)'s type. It is changed before the rest, because the
 /// instance's prefab entities come with it.
 #[cfg(feature = "dev")]
 const LINK: &str = "PrefabRoot";
@@ -507,8 +522,8 @@ fn ids(world: &World) -> impl Iterator<Item = EntityId> + '_ {
     ids.map(|id| id.expect("a living entity has an ID"))
 }
 
-/// The IDs of `world`'s entities a scene names, in no order: all but models' nodes, which the
-/// world spawns with their roots.
+/// The IDs of `world`'s entities a scene names, in no order. That is all but models' nodes,
+/// because the world spawns those with their roots.
 #[cfg(feature = "dev")]
 fn scene_ids(world: &World) -> impl Iterator<Item = EntityId> + '_ {
     let entities = world.query::<Entity>();
@@ -565,8 +580,8 @@ fn changes(
     }
 }
 
-/// `value` of world `from` with each entity it holds replaced by the one of the same ID in `to`,
-/// or a dead one, like a game's reference to a deleted entity.
+/// `value` of world `from`, with each entity it holds replaced by the one of the same ID in `to`.
+/// Where `to` has none, the entity is a dead one, like a game's reference to a deleted entity.
 #[cfg(feature = "dev")]
 fn rehome(value: &Value, from: &World, to: &World) -> Value {
     let fields = |fields: &[(reflect::Ident, Value)]| {
@@ -594,7 +609,7 @@ fn components(world: &World, entity: Entity) -> impl Iterator<Item = &str> {
     world.components_of(entity).expect("the entity is alive")
 }
 
-/// Where entity `id`, which a world at least has, first differs between `ours` and `theirs`.
+/// Where entity `id` first differs between `ours` and `theirs`. At least one world has it.
 fn differs(id: EntityId, ours: &World, theirs: &World) -> Option<Difference> {
     let at = |component: Option<&str>, path: String, ours, theirs| {
         let component = component.map(str::to_owned);
@@ -663,7 +678,7 @@ fn first(
     }
 }
 
-/// Whether `a` (in `ours`) and `b` (in `theirs`) are the same, as the hash tells values apart.
+/// Whether `a` (in `ours`) and `b` (in `theirs`) are the same, like the hash tells values apart.
 pub(super) fn same(a: &Value, ours: &World, b: &Value, theirs: &World) -> bool {
     let floats = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(&x, &y)| same_f32(x, y));
     let fields = |x: &[(reflect::Ident, Value)], y: &[(reflect::Ident, Value)]| {
@@ -709,12 +724,12 @@ pub(super) fn same(a: &Value, ours: &World, b: &Value, theirs: &World) -> bool {
     }
 }
 
-/// By bits, every NaN as one, -0.0 apart from 0.0, as the hash takes them.
+/// Compares by bits, like the hash: every NaN as one, -0.0 apart from 0.0.
 fn same_f32(x: f32, y: f32) -> bool {
     x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan()
 }
 
-/// As [`same_f32`].
+/// Compares like [`same_f32`].
 fn same_f64(x: f64, y: f64) -> bool {
     x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan()
 }
@@ -776,7 +791,7 @@ mod tests {
     struct Count(u32);
 
     /// Two worlds of the same entities by ID, the second loaded from the first's scene into other
-    /// slots: one holds another, a third's child.
+    /// slots. One entity holds another, and the held one is a third's child.
     fn twins() -> (World, World, [Entity; 3]) {
         let mut world = World::seeded(5);
         let child = world.spawn(Transform::IDENTITY);
@@ -832,7 +847,7 @@ mod tests {
             theirs: Some(Value::F32(1.0)),
         };
         assert_eq!(world.difference(&other), Some(expected));
-        // Their dumps differ in those fields' lines alone.
+        // Their dumps differ only in those fields' lines.
         let (ours, theirs) = (world.dump(), other.dump());
         assert_eq!(ours.lines().count(), theirs.lines().count());
         let lines = ours.lines().zip(theirs.lines());
@@ -911,7 +926,7 @@ mod tests {
         assert!(difference.ours.is_some());
         world.remove::<Count>(child).expect("alive");
         assert_eq!(world.difference(&other), None);
-        // Without components, which the content hash leaves out.
+        // An entity without components differs, though the content hash leaves it out.
         let spawned = world.spawn(());
         let expected = Difference {
             entity: world.id(spawned).expect("alive"),
@@ -941,10 +956,12 @@ mod tests {
         assert_eq!(difference.path, "0");
     }
 
-    /// A scene edit keeps what the world changed that the file doesn't and leaves alone what the
-    /// world deleted: new entities first, then sets, an add, a remove, a reparent and a delete,
-    /// which one undo reverses. Asked again, it finds nothing left, and names the deleted entity it
-    /// left out.
+    /// A scene edit keeps what the world changed that the file doesn't, and leaves alone what the
+    /// world deleted.
+    ///
+    /// The edit makes new entities first, then sets, an add, a remove, a reparent and a delete.
+    /// One undo reverses them all. Asked again, the edit finds nothing left, and names the deleted
+    /// entity it left out.
     #[cfg(feature = "dev")]
     #[test]
     fn a_scene_edit_takes_the_world_from_the_files_old_text_to_its_new() {
@@ -956,7 +973,7 @@ mod tests {
         let d = file.spawn(Count(4));
         file.set_parent(b, Some(a)).expect("no cycle");
         let old = file.save_scene(&[a, c, d]).expect("saved");
-        // The game's world, loaded from it: the game turns a, takes c away and gives d a
+        // The game's world, loaded from the file. The game turns a, takes c away and gives d a
         // transform.
         let mut world = World::seeded(11);
         world.register::<Transform>().expect("registered");
@@ -975,7 +992,7 @@ mod tests {
             .insert(here(&world, d_id), Transform::IDENTITY)
             .expect("alive");
         // The file saved again: a moved and counted on, b gone, c moved, d under a without its
-        // count, and two entities more, e holding a and its child f holding e.
+        // count. It also has two more entities: e holding a, and e's child f holding e.
         let moved = |x| Transform {
             translation: DVec3::new(x, 0.0, 0.0),
             ..Transform::IDENTITY
@@ -1056,7 +1073,7 @@ mod tests {
         assert_eq!(log.edits().len(), 1, "one edit");
         assert!(log.undo(&mut world).expect("undone"));
         assert_eq!(world.dump(), before);
-        // Without what the file held, the world stands for it: the file's values win where the
+        // Without what the file held, the world stands for it. The file's values win where the
         // world's differ, and nothing is removed or deleted.
         let SceneEdit::Creates(creates) = world.scene_edit(None, &new).expect("an edit") else {
             panic!("the new entities first");
@@ -1079,8 +1096,8 @@ mod tests {
         log.clear(&mut world);
     }
 
-    /// A save turning a chain upside down, each child made its parent's parent, applies whatever
-    /// the entities' IDs: entities go parents first, as the new text has them.
+    /// A save turning a chain upside down, each child made its parent's parent, applies at any
+    /// entity IDs. Entities go parents first, as the new text has them.
     #[cfg(feature = "dev")]
     #[test]
     fn a_scene_edit_turns_a_hierarchy_upside_down() {
@@ -1119,9 +1136,10 @@ mod tests {
         }
     }
 
-    /// A scene edit leaves alone a component the game took away that the file doesn't change, and
-    /// what goes under an entity the game deleted, which it names. It deletes what the file no
-    /// longer holds under an entity it moves out from under another it deletes.
+    /// A scene edit leaves alone a component the game took away that the file doesn't change.
+    ///
+    /// It also leaves alone what goes under an entity the game deleted, and names it. It deletes
+    /// what the file no longer holds under an entity it moves out from under another it deletes.
     #[cfg(feature = "dev")]
     #[test]
     fn a_scene_edit_leaves_alone_what_the_game_took_away() {
@@ -1143,7 +1161,7 @@ mod tests {
         // The game takes x's count away, and deletes p.
         world.remove::<Count>(here(&world, x_id)).expect("alive");
         world.despawn(here(&world, p_id)).expect("alive");
-        // The file keeps k alone of its chain, as a root, moves x, and puts a child under p.
+        // The file keeps only k of its chain, as a root, moves x, and puts a child under p.
         file.set_parent(k, None).expect("no cycle");
         file.set_parent(g2, Some(g1)).expect("no cycle");
         file.despawn(g1).expect("alive");
@@ -1178,7 +1196,7 @@ mod tests {
         );
         let n_id = file.id(n).expect("alive");
         assert!(world.entity(n_id).is_none(), "its parent is gone");
-        // Not p, which the file doesn't change.
+        // Not p, because the file doesn't change p.
         assert_eq!(
             world.scene_left_out(&old, &new).expect("both load"),
             [(n_id, Some("Kid".to_owned()))],
@@ -1191,7 +1209,7 @@ mod tests {
         let mut world = World::seeded(9);
         let entities: Vec<Entity> = (0..4).map(|i| world.spawn(Count(i))).collect();
         let other = world.clone();
-        // To the end of its table, through another.
+        // Moves to the end of its table, through another table.
         world
             .insert(entities[0], Transform::IDENTITY)
             .expect("alive");

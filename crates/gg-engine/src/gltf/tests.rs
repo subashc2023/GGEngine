@@ -98,8 +98,9 @@ fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
     file
 }
 
-/// Reads `file` as model "m" at `path` in folder "models", with `files` beside it, each as far as
-/// asked, as `dirs::read_file` reads.
+/// Reads `file` as model "m" at `path` in folder "models", with `files` beside it.
+///
+/// Each file is read as far as asked, like `dirs::read_file` reads.
 fn read_files(path: &str, file: &[u8], files: &[(&str, &[u8])]) -> Result<Imported> {
     let folder = Path::new("models");
     let read_file = |asked: &Path, most: u64| {
@@ -129,7 +130,7 @@ pub(crate) fn model() -> Vec<u8> {
     );
     let bytes = bin.view(&[0, 1, 2], None);
     let shorts = bin.view(&[2, 0, 1, 0, 0, 0], None);
-    // Normalized RGB, a byte after each: glTF aligns vertices' attributes.
+    // Normalized RGB, a byte after each, because glTF aligns vertices' attributes.
     let colors = bin.view(&[255, 0, 0, 7, 0, 255, 0, 7, 0, 0, 255, 7], Some(4));
     let positions = bin.view(&floats(&[0., 0., 1., 1., 0., 1., 0., 1., 1.]), None);
     // Normalized 16-bit RGBA, little-endian: 1, 0 and 0x8000 / 0xffff.
@@ -165,8 +166,8 @@ pub(crate) fn model() -> Vec<u8> {
                 "mesh": 0,
                 "children": [1, 2],
             },
-            // A rotation of length 2, the identity once unit, and morph weights of 0, which
-            // replace its mesh's; named nothing.
+            // A rotation of length 2, the identity once unit. Morph weights of 0, which replace
+            // its mesh's. Named nothing.
             {
                 "name": "",
                 "translation": [0, 5, 0],
@@ -260,7 +261,7 @@ pub(crate) fn model() -> Vec<u8> {
         // Two textures of one image, and one of a second.
         "textures": [{"source": 0, "sampler": 0}, {"source": 0}, {"source": 1}],
         "samplers": [{"magFilter": 9728, "minFilter": 9986, "wrapS": 33071, "wrapT": 33071}],
-        // Said to be a JPEG, but a PNG by its bytes; then the same PNG again.
+        // Said to be a JPEG, but a PNG by its bytes. Then the same PNG again.
         "images": [{"bufferView": image, "mimeType": "image/jpeg"}, {"bufferView": image}],
         "buffers": [{"byteLength": bin.bytes.len()}],
         "bufferViews": bin.views,
@@ -270,8 +271,10 @@ pub(crate) fn model() -> Vec<u8> {
     glb(&gltf.to_string(), &bin.bytes)
 }
 
-/// A model reads into parts (names, lights), primitives (normals, or flat without; MikkTSpace
-/// tangents for a normal map; materials) and images, leaving out what `ignored` says.
+/// A model reads into parts, primitives and images, leaving out what `ignored` says.
+///
+/// Parts have names and lights. Primitives have normals, or are flat without them, MikkTSpace
+/// tangents for a normal map, and materials.
 #[test]
 fn a_model_reads_into_parts_primitives_and_images() {
     let imported = read_glb(&model()).expect("a model");
@@ -306,7 +309,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
     assert_eq!(
         imported.parts,
         [
-            // The first node, each of its mesh's two primitives an unnamed child.
+            // The first node, with each of its mesh's two primitives as an unnamed child.
             Part {
                 name: Some(Arc::from("frame")),
                 ..part(mirrored, None, None)
@@ -334,9 +337,9 @@ fn a_model_reads_into_parts_primitives_and_images() {
         })
     };
     let mut primitives = imported.primitives.clone();
-    // MikkTSpace's along +X, with U. The bitangent cross(normal, tangent) * W is -Y on the triangle
-    // facing -Z: against V, so up the image, as glTF's normal maps take green. Compared within
-    // rounding, then as exactly that.
+    // MikkTSpace's tangent runs along +X, with U. The bitangent cross(normal, tangent) * W is -Y
+    // on the triangle facing -Z. That is against V, so up the image, like glTF's normal maps take
+    // green. Compared within rounding, then as exactly that.
     let made = &mut primitives[1].tangents;
     for tangent in made.iter() {
         let near = Vec4::from(*tangent).abs_diff_eq(Vec4::new(1.0, 0.0, 0.0, 1.0), 1e-6);
@@ -423,7 +426,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
             },
         ]
     );
-    // Read as far as their headers: PNGs, which decode as the loader decodes them.
+    // Read as far as their headers. They're PNGs, which decode like the loader decodes them.
     let [colors, normals] = &imported.images[..] else {
         panic!("two images: {:?}", imported.images);
     };
@@ -566,7 +569,7 @@ fn a_gltf_reads_buffers_and_images_from_data_uris_and_files_beside_it() {
     assert_eq!(imported.primitives, [primitive]);
     assert_eq!(imported.images[0].pixels, PIXELS);
 
-    // From disk, listing the files read, its own first, as hot reload watches them.
+    // Read from disk, listing the files read, its own first, like hot reload watches them.
     let scratch = crate::dirs::tests::Scratch::new("gltf-files");
     let folder = scratch.0.join("models");
     std::fs::create_dir_all(folder.join("textures")).expect("a directory");
@@ -733,10 +736,14 @@ fn triangle() -> (Value, Vec<u8>) {
     (gltf, bin.bytes)
 }
 
-/// A triangle without normals (drawn flat) moved by a skin of two joints, a root and its child a
-/// unit along X: the first corner the root's alone, the second half each, the third the child's.
-/// An animation "Turn" turns the child a quarter about Z over a second, linearly; lifts the root
-/// two units at half a second, by steps; and moves node 3, outside the scene.
+/// A triangle without normals (drawn flat), moved by a skin of two joints.
+///
+/// The joints are a root and its child a unit along X. The first corner is only the root's, the
+/// second half each, the third the child's. An animation "Turn" does three things:
+///
+/// - turns the child a quarter about Z over a second, linearly;
+/// - lifts the root two units at half a second, by steps;
+/// - moves node 3, outside the scene.
 fn skinned() -> (Value, Vec<u8>) {
     let mut bin = Bin::default();
     let positions = bin.view(&floats(&[0., 0., 0., 1., 0., 0., 0., 1., 0.]), None);
@@ -793,9 +800,12 @@ fn skinned() -> (Value, Vec<u8>) {
     (gltf, bin.bytes)
 }
 
-/// A skinned model reads its skin, its primitive's joints and weights (following its corners as
-/// it's made flat) and its animation's channels as clips, leaving out a node outside the scene.
-/// Its primitive reaches as far as its joints carry it in every pose, with room to spare.
+/// A skinned model reads its skin, its primitive's joints and weights, and its animation's
+/// channels as clips.
+///
+/// The joints and weights follow the primitive's corners as it's made flat. A node outside the
+/// scene is left out. The primitive reaches as far as its joints carry it in every pose, with room
+/// to spare.
 #[test]
 fn a_skinned_model_reads_its_skin_its_weights_and_its_clips() {
     let (gltf, bin) = skinned();
@@ -846,10 +856,10 @@ fn a_skinned_model_reads_its_skin_its_weights_and_its_clips() {
     );
     let ignored = "channel 2 of animation 0, of node 3 outside the scene";
     assert_eq!(imported.ignored, [ignored]);
-    // Lifted two at half a second: corners at (0, 2), (1, 2) and, the child turned an eighth,
-    // (1 - √2, 2), all within reach. The box round what the child moves is a unit square turned
-    // an eighth, reaching √½ past its center at (1 - √½, 2); a tenth of the longest side,
-    // 2 + √½, is spare each way.
+    // Lifted two at half a second. The corners are at (0, 2), (1, 2) and, with the child turned
+    // an eighth, (1 - √2, 2), all within reach. The box round what the child moves is a unit
+    // square turned an eighth. It reaches √½ past its center at (1 - √½, 2). A tenth of the
+    // longest side, 2 + √½, is spare each way.
     let [low, high] = primitive.reach.expect("a skinned primitive reaches");
     let turned = Vec3::new(1.0 - std::f32::consts::SQRT_2, 2.0, 0.0);
     let held = [Vec3::ZERO, Vec3::Y * 2.0, Vec3::new(1.0, 2.0, 0.0), turned];
@@ -931,11 +941,12 @@ fn remove(value: &mut Value, key: &str) {
     value.as_object_mut().expect("an object").remove(key);
 }
 
-/// KHR_materials_pbrSpecularGlossiness's diffuse color and texture replace the base color's, and
-/// its specular-glossiness map (colors) replaces the ignored metallic-roughness fallback. A
-/// texture whose MSFT_texture_dds names a DDS image samples that, not its absent source: a BC7
-/// DDS, read as far as its headers. Neither extension is ignored; a non-BC7 DDS is refused,
-/// naming its image.
+/// KHR_materials_pbrSpecularGlossiness's diffuse color and texture replace the base color's.
+///
+/// Its specular-glossiness map (colors) replaces the ignored metallic-roughness fallback. A
+/// texture whose MSFT_texture_dds names a DDS image samples that image, not its absent source. The
+/// image is a BC7 DDS, read as far as its headers. Neither extension is ignored. A non-BC7 DDS is
+/// refused, naming its image.
 #[test]
 fn specular_glossiness_and_dds_images_read_as_their_extensions_say() {
     let (mut gltf, bin) = triangle();
@@ -995,9 +1006,11 @@ fn specular_glossiness_and_dds_images_read_as_their_extensions_say() {
     );
 }
 
-/// A TANGENT that isn't finite (a tool can leave one where a triangle's texture coordinates have
-/// no area) is ignored, noted in `ignored`: MikkTSpace makes a normal map's. Other attributes
-/// that aren't finite still fail.
+/// A TANGENT that isn't finite is ignored and noted in `ignored`, and MikkTSpace makes a normal
+/// map's.
+///
+/// A tool can leave such a TANGENT where a triangle's texture coordinates have no area. Other
+/// attributes that aren't finite still fail.
 #[test]
 fn tangents_that_arent_finite_are_ignored() {
     let (mut gltf, mut bin) = triangle();
@@ -1026,7 +1039,7 @@ fn tangents_that_arent_finite_are_ignored() {
     let attributes = &mut gltf["meshes"][0]["primitives"][0]["attributes"];
     attributes["NORMAL"] = json!(3);
     attributes["TANGENT"] = json!(4);
-    // Its own image of the same PNG, as the base color samples colors.
+    // Its own image of the same PNG, because the base color samples colors.
     let png = gltf["images"][0].clone();
     gltf["images"].as_array_mut().expect("images").push(png);
     let texture = json!({"source": 1});
@@ -1040,7 +1053,8 @@ fn tangents_that_arent_finite_are_ignored() {
     let ignored = "primitive 0 of mesh 0's TANGENT, which holds numbers that aren't finite: \
                        it's drawn as without one";
     assert_eq!(imported.ignored, [ignored]);
-    // MikkTSpace's, along U, which runs along X; the bitangent -Y, against V, up the image.
+    // MikkTSpace's tangent runs along U, which runs along X. The bitangent is -Y, against V, up
+    // the image.
     let made = &imported.primitives[0].tangents;
     assert!(
         made.iter().all(|tangent| tangent == &[1.0, 0.0, 0.0, -1.0]),
@@ -1147,13 +1161,13 @@ fn what_the_engine_doesnt_draw_or_that_isnt_gltf_is_refused_with_its_code() {
         (bad, "rotation is 0", |g| {
             g["nodes"][0]["rotation"] = json!([0, 0, 0, 0])
         }),
-        // A rotation so near 0 that its squared length loses precision, so it isn't a unit as
+        // A rotation so near 0 that its squared length loses precision. So it isn't a unit like
         // the world takes one.
         (bad, "rotation is 0", |g| {
             g["nodes"][0]["rotation"] = json!([2e-22, 0, 0, 0])
         }),
-        // A number past f32's range, which `float_roundtrip` refuses (it would read as
-        // infinite); and an emissive factor within it that a strength takes past it.
+        // A number past f32's range, which `float_roundtrip` refuses because it would read as
+        // infinite. And an emissive factor within the range that a strength takes past it.
         (bad, "isn't glTF's JSON", |g| {
             g["nodes"][0]["translation"] = json!([1e39, 0, 0]);
         }),
@@ -1304,8 +1318,10 @@ fn what_the_engine_doesnt_draw_or_that_isnt_gltf_is_refused_with_its_code() {
     }
 }
 
-/// A file of many empty nodes, 3 bytes each where a parsed one takes far more, is refused before
-/// its JSON is parsed; the count bounds what parsing takes, and a real model's counts little.
+/// A file of many empty nodes is refused before its JSON is parsed.
+///
+/// Each node is 3 bytes, where a parsed one takes far more. The count bounds what parsing takes,
+/// and a real model's counts little.
 #[test]
 fn a_model_s_json_is_counted_before_it_is_parsed() {
     let nodes = "{},".repeat(100_000);
@@ -1365,7 +1381,8 @@ fn a_buffers_file_is_read_no_further_than_its_byte_length_or_the_memory_left() {
     assert_eq!(error.code(), "engine.bad_model");
     let message = error.to_string();
     assert!(message.contains("short of its byteLength"), "{message}");
-    // A byteLength past the memory left once the JSON is counted reads a byte past it.
+    // With a byteLength past the memory left once the JSON is counted, a byte past that memory
+    // is read.
     let left = length / 2;
     let memory = parsed_size(gltf.to_string().as_bytes()) as u64 + left;
     let (read, asked) = read_with(&longer, memory);
@@ -1374,8 +1391,10 @@ fn a_buffers_file_is_read_no_further_than_its_byte_length_or_the_memory_left() {
     assert_eq!(asked, left + 1);
 }
 
-/// The Fox's vertices, as the skin pass moves them in each pose its reach is found from, lie
-/// within the box its leaves bound that pose by, little larger than the box round the vertices.
+/// The Fox's vertices lie within the box its leaves bound each pose by.
+///
+/// The poses are those the skin pass moves the vertices in to find the reach. The leaves' box is
+/// little larger than the box round the vertices.
 #[test]
 fn a_skinned_meshs_leaves_hold_its_vertices_in_every_pose() {
     let fox = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/models/fox/Fox.gltf");
@@ -1433,9 +1452,12 @@ fn a_skinned_meshs_leaves_hold_its_vertices_in_every_pose() {
     assert!(past < longest / 20.0, "{bound:?} round {exact:?}");
 }
 
-/// [`skinned`] as a GLB with `clips` clips (replacing its own) each turning the child joint along
-/// 65 keys from one pair of accessors, `parts` more parts placing nothing, and `drawn` more nodes
-/// drawing its mesh, skinned by its skin.
+/// [`skinned`] as a GLB with more clips, parts and nodes.
+///
+/// - `clips` clips, replacing its own, each turn the child joint along 65 keys from one pair of
+///   accessors.
+/// - `parts` more parts place nothing.
+/// - `drawn` more nodes draw its mesh, skinned by its skin.
 fn many(clips: usize, parts: usize, drawn: usize) -> Vec<u8> {
     let (mut gltf, bin) = skinned();
     let mut view = Bin {
@@ -1470,10 +1492,11 @@ fn many(clips: usize, parts: usize, drawn: usize) -> Vec<u8> {
     glb(&gltf.to_string(), &view.bytes)
 }
 
-/// A small file of many clips and parts, whose product (poses from clip keys times parts, 64
-/// bytes each) would take some 33 GB, reads within the memory allowed. What finding the reach
-/// holds counts against it: the least memory that reads the model with fewer clips fails with a
-/// byte less, as its poses are bound.
+/// A small file of many clips and parts reads within the memory allowed.
+///
+/// Its product (poses from clip keys times parts, 64 bytes each) would take some 33 GB. What
+/// finding the reach holds counts against the memory allowed. The least memory that reads the
+/// model with fewer clips fails with a byte less, as its poses are bound.
 #[test]
 fn a_skinned_model_of_many_clips_and_parts_reaches_within_the_memory_reading_may_take() {
     let read_with =
@@ -1504,8 +1527,9 @@ fn a_skinned_model_of_many_clips_and_parts_reaches_within_the_memory_reading_may
     assert!(error.to_string().contains(poses), "{error}");
 }
 
-/// A small file of many clips and nodes drawing a skinned mesh, whose poses would take minutes to
-/// bound, is refused before posing any; with fewer, it reads.
+/// A small file of many clips and nodes drawing a skinned mesh is refused before posing any.
+///
+/// Its poses would take minutes to bound. With fewer clips and nodes, it reads.
 #[test]
 fn a_skinned_model_whose_poses_take_too_long_to_bound_is_refused() {
     let read_with = |model: Vec<u8>| {
@@ -1526,9 +1550,9 @@ fn a_skinned_model_whose_poses_take_too_long_to_bound_is_refused() {
 
 #[test]
 fn data_drawn_many_times_counts_each_time_against_the_memory_reading_may_take() {
-    // A mesh of `primitives` sharing `vertices`, each holding a copy, drawn by `nodes`, each a
-    // part per primitive: 30 copies of 3,000 vertices, 120 KB each; and 2,000 nodes of a mesh of
-    // 8 triangles, 648 bytes of parts each.
+    // A mesh of `primitives` sharing `vertices`, each primitive holding a copy. It's drawn by
+    // `nodes`, each node a part per primitive. Here: 30 copies of 3,000 vertices, 120 KB each;
+    // and 2,000 nodes of a mesh of 8 triangles, 648 bytes of parts each.
     let model = |vertices: usize, primitives: usize, nodes: usize| {
         let mut bin = Bin::default();
         let positions = bin.view(&vec![0; vertices * 12], None);
@@ -1560,8 +1584,8 @@ fn data_drawn_many_times_counts_each_time_against_the_memory_reading_may_take() 
 
 #[test]
 fn images_that_share_a_source_each_count_against_the_memory_reading_may_take() {
-    // Four triangles, each sampling its own image, all the same PNG: 1-bit gray, 256 pixels
-    // square, a few hundred bytes that decode to 256 KiB of RGBA each.
+    // Four triangles, each sampling its own image, all the same PNG. The PNG is 1-bit gray, 256
+    // pixels square: a few hundred bytes that decode to 256 KiB of RGBA each.
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, 256, 256);
     encoder.set_color(png::ColorType::Grayscale);
@@ -1600,14 +1624,20 @@ fn images_that_share_a_source_each_count_against_the_memory_reading_may_take() {
     assert!(error.to_string().contains("more than 1 MiB"), "{error}");
 }
 
-/// What reading holds on the way counts against the memory allowed, before it's made, as well as
-/// what it holds once read: indices beside the primitive's copy; vertices made flat or split for
-/// MikkTSpace beside the old; MikkTSpace's tangent per corner. A file holds a byte per corner,
-/// each made a vertex of 64 bytes: a gigabyte would otherwise take some 70 uncounted.
+/// What reading holds on the way counts against the memory allowed, before it's made.
+///
+/// What it holds once read counts too. What it holds on the way:
+///
+/// - indices beside the primitive's copy;
+/// - vertices made flat or split for MikkTSpace beside the old;
+/// - MikkTSpace's tangent per corner.
+///
+/// A file holds a byte per corner, and each corner is made a vertex of 64 bytes. A gigabyte would
+/// otherwise take some 70 uncounted.
 #[test]
 fn what_reading_holds_on_the_way_counts_against_the_memory_it_may_take() {
-    // A triangle drawn 1,000 times by indices of a byte: flat, for want of normals; or with
-    // normals and a normal map, without tangents.
+    // A triangle drawn 1,000 times by indices of a byte. It's flat, for want of normals, or has
+    // normals and a normal map without tangents.
     let model = |normal_map: bool| {
         let mut bin = Bin::default();
         let positions = bin.view(&floats(&[0., 0., 0., 1., 0., 0., 0., 1., 0.]), None);

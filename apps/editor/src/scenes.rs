@@ -1,13 +1,13 @@
 //! The Scenes panel: a row per scene file in the project's scenes folders.
 //!
-//! - A click opens the scene in place of the open one, as File > Open does.
+//! - A click opens the scene in place of the open one, like File > Open does.
 //! - The open scene's row is lit, and marked while it has unsaved edits. The start scene's is
 //!   tagged.
-//! - New, as the File menu's.
-//! - A world's cells' files aren't listed as scenes: its file names their folder, or the tool
-//!   API's `cells` does while it's open.
-//! - An open world of cells, as `cells` reads it, is tagged. Its cells are listed under it,
-//!   folded, each marked while it's in and while a save would write its file. A click on one
+//! - New works like the File menu's New.
+//! - A world's cells' files aren't listed as scenes. The world's file names their folder, or the
+//!   tool API's `cells` does while the world is open.
+//! - An open world of cells is tagged, as `cells` reads it. Its cells are listed under it, folded.
+//!   Each cell is marked while it's in, and while a save would write its file. A click on a cell
 //!   frames it in the editor's camera.
 
 use std::collections::HashMap;
@@ -23,8 +23,8 @@ use gg_engine::egui::{
 };
 use tracing::warn;
 
-/// How long a listing lasts before the scenes are listed again, so others' changes there show, such
-/// as an agent's new scene.
+/// How long a listing lasts before the scenes are listed again.
+/// Listing again shows others' changes there, such as an agent's new scene.
 const RELIST: Duration = Duration::from_secs(1);
 /// The side of a row's icon, and the height of a row, in points.
 const ICON: f32 = 14.0;
@@ -35,13 +35,13 @@ const ROW: f32 = 24.0;
 pub enum Chosen {
     /// Open this scene in place of the open one.
     Open(PathBuf),
-    /// Empty the open scene, as File > New.
+    /// Empty the open scene, like File > New.
     New,
     /// Frame a cell's bounding sphere, center and radius, in the editor's camera.
     Frame([f64; 3], f32),
 }
 
-/// The Scenes panel. Its asset root names scenes as the game does.
+/// The Scenes panel. It names scenes under its asset root, like the game does.
 pub struct Scenes {
     root: PathBuf,
     folders: Vec<PathBuf>,
@@ -52,8 +52,8 @@ pub struct Scenes {
     worlds: HashMap<PathBuf, (SystemTime, Vec<String>)>,
 }
 
-/// The scenes as last listed: each folder's in the manifest's order, their worlds' cells' folders,
-/// and why each folder that couldn't be listed couldn't.
+/// The scenes as last listed: each folder's scenes in the manifest's order, the folders of their
+/// worlds' cells, and the reason each unlisted folder couldn't be listed.
 struct Listed {
     at: Instant,
     scenes: Vec<Scene>,
@@ -64,7 +64,7 @@ struct Listed {
 
 struct Scene {
     path: PathBuf,
-    /// As the asset root names it, `/`-separated, as the game names the open scene:
+    /// The scene's name under the asset root, `/`-separated, like the game names the open scene:
     /// `scenes/arena.ron`.
     name: String,
     /// Its row's text: the file's name without `.ron`, after its folders inside its scenes folder,
@@ -89,11 +89,11 @@ impl Scenes {
     /// the listing is older than [`RELIST`].
     ///
     /// - `open`: the open scene, as the asset root names it. `unsaved` marks it.
-    /// - `cells`: the open world's cells, as the game last read them. Its folder's scenes go under
-    ///   its row ([`show_cells`]).
+    /// - `cells`: the open world's cells, as the game last read them. The scenes in its folder go
+    ///   under the world's row ([`show_cells`]).
     ///
-    /// Returns what a click chose. The open scene's row chooses nothing, and while not `enabled`
-    /// only a cell does.
+    /// Returns what a click chose. The open scene's row chooses nothing. While the panel isn't
+    /// `enabled`, only a cell's row chooses.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -215,12 +215,14 @@ impl Scenes {
         });
     }
 
-    /// The folders `scenes`' worlds keep their cells' files in, each with a `/` after, as their
-    /// files say ([`cells_folders`]). It reads a file only if it changed since it last did, and
-    /// isn't a cell. One that doesn't read as a scene has no cells; opening it says why.
+    /// The folders where `scenes`' worlds keep their cells' files, each with a `/` after.
+    ///
+    /// The worlds' files name these folders ([`cells_folders`]). A file is read only if it changed
+    /// since it was last read, and only if it isn't a cell. A file that doesn't read as a scene has
+    /// no cells. Opening it says why.
     fn cells(&mut self, scenes: &[Scene]) -> Vec<String> {
         let mut by_depth: Vec<&Scene> = scenes.iter().collect();
-        // A world's cells, in a folder under it, are known as cells before they'd be read.
+        // A world's cells are in a folder under it, so they're known as cells before they're read.
         by_depth.sort_by_key(|scene| scene.name.matches('/').count());
         let mut folders: Vec<String> = Vec::new();
         let mut worlds = HashMap::new();
@@ -257,9 +259,10 @@ impl Scenes {
     }
 }
 
-/// Draws a world's `cells`, folded under a header of how many are in, of how many. A row each,
-/// named as its file, marked `in` while in and `*` while a save would write its file. Returns a
-/// click on one, which frames it.
+/// Draws a world's `cells`, folded under a header that counts the cells in, out of all of them.
+///
+/// Each cell gets a row, named like its file. The row is marked `in` while the cell is in, and `*`
+/// while a save would write its file. Returns a click on a cell, which frames it.
 fn show_cells(ui: &mut egui::Ui, cells: &WorldCells) -> Option<Chosen> {
     let cells_in = cells.cells.iter().filter(|cell| cell.is_in).count();
     let header = format!("{cells_in} of {} cells in", cells.cells.len());
@@ -288,11 +291,11 @@ fn show_cells(ui: &mut egui::Ui, cells: &WorldCells) -> Option<Chosen> {
     shown.body_returned.flatten()
 }
 
-/// The scene files in `folder` and its folders: regular files ending in `.ron`, in any case. Links
-/// aren't followed, as the game's scan takes no asset through one.
+/// The scene files in `folder` and its folders: regular files ending in `.ron`, in any case.
+/// Links aren't followed, because the game's scan takes no asset through a link.
 ///
-/// They're listed on the main thread: a folder of many thousands of files would hold it up some
-/// milliseconds each second the panel shows. A watching thread wouldn't.
+/// They're listed on the main thread. A folder of many thousands of files would hold the main
+/// thread up some milliseconds each second the panel shows. A watching thread wouldn't.
 fn scene_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut folders = vec![folder.to_owned()];
@@ -313,8 +316,8 @@ fn scene_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// `path` as named under directory `root`: its parts after `root`, `/`-separated, or `path` whole
-/// if outside.
+/// `path` as named under directory `root`: its parts after `root`, `/`-separated, or the whole
+/// `path` if it's outside `root`.
 fn name_under(root: &Path, path: &Path) -> String {
     let under = path.strip_prefix(root).unwrap_or(path);
     let parts = under.iter().map(|part| part.to_string_lossy());
@@ -326,7 +329,7 @@ fn label(folder: &Path, path: &Path) -> String {
     name_under(folder, &path.with_extension(""))
 }
 
-/// A scene's icon, a hill and a sun in a frame, painted as the toolbar's icons are.
+/// A scene's icon: a hill and a sun in a frame, painted like the toolbar's icons.
 fn icon() -> Atom<'static> {
     Atom::paint(Vec2::splat(ICON), |ui, args| {
         let (rect, color) = (args.rect, args.fallback_text_color);
@@ -375,8 +378,8 @@ mod tests {
         vec![root.join("scenes"), root.join("menus")]
     }
 
-    /// Each scenes folder lists its scenes by name, regardless of case, its folders' among them,
-    /// named as the asset root names them. A missing folder says why.
+    /// Each scenes folder lists its scenes by name, regardless of case, its folders' scenes among
+    /// them. Each scene is named under the asset root. A missing folder says why.
     #[test]
     fn the_scenes_folders_list_their_scenes() {
         let scratch = Scratch::new("scenes-listed");
@@ -403,8 +406,10 @@ mod tests {
         );
     }
 
-    /// A frame of `panel` 300 points wide, `b.ron` open, with `cells` if given, while `enabled`,
-    /// with `events`: what it chose, and the text it drew.
+    /// Runs a frame of `panel` and returns what it chose and the text it drew.
+    ///
+    /// The panel is 300 points wide, with `b.ron` open, `cells` if given, `enabled` or not, and
+    /// `events` as input.
     fn frame(
         ctx: &egui::Context,
         panel: &mut Scenes,
@@ -442,8 +447,9 @@ mod tests {
         frame(ctx, panel, given, vec![button(false)]).0
     }
 
-    /// A click on a row opens it, except the open scene's, marked unsaved, and none while the panel
-    /// is disabled. New chooses New. The start scene's row is tagged.
+    /// A click on a row opens its scene, except on the open scene's row, which is marked unsaved.
+    /// No click opens a scene while the panel is disabled. New chooses New. The start scene's row
+    /// is tagged.
     #[test]
     fn a_click_on_a_scene_opens_it() {
         let scratch = Scratch::new("scenes-clicked");
@@ -468,8 +474,8 @@ mod tests {
         );
     }
 
-    /// A world's cells' files aren't listed as scenes while its file names their folder, though no
-    /// world is open. Once it no longer does, they are.
+    /// A world's cells' files aren't listed as scenes while the world's file names their folder,
+    /// even with no world open. Once the file no longer names it, they are listed.
     #[test]
     fn a_worlds_cells_files_are_not_scenes() {
         let scratch = Scratch::new("scenes-world");
@@ -505,7 +511,8 @@ mod tests {
             !listed.iter().any(|(text, _)| text.contains("world/")),
             "{listed:?}"
         );
-        // Its time moved on, as a rewrite within a tick of the file system's clock wouldn't.
+        // Its modified time is moved on, because a rewrite within a tick of the file system's clock
+        // wouldn't move it.
         let modified = fs::metadata(&world).and_then(|file| file.modified());
         fs::write(&world, "(\n    entities: {},\n)\n").expect("written");
         let file = fs::File::options()
@@ -519,9 +526,10 @@ mod tests {
         find(&listed, "world/1_0_0");
     }
 
-    /// The open world's row is tagged, its cells' files listed only under it, folded until its
-    /// header's clicked, each marked while in and while unsaved. A click on one frames it, even
-    /// while the panel is disabled.
+    /// The open world's row is tagged, and its cells' files are listed only under it.
+    ///
+    /// The cells are folded until their header is clicked. Each is marked while in and while
+    /// unsaved. A click on a cell frames it, even while the panel is disabled.
     #[test]
     fn a_worlds_cells_are_listed_under_it() {
         let scratch = Scratch::new("scenes-cells");

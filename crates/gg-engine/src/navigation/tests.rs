@@ -29,7 +29,7 @@ fn floor(world: &mut World, size: f32) -> Entity {
     solid(world, at, Vec3::new(size, 1.0, size), Quat::IDENTITY)
 }
 
-/// A volume around `at`, of `size`, its agent half a unit in radius and its cells the defaults'.
+/// A volume of `size` around `at`, its agent half a unit in radius and its cells the defaults'.
 fn volume(world: &mut World, at: Vec3, size: Vec3) -> Entity {
     let placed = Transform {
         translation: at.as_dvec3(),
@@ -66,8 +66,9 @@ fn near(a: f32, b: f32, within: f32) -> bool {
     (a - b).abs() <= within
 }
 
-/// A floor bakes as one rectangle, its edge eroded by the agent's radius rounded up to whole
-/// cells: 2 of a quarter for a radius of a half, 4 for 1.
+/// A floor bakes as one rectangle, its edge eroded by the agent's radius rounded up to whole cells.
+///
+/// Cells are a quarter: 2 cells for a radius of a half, 4 for 1.
 #[test]
 fn a_floor_bakes_walkable_but_its_edge_eroded_by_the_radius() {
     for (radius, edge) in [(0.5, 4.5), (1.0, 4.0)] {
@@ -116,7 +117,7 @@ fn no_path_joins_the_sides_of_a_wall() {
     assert_eq!(across_left.map(|corners| corners.len()), Some(1));
 }
 
-/// A step within the agent's climb joins its floor; a higher one doesn't, though its top is
+/// A step within the agent's climb joins its floor. A higher step doesn't, though its top is
 /// walkable.
 #[test]
 fn steps_join_their_floor_up_to_the_climb() {
@@ -140,7 +141,7 @@ fn steps_join_their_floor_up_to_the_climb() {
     }
 }
 
-/// A ramp within the agent's slope is walked up from the floor; a steeper one isn't.
+/// A ramp within the agent's slope is walked up from the floor. A steeper ramp isn't.
 #[test]
 fn slopes_steeper_than_the_agents_arent_walked() {
     for (degrees, walked) in [(20.0f32, true), (60.0, false)] {
@@ -164,8 +165,9 @@ fn slopes_steeper_than_the_agents_arent_walked() {
     }
 }
 
-/// A platform over a floor leaves both floors' cells, with room to stand under it, and points
-/// find the floor they stand on; a lower platform leaves no room beneath.
+/// A platform over a floor leaves both floors' cells, with room to stand under it.
+///
+/// Points find the floor they stand on. A lower platform leaves no room beneath.
 #[test]
 fn a_floor_over_a_floor_holds_both() {
     let mut world = World::default();
@@ -220,8 +222,10 @@ fn clearance(a: Vec2, b: Vec2, (min, max): (Vec2, Vec2)) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// A path goes round a wall's end through the funnel's corners, every point at least the agent's
-/// radius from the wall; over open floor it goes straight, its only corner its end.
+/// A path goes round a wall's end through the funnel's corners.
+///
+/// Every point is at least the agent's radius from the wall. Over open floor the path goes
+/// straight, and its only corner is its end.
 #[test]
 fn paths_go_round_walls_by_the_funnels_corners() {
     let mut world = World::default();
@@ -261,7 +265,7 @@ fn paths_go_round_walls_by_the_funnels_corners() {
 }
 
 /// A way is in sight over the mesh if it crosses none of a wall's eroded cells and cuts no corner
-/// of one; out of sight if it does, or leaves the mesh.
+/// of one. It's out of sight if it does, or if it leaves the mesh.
 #[test]
 fn sight_over_the_mesh_stops_at_walls() {
     let mut world = World::default();
@@ -293,8 +297,10 @@ fn sight_over_the_mesh_stops_at_walls() {
     );
 }
 
-/// A path's ends off the mesh snap to its nearest point within the agent's height; farther off
-/// finds no path. A start above the floor, as an agent's middle is, stands on it.
+/// A path's ends off the mesh snap to its nearest point within the agent's height.
+///
+/// An end farther off finds no path. A start above the floor, like an agent's middle, stands on
+/// it.
 #[test]
 fn ends_off_the_mesh_snap_to_it_within_reach() {
     let mut world = World::default();
@@ -324,7 +330,7 @@ fn a_world_without_a_volume_finds_no_path() {
     assert_eq!(world.find_path(Vec3::ZERO, Vec3::X), None);
 }
 
-/// An agent at `at` heading for `to`, moved by navigation alone.
+/// An agent at `at` heading for `to`, moved only by navigation.
 fn walker(world: &mut World, at: Vec3, to: Vec3) -> Entity {
     let placed = Transform {
         translation: at.as_dvec3(),
@@ -338,8 +344,9 @@ fn walker(world: &mut World, at: Vec3, to: Vec3) -> Entity {
     world.spawn((placed, agent))
 }
 
-/// Two agents heading straight at each other steer round, never nearer than their radii together,
-/// and each arrives, its velocity none there.
+/// Two agents heading straight at each other steer round, never nearer than their radii together.
+///
+/// Each arrives, with no velocity there.
 #[test]
 fn agents_head_on_keep_apart_and_arrive() {
     let mut world = World::seeded(3);
@@ -373,8 +380,10 @@ fn agents_head_on_keep_apart_and_arrive() {
     }
 }
 
-/// The navmesh's polygons and agents' paths draw while shown, not while hidden (as at first): each
-/// polygon's outline, each agent's way through its corners left, and its destination's mark.
+/// The navmesh's polygons and agents' paths draw while shown, not while hidden (as at first).
+///
+/// What draws is each polygon's outline, each agent's way through its corners left, and its
+/// destination's mark.
 #[test]
 fn the_navmesh_and_paths_draw_while_shown() {
     use gg_renderer::Viewport;
@@ -426,8 +435,10 @@ fn the_navmesh_and_paths_draw_while_shown() {
     assert_eq!(drawn[1] - drawn[0], outlined + corners + 4, "{drawn:?}");
 }
 
-/// Moving a wall bakes again, under another fingerprint, and the agent heading past it plans again,
-/// the other way round; the same entities bake the same navmesh.
+/// Moving a wall bakes again, under another fingerprint.
+///
+/// The agent heading past the wall plans again, the other way round. The same entities bake the
+/// same navmesh.
 #[test]
 fn moving_a_collider_bakes_again_and_replans() {
     let mut world = World::seeded(5);
@@ -472,9 +483,10 @@ fn moving_a_collider_bakes_again_and_replans() {
     assert_eq!(*again, *mesh, "baked alike from the same entities");
 }
 
-/// The reference world: a floor 16 square, three boxes in the way (one turned), a step up to a
-/// block's top and a ramp up to a platform; eight characters each cross to the far side, two up
-/// to the platform and the block's top.
+/// The reference world, where eight characters each cross to the far side.
+///
+/// It has a floor 16 square, three boxes in the way (one turned), a step up to a block's top and a
+/// ramp up to a platform. Two characters go up to the platform and the block's top.
 fn crossing(world: &mut World) -> Vec<Entity> {
     floor(world, 16.0);
     let blocks = [
@@ -537,9 +549,11 @@ fn run(world: &mut World, ticks: u32) {
     }
 }
 
-/// A snapshot of a world of walking characters, restored, steps as its world did, bit for bit,
-/// sharing its navmesh. So does one restored without navigation's resource, as from a snapshot
-/// file: it bakes again and keeps the agents' paths, planned on a navmesh of the same fingerprint.
+/// A restored snapshot of a world of walking characters steps as its world did, bit for bit.
+///
+/// The snapshot shares its world's navmesh. A snapshot restored without navigation's resource, as
+/// from a snapshot file, steps alike too. It bakes again and keeps the agents' paths, planned on a
+/// navmesh of the same fingerprint.
 #[test]
 fn a_snapshot_steps_as_its_world_did_and_bakes_again_without_its_navmesh() {
     let mut world = World::seeded(7);
@@ -562,9 +576,10 @@ fn a_snapshot_steps_as_its_world_did_and_bakes_again_without_its_navmesh() {
     assert_eq!(baked_again.hash(), went, "baked again");
 }
 
-/// A world of walking characters, saved whole to text as a snapshot file holds it and loaded into
-/// another process's world, steps as the saved one did, bit for bit. The file holds no navmesh;
-/// the loaded world bakes it at its first step.
+/// A world of walking characters, saved whole and loaded, steps as the saved one did, bit for bit.
+///
+/// It's saved to text as a snapshot file holds it, and loaded into another process's world. The
+/// file holds no navmesh. The loaded world bakes it at its first step.
 #[test]
 #[cfg(feature = "dev")]
 fn a_world_saved_whole_steps_as_it_did() {
@@ -599,10 +614,12 @@ fn a_world_saved_whole_steps_as_it_did() {
     assert_eq!(loaded.hash(), world.hash(), "stepped on");
 }
 
-/// The world's hash after eight characters cross a floor among boxes, up a step and a ramp, round
-/// each other, for eight seconds of navigation and physics: a reference CI checks on every
-/// platform, as the bake, paths and avoidance must give the same bits everywhere. A difference on
-/// some platforms only is a determinism bug, not a value to change here.
+/// The world's hash is a reference CI checks on every platform.
+///
+/// The hash is taken after eight characters cross a floor among boxes, up a step and a ramp,
+/// round each other, for eight seconds of navigation and physics. The bake, paths and avoidance
+/// must give the same bits everywhere. A difference on only some platforms is a determinism bug,
+/// not a value to change here.
 #[test]
 fn navigation_hashes_as_its_reference_says() {
     let logged = crate::testing::logged();
@@ -628,7 +645,7 @@ fn stacked(world: &mut World) {
     floor(world, 20.0);
     let platform = Vec3::new(4.0, 0.2, 4.0);
     solid(world, Vec3::new(0.0, 2.9, 0.0), platform, Quat::IDENTITY);
-    // Its top from the platform's edge, 3 high at X 2, down to the ground at X 8.
+    // The ramp's top runs from the platform's edge, 3 high at X 2, down to the ground at X 8.
     let turn = Quat::from_rotation_z(-0.463_647_6);
     solid(
         world,
@@ -640,8 +657,9 @@ fn stacked(world: &mut World) {
 }
 
 /// An agent on the ground sent onto a platform over it walks round to the ramp, up it, and arrives
-/// on the platform: no corner on it counts as in sight, reached or arrived at from the ground
-/// under it.
+/// on the platform.
+///
+/// No corner on the platform counts as in sight, reached or arrived at from the ground under it.
 #[test]
 fn agents_take_no_floor_over_or_under_their_way_for_their_own() {
     let mut world = World::seeded(8);
@@ -707,8 +725,9 @@ fn agents_in_one_place_part() {
     }
 }
 
-/// An agent whose path can't be planned, falling from above the navmesh by more than its height,
-/// plans again as it lands, and walks it.
+/// An agent whose path can't be planned plans again as it lands, and walks the path.
+///
+/// It falls from above the navmesh by more than its height.
 #[test]
 fn a_plan_that_fails_is_tried_again_as_the_agent_lands() {
     let mut world = World::seeded(6);
@@ -747,9 +766,10 @@ fn a_plan_that_fails_is_tried_again_as_the_agent_lands() {
     assert!(Vec2::new(at.x - to.x, at.z - to.z).length() < 0.2, "{at}");
 }
 
-/// A world saved whole and loaded finds a path before navigation steps as the saved one does
-/// after, baking its navmesh for the search. So does a world that keeps another world's navmesh
-/// through the load, which keeps what the file doesn't hold.
+/// A world saved whole and loaded finds a path before navigation steps, like the saved one after.
+///
+/// It bakes its navmesh for the search. A world that keeps another world's navmesh through the load
+/// does the same. The load keeps what the file doesn't hold.
 #[test]
 #[cfg(feature = "dev")]
 fn a_world_loaded_whole_finds_paths_before_it_steps_as_it_did() {
@@ -796,8 +816,10 @@ fn a_world_loaded_whole_finds_paths_before_it_steps_as_it_did() {
     assert_eq!(stale.find_path(from, to), Some(path));
 }
 
-/// A volume whose columns would overflow when counted is refused, as is one of more levels than
-/// fit below an eroded span's mark; one of the most levels bakes, a floor at its top kept.
+/// A volume whose columns would overflow when counted is refused.
+///
+/// So is a volume of more levels than fit below an eroded span's mark. A volume of the most levels
+/// bakes, and a floor at its top is kept.
 #[test]
 fn volumes_too_large_are_refused_without_overflowing() {
     let settings = |max: Vec3, cell_size: f32| bake::Settings {

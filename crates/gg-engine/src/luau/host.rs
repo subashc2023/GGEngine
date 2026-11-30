@@ -33,11 +33,14 @@ use crate::reflect::{Ident, Value, list};
 use crate::{Tick, World};
 
 /// The least garbage a VM gathers before a set point collects it; see [`Host::collect`]. A VM with
-/// a larger live heap lets it grow to that size.
+/// a larger live heap lets its garbage grow to the live heap's size.
 const LEAST_GARBAGE: usize = 1 << 20;
 
-/// The globals scripts go without: what reads the clock, the VM's state or garbage, what loads code
-/// or files, and what would let a chunk change how others are compiled.
+/// The globals scripts go without.
+///
+/// - What reads the clock, the VM's state or garbage.
+/// - What loads code or files.
+/// - What would let a chunk change how others are compiled.
 const REMOVED: [&str; 7] = [
     "collectgarbage",
     "gcinfo",
@@ -49,10 +52,11 @@ const REMOVED: [&str; 7] = [
 ];
 
 impl Host {
-    /// A VM for scripts with the globals [`Scripts`] says: a game's, or a mod's when `held` and
-    /// `limit` (its memory) are given.
+    /// A VM for scripts with the globals [`Scripts`] lists.
     ///
-    /// Fails with `script.vm` if Luau can't start, as for want of memory.
+    /// It is a game's VM, or a mod's when `held` and `limit` (the mod's memory) are given.
+    ///
+    /// Fails with `script.vm` if Luau can't start, such as for want of memory.
     pub(super) fn new(held: Option<(Held, usize)>) -> Result<Self> {
         let vm = |error: mlua::Error| Error::new("script.vm", format!("Luau can't start: {error}"));
         let lua = Self::vm().map_err(vm)?;
@@ -98,7 +102,7 @@ impl Host {
         for name in REMOVED {
             globals.raw_remove(name)?;
         }
-        // Both write as Luau's `tostring` does, except what holds an address (see `written`).
+        // Both write like Luau's `tostring`, except what holds an address (see `written`).
         let luau: Function = globals.raw_get("tostring")?;
         let to = luau.clone();
         let print = move |lua: &Lua, values: Variadic<Lua_>| print(lua, &to, &values);
@@ -106,7 +110,7 @@ impl Host {
         let tostring = move |lua: &Lua, value: Lua_| written(lua, &luau, value);
         globals.raw_set("tostring", lua.create_function(tostring)?)?;
         let math: Table = globals.raw_get("math")?;
-        // Drawn from the world's stream: its seed is the run's.
+        // Drawn from the world's stream, whose seed is the run's.
         math.raw_set("random", lua.create_function(random::random)?)?;
         math.raw_remove("randomseed")?;
         type Unary = fn(f64) -> f64;
@@ -148,7 +152,8 @@ impl Host {
         entities.raw_set("__index", lua.create_function(read)?)?;
         entities.raw_set("__newindex", lua.create_function(write)?)?;
         entities.raw_set("__tostring", lua.create_function(describe)?)?;
-        // Shared by every script's entities; read-only like Luau's sandboxed libraries and vectors.
+        // Every script's entities share it. It's read-only like Luau's sandboxed libraries and
+        // vectors.
         entities.set_readonly(true);
         lua.set_type_metatable::<LightUserData>(Some(entities));
 
@@ -196,24 +201,26 @@ impl Host {
         globals.raw_set("gg", gg)?;
         lua.sandbox(true)?;
         hooks::install(&lua)?;
-        // Collected at set points alone ([`collect`](Self::collect)): Luau's own pacing uses the
-        // clock.
+        // Collected only at set points ([`collect`](Self::collect)), because Luau's own pacing uses
+        // the clock.
         lua.gc_stop();
         Ok(lua)
     }
 
-    /// A set point, between calls into the scripts: collects the VM's garbage in full, `now` or
-    /// once it holds as much as its [`goal`](Self::goal). The next goal is the live heap plus as
-    /// much again, or plus [`LEAST_GARBAGE`] if more, but at most halfway to the VM's limit.
+    /// A set point, between calls into the scripts: collects the VM's garbage in full.
     ///
-    /// A collection's pause grows with the live heap. Collecting in steps would spread it, once a
-    /// game's scripts hold enough for it to show.
+    /// It collects `now`, or once the VM holds as much as its [`goal`](Self::goal). The next goal
+    /// is the live heap plus as much again, or plus [`LEAST_GARBAGE`] if more. It is at most
+    /// halfway to the VM's limit.
+    ///
+    /// A collection's pause grows with the live heap. Collecting in steps would spread the pause,
+    /// once a game's scripts hold enough for it to show.
     fn collect(&mut self, now: bool) {
         if !now && self.lua.used_memory() < self.goal {
             return;
         }
         let _zone = gg_core::zone!();
-        // It fails only as a finalizer would, and scripts make none.
+        // It fails only if a finalizer fails, and scripts make none.
         let _ = self.lua.gc_collect();
         // A collection restarts Luau's own pacing.
         self.lua.gc_stop();
@@ -222,12 +229,12 @@ impl Host {
         self.goal = (self.limit).map_or(goal, |limit| goal.min(alive.midpoint(limit.max(alive))));
     }
 
-    /// Loads the script `text` at `name`, a path from the project's root, and returns the component
-    /// type name it declares, as [`Scripts::load`] says.
+    /// Loads the script `text` at `name`, a path from the project's root. Returns the component
+    /// type name it declares; see [`Scripts::load`].
     pub(super) fn load(&mut self, world: &mut World, name: &str, text: String) -> Result<String> {
         let chunk = self.run_chunk(world, name, &text, None);
         self.resolve(world);
-        // A set point, so a weak table the chunk keeps holds the same everywhere.
+        // A set point, so that a weak table the chunk keeps holds the same everywhere.
         self.collect(true);
         let chunk = chunk?;
         #[cfg(feature = "dev")]
@@ -267,8 +274,8 @@ impl Host {
             return;
         }
         match self.resolved {
-            // Its types changed in place, as when another VM's script reloads: fields may have
-            // moved or gone.
+            // The world's types changed in place, such as when another VM's script reloads. Fields
+            // may have moved or gone.
             Some((serial, revision)) if serial == world.serial() => {
                 if revision != world.types_revision() {
                     self.resolve(world);
@@ -305,8 +312,8 @@ impl Host {
                 };
                 shared.world.borrow().list_with(id, &mut list);
                 for &entity in &list {
-                    // Gone or stripped of the component since the list was made, or given it as the
-                    // scripts ran (see `entities`).
+                    // Skips an entity gone or stripped of the component since the list was made, or
+                    // given it as the scripts ran (see `entities`).
                     if !shared.world.borrow().has(entity, id) || entities::fresh(shared, entity, id)
                     {
                         continue;
@@ -322,7 +329,7 @@ impl Host {
                     {
                         let world = shared.world.borrow();
                         let entity = world.id(entity).map(|id| id.to_string());
-                        // The engine's own error code, e.g. a despawned entity reached.
+                        // The engine's own error code, such as for a despawned entity reached.
                         let cause = error.downcast_ref::<Error>().map(Error::code);
                         warn!(
                             code = "script.error",
@@ -342,7 +349,7 @@ impl Host {
         self.collect(false);
     }
 
-    /// Reloads the script at `path` with `text`, as [`Hosts::reload`] says; unchanged text changes
+    /// Reloads the script at `path` with `text`; see [`Hosts::reload`]. Unchanged text changes
     /// nothing.
     pub(super) fn reload(&mut self, world: &mut World, path: &str, text: String) -> Result<()> {
         let at = self.loaded(path).expect("the script at `path` has loaded");
@@ -373,14 +380,16 @@ impl Host {
         Ok(())
     }
 
-    /// Redeclares, as a reload does, each type the scripts declare in `world` whose fields differ
-    /// from the scripts' (a world from before a reload), then [`resolve`](Self::resolve)s.
+    /// Redeclares each type the scripts declare in `world` whose fields differ from the scripts',
+    /// like a reload does. Then [`resolve`](Self::resolve)s.
+    ///
+    /// Such a world is one from before a reload.
     pub(super) fn migrate(&mut self, world: &mut World) {
         for script in &self.scripts {
             let Some(id) = world.component_named(&script.component) else {
                 continue;
             };
-            // A Rust type has the name; the script doesn't run for it.
+            // A Rust type has the name, and the script doesn't run for it.
             if world
                 .declared(id)
                 .is_none_or(|known| known.declares(&script.fields))
@@ -397,8 +406,10 @@ impl Host {
         self.resolve(world);
     }
 
-    /// Runs the chunk of the script `text` at `path`. It may declare its component in `world`, or
-    /// declare it again with other fields; reloading, `before` is where it declared.
+    /// Runs the chunk of the script `text` at `path`.
+    ///
+    /// The chunk may declare its component in `world`, or declare it again with other fields. On a
+    /// reload, `before` is the component it declared before.
     fn run_chunk(
         &mut self,
         world: &mut World,
@@ -463,8 +474,8 @@ impl Host {
         let Lua_::Table(returned) = returned else {
             return Err(returns(path, &component));
         };
-        // By identity: `equals` would call the tables' `__eq`, the script's code, outside any call
-        // into it.
+        // Compared by identity, because `equals` would call the tables' `__eq`. That is the
+        // script's code, called outside any call into the script.
         if !ptr::eq(returned.to_pointer(), table.to_pointer()) {
             return Err(returns(path, &component));
         }
@@ -497,9 +508,10 @@ impl Host {
         })
     }
 
-    /// A script's own globals, falling back to the VM's, as Luau's sandbox gives each thread. It is
-    /// safe-env, so the compiler's imports and builtins go fast; the VM's read-only globals keep
-    /// that true.
+    /// A script's own globals, falling back to the VM's, like Luau's sandbox gives each thread.
+    ///
+    /// The table is safe-env, so the compiler's imports and builtins go fast. The VM's read-only
+    /// globals keep that true.
     fn environment(&self) -> mlua::Result<Table> {
         let env = self.lua.create_table()?;
         let meta = self.lua.create_table()?;
@@ -511,8 +523,10 @@ impl Host {
     }
 
     /// Finds again by name in `world` the component types the handles and scripts name, and the
-    /// handles' fields: another world, restored or loaded, may give other ids, and a redeclared
-    /// type other field places.
+    /// handles' fields.
+    ///
+    /// Another world, restored or loaded, may give other ids. A redeclared type may give other
+    /// field places.
     fn resolve(&mut self, world: &World) {
         for field in self.shared.fields.get_mut() {
             let found = world.component_named(&field.component).and_then(|id| {
@@ -537,9 +551,11 @@ impl Host {
     }
 }
 
-/// Freezes what a script's chunk keeps once it has run, as [`Scripts`] says: every table reachable
-/// from `env` (its globals) and `component` (its component's table) through keys, values,
-/// metatables and function upvalues, those two included.
+/// Freezes what a script's chunk keeps once it has run; see [`Scripts`].
+///
+/// It freezes every table reachable from `env` (the script's globals) and `component` (its
+/// component's table), those two included. Tables are reached through keys, values, metatables
+/// and function upvalues.
 ///
 /// Fails with `script.state` if they reach a coroutine or a buffer.
 fn settle(lua: &Lua, path: &str, env: &Table, component: &Table) -> Result<()> {
@@ -582,8 +598,9 @@ fn settle(lua: &Lua, path: &str, env: &Table, component: &Table) -> Result<()> {
     Ok(())
 }
 
-/// Runs `f` with `world` lent to the functions Luau calls in place of `shared`'s, taken back
-/// after, even when a panic unwinds.
+/// Runs `f` with `world` lent to the functions Luau calls, in place of `shared`'s world.
+///
+/// `world` is taken back after, even when a panic unwinds.
 pub(super) fn lent<R>(shared: &Shared, world: &mut World, f: impl FnOnce() -> R) -> R {
     struct Back<'a> {
         world: &'a mut World,
@@ -599,7 +616,7 @@ pub(super) fn lent<R>(shared: &Shared, world: &mut World, f: impl FnOnce() -> R)
     SHARED.set(shared, f)
 }
 
-/// The `script.bad` error for the script at `path` failing as Luau says.
+/// The `script.bad` error for the script at `path` failing with the error Luau gives.
 pub(super) fn bad(path: &str, error: &mlua::Error) -> Error {
     Error::new("script.bad", format!("{path}: {error}"))
 }
@@ -612,7 +629,8 @@ fn returns(path: &str, component: &str) -> Error {
     )
 }
 
-/// The doc of the component type the script at `path` declares. A mod's (`held`) names its mod.
+/// The doc of the component type the script at `path` declares. A mod's doc (`held`) names the
+/// mod.
 pub(super) fn doc(held: Option<&Held>, path: &str) -> String {
     match held {
         Some(held) => format!("Declared by mod `{}`'s `{path}`.", held.name),
@@ -620,10 +638,12 @@ pub(super) fn doc(held: Option<&Held>, path: &str) -> String {
     }
 }
 
-/// Declares `component` (type `id`, from the script at `path`) again with `fields`, as [`Scripts`]
-/// says. Logs fields added and dropped; warns `script.field_reset` of kinds changed.
+/// Declares `component` (type `id`, from the script at `path`) again with `fields`; see
+/// [`Scripts`].
 ///
-/// Fails as [`World::redeclare`] does, changing nothing.
+/// Logs fields added and dropped. Warns `script.field_reset` of kinds changed.
+///
+/// Fails like [`World::redeclare`] does, changing nothing.
 fn redeclare(
     world: &mut World,
     held: Option<&Held>,

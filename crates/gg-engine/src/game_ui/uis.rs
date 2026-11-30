@@ -32,25 +32,31 @@ pub(crate) struct Uis {
     states: Vec<State>,
     /// The texture of [`disc`], which rounded corners are cut from, once a UI is added.
     pub(crate) disc: Option<Texture>,
-    /// Frames handed off, to tell whether a UI drew in the last.
+    /// Frames handed off, to tell whether a UI drew in the last frame.
     pub(super) frames: u64,
-    /// Whether a UI took the event ([`GameUi::event`]); the layer stack reads it as the layer
-    /// handling the event.
+    /// Whether a UI took the event ([`GameUi::event`]).
+    ///
+    /// The layer stack reads it as the layer handling the event.
     pub(super) consumed: bool,
     /// What [`GameUi::set_text_fmt`] writes, kept for its room.
     pub(super) written: String,
-    /// The scripts' sets warned of ([`Context::set_queued_ui`](crate::Context::set_queued_ui)),
-    /// so each warns once: a UI name none has, with no node; a node of a UI so named that refused
-    /// one.
+    /// The scripts' sets warned of ([`Context::set_queued_ui`](crate::Context::set_queued_ui)).
+    ///
+    /// Kept so each warns once. An entry is a UI name no UI has, with no node, or a node of a UI
+    /// of that name that refused a set.
     pub(super) warned: Vec<(Arc<str>, Option<Arc<str>>)>,
-    /// What [`GameUi::event`] gave the layers since [`heed`](Self::heed), by UI; `None` while
-    /// unheeded, so frames keep nothing.
+    /// What [`GameUi::event`] gave the layers since [`heed`](Self::heed), by UI.
+    ///
+    /// `None` while unheeded, so frames keep nothing.
     #[cfg(feature = "dev")]
     pub(super) heard: Option<Vec<(GameUi, UiEvent)>>,
 }
 
-/// A UI's file, shared by the UIs added from it: its name (asset ID, else path, as for a texture),
-/// its path from the asset root with `/` between parts, and its document as last read.
+/// A UI's file, shared by the UIs added from it.
+///
+/// - Its name: its asset ID, else its path, like for a texture.
+/// - Its path from the asset root, with `/` between parts.
+/// - Its document as last read.
 #[cfg_attr(
     not(feature = "dev"),
     allow(dead_code, reason = "only development builds reload or list a UI")
@@ -62,9 +68,11 @@ struct UiFile {
 }
 
 impl Uis {
-    /// The file a UI was added from that `asset` names, as for a texture, if any. An asset ID
-    /// matches whatever the file was renamed to. A path (a file without an ID file) matches by
-    /// `file`, the file it resolves to, but not a file named by ID that a rename left behind.
+    /// The file a UI was added from that `asset` names, like for a texture, if any.
+    ///
+    /// An asset ID matches the file at any name it was renamed to. A path (a file without an ID
+    /// file) matches by `file`, the file it resolves to. A path doesn't match a file named by ID
+    /// that a rename left behind.
     pub(crate) fn file_of(&self, asset: &str, file: Option<&Path>) -> Option<usize> {
         let by_id = crate::assets::is_id(asset).then(|| self.file_named(asset));
         if let Some(found) = by_id.flatten() {
@@ -74,8 +82,9 @@ impl Uis {
         (!crate::assets::is_id(&self.files[found].asset)).then_some(found)
     }
 
-    /// Takes the file at `path`, named `asset`, read as `document` and resolving to `file` if it
-    /// does, and returns its index.
+    /// Takes the file at `path` and returns its index.
+    ///
+    /// The file is named `asset` and read as `document`. It resolves to `file`, if it resolves.
     pub(crate) fn add_file(
         &mut self,
         asset: Arc<str>,
@@ -95,8 +104,9 @@ impl Uis {
         index
     }
 
-    /// Adds a UI of file `file`, which its layer named `name`, with the file's nodes and focus,
-    /// taking input, and hands out its handle.
+    /// Adds a UI of file `file` and hands out its handle.
+    ///
+    /// The UI's layer named it `name`. It starts with the file's nodes and focus, taking input.
     pub(crate) fn add(&mut self, file: usize, name: &str) -> GameUi {
         let ui = GameUi(u32::try_from(self.states.len()).expect("fewer than 2^32 UIs"));
         self.states
@@ -116,7 +126,7 @@ impl Uis {
         *self.files[file].document == *document
     }
 
-    /// Has file `file` hold `document`, read again, and each UI of it take its nodes
+    /// Has file `file` hold `document`, read again, and has each UI of the file take its nodes
     /// ([`State::refit`]).
     #[cfg(any(feature = "dev", test))]
     pub(crate) fn reload(&mut self, file: usize, document: Document) {
@@ -142,8 +152,9 @@ impl Uis {
         self.consumed
     }
 
-    /// Whether the cursor is over what a UI that takes input and drew in the last frame draws
-    /// ([`GameUi::pointer_over`]).
+    /// Whether the cursor is over what a UI draws ([`GameUi::pointer_over`]).
+    ///
+    /// Only a UI that takes input and drew in the last frame counts.
     pub(crate) fn pointer_over(
         &mut self,
         fonts: &mut Fonts,
@@ -178,7 +189,8 @@ impl Uis {
         }
     }
 
-    /// Has each UI that writes in `font`, baked again, lay out again at its next draw.
+    /// Has each UI that writes in `font` lay out again at its next draw, once the font is baked
+    /// again.
     #[cfg(feature = "dev")]
     pub(crate) fn font_changed(&mut self, font: Font) {
         for state in &mut self.states {
@@ -189,8 +201,9 @@ impl Uis {
         }
     }
 
-    /// Has each image of `texture` fit `size`, its pixels as read again, and each UI with one lay
-    /// out again at its next draw.
+    /// Has each image of `texture` fit `size`, the texture's pixels as read again.
+    ///
+    /// Each UI with such an image lays out again at its next draw.
     #[cfg(feature = "dev")]
     pub(crate) fn texture_resized(&mut self, texture: Texture, size: Vec2) {
         let shows = |node: &Node| {
@@ -264,11 +277,14 @@ impl Uis {
         names
     }
 
-    /// Where the tool API's `press` clicks button or widget `node`, of the UI named `ui` if given:
-    /// the UI's name, and the middle of what shows of the node in `view`, in view pixels from its
-    /// top left. Laid out for `view` as the last frame handed it off, like [`GameUi::draw`].
+    /// Where the tool API's `press` clicks button or widget `node`, of the UI named `ui` if given.
     ///
-    /// Fails, as gg-api's `press` says, with:
+    /// Returns the UI's name, and the middle of what shows of the node in `view`, in view pixels
+    /// from its top left. The UI is laid out for `view` as the last frame handed it off, like
+    /// [`GameUi::draw`].
+    ///
+    /// Fails, like gg-api's `press` says, with:
+    ///
     /// - `ui.no_ui`: no UI named `ui`;
     /// - `ui.no_node`: no node named `node`; `ui.ambiguous_node`: several UIs have one;
     /// - `ui.wrong_kind`: a node that takes no focus;
@@ -360,7 +376,7 @@ impl Uis {
     }
 
     /// What [`GameUi::event`] gave the layers since [`heed`](Self::heed), as gg-api's
-    /// `UiEvent`s; it keeps no more.
+    /// `UiEvent`s. After this call it keeps no more.
     #[cfg(feature = "dev")]
     pub(crate) fn heard(&mut self) -> Vec<gg_api::UiEvent> {
         use gg_api::UiEventKind::{Back, Changed, Focused, Pressed};
@@ -391,8 +407,9 @@ impl Uis {
         events.collect()
     }
 
-    /// Each UI as the tool API's `ui` lists it, laid out for `view` (as the last frame handed it
-    /// off) like [`GameUi::draw`].
+    /// Each UI as the tool API's `ui` lists it.
+    ///
+    /// Each UI is laid out for `view`, as the last frame handed it off, like [`GameUi::draw`].
     #[cfg(feature = "dev")]
     pub(crate) fn listed(&mut self, fonts: &mut Fonts, view: Option<Viewport>) -> gg_api::UiList {
         let units = units(view);
@@ -409,7 +426,7 @@ impl Uis {
             let file = &files[state.file];
             let nodes = (state.nodes.iter().enumerate()).map(|(i, node)| {
                 // JSON can't carry a non-finite number. A file's numbers and node count are
-                // bounded so none arises; if one did, the node would list as nothing at the
+                // bounded so none arises. If one did, the node would list as nothing at the
                 // view's top left rather than break the answer.
                 let finite = |units: f32| if units.is_finite() { units } else { 0.0 };
                 let Rect { at, size } = state.laid.rects[i];

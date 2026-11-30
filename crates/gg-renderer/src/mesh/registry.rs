@@ -52,8 +52,8 @@ impl<V> fmt::Debug for Mesh<V> {
 
 /// A mesh, a shader and its parameters, as [`Draws::push`] draws them, without their types.
 ///
-/// They are checked against each other at creation, then erased, so one type holds any draw, as in
-/// a component. The parameters are copied in.
+/// They are checked against each other at creation, then erased, so that one type holds any draw,
+/// such as in a component. The parameters are copied in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshDraw {
     pub(crate) mesh: u32,
@@ -72,8 +72,9 @@ impl MeshDraw {
     /// taking more draws through [`Draws::push`].
     pub const MAX_PARAMS: usize = 64;
 
-    /// A draw of `mesh` with `shader`, which reads its vertex type, given `params`. Parameters of
-    /// more than [`MAX_PARAMS`](Self::MAX_PARAMS) bytes don't compile.
+    /// A draw of `mesh` with `shader`, which reads the mesh's vertex type, given `params`.
+    ///
+    /// Parameters of more than [`MAX_PARAMS`](Self::MAX_PARAMS) bytes don't compile.
     pub fn new<V, P: NoUninit>(mesh: Mesh<V>, shader: Shader<V, P>, params: P) -> Self {
         const {
             assert!(
@@ -94,8 +95,9 @@ impl MeshDraw {
         }
     }
 
-    /// The same draw of `mesh` instead, as a skinned instance's copy of its model's mesh. It must
-    /// have the same vertex type, or its draws panic.
+    /// The same draw, of `mesh` instead, such as a skinned instance's copy of its model's mesh.
+    ///
+    /// `mesh` must have the same vertex type, or its draws panic.
     pub fn with_mesh<V>(self, mesh: Mesh<V>) -> Self {
         Self {
             mesh: mesh.index,
@@ -103,9 +105,10 @@ impl MeshDraw {
         }
     }
 
-    /// Its batch key, if its shader is opaque: equal for draws of one mesh and shader, ordered by
-    /// shader then mesh. Opaque draws hide by depth in any order, so sorting by it makes each run
-    /// one instanced draw.
+    /// Its batch key, if its shader is opaque.
+    ///
+    /// The key is equal for draws of one mesh and shader, and orders by shader then mesh. Opaque
+    /// draws hide by depth in any order, so sorting by the key makes each run one instanced draw.
     pub fn batch(&self) -> Option<u64> {
         self.opaque
             .then(|| (u64::from(self.shader) << 32) | u64::from(self.mesh))
@@ -124,7 +127,9 @@ impl MeshDraw {
     }
 
     /// A draw from [`parts`](Self::parts), for a renderer given the same meshes and shaders in the
-    /// same order. In another it draws another mesh, or panics on a mismatch. `None` for parameters
+    /// same order.
+    ///
+    /// In another renderer it draws another mesh, or panics on a mismatch. `None` for parameters
     /// over [`MAX_PARAMS`](Self::MAX_PARAMS) bytes.
     #[doc(hidden)]
     pub fn from_parts(
@@ -147,8 +152,10 @@ impl MeshDraw {
     }
 }
 
-/// A mesh's level of detail: whole triangles of its indices, drawn in place of the mesh's when it's
-/// small enough on screen that their surface strays from it by at most a pixel.
+/// A mesh's level of detail: whole triangles of its indices.
+///
+/// A level draws in place of the mesh's triangles when the mesh is small enough on screen that the
+/// level's surface strays from the mesh's by at most a pixel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lod {
     /// Where its indices start in the mesh's.
@@ -165,7 +172,7 @@ pub const MAX_LEVELS: usize = 8;
 /// A mesh's levels of detail, finest first, and the sphere round its vertices that picks among
 /// them.
 ///
-/// The sphere also culls. Level 0 is the mesh itself, usually of error 0; errors never decrease.
+/// The sphere also culls. Level 0 is the mesh itself, usually of error 0. Errors never decrease.
 /// Levels may share indices.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lods {
@@ -173,13 +180,15 @@ pub struct Lods {
     pub levels: Vec<Lod>,
     /// The center of a sphere holding every vertex, in the mesh's space.
     pub center: Vec3,
-    /// How near the camera the mesh can reach. Larger than the tightest keeps finer levels farther
-    /// out and draws unseen meshes; smaller leaves out draws a view sees.
+    /// How near the camera the mesh can reach.
+    ///
+    /// A radius larger than the tightest keeps finer levels farther out, and draws unseen meshes. A
+    /// smaller one leaves out draws a view sees.
     pub radius: f32,
 }
 
 impl Lods {
-    /// One level of all `indices`, in an infinite sphere: [`Meshes::add`] can't read vertex
+    /// One level of all `indices`, in an infinite sphere, because [`Meshes::add`] can't read vertex
     /// positions.
     pub(super) fn whole(indices: usize) -> Self {
         let level = Lod {
@@ -197,20 +206,23 @@ impl Lods {
 
 /// The meshes a renderer draws, the engine's quad (for sprites) first.
 ///
-/// Handles come at once; [`Uploads::take`] takes the data, frames stream it within their budget,
-/// and a mesh draws once there. Replacements and removals follow in order. A renderer draws one
-/// `Meshes`' meshes only.
+/// Handles come at once. [`Uploads::take`] takes the data, frames stream it within their budget,
+/// and a mesh draws once its data is there. Replacements and removals follow in order. A renderer
+/// draws only one `Meshes`' meshes.
 pub struct Meshes {
     /// Added, replaced or removed since last taken, in order.
     pub(crate) changes: Vec<Change>,
     count: u32,
     /// Their handles are never given out again.
     removed: HashSet<u32>,
-    /// Each mesh's bounding sphere, center and radius in its own space, by handle. `None` without a
-    /// finite sphere, or once removed.
+    /// Each mesh's bounding sphere, by handle: center and radius in its own space.
+    ///
+    /// `None` without a finite sphere, or once removed.
     spheres: Vec<Option<(Vec3, f32)>>,
-    /// Each mesh's box, least and most corners in its own space, by handle, where its vertices'
-    /// positions are read: a model's, unskinned. `None` for the rest, or once removed.
+    /// Each mesh's box, by handle: least and most corners in its own space.
+    ///
+    /// A mesh has one only where its vertices' positions are read: a model's mesh, unskinned.
+    /// `None` for the rest, or once removed.
     boxes: Vec<Option<[Vec3; 2]>>,
     /// The engine's grid mesh, added when first asked for.
     grid: Option<u32>,
@@ -233,17 +245,19 @@ pub(crate) struct Added {
     pub(super) vertex_size: usize,
     pub(super) indices: Vec<u32>,
     pub(super) lods: Lods,
-    /// A model's mesh's meshlets, if any: what culls each, and each level's.
+    /// A model's mesh's meshlets, if any: what culls each meshlet, and each level's meshlets.
     pub(super) meshlets: Option<MeshletParts>,
-    /// A skinned model's mesh's vertex count, which the skin pass moves.
+    /// A skinned model's mesh's vertex count. The skin pass moves these vertices.
     pub(super) skinned: Option<u32>,
-    /// An unskinned model's mesh's positions, which the path tracer reads in place. Boxed to keep
+    /// An unskinned model's mesh's positions. The path tracer reads them in place. Boxed to keep
     /// changes small.
     pub(super) positions: Option<Box<Positions>>,
 }
 
-/// A model mesh's packed positions, as acceleration structures read them in place: from its
-/// buffer's first vertex, after the header, `count` of them, each at `offset + step * counts`.
+/// A model mesh's packed positions, as acceleration structures read them in place.
+///
+/// There are `count` of them, from the buffer's first vertex, after the header. Each is at
+/// `offset + step * counts`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Positions {
     pub(crate) offset: Vec3,
@@ -251,8 +265,9 @@ pub(crate) struct Positions {
     pub(crate) count: u32,
 }
 
-/// What culls a mesh's meshlets, kept apart from its buffer: their bounds, and each level's
-/// meshlets ([`Meshlets::levels`](crate::Meshlets::levels)).
+/// What culls a mesh's meshlets, kept apart from its buffer.
+///
+/// It is their bounds, and each level's meshlets ([`Meshlets::levels`](crate::Meshlets::levels)).
 pub(crate) struct MeshletParts {
     pub(super) bounds: Vec<MeshletBounds>,
     pub(super) levels: Vec<[u32; 2]>,
@@ -290,8 +305,9 @@ impl Added {
 }
 
 impl Meshes {
-    /// How many it has handed out (the quad and, once asked for, the grid among them): the next
-    /// index.
+    /// How many meshes it has handed out: the next index.
+    ///
+    /// The quad and, once asked for, the grid are among them.
     pub fn count(&self) -> u32 {
         self.count
     }
@@ -302,15 +318,19 @@ impl Meshes {
         self.count - self.removed.len() as u32
     }
 
-    /// The sphere round `draw`'s mesh's vertices, center and radius in its space, readable before
-    /// it streams. `None` if infinite (a mesh added without levels) or removed.
+    /// The sphere round `draw`'s mesh's vertices: center and radius in the mesh's space.
+    ///
+    /// It is readable before the mesh streams. `None` if infinite (a mesh added without levels) or
+    /// removed.
     pub fn sphere_of(&self, draw: &MeshDraw) -> Option<(Vec3, f32)> {
         self.spheres.get(draw.mesh as usize).copied().flatten()
     }
 
-    /// The box round `draw`'s mesh's vertices as they unpack, its least and most corners in its
-    /// space, readable before it streams: a model's mesh, unskinned, as a skinned one's clips move
-    /// its vertices. `None` for the rest, or removed.
+    /// The box round `draw`'s mesh's vertices as they unpack: least and most corners in the mesh's
+    /// space.
+    ///
+    /// It is readable before the mesh streams. Only a model's mesh, unskinned, has one, because a
+    /// skinned mesh's clips move its vertices. `None` for the rest, or if removed.
     pub fn box_of(&self, draw: &MeshDraw) -> Option<[Vec3; 2]> {
         self.boxes.get(draw.mesh as usize).copied().flatten()
     }
@@ -337,9 +357,10 @@ impl Meshes {
         }
     }
 
-    /// The engine's grid mesh, a unit square of four triangles from its center. Added when first
-    /// asked for, so a renderer without grids uploads nothing for it, and games' handles come where
-    /// they would have.
+    /// The engine's grid mesh: a unit square of four triangles from its center.
+    ///
+    /// It's added when first asked for. So a renderer without grids uploads nothing for it, and
+    /// games' handles come where they would have.
     pub(crate) fn grid(&mut self) -> Mesh<Vec2> {
         let index = match self.grid {
             Some(index) => index,
@@ -352,21 +373,28 @@ impl Meshes {
         Mesh::new(index)
     }
 
-    /// The engine's meshes added so far when first asked for, each with its name and index, as
-    /// [`Shaders::engine`](crate::Shaders::engine) gives the engine's shaders.
+    /// The engine's meshes added so far, each with its name and index.
+    ///
+    /// Each is added when first asked for. [`Shaders::engine`](crate::Shaders::engine) gives the
+    /// engine's shaders the same way.
     pub fn engine(&self) -> impl Iterator<Item = (&'static str, u32)> + use<> {
         self.grid.map(|index| ("grid", index)).into_iter()
     }
 
-    /// Adds the engine's mesh `name` (as [`engine`](Self::engine) names it) as a draw first asking
-    /// for it would, unless it's added already. Gives its index; `None` for no such name.
+    /// Adds the engine's mesh `name` (as [`engine`](Self::engine) names it), unless it's added
+    /// already.
+    ///
+    /// It adds the mesh as a draw first asking for it would. Gives its index. `None` for no such
+    /// name.
     pub fn add_engine(&mut self, name: &str) -> Option<u32> {
         (name == "grid").then(|| self.grid().index)
     }
 
-    /// Adds a mesh of triangles, three of `indices` each, indexing `vertices`; `name` names it in
-    /// errors and captures. Shaders for `V` draw it ([`Shaders::add`](crate::Shaders::add)). It has
-    /// one level of detail and no sphere, as it can't read positions, so it's never culled.
+    /// Adds a mesh of triangles, three of `indices` each, indexing `vertices`.
+    ///
+    /// `name` names it in errors and captures. Shaders for `V` draw it
+    /// ([`Shaders::add`](crate::Shaders::add)). It has one level of detail and no sphere, because
+    /// this can't read positions. So it's never culled.
     ///
     /// Fails with `renderer.bad_mesh` for no triangles, partial triangles, or an index past
     /// `vertices`.
@@ -380,14 +408,20 @@ impl Meshes {
         Ok(self.push(name, vertices, indices, Lods::whole(indices.len())))
     }
 
-    /// Adds a mesh as [`add`](Self::add) does, with `lods`' levels of detail among `indices`, in
-    /// one GPU buffer. Each draw uses the coarsest level whose error spans at most a pixel, or
-    /// level 0 if the sphere reaches the camera's plane. An opaque draw whose sphere is outside a
-    /// view isn't drawn there, so a shader moving vertices out of the sphere may lose them.
+    /// Adds a mesh like [`add`](Self::add), with `lods`' levels of detail among `indices`, in one
+    /// GPU buffer.
     ///
-    /// Fails with `renderer.bad_mesh` as `add` does, or if `lods` has no levels or over
-    /// [`MAX_LEVELS`]; a level empty, of partial triangles or past `indices`; an error negative,
-    /// not finite or below the last's; a center not finite; or a radius negative or not finite.
+    /// Each draw uses the coarsest level whose error spans at most a pixel, or level 0 if the
+    /// sphere reaches the camera's plane. An opaque draw whose sphere is outside a view isn't drawn
+    /// there. So a shader moving vertices out of the sphere may lose them.
+    ///
+    /// Fails with `renderer.bad_mesh` when `add` would, or if:
+    ///
+    /// - `lods` has no levels, or over [`MAX_LEVELS`];
+    /// - a level is empty, of partial triangles or past `indices`;
+    /// - an error is negative, not finite or below the last's;
+    /// - the center is not finite;
+    /// - the radius is negative or not finite.
     pub fn add_lods<V: NoUninit>(
         &mut self,
         name: &str,
@@ -400,11 +434,13 @@ impl Meshes {
         Ok(self.push(name, vertices, indices, lods))
     }
 
-    /// Adds a model's mesh as [`add_lods`](Self::add_lods) does, its vertices packed for the model
-    /// shaders. Views cull and draw it by its meshlets, if any, where it's opaque ([`ModelMesh`]);
-    /// elsewhere by its indices.
+    /// Adds a model's mesh like [`add_lods`](Self::add_lods), its vertices packed for the model
+    /// shaders.
     ///
-    /// Fails with `renderer.bad_mesh` as [`ModelMesh::check`] does.
+    /// Where it's opaque, views cull and draw it by its meshlets, if any ([`ModelMesh`]). Elsewhere
+    /// they draw it by its indices.
+    ///
+    /// Fails with `renderer.bad_mesh` when [`ModelMesh::check`] fails.
     pub fn add_model(&mut self, name: &str, mesh: &ModelMesh) -> Result<Mesh<PackedVertex>> {
         mesh.check(name)?;
         let index = self.count;
@@ -442,10 +478,12 @@ impl Meshes {
     }
 
     /// Puts `vertices` and `indices` (as [`add`](Self::add) takes them) in place of `mesh`'s,
-    /// keeping its handle and one level of detail. Draws show the old triangles until the new ones
-    /// stream, which replace any still waiting. A removed mesh stays removed.
+    /// keeping its handle and one level of detail.
     ///
-    /// Fails with `renderer.bad_mesh` as `add` does, leaving the mesh as it was.
+    /// Draws show the old triangles until the new ones stream. The new ones replace any still
+    /// waiting. A removed mesh stays removed.
+    ///
+    /// Fails with `renderer.bad_mesh` when `add` would, leaving the mesh as it was.
     ///
     /// # Panics
     ///
@@ -463,7 +501,7 @@ impl Meshes {
     /// [`replace`](Self::replace), with levels of detail as [`add_lods`](Self::add_lods) takes
     /// them.
     ///
-    /// Fails with `renderer.bad_mesh` as `add_lods` does, leaving the mesh as it was.
+    /// Fails with `renderer.bad_mesh` when `add_lods` would, leaving the mesh as it was.
     ///
     /// # Panics
     ///
@@ -517,7 +555,7 @@ impl Meshes {
     /// [`replace_lods`](Self::replace_lods), with a model's mesh as [`add_model`](Self::add_model)
     /// takes it.
     ///
-    /// Fails with `renderer.bad_mesh` as `add_model` does, leaving the mesh as it was.
+    /// Fails with `renderer.bad_mesh` when `add_model` would, leaving the mesh as it was.
     ///
     /// # Panics
     ///
@@ -538,8 +576,9 @@ impl Meshes {
         Ok(())
     }
 
-    /// Queues `added`, a replacement, in place of any of the mesh still waiting, unless it was
-    /// removed.
+    /// Queues `added`, a replacement, unless the mesh was removed.
+    ///
+    /// It takes the place of any of the mesh's additions still waiting.
     fn replace_added(&mut self, added: Added) {
         if self.removed.contains(&added.index) {
             return;
@@ -559,10 +598,11 @@ impl Meshes {
         }
     }
 
-    /// Removes `mesh`: its draws draw nothing from the frame that takes the removal, unstreamed
-    /// data is dropped, and its buffers go once the GPU is done with them. Its handle is never
-    /// reused, so a stale one (in a world or snapshot) never draws another mesh. Returns whether it
-    /// wasn't already removed.
+    /// Removes `mesh`. Returns whether it wasn't already removed.
+    ///
+    /// Its draws draw nothing from the frame that takes the removal. Unstreamed data is dropped,
+    /// and its buffers go once the GPU is done with them. Its handle is never reused, so a stale
+    /// one (in a world or snapshot) never draws another mesh.
     ///
     /// # Panics
     ///
@@ -571,8 +611,9 @@ impl Meshes {
         self.remove_index(mesh.index)
     }
 
-    /// [`remove`](Self::remove) by index, whatever the vertex type, for the engine's restores,
-    /// which hold meshes by index, as snapshots do.
+    /// [`remove`](Self::remove) by index, at any vertex type, for the engine's restores.
+    ///
+    /// Restores hold meshes by index, like snapshots.
     ///
     /// # Panics
     ///

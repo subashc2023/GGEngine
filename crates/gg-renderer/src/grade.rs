@@ -1,34 +1,37 @@
-//! Color grading (`shaders/grade.slang`), which the bloom pass applies before the canvas and the
+//! Color grading (`shaders/grade.slang`). The bloom pass applies it before the canvas and the
 //! tonemapper.
 
 use bytemuck::NoUninit;
 use gg_core::math::libm::{exp2f, log2f};
 use gg_core::math::{Mat3, Vec2, Vec3};
 
-/// How the view's linear light is graded before tonemapping, as
-/// [`RenderData::grade`](crate::RenderData::grade) has it.
+/// How the view's linear light is graded before tonemapping, set by
+/// [`RenderData::grade`](crate::RenderData::grade).
 ///
-/// The tonemapper rolls off what it brightens. In order: white balance, contrast, ASC CDL's slope,
-/// offset and power, saturation.
+/// The tonemapper rolls off what it brightens. The steps run in this order: white balance,
+/// contrast, ASC CDL's slope, offset and power, saturation.
 ///
-/// - Each step keeps light within a half float's largest, 65,504, as the view's colors hold.
+/// - Each step keeps light within a half float's largest value, 65,504, the most the view's colors
+///   hold.
 /// - A game's canvas, drawn after, isn't graded.
 /// - The default, the identity, costs nothing.
-/// - A field that isn't finite is taken as the identity's, and one past its range as its range's
-///   end.
+/// - A field that isn't finite is treated as the identity's. A field past its range is treated as
+///   its range's end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grade {
-    /// White balance from -1 (cooler, bluer) to 1 (warmer, amber), by von Kries in CAT02's LMS. The
-    /// view balances to D65 from daylight of 4,000 K at -1, or as many mireds the other way at 1
-    /// (about 17,400 K). 0 for none.
+    /// White balance, from -1 (cooler, bluer) to 1 (warmer, amber). 0 for none.
+    ///
+    /// It balances by von Kries in CAT02's LMS. At -1 the view balances to D65 from daylight of
+    /// 4,000 K. At 1 it balances from as many mireds the other way (about 17,400 K).
     pub temperature: f32,
-    /// White balance tint from -1 (greener) to 1 (magenta): the daylight balanced from moves toward
-    /// green by 0.05 of CIE's y at 1. 0 for none.
+    /// White balance tint, from -1 (greener) to 1 (magenta). 0 for none. At 1, the daylight
+    /// balanced from moves toward green by 0.05 of CIE's y.
     pub tint: f32,
-    /// Each channel's power round mid gray (0.18), from 0 to [`MOST`](Self::MOST): above 1 more
-    /// contrast, below less. 1 for none.
+    /// Each channel's power round mid gray (0.18), from 0 to [`MOST`](Self::MOST). Above 1 is more
+    /// contrast, below 1 is less. 1 for none.
     pub contrast: f32,
-    /// ASC CDL's saturation round Rec. 709 luminance: 0 is gray, above 1 more colorful. 1 for none.
+    /// ASC CDL's saturation round Rec. 709 luminance. 0 is gray, above 1 is more colorful. 1 for
+    /// none.
     pub saturation: f32,
     /// ASC CDL's slope, multiplying each channel, from 0 to [`MOST`](Self::MOST). 1 for none.
     pub slope: Vec3,
@@ -50,18 +53,20 @@ impl Grade {
         power: Vec3::ONE,
     };
 
-    /// The most contrast and each channel of slope and power may be: two stops of slope. Contrast
-    /// or power of 4 take light barely 4 stops above mid gray past a half float's largest.
+    /// The most that contrast and each channel of slope and power may be: two stops of slope.
+    ///
+    /// A contrast or power of 4 takes light only 4 stops above mid gray past a half float's
+    /// largest value.
     pub const MOST: f32 = 4.0;
 
-    /// Whether it's the identity once fields that aren't finite are taken as the identity's. The
-    /// view isn't graded then.
+    /// Whether the grade is the identity, once fields that aren't finite are treated as the
+    /// identity's. The view isn't graded then.
     pub fn is_identity(&self) -> bool {
         self.finite() == Self::IDENTITY
     }
 
-    /// What it makes of finite, non-negative linear sRGB `light`, as the grading pass computes it
-    /// in 32-bit floats.
+    /// Grades finite, non-negative linear sRGB `light`, like the grading pass computes it in 32-bit
+    /// floats.
     pub fn graded(&self, light: Vec3) -> Vec3 {
         if self.is_identity() {
             return light;
@@ -77,7 +82,7 @@ impl Grade {
         (luma + grade.saturation * (light - luma)).clamp(Vec3::ZERO, brightest)
     }
 
-    /// Its slope, finite and in range, as the grading pass takes it.
+    /// The grade's slope, finite and in range, as the grading pass takes it.
     pub(crate) fn slope(&self) -> Vec3 {
         self.finite().slope
     }
@@ -101,7 +106,8 @@ impl Grade {
         }
     }
 
-    /// It with fields that aren't finite the identity's, and each within its range.
+    /// The grade with each field that isn't finite set to the identity's, and each field clamped to
+    /// its range.
     fn finite(&self) -> Self {
         let or = |value: f32, identity: f32| if value.is_finite() { value } else { identity };
         let or3 = |value: Vec3, identity: Vec3| {
@@ -124,7 +130,7 @@ impl Grade {
         }
     }
 
-    /// Its white balance, linear sRGB to linear sRGB.
+    /// The grade's white balance, linear sRGB to linear sRGB.
     fn balance(&self) -> Mat3 {
         white_balance(self.temperature, self.tint)
     }
@@ -136,8 +142,10 @@ impl Default for Grade {
     }
 }
 
-/// `Grade` in `shaders/grade.slang`, field for field: the white balance's rows, the first two's
-/// fourth components the contrast and the saturation, then ASC CDL's slope, offset and power.
+/// `Grade` in `shaders/grade.slang`, field for field.
+///
+/// The white balance's rows come first. The first two rows' fourth components hold the contrast
+/// and the saturation. Then come ASC CDL's slope, offset and power.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 pub(crate) struct GradeData {
@@ -165,8 +173,8 @@ const MID_GRAY: f32 = 0.18;
 /// Luminance weights: `LUMA` in `shaders/common.slang`.
 const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
-/// `light` to the `power`, per channel, 0 giving 0 at any power (even 0) rather than NaN, as
-/// `raised` in `shaders/grade.slang` does.
+/// Raises `light` to the `power`, per channel, like `raised` in `shaders/grade.slang`. 0 gives 0 at
+/// any power (even 0) rather than NaN.
 fn raised(light: Vec3, power: Vec3) -> Vec3 {
     let raise = |light: f32, power: f32| exp2f(power * log2f(light.max(1.0e-10)));
     Vec3::new(
@@ -194,7 +202,8 @@ fn rows(rows: [[f32; 3]; 3]) -> Mat3 {
     Mat3::from_cols_array_2d(&rows).transpose()
 }
 
-/// D65's 6,504 K in mireds (a million over kelvin), whose equal steps look about equally far apart.
+/// D65's 6,504 K in mireds (a million over kelvin). Equal steps in mireds look about equally far
+/// apart.
 const D65_MIREDS: f32 = 1.0e6 / 6504.0;
 
 /// Mireds per unit of temperature: D65's to 4,000 K's at -1.
@@ -221,8 +230,10 @@ fn white(xy: Vec2) -> Vec3 {
     rows(LMS_FROM_XYZ) * xyz
 }
 
-/// The white balance [`Grade`] describes, linear sRGB to linear sRGB: into LMS, each channel scaled
-/// by D65 daylight's over the balanced-from white's, and back.
+/// The white balance [`Grade`] describes, linear sRGB to linear sRGB.
+///
+/// It converts into LMS, scales each channel by D65 daylight's over the balanced-from white's, and
+/// converts back.
 fn white_balance(temperature: f32, tint: f32) -> Mat3 {
     if temperature == 0.0 && tint == 0.0 {
         return Mat3::IDENTITY;
@@ -238,8 +249,8 @@ fn white_balance(temperature: f32, tint: f32) -> Mat3 {
 mod tests {
     use super::*;
 
-    /// The identity is the default and leaves light alone; a changed field doesn't. Fields that
-    /// aren't finite are the identity's, those out of range clamped.
+    /// The identity is the default and leaves light alone. A changed field doesn't. Fields that
+    /// aren't finite are the identity's, and those out of range are clamped.
     #[test]
     fn the_identity_is_the_default_and_no_number_is_taken_as_it() {
         assert!(Grade::default().is_identity());
@@ -265,8 +276,8 @@ mod tests {
         assert_eq!((ends.contrast, ends.power), (Grade::MOST, Vec3::ZERO));
     }
 
-    /// A grade keeps a half float's brightest light finite and no brighter: the most contrast,
-    /// slope and power, saturated, give a bright color its darkest channel at 0, not ∞ − ∞ (NaN).
+    /// A grade keeps a half float's brightest light finite and no brighter. With the most contrast,
+    /// slope and power, saturated, a bright color's darkest channel goes to 0, not ∞ − ∞ (NaN).
     #[test]
     fn a_grade_keeps_light_within_a_half_float() {
         let wild = Grade {
@@ -285,7 +296,7 @@ mod tests {
         assert!((white - BRIGHTEST).abs().max_element() < 1.0, "{white}");
     }
 
-    /// Saturation keeps grays gray, as Rec. 709's weights sum to 1, and moves colors from their
+    /// Saturation keeps grays gray, because Rec. 709's weights sum to 1. It moves colors from their
     /// luminance and back.
     #[test]
     fn saturation_keeps_grays_and_moves_colors_from_their_luminance() {

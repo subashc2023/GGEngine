@@ -1,5 +1,5 @@
-//! Persistent IDs: what files, operations, diagnostics and the tool API name an entity by. Each
-//! world draws them from a stream of its own, and finds its entities by them.
+//! Persistent entity IDs. Files, operations, diagnostics and the tool API name an entity by its ID.
+//! Each world draws IDs from its own stream and finds its entities by them.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -9,14 +9,18 @@ use gg_core::{Error, Result};
 
 use super::{Entity, World};
 
-/// An entity's persistent ID: what files, operations, diagnostics and the tool API name it by.
+/// An entity's persistent ID, which files, operations, diagnostics and the tool API name it by.
 ///
-/// Its [`Entity`] handle is the world's own. A world draws one at random for each entity code
-/// spawns; a loaded scene's entities keep theirs; a placed prefab's are mixed from its own. No two
-/// living entities share one.
+/// Its [`Entity`] handle is the world's own. Where an entity's ID comes from:
 ///
-/// Written as 16 lowercase hex digits, such as `5f3a9c0e12b47d68`, so IDs sort as text and never
-/// read as a handle. Parsed from those alone.
+/// - A world draws one at random for each entity code spawns.
+/// - A loaded scene's entities keep their IDs.
+/// - A placed prefab's entities get IDs mixed from the prefab's own.
+///
+/// No two living entities share an ID.
+///
+/// An ID is written as 16 lowercase hex digits, such as `5f3a9c0e12b47d68`. So IDs sort as text and
+/// never read as a handle. An ID is parsed only from that text.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntityId(NonZeroU64);
 
@@ -43,9 +47,9 @@ impl EntityId {
     }
 }
 
-/// Exactly as `Display` writes one, so each ID has one text: 16 lowercase hex digits, not all zero.
+/// Parses an ID exactly as `Display` writes one: 16 lowercase hex digits, not all zero.
 ///
-/// Fails with `ecs.bad_id` for any other text.
+/// So each ID has one text. Fails with `ecs.bad_id` for any other text.
 impl FromStr for EntityId {
     type Err = Error;
 
@@ -70,19 +74,20 @@ impl FromStr for EntityId {
 /// What SplitMix64's state steps by.
 const GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
 
-/// Steps `state` and returns the stream's next number: Sebastiano Vigna's SplitMix64
+/// Steps `state` and returns the stream's next number, by Sebastiano Vigna's SplitMix64
 /// (<https://prng.di.unimi.it/splitmix64.c>).
 ///
-/// The state steps by an odd constant, so it visits all 2^64 values before repeating, and the mix
-/// is a bijection, so a stream gives 2^64 different numbers before repeating. The mix can be
-/// undone, so one number gives away the rest of its stream: they're not secrets.
+/// The state steps by an odd constant, so it visits all 2^64 values before repeating. The mix is a
+/// bijection, so a stream gives 2^64 different numbers before repeating. The mix can be undone, so
+/// one number gives away the rest of its stream: the numbers are not secrets.
 pub(crate) fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(GAMMA);
     mix64(*state)
 }
 
-/// SplitMix64's mix (xorshifts and odd multiplications): a bijection of the 64-bit numbers that
-/// spreads each bit of `z` over all of them.
+/// SplitMix64's mix: xorshifts and odd multiplications.
+///
+/// The mix is a bijection of the 64-bit numbers. It spreads each bit of `z` over all the bits.
 pub(crate) fn mix64(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(MIX[0]);
     z = (z ^ (z >> 27)).wrapping_mul(MIX[1]);
@@ -92,8 +97,11 @@ pub(crate) fn mix64(mut z: u64) -> u64 {
 /// [`mix64`]'s odd multipliers, in order.
 const MIX: [u64; 2] = [0xbf58_476d_1ce4_e5b9, 0x94d0_49bb_1331_11eb];
 
-/// The number [`mix64`] mixes to `z`: each step undone, last first. `y = x ^ (x >> k)` is undone
-/// by `x = y ^ (y >> k) ^ (y >> 2k) ^ ...`, and an odd multiplication by the inverse modulo 2^64.
+/// The number [`mix64`] mixes to `z`.
+///
+/// Each step is undone, last first. `y = x ^ (x >> k)` is undone by
+/// `x = y ^ (y >> k) ^ (y >> 2k) ^ ...`. An odd multiplication is undone by the inverse modulo
+/// 2^64.
 #[cfg(feature = "dev")]
 fn unmix64(mut z: u64) -> u64 {
     fn unshift(y: u64, k: u32) -> u64 {
@@ -110,8 +118,9 @@ fn unmix64(mut z: u64) -> u64 {
     unshift(z, 30)
 }
 
-/// The inverse of odd `c` modulo 2^64, by Newton's iteration `x = x(2 - cx)`, which doubles the
-/// right bits each step: `c` is its own inverse modulo 8, and five steps reach 96 bits.
+/// The inverse of odd `c` modulo 2^64, by Newton's iteration `x = x(2 - cx)`.
+///
+/// Each step doubles the right bits. `c` is its own inverse modulo 8, and five steps reach 96 bits.
 #[cfg(feature = "dev")]
 const fn inverse(c: u64) -> u64 {
     let mut x = c;
@@ -123,44 +132,56 @@ const fn inverse(c: u64) -> u64 {
     x
 }
 
-/// Mixed in by a reseed (into the stream's state), a placement (into its instance) and a linked
-/// instance (into its root's ID): 64-bit slices of pi's fraction, constants that hide nothing. The
-/// hash's (hash.rs) are the three after `PLACE`, and `LINK` the one after those. All are fixed:
-/// seeded worlds reseed the same way every run, and scenes hold the IDs copies and instances mix
-/// to.
+/// Constants mixed in by a reseed, a placement and a linked instance.
+///
+/// - A reseed mixes `RESEED` into the stream's state.
+/// - A placement mixes `PLACE` into its instance.
+/// - A linked instance mixes `LINK` into its root's ID.
+///
+/// They are 64-bit slices of pi's fraction, constants that hide nothing. The hash's constants
+/// (hash.rs) are the three after `PLACE`, and `LINK` is the one after those. All are fixed,
+/// because seeded worlds reseed the same way every run, and scenes hold the IDs copies and
+/// instances mix to.
 const RESEED: u64 = 0x243f_6a88_85a3_08d3;
 const PLACE: u64 = 0x1319_8a2e_0370_7344;
 const LINK: u64 = 0xbe54_66cf_34e9_0c6c;
 
-/// The ID of prefab entity `local` in the copy placed as `instance`. A copy's IDs stay as
-/// distinct as the prefab's (a permutation per instance) and spread over the 64-bit numbers, so
-/// copies meet only by chance. `None` for the one local ID it mixes to zero.
+/// The ID of prefab entity `local` in the copy placed as `instance`.
+///
+/// A copy's IDs stay as distinct as the prefab's, because each instance permutes them. They spread
+/// over the 64-bit numbers, so copies meet only by chance. `None` for the one local ID that mixes
+/// to zero.
 pub(super) fn placed(instance: EntityId, local: EntityId) -> Option<EntityId> {
     let key = mix64(instance.0.get() ^ PLACE);
     NonZeroU64::new(mix64(local.0.get() ^ key)).map(EntityId)
 }
 
-/// The ID of prefab entity `local` in the linked instance whose root has ID `root`. Mixed like
-/// [`placed`] but by its own constant, so an instance's IDs meet neither a copy's nor its root
-/// model's nodes', which [`placed`] also mixes from the root's.
+/// The ID of prefab entity `local` in the linked instance whose root has ID `root`.
+///
+/// It is mixed like [`placed`] but by its own constant. So an instance's IDs meet neither a copy's
+/// IDs nor its root model's nodes' IDs. [`placed`] also mixes the nodes' IDs from the root's ID.
 pub(super) fn linked(root: EntityId, local: EntityId) -> Option<EntityId> {
     let key = mix64(root.0.get() ^ LINK);
     NonZeroU64::new(mix64(local.0.get() ^ key)).map(EntityId)
 }
 
-/// The local ID that [`linked`] mixes to `id` under `root`. [`mix64`] is a bijection, so each ID
-/// has one: a prefab saved from a subtree with these local IDs gives each entity its ID again in
-/// the instance rooted at `root`. `None` for the one ID that would need 0.
+/// The local ID that [`linked`] mixes to `id` under `root`.
+///
+/// [`mix64`] is a bijection, so each ID has one local ID. A prefab saved from a subtree with these
+/// local IDs gives each entity its ID again in the instance rooted at `root`. `None` for the one ID
+/// that would need 0.
 #[cfg(feature = "dev")]
 pub(super) fn unlinked(root: EntityId, id: EntityId) -> Option<EntityId> {
     let key = mix64(root.0.get() ^ LINK);
     NonZeroU64::new(unmix64(id.0.get()) ^ key).map(EntityId)
 }
 
-/// A world's stream of entity IDs: SplitMix64 from a seed. It never repeats an ID until reseeded,
-/// which moves it to another window on its cycle. Streams seeded apart are windows on the one
-/// 2^64-state cycle and share IDs only where they overlap, as a stream's windows before and after
-/// a reseed do: for n and m IDs, about (n + m) / 2^64.
+/// A world's stream of entity IDs: SplitMix64 from a seed.
+///
+/// It never repeats an ID until reseeded. A reseed moves it to another window on its cycle.
+/// Streams seeded apart are windows on the one 2^64-state cycle. They share IDs only where they
+/// overlap, like a stream's windows before and after a reseed: for n and m IDs, about
+/// (n + m) / 2^64.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct IdStream(u64);
 
@@ -178,22 +199,25 @@ impl IdStream {
         }
     }
 
-    /// Moves to another place in the cycle, for a stream that has walked into another session's
-    /// run and draws IDs a loaded scene has. The same state gives the same place, so a seeded
-    /// world stays the same every run.
+    /// Moves to another place in the cycle.
+    ///
+    /// It is for a stream that has walked into another session's run and draws IDs a loaded scene
+    /// has. The same state gives the same place, so a seeded world stays the same every run.
     pub(super) fn reseed(&mut self) {
         self.0 = mix64(self.0.rotate_left(32) ^ RESEED);
     }
 
-    /// Where it is on its cycle: the IDs to come follow from it.
+    /// Where the stream is on its cycle. The IDs to come follow from it.
     pub(super) fn state(self) -> u64 {
         self.0
     }
 }
 
 impl World {
-    /// `entity`'s persistent ID, constant from spawn to despawn across table moves; `None` if not
-    /// alive. The handle is checked, so a stale one never gives the ID of the slot's new entity.
+    /// `entity`'s persistent ID; `None` if not alive.
+    ///
+    /// The ID stays constant from spawn to despawn, across table moves. The handle is checked, so a
+    /// stale handle never gives the ID of the slot's new entity.
     pub fn id(&self, entity: Entity) -> Option<EntityId> {
         self.location(entity)?;
         self.entity_ids[entity.index as usize]
@@ -220,11 +244,12 @@ impl World {
     /// Finds `entity` by `id` from now on. Returns the entity `id` found before, like
     /// [`HashMap::insert`](std::collections::HashMap::insert).
     ///
-    /// The map keeps room for twice the entities it finds. Once removals' leftover entries use up
-    /// its room, std's map rehashes in place if at most half full, else grows (hashbrown's
-    /// `reserve_rehash_inner`), at a time its random keys decide. So it grows here alone, when the
-    /// world holds over half its room, to twice as many; spawning and despawning at a population
-    /// the world has held never allocates.
+    /// The map keeps room for twice the entities it finds.
+    ///
+    /// Once removals' leftover entries use up its room, std's map rehashes in place if at most half
+    /// full, else grows (hashbrown's `reserve_rehash_inner`). Its random keys decide when. So the
+    /// map grows only here, when the world holds over half its room, to twice as many. Spawning and
+    /// despawning at a population the world has held never allocates.
     pub(super) fn find_by_id(&mut self, id: EntityId, entity: Entity) -> Option<Entity> {
         let finding = self.by_id.len() + 1;
         if finding > self.id_room / 2 {
@@ -235,8 +260,8 @@ impl World {
         self.by_id.insert(id, entity)
     }
 
-    /// The ID stream's position: a world seeded with it goes on from there. The seed until a
-    /// draw.
+    /// The ID stream's position. A world seeded with it goes on from there. Before the first draw,
+    /// it is the seed.
     pub(crate) fn stream_state(&self) -> u64 {
         self.stream.state()
     }
@@ -287,9 +312,11 @@ pub(super) mod tests {
             .count()
     }
 
-    /// Panics unless IDs agree with slots: a slot has an ID exactly while its entity is alive, and
-    /// finds it; no more entities are found by ID than are alive; as many IDs are kept as there
-    /// are vacant slots.
+    /// Panics unless IDs agree with slots.
+    ///
+    /// - A slot has an ID exactly while its entity is alive, and the ID finds the entity.
+    /// - No more entities are found by ID than are alive.
+    /// - As many IDs are kept as there are vacant slots.
     pub(in crate::ecs) fn check_ids(world: &World) {
         assert_eq!(
             world.entity_ids.len(),
@@ -317,8 +344,8 @@ pub(super) mod tests {
         );
     }
 
-    /// SplitMix64's numbers from a seed of 0, as Vigna's C gives them: every platform draws the
-    /// same IDs from a seed, as replays need.
+    /// SplitMix64's numbers from a seed of 0, like Vigna's C gives them. Every platform draws the
+    /// same IDs from a seed, because replays need it.
     #[test]
     fn a_stream_draws_splitmix64s_numbers() {
         let mut stream = IdStream::new(0);
@@ -331,7 +358,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_stream_draws_past_zero() {
-        // Whose first state is 0, which mixes to 0.
+        // A stream whose first state is 0, and 0 mixes to 0.
         let mut stream = IdStream::new(0u64.wrapping_sub(GAMMA));
         assert_eq!(stream.draw().to_string(), "e220a8397b1dcdaf");
     }
@@ -380,8 +407,8 @@ pub(super) mod tests {
         }
     }
 
-    /// Pinned: seeded worlds reseed the same way every run, and scenes hold the IDs copies and
-    /// linked instances mix to.
+    /// Pinned, because seeded worlds reseed the same way every run, and scenes hold the IDs copies
+    /// and linked instances mix to.
     #[test]
     fn reseeding_and_placing_mix_as_they_always_have() {
         let mut stream = IdStream::new(0);

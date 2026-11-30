@@ -1,9 +1,10 @@
-//! Preparing cells ahead of the ticks that bring them in: reading each cell's file, finding what
-//! its texts name that isn't loaded, reading the models among it, and parsing the texts. It runs on
-//! `gg-cells` threads, so the main thread only adds what was read and spawns what was parsed; in a
-//! test's or replay's context it runs on the calling thread as asked. It changes nothing in the
-//! world: what comes in, and when, is the world's ([`Cells`](crate::Cells)); a tick whose cells
-//! aren't prepared waits for them.
+//! Preparing cells ahead of the ticks that bring them in.
+//!
+//! Preparing reads each cell's file, finds what its texts name that isn't loaded, reads the models
+//! among that, and parses the texts. It runs on `gg-cells` threads, so the main thread only adds
+//! what was read and spawns what was parsed. In a test's or replay's context, it runs on the
+//! calling thread as asked. It changes nothing in the world: the world decides what comes in, and
+//! when ([`Cells`](crate::Cells)). A tick whose cells aren't prepared waits for them.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::panic;
@@ -26,8 +27,10 @@ use crate::{World, cooked, gltf};
 /// hold up the next cell's file.
 const THREADS: usize = 2;
 
-/// A model's files as read for [`Context::add_model`](crate::Context::add_model), by a cell's
-/// preparing or by the add itself, and when the read began, which hot reload watches from.
+/// A model's files as read for [`Context::add_model`](crate::Context::add_model), and when the
+/// read began.
+///
+/// A cell's preparing or the add itself reads them. Hot reload watches from when the read began.
 pub(crate) struct ModelRead {
     #[cfg_attr(
         not(feature = "dev"),
@@ -38,8 +41,10 @@ pub(crate) struct ModelRead {
 }
 
 impl ModelRead {
-    /// Reads model `name`'s files at `path` from `files`: as cooked from a package, listing no
-    /// files since nothing watches a package; else as glTF, listing the files read.
+    /// Reads model `name`'s files at `path` from `files`.
+    ///
+    /// From a package, it reads them as cooked and lists no files, since nothing watches a
+    /// package. Else it reads them as glTF and lists the files read.
     pub(crate) fn now(name: &str, path: &Path, files: &Files) -> Self {
         let at = SystemTime::now();
         let read = match files.packaged() {
@@ -50,8 +55,8 @@ impl ModelRead {
     }
 }
 
-/// A cell's texts with digests: its file's at `path` if it is to come in (the game's making if
-/// `made`), and those it keeps, in turn.
+/// A cell's texts with digests, in turn: its file's text at `path` if it's to come in, and those
+/// it keeps. The file's text is the game's making if `made`.
 #[derive(Clone)]
 pub(crate) struct Texts {
     pub(crate) path: String,
@@ -79,8 +84,8 @@ impl Texts {
     }
 }
 
-/// A cell prepared to come in: texts parsed, with digests the cell must still have as it comes in;
-/// `made` if its file's text is the game's making.
+/// A cell prepared to come in: its texts parsed, with the digests the cell must still have as it
+/// comes in. `made` is set if its file's text is the game's making.
 pub(crate) struct Prepared {
     pub(crate) file: Option<u64>,
     pub(crate) made: bool,
@@ -88,8 +93,10 @@ pub(crate) struct Prepared {
     pub(crate) entering: Entering,
 }
 
-/// A cell being prepared, numbered so a thread's result for a dropped preparing isn't taken for a
-/// later one of the same cell; when it started, and the main thread's time on it.
+/// A cell being prepared, with when it started and the main thread's time on it.
+///
+/// It's numbered, so a thread's result for a dropped preparing isn't taken for a later one of the
+/// same cell.
 pub(crate) struct Prep {
     number: u64,
     pub(crate) started: Instant,
@@ -111,7 +118,7 @@ pub(crate) enum Stage {
 
 /// What a thread finished.
 pub(crate) enum Finished {
-    /// Texts read, with what they name that isn't loaded, and, if nothing is, parsed.
+    /// Texts read, with what they name that isn't loaded. If nothing is missing, they're parsed.
     Read {
         cell: Cell,
         number: u64,
@@ -130,9 +137,11 @@ pub(crate) enum Finished {
 
 type Job = Box<dyn FnOnce() -> Finished + Send>;
 
-/// What a run prepares of the cells near its viewers: the cells being prepared; model files read
-/// for them, by path, until a model's add takes them, and those reading; and since when a tick has
-/// waited for its cells.
+/// What a run prepares of the cells near its viewers.
+///
+/// - The cells being prepared.
+/// - Model files read for them, by path, until a model's add takes them; and those reading.
+/// - Since when a tick has waited for its cells.
 #[derive(Default)]
 pub(crate) struct Preparing {
     workers: Workers,
@@ -143,8 +152,8 @@ pub(crate) struct Preparing {
     pub(crate) waiting: Option<Instant>,
 }
 
-/// Where jobs run: as sent, results queued (a test's or replay's context); or on threads, which
-/// the first job starts.
+/// Where jobs run: as sent, with results queued (a test's or replay's context), or on threads.
+/// The first job starts the threads.
 enum Workers {
     Inline(VecDeque<Finished>),
     Threads(Option<Threads>),
@@ -156,8 +165,8 @@ impl Default for Workers {
     }
 }
 
-/// The threads, from the main thread's side. Dropped, it lets them go unjoined: each ends after its
-/// current job, finding no one to send to.
+/// The threads, from the main thread's side. When dropped, it lets them go unjoined: each ends
+/// after its current job, finding no one to send to.
 struct Threads {
     jobs: Sender<Job>,
     done: Receiver<Finished>,
@@ -173,7 +182,7 @@ impl Preparing {
         }
     }
 
-    /// Starts preparing `cell` at [`Stage::Reading`]; returns the number its jobs carry.
+    /// Starts preparing `cell` at [`Stage::Reading`]. Returns the number its jobs carry.
     pub(crate) fn begin(&mut self, cell: Cell) -> u64 {
         let number = self.next;
         self.next += 1;
@@ -191,7 +200,8 @@ impl Preparing {
         (self.cells.get_mut(&cell)).filter(|prep| prep.number == number)
     }
 
-    /// Runs `job`; on the calling thread, warning `engine.loader`, if the threads can't start.
+    /// Runs `job`. It runs on the calling thread, warning `engine.loader`, if the threads can't
+    /// start.
     pub(crate) fn send(&mut self, job: impl FnOnce() -> Finished + Send + 'static) {
         if let Workers::Threads(None) = self.workers {
             match Threads::start() {
@@ -208,16 +218,19 @@ impl Preparing {
         match &mut self.workers {
             Workers::Inline(done) => done.push_back(job()),
             Workers::Threads(Some(threads)) => {
-                // Fails only once every thread has panicked, whose panics `take` resumes.
+                // Fails only once every thread has panicked. `take` resumes their panics.
                 let _ = threads.jobs.send(Box::new(job));
             }
             Workers::Threads(None) => unreachable!("started above, or inline"),
         }
     }
 
-    /// On a thread: gets the file text through `read` (the file, or the game's making if `made`;
-    /// `path` names it), adds `kept`, finds what they name that `world` (a scratch world of the
-    /// world's types and assets) hasn't loaded, and parses them in it if nothing is missing.
+    /// On a thread: gets the file text through `read`, adds `kept`, and finds what the texts name
+    /// that `world` hasn't loaded.
+    ///
+    /// `read` gets the file, or the game's making if `made`. `path` names it. `world` is a scratch
+    /// world of the world's types and assets. If nothing is missing, it parses the texts in
+    /// `world`.
     pub(crate) fn read(
         &mut self,
         (cell, number): (Cell, u64),
@@ -311,7 +324,7 @@ impl Preparing {
                 if let Ok(done) = threads.done.try_recv() {
                     return Some(done);
                 }
-                // A thread ends while the run holds it only as it panics.
+                // While the run holds a thread, the thread ends only as it panics.
                 if let Some(at) = threads.threads.iter().position(JoinHandle::is_finished) {
                     match threads.threads.swap_remove(at).join() {
                         Err(panic) => panic::resume_unwind(panic),
@@ -323,7 +336,7 @@ impl Preparing {
         }
     }
 
-    /// Drops read model files no loading cell waits for, left by a cell dropped meanwhile.
+    /// Drops read model files no loading cell waits for. A cell dropped meanwhile leaves them.
     pub(crate) fn forget_models(&mut self) {
         if self.models.is_empty() {
             return;

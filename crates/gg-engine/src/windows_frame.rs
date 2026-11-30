@@ -7,11 +7,12 @@
 //!   maximizes at a double-click, and a right-click opens the system menu.
 //! - The maximize button as the OS's, over which Windows 11 shows Snap Layouts.
 //!
-//! winit has no hook for the messages this takes, so this subclasses the window procedure.
+//! This module subclasses the window procedure, because winit has no hook for the messages it
+//! needs.
 //!
-//! winit takes an undecorated window to have no frame and sizes the whole window as the inside it
-//! means. The frame grows back around that inside as the window opens and its scale changes. An
-//! inner size asked of winit after that comes out a frame smaller; the engine asks for none.
+//! winit treats an undecorated window as having no frame, and sizes the whole window as the inside
+//! it means. The frame grows back around that inside as the window opens and as its scale changes.
+//! An inner size asked of winit after that comes out a frame smaller, so the engine asks for none.
 
 use std::cell::Cell;
 use std::mem;
@@ -41,15 +42,15 @@ use winit::window::Window;
 
 use crate::chrome::{Caption, Look};
 
-/// Windows' frame around one window. The UI tells it where the title bar's parts are; it tells
-/// the UI how the maximize button looks.
+/// Windows' frame around one window. The UI tells the frame where the title bar's parts are, and
+/// the frame tells the UI how the maximize button looks.
 pub(crate) struct Frame(Rc<State>);
 
 #[derive(Default)]
 struct State {
     /// The title bar's parts that are the OS's, in the inside's pixels.
     caption: Cell<Option<Caption>>,
-    /// The border thickness in pixels as of the last layout; the inside's top band is as deep.
+    /// The border thickness in pixels, as of the last layout. The inside's top band is as deep.
     border: Cell<i32>,
     /// Whether the pointer is over the maximize button, and pressed it there.
     over_maximize: Cell<bool>,
@@ -58,14 +59,14 @@ struct State {
     tracking: Cell<bool>,
     /// Where the title bar's free space was right-clicked, in the inside's pixels.
     window_menu: Cell<Option<POINT>>,
-    /// Where Windows places the window at a scale change and the border thickness there, until
-    /// winit has sized the window.
+    /// Where Windows places the window at a scale change, and the border thickness there. Set
+    /// until winit has sized the window.
     placing: Cell<Option<(POINT, i32)>>,
 }
 
 impl Frame {
-    /// Gives `window`, which winit opened without decorations, Windows' own frame. The window
-    /// keeps its corner, and its inside the size winit gave the whole window.
+    /// Gives `window` Windows' own frame. winit opened `window` without decorations. The window
+    /// keeps its corner, and its inside keeps the size winit gave the whole window.
     pub(crate) fn install(window: &Window) -> Result<Self> {
         let installed = match window.window_handle().map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Win32(handle)) => install(handle.hwnd.get()),
@@ -97,26 +98,27 @@ impl Frame {
     }
 
     /// Where the title bar's free space was right-clicked since the last call, in the inside's
-    /// pixels, for the OS's window menu (Windows' default doesn't open it for an inside title bar).
+    /// pixels. The point is for the OS's window menu: Windows' default doesn't open that menu for
+    /// an inside title bar.
     pub(crate) fn take_window_menu(&self) -> Option<PhysicalPosition<i32>> {
         let point = self.0.window_menu.take()?;
         Some(PhysicalPosition::new(point.x, point.y))
     }
 }
 
-/// Subclasses window `hwnd`, one of this thread's.
+/// Subclasses window `hwnd`, which belongs to this thread.
 fn install(hwnd: HWND) -> Option<Frame> {
     let state = Rc::new(State::default());
     let data = Rc::into_raw(Rc::clone(&state));
-    // SAFETY: `hwnd` is a window of this thread, which calls `procedure` on this thread alone,
-    // with `data`: a reference the window holds until `procedure` releases it as the window is
-    // destroyed.
+    // SAFETY: `hwnd` is a window of this thread, so Windows calls `procedure` only on this thread,
+    // with `data`. `data` is a reference the window holds until `procedure` releases it as the
+    // window is destroyed.
     if unsafe { SetWindowSubclass(hwnd, Some(procedure), 0, data as usize) } == 0 {
         // SAFETY: the window didn't take the reference, and nothing else holds it.
         drop(unsafe { Rc::from_raw(data) });
         return None;
     }
-    // SAFETY: `hwnd` is a live window of this thread, and the flags leave its place, size and
+    // SAFETY: `hwnd` is a live window of this thread. The flags leave its place, size and
     // z-order alone. Windows lays out the frame anew and calls `procedure` within the call, on
     // this thread, with the reference the window now holds.
     unsafe {
@@ -147,7 +149,8 @@ unsafe extern "system" fn procedure(
     _: usize,
     data: usize,
 ) -> LRESULT {
-    // SAFETY: the window holds a reference to `data`, released only below, as the window goes.
+    // SAFETY: the window holds a reference to `data`. Only the code below releases it, as the
+    // window goes.
     let state = unsafe { &*(data as *const State) };
     let next = || {
         // SAFETY: passes the message on, from within the subclass procedure.
@@ -155,10 +158,10 @@ unsafe extern "system" fn procedure(
     };
     match message {
         WM_NCCALCSIZE => {
-            // The first rect `lparam` points to is the window's and becomes its inside: within
-            // Windows' frame, then back up to the window's top, past the title bar and top border,
-            // which the inside's top band replaces. A maximized window hangs its borders past the
-            // monitor's edges, the top one too.
+            // The first rect `lparam` points to is the window's rect, and it becomes the inside.
+            // It goes within Windows' frame, then back up to the window's top, past the title bar
+            // and top border. The inside's top band replaces the title bar and top border. A
+            // maximized window hangs its borders past the monitor's edges, the top one too.
             let rect = lparam as *mut RECT;
             // SAFETY: `lparam` points to a rect for this message, in which Windows' default lays
             // out the frame.
@@ -201,9 +204,9 @@ unsafe extern "system" fn procedure(
                     hwndTrack: hwnd,
                     dwHoverTime: 0,
                 };
-                // SAFETY: `track` is a whole TRACKMOUSEEVENT, with its size in `cbSize`, living
-                // through the call, for `hwnd`, the live window this message is for. It asks for
-                // `WM_NCMOUSELEAVE` once the pointer leaves the frame.
+                // SAFETY: `track` is a whole TRACKMOUSEEVENT with its size in `cbSize`, and it
+                // lives through the call. It is for `hwnd`, the live window this message is for.
+                // It asks for `WM_NCMOUSELEAVE` once the pointer leaves the frame.
                 unsafe { TrackMouseEvent(&mut track) };
             }
             next()
@@ -239,7 +242,7 @@ unsafe extern "system" fn procedure(
             0
         }
         WM_GETMINMAXINFO => {
-            // winit bounds the inside's size as the whole window's.
+            // winit gives bounds for the inside's size as bounds for the whole window's.
             let result = next();
             let border = state.border.get();
             // SAFETY: `lparam` points to the window's bounds for this message.
@@ -251,11 +254,11 @@ unsafe extern "system" fn procedure(
             result
         }
         WM_GETDPISCALEDSIZE if !sized_by_os(hwnd) => {
-            // The size at the new scale (`wparam` dots per inch): the inside the same size in
-            // points, in the frame at that scale. Windows' default scales the whole window, whose
-            // frame doesn't scale with it.
-            // SAFETY: `lparam` points to the window's size for this message, which takes the
-            // size at the new scale.
+            // The size at the new scale (`wparam` dots per inch) is the inside at the same size in
+            // points, in the frame at that scale. Windows' default scales the whole window, but
+            // the frame doesn't scale with the window.
+            // SAFETY: `lparam` points to the window's size for this message. The message takes
+            // back the size at the new scale.
             let size = unsafe { &mut *(lparam as *mut SIZE) };
             // SAFETY: a plain query of a window.
             let (old, new) = (unsafe { GetDpiForWindow(hwnd) }, wparam as u32);
@@ -267,11 +270,12 @@ unsafe extern "system" fn procedure(
             1
         }
         WM_DPICHANGED => {
-            // winit sizes the whole window as the inside it means and places it by the cursor.
-            // It goes where Windows places it instead, its inside in the frame at the new scale:
-            // anywhere else, or growing the frame back after, can tip it onto the monitor it's
-            // leaving, whose scale it takes back within this message. A drag's move loop misses
-            // that change and later scales the window itself.
+            // winit sizes the whole window as the inside it means, and places it by the cursor.
+            // The window goes where Windows places it instead, with its inside in the frame at
+            // the new scale. Anywhere else, or growing the frame back afterwards, can tip the
+            // window onto the monitor it's leaving. The window then takes that monitor's scale
+            // back within this message. A drag's move loop misses that change and later scales
+            // the window itself.
             if !sized_by_os(hwnd) {
                 // SAFETY: `lparam` points to where Windows places the window for this message.
                 let place = unsafe { *(lparam as *const RECT) };
@@ -287,7 +291,7 @@ unsafe extern "system" fn procedure(
             result
         }
         WM_WINDOWPOSCHANGING => {
-            // SAFETY: `lparam` points to where the window goes; this message may change it.
+            // SAFETY: `lparam` points to where the window goes, and this message may change it.
             let pos = unsafe { &mut *(lparam as *mut WINDOWPOS) };
             if pos.flags & (SWP_NOMOVE | SWP_NOSIZE) == 0
                 && let Some((corner, border)) = state.placing.take()
@@ -300,8 +304,8 @@ unsafe extern "system" fn procedure(
             next()
         }
         WM_NCDESTROY => {
-            // SAFETY: the subclass goes with the window, and no other call of `procedure` holds
-            // the window's reference to `data`, which goes too.
+            // SAFETY: the subclass goes with the window. No other call of `procedure` holds the
+            // window's reference to `data`, and that reference goes too.
             unsafe {
                 RemoveWindowSubclass(hwnd, Some(procedure), 0);
                 let result = DefSubclassProc(hwnd, message, wparam, lparam);
@@ -313,9 +317,10 @@ unsafe extern "system" fn procedure(
     }
 }
 
-/// What's at `pos` in a window's inside, `width` pixels wide, as Windows' hit test names it: the
-/// top resize band, `band` pixels deep (diagonal that far in from either end), then the title
-/// bar's OS parts.
+/// What's at `pos` in a window's inside `width` pixels wide, named like Windows' hit test names it.
+///
+/// The top resize band comes first: `band` pixels deep, and diagonal that far in from either end.
+/// The title bar's OS parts come next.
 fn hit_test(pos: Pos2, width: f32, band: f32, caption: Option<Caption>) -> u32 {
     if pos.y < band {
         return if pos.x < band {
@@ -333,8 +338,10 @@ fn hit_test(pos: Pos2, width: f32, band: f32, caption: Option<Caption>) -> u32 {
     }
 }
 
-/// Grows window `hwnd`'s frame back around its inside, which winit sized as the whole window. The
-/// window keeps its corner, its inside the window's size. Not while minimized or maximized.
+/// Grows window `hwnd`'s frame back around its inside.
+///
+/// winit sized the inside as the whole window. The window keeps its corner, and its inside keeps
+/// the window's size. Does nothing while the window is minimized or maximized.
 fn fit(hwnd: HWND) {
     if sized_by_os(hwnd) {
         return;
@@ -355,7 +362,7 @@ fn fit(hwnd: HWND) {
     };
 }
 
-/// Whether window `hwnd` is minimized or maximized, when the OS sizes it.
+/// Whether window `hwnd` is minimized or maximized. The OS sizes the window then.
 fn sized_by_os(hwnd: HWND) -> bool {
     // SAFETY: plain queries of a window.
     unsafe { IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 }
@@ -389,7 +396,7 @@ fn inside_point(hwnd: HWND, lparam: LPARAM) -> POINT {
     point
 }
 
-/// Window `hwnd`'s rect on the desktop, and its inside's, from the inside's corner, in pixels.
+/// Window `hwnd`'s rect on the desktop, and its inside's rect from the inside's corner, in pixels.
 fn rects(hwnd: HWND) -> (RECT, RECT) {
     let empty = RECT {
         left: 0,
@@ -446,13 +453,13 @@ mod tests {
         assert_eq!(hit(100.0, 20.0, 10.0), HTCLIENT);
         assert_eq!(hit(300.0, 20.0, 10.0), HTCLIENT);
         assert_eq!(hit(300.0, 60.0, 10.0), HTCLIENT);
-        // Maximized, a window has no band.
+        // A maximized window has no band.
         assert_eq!(hit(250.0, 3.0, 0.0), HTCAPTION);
         assert_eq!(hit(525.0, 3.0, 0.0), HTMAXBUTTON);
     }
 
-    /// Windows' default procedure, but at a change of scale it sizes the whole window as a 300 by
-    /// 200 pixel inside in the desktop's corner, as winit does without decorations.
+    /// Windows' default procedure, except at a change of scale. There it sizes the whole window as
+    /// a 300 by 200 pixel inside in the desktop's corner, like winit does without decorations.
     ///
     /// # Safety
     ///
@@ -482,8 +489,8 @@ mod tests {
     #[test]
     fn a_window_keeps_its_inside_and_windows_frame_goes_around_it() {
         let class: Vec<u16> = "gg window frame test\0".encode_utf16().collect();
-        // SAFETY: a hidden window of a class with `like_winit` as its procedure, styled as winit
-        // styles a window; the class may be registered already.
+        // SAFETY: a hidden window of a class with `like_winit` as its procedure, styled like winit
+        // styles a window. The class may be registered already.
         let hwnd = unsafe {
             let instance = GetModuleHandleW(ptr::null());
             RegisterClassW(&WNDCLASSW {
@@ -552,7 +559,7 @@ mod tests {
         assert_eq!(hit(525, 20), HTMAXBUTTON);
         assert_eq!(hit(320, 1), HTTOP);
 
-        // The maximize button looks as the OS says; a click maximizes the window.
+        // The maximize button looks the way the OS says, and a click maximizes the window.
         let button = |message| send(hwnd, message, HTMAXBUTTON, x + 525, y + 20);
         button(WM_NCMOUSEMOVE);
         assert_eq!(frame.maximize(), Look::Hovered);
@@ -568,7 +575,7 @@ mod tests {
             unsafe { PeekMessageW(&mut msg, hwnd, WM_SYSCOMMAND, WM_SYSCOMMAND, PM_REMOVE) };
         assert_ne!(posted, 0);
         assert_eq!(msg.wParam, SC_MAXIMIZE as WPARAM);
-        // Pressed, then let go elsewhere, it doesn't.
+        // A press let go elsewhere doesn't maximize the window.
         button(WM_NCLBUTTONDOWN);
         send(hwnd, WM_NCMOUSEMOVE, HTCAPTION, x + 320, y + 20);
         assert_eq!(frame.maximize(), Look::Idle);
@@ -590,8 +597,8 @@ mod tests {
         );
         assert_eq!(frame.take_window_menu(), None);
 
-        // As its scale changes, the window goes where Windows places it, its inside in the frame
-        // at the new scale (here the current one).
+        // As its scale changes, the window goes where Windows places it, with its inside in the
+        // frame at the new scale. Here the new scale is the current one.
         // SAFETY: a plain query of a window.
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         assert_eq!(border_at(hwnd, dpi), border);

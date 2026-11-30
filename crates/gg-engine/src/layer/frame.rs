@@ -62,10 +62,12 @@ impl Context {
         self.antialiasing
     }
 
-    /// Sets the game's view's antialiasing from this frame on, over the world's [`Environment`] or
-    /// without one. `None` returns to the environment's. Like a player's display settings, it's
-    /// the run's own: no hash, scene, snapshot or recording holds it, so lockstep peers choosing
-    /// differently, and their replays, are unaffected.
+    /// Sets the game's view's antialiasing from this frame on.
+    ///
+    /// The setting overrides the world's [`Environment`], and applies without one too. `None`
+    /// returns to the environment's. Like a player's display settings, it's the run's own. No
+    /// hash, scene, snapshot or recording holds it, so lockstep peers choosing differently, and
+    /// their replays, are unaffected.
     pub fn set_antialiasing(&mut self, antialiasing: Option<Antialiasing>) {
         self.antialiasing = antialiasing;
     }
@@ -76,12 +78,14 @@ impl Context {
         self.render_scale
     }
 
-    /// Renders the game's view at `scale` of its pixels across and down from this frame on, from
-    /// [`MIN_RENDER_SCALE`] to 1, upscaled to its size, as a game's graphics settings do. 1, the
-    /// default, renders every pixel; `--render-scale` sets it at the start. The GPU's work on most
-    /// of a frame shrinks with the scale's square. The game's UI, picks and captures keep the
-    /// view's own pixels, as [`RenderData::render_scale`](gg_renderer::RenderData::render_scale)
-    /// says. Like [`set_antialiasing`](Self::set_antialiasing), it's the run's own.
+    /// Renders the game's view at `scale` of its pixels across and down from this frame on.
+    ///
+    /// `scale` is from [`MIN_RENDER_SCALE`] to 1, and the render is upscaled to the view's size,
+    /// like a game's graphics settings do. 1, the default, renders every pixel; `--render-scale`
+    /// sets the scale at the start. The GPU's work on most of a frame shrinks with the scale's
+    /// square. The game's UI, picks and captures keep the view's own pixels, as
+    /// [`RenderData::render_scale`](gg_renderer::RenderData::render_scale) says. Like
+    /// [`set_antialiasing`](Self::set_antialiasing), the scale is the run's own.
     ///
     /// # Panics
     ///
@@ -99,29 +103,34 @@ impl Context {
         self.viewpoint
     }
 
-    /// Sets where the game's view sees the world from this frame. Frames where no layer sets one
-    /// use the primary entity with a [`Camera`] and a [`Transform`], else [`Viewpoint::default`].
-    /// A projection that can't project (see [`Projection`]) is drawn as the last that could, or
-    /// the default's, and warns once (`engine.bad_projection`).
+    /// Sets where the game's view sees the world from this frame.
+    ///
+    /// Frames where no layer sets a viewpoint use the primary entity with a [`Camera`] and a
+    /// [`Transform`], else [`Viewpoint::default`]. A projection that can't project (see
+    /// [`Projection`]) is drawn as the last projection that could, or the default's, and warns
+    /// once (`engine.bad_projection`).
     pub fn set_viewpoint(&mut self, viewpoint: Viewpoint) {
         self.viewpoint = Some(viewpoint);
     }
 
-    /// What every matrix and position a frame draws is relative to, in `f32`: see
-    /// [`RenderData::origin`](gg_renderer::RenderData::origin). The world and the layers' draws
-    /// ([`draw`](Self::draw) and the rest) are drawn from it, so what's near the view is as precise
-    /// 1,000 km from the world's origin as at it, within a layer's own `f32`s.
+    /// What every matrix and position a frame draws is relative to, in `f32`.
     ///
-    /// A multiple of 1,024 on each axis, near the previous frame's view or, in a development build,
-    /// the look's viewpoint. It moves to the nearest multiple once
-    /// the view is more than 1,024 from it on an axis, so never while the view stays within 1,024
-    /// of the world's origin.
+    /// See [`RenderData::origin`](gg_renderer::RenderData::origin). The world and the layers'
+    /// draws ([`draw`](Self::draw) and the rest) are drawn from it. So what's near the view is as
+    /// precise 1,000 km from the world's origin as at it, within a layer's own `f32`s.
+    ///
+    /// The origin is a multiple of 1,024 on each axis. It's near the previous frame's view or, in
+    /// a development build, the look's viewpoint. It moves to the nearest multiple once the view is
+    /// more than 1,024 from it on an axis. So it never moves while the view stays within 1,024 of
+    /// the world's origin.
     pub fn origin(&self) -> DVec3 {
         self.origin
     }
 
-    /// Moves the [origin](Self::origin) to the look's viewpoint before the layers draw, unless the
-    /// frame is bare, so a tool's far-off look is as precise as later frames.
+    /// Moves the [origin](Self::origin) to the look's viewpoint before the layers draw.
+    ///
+    /// It doesn't in a bare frame. Moving it makes a tool's far-off look as precise as later
+    /// frames.
     #[cfg(feature = "dev")]
     pub(crate) fn follow_look(&mut self) {
         if let Some(looked) = self.dev.look.viewpoint.filter(|_| !self.dev.look.bare) {
@@ -133,24 +142,27 @@ impl Context {
     #[cfg(not(feature = "dev"))]
     pub(crate) fn follow_look(&mut self) {}
 
-    /// Where the game's view was in the main window as the last frame was handed off: physical
-    /// pixels from the window's top left, like [`Input::cursor`]. The view is the main window's
-    /// central area or the [`App::view_panel`](crate::App::view_panel). `None` while it has no
-    /// area (a dockspace's first frame, another tab over it) and in replays. For what's presented,
-    /// such as a camera keeping the point under the cursor still, not the world.
+    /// Where the game's view was in the main window as the last frame was handed off.
+    ///
+    /// It's in physical pixels from the window's top left, like [`Input::cursor`]. The view is
+    /// the main window's central area or the [`App::view_panel`](crate::App::view_panel). `None`
+    /// while the view has no area (a dockspace's first frame, another tab over it) and in
+    /// replays. Use it for what's presented, such as a camera keeping the point under the cursor
+    /// still, not for the world.
     pub fn view(&self) -> Option<Viewport> {
         self.view
     }
 
-    /// Shows `size` pixels in the game's view instead of what's drawn, from this frame until the
-    /// next call or [`hide_pixels`](Self::hide_pixels): another process's game, as the editor
-    /// shows it. `fill` writes them: RGBA8 rows, sRGB, tightly packed, top row first, one per view
-    /// pixel from the top left; the rest is the clear color. Meanwhile nothing drawn shows and
-    /// picks find nothing.
+    /// Shows `size` pixels in the game's view instead of what's drawn.
+    ///
+    /// The pixels show from this frame until the next call or [`hide_pixels`](Self::hide_pixels).
+    /// The editor uses this to show another process's game. `fill` writes the pixels: RGBA8 rows,
+    /// sRGB, tightly packed, top row first, one per view pixel from the top left. The rest of the
+    /// view is the clear color. Meanwhile nothing drawn shows and picks find nothing.
     ///
     /// # Panics
     ///
-    /// If a side is 0 or more than [`MAX_TEXTURE_SIZE`](gg_renderer::MAX_TEXTURE_SIZE).
+    /// - If a side is 0 or more than [`MAX_TEXTURE_SIZE`](gg_renderer::MAX_TEXTURE_SIZE).
     pub fn show_pixels(&mut self, size: [u32; 2], fill: impl FnOnce(&mut [u8])) {
         let sides = 1..=gg_renderer::MAX_TEXTURE_SIZE;
         assert!(
@@ -171,11 +183,12 @@ impl Context {
         self.shown_new = false;
     }
 
-    /// Has the Performance panel ([`PerfPanel`](crate::PerfPanel)) show `times`, a frame of the
-    /// game whose pixels it shows, as the view's memory gives them
+    /// Has the Performance panel ([`PerfPanel`](crate::PerfPanel)) show `times`.
+    ///
+    /// `times` is a frame of the game whose pixels this app shows, as the view's memory gives it
     /// ([`Frame::times`](gg_api::view::Frame::times)). The panel then shows the game's frames
-    /// first, and this app's a click away. A frame whose number it had last is skipped, as the
-    /// same times carried by two frames.
+    /// first, and this app's frames a click away. A frame with the same number as the last is
+    /// skipped: it's the same times, carried by two frames.
     #[cfg(feature = "dev")]
     pub fn show_frame_times(&mut self, times: &gg_api::view::Times) {
         let (perf, last) = self.dev.game_perf.get_or_insert_default();
@@ -184,20 +197,22 @@ impl Context {
         }
     }
 
-    /// Asks which entity the game's view shows at `at` (main-window physical pixels, like
-    /// [`Input::cursor`]) in this frame: the one whose sprite, circle, mesh or collider outline
+    /// Asks which entity the game's view shows at `at` in this frame.
+    ///
+    /// `at` is in main-window physical pixels, like [`Input::cursor`]. The entity is the one
+    /// whose sprite, circle, mesh or collider outline
     /// ([`set_colliders_shown`](Self::set_colliders_shown)) is on top there.
     ///
-    /// Returns the ticket for [`picked`](Self::picked), or `None` after 64 in a frame, as many as
-    /// a frame reads back. The answer arrives four frames later, about 67 ms at 60 Hz: the main
-    /// thread runs a frame ahead of the render thread, whose readback the GPU finishes two frames
-    /// after.
+    /// Returns the ticket for [`picked`](Self::picked). Returns `None` after 64 picks in a frame,
+    /// which is as many as a frame reads back. The answer arrives four frames later, about 67 ms at
+    /// 60 Hz. The main thread runs a frame ahead of the render thread, and the GPU finishes the
+    /// render thread's readback two frames after.
     ///
     /// The answer is `None` where a layer's own draw ([`draw`](Self::draw) and the like) is on
-    /// top, over the clear color, and, sooner, outside the view. A fully transparent sprite,
-    /// circle, line or blended model, which its shader discards, finds what's behind it. A frame
-    /// with nothing to render into (no swapchain image), or made bare by a tool's capture, leaves
-    /// its picks to the next that renders. Replays answer none.
+    /// top, and over the clear color. It's `None` sooner outside the view. A fully transparent
+    /// sprite, circle, line or blended model is discarded by its shader, so the pick finds what's
+    /// behind it. A frame with nothing to render into (no swapchain image), or made bare by a
+    /// tool's capture, leaves its picks to the next frame that renders. Replays answer no pick.
     pub fn pick(&mut self, at: [f64; 2]) -> Option<Pick> {
         if self.picks.len() == MAX_PICKS {
             return None;
@@ -208,9 +223,11 @@ impl Context {
         Some(pick)
     }
 
-    /// Answers from the frame last taken back from the render thread: each a [`pick`](Self::pick)
-    /// ticket with the entity shown at its pixel, or `None`. They last one frame, replaced after
-    /// the next frame's updates and UI. The entity may have gone since.
+    /// Answers from the frame last taken back from the render thread.
+    ///
+    /// Each answer is a [`pick`](Self::pick) ticket with the entity shown at its pixel, or `None`.
+    /// The answers last one frame, and are replaced after the next frame's updates and UI. The
+    /// entity may have gone since.
     pub fn picked(&self) -> &[(Pick, Option<EntityId>)] {
         &self.picked
     }
@@ -218,10 +235,10 @@ impl Context {
     /// Draws `mesh` with `shader` and its `params` this frame, placed by `transform`, in the game's
     /// view.
     ///
-    /// An opaque `shader` draws with the opaque, first, hiding what's behind. Otherwise it draws
-    /// over earlier draws and the opaque, but under a nearer opaque draw. Consecutive draws of one
-    /// mesh and shader render as one instanced draw, whatever their transforms and parameters.
-    /// It's of no entity: a [pick](Self::pick) finds none there.
+    /// An opaque `shader` draws with the opaque draws, first, hiding what's behind. A shader that
+    /// isn't opaque draws over earlier draws and the opaque ones, but under a nearer opaque draw.
+    /// Consecutive draws of one mesh and shader render as one instanced draw, at any transforms
+    /// and parameters. The draw is of no entity: a [pick](Self::pick) finds none there.
     pub fn draw<V, P: NoUninit>(
         &mut self,
         mesh: Mesh<V>,
@@ -233,16 +250,18 @@ impl Context {
         self.draws.push(mesh, shader, transform, params);
     }
 
-    /// Draws `sprite` this frame, placed by `transform`, layered like a non-opaque
-    /// [`draw`](Self::draw), of no entity. Unscaled, it's a unit square around the translation
-    /// ([`Sprite`]).
+    /// Draws `sprite` this frame, placed by `transform`.
+    ///
+    /// It's layered like a non-opaque [`draw`](Self::draw), and is of no entity. Unscaled, it's a
+    /// unit square around the translation ([`Sprite`]).
     pub fn draw_sprite(&mut self, transform: Mat4, sprite: Sprite) {
         (self.draws).push_sprite(relative(transform, self.origin), sprite);
     }
 
-    /// Draws `circle` this frame, placed by `transform`, layered like a non-opaque
-    /// [`draw`](Self::draw), of no entity. Unscaled, it's a unit across around the translation
-    /// ([`Circle`]).
+    /// Draws `circle` this frame, placed by `transform`.
+    ///
+    /// It's layered like a non-opaque [`draw`](Self::draw), and is of no entity. Unscaled, it's a
+    /// unit across, around the translation ([`Circle`]).
     pub fn draw_circle(&mut self, transform: Mat4, circle: Circle) {
         let transform = relative(transform, self.origin);
         self.draws.push_circle(&mut self.shaders, transform, circle);
@@ -258,14 +277,14 @@ impl Context {
     ///   box `style.align` says.
     /// - Glyphs are crisp at any size ([`Glyph`](gg_renderer::Glyph)), by straight alpha.
     ///
-    /// A style with no font draws in Inter, as the UI does. A run bakes it on the job system's
-    /// threads as it starts; text drawn in it before that's done bakes it here: about 50 ms in
+    /// A style with no font draws in Inter, like the UI. A run bakes Inter on the job system's
+    /// threads as it starts. Text drawn in Inter before that's done bakes it here: about 50 ms in
     /// release, 140 ms in debug. Once a text as long has been drawn, drawing text allocates
     /// nothing.
     ///
     /// # Panics
     ///
-    /// If `style.font` is another context's.
+    /// - If `style.font` is another context's.
     pub fn draw_text(&mut self, transform: Mat4, text: &str, style: &TextStyle) {
         let transform = relative(transform, self.origin);
         let glyphs = self.fonts.lay_out(transform, text, style, 0);
@@ -273,10 +292,12 @@ impl Context {
     }
 
     /// Draws a line from `from` to `to` in the world this frame, `width` view pixels wide at any
-    /// distance; thinner than a pixel, a pixel wide and fainter by as much. Its ends are squared
+    /// distance.
+    ///
+    /// A line thinner than a pixel draws a pixel wide and fainter by as much. Its ends are squared
     /// off half its width past its points. `color` is linear RGBA, alpha not multiplied in.
     ///
-    /// It draws over everything else but a nearer opaque mesh, as debugging wants, and is of no
+    /// It draws over everything else except a nearer opaque mesh, as debugging wants. It's of no
     /// entity: [picks](Self::pick) find none there.
     pub fn draw_line(&mut self, from: Vec3, to: Vec3, color: Vec4, width: f32) {
         let origin = self.origin.as_vec3();
@@ -290,27 +311,29 @@ impl Context {
             .push_line(&mut self.shaders, Mat4::IDENTITY, line, 0);
     }
 
-    /// Draws the outline of the unit square `transform` places, like a sprite's, this frame: four
-    /// [`draw_line`](Self::draw_line) sides meeting at the corners.
+    /// Draws the outline of the unit square `transform` places, like a sprite's, this frame.
+    ///
+    /// The outline is four [`draw_line`](Self::draw_line) sides meeting at the corners.
     pub fn draw_rect(&mut self, transform: Mat4, color: Vec4, width: f32) {
         let transform = relative(transform, self.origin);
         self.over
             .push_rect(&mut self.shaders, transform, color, width, 0);
     }
 
-    /// Draws on the game's view's canvas this frame, from `anchor`: a game's own UI, HUDs and
-    /// menus, laid out by a layer each update in the view's own space, apart from the development
-    /// UI.
+    /// Draws on the game's view's canvas this frame, from `anchor`.
+    ///
+    /// The canvas holds a game's own UI, HUDs and menus. A layer lays them out each update in the
+    /// view's own space, apart from the development UI.
     ///
     /// `anchor` picks a view edge, corner or middle, across then down, like text alignment:
-    /// `[Align::End, Align::Start]` is the top right. The canvas's origin is there, +Y up. It
-    /// scales with the view, [`CANVAS_HEIGHT`](crate::CANVAS_HEIGHT) units to its height as handed
-    /// off, whatever the pixels.
+    /// `[Align::End, Align::Start]` is the top right. The canvas's origin is there, +Y up. The
+    /// canvas scales with the view: [`CANVAS_HEIGHT`](crate::CANVAS_HEIGHT) units to the view's
+    /// height as handed off, at any pixel count.
     ///
-    /// It draws in order over everything else, nearest entities and lines too, so captures and the
-    /// editor's view show it, but under the development UI. Its state, such as the focused button,
-    /// is the layer's, so each lockstep peer has its own. A choice that changes the game queues a
-    /// command, like input.
+    /// The canvas draws in order over everything else, nearest entities and lines too, so captures
+    /// and the editor's view show it. It draws under the development UI. Its state, such as the
+    /// focused button, is the layer's, so each lockstep peer has its own. A choice that changes
+    /// the game queues a command, like input.
     pub fn canvas(&mut self, anchor: [Align; 2]) -> Canvas<'_> {
         let (view, cursor) = (self.view, self.input.cursor());
         let shaders = &mut self.shaders;
@@ -325,15 +348,19 @@ impl Context {
     }
 
     /// Whether the cursor is over something a pointer works on in any input-taking UI drawn last
-    /// frame ([`GameUi::pointer_over`]). A game reading the mouse itself, to aim, pick or drag,
-    /// leaves it alone while this is true.
+    /// frame ([`GameUi::pointer_over`]).
+    ///
+    /// A game reading the mouse itself, to aim, pick or drag, leaves the mouse alone while this is
+    /// true.
     pub fn pointer_over_ui(&mut self) -> bool {
         let (view, cursor) = (self.view, self.input.cursor());
         self.uis.pointer_over(&mut self.fonts, view, cursor)
     }
 
-    /// What the layers' UIs lay out, draw and take input with, lent apart: the UIs, fonts, canvas,
-    /// shaders, the view as the last frame handed it off, and the input as layers are sent it.
+    /// What the layers' UIs lay out, draw and take input with, lent as separate borrows.
+    ///
+    /// The parts are the UIs, fonts, canvas, shaders, the view as the last frame handed it off,
+    /// and the input as layers are sent it.
     pub(crate) fn ui_parts(&mut self) -> game_ui::Parts<'_> {
         game_ui::Parts {
             uis: &mut self.uis,
@@ -345,21 +372,25 @@ impl Context {
         }
     }
 
-    /// The UI sets the world's ticks queued ([`World::set_ui`](crate::World::set_ui)), which
-    /// [`set_queued_ui`](Self::set_queued_ui) applies.
+    /// The UI sets that the world's ticks queued ([`World::set_ui`](crate::World::set_ui)).
+    ///
+    /// [`set_queued_ui`](Self::set_queued_ui) applies them.
     pub(crate) fn ui_sets(&mut self) -> Option<&mut game_ui::Sets> {
         self.world.resource_mut()
     }
 
-    /// Each UI the layers added, laid out for the view as the last frame handed it off, as the
-    /// tool API's `ui` lists them.
+    /// Each UI the layers added, as the tool API's `ui` lists them.
+    ///
+    /// Each is laid out for the view as the last frame handed it off.
     #[cfg(feature = "dev")]
     pub(crate) fn ui_list(&mut self) -> gg_api::UiList {
         self.uis.listed(&mut self.fonts, self.view)
     }
 
-    /// Where the tool API's `press` clicks the button or widget named `node`, of the UI named `ui`
-    /// if given: the UI's name and a view pixel. Fails as [`Uis::aim`](game_ui::Uis::aim) does.
+    /// Where the tool API's `press` clicks the button or widget named `node`.
+    ///
+    /// The node is of the UI named `ui`, if given. Returns the UI's name and a view pixel. Fails
+    /// like [`Uis::aim`](game_ui::Uis::aim).
     #[cfg(feature = "dev")]
     pub(crate) fn ui_aim(
         &mut self,
@@ -369,7 +400,7 @@ impl Context {
         self.uis.aim(&mut self.fonts, self.view, ui, node)
     }
 
-    /// The UIs' events, as gg-api's, that `events` has the layers' UIs give them.
+    /// The events, as gg-api's, that the layers' UIs give while `events` runs.
     #[cfg(feature = "dev")]
     pub(crate) fn ui_heard(&mut self, events: impl FnOnce(&mut Self)) -> Vec<gg_api::UiEvent> {
         self.uis.heed();
@@ -381,15 +412,15 @@ impl Context {
     /// [`set_viewpoint`](Self::set_viewpoint)), fitted to the last handed-off view
     /// ([`view`](Self::view)).
     ///
-    /// Lines are a power of ten apart on axis plane `plane`, or the one an axis-aligned
-    /// orthographic viewpoint faces ([`grid::shown`]). The plane's two axes
-    /// are in [`grid::RED`], [`grid::GREEN`] and [`grid::BLUE`]. Lines show once they're 8 pixels
-    /// apart, are a crisp pixel each through an orthographic viewpoint that's [`grid::square`],
-    /// and fade toward grazing angles.
+    /// Lines are a power of ten apart on axis plane `plane`, or on the plane an axis-aligned
+    /// orthographic viewpoint faces ([`grid::shown`]). The plane's two axes are in
+    /// [`grid::RED`], [`grid::GREEN`] and [`grid::BLUE`]. Lines show once they're 8 pixels apart.
+    /// They're a crisp pixel each through an orthographic viewpoint that's [`grid::square`]. They
+    /// fade toward grazing angles.
     ///
-    /// It draws by straight alpha, layered like a non-opaque [`draw`](Self::draw), before the world
-    /// and of no entity, so picks go to what's on top. Nothing draws while the view has no area (a
-    /// dockspace's first frame) or the plane is too near edge-on.
+    /// The grid draws by straight alpha, layered like a non-opaque [`draw`](Self::draw), before the
+    /// world. It's of no entity, so picks go to what's on top. Nothing draws while the view has no
+    /// area (a dockspace's first frame) or the plane is too near edge-on.
     pub fn draw_grid(&mut self, viewpoint: &Viewpoint, plane: Plane) {
         let Some(view) = self.view else {
             return;
@@ -400,17 +431,19 @@ impl Context {
         }
     }
 
-    /// Outlines what the game's view shows of entity `id` and its subtree this frame, as the
-    /// editor outlines what's picked: a model's nodes and a prefab's entities included.
+    /// Outlines what the game's view shows of entity `id` and its subtree this frame.
     ///
-    /// The outline runs round the shape their pixels make together where their draws, and their
-    /// colliders' outlines, are on top, even across something in front, but not round what's
-    /// hidden. It's over what the view shows and under the UI: a solid band `width` view pixels
-    /// wide, at most 8, its outer edge smoothed, then a glow at up to half its alpha fading over
-    /// as far again. `color` is linear RGBA, alpha not multiplied in.
+    /// The editor outlines what's picked this way. The subtree includes a model's nodes and a
+    /// prefab's entities.
     ///
-    /// An entity that's gone outlines nothing. One outline a frame: a later call replaces an
-    /// earlier one.
+    /// The outline runs round the shape the subtree's pixels make together, where their draws and
+    /// their colliders' outlines are on top. It runs even across something in front, but not round
+    /// what's hidden. It's over what the view shows and under the UI. It's a solid band `width`
+    /// view pixels wide, at most 8, with its outer edge smoothed. A glow follows, at up to half the
+    /// band's alpha, fading over as far again. `color` is linear RGBA, alpha not multiplied in.
+    ///
+    /// An entity that's gone outlines nothing. There's one outline a frame: a later call replaces
+    /// an earlier one.
     pub fn outline(&mut self, id: EntityId, color: Vec4, width: f32) {
         self.outline_root.clear();
         self.outline_root.push(id);
@@ -424,11 +457,13 @@ impl Context {
         Some((*self.outline_root.first()?, color, width))
     }
 
-    /// Whether the game's own debug overlay `name` is on, such as `"Enemy aim"`, for the game to
-    /// draw it this frame. The first ask lists it in the [`DebugOverlays`](crate::DebugOverlays)'
-    /// Game menu and the tool API's `overlays`, which turn it on and off; it's off until then,
-    /// unless `--overlays` or the last run turned it on. A name the engine's overlays have, such
-    /// as `"Colliders"`, gives that one's state. Always `false` without `dev`.
+    /// Whether the game's own debug overlay `name` is on, such as `"Enemy aim"`.
+    ///
+    /// The game asks so it can draw the overlay this frame. The first ask lists the overlay in the
+    /// [`DebugOverlays`](crate::DebugOverlays)' Game menu and the tool API's `overlays`, which
+    /// turn it on and off. It's off until then, unless `--overlays` or the last run turned it on.
+    /// A name the engine's overlays have, such as `"Colliders"`, gives that overlay's state.
+    /// Always `false` without `dev`.
     pub fn debug_overlay(&mut self, name: &str) -> bool {
         #[cfg(feature = "dev")]
         return self.dev.overlays.asked(name);
@@ -440,54 +475,62 @@ impl Context {
     }
 
     /// Whether the world's colliders' outlines draw: see
-    /// [`set_colliders_shown`](Self::set_colliders_shown). Not at first.
+    /// [`set_colliders_shown`](Self::set_colliders_shown). False at first.
     pub fn colliders_shown(&self) -> bool {
         self.colliders
     }
 
-    /// Draws the world's colliders' outlines each frame from now on, or not. Each
-    /// [`BoxCollider2D`], [`CircleCollider2D`], [`BoxCollider3D`], [`SphereCollider3D`] and
-    /// [`CapsuleCollider3D`] whose entity has a [`Transform`] is outlined as physics shapes it,
-    /// 2 points wide in light green, where its entity draws, like lines. A [pick](Self::pick) of an
-    /// outline finds its entity. They draw whether or not physics moves the entity (it doesn't
-    /// without a [`RigidBody2D`] or [`RigidBody3D`], or under a parent).
+    /// Draws the world's colliders' outlines each frame from now on, or not.
+    ///
+    /// Each [`BoxCollider2D`], [`CircleCollider2D`], [`BoxCollider3D`], [`SphereCollider3D`] and
+    /// [`CapsuleCollider3D`] whose entity has a [`Transform`] is outlined as physics shapes it.
+    /// The outline is 2 points wide in light green, where its entity draws, like lines. A
+    /// [pick](Self::pick) of an outline finds its entity. Outlines draw whether or not physics
+    /// moves the entity. Physics doesn't move it without a [`RigidBody2D`] or [`RigidBody3D`], or
+    /// under a parent.
     pub fn set_colliders_shown(&mut self, shown: bool) {
         self.colliders = shown;
     }
 
     /// Whether the world's navmesh and its agents' paths draw: see
-    /// [`set_navmesh_shown`](Self::set_navmesh_shown). Not at first.
+    /// [`set_navmesh_shown`](Self::set_navmesh_shown). False at first.
     pub fn navmesh_shown(&self) -> bool {
         self.navmesh
     }
 
-    /// Has the world's navmesh and its agents' paths draw each frame from then on, or not, as the
-    /// last [`step_navigation`](crate::step_navigation) left them:
+    /// Has the world's navmesh and its agents' paths draw each frame from then on, or not.
+    ///
+    /// They draw as the last [`step_navigation`](crate::step_navigation) left them:
+    ///
     /// - each navmesh polygon outlined in sky blue along its cells' floors, with its
     ///   [`NavMeshVolume`]'s entity's ID;
     /// - each [`NavAgent`]'s path in amber from where its entity draws through the corners it has
     ///   left, its destination marked, with the agent's ID.
     ///
     /// A [pick](Self::pick) of a line finds its entity. Lines are 2 points wide, a little above
-    /// the floors, drawn as lines are.
+    /// the floors, drawn like other lines.
     pub fn set_navmesh_shown(&mut self, shown: bool) {
         self.navmesh = shown;
     }
 
-    /// Copies where the world's entities are, as a tick starts, for the frames after it to draw
-    /// them from, and moves the world's change tick on, so what the tick changes is marked as
-    /// changed since it started.
+    /// Copies where the world's entities are as a tick starts, for the frames after it to draw
+    /// them from.
+    ///
+    /// Also moves the world's change tick on, so what the tick changes is marked as changed since
+    /// it started.
     pub(crate) fn capture(&mut self) {
         self.past.capture(&mut self.world);
         self.tick_started = self.world.change_tick();
     }
 
-    /// Draws the world's entities, after what the layers drew this frame: each `alpha` of the way
-    /// from where it was as the latest of the `ticks` ticks run started to where the tick left it,
-    /// at `time`, the simulation's in seconds. Emitters' particles draw too, and colliders'
-    /// outlines over the rest while shown or the look shows them. It also finds the world's
-    /// camera, environment and lights. Before the entities, a development build draws the look's
-    /// grid, unless the frame is bare, as the viewpoint the frame sees from so far sees it.
+    /// Draws the world's entities, after what the layers drew this frame.
+    ///
+    /// Each entity draws `alpha` of the way from where it was as the latest of the `ticks` ticks
+    /// run started to where that tick left it. `time` is the simulation's time, in seconds.
+    /// Emitters' particles draw too. Colliders' outlines draw over the rest while shown, or while
+    /// the look shows them. It also finds the world's camera, environment and lights. Before the
+    /// entities, a development build draws the look's grid, unless the frame is bare. The grid is
+    /// drawn as seen from the viewpoint the frame sees from so far.
     pub(crate) fn draw_world(&mut self, alpha: f32, time: f32, ticks: u64) {
         self.past.resolve(&self.world);
         let held = self.world.component::<MeshDraw>();
@@ -508,7 +551,7 @@ impl Context {
         self.environment = environment::seen(world, &mut self.environment_tie);
         (self.lit).find(world, past, placed, (alpha, self.origin), self.tick_started);
         self.time = time;
-        // What each World overlay draws, for the tool API's `overlays`.
+        // Counts what each World overlay draws, for the tool API's `overlays`.
         #[cfg(feature = "dev")]
         let mut drew = [0; Overlay::ALL.len()];
         #[cfg(feature = "dev")]
@@ -589,13 +632,15 @@ impl Context {
         {
             self.dev.overlays.drew = drew;
         }
-        // What changes after, until the next frame draws, is marked past what this one saw.
+        // Marks what changes from now until the next frame draws as newer than what this frame saw.
         self.world.advance();
     }
 
-    /// Draws the world's cells' cubes as twelve lines each, [`CELL_IN`] for those in and
-    /// [`CELL_REFUSED`] for those refused, as the look's grid draws, so the editor's view shows
-    /// where the cells are.
+    /// Draws each of the world's cells' cubes as twelve lines, so the editor's view shows where the
+    /// cells are.
+    ///
+    /// Cells in draw in [`CELL_IN`] and refused cells in [`CELL_REFUSED`]. They draw as the look's
+    /// grid draws.
     #[cfg(feature = "dev")]
     fn draw_cells(&mut self) {
         let Some((_, cells, _)) = self.world.world_cells() else {
@@ -632,8 +677,10 @@ impl Context {
         }
     }
 
-    /// Whether the frame draws the colliders' outlines: as the look says, in a frame that isn't
-    /// bare, or else as the layers set.
+    /// Whether the frame draws the colliders' outlines.
+    ///
+    /// In a frame that isn't bare, the look decides if it says. If it doesn't, the Colliders
+    /// overlay turns them on. Otherwise the layers' setting decides.
     fn colliders_drawn(&self) -> bool {
         #[cfg(feature = "dev")]
         if !self.dev.look.bare {
@@ -647,8 +694,9 @@ impl Context {
         self.colliders
     }
 
-    /// Whether the frame draws the navmesh and the agents' paths, as the layers set or the
-    /// Navigation overlay, unless the frame is bare.
+    /// Whether the frame draws the navmesh and the agents' paths.
+    ///
+    /// The layers' setting turns them on. So does the Navigation overlay, except in a bare frame.
     fn navmesh_drawn(&self) -> bool {
         #[cfg(feature = "dev")]
         if !self.dev.look.bare && self.dev.overlays.on(Overlay::Navigation) {
@@ -657,34 +705,41 @@ impl Context {
         self.navmesh
     }
 
-    /// Fills in `frame` with this frame's render data, with the game's view at `viewport`
-    /// ([`view`](Self::view) gives it from then on):
+    /// Fills in `frame` with this frame's render data, with the game's view at `viewport`.
+    ///
+    /// [`view`](Self::view) gives `viewport` from then on. The render data is:
+    ///
     /// - the world's environment's settings and lights as last drawn, and the time. Without an
     ///   environment there's no tonemapper, antialiasing (unless a layer set one), adaptation,
     ///   sky, ambient occlusion, fog, reflections or camera effects, and the default's exposure;
-    /// - the draws, those over the rest last, and the canvas placed from its anchors in the
-    ///   view's pixels, forgetting the last frame's but keeping their memory;
+    /// - the draws, with the draws over the rest last, and the canvas placed from its anchors in
+    ///   the view's pixels. The last frame's draws are forgotten, but their memory is kept;
     /// - the viewpoint a layer set this frame, else the world's camera's, else the default. The
-    ///   frame is cut to it if it comes from elsewhere than the last frame's, as [`Seer`] says,
-    ///   and audio hears from it, as [`Place`] says. The [origin](Self::origin) then follows it;
+    ///   frame is cut to it if it comes from elsewhere than the last frame's, as [`Seer`] says.
+    ///   Audio hears from it, as [`Place`] says. The [origin](Self::origin) then follows it;
     /// - what a layer outlined this frame;
     /// - the pixels the view shows, if any, swapped for those `frame` had;
-    /// - what's been added since a frame last took it, after what `frame` holds, including images
-    ///   the loader has decoded and how many it's still decoding;
-    /// - the picks asked this frame, each at the view's pixel under it (the floor of where it was
-    ///   asked, less the view's origin). Those outside the view are answered `None` with the next
-    ///   answers to come back.
+    /// - what's been added since a frame last took it, after what `frame` holds. This includes
+    ///   images the loader has decoded and how many it's still decoding;
+    /// - the picks asked this frame, each at the view's pixel under it. That pixel is the floor of
+    ///   where the pick was asked, less the view's origin. Picks outside the view are answered
+    ///   `None` with the next answers to come back.
     ///
-    /// The viewpoint, outline and picks are forgotten once taken. In a development build the
-    /// look's viewpoint, outline and render scale replace the layers', the passes it leaves out
-    /// are left out, and the frame carries the look's revision and whether it's seen from the
-    /// look's viewpoint, whose exposure adapts apart from the game's own. A bare frame leaves the look out, and
-    /// leaves all picks, asked this frame or held by the renderer, to the next frame that isn't
-    /// bare, so none reads a view a client isn't shown.
+    /// The viewpoint, outline and picks are forgotten once taken.
+    ///
+    /// In a development build:
+    ///
+    /// - the look's viewpoint, outline and render scale replace the layers';
+    /// - the passes the look leaves out are left out;
+    /// - the frame carries the look's revision, and whether it's seen from the look's viewpoint.
+    ///   The look's viewpoint's exposure adapts apart from the game's own.
+    ///
+    /// A bare frame leaves the look out. It leaves all picks, asked this frame or held by the
+    /// renderer, to the next frame that isn't bare, so no pick reads a view a client isn't shown.
     pub(crate) fn extract(&mut self, frame: &mut Extracted, viewport: Viewport) {
         frame.clear_color = self.clear_color;
-        // A world without an environment isn't tonemapped or antialiased, but as a layer sets, and
-        // its light is exposed as the default environment's is.
+        // A world without an environment isn't tonemapped, nor antialiased except as a layer sets.
+        // Its light is exposed like the default environment's.
         frame.tonemapper = (self.environment).map_or(Tonemapper::None, |seen| seen.tonemapper);
         frame.antialiasing = self.antialiasing.unwrap_or_else(|| {
             (self.environment).map_or(Antialiasing::None, |seen| seen.antialiasing)
@@ -695,7 +750,7 @@ impl Context {
             .and_then(|seen| seen.adaptation)
             .map(|adaptation| adaptation.rendered());
         frame.sky = self.environment.and_then(|seen| seen.sky());
-        // Nor bloomed or graded.
+        // Without an environment, it isn't bloomed or graded either.
         frame.bloom = self.environment.map_or(0.0, |seen| seen.bloom);
         frame.grade = self.environment.map_or(Grade::IDENTITY, |seen| seen.grade);
         frame.ambient_occlusion = self.environment.and_then(|seen| seen.ambient_occlusion);
@@ -768,7 +823,7 @@ impl Context {
             self.dev.look.seen = Some(frame.viewpoint);
             frame.look = self.dev.look.revision;
             frame.bare = self.dev.look.bare;
-            // The look's, else the overlays' Render menu's.
+            // Shows the look's channel, else the overlays' Render menu's.
             let bare = self.dev.look.bare;
             let channel = (self.dev.overlays.channel).filter(|_| !bare);
             frame.show = (self.dev.look.shown()).or(channel.map(crate::api::Shown::Shading));
@@ -780,7 +835,8 @@ impl Context {
             if !bare {
                 crate::api::leave_out(&self.dev.overlays.skip, frame);
             }
-            // As the look's viewpoint shows, so that a frame that turns to or from it is cut to.
+            // Whether the look's viewpoint shows, so that a frame that turns to or from it is cut
+            // to.
             frame.looked = matches!(seer, Seer::Look(_));
         }
         frame.pixels = self.shown;
@@ -811,7 +867,7 @@ impl Context {
         let [left, top] = viewport.origin.map(f64::from);
         let [width, height] = viewport.size.map(f64::from);
         for (pick, [x, y]) in self.picks.drain(..) {
-            // Not a NaN, which no range contains.
+            // A NaN isn't in the view, because no range contains it.
             let [x, y] = [x.floor() - left, y.floor() - top];
             if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
                 let pixel = [x as u32, y as u32];
@@ -822,9 +878,10 @@ impl Context {
         }
     }
 
-    /// Takes `answers`, which came back with the frame taken back from the render thread, each a
-    /// pick's ticket number with the ID the view showed at its pixel, replacing the earlier ones.
-    /// Picks the last frame handed off outside the view are answered `None`.
+    /// Takes `answers`, which came back with the frame taken back from the render thread.
+    ///
+    /// Each answer is a pick's ticket number with the ID the view showed at its pixel. They replace
+    /// the earlier answers. Picks the last frame handed off outside the view are answered `None`.
     pub(crate) fn take_answers(&mut self, answers: &[(u64, u64)]) {
         self.picked.clear();
         for &(tag, id) in answers {
@@ -836,15 +893,18 @@ impl Context {
     }
 }
 
-/// How far apart on each axis a frame's [origin](Context::origin) can be, and how far on one axis
-/// the view goes from it before it moves. A power of two, so the origin is exact in `f32` and
-/// positions within a step of it differ by less than 0.25 mm in `f32`.
+/// The step between a frame's possible [origin](Context::origin)s on each axis.
+///
+/// It's also how far the view goes from the origin on one axis before the origin moves. It's a
+/// power of two, so the origin is exact in `f32`. Positions within a step of the origin differ by
+/// less than 0.25 mm in `f32`.
 const ORIGIN_STEP: f64 = 1024.0;
 
-/// The origin the frame after one drawn from `origin` draws from, the view having seen from `at`.
-/// It's `origin` while `at` is within [`ORIGIN_STEP`] of it on every axis, or isn't finite; else
-/// `at` rounded to a multiple of it on each axis. So it moves at most once per half step the
-/// view travels, and never for a view within a step of the world's origin.
+/// The origin of the next frame, after a frame drawn from `origin` whose view saw from `at`.
+///
+/// It's `origin` while `at` is within [`ORIGIN_STEP`] of it on every axis, or `at` isn't finite.
+/// Otherwise it's `at` rounded to a multiple of the step on each axis. So it moves at most once
+/// per half step the view travels, and never for a view within a step of the world's origin.
 pub(super) fn followed(origin: DVec3, at: DVec3) -> DVec3 {
     let near = (at - origin).abs().cmple(DVec3::splat(ORIGIN_STEP)).all();
     if near || !at.is_finite() {
@@ -860,7 +920,7 @@ fn relative(transform: Mat4, origin: DVec3) -> Mat4 {
     relative
 }
 
-/// How wide the edges of cells draw, in points: as colliders' outlines.
+/// How wide the edges of cells draw, in points: as wide as colliders' outlines.
 #[cfg(feature = "dev")]
 const CELL_WIDTH: f32 = 2.0;
 
@@ -870,11 +930,12 @@ fn count(before: usize, after: usize) -> u32 {
     u32::try_from(after.saturating_sub(before)).unwrap_or(u32::MAX)
 }
 
-/// The color of the edges of a cell in, as [`Context::draw_cells`] draws them: a light blue, apart
-/// from the grid's axes' colors.
+/// The color of the edges of a cell that's in, as [`Context::draw_cells`] draws them.
+///
+/// It's a light blue, distinct from the grid's axes' colors.
 #[cfg(feature = "dev")]
 const CELL_IN: Vec4 = Vec4::new(0.3, 0.7, 1.0, 0.9);
 
-/// The color of the edges of a cell refused, as [`Context::draw_cells`] draws them.
+/// The color of the edges of a refused cell, as [`Context::draw_cells`] draws them.
 #[cfg(feature = "dev")]
 const CELL_REFUSED: Vec4 = Vec4::new(1.0, 0.25, 0.2, 0.9);

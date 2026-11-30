@@ -27,17 +27,20 @@ use crate::package::Files;
 /// sounds need. Longer audio is music, which streams.
 const MAX_SOUND: u64 = 16 << 20;
 
-/// The most frames a sound may decode to, held at two f32s each: one per byte its file may hold,
-/// so every WAV that loads decodes (no format stores a frame in under a byte, 8-bit mono's). Some
-/// 6 minutes at 48 kHz, in 128 MiB. A compressed file can decode to far more (a FLAC of silence,
-/// hundreds of gigabytes): it's refused on passing this, before the rest is held.
+/// The most frames a sound may decode to, held at two f32s each.
+///
+/// It's one frame per byte its file may hold, so every WAV that loads decodes. No format stores a
+/// frame in under a byte, the size of 8-bit mono's. That's some 6 minutes at 48 kHz, in 128 MiB.
+/// A compressed file can decode to far more, such as a FLAC of silence to hundreds of gigabytes.
+/// Such a file is refused on passing this limit, before the rest is held.
 pub(super) const MAX_SOUND_FRAMES: usize = MAX_SOUND as usize;
 
-/// The most bytes a music's file may hold, read whole and kept compressed: over an hour of Ogg
-/// Vorbis at 128 kb/s, some 12 minutes of CD-quality FLAC.
+/// The most bytes a music's file may hold, read whole and kept compressed.
+///
+/// That's over an hour of Ogg Vorbis at 128 kb/s, or some 12 minutes of CD-quality FLAC.
 const MAX_MUSIC: u64 = 64 << 20;
 
-/// Reads the audio file at `path` from `files`, sound `name`'s, and decodes it whole
+/// Reads the audio file at `path` from `files` for sound `name`, and decodes it whole
 /// ([`Context::add_sound`]).
 ///
 /// Fails with `engine.bad_sound` if the file can't be read, isn't a regular file, is more than
@@ -61,9 +64,10 @@ pub(crate) fn decode(name: &str, path: &Path, files: &Files) -> Result<StaticSou
     decode_bytes(name, path, bytes, MAX_SOUND_FRAMES)
 }
 
-/// Like [`decode`], for the file in `bytes` read from `path`. Decodes to the frames kira's
-/// `StaticSoundData::from_cursor` does, but refuses the file on passing `most` frames instead of
-/// holding every frame.
+/// Like [`decode`], for the file in `bytes` read from `path`.
+///
+/// Decodes to the frames kira's `StaticSoundData::from_cursor` does. Unlike kira, it refuses the
+/// file on passing `most` frames instead of holding every frame.
 pub(super) fn decode_bytes(
     name: &str,
     path: &Path,
@@ -74,7 +78,7 @@ pub(super) fn decode_bytes(
         let message = format!("sound {name:?} at {} {problem}", path.display());
         Error::new("engine.bad_sound", message)
     };
-    // Its text goes in the message, not as a source: kira's error says its own source's.
+    // Its text goes in the message, not as a source, because kira's error says its own source's.
     let undecoded = |error: FromFileError| {
         bad(format!(
             "doesn't decode as WAV, Ogg Vorbis, FLAC or MP3: {error}"
@@ -113,10 +117,12 @@ pub(crate) struct Encoded {
     pub(crate) frames: usize,
 }
 
-/// Reads the audio file at `path`, music `name`'s, whole ([`Context::add_music`]), and checks that
-/// a play can decode it: WAV, Ogg Vorbis, FLAC or MP3 that says its rate and length, at least a
-/// frame long, of one channel or two, with a first packet that decodes. The rest decodes only as
-/// it plays.
+/// Reads the audio file at `path` for music `name` whole ([`Context::add_music`]), and checks that
+/// a play can decode it.
+///
+/// The file must be WAV, Ogg Vorbis, FLAC or MP3 that says its rate and length. It must be at
+/// least a frame long, of one channel or two, with a first packet that decodes. The rest decodes
+/// only as it plays.
 ///
 /// Fails with `engine.bad_music` if the file can't be read, isn't a regular file, is more than
 /// 64 MiB, or isn't such audio.
@@ -158,15 +164,16 @@ pub(crate) fn read_music(name: &str, path: &Path, files: &Files) -> Result<Encod
     Ok(Encoded { bytes, frames })
 }
 
-/// A file's default audio track read packet by packet, and a codec that decodes each, made as
-/// kira's decoders make them. Sounds decode whole through it, and a music's [`Stream`] as a play
-/// goes.
+/// A file's default audio track read packet by packet, with a codec that decodes each packet.
+///
+/// Both are made the way kira's decoders make them. Sounds decode whole through it, and a music's
+/// [`Stream`] decodes through it as a play goes.
 pub(super) struct Decoding {
     pub(super) reader: Box<dyn FormatReader>,
     pub(super) codec: Box<dyn AudioDecoder>,
     pub(super) track: u32,
     pub(super) rate: u32,
-    /// If its file says.
+    /// The frame count, if its file says.
     pub(super) frames: Option<u64>,
 }
 
@@ -211,20 +218,23 @@ impl Decoding {
     }
 }
 
-/// Decodes a music's bytes for kira's stream, like kira's own decoder but resetting the codec on
-/// a seek. kira 0.12.6's doesn't, so the packet after a seek (as at a loop's end) runs on from
-/// those before it, as Vorbis's and MP3's overlap, and every later frame plays a block out of
-/// place. Once kira resets it, `StreamingSoundData::from_cursor` can replace this.
+/// Decodes a music's bytes for kira's stream, like kira's own decoder except that it resets the
+/// codec on a seek.
+///
+/// kira 0.12.6's decoder doesn't reset it. So the packet after a seek, as at a loop's end, runs on
+/// from those before it, because Vorbis's and MP3's packets overlap. Every later frame then plays
+/// a block out of place. Once kira resets the codec, `StreamingSoundData::from_cursor` can replace
+/// this.
 pub(super) struct Stream {
     pub(super) decoding: Decoding,
-    /// As its file says.
+    /// The frame count, as its file says.
     pub(super) frames: usize,
     /// The frame the next decode starts at, as kira counts: where the last seek landed, plus the
     /// frames decoded since.
     pub(super) at: usize,
-    /// The music's, for `audio.music_short`.
+    /// The music's name, for `audio.music_short`.
     pub(super) name: Box<str>,
-    /// Whether it warned that its file decodes fewer frames than it says, as once a play.
+    /// Whether it warned that its file decodes fewer frames than it says. It warns once a play.
     pub(super) short: bool,
     /// After a decoder panic the stream decodes no more.
     pub(super) panicked: bool,
@@ -250,8 +260,10 @@ impl Stream {
     }
 
     /// Silence from where the file's packets ran out to the frames it says, at most [`SILENCE`] at
-    /// a time. kira asks for frames until its frame index is reached and would spin forever on
-    /// none, so this gives a frame even at the end.
+    /// a time.
+    ///
+    /// kira asks for frames until its frame index is reached, and would spin forever on none. So
+    /// this gives a frame even at the end.
     fn silence(&mut self) -> Vec<Frame> {
         if !self.short {
             self.short = true;
@@ -268,11 +280,12 @@ impl Stream {
         vec![Frame::ZERO; self.frames.saturating_sub(self.at).clamp(1, SILENCE)]
     }
 
-    /// Runs `decode` on kira's thread, which catches no panic. A symphonia panic past the first
-    /// packet ([`read_music`] checked it) is the file's doing: it fails as a file that doesn't
-    /// decode, stopping the play with `audio.music_failed`, instead of ending the thread and
-    /// leaving the play silent for good. After one, it fails at once. gg-core's panic hook still
-    /// logs it.
+    /// Runs `decode` on kira's thread, which catches no panic.
+    ///
+    /// A symphonia panic past the first packet is the file's doing, because [`read_music`] checked
+    /// the first packet. The decode then fails like a file that doesn't decode, stopping the play
+    /// with `audio.music_failed`. That's instead of ending the thread and leaving the play silent
+    /// for good. After one panic, it fails at once. gg-core's panic hook still logs the panic.
     fn caught<T>(
         &mut self,
         decode: impl FnOnce(&mut Self) -> Result<T, FromFileError>,
@@ -318,7 +331,7 @@ impl Decoder for Stream {
                 track_id: stream.decoding.track,
             };
             let seeked = stream.decoding.reader.seek(SeekMode::Accurate, to)?;
-            // Else the codec runs on from what it decoded before the seek.
+            // Without a reset, the codec runs on from what it decoded before the seek.
             stream.decoding.codec.reset();
             let at = usize::try_from(seeked.actual_ts.get()).unwrap_or(0);
             stream.at = at.min(stream.frames);

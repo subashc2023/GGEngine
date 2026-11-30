@@ -1,6 +1,8 @@
-//! Bloom: light spreading round what's bright, as through a lens. A chain downsamples the view's
-//! colors and upsamples back (`shaders/bloom.slang`). The last pass blends it in before the canvas
-//! and grades as [`Grade`] says, alone where nothing blooms.
+//! Bloom: light spreading round what's bright, as through a lens.
+//!
+//! A chain downsamples the view's colors and upsamples back (`shaders/bloom.slang`). The last pass
+//! blends the bloom in before the canvas, and grades as [`Grade`] says. Where nothing blooms, the
+//! last pass only grades.
 
 use std::sync::Arc;
 
@@ -15,16 +17,18 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bloom.spv"));
 /// Texels across and down per workgroup: `GROUP` in `shaders/bloom.slang`.
 const GROUP: u32 = 8;
 
-/// The most levels: a view's of 4,096 pixels or more on its shorter side.
+/// The most levels: a view of 4,096 pixels or more on its shorter side has this many.
 const MOST: usize = 8;
 
-/// How far each upsample lerps a level toward the one below. The first level ends up 1 − s of
-/// itself, s(1 − s) of the second, and so on, the last taking the rest: about a sixth at six
-/// levels. Wide, faint light, as a lens spreads it.
+/// How far each upsample lerps a level toward the one below.
+///
+/// The first level ends up 1 − s of itself, s(1 − s) of the second, and so on. The last takes the
+/// rest: about a sixth at six levels. The result is wide, faint light, the way a lens spreads it.
 const SHARE: f32 = 0.7;
 
-/// Enough levels to halve the shorter side to 16 to 32 texels, up to [`MOST`], so the last spans
-/// the same share of any view. None under 32 pixels.
+/// Returns enough levels to halve the shorter side to 16 to 32 texels, up to [`MOST`].
+///
+/// So the last level spans the same share of any view. None under 32 pixels.
 fn levels(size: [u32; 2]) -> usize {
     let shorter = size[0].min(size[1]);
     (shorter.max(1).ilog2() as usize)
@@ -32,7 +36,8 @@ fn levels(size: [u32; 2]) -> usize {
         .min(MOST)
 }
 
-/// Whether a view `size` pixels blooms by `intensity`: above 0, and with [`levels`].
+/// Whether a view `size` pixels blooms by `intensity`: only if `intensity` is above 0 and the view
+/// has [`levels`].
 pub(crate) fn blooms(intensity: f32, size: [u32; 2]) -> bool {
     intensity > 0.0 && levels(size) > 0
 }
@@ -52,7 +57,7 @@ struct BloomPush {
     source: u32,
     target: u32,
     share: f32,
-    /// Of the last pass, which of [`BLOOMS`](Self::BLOOMS) and [`GRADES`](Self::GRADES) it does.
+    /// Which of [`BLOOMS`](Self::BLOOMS) and [`GRADES`](Self::GRADES) the last pass does.
     does: u32,
     grade: GradeData,
 }
@@ -98,12 +103,14 @@ impl BloomPass {
         })
     }
 
-    /// Declares in `graph` the bloom, if it `blooms`, and the grade, if it `grades`, of the view's
-    /// HDR `colors`, `size` pixels, in place.
+    /// Declares in `graph` the bloom and the grade of the view's HDR `colors`, `size` pixels, in
+    /// place.
+    ///
+    /// It declares the bloom only if `blooms`, and the grade only if `grades`.
     ///
     /// # Panics
     ///
-    /// - If it blooms a view too small to, as [`blooms`] says.
+    /// - If it blooms a view too small to bloom: see [`blooms`].
     pub(crate) fn plan(
         graph: &mut Graph,
         colors: ImageId,
@@ -137,7 +144,7 @@ impl BloomPass {
             label!("bloom up 6"),
             label!("bloom up 7"),
         ];
-        // Each level from the one before, the first from the view's colors.
+        // Each level downsamples the one before; the first downsamples the view's colors.
         let mut chain = [None; MOST];
         let mut before = colors;
         let count = if blooms { levels(size) } else { 0 };
@@ -152,7 +159,7 @@ impl BloomPass {
             });
             before = image;
         }
-        // From the last up, each level toward the one below it.
+        // From the last level up, each level upsamples toward the one below it.
         for i in (0..count.saturating_sub(1)).rev() {
             let below = chain[i + 1].expect("a level below").image;
             let level = chain[i].as_mut().expect("a level");
@@ -176,8 +183,10 @@ impl BloomPass {
         }
     }
 
-    /// Records `plan`: blends the first level in by `intensity` (0 none, 1 the first level alone),
-    /// if it blooms, and grades by `grade` unless that's the identity.
+    /// Records `plan`.
+    ///
+    /// If it blooms, it blends the first level in by `intensity` (0 none, 1 only the first level).
+    /// It grades by `grade` unless that's the identity.
     pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan, intensity: f32, grade: &Grade) {
         // A chain pass: `pipeline` from `source` to `target`, each an image and its size.
         let dispatch = |frame: &mut Frame<'_>, pass, pipeline, source, target, share| {

@@ -75,7 +75,8 @@ crates/   gg-core (math, logging, profiling), gg-gpu (Vulkan, render graph),
           gg-renderer (passes, materials), gg-engine (what games use), gg-macros (derives),
           gg-api (the tool API's protocol), gg-relay (the relay sessions meet through)
 apps/     sandbox, editor, player, relay
-games/    shards (2D, networked), showcase (a scene per feature)
+games/    shards (2D, networked), showcase (a scene per feature), and six one-file genre demos:
+          cards, fps, platformer, rts, topdown, tps
 tools/    gg (`cargo gg`), cook (the asset cooker)
 docs/     PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the scripting API)
 ```

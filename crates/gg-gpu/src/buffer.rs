@@ -16,16 +16,19 @@ pub(crate) struct Buffer {
     /// Taken when the buffer is dropped.
     allocation: Option<Allocation>,
     size: u64,
-    /// Where shaders find it, if its usage includes `SHADER_DEVICE_ADDRESS`; 0 otherwise.
+    /// The buffer's address for shaders if its usage includes `SHADER_DEVICE_ADDRESS`, or 0.
     address: vk::DeviceAddress,
-    /// Its debug name, which its errors use.
+    /// The buffer's debug name. Its errors use it.
     name: String,
 }
 
 impl Buffer {
-    /// A buffer of `size` bytes, with `name` as its debug name, shared by every queue the device
-    /// has: one queue reads what another wrote once it has waited for it, as frames' semaphores
-    /// have it, without a handover. Sharing can cost an image its compression; buffers have none.
+    /// Makes a buffer of `size` bytes, with `name` as its debug name, shared by every queue the
+    /// device has.
+    ///
+    /// One queue reads what another wrote once it has waited for that queue, through frames'
+    /// semaphores, without a handover. Sharing can cost an image its compression; buffers have
+    /// none.
     pub(crate) fn new(
         device: &Arc<Device>,
         size: u64,
@@ -96,8 +99,8 @@ impl Buffer {
             bytes.len(),
             self.size
         );
-        // SAFETY: the mapping covers the whole buffer, and the range was just checked; `&mut`
-        // keeps other writes out, and the caller's frame keeps the GPU off memory it may still
+        // SAFETY: the mapping covers the whole buffer, and the range was just checked. `&mut`
+        // keeps other writes out. The caller's frame keeps the GPU off memory the GPU may still
         // be reading.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.add(offset as usize), bytes.len());
@@ -140,7 +143,7 @@ impl Buffer {
             .allocator()
             .invalidate(self.allocation(), &self.name)?;
         // SAFETY: the mapping covers the whole buffer, the range was just checked, and the GPU's
-        // writes are visible; `out` is the caller's own, so it doesn't overlap the mapping.
+        // writes are visible. `out` is the caller's own, so `out` doesn't overlap the mapping.
         unsafe {
             std::ptr::copy_nonoverlapping(mapped.add(offset as usize), out.as_mut_ptr(), out.len());
         }
@@ -158,10 +161,12 @@ impl Drop for Buffer {
 
 /// A buffer in GPU memory. Dropping it retires it until the GPU is done.
 ///
-/// Frames either fill it a part at a time ([`Frame::stream_buffer`]) and then take it for drawing
-/// ([`Frame::finish_buffer`]), for vertices, other data shaders read through its address, and
-/// draws' indices; or write into it as its data changes ([`Frame::write_buffer`]), as materials'
-/// do.
+/// Frames use it in one of two ways:
+///
+/// - Fill it a part at a time ([`Frame::stream_buffer`]), then take it for drawing
+///   ([`Frame::finish_buffer`]). Vertices, draws' indices and other data shaders read through its
+///   address work this way.
+/// - Write into it as its data changes ([`Frame::write_buffer`]). Materials' buffers work this way.
 ///
 /// [`Frame::stream_buffer`]: crate::Frame::stream_buffer
 /// [`Frame::finish_buffer`]: crate::Frame::finish_buffer
@@ -170,19 +175,20 @@ pub struct GpuBuffer {
     buffer: Buffer,
     /// How many of its bytes frames have copied, from the first.
     copied: u64,
-    /// The transfer-queue submission of copies that hands it over to the graphics queue once its
-    /// last part is recorded; 0 before.
+    /// The transfer-queue submission of copies that hands the buffer over to the graphics queue.
+    /// It is set once the buffer's last part is recorded, and is 0 before.
     released: u64,
     /// Whether frames have filled it and taken it for drawing.
     written: bool,
 }
 
 impl GpuBuffer {
-    /// A buffer of `size` bytes, with `name` as its debug name. Undefined until frames fill it.
+    /// Makes a buffer of `size` bytes, with `name` as its debug name. Its contents are undefined
+    /// until frames fill it.
     ///
     /// # Panics
     ///
-    /// If `size` is 0, which Vulkan doesn't allow.
+    /// If `size` is 0, because Vulkan doesn't allow it.
     pub fn new(device: &Arc<Device>, size: u64, name: &str) -> Result<Self> {
         assert!(size > 0, "a buffer holds at least a byte");
         let mut usage = vk::BufferUsageFlags::INDEX_BUFFER

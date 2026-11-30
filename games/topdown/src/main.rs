@@ -1,16 +1,22 @@
 //! topdown, a game made with GGEngine.
 //!
-//! A top-down twin-stick shooter. WASD, the arrows or a pad's left stick move the player, the mouse
-//! or a pad's right stick aims, the left button or right trigger fires, and Shift or a pad's east
-//! button dashes, once a second. Enemies come in waves from the room's edges, each wave bigger than
-//! the last, and walk at the player: it takes three shots to bring one down, and one in four leaves
-//! a pickup. A touch costs one of the player's three lives, a pickup gives one back, and at zero
-//! the run starts over from wave 1. The HUD shows the wave, the score and the lives
-//! (`ui/hud.ui`). The room and the player are in `scenes/main.ron`, which a development build
-//! applies as it's saved.
+//! A top-down twin-stick shooter.
+//!
+//! - WASD, the arrows or a pad's left stick move the player.
+//! - The mouse or a pad's right stick aims.
+//! - The left button or right trigger fires.
+//! - Shift or a pad's east button dashes, once a second.
+//!
+//! Enemies come in waves from the room's edges, each wave bigger than the last, and walk at the
+//! player. It takes three shots to bring one down, and one in four leaves a pickup. A touch costs
+//! one of the player's three lives, and a pickup gives one back. At zero lives the run starts over
+//! from wave 1.
+//!
+//! The HUD shows the wave, the score and the lives (`ui/hud.ui`). The room and the player are in
+//! `scenes/main.ron`, which a development build applies as it's saved.
 
-// A build without `dev`, as it ships, opens no console window on Windows: its JSON log still
-// records the run, and what it prints still reaches a process it's piped to, as a tool's or CI's.
+// A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
+// records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 use std::ops::ControlFlow;
@@ -26,8 +32,8 @@ fn main() -> ExitCode {
     gg_engine::run(app())
 }
 
-/// The game, with the engine's debug overlays: what `main` runs, what its recordings replay, and
-/// what a restart in place builds again (`App::hot`).
+/// The game, with the engine's debug overlays.
+/// `main` runs it, its recordings replay it, and a restart in place builds it again (`App::hot`).
 fn app() -> App {
     let app = App::new("topdown")
         .project(env!("CARGO_MANIFEST_DIR"))
@@ -46,8 +52,8 @@ const AIM: Vec4 = Vec4::new(1.0, 0.25, 0.2, 0.8);
 const ENEMY_COLOR: Vec4 = Vec4::new(0.95, 0.3, 0.25, 1.0);
 const FLASH_COLOR: Vec4 = Vec4::new(1.0, 1.0, 1.0, 1.0);
 
-/// Hits an enemy takes, the ticks it flashes after one, and the speed a hit knocks it back at,
-/// which each tick keeps `KNOCK_KEPT` of.
+/// Hits an enemy takes, the ticks it flashes after one, and the speed a hit knocks it back at.
+/// Each tick keeps `KNOCK_KEPT` of the knock's speed.
 const ENEMY_HITS: u32 = 3;
 const FLASH_TICKS: u32 = 8;
 const KNOCK_SPEED: f32 = 7.0;
@@ -58,8 +64,9 @@ const DASH_SPEED: f32 = 18.0;
 const DASH_TICKS: u32 = 8;
 const DASH_COOLDOWN: u32 = 64;
 
-/// A wave's enemies: `WAVE_BASE` and `WAVE_STEP` for each wave number. They come in `SPAWN_EVERY`
-/// ticks apart, the first `WAVE_PAUSE` ticks after the last wave ended.
+/// A wave's enemies: `WAVE_BASE` and `WAVE_STEP` for each wave number.
+/// They come in `SPAWN_EVERY` ticks apart. The first comes `WAVE_PAUSE` ticks after the last wave
+/// ended.
 const WAVE_BASE: u32 = 2;
 const WAVE_STEP: u32 = 2;
 const SPAWN_EVERY: u32 = 24;
@@ -72,7 +79,7 @@ const ENEMY_POINTS: u32 = 10;
 /// Where enemies come in from: the room's edges, in from its walls by half an enemy.
 const EDGE: Vec2 = Vec2::new(7.3, 5.3);
 
-/// The player's colour; the lives it starts with, and the most it has; the ticks a touch leaves it
+/// The player's colour, the lives it starts with and the most it has, the ticks a touch leaves it
 /// unhurt (and blinking), and the speed a touch bumps its enemy away at.
 const PLAYER_COLOR: Vec4 = Vec4::new(0.2, 0.6, 1.0, 1.0);
 const LIVES: u32 = 3;
@@ -95,8 +102,8 @@ const SHOT_TICKS: u32 = 90;
 const SHOT_SIZE: f32 = 0.2;
 const SHOT_EVERY: u32 = 8;
 
-/// Collision groups, as the scene's colliders set them: the player is 1, which only enemies and
-/// walls meet. A shot meets enemies and walls alone.
+/// Collision groups, as the scene's colliders set them.
+/// The player is 1, and only enemies and walls meet it. A shot meets only enemies and walls.
 const PLAYER: u32 = 1;
 const ENEMY: u32 = 2;
 const WALL: u32 = 4;
@@ -139,7 +146,8 @@ struct Enemy {
     knock: Vec2,
 }
 
-/// The run's waves and score: what the HUD shows, kept in the world so a restart keeps it.
+/// The run's waves and score, which the HUD shows.
+/// They're kept in the world so a restart keeps them.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Run {
     /// The wave under way, 0 before the first.
@@ -244,8 +252,8 @@ impl Game {
         let stick = "Aims the player along the right stick's [x, y], right and up, once the stick \
                      is pushed past 0.3; a weaker push keeps the aim";
         actions.describe(Act::AimStick, stick);
-        // No numbers: a constant `new` reads restarts the game in place when it's edited, which a
-        // value being tuned shouldn't.
+        // No numbers: editing a constant that `new` reads restarts the game in place, and a value
+        // being tuned shouldn't do that.
         let shoot = "Held, fires shots along the aim, every `SHOT_EVERY` ticks, at `SHOT_SPEED` \
                      units a second. A shot takes a hit off the `Enemy` it hits, flashes and \
                      pushes it, and vanishes";
@@ -371,8 +379,9 @@ impl Layer for Game {
         self.actions.controls()
     }
 
-    /// Draws the game's own debug overlay, Enemy aim, while it's on: a line from each enemy to the
-    /// player it walks at. The overlays' bar lists it under Game.
+    /// Draws the game's own debug overlay, Enemy aim, while it's on.
+    /// The overlay is a line from each enemy to the player it walks at. The overlays' bar lists it
+    /// under Game.
     fn update(&mut self, cx: &mut Context, _: Duration) {
         self.draw_hud(cx);
         if !cx.debug_overlay("Enemy aim") {
@@ -445,8 +454,9 @@ impl Game {
         hud.draw(cx);
     }
 
-    /// Brings the waves in: an enemy at a time from a random point of the room's edge, and the next
-    /// wave, a bigger one, once the room is clear.
+    /// Brings the waves in.
+    /// Enemies come in one at a time from a random point of the room's edge. The next wave, a
+    /// bigger one, starts once the room is clear.
     fn waves(&mut self, world: &mut World) {
         let clear = world.query::<&Enemy>().next().is_none();
         let mut arrival = None;
@@ -551,8 +561,9 @@ impl Game {
         }
     }
 
-    /// Costs the player a life for the enemies that touched it, unless a touch is still recent,
-    /// and starts the run over at the last. Each enemy that touched is pushed away from the player.
+    /// Costs the player a life for the enemies that touched it, unless a touch is still recent.
+    /// The run starts over at the last life. Each enemy that touched is pushed away from the
+    /// player.
     fn touch(&mut self, world: &mut World) {
         let mut hurt = None;
         for (player, at) in world.query_mut::<(&mut Player, &Transform)>() {
@@ -608,8 +619,9 @@ impl Game {
         }
     }
 
-    /// Starts the run over from wave 1: the room is emptied, the player is back at the start, with
-    /// all its lives, and the score is nothing.
+    /// Starts the run over from wave 1.
+    /// The room is emptied, the player is back at the start with all its lives, and the score is
+    /// nothing.
     fn restart(&mut self, world: &mut World) {
         self.dead.clear();
         self.dead
@@ -683,7 +695,7 @@ impl Game {
                 }
             }
         }
-        // Without a run, there is no rng to roll the chance: no drops.
+        // Without a run, no rng rolls the chance, so there are no drops.
         if world.query::<&Run>().next().is_none() {
             self.drops.clear();
         }
@@ -699,7 +711,7 @@ impl Game {
                 self.dead.push(entity);
             }
         }
-        // A shot may be listed twice, as it touched a wall and an enemy.
+        // A shot may be listed twice, because it touched a wall and an enemy.
         self.dead.sort_unstable();
         self.dead.dedup();
         for entity in self.dead.drain(..) {

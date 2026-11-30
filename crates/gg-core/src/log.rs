@@ -1,5 +1,7 @@
-//! Logging through `tracing`: colored console lines for people, and JSON lines for agents and
-//! tools, in a file and in [`EVENTS`] for the tool API.
+//! Logging through `tracing`.
+//!
+//! People get colored console lines. Agents and tools get JSON lines, in a file and in [`EVENTS`]
+//! for the tool API.
 
 mod console;
 // The OS's calls that walk the stack, behind a safe function.
@@ -28,8 +30,10 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// The engine's crates, logged at debug in debug builds unless `RUST_LOG` says otherwise.
 const ENGINE_CRATES: [&str; 4] = ["gg_core", "gg_gpu", "gg_renderer", "gg_engine"];
 
-/// Panics' target. Every filter passes it but one naming its fields, as `panic[{code}]=off` does,
-/// outranking the engine's directive.
+/// The target panics log under.
+///
+/// Every filter passes it, except a filter that names its fields, such as `panic[{code}]=off`.
+/// Such a filter outranks the engine's directive.
 const PANICS: &str = "panic";
 
 /// [`Events`]' limits: events, bytes of lines, and bytes of a line.
@@ -40,18 +44,20 @@ const MOST_LINE: usize = 1 << 20;
 /// The JSON log's last events.
 pub static EVENTS: Events = Events::new();
 
-/// Starts this process's logging, returning the log file's path, or `None`, warning why, if it
-/// can't be made.
+/// Starts this process's logging and returns the log file's path.
 ///
-/// Lines go colored to stderr if `console`, and as JSON to [`EVENTS`] and a file in `dir`, named by
-/// `name`, the time and the process ID.
+/// Returns `None` if the log file can't be made, and warns why.
 ///
-/// Without `console`, nothing reaches stderr: an embedded game's tool reads its stderr and events,
-/// and would show each event twice.
+/// Lines go as JSON to [`EVENTS`] and to a file in `dir`. The file is named by `name`, the time and
+/// the process ID. If `console`, lines also go colored to stderr.
 ///
-/// `RUST_LOG` sets the filter, such as `debug` or `info,gg_gpu=trace`. The default is info, and
-/// debug for the engine's crates in debug builds. Targets alone, as `gg_gpu=trace`, keep it for the
-/// rest. `NO_COLOR` turns colors off, and `CLICOLOR_FORCE` on off a terminal.
+/// Without `console`, nothing reaches stderr. An embedded game's tool reads both its stderr and its
+/// events, so it would show each event twice.
+///
+/// `RUST_LOG` sets the filter, such as `debug` or `info,gg_gpu=trace`. The default is info, except
+/// debug for the engine's crates in debug builds. A value of only targets, such as `gg_gpu=trace`,
+/// keeps the default for the other targets. `NO_COLOR` turns colors off. `CLICOLOR_FORCE` turns
+/// them on when stderr isn't a terminal.
 ///
 /// Panics log as errors (`log.panic`) before the process ends, even under `off`.
 ///
@@ -113,23 +119,24 @@ pub fn init(name: &str, dir: &Path, console: bool) -> Option<PathBuf> {
     }
 }
 
-/// `duration` in milliseconds, rounded to the microsecond, as events' `ms` fields give it.
+/// Converts `duration` to milliseconds, rounded to the microsecond, like events' `ms` fields.
 pub fn millis(duration: Duration) -> f64 {
     (duration.as_nanos() as f64 / 1e3).round() / 1e3
 }
 
-/// The JSON log's last events, for any thread to [`read`](Self::read) as they come.
+/// The JSON log's last events, which any thread can [`read`](Self::read) as they come.
 ///
-/// Events are numbered from 0. It keeps 10,000 events and 8 MiB of lines at most, the oldest going
-/// first. A line over 1 MiB takes a number but isn't kept; one that isn't JSON, such as the layer's
-/// "can't format" message, takes none. Keeping allocates each line, and nothing while nothing logs.
+/// Events are numbered from 0. It keeps at most 10,000 events and 8 MiB of lines, and drops the
+/// oldest first. A line over 1 MiB takes a number but isn't kept. A line that isn't JSON, such as
+/// the layer's "can't format" message, takes no number. Keeping a line allocates it, and nothing
+/// allocates while nothing logs.
 pub struct Events {
     ring: Mutex<Ring>,
     /// Wakes the waiting reads at each push.
     pushed: Condvar,
 }
 
-/// Oldest first; `end` is the next event's number.
+/// Kept oldest first. `end` is the next event's number.
 struct Ring {
     kept: VecDeque<Kept>,
     bytes: usize,
@@ -145,23 +152,25 @@ struct Kept {
 /// What [`Events::read`] read.
 #[derive(Debug, PartialEq)]
 pub struct Read {
-    /// One past the last event looked at, of any level: where the next read goes on.
+    /// One past the last event looked at, of any level. The next read goes on from here.
     pub next: u64,
     /// The next event's number as the read ended.
     pub end: u64,
-    /// Events of any level from the start to `next` it couldn't read: dropped, or too long to keep.
+    /// Events of any level, from the start to `next`, that were dropped or too long to keep.
     pub missed: u64,
     /// The lines read, in order, without line breaks.
     pub lines: Vec<Arc<str>>,
 }
 
 thread_local! {
-    /// Whether this thread holds an [`Events`]' lock. What it logs meanwhile, as a panic there,
-    /// isn't kept, rather than waiting forever for the lock.
+    /// Whether this thread holds an [`Events`]' lock.
+    ///
+    /// What the thread logs meanwhile, such as a panic there, isn't kept. Keeping it would wait
+    /// forever for the lock.
     static HOLDING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Sets [`HOLDING`] until it drops, unwinding from a panic too.
+/// Sets [`HOLDING`] until it drops, including when a panic unwinds.
 struct Holding;
 
 impl Holding {
@@ -221,9 +230,14 @@ impl Events {
         self.pushed.notify_all();
     }
 
-    /// Reads kept events at `min` or more severe: from `from` (past the end, those to come), else
-    /// the last `last`, else all, waiting up to `wait` for one. It reads at most `max_bytes` of
-    /// lines but at least one, and the next read goes on from [`Read::next`].
+    /// Reads kept events at `min` or more severe, waiting up to `wait` for one.
+    ///
+    /// - With `from`, it reads from `from`. A `from` past the end reads only the events to come.
+    /// - Else with `last`, it reads the last `last` events.
+    /// - Else it reads all kept events.
+    ///
+    /// It reads at most `max_bytes` of lines, but at least one line. The next read goes on from
+    /// [`Read::next`].
     pub fn read(
         &self,
         from: Option<u64>,
@@ -232,7 +246,7 @@ impl Events {
         wait: Duration,
         max_bytes: usize,
     ) -> Read {
-        // `tracing`'s levels order the more verbose after.
+        // `tracing`'s levels order the more verbose ones after the less verbose ones.
         let wanted = |kept: &Kept| kept.level <= min;
         let deadline = Instant::now().checked_add(wait);
         let _holding = Holding::new();
@@ -267,7 +281,7 @@ impl Events {
             if full {
                 break;
             }
-            // Skips the events after the last kept, too long to keep.
+            // Skips the events after the last kept one, because they were too long to keep.
             next = ring.end;
             let left = deadline.map_or(Duration::MAX, |deadline| {
                 deadline.saturating_duration_since(Instant::now())
@@ -275,7 +289,7 @@ impl Events {
             if !lines.is_empty() || left.is_zero() {
                 break;
             }
-            // Pushes at other levels wake it too, as can nothing at all.
+            // Pushes at other levels wake it too. It can also wake for no reason.
             ring = (self.pushed.wait_timeout(ring, left))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
@@ -288,8 +302,10 @@ impl Events {
         }
     }
 
-    /// The ring, locked, even if poisoned: a [`push`](Self::push) cut short leaves it consistent,
-    /// but for a number taken, which reads count as missed.
+    /// Locks the ring, even if it's poisoned.
+    ///
+    /// A [`push`](Self::push) cut short leaves the ring consistent, except for a number taken.
+    /// Reads count that number as missed.
     fn lock(&self) -> MutexGuard<'_, Ring> {
         self.ring.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -301,7 +317,7 @@ impl Default for Events {
     }
 }
 
-/// The JSON layer's writer, to the file, if made, and `events`.
+/// The JSON layer's writer. It writes to `events`, and to the file if the file was made.
 struct Tee {
     file: Option<Mutex<File>>,
     events: &'static Events,
@@ -316,8 +332,8 @@ struct TeeWriter<'a> {
 impl<'a> MakeWriter<'a> for Tee {
     type Writer = TeeWriter<'a>;
 
-    /// Events come through [`make_writer_for`](Self::make_writer_for); what comes here, without an
-    /// event's metadata, is kept at info.
+    /// Events come through [`make_writer_for`](Self::make_writer_for). What comes through here has
+    /// no event's metadata, so it's kept at info.
     fn make_writer(&'a self) -> Self::Writer {
         TeeWriter {
             file: self.file.as_ref(),
@@ -335,8 +351,8 @@ impl<'a> MakeWriter<'a> for Tee {
 }
 
 impl io::Write for TeeWriter<'_> {
-    /// Takes all of `buf`, an event's whole line, so that each is kept whole. Fails only if the
-    /// file does.
+    /// Takes all of `buf`, an event's whole line, so that each line is kept whole. Fails only if
+    /// writing the file fails.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let written = match self.file {
             Some(file) => (file.lock())
@@ -356,7 +372,7 @@ impl io::Write for TeeWriter<'_> {
     }
 }
 
-/// The filter `RUST_LOG`'s value sets, as [`init`] says, or the default and the bad value.
+/// Returns the filter `RUST_LOG`'s value sets, as [`init`] says, or the default and the bad value.
 fn filter(rust_log: Option<&str>) -> (Targets, Option<&str>) {
     let engine = if cfg!(debug_assertions) {
         LevelFilter::DEBUG
@@ -366,8 +382,8 @@ fn filter(rust_log: Option<&str>) -> (Targets, Option<&str>) {
     let default = Targets::new()
         .with_default(LevelFilter::INFO)
         .with_targets(ENGINE_CRATES.map(|target| (target, engine)));
-    // `Targets` doesn't trim: ` gg_gpu=trace` would name target ` gg_gpu`, and an empty directive,
-    // from a stray comma, would set every target the value doesn't name to errors.
+    // `Targets` doesn't trim, so ` gg_gpu=trace` would name target ` gg_gpu`. An empty directive
+    // from a stray comma would set every target the value doesn't name to errors.
     let value = rust_log.map(|value| {
         let directives: Vec<&str> = (value.split(',').map(str::trim))
             .filter(|directive| !directive.is_empty())
@@ -377,8 +393,8 @@ fn filter(rust_log: Option<&str>) -> (Targets, Option<&str>) {
     let (filter, bad) = match value {
         Some((value, trimmed)) if !trimmed.is_empty() => match trimmed.parse::<Targets>() {
             Ok(filter) if filter.default_level().is_some() => (filter, None),
-            // A directive replaces any before it for its target, so the value's go after the
-            // default's, which `Targets` writes in the syntax it parses.
+            // A directive replaces any earlier one for its target, so the value's directives go
+            // after the default's. `Targets` writes the default in the syntax it parses.
             Ok(_) => {
                 let merged = format!("{default},{trimmed}").parse();
                 let merged = merged.expect("the default and the value each parse, so both do");
@@ -391,8 +407,8 @@ fn filter(rust_log: Option<&str>) -> (Targets, Option<&str>) {
     (filter.with_target(PANICS, LevelFilter::ERROR), bad)
 }
 
-/// Whether the console gets colors: never under `NO_COLOR`, else under `CLICOLOR_FORCE` or on a
-/// terminal that takes ANSI escape codes.
+/// Whether the console gets colors. It never does under `NO_COLOR`. Otherwise it does under
+/// `CLICOLOR_FORCE` or on a terminal that takes ANSI escape codes.
 fn colors() -> bool {
     let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     if set("NO_COLOR") {
@@ -441,9 +457,11 @@ fn create(name: &str, dir: &Path) -> Result<(PathBuf, File), (PathBuf, io::Error
     }
 }
 
-/// Logs a panic as an error with its location, under [`PANICS`], so that even `off` passes it.
-/// Its backtrace is captured whatever `RUST_BACKTRACE` says, as panics are rare and it explains
-/// them. It resolves as far as the player's machine can (on Windows, without a PDB). Its
+/// Logs a panic as an error with its location.
+///
+/// It logs under [`PANICS`], so that even `off` passes it. It captures the backtrace at any
+/// `RUST_BACKTRACE`, because panics are rare and the backtrace explains them. The backtrace
+/// resolves as far as the player's machine can (on Windows, without a PDB). The panic's
 /// [`frames`] are for the build's kept symbols to resolve.
 fn log_panic(info: &PanicHookInfo<'_>) {
     let message = info
@@ -479,7 +497,7 @@ mod tests {
         assert!(targets.would_enable("gg_engine", &ENGINE));
         assert!(targets.would_enable("sandbox", &Level::INFO));
         assert!(!targets.would_enable("sandbox", &Level::DEBUG));
-        // A stray comma is no directive.
+        // A stray comma isn't a directive.
         for value in ["gg_gpu=trace,", ",gg_gpu=trace"] {
             let (targets, bad) = filter(Some(value));
             assert_eq!(bad, None, "{value}");
@@ -491,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_level_for_every_target_replaces_the_default() {
-        // Spaces around a directive are no part of it.
+        // Spaces around a directive aren't part of it.
         for value in ["info,gg_gpu=debug", "info, gg_gpu=trace"] {
             let (targets, bad) = filter(Some(value));
             assert_eq!(bad, None, "{value}");
@@ -581,7 +599,7 @@ mod tests {
             assert!(read.lines.is_empty(), "{from:?} {last:?}");
             assert_eq!((read.next, read.missed), (4, 0), "{from:?} {last:?}");
         }
-        // At least one line, whatever `max_bytes`; the next read goes on from it.
+        // A read takes at least one line at any `max_bytes`. The next read goes on from there.
         let first = events.read(None, None, Level::TRACE, Duration::ZERO, 1);
         assert_eq!((lines(&first), first.next), (vec![&*line(0)], 1));
         let rest = events.read(Some(first.next), None, Level::TRACE, Duration::ZERO, 16);

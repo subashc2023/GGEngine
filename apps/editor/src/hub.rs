@@ -1,14 +1,17 @@
-//! The hub: the editor's start screen. It shows over the panels while no project is open, or from
-//! File > Open Project, whose Back returns to the open one. It's Unity Hub as a screen over the
-//! editor rather than a launcher.
+//! The hub: the editor's start screen.
 //!
-//! - Cards of the projects it knows, a click opening one: those opened lately, latest first, then
-//!   the rest of the engine's workspace's.
+//! It shows over the panels while no project is open, or when File > Open Project asks for it. Its
+//! Back returns to the open project. It's Unity Hub as a screen over the editor, instead of a
+//! launcher.
+//!
+//! - Cards of the projects it knows. A click opens one. The cards show the projects opened lately,
+//!   latest first, then the rest of the engine's workspace's projects.
 //! - A search through them.
 //! - Open: the OS's dialog picks a project elsewhere by its manifest.
-//! - New Project: `gg new` makes a game in a folder the OS's dialog picks, from the workspace's
-//!   games. Inside the engine's workspace that's a member in its games folder. Elsewhere it's a
-//!   game of its own, built against the engine typed, which starts as the editor's.
+//! - New Project: `gg new` makes a game in a folder the OS's dialog picks, starting at the
+//!   workspace's games. Inside the engine's workspace, the game is a member in its games folder.
+//!   Elsewhere it's a game of its own, built against the engine typed. The engine typed starts as
+//!   the editor's.
 //! - Whether the editor opens the latest project as it starts, skipping the hub.
 //!
 //! The editor keeps the projects opened, and that choice, per user across runs.
@@ -32,10 +35,10 @@ use tracing::warn;
 
 /// Where [`Context::read_state`] keeps the projects.
 const FILE: &str = "projects.json";
-/// The most projects it keeps, past which the one opened longest ago goes.
+/// The most projects it keeps. Past this, the one opened longest ago goes.
 const KEPT: usize = 16;
-/// How long a listing lasts before the projects are listed again, so one made or removed elsewhere
-/// shows.
+/// How long a listing lasts before the projects are listed again.
+/// Listing again shows a project made or removed elsewhere.
 const RELIST: Duration = Duration::from_secs(1);
 /// The widest the hub's column gets, and the least room around it, in points.
 const WIDTH: f32 = 760.0;
@@ -45,7 +48,7 @@ const MARGIN: f32 = 32.0;
 const CARD: f32 = 64.0;
 const INSET: f32 = 12.0;
 const AVATAR: f32 = 40.0;
-/// The avatars' colors, a project's chosen by its name.
+/// The avatars' colors. A project's color is chosen by its name.
 const AVATARS: [Color32; 8] = [
     Color32::from_rgb(0x4c, 0x8d, 0xf6),
     Color32::from_rgb(0x8b, 0x5c, 0xf6),
@@ -65,7 +68,7 @@ pub enum Chosen {
     Browse,
     /// Pick New Project's folder with the OS's dialog, starting here, for [`Hub::make_in`].
     Folder(Option<PathBuf>),
-    /// Hide the hub, back to the project open.
+    /// Hide the hub and go back to the open project.
     Back,
 }
 
@@ -81,9 +84,9 @@ pub struct Hub {
     search: String,
     /// The New Project form, while it shows.
     making: Option<Making>,
-    /// Why the last project picked couldn't open, until another opens, or it's dismissed.
+    /// Why the last project picked couldn't open, until another opens or the message is dismissed.
     refused: Option<String>,
-    /// Whether File > Open Project shows it over the open project.
+    /// Whether File > Open Project shows the hub over the open project.
     pub asked: bool,
 }
 
@@ -102,7 +105,7 @@ struct Opened {
     at: u64,
 }
 
-/// The projects as last listed: those opened, latest first, then the workspace's others, by folder
+/// The projects as last listed: those opened, latest first, then the workspace's others, by game
 /// name.
 struct Listed {
     at: Instant,
@@ -111,11 +114,12 @@ struct Listed {
 }
 
 struct Shown {
-    /// Its folder, and that as the file system finds it ([`found`]), which picks out the open
-    /// project's card without asking the file system each frame.
+    /// Its folder, and the folder as the file system finds it ([`found`]).
+    /// The found folder picks out the open project's card without asking the file system each
+    /// frame.
     dir: PathBuf,
     found: PathBuf,
-    /// Its game's name from its manifest, or its folder's if that doesn't read.
+    /// Its game's name from its manifest, or its folder's name if the manifest doesn't read.
     name: String,
     /// Its manifest, or why it doesn't read.
     project: Result<Project, Failure>,
@@ -128,15 +132,18 @@ struct Shown {
 struct Making {
     name: String,
     place: Option<Place>,
-    /// As `gg new --engine` takes it: an engine checkout's folder, or a git URL at a revision.
+    /// The engine, as `gg new --engine` takes it: an engine checkout's folder, or a git URL at a
+    /// revision.
     engine: String,
     run: Option<Receiver<Result<PathBuf, String>>>,
     failed: Option<String>,
 }
 
-/// Where New Project makes its game: the folder picked, and the engine's workspace it's in, if any,
-/// found once as it's picked ([`workspace`]). In a workspace, `gg new` makes a member in its games
-/// folder, whichever of its folders was picked. Elsewhere it makes a game of its own in the folder.
+/// Where New Project makes its game: the folder picked, and the engine's workspace it's in, if any.
+///
+/// The workspace is found once, when the folder is picked ([`workspace`]). In a workspace, `gg new`
+/// makes a member in the workspace's games folder, whichever of its folders was picked. Elsewhere
+/// it makes a game of its own in the folder.
 struct Place {
     folder: PathBuf,
     workspace: Option<PathBuf>,
@@ -156,14 +163,14 @@ impl Making {
         }
     }
 
-    /// Whether the form has what `gg new` needs but the name: a folder, and for a game of its own,
-    /// an engine.
+    /// Whether the form has what `gg new` needs, except the name: a folder, and for a game of its
+    /// own, an engine.
     fn ready(&self) -> bool {
         let place = self.place.as_ref();
         place.is_some_and(|place| place.workspace.is_some() || !self.engine.trim().is_empty())
     }
 
-    /// `gg new` for the form, run as [`crate::gg`] runs gg, in the folder picked. `None` while no
+    /// `gg new` for the form, run in the folder picked, like [`crate::gg`] runs gg. `None` while no
     /// folder is picked.
     fn command(&self) -> Option<Command> {
         let place = self.place.as_ref()?;
@@ -192,7 +199,8 @@ impl Place {
 }
 
 impl Kept {
-    /// What file `text` holds: what of it reads, leaving out a project without a folder or a time.
+    /// What file `text` holds, as far as it reads. It leaves out a project without a folder or a
+    /// time.
     fn parse(text: &str) -> serde_json::Result<Self> {
         let value: Value = serde_json::from_str(text)?;
         let opened = value["opened"].as_array().into_iter().flatten();
@@ -220,7 +228,7 @@ impl Kept {
         format!("{value:#}\n")
     }
 
-    /// Notes `dir` opened `at`: it goes first, the oldest going past [`KEPT`].
+    /// Notes `dir` opened `at`. It goes first, and the oldest goes past [`KEPT`].
     fn open(&mut self, dir: &Path, at: u64) {
         self.opened.retain(|opened| !same(&opened.dir, dir));
         self.opened.insert(
@@ -273,7 +281,7 @@ impl Hub {
         }
     }
 
-    /// Notes `dir` opened now, as the latest, which the hub goes back to.
+    /// Notes `dir` opened now, as the latest project. The hub goes back to it.
     pub fn opened(&mut self, dir: &Path) {
         self.kept.open(dir, now());
         self.changed = true;
@@ -310,9 +318,10 @@ impl Hub {
             .map(|workspace| workspace.join("games"))
     }
 
-    /// Draws the hub, the editor's cover, over the project in `current` if one's open, which Back
-    /// and Escape go back to. Returns this frame's choice. Lists the projects first if the listing
-    /// is older than [`RELIST`].
+    /// Draws the hub, the editor's cover, over the project in `current` if one's open.
+    ///
+    /// Back and Escape go back to that project. Returns this frame's choice. Lists the projects
+    /// first if the listing is older than [`RELIST`].
     pub fn show(&mut self, ui: &mut egui::Ui, current: Option<&Path>) -> Option<Chosen> {
         let now = Instant::now();
         if !(self.listed.as_ref()).is_some_and(|listed| now.duration_since(listed.at) < RELIST) {
@@ -325,7 +334,7 @@ impl Hub {
             pos2(full.center().x - width / 2.0, full.min.y + MARGIN),
             pos2(full.center().x + width / 2.0, full.max.y - MARGIN / 2.0),
         );
-        // As the file system finds it, which the cards' folders are listed as.
+        // As the file system finds it, because the cards' folders are listed that way.
         let current = current.map(found);
         ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
             if let Some(dir) = &current {
@@ -367,8 +376,8 @@ impl Hub {
         chosen
     }
 
-    /// What `gg new` made, once done: the project's folder, to open, or why it made none, which the
-    /// form shows.
+    /// What `gg new` made, once done: the project's folder, to open. If it made none, the form
+    /// shows why.
     fn made(&mut self) -> Option<Chosen> {
         let making = self.making.as_mut()?;
         let made = match making.run.as_ref()?.try_recv() {
@@ -389,8 +398,8 @@ impl Hub {
         }
     }
 
-    /// The name shown for project `dir`, which the file system finds at `found`: its game's, as
-    /// listed, or its folder's.
+    /// The name shown for project `dir`, which the file system finds at `found`.
+    /// It's the game's name, as listed, or the folder's name.
     fn name_of(&self, dir: &Path, found: &Path) -> String {
         let listed = self.listed.iter().flat_map(|listed| {
             let all = listed.recent.iter().chain(&listed.workspace);
@@ -443,9 +452,16 @@ impl Hub {
         chosen
     }
 
-    /// Draws why the last project picked couldn't open, and the New Project form while it shows:
-    /// the name, why it can't be a game's, Create and Cancel; the folder and Choose; for a game of
-    /// its own, the engine; while `gg new` runs, a spinner. Returns Folder for Choose's click.
+    /// Draws why the last project picked couldn't open, and the New Project form while it shows.
+    ///
+    /// The form has:
+    ///
+    /// - The name, why it can't be a game's, Create and Cancel.
+    /// - The folder and Choose.
+    /// - For a game of its own, the engine.
+    /// - While `gg new` runs, a spinner.
+    ///
+    /// Returns Folder for Choose's click.
     fn forms(&mut self, ui: &mut egui::Ui) -> Option<Chosen> {
         let error = ui.visuals().error_fg_color;
         if let Some(why) = &self.refused {
@@ -507,8 +523,8 @@ impl Hub {
                     let start = making.place.as_ref().map(|place| place.folder.clone());
                     chosen = Some(Chosen::Folder(start));
                 }
-                // Cut short, the whole folder showing under the pointer, rather than widening the
-                // hub's column.
+                // Cut short, with the whole folder showing under the pointer, instead of widening
+                // the hub's column.
                 match &making.place {
                     Some(place) => {
                         ui.add(Label::new(place.folder.display().to_string()).truncate())
@@ -556,10 +572,12 @@ impl Hub {
         chosen
     }
 
-    /// Draws the cards ([`card`]) whose names or folders hold the search, in any case: those
-    /// opened, then the workspace's. The one open, at `current` as the file system finds it, is
-    /// outlined. Returns a click's project, or Back for the open one's. A card's menu has Open, and
-    /// for one opened, Remove From List.
+    /// Draws the cards ([`card`]) whose names or folders hold the search, in any case.
+    ///
+    /// The cards of projects opened come first, then the workspace's. The open project's card, at
+    /// `current` as the file system finds it, is outlined. Returns a click's project, or Back for a
+    /// click on the open project's card. A card's menu has Open, and for a project opened, Remove
+    /// From List.
     fn lists(&mut self, ui: &mut egui::Ui, current: Option<&Path>) -> Option<Chosen> {
         let listed = self.listed.as_ref()?;
         let search = self.search.trim().to_lowercase();
@@ -627,7 +645,8 @@ impl Hub {
 }
 
 /// The engine's workspace that `from`, the working directory, or else `exe`, the editor's
-/// executable, is in: their nearest ancestor with a `games` folder and a workspace's `Cargo.toml`.
+/// executable, is in. It's their nearest ancestor with a `games` folder and a workspace's
+/// `Cargo.toml`.
 pub fn workspace(from: Option<&Path>, exe: Option<&Path>) -> Option<PathBuf> {
     let mut ancestors = from.into_iter().chain(exe).flat_map(Path::ancestors);
     let found = ancestors.find(|dir| {
@@ -637,9 +656,10 @@ pub fn workspace(from: Option<&Path>, exe: Option<&Path>) -> Option<PathBuf> {
     found.map(Path::to_owned)
 }
 
-/// The projects to show as of `now`, in [`Listed`]'s order: those `kept` has opened, whether their
-/// manifests read or not, then the others in `workspace`'s `games`. A project is a folder with its
-/// manifest beside a `Cargo.toml`.
+/// The projects to show as of `now`, in [`Listed`]'s order.
+///
+/// The projects `kept` has opened come first, whether their manifests read or not, then the others
+/// in `workspace`'s `games`. A project is a folder with its manifest beside a `Cargo.toml`.
 fn list(kept: &Kept, workspace: Option<&Path>, now: Instant) -> Listed {
     let recent: Vec<Shown> = (kept.opened.iter())
         .map(|opened| shown(&opened.dir, Some(opened.at)))
@@ -676,15 +696,18 @@ fn shown(dir: &Path, opened: Option<u64>) -> Shown {
     }
 }
 
-/// Folder `dir` as the file system finds it: links and `..` resolved, and in its case on a file
-/// system that ignores case. As written if it isn't there.
+/// Folder `dir` as the file system finds it, with links and `..` resolved.
+/// On a file system that ignores case, it's in the folder's own case. It's `dir` as written if the
+/// folder isn't there.
 fn found(dir: &Path) -> PathBuf {
     fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned())
 }
 
-/// Draws `shown`'s card, as wide as `ui`, lit under the pointer and outlined in the accent if
-/// `open`: its avatar, name, and folder, or why its manifest doesn't read. At its right: when it
-/// was opened, `now` being the time, and its start scene.
+/// Draws `shown`'s card, as wide as `ui`.
+///
+/// The card is lit under the pointer, and outlined in the accent if `open`. It shows the project's
+/// avatar, name, and folder, or why its manifest doesn't read. At its right, it shows when the
+/// project was opened, with `now` as the time, and its start scene.
 fn card(ui: &mut egui::Ui, shown: &Shown, open: bool, now: u64) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, CARD), Sense::click());
@@ -818,8 +841,8 @@ fn bold() -> FontFamily {
     FontFamily::Name(BOLD.into())
 }
 
-/// A project's avatar color: one of [`AVATARS`], by the top three bits of its name's FNV-1a hash,
-/// which tell short names apart better than its low bits. A project keeps its color.
+/// A project's avatar color: one of [`AVATARS`], by the top three bits of its name's FNV-1a hash.
+/// The top bits tell short names apart better than the low bits. A project keeps its color.
 fn avatar_color(name: &str) -> Color32 {
     let hash = (name.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
@@ -827,7 +850,8 @@ fn avatar_color(name: &str) -> Color32 {
     AVATARS[(hash >> 61) as usize % AVATARS.len()]
 }
 
-/// When `at` was, as a card says, `now` being the time; both in seconds since the Unix epoch.
+/// When `at` was, as a card says it, with `now` as the time. Both are in seconds since the Unix
+/// epoch.
 fn ago(at: u64, now: u64) -> String {
     let seconds = now.saturating_sub(at);
     match seconds {
@@ -839,7 +863,8 @@ fn ago(at: u64, now: u64) -> String {
     }
 }
 
-/// Why `name` can't be a new game's, as `gg new` checks: a name that isn't a package's fails.
+/// Why `name` can't be a new game's name, checked like `gg new` checks it. A name that isn't a
+/// package's name fails.
 fn new_project(name: &str) -> Result<(), String> {
     let project = Project {
         game: name.to_owned(),
@@ -852,7 +877,7 @@ fn new_project(name: &str) -> Result<(), String> {
     project.check().map_err(|failure| failure.message)
 }
 
-/// Runs `command`, `gg new` from [`Making::command`], on its own thread; [`made`] reads its result.
+/// Runs `command`, `gg new` from [`Making::command`], on its own thread. [`made`] reads its result.
 fn make(mut command: Command) -> Receiver<Result<PathBuf, String>> {
     let (send, made_it) = mpsc::channel();
     thread::spawn(move || {
@@ -865,8 +890,8 @@ fn make(mut command: Command) -> Receiver<Result<PathBuf, String>> {
     made_it
 }
 
-/// What `gg new`'s `output` says: the folder made, named by the line of JSON it prints; or why it
-/// made none: its error, else what it printed.
+/// What `gg new`'s `output` says: the folder made, named by the line of JSON it prints.
+/// If it made none, it says why: its error, else what it printed.
 fn made(output: &Output) -> Result<PathBuf, String> {
     let lines = |bytes: &[u8]| -> Vec<Value> {
         let text = String::from_utf8_lossy(bytes);
@@ -935,8 +960,8 @@ mod tests {
         fs::write(dir.join("Cargo.toml"), "").expect("written");
     }
 
-    /// A workspace in `dir`, its `games` holding projects `a` and `b`, and a folder `c` without a
-    /// `Cargo.toml` beside its manifest, which isn't a project.
+    /// A workspace in `dir`. Its `games` holds projects `a` and `b`, and a folder `c` that isn't a
+    /// project, because it has no `Cargo.toml` beside its manifest.
     fn workspace_in(dir: &Path) {
         fs::write(dir.join("Cargo.toml"), "[workspace]\n").expect("written");
         project(&dir.join("games/b"), "b");
@@ -945,8 +970,8 @@ mod tests {
         fs::remove_file(dir.join("games/c/Cargo.toml")).expect("removed");
     }
 
-    /// Each project opened goes first, once, the oldest going past sixteen. What's kept reads back,
-    /// leaving out what of a file doesn't read.
+    /// Each project opened goes first, once, and the oldest goes past sixteen. What's kept reads
+    /// back, except the parts of a file that don't read.
     #[test]
     fn the_projects_opened_read_back_the_latest_first() {
         let mut kept = Kept::default();
@@ -984,9 +1009,11 @@ mod tests {
     }
 
     /// The workspace is the nearest ancestor of where the editor runs, else of its executable, with
-    /// a `games` folder and a workspace's `Cargo.toml`. Its projects show after those opened, by
-    /// name, once each. A folder that isn't a project is left out; one opened that's gone says why.
-    /// The latest is skipped to only while so chosen and it's a project.
+    /// a `games` folder and a workspace's `Cargo.toml`.
+    ///
+    /// Its projects show after those opened, by name, once each. A folder that isn't a project is
+    /// left out. A project opened that's gone says why. The hub skips to the latest project only
+    /// while that's chosen and it's a project.
     #[test]
     fn the_hub_lists_those_opened_then_the_workspaces_projects() {
         let scratch = Scratch::new("hub-listed");
@@ -1022,8 +1049,8 @@ mod tests {
         assert_eq!(hub.skip_to(), None, "gone");
     }
 
-    /// A frame of `hub` over `current`, 800 points wide, with `events`: what it chose, and the text
-    /// drawn.
+    /// Runs a frame of `hub` over `current`, 800 points wide, with `events`. Returns what it chose
+    /// and the text drawn.
     fn frame(
         ctx: &egui::Context,
         hub: &mut Hub,
@@ -1059,8 +1086,8 @@ mod tests {
         frame(ctx, hub, current, vec![button(false)]).0
     }
 
-    /// A click on a card opens it, and on the open project's goes back, as Back and Escape do. Open
-    /// asks for the dialog. The search shows only the projects that match it.
+    /// A click on a card opens its project. A click on the open project's card goes back, like Back
+    /// and Escape do. Open asks for the dialog. The search shows only the projects that match it.
     #[test]
     fn a_click_on_a_card_opens_its_project() {
         let scratch = Scratch::new("hub-clicked");
@@ -1133,11 +1160,11 @@ mod tests {
 
     /// New Project makes its game in the folder chosen.
     ///
-    /// - Outside a workspace, the form starts with no folder, Create off until Choose picks one. It
-    ///   then makes a game of its own, `gg new <NAME> --engine <ENGINE>`, the engine the editor's
-    ///   as the form opens; none typed leaves Create off. A long folder name keeps to the hub's
-    ///   column.
-    /// - In a workspace, it starts at the games folder and makes a member, `gg new <NAME>`,
+    /// - Outside a workspace, the form starts with no folder, and Create is off until Choose picks
+    ///   one. It then makes a game of its own with `gg new <NAME> --engine <ENGINE>`. The engine is
+    ///   the editor's as the form opens, and no engine typed leaves Create off. A long folder name
+    ///   keeps to the hub's column.
+    /// - In a workspace, it starts at the games folder and makes a member with `gg new <NAME>`,
     ///   whichever of the workspace's folders is chosen.
     #[test]
     fn new_project_makes_its_game_in_the_folder_chosen() {

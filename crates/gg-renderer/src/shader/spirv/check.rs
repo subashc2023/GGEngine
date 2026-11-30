@@ -14,16 +14,19 @@ use super::{
 use crate::mesh::{FrameData, Push};
 use crate::shader::Types;
 
-/// How deep the check follows nested types: far past any type laid out as a Rust type, and short of
-/// the stack a self-holding type (invalid SPIR-V can declare one) would take.
+/// How deep the check follows nested types.
+///
+/// It's far past any type laid out as a Rust type. It's short of the stack a self-holding type
+/// would take. Invalid SPIR-V can declare a self-holding type.
 const MOST_NESTED: u32 = 64;
 
-/// The most steps the check takes through a type, one per type met, each array element among them:
-/// past any vertex, parameters or frame data, and short of the time and memory billions of fields
-/// would take.
+/// The most steps the check takes through a type: one per type met, including each array element.
+///
+/// It's past any vertex, parameters or frame data. It's short of the time and memory billions of
+/// fields would take.
 const MOST_STEPS: u32 = 1 << 20;
 
-/// Each member of a [`Push`] at its offset, in order, less the final padding word.
+/// Each member of a [`Push`] at its offset, in order, except the final padding word.
 const PUSHED: [(u32, &str, Pushed); 10] = [
     (
         offset_of!(Push, clip_from_world) as u32,
@@ -96,17 +99,17 @@ enum Pushed {
     View,
     /// The address of the frame's [`FrameData`].
     Frame,
-    /// The address of a meshlet draw's uint2s, read by the model shaders' meshlet geometry; 0 for
+    /// The address of a meshlet draw's uint2s, read by the model shaders' meshlet geometry. 0 for
     /// any other draw.
     Meshlets,
-    /// A uint the model shaders' meshlets write into the visibility buffer; 0 for any other draw.
+    /// A uint the model shaders' meshlets write into the visibility buffer. 0 for any other draw.
     Draw,
-    /// A uint: how many transforms past each instance's its last frame's is.
+    /// A uint: how many transforms past each instance's transform its last frame's transform is.
     Previous,
 }
 
-/// Capabilities games' shaders may reach for that need what the engine doesn't enable, named by
-/// what in Slang asks for them. Others are named by number.
+/// Capabilities games' shaders may reach for that need what the engine doesn't enable. Each is
+/// named by what in Slang asks for it. Others are named by number.
 const REFUSED_CAPABILITIES: [(u32, &str); 31] = [
     (9, "Float16, for `half`"),
     (10, "Float64, for `double`"),
@@ -154,8 +157,8 @@ pub(in crate::shader) fn breaches(spirv: &[u8], types: &Types) -> Vec<String> {
     module.check_interfaces(&mut breaches);
     module.check_capabilities(&mut breaches);
     module.check_writes(&mut breaches);
-    // Read or not: each draw's parameters follow the last's, so part of a word would put every
-    // later draw's off the words shaders read them by.
+    // Read or not, each draw's parameters follow the last's. So part of a word would put every
+    // later draw's parameters off the words shaders read them by.
     let (size, rust) = types.params();
     if size % 4 != 0 {
         breaches.push(format!(
@@ -175,7 +178,7 @@ struct Scalar {
 /// What [`Module::scalars`] gathers of a type: its 32-bit scalars, and the steps taken, counted
 /// against [`MOST_STEPS`].
 struct Laid {
-    /// Whether an address in a buffer counts as two 32-bit scalars, as the frame's data has them.
+    /// Whether an address in a buffer counts as two 32-bit scalars, like the frame's data has them.
     addresses: bool,
     scalars: Vec<Scalar>,
     steps: u32,
@@ -192,9 +195,11 @@ impl Laid {
 }
 
 impl Module {
-    /// Gathers into `laid` the 32-bit scalars `ty` is made of, from byte `at`, `depth` types deep,
-    /// a matrix's columns `matrix_stride` bytes apart as a struct says. Errs with what in it isn't
-    /// one, or takes the check past [`MOST_NESTED`] or [`MOST_STEPS`], or lies past 32-bit offsets.
+    /// Gathers into `laid` the 32-bit scalars `ty` is made of.
+    ///
+    /// It starts from byte `at`, `depth` types deep. A matrix's columns are `matrix_stride` bytes
+    /// apart, as a struct says. Errs with what in `ty` isn't a 32-bit scalar, takes the check past
+    /// [`MOST_NESTED`] or [`MOST_STEPS`], or lies past 32-bit offsets.
     fn scalars(
         &self,
         ty: u32,
@@ -280,8 +285,10 @@ impl Module {
         Ok(())
     }
 
-    /// The size `ty` lays out from byte 0, if it's 32-bit scalars back to back, addresses among
-    /// them if `addresses` ([`scalars`](Self::scalars)); or why not, naming what it holds.
+    /// The size `ty` lays out from byte 0, if it's 32-bit scalars back to back.
+    ///
+    /// Addresses count among them if `addresses` ([`scalars`](Self::scalars)). Otherwise it gives
+    /// why not, naming what `ty` holds.
     fn packed_size(&self, ty: u32, addresses: bool) -> Result<u32, String> {
         let mut laid = Laid::new(addresses);
         self.scalars(ty, 0, None, 0, &mut laid)
@@ -289,8 +296,8 @@ impl Module {
         packed(&laid.scalars)
     }
 
-    /// Whether `ty`, its columns `matrix_stride` bytes apart, is 16 floats back to back: a float4x4
-    /// as slangc lays one out.
+    /// Whether `ty`, with its columns `matrix_stride` bytes apart, is 16 floats back to back.
+    /// That's a float4x4 as slangc lays one out.
     fn is_float4x4(&self, ty: u32, matrix_stride: Option<u32>) -> bool {
         let mut laid = Laid::new(false);
         let laid_out = self.scalars(ty, 0, matrix_stride, 0, &mut laid).is_ok();
@@ -385,8 +392,8 @@ impl Module {
                         ));
                     }
                 }
-                // Not a struct: otherwise 8-byte `P* params` declared where the IDs go would read
-                // as their address.
+                // Not a struct, because otherwise 8-byte `P* params` declared where the IDs go
+                // would read as their address.
                 Pushed::Ids | Pushed::Meshlets => {
                     let pointee = self.pointee(ty, PHYSICAL_STORAGE_BUFFER);
                     let stride = self.decoration(ty, ARRAY_STRIDE);
@@ -439,8 +446,10 @@ impl Module {
     }
 
     /// Checks that `pointer`, the frame data push constant's type, points at a prefix of what
-    /// [`FrameData`] lays out: no more bytes, of 32-bit fields and addresses without padding. So a
-    /// shader reading the fields before those the engine adds at its end keeps to the contract.
+    /// [`FrameData`] lays out.
+    ///
+    /// The prefix takes no more bytes, of 32-bit fields and addresses without padding. So a shader
+    /// that reads the fields before those the engine adds at its end keeps to the contract.
     fn check_frame(&self, pointer: u32, breaches: &mut Vec<String>) {
         let size = size_of::<FrameData>();
         let Some(pointee) = self.pointee(pointer, PHYSICAL_STORAGE_BUFFER) else {
@@ -463,9 +472,11 @@ impl Module {
         }
     }
 
-    /// Checks that `pointer`, the type of a push constant addressing the shader's `what`, points at
-    /// what `rust` (its Rust type, named `role`) lays out: as many bytes, of 32-bit fields without
-    /// padding.
+    /// Checks that `pointer` points at what `rust` lays out: as many bytes, of 32-bit fields
+    /// without padding.
+    ///
+    /// `pointer` is the type of a push constant addressing the shader's `what`. `rust` is its Rust
+    /// type, named `role`.
     fn check_pointee(
         &self,
         pointer: u32,
@@ -550,8 +561,8 @@ impl Module {
         if variable.storage == UNIFORM {
             return "a constant buffer";
         }
-        // An array's elements, as deep as the check follows them: a self-holding one's would go on
-        // for good.
+        // Follows an array's elements, as deep as the check follows types. A self-holding array's
+        // elements would go on for good.
         let mut ty = pointee;
         for _ in 0..MOST_NESTED {
             match ty.and_then(|ty| self.types.get(&ty)) {
@@ -739,8 +750,8 @@ impl Module {
     }
 }
 
-/// The size of `scalars` if they're back to back from byte 0, as in an unpadded struct; or where
-/// the first gap is.
+/// The size of `scalars` if they're back to back from byte 0, like in an unpadded struct.
+/// Otherwise, where the first gap is.
 fn packed(scalars: &[Scalar]) -> Result<u32, String> {
     for (i, scalar) in (0..).zip(scalars) {
         if scalar.at != 4 * i {
@@ -750,8 +761,8 @@ fn packed(scalars: &[Scalar]) -> Result<u32, String> {
     Ok(4 * scalars.len() as u32)
 }
 
-/// Byte `at` plus `count` times `size`, if 32-bit offsets reach it; or what a field there is, for a
-/// breach to name.
+/// Byte `at` plus `count` times `size`, if 32-bit offsets reach it. Otherwise, what a field there
+/// is, for a breach to name.
 fn past(at: u32, count: u32, size: u32) -> Result<u32, String> {
     (count.checked_mul(size))
         .and_then(|bytes| at.checked_add(bytes))

@@ -9,11 +9,13 @@ pub struct FileDialog<'a> {
     /// Such as "Open a scene".
     pub title: &'a str,
     pub picks: Picks,
-    /// A name, such as "Scenes", and extensions without dots, such as `["ron"]`; without one,
-    /// every file shows. Windows' and macOS's dialogs add the first extension to a typed save name
-    /// lacking one; the portal's needn't. A folder's dialog ignores it.
+    /// A name, such as "Scenes", and extensions without dots, such as `["ron"]`.
+    ///
+    /// Without a filter, every file shows. Windows' and macOS's dialogs add the first extension to
+    /// a typed save name that lacks one; the portal's needn't. A folder's dialog ignores the
+    /// filter.
     pub filter: Option<(&'a str, &'a [&'a str])>,
-    /// Where it opens, relative to the working directory; without one, the OS's choice.
+    /// Where it opens, relative to the working directory. Without one, the OS chooses.
     pub directory: Option<&'a Path>,
     /// The name it suggests, such as the scene's last file. A folder's dialog ignores it.
     pub file_name: Option<&'a str>,

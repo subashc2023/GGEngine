@@ -1,32 +1,41 @@
-//! SMAA 1x's lookup textures (subsample offset 0), by the algorithm of `Scripts/AreaTex.py` and
-//! `Scripts/SearchTex.py` in <https://github.com/iryoku/smaa>, under the MIT license.
+//! SMAA 1x's lookup textures (subsample offset 0).
 //!
-//! - Area: from a line of edges' shape, distances to its ends and crossings there, to the shares of
-//!   a pixel and its neighbor across the edge that the revectorized line cuts off.
-//! - Search: from the edges a search's last bilinear fetch found, to how many of its two pixels the
+//! They follow the algorithm of `Scripts/AreaTex.py` and `Scripts/SearchTex.py` in
+//! <https://github.com/iryoku/smaa>, under the MIT license.
+//!
+//! - Area: maps a line of edges' shape, the distances to its ends and the crossings there to the
+//!   shares of a pixel and its neighbor across the edge that the revectorized line cuts off.
+//! - Search: maps the edges a search's last bilinear fetch found to how many of its two pixels the
 //!   line goes on through.
 
-/// The reference's first 80 rows (subsample offset 0): orthogonal patterns in the left 80 columns,
-/// diagonal in the right 80.
+/// The reference's first 80 rows (subsample offset 0).
+///
+/// Orthogonal patterns fill the left 80 columns, diagonal patterns the right 80.
 pub(super) const AREA_SIZE: [u32; 2] = [160, 80];
 
 /// The reference's packed size, cropped from 66 by 33.
 pub(super) const SEARCH_SIZE: [u32; 2] = [64, 16];
 
-/// An orthogonal pattern's square, in texels each way, its distances the texels' squares:
-/// `SMAA_AREATEX_MAX_DISTANCE`.
+/// An orthogonal pattern's square, in texels each way: `SMAA_AREATEX_MAX_DISTANCE`.
+///
+/// Its distances are the texels' squares.
 const ORTHO: usize = 16;
 
-/// A diagonal pattern's square, in texels each way, a texel a distance:
-/// `SMAA_AREATEX_MAX_DISTANCE_DIAG`.
+/// A diagonal pattern's square, in texels each way: `SMAA_AREATEX_MAX_DISTANCE_DIAG`.
+///
+/// Each texel is one distance.
 const DIAG: usize = 20;
 
-/// The U length from which areas are the lines' alone, shorter ones smoothed: the reference's
+/// The U length from which areas are only the lines' areas: the reference's
 /// `SMOOTH_MAX_DISTANCE`.
+///
+/// Shorter U's are smoothed.
 const SMOOTH_MAX_DISTANCE: f64 = 32.0;
 
-/// The area texture's RGBA8 rows, top first: red, a pixel's share of its neighbor across its edge;
-/// green, the neighbor's share of it.
+/// The area texture's RGBA8 rows, top first.
+///
+/// Red is a pixel's share of its neighbor across its edge. Green is the neighbor's share of the
+/// pixel.
 pub(super) fn area() -> Vec<u8> {
     let _zone = gg_core::zone!();
     let [width, height] = AREA_SIZE.map(|side| side as usize);
@@ -38,7 +47,7 @@ pub(super) fn area() -> Vec<u8> {
         texels[at + 1] = (g * 255.0).round() as u8;
     };
     // Orthogonal patterns, a square per start and end crossing. A crossing toward the pixel counts
-    // 3, toward its neighbor 1, as the shader's rounded bilinear fetch weighs them.
+    // 3 and one toward its neighbor 1, like the shader's rounded bilinear fetch weighs them.
     for start in 0..4 {
         for end in 0..4 {
             let tile = |down: usize, up: usize| 3 * down + up;
@@ -57,8 +66,8 @@ pub(super) fn area() -> Vec<u8> {
             }
         }
     }
-    // Diagonal patterns, past the orthogonal ones' five squares, a square per merged start and end
-    // crossing.
+    // Diagonal patterns, a square per merged start and end crossing. They sit past the orthogonal
+    // patterns' five squares.
     for start in 0..4 {
         for end in 0..4 {
             for x in 0..DIAG {
@@ -73,14 +82,16 @@ pub(super) fn area() -> Vec<u8> {
 }
 
 /// The areas of orthogonal `pattern` for a pixel `left` pixels from the line's start and `right`
-/// from its end. The edge runs along y = 0 from 0 to the length, the pixel (`left` to `left + 1`)
-/// below and its neighbor above. The bits are crossings: at the start toward the pixel, at the end
-/// so, at the start toward the neighbor, at the end so.
+/// from its end.
 ///
-/// - L, a corner: from one end's crossing's middle to the line's middle.
-/// - Z, a slanted edge's step: from a crossing's middle on one side to the other side's at the
-///   other end.
-/// - U, a bump: an L at each end on one side, which [`smooth`] rounds where short.
+/// The edge runs along y = 0 from 0 to the length. The pixel (`left` to `left + 1`) lies below the
+/// edge and its neighbor above. The bits are crossings: at the start toward the pixel, at the end
+/// toward the pixel, at the start toward the neighbor, and at the end toward the neighbor.
+///
+/// - L, a corner: runs from one end's crossing's middle to the line's middle.
+/// - Z, a slanted edge's step: runs from a crossing's middle on one side to the other side's
+///   crossing's middle at the other end.
+/// - U, a bump: an L at each end on one side. [`smooth`] rounds a short U.
 /// - No crossing, or crossed through at an end (ambiguous): unchanged.
 fn ortho(pattern: usize, left: f64, right: f64) -> [f64; 2] {
     let length = left + right + 1.0;
@@ -105,7 +116,7 @@ fn ortho(pattern: usize, left: f64, right: f64) -> [f64; 2] {
             line([0.0, up], [middle, 0.0]),
             line([middle, 0.0], [length, up]),
         ),
-        // The Z patterns, and those crossed through at one end, which take the other end's.
+        // The Z patterns, plus those crossed through at one end. Those take the other end's crossing.
         6 | 7 | 14 => line([0.0, up], [length, down]),
         9 | 11 | 13 => line([0.0, down], [length, up]),
         _ => [0.0, 0.0],
@@ -113,8 +124,9 @@ fn ortho(pattern: usize, left: f64, right: f64) -> [f64; 2] {
 }
 
 /// The areas between the line `from`–`to` and the edge, y = 0, over the pixel `x` to `x + 1`,
-/// within the line's span: below (the pixel's take of its neighbor) and above (the neighbor's of
-/// it).
+/// within the line's span.
+///
+/// Below is the pixel's take of its neighbor. Above is the neighbor's take of the pixel.
 fn ortho_area(from: [f64; 2], to: [f64; 2], x: f64) -> [f64; 2] {
     let (x1, x2) = (x.max(from[0]), (x + 1.0).min(to[0]));
     if x1 >= x2 {
@@ -122,7 +134,8 @@ fn ortho_area(from: [f64; 2], to: [f64; 2], x: f64) -> [f64; 2] {
     }
     let y = |at: f64| from[1] + (to[1] - from[1]) * (at - from[0]) / (to[0] - from[0]);
     let (y1, y2) = (y(x1), y(x2));
-    // Each part's area, negative below the edge, either side of a crossing within the pixel.
+    // Each part's area, either side of a crossing within the pixel. An area below the edge is
+    // negative.
     let parts = if y1 * y2 < 0.0 {
         let crossing = x1 + (x2 - x1) * y1 / (y1 - y2);
         [y1 * (crossing - x1) / 2.0, y2 * (x2 - crossing) / 2.0]
@@ -134,8 +147,10 @@ fn ortho_area(from: [f64; 2], to: [f64; 2], x: f64) -> [f64; 2] {
     [below, above]
 }
 
-/// A U's areas: its lines', each smoothed toward half the square root of twice itself, the more the
-/// shorter the U. A short bump then blends more than its lines' small triangles would.
+/// A U's areas: the sum of its lines' areas, each smoothed.
+///
+/// Each area is smoothed toward half the square root of twice itself, more for a shorter U. A short
+/// bump then blends more than its lines' small triangles would.
 fn smooth(length: f64, start: [f64; 2], end: [f64; 2]) -> [f64; 2] {
     let p = (length / SMOOTH_MAX_DISTANCE).clamp(0.0, 1.0);
     let smoothed = |a: f64| {
@@ -145,17 +160,23 @@ fn smooth(length: f64, start: [f64; 2], end: [f64; 2]) -> [f64; 2] {
     [0, 1].map(|i| smoothed(start[i]) + smoothed(end[i]))
 }
 
-/// The areas of a diagonal pattern, a line of pixels rising to the right, each with edges on its
-/// left and top; the pixel is `left` from the lower end and `right` from the upper. In unit
-/// squares, Y up, from (1, 0): the share of the pixel at (1 + left, left) above the revectorized
-/// line, and of its upper neighbor, (1 + left, 1 + left), below it.
+/// The areas of a diagonal pattern: a line of pixels rising to the right, each with edges on its
+/// left and top.
 ///
-/// `start` and `end` are the shader's merged crossings. At the start, 1 is going on down (an edge
-/// on its left) and 2 going on left (atop the pixel left of it); at the end, 2 is right and 1 up.
+/// The pixel is `left` from the lower end and `right` from the upper. Coordinates are in unit
+/// squares, Y up, from (1, 0). The areas are the share of the pixel at (1 + left, left) above the
+/// revectorized line, and the share of its upper neighbor, (1 + left, 1 + left), below the line.
+///
+/// `start` and `end` are the shader's merged crossings:
+///
+/// - At the start, 1 is going on down (an edge on its left) and 2 is going on left (atop the pixel
+///   left of it).
+/// - At the end, 2 is right and 1 is up.
+///
 /// Each is a two-pixel step where a line off 45° meets its staircase. Down or right puts that end
-/// on the outer corners' line, y = x - 1; left or up on the inner corners', y = x. An unknown end
-/// (the search ran out, or both go on) averages both lines, as the reference does; two unknown ends
-/// average the inner and outer corners' lines.
+/// on the outer corners' line, y = x - 1. Left or up puts it on the inner corners' line, y = x. An
+/// unknown end (the search ran out, or both go on) averages both lines, like the reference. Two
+/// unknown ends average the inner and outer corners' lines.
 fn diag(start: usize, end: usize, left: f64, right: f64) -> [f64; 2] {
     let length = left + right + 1.0;
     let starts: &[[f64; 2]] = match start {
@@ -184,13 +205,15 @@ fn diag(start: usize, end: usize, left: f64, right: f64) -> [f64; 2] {
 }
 
 /// How much of the unit square at lower left `corner` lies right of the line `from`–`to`, looking
-/// along it: below a line rising to the right.
+/// along it.
+///
+/// For a line rising to the right, that is below the line.
 fn covered(from: [f64; 2], to: [f64; 2], corner: [f64; 2]) -> f64 {
     let side =
         |[x, y]: [f64; 2]| (to[1] - from[1]) * (x - from[0]) - (to[0] - from[0]) * (y - from[1]);
     let [x, y] = corner;
     let square = [[x, y], [x + 1.0, y], [x + 1.0, y + 1.0], [x, y + 1.0]];
-    // The square clipped to the line's right: one corner more at most.
+    // The square clipped to the line's right. It has at most one corner more.
     let mut clipped = [[0.0; 2]; 5];
     let mut count = 0;
     for (i, &a) in square.iter().enumerate() {
@@ -215,17 +238,19 @@ fn covered(from: [f64; 2], to: [f64; 2], corner: [f64; 2]) -> f64 {
     twice.abs() / 2.0
 }
 
-/// The search texture's RGBA8 rows, top first, in red: per bilinear fetch of a search, how many of
-/// its two pixels the line goes on through, × 127. A fetch sits a quarter pixel and an eighth off a
-/// pixel's middle, toward the pixel before along the search and the row above.
+/// The search texture's RGBA8 rows, top first, in red.
 ///
-/// Columns are the crossing (left) edges' fetch, rows the line's (top) edges', in 32nds. The left
-/// half serves left searches, the right half right ones. Rows are flipped and cropped to where the
-/// line goes on through the nearer pixel, as the reference packs them.
+/// Each value is how many of a bilinear fetch's two pixels the line goes on through, × 127. A fetch
+/// sits a quarter pixel and an eighth off a pixel's middle, toward the pixel before along the
+/// search and toward the row above.
+///
+/// Columns are the crossing (left) edges' fetch and rows the line's (top) edges' fetch, in 32nds.
+/// The left half serves left searches and the right half right ones. Rows are flipped and cropped
+/// to where the line goes on through the nearer pixel, like the reference packs them.
 pub(super) fn search() -> Vec<u8> {
     let _zone = gg_core::zone!();
-    // A fetch in 32nds, of the row above's farther and nearer pixels, then the line's row's:
-    // weighed ¼ and ¾ across, ⅛ and ⅞ down.
+    // A fetch in 32nds, of the row above's farther and nearer pixels, then the line's row's. They
+    // are weighed ¼ and ¾ across, ⅛ and ⅞ down.
     let fetched = |e: [bool; 4]| {
         usize::from(e[0]) + 3 * usize::from(e[1]) + 7 * usize::from(e[2]) + 21 * usize::from(e[3])
     };
@@ -249,18 +274,22 @@ pub(super) fn search() -> Vec<u8> {
     texels
 }
 
-/// How many of a left search's last two pixels the line goes on through: the nearer if it has the
-/// line's edge, then the farther if it does too and no edge crosses between. Arrays are the row
-/// above's farther and nearer pixels, then the line's row's; a crossing edge is on a pixel's left.
+/// How many of a left search's last two pixels the line goes on through.
+///
+/// The nearer pixel counts if it has the line's edge. The farther then counts if it has the line's
+/// edge too and no edge crosses between. Arrays hold the row above's farther and nearer pixels,
+/// then the line's row's. A crossing edge is on a pixel's left.
 fn search_left(crossing: [bool; 4], line: [bool; 4]) -> u8 {
     let nearer = line[3];
     let farther = nearer && line[2] && !crossing[1] && !crossing[3];
     u8::from(nearer) + u8::from(farther)
 }
 
-/// [`search_left`] to the right: the nearer pixel is still the one weighed ¾, and a crossing on a
-/// pixel's left lies before it. The nearer counts if it has the line's edge and none crosses before
-/// it, then the farther likewise.
+/// [`search_left`] for a right search.
+///
+/// The nearer pixel is still the one weighed ¾, and a crossing on a pixel's left lies before it.
+/// The nearer pixel counts if it has the line's edge and no edge crosses before it. The farther
+/// then counts under the same conditions.
 fn search_right(crossing: [bool; 4], line: [bool; 4]) -> u8 {
     let nearer = line[3] && !crossing[1] && !crossing[3];
     let farther = nearer && line[2] && !crossing[0] && !crossing[2];
@@ -271,8 +300,10 @@ fn search_right(crossing: [bool; 4], line: [bool; 4]) -> u8 {
 mod tests {
     use super::*;
 
-    /// A row's edges as the shader's searches read them: each pixel's top (the line's) and left (a
-    /// crossing), in its row and the row above.
+    /// A row's edges as the shader's searches read them.
+    ///
+    /// Each pixel has a top edge (the line's) and a left edge (a crossing), in its row and the row
+    /// above.
     struct Row {
         line: Vec<bool>,
         crossing: Vec<bool>,
@@ -280,8 +311,10 @@ mod tests {
     }
 
     impl Row {
-        /// The bilinear fetch `x` pixels across (a middle at half past its index), ⅛ pixel into the
-        /// row above, clamped to the row: the crossing edges' and the line's (none above).
+        /// The bilinear fetch `x` pixels across, ⅛ pixel into the row above, clamped to the row.
+        ///
+        /// A pixel's middle is at half past its index. Returns the crossing edges' fetch and the
+        /// line's (none above).
         fn fetch(&self, x: f64) -> [f64; 2] {
             let last = self.line.len() as i64 - 1;
             let left = (x - 0.5).floor();
@@ -306,9 +339,11 @@ mod tests {
             f64::from(texels[(row * 64 + column) * 4]) / 255.0
         }
 
-        /// How far the line runs left or right from pixel `x`, as the shader finds it: fetches two
-        /// pixels apart, from ¼ pixel off its middle, while both have the line and none crosses, at
-        /// most 16. The search texture resolves the last fetch.
+        /// How far the line runs left or right from pixel `x`, as the shader finds it.
+        ///
+        /// The search fetches two pixels apart, from ¼ pixel off the pixel's middle, while both
+        /// pixels have the line and none crosses. It fetches at most 16 times. The search texture
+        /// resolves the last fetch.
         fn search(&self, texels: &[u8], x: usize, right: bool) -> f64 {
             let center = x as f64 + 0.5;
             let step = if right { 2.0 } else { -2.0 };
@@ -325,8 +360,9 @@ mod tests {
         }
     }
 
-    /// The searches find the ends of lines of every length to 30, from each pixel, ended or crossed
-    /// at any pixel's left, in the line's row or the row above.
+    /// The searches find the ends of lines of every length to 30, from each pixel.
+    ///
+    /// Each line is ended or crossed at any pixel's left, in the line's row or the row above.
     #[test]
     fn searches_find_the_ends_of_lines() {
         let texels = search();
@@ -348,7 +384,7 @@ mod tests {
                     };
                     crossing[at] = true;
                 }
-                // Where the line's crossed, it's two lines, which end either side of the crossing.
+                // A crossing splits the line in two lines, ending either side of the crossing.
                 let cut = crossed.map(|(at, _)| at).filter(|&at| at < 4 + length);
                 for x in 4..4 + length {
                     let start = cut.filter(|&at| at <= x).unwrap_or(4);
@@ -369,9 +405,11 @@ mod tests {
         }
     }
 
-    /// An L's and a Z's areas are the triangles between their lines and the edge: an L's across its
-    /// half at its corner, half a pixel high there; a Z's either side of its middle, the pixel's
-    /// below the first half, its neighbor's above the second.
+    /// An L's and a Z's areas are the triangles between their lines and the edge.
+    ///
+    /// An L's triangle spans its half at its corner and is half a pixel high there. A Z's triangles
+    /// lie either side of its middle: the pixel's below the first half, its neighbor's above the
+    /// second.
     #[test]
     fn orthogonal_areas_are_the_triangles_their_lines_cut() {
         for length in [4.0f64, 9.0, 16.0] {
@@ -414,13 +452,13 @@ mod tests {
             close(diag(1, 2, left, right), [0.5, 0.0]);
             close(diag(2, 1, left, right), [0.0, 0.5]);
         }
-        // From (1, 1) to (12, 11): over the first pixel, 1 to 2 across, it rises from 1 to 1 +
-        // 10/11, above the pixel and through its neighbor's lower part.
+        // The line runs from (1, 1) to (12, 11). Over the first pixel, 1 to 2 across, it rises from
+        // 1 to 1 + 10/11: above the pixel and through its neighbor's lower part.
         close(diag(2, 2, 0.0, 10.0), [0.0, 0.5 * 10.0 / 11.0]);
     }
 
     /// Both textures are of their sizes, in RGBA8. Every area is within 0 to 1 before rounding to 8
-    /// bits, which would hide one out of range.
+    /// bits, because rounding would hide an area out of range.
     #[test]
     fn the_textures_are_their_sizes_and_their_areas_within_0_to_1() {
         let pixels = |[width, height]: [u32; 2]| (width * height * 4) as usize;

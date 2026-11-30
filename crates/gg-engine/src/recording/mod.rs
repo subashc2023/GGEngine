@@ -29,16 +29,16 @@
 //!   then the tick's number and the world's hash after it.
 //! - `end`, once the run ended.
 //!
-//! A `patch` line (the library name) precedes the tick after a patch of the run's code applied
-//! between ticks through the tool API. A replay can't apply it and stops there.
+//! A `patch` line names the library of a patch to the run's code, applied between ticks through
+//! the tool API. It precedes the tick after the patch. A replay can't apply it and stops there.
 //!
-//! A `cell` line in a tick, `cell 3_0_-2 9c1e5a07b2d84f36`, gives a cell of a world of
-//! [cells](crate::Cells) whose file came in as the tick started, and its file's digest. A replay
-//! stops where the file it read differs.
+//! A `cell` line in a tick, `cell 3_0_-2 9c1e5a07b2d84f36`, gives a cell and its file's digest.
+//! The cell is in a world of [cells](crate::Cells), and its file came in as the tick started. A
+//! replay stops where the file it read differs.
 //!
-//! A `named` line, before the first line that may name it, gives each texture named otherwise than
-//! by path (as by ID): its name and path. A replay names it so, scanning no ID file, so it goes as
-//! the run went wherever the ID files differ.
+//! A `named` line gives a texture named other than by its path, such as by ID: its name and path.
+//! It comes before the first line that may name the texture. A replay names the texture the same
+//! way and scans no ID file, so the replay follows the run even where the ID files differ.
 
 pub(crate) mod text;
 
@@ -64,49 +64,54 @@ use crate::luau::ModText;
 use crate::{App, BUILD, Context, Tick, World, perf};
 use text::Text;
 
-/// A recording's first line. A change to its lines or values' text takes the version up.
+/// A recording's first line. A change to its lines or to its values' text raises the version.
 const FORMAT: &str = "gg-recording 8";
 
-/// The format before forced undos and redos: an edit's `force`, and the Inspector's `ForceUndo` and
-/// `ForceRedo`. Read too.
+/// The format before forced undos and redos, and read too.
+///
+/// Forced undos and redos are an edit's `force`, and the Inspector's `ForceUndo` and `ForceRedo`.
 const BEFORE_FORCE: &str = "gg-recording 7";
 
 /// The format before `cell` lines. Read too.
 const BEFORE_CELLS: &str = "gg-recording 6";
 
-/// The format when `Amend` held several operations (now one `operation`) and the Inspector's
-/// `Delete` and `Duplicate` several entities (now one `entity`). Read too.
+/// The format when `Amend` held several operations, and read too.
+///
+/// In it, the Inspector's `Delete` and `Duplicate` held several entities. Now `Amend` holds one
+/// `operation`, and `Delete` and `Duplicate` hold one `entity`.
 const BEFORE_GESTURES: &str = "gg-recording 5";
 
 /// The format before `patch` lines. Read too.
 const BEFORE_PATCHES: &str = "gg-recording 4";
 
-/// The format before `mod` lines. Read too, as runs without mods.
+/// The format before `mod` lines. It is read too, as runs without mods.
 const BEFORE_MODS: &str = "gg-recording 3";
 
-/// The format before `named` lines: values name every texture by path. Read too.
+/// The format before `named` lines, when values named every texture by path. It is read too.
 const BEFORE_NAMES: &str = "gg-recording 2";
 
-/// The format before `@` lines (edits from outside the layers). Read too.
+/// The format before `@` lines, the edits from outside the layers. It is read too.
 const BEFORE_EDITS: &str = "gg-recording 1";
 
-/// Version and build, as a recording's `engine` line and the tool API's session file name it.
+/// Version and build, in the form a recording's `engine` line and the tool API's session file use.
 pub(crate) fn engine() -> String {
     format!("{} {BUILD}", env!("CARGO_PKG_VERSION"))
 }
 
-/// Writes a run's recording as it goes, each whole line unbuffered, so a killed or crashed run
-/// leaves every line before; a panicking tick leaves its commands too.
+/// Writes a run's recording as the run goes, each whole line unbuffered.
+///
+/// A killed or crashed run leaves every earlier line. A panicking tick leaves its commands too.
 pub(crate) struct Recorder {
     path: PathBuf,
     file: File,
     app: &'static str,
     /// Reused, so a tick without commands allocates nothing.
     line: String,
-    /// Why it stopped (nothing more is written): the first failed write or unreplayable command.
+    /// Why the recording stopped: the first failed write or unreplayable command. Nothing more is
+    /// written after it.
     failed: Option<Error>,
-    /// How many textures, models and fonts there were at the last `named` write, the engine's
-    /// white texture included.
+    /// How many textures, models and fonts existed at the last `named` write. The count includes
+    /// the engine's white texture.
     named: Counts,
 }
 
@@ -129,7 +134,7 @@ impl Recorder {
         })
     }
 
-    /// Writes the header: `layers` are type names, bottom up; `seed` starts the world's ID stream.
+    /// Writes the header. `layers` are type names, bottom up. `seed` starts the world's ID stream.
     pub(crate) fn start(&mut self, layers: &[&str], seed: u64) {
         info!(
             path = %self.path.display(),
@@ -164,8 +169,9 @@ impl Recorder {
         self.flush();
     }
 
-    /// Writes a `named` line for each texture, model and font added since the last call that isn't
-    /// named by its path, before any line that may name it.
+    /// Writes a `named` line for each texture, model and font added since the last call.
+    ///
+    /// It skips those named by their path. Each line comes before any line that may name its asset.
     fn names(&mut self, world: &World) {
         let assets = world.assets();
         if assets.counts() == self.named {
@@ -181,10 +187,11 @@ impl Recorder {
         self.named = assets.counts();
     }
 
-    /// Writes `commands`, the queue of layer `layer` (from the bottom) of type `name`, before its
-    /// tick applies them, entities by ID in `world`. Stops the recording before a command a replay
-    /// would refuse: one nested deeper than [`MAX_DEPTH`] levels, or one the queue's
-    /// [`check`](Commands::check) refuses, such as one holding something opaque.
+    /// Writes `commands`, the queue of layer `layer` of type `name`, before its tick applies them.
+    ///
+    /// `layer` counts from the bottom. Entities are written by their ID in `world`. The recording
+    /// stops before a command a replay would refuse: one nested deeper than [`MAX_DEPTH`] levels,
+    /// or one the queue's [`check`](Commands::check) refuses, such as one holding something opaque.
     pub(crate) fn queued(
         &mut self,
         layer: usize,
@@ -225,8 +232,10 @@ impl Recorder {
         }
     }
 
-    /// Writes `edit` (from outside the layers, applied between ticks), entities by ID in `world`.
-    /// It belongs to the tick after, before its commands.
+    /// Writes `edit`, an edit from outside the layers applied between ticks.
+    ///
+    /// Entities are written by their ID in `world`. The edit belongs to the next tick, before that
+    /// tick's commands.
     pub(crate) fn edited(&mut self, edit: &crate::reflect::Value, world: &World) {
         self.names(world);
         self.line.clear();
@@ -236,9 +245,10 @@ impl Recorder {
         self.flush();
     }
 
-    /// Writes a patch of the run's code between ticks, naming the library at `library` by file
-    /// name alone, not where the machine kept it. It belongs to the tick after, before its edits
-    /// and commands; a replay stops there.
+    /// Writes a patch of the run's code between ticks.
+    ///
+    /// It names the library at `library` only by file name, not by where the machine kept it. The
+    /// patch belongs to the next tick, before that tick's edits and commands. A replay stops there.
     #[cfg(feature = "dev")]
     pub(crate) fn patched(&mut self, library: &Path) {
         let name = library.file_name().unwrap_or(library.as_os_str());
@@ -249,8 +259,8 @@ impl Recorder {
         self.flush();
     }
 
-    /// Writes that `cell`'s file, of `digest`, came in as the tick started; it belongs to that
-    /// tick.
+    /// Writes that the file of `cell`, of digest `digest`, came in as the tick started. The line
+    /// belongs to that tick.
     pub(crate) fn cell_came(&mut self, cell: Cell, digest: u64) {
         self.line.clear();
         writeln!(self.line, "cell {cell} {digest:016x}").expect("a string takes any text");
@@ -282,9 +292,11 @@ impl Recorder {
         }
     }
 
-    /// Fails once the recording has stopped, at the last whole line: `record.file` after a failed
-    /// write; `record.bad_command`, naming the layer, command and what a replay would refuse,
-    /// after a layer queued one that wouldn't replay.
+    /// Fails once the recording has stopped at its last whole line, with:
+    ///
+    /// - `record.file`: a write failed.
+    /// - `record.bad_command`: a layer queued a command that wouldn't replay. The error names the
+    ///   layer, the command and what a replay would refuse.
     pub(crate) fn check(&self) -> Result<()> {
         match &self.failed {
             Some(error) => Err(Error::new(error.code(), error.to_string())),
@@ -313,7 +325,7 @@ struct Recording {
     /// The world's hash at attach, and its line.
     attach: (WorldHash, usize),
     ticks: Vec<Ticked>,
-    /// Whether it has its `end` line; a run cut short hasn't.
+    /// Whether the recording has its `end` line. A run cut short has none.
     complete: bool,
 }
 
@@ -337,8 +349,8 @@ struct Recorded {
     line: usize,
 }
 
-/// The lines of `text` that end in a line break, numbered from 1: all but a last one cut off
-/// mid-write.
+/// The lines of `text` that end in a line break, numbered from 1. Only a last line cut off
+/// mid-write is left out.
 fn whole_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let lines = text
         .split_inclusive('\n')
@@ -371,14 +383,15 @@ fn hex16(text: &str) -> Option<u64> {
 }
 
 impl Recording {
-    /// Reads `text`, but for a last line without its line break (a run killed mid-write).
+    /// Reads `text`, except a last line without its line break, which a run killed mid-write
+    /// leaves.
     ///
     /// Fails with:
     ///
     /// - `replay.format`: not a recording, another version, or ends in its header.
     /// - `replay.syntax`, naming the line: not a recording's line, a bad value, or a tick out of
     ///   order.
-    /// - `replay.bad_command`, naming the line: a command of a layer the recording hasn't.
+    /// - `replay.bad_command`, naming the line: a command for a layer the recording doesn't have.
     fn parse(text: &str) -> Result<Self> {
         let mut lines = whole_lines(text).peekable();
         match lines.next() {
@@ -504,8 +517,9 @@ impl Recording {
                 recording.ticks.push(std::mem::take(&mut ticked));
             }
         }
-        // A tick cut short runs its commands again unchecked, so what stopped it stops the replay
-        // too. Edits or patches alone, applied after the last tick, have no tick to run with.
+        // A tick cut short runs its commands again without a hash check, so what stopped the tick
+        // stops the replay too. Edits or patches without commands, applied after the last tick,
+        // have no tick to run with.
         if !ticked.commands.is_empty() {
             recording.ticks.push(ticked);
         }
@@ -534,10 +548,12 @@ impl Recording {
     }
 }
 
-/// A recording run again: the app's layers attach in a world from its seed, then its ticks run
-/// alone (no update, UI or event between), without a window or GPU. Each layer's tick gets its
-/// recorded commands, not what it queued, and each is checked against the recorded hash. Dropped,
-/// it detaches the layers.
+/// A recording run again, without a window or GPU.
+///
+/// The app's layers attach in a world from the recording's seed. Then only its ticks run, with no
+/// update, UI or event between them. Each layer's tick gets its recorded commands, not what it
+/// queued, and each tick is checked against the recorded hash. Dropping the replay detaches the
+/// layers.
 #[doc(hidden)]
 pub struct Replay {
     app: App,
@@ -555,11 +571,11 @@ impl Replay {
     /// - `replay.format`: not a recording, another version, ends in its header, or another app or
     ///   other layers.
     /// - `replay.syntax`, naming the line: not a recording's line.
-    /// - `replay.bad_command`, naming the line: a command of a layer the recording hasn't.
+    /// - `replay.bad_command`, naming the line: a command for a layer the recording doesn't have.
     /// - `replay.diverged`, like [`step`](Self::step).
     ///
-    /// Also fails if the project manifest didn't read, as [`App::project`] says, and as a layer's
-    /// [`Layer::load`](crate::Layer::load) does.
+    /// Also fails if the project manifest didn't read (see [`App::project`]), and wherever a
+    /// layer's [`Layer::load`](crate::Layer::load) fails.
     pub fn new(app: App, text: &str) -> Result<Self> {
         let replay = Self::attach(app, text)?;
         replay.check(None)?;
@@ -594,9 +610,9 @@ impl Replay {
         let mut cx = Context::seeded(recording.seed);
         cx.mods.game = app.name.to_owned();
         cx.mods.recorded = Some(recording.mods.clone());
-        // Textures are named as in the run: by the recording's names or paths from the root,
-        // scanning no ID file (an unloadable one stands in). It starts in the run's scene, read
-        // from the game's package if any.
+        // Textures are named as in the run: by the recording's names, or by paths from the root.
+        // No ID file is scanned (an unloadable one stands in). The replay starts in the run's
+        // scene, read from the game's package if there is one.
         cx.root.clone_from(&app.root);
         cx.files = app.files.clone();
         #[cfg(feature = "dev")]
@@ -612,17 +628,19 @@ impl Replay {
         })
     }
 
-    /// Runs the next tick and returns it, or `None` past the last. Each layer's tick gets its
-    /// recorded commands, read against the world as the tick finds it. The hash after the tick is
-    /// checked, except for commands after the last hash of a recording cut short.
+    /// Runs the next tick and returns it, or `None` past the last.
+    ///
+    /// Each layer's tick gets its recorded commands, read against the world as the tick finds it.
+    /// The hash after the tick is checked, except for commands after the last hash of a recording
+    /// cut short.
     ///
     /// Fails, naming the line, with:
     ///
     /// - `replay.bad_command`: a command for a layer that queues none, or that its layer refuses.
     /// - `replay.patched`, running nothing: the run's code was patched before this tick, and the
     ///   replay runs its own.
-    /// - `replay.cell_file`: a cell came in from another file than the run's, as
-    ///   [`check_cells`](Self::check_cells) says.
+    /// - `replay.cell_file`: a cell came in from a file other than the run's. See
+    ///   [`check_cells`](Self::check_cells).
     /// - `replay.diverged`: the hash differs. It says which part (content, layout or both), gives
     ///   both hashes, and both builds if another build recorded it. The world stays as the tick
     ///   left it.
@@ -634,10 +652,12 @@ impl Replay {
         Ok(Some(tick))
     }
 
-    /// Fails with `replay.cell_file`, naming line, tick and file, where a cell that came in as
-    /// `tick` started came in here from a file of another digest, or not at all. The replay reads
-    /// the cells' files as they are now, which an edit since changes. What came is what the tick
-    /// noted as it started: a cell that came may go out again as the tick ends.
+    /// Fails with `replay.cell_file` where a cell came in differently than in the run.
+    ///
+    /// The error names line, tick and file. It applies where a cell that came in as `tick` started
+    /// came in here from a file of another digest, or not at all. The replay reads the cells' files
+    /// as they are now, and an edit since the run changes them. What came is what the tick noted
+    /// as it started: a cell that came may go out again as the tick ends.
     fn check_cells(&self, tick: Tick) -> Result<()> {
         let ticked = &self.recording.ticks[tick.number as usize];
         let world = self.cx.world();
@@ -681,8 +701,8 @@ impl Replay {
             return Err(Error::new("replay.patched", message));
         }
         self.ran += 1;
-        // Refused where the run refused them (the hash checks it), each read once the textures it
-        // names are loaded, as in the run.
+        // Edits are refused where the run refused them, and the hash checks that. Each edit is read
+        // once the textures it names are loaded, as in the run.
         for (edit, line) in &ticked.edits {
             self.cx.load_followed(edit);
             let edit = Edit::from_value(&edit.value(self.cx.world())).map_err(|error| {
@@ -728,8 +748,9 @@ impl Replay {
         Ok(Some(tick))
     }
 
-    /// Checks the world's hash against the recorded one at attach (`None`) or after `tick`, if
-    /// any; for a tick, the cells' files first, as [`check_cells`](Self::check_cells) does.
+    /// Checks the world's hash against the recorded one, if any, at attach (`None`) or after
+    /// `tick`. For a tick, it first checks the cells' files, like
+    /// [`check_cells`](Self::check_cells).
     fn check(&self, tick: Option<Tick>) -> Result<()> {
         if let Some(tick) = tick {
             self.check_cells(tick)?;
@@ -773,9 +794,10 @@ impl Replay {
         self.cx.world()
     }
 
-    /// The recording `text`, of `app`, with this build's hashes in place of the recorded ones, for
-    /// a change meant to change the simulation or what the hash reads. A last line without its
-    /// line break is dropped.
+    /// The recording `text`, of `app`, with this build's hashes in place of the recorded ones.
+    ///
+    /// It serves a change meant to change the simulation or what the hash reads. A last line
+    /// without its line break is dropped.
     ///
     /// Fails like [`new`](Self::new) and [`step`](Self::step), except for a differing hash.
     pub fn rewrite(app: App, text: &str) -> Result<String> {
@@ -792,8 +814,10 @@ impl Replay {
         Ok(lines.iter().map(|line| format!("{line}\n")).collect())
     }
 
-    /// Runs as `--replay` does: checks the attach hash, then runs and checks each tick to the last
-    /// or, with `dump`, where it says, writing the world there to `out` as [`World::dump`] does.
+    /// Runs like `--replay`: checks the attach hash, then runs and checks each tick.
+    ///
+    /// It goes to the last tick or, with `dump`, to where `dump` says. There it writes the world to
+    /// `out`, like [`World::dump`].
     pub(crate) fn run(&mut self, dump: Option<Dump>, out: &mut impl io::Write) -> Result<()> {
         let attached = self.check(None);
         if dump == Some(Dump::Attach) {
@@ -836,8 +860,10 @@ impl Drop for Replay {
     }
 }
 
-/// Replays the recording at `path`, of `app`, as `--replay` does: to its end or, with `dump`, where
-/// it says, writing the world to stdout. Returns the exit status: 0 if every checked hash matched.
+/// Replays the recording at `path`, of `app`, like `--replay`.
+///
+/// It runs to the end or, with `dump`, to where `dump` says, and writes the world to stdout.
+/// Returns the exit status: 0 if every checked hash matched.
 pub(crate) fn replay(app: App, path: &Path, dump: Option<Dump>) -> ExitCode {
     let started = Instant::now();
     let failed = |error: Error, hint: &str| {
@@ -853,7 +879,7 @@ pub(crate) fn replay(app: App, path: &Path, dump: Option<Dump>) -> ExitCode {
             return failed(Error::new("replay.file", message).with_source(error), "");
         }
     };
-    // Whole lines alone: a last line cut off mid-write may end partway through a character.
+    // Only whole lines: a last line cut off mid-write may end partway through a character.
     let whole = bytes
         .iter()
         .rposition(|&b| b == b'\n')
@@ -961,7 +987,7 @@ mod tests {
         }
     }
 
-    /// Spawns this sprite, with a handle of the layer's own: opaque, so no value makes it.
+    /// Spawns this sprite, with the layer's own handle. The handle is opaque, so no value makes it.
     #[derive(Reflect)]
     struct Place(Sprite, #[reflect(opaque)] Handle);
 
@@ -1006,8 +1032,8 @@ mod tests {
         taps: u32,
     }
 
-    /// Pushes while an arrow key is held and counts Space's taps, queuing action changes as events
-    /// come and noting the tick each applies at.
+    /// Pushes while an arrow key is held and counts Space's taps. It queues action changes as
+    /// events come, and notes the tick each change applies at.
     struct Pilot {
         actions: Actions<Act>,
         commands: Vec<Control>,
@@ -1123,15 +1149,15 @@ mod tests {
         app.layer(Turner(Rc::default()))
     }
 
-    /// Records `app` over frames `frames` apart, as a windowed run steps them: the recording,
-    /// ticks run and final world hash.
+    /// Records `app` over frames `frames` apart, as a windowed run steps them. Returns the
+    /// recording, the ticks run and the final world hash.
     fn recorded(app: App, frames: &[Duration]) -> (String, u64, WorldHash) {
         let (text, ticks, world) = recorded_with(app, frames, |_, _, _| {});
         (text, ticks, world.hash())
     }
 
-    /// Like [`recorded`], with `between` sending events before each frame (given the ticks run so
-    /// far), and the final world.
+    /// Like [`recorded`], with `between` sending events before each frame. `between` is given the
+    /// ticks run so far. Returns the final world, not its hash.
     fn recorded_with(
         app: App,
         frames: &[Duration],
@@ -1146,7 +1172,8 @@ mod tests {
         frames: &[Duration],
         mut between: impl FnMut(&mut Stack, &mut Context, u64),
     ) -> (String, u64, World) {
-        // Per thread: recording tests run at once, and a new scratch directory empties its name.
+        // One directory per thread: recording tests run at once, and a new scratch directory
+        // empties its name.
         let thread = std::thread::current().id();
         let dir = Scratch::new(&format!("recording-{thread:?}"));
         fs::create_dir_all(&dir.0).expect("a directory");
@@ -1189,11 +1216,12 @@ mod tests {
         lines.iter().map(|line| format!("{line}\n")).collect()
     }
 
-    /// A texture named by ID is recorded with its path before the first line naming it. Replay
-    /// names it so, reading no ID file, and matches its hashes once the ID file is gone, loading
-    /// the texture an edit names as it reads the edit. Without the `named` lines, stand-ins take
-    /// the places of the IDs the command and edit name; hashes read names alone, so they still
-    /// match.
+    /// A replay names textures as its recording says, reading no ID file.
+    ///
+    /// A texture named by ID is recorded with its path before the first line naming it. The replay
+    /// matches its hashes once the ID file is gone. It loads the texture an edit names as it reads
+    /// the edit. Without the `named` lines, stand-ins take the places of the IDs the command and
+    /// edit name. Hashes read only names, so they still match.
     #[cfg(feature = "dev")]
     #[test]
     fn a_replay_names_textures_as_its_recording_says_reading_no_id_file() {
@@ -1270,9 +1298,10 @@ mod tests {
         assert_eq!((replayed, stood_in()), ((2, ended), 2));
     }
 
-    /// A run recorded at its own frame rate replays, without frames, to its hashes and final
-    /// world. A copy with a changed command or hash diverges at that tick; one cut off mid-line
-    /// replays its whole lines.
+    /// A run recorded at its own frame rate replays to its hashes and final world, without frames.
+    ///
+    /// A copy with a changed command or hash diverges at that tick. A copy cut off mid-line replays
+    /// its whole lines.
     #[test]
     fn a_recorded_run_replays_to_its_hashes() {
         let app = two_layers;
@@ -1315,7 +1344,7 @@ mod tests {
         assert!(error.to_string().contains(&says), "{error}");
         let rewritten = Replay::rewrite(app(), &changed(hash, &rehashed)).expect("rewritten");
         assert_eq!(rewritten, text);
-        // Cut off in its hash, the tick runs its commands, unchecked.
+        // A tick cut off in its hash runs its commands, unchecked.
         let whole: String = lines[..hash]
             .iter()
             .map(|line| format!("{line}\n"))
@@ -1326,9 +1355,12 @@ mod tests {
     }
 
     /// Actions fed key events between frames change at the first tick after, as queued commands.
-    /// An axis holds every tick until released from either key; a tap shorter than a frame applies
-    /// once; a repeat, a release without its press and an unbound key queue none. The run replays
-    /// to its hashes.
+    ///
+    /// - An axis holds every tick until released from either key.
+    /// - A tap shorter than a frame applies once.
+    /// - A repeat, a release without its press and an unbound key queue none.
+    ///
+    /// The run replays to its hashes.
     #[test]
     fn actions_change_at_the_first_tick_after_their_events() {
         let ms = Duration::from_millis;
@@ -1388,8 +1420,10 @@ mod tests {
 
     #[cfg(feature = "dev")]
     /// Edits between ticks are recorded before the next tick's commands and replay to the recorded
-    /// hashes: a create (drawing its ID as the run did), two sets in one gesture, a refused edit,
-    /// and an undo of the whole gesture.
+    /// hashes.
+    ///
+    /// The edits are a create (drawing its ID as the run did), two sets in one gesture, a refused
+    /// edit, and an undo of the whole gesture.
     #[test]
     fn edits_between_ticks_replay() {
         let ms = Duration::from_millis;
@@ -1473,9 +1507,10 @@ mod tests {
         assert_eq!(replay_all(two_layers(), &older).ok(), Some((ticks, hash)));
     }
 
-    /// A patched run replays the ticks before the patch to their hashes, then stops at the tick
-    /// after with `replay.patched`, naming line and tick, rather than diverge unsaid. One patched
-    /// after its last tick replays whole.
+    /// A patched run replays the ticks before the patch to their hashes, then stops.
+    ///
+    /// It stops at the tick after the patch with `replay.patched`, naming line and tick, rather
+    /// than diverge silently. A run patched after its last tick replays whole.
     #[test]
     fn a_replay_stops_where_its_run_was_patched() {
         let (text, ticks, hash) = recorded(two_layers(), &[Tick::DT; 4]);
@@ -1501,7 +1536,7 @@ mod tests {
         let bad = changed(&text, first, &format!("{}\npatch 12", lines[first]));
         let (_, error) = replay_all(two_layers(), &bad).expect_err("refused");
         assert_eq!(error.code(), "replay.syntax", "{error}");
-        // The recorder writes the library by file name alone.
+        // The recorder writes the library only by file name.
         #[cfg(feature = "dev")]
         {
             let dir = Scratch::new("recording-patched");
@@ -1540,8 +1575,8 @@ mod tests {
         }
     }
 
-    /// A script reloaded between ticks, its component given a field, is recorded as an edit. It
-    /// replays to the recorded hashes, reloading there from its file as the run started.
+    /// A script reloaded between ticks, with a field added to its component, is recorded as an
+    /// edit. It replays to the recorded hashes, reloading there from its file as the run started.
     #[cfg(feature = "dev")]
     #[test]
     fn a_script_reloaded_between_ticks_replays() {
@@ -1617,8 +1652,8 @@ mod tests {
         }
     }
 
-    /// A run's mods go whole in its recording; a replay runs them uninstalled, to the recorded
-    /// hashes.
+    /// A run's mods go whole into its recording. A replay runs them where they aren't installed, to
+    /// the recorded hashes.
     #[test]
     fn a_recording_replays_its_mods_where_they_aren_t_installed() {
         let dir = Scratch::new("recording-mods");
@@ -1673,8 +1708,8 @@ mod tests {
         assert_eq!((ran, replay.world().hash()), (ticks, ended));
     }
 
-    /// Each fault is refused with its code and line (unless it's the recording's as a whole); a
-    /// value's column is the line's.
+    /// Each fault is refused with its code and line, unless the fault is the whole recording's. A
+    /// value's column counts from its line's start.
     #[test]
     fn a_recording_is_refused_where_it_goes_wrong() {
         let (text, ..) = recorded(two_layers(), &[Tick::DT; 4]);
@@ -1772,9 +1807,10 @@ mod tests {
         assert_eq!(column(&error.to_string()), column(&alone) + 4, "{error}");
     }
 
-    /// A command a replay would refuse (such as an opaque part no value makes) stops the recording
-    /// before it, failing with the layer, command and where the opaque part is. What was written
-    /// before replays.
+    /// A command a replay would refuse stops the recording before it.
+    ///
+    /// One example is a command with an opaque part no value makes. The error names the layer,
+    /// the command and where the opaque part is. What was written before the command replays.
     #[test]
     fn a_command_that_wont_replay_stops_the_recording() {
         let placed = || {
@@ -1800,15 +1836,15 @@ mod tests {
         for named in ["layer 1, Placer,", "(\"1\", Opaque)", "at `1`: it's opaque"] {
             assert!(message.contains(named), "{named}: {message}");
         }
-        // The header and the attach's hash alone: no command, tick hash or end.
+        // Only the header and the attach's hash: no command, tick hash or end.
         let last = text.lines().last().unwrap_or_default();
         assert!(last.starts_with("attach "), "{text}");
         let replayed = replay_all(placed(), &text).map(|(ticks, _)| ticks);
         assert_eq!(replayed.map_err(|(_, error)| error.code()), Ok(0), "{text}");
     }
 
-    /// A queue of commands, each a value as many levels deep as it says: variants in variants, as
-    /// code can make and a replay reads to [`MAX_DEPTH`] levels.
+    /// A queue of commands, each a value as many levels deep as it says. The values are variants
+    /// in variants: code can make them, and a replay reads them to [`MAX_DEPTH`] levels.
     #[derive(Default)]
     struct Nested(Vec<u32>);
 
@@ -1852,8 +1888,8 @@ mod tests {
         }
     }
 
-    /// A command nested deeper than a replay reads stops the recording before it, naming the layer;
-    /// the one as deep as it reads, before it, is written.
+    /// A command nested deeper than a replay reads stops the recording before it, naming the layer.
+    /// The command before it, as deep as a replay reads, is written.
     #[test]
     fn a_command_nested_deeper_than_a_replay_reads_stops_the_recording() {
         let mut app = App::new("Nested").layer(Nester(Nested::default()));

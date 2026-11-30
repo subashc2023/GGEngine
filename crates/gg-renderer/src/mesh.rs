@@ -37,25 +37,27 @@ pub(crate) use visibility::SPIRV as VISIBILITY_SPIRV;
 pub(crate) use visibility::{Normals, Shaded};
 
 /// Draws meshes with their shaders into the game's view ([`Format::HDR`]), writing IDs and testing
-/// depth. It streams meshes and the textures shaders sample to the GPU within a byte budget per
-/// frame, and keeps them there.
+/// depth.
+///
+/// It streams meshes and the textures shaders sample to the GPU within a byte budget per frame,
+/// and keeps them there.
 pub(crate) struct MeshPass {
     device: Arc<Device>,
-    /// By handle; `None` for one removed.
+    /// By handle. `None` for a removed shader.
     shaders: Vec<Option<GpuShader>>,
     /// By handle, once drawable.
     meshes: Vec<Held<GpuMesh>>,
-    /// By handle, which is also its slot in the bindless sets.
+    /// By handle. The handle is also the texture's slot in the bindless sets.
     textures: Vec<TextureSlot>,
     /// What slots show until their images arrive. Dropped after `textures`, whose slots show them.
     stand_ins: StandIns,
-    /// What's streaming, in the order added, each until it's drawable or removed. It keeps its
-    /// memory, so a frame with nothing to stream allocates nothing.
+    /// What's streaming, in the order added, each until it's drawable or removed. The queue keeps
+    /// its memory, so a frame with nothing to stream allocates nothing.
     streaming: VecDeque<Item>,
     /// The materials models' draws index.
     materials: MaterialTable,
     /// The most bytes a frame copies ([`Settings::upload_budget`](crate::Settings::upload_budget)),
-    /// but for the smallest whole part.
+    /// except for the smallest whole part.
     budget: u64,
     /// Culls the frame's opaque runs, and keeps what it culled.
     culling: cull::Culling,
@@ -63,12 +65,13 @@ pub(crate) struct MeshPass {
     scene: scene::Kept,
     /// Culls the meshlets of the meshes that have them.
     meshlet_table: MeshletTable,
-    /// Shades the view from its visibility buffer; `normals` finds its normals there for
+    /// Shades the view from its visibility buffer. `normals` finds the view's normals there for
     /// reflections.
     shading: ComputePipeline,
     normals: ComputePipeline,
-    /// By mesh handle, where this frame's skin pass moved its vertices, which its draws read
-    /// instead; 0 if it didn't. Kept across frames, so it allocates nothing once grown.
+    /// By mesh handle, where this frame's skin pass moved the mesh's vertices, or 0 if it didn't.
+    /// The mesh's draws read the moved vertices instead. Kept across frames, so it allocates
+    /// nothing once grown.
     skinned: Vec<u64>,
     /// The meshes `skinned` holds an address for.
     skinned_set: Vec<u32>,
@@ -79,13 +82,14 @@ pub(crate) struct MeshPass {
 
 struct GpuShader {
     pipeline: Pipeline,
-    /// Draws its depth alone, if it writes depth: its vertex shader, and `shadow_main` if its
-    /// shadows are cut out ([`shader::Added::shadow`]).
+    /// Draws only the shader's depth, if it writes depth. It uses its vertex shader, and
+    /// `shadow_main` if its shadows are cut out ([`shader::Added::shadow`]).
     depth_only: Option<DepthOnly>,
-    /// For a model shader: draws a view's kept meshlets, and their depth alone. Through mesh
-    /// shaders where the device has them, else vertex shaders ([`shader::Added::meshlets`]).
+    /// For a model shader: draws a view's kept meshlets, and draws only their depth. It draws
+    /// through mesh shaders where the device has them, otherwise through vertex shaders
+    /// ([`shader::Added::meshlets`]).
     meshlets: Option<(Pipeline, Option<DepthOnly>)>,
-    /// Draws them into the visibility buffer, likewise.
+    /// Draws the kept meshlets into the visibility buffer, likewise.
     visibility: Option<Pipeline>,
     /// Labels its runs of draws in captures.
     label: CString,
@@ -98,9 +102,11 @@ struct GpuShader {
     masked: bool,
 }
 
-/// Draws a shader's depth alone: into a shadow map, clamped to the map's near side and set back by
-/// slope; and into the depth the view's ambient occlusion takes. For a model shader (with
-/// `normal_main`), also draws its normals for reflections, where it's nearest in that depth.
+/// Draws only a shader's depth.
+///
+/// It draws into a shadow map, clamped to the map's near side and set back by slope. It also draws
+/// into the depth the view's ambient occlusion takes. For a model shader (with `normal_main`), it
+/// also draws the shader's normals for reflections, where it's nearest in that depth.
 struct DepthOnly {
     shadow: Pipeline,
     view: Pipeline,
@@ -144,7 +150,7 @@ impl MeshPass {
     pub(crate) fn new(device: &Arc<Device>, budget: u64) -> Result<Self> {
         let from_visibility = shader::non_uniform(visibility::SPIRV);
         let pipeline = |name, entry| ComputePipeline::new(device, name, &from_visibility, entry);
-        // Each on a thread of its own, as `Renderer`'s passes are made.
+        // Each pipeline is made on a thread of its own, like `Renderer`'s passes.
         let (culling, shading, normals) = thread::scope(|scope| {
             let culling = parallel::make(scope, || cull::Culling::new(device));
             let shading = parallel::make(scope, || pipeline("view shading", c"shade_main"));
@@ -178,15 +184,17 @@ impl MeshPass {
         })
     }
 
-    /// Skinned mesh `index`'s vertices and their count, if drawable: its buffer's address, which
-    /// starts with its header, as its own draws read it.
+    /// Skinned mesh `index`'s vertices and their count, if drawable. The address is the mesh's
+    /// buffer's, which starts with its header, as its own draws read it.
     pub(crate) fn skinned_mesh(&self, index: u32) -> Option<(u64, u32)> {
         let mesh = self.meshes.get(index as usize)?.ready()?;
         Some((mesh.vertices.address(), mesh.skinned?))
     }
 
-    /// Has this frame's draws of each mesh in `moved` read its vertices at the address beside it
-    /// (starting with its header), where the skin pass moved them; the rest read their own.
+    /// Has this frame's draws of each mesh in `moved` read its vertices at the address beside it.
+    ///
+    /// The skin pass moved the vertices there, starting with the mesh's header. The other meshes'
+    /// draws read their own vertices.
     pub(crate) fn set_skinned(&mut self, moved: impl Iterator<Item = (u32, u64)>) {
         for index in self.skinned_set.drain(..) {
             self.skinned[index as usize] = 0;
@@ -236,8 +244,8 @@ impl MeshPass {
     }
 
     /// Puts into `out` the instances the path tracer traces: the scene's, then `draws`', of the
-    /// engine's opaque and masked model shaders. A mesh not yet drawable is in, which
-    /// [`traced_mesh`](Self::traced_mesh) leaves out.
+    /// engine's opaque and masked model shaders. A mesh not yet drawable is included, though
+    /// [`traced_mesh`](Self::traced_mesh) leaves it out.
     pub(crate) fn traced_instances(&self, draws: &Draws, out: &mut Vec<TracedInstance>) {
         out.clear();
         let traced = |shader: u32| {

@@ -1,6 +1,7 @@
-//! Windowed runs: the winit event loop hands the main window's events to the layers and runs a
-//! frame whenever the window can show one. Each frame renders on the render thread while the next
-//! runs.
+//! Windowed runs: the winit event loop hands the main window's events to the layers.
+//!
+//! The loop runs a frame whenever the window can show one. Each frame renders on the render thread
+//! while the next runs.
 
 use std::any::Any;
 use std::mem;
@@ -62,8 +63,10 @@ use crate::viewports::{self, Viewports, WindowInput};
 use crate::windows_frame::Frame;
 use crate::{App, Context, Event, event};
 
-/// Runs `app` in a window until it closes or, under `--supervised`, stdin ends. `api` serves
-/// tools as each frame starts, and while the window is minimized, woken by each request.
+/// Runs `app` in a window until it closes or, under `--supervised`, stdin ends.
+///
+/// `api` serves tools as each frame starts. It also serves them while the window is minimized,
+/// woken by each request.
 pub(crate) fn run(
     app: &mut App,
     args: &Args,
@@ -79,11 +82,11 @@ pub(crate) fn run(
     })?;
     let proxy = event_loop.create_proxy();
     api::set_waker(&mut api, move || {
-        // Fails only once the loop has ended, as the run does.
+        // Fails only once the loop has ended, and then the run has ended too.
         let _ = proxy.send_event(());
     });
     if args.supervised {
-        // Frames look for stdin's end, but none runs while the window is minimized.
+        // Frames look for stdin's end, but no frame runs while the window is minimized.
         let proxy = event_loop.create_proxy();
         interrupt::watch_stdin(move || {
             let _ = proxy.send_event(());
@@ -177,12 +180,15 @@ struct Handler<'a> {
     /// Windows' frame around the main window, when the UI draws its title bar.
     #[cfg(all(target_os = "windows", feature = "dev"))]
     frame: Option<Frame>,
-    /// Renders each frame while the next runs. Declared before `viewports` and `cx`, which hold
-    /// windows too: it drops first and returns the renderer, which drops before its windows.
+    /// Renders each frame while the next runs.
+    ///
+    /// It is declared before `viewports` and `cx`, which hold windows too. So it drops first and
+    /// returns the renderer, and the renderer drops before its windows.
     render: Option<RenderThread>,
-    /// The pipeline cache's file: loaded as the renderer starts, saved as it ends.
+    /// The pipeline cache's file. It is loaded as the renderer starts and saved as it ends.
     pipelines: Option<PathBuf>,
-    /// The main window's size since the renderer was last told; it's told once back from rendering.
+    /// The main window's size since the renderer was last told. The renderer is told once back
+    /// from rendering.
     resized: Option<PhysicalSize<u32>>,
     #[cfg(feature = "dev")]
     egui: egui::Context,
@@ -191,20 +197,21 @@ struct Handler<'a> {
     egui_runs: bool,
     #[cfg(feature = "dev")]
     egui_winit: Option<WindowInput>,
-    /// In a dockspace, which main-window input reaches the layers through the game's view.
+    /// Which main-window input reaches the layers through the game's view, in a dockspace.
     #[cfg(feature = "dev")]
     view_input: Option<ViewInput>,
     /// The windows panels tear off into.
     #[cfg(feature = "dev")]
     viewports: Option<Viewports>,
-    /// The main window's monitor, as it last moved, whose refresh rate the settings' Match monitor
-    /// caps a game at.
+    /// The main window's monitor, as of the window's last move.
+    ///
+    /// The settings' Match monitor caps a game at this monitor's refresh rate.
     #[cfg(feature = "dev")]
     monitor: Option<MonitorHandle>,
-    /// Opened with the window: Windows gives a pad's input only to a focused window.
+    /// Opened with the window, because Windows gives a pad's input only to a focused window.
     gamepads: Gamepads,
     clipboard: Clipboard,
-    /// The modifiers the main window says are held, given to the layers where they missed them.
+    /// The modifiers the main window says are held. The layers get them where they missed them.
     modifiers: Modifiers,
     #[cfg(feature = "dev")]
     dock: Dock,
@@ -222,8 +229,9 @@ struct Handler<'a> {
     waiting: Option<Waited>,
     error: Option<Error>,
     ran: Option<Ran>,
-    /// A panic rendering the last frame as the loop ends. It resumes after: winit on Windows
-    /// drops a panic that leaves `exiting`.
+    /// A panic rendering the last frame as the loop ends.
+    ///
+    /// It resumes after the loop, because winit on Windows drops a panic that leaves `exiting`.
     panic: Option<Box<dyn Any + Send>>,
 }
 
@@ -244,7 +252,7 @@ impl Handler<'_> {
         let attributes = Window::default_attributes()
             .with_title(self.app.name)
             .with_inner_size(LogicalSize::new(width, height));
-        // The taskbar and Alt+Tab show the big icon, which winit sets apart from the title bar's.
+        // The taskbar and Alt+Tab show the big icon. winit sets it apart from the title bar's.
         #[cfg(target_os = "windows")]
         let attributes = {
             use winit::platform::windows::WindowAttributesExtWindows as _;
@@ -312,8 +320,8 @@ impl Handler<'_> {
     fn start_context(&mut self) {
         let window = (self.window.clone()).expect("the context starts once the window opened");
         self.cx = Context::of_run(Some(crate::Window::new(window.clone())), self.app, true);
-        // What the settings kept, else the app's default, as vsync and a cap; flags override it
-        // for the run.
+        // Vsync and a cap: what the settings kept, else the app's default. Flags override them for
+        // the run.
         #[cfg(feature = "dev")]
         let kept = {
             self.monitor = window.current_monitor();
@@ -335,9 +343,10 @@ impl Handler<'_> {
         crate::debug_overlays::start(&mut self.cx, self.args.overlays.as_deref());
     }
 
-    /// Restarts the run in place, as `restart` says ([`Restart`]), in the window it has. The
-    /// renderer, egui's state and the windows panels tore off into go too, the renderer first, as
-    /// it presents to them.
+    /// Restarts the run in place, as `restart` says ([`Restart`]), in the window it has.
+    ///
+    /// The renderer, egui's state and the windows that panels tore off into go too. The renderer
+    /// goes first, because it presents to those windows.
     #[cfg(feature = "dev")]
     fn restart(&mut self, event_loop: &ActiveEventLoop, restart: Restart) {
         let _loading = api::loading();
@@ -392,8 +401,9 @@ impl Handler<'_> {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
-        // Before the frame starts, so the last frame counts the wait and this one takes the pad
-        // reads and tool requests that came meanwhile. Window events reach the layers after it.
+        // Waits before the frame starts. So the last frame counts the wait, and this frame takes
+        // the pad reads and tool requests that came meanwhile. Window events reach the layers
+        // after the frame.
         let waited = self.limiter.wait(self.cx.max_fps());
         self.cx.perf.limited(waited);
         let _zone = gg_core::zone!();
@@ -514,8 +524,8 @@ impl Handler<'_> {
                     event_loop.exit();
                 }
             }
-            // Nothing was presented. Without a window area, rendering waits for a resize;
-            // otherwise the swapchain is rebuilt for the next frame.
+            // Nothing was presented. Without a window area, rendering waits for a resize.
+            // Otherwise the swapchain is rebuilt for the next frame.
             Ok(Some(false)) => {
                 let size = window.inner_size();
                 minimized = size.width == 0 || size.height == 0;
@@ -527,7 +537,7 @@ impl Handler<'_> {
             }
         }
         api::frame_back(&mut self.api, render, &self.cx, self.stepper.ticks);
-        // An ending run hands over no more frames: one past `--frames` would present.
+        // An ending run hands over no more frames, because a frame past `--frames` would present.
         #[cfg(feature = "dev")]
         let mut close = false;
         if !event_loop.exiting() {
@@ -593,9 +603,10 @@ impl Handler<'_> {
         }
     }
 
-    /// Opens the OS's window menu where the title bar was right-clicked, between frames. On Windows
-    /// its loop passes on no redraws, so frames pause and the clock restarts as it closes.
-    /// Wayland's compositor shows it while frames go on.
+    /// Opens the OS's window menu where the title bar was right-clicked, between frames.
+    ///
+    /// On Windows the menu's loop passes on no redraws. So frames pause, and the clock restarts as
+    /// the menu closes. Wayland's compositor shows the menu while frames go on.
     #[cfg(feature = "dev")]
     fn show_window_menu(&mut self) {
         let Some(window) = &self.window else {
@@ -604,7 +615,7 @@ impl Handler<'_> {
         let ppp = egui_winit::pixels_per_point(&self.egui, window);
         let at = (self.dock.take_window_menu())
             .map(|pos| Position::from(PhysicalPosition::new(pos.x * ppp, pos.y * ppp)));
-        // In Windows' frame the free space is the OS's, and the frame keeps its right-click.
+        // In Windows' frame, the free space is the OS's, and the frame keeps its right-click.
         #[cfg(target_os = "windows")]
         let at = (self.frame.as_ref())
             .and_then(Frame::take_window_menu)
@@ -619,11 +630,13 @@ impl Handler<'_> {
         }
     }
 
-    /// Grabs or releases the cursor as the layers want ([`Context::set_cursor_grabbed`]), while
-    /// the window has focus, the debug overlays' bar is closed and, in a dockspace, the view shows
-    /// and has the keys. Locks where the platform does (Windows, macOS, Wayland), else confines it
-    /// (X11, which still reports raw motion past the edges); warns `engine.cursor_grab` if neither
-    /// works. [`Dock::grab_at`] covers a grab starting off the view.
+    /// Grabs or releases the cursor as the layers want ([`Context::set_cursor_grabbed`]).
+    ///
+    /// It grabs only while the window has focus, the debug overlays' bar is closed and, in a
+    /// dockspace, the view shows and has the keys. It locks the cursor where the platform can
+    /// (Windows, macOS, Wayland). Otherwise it confines the cursor (X11, which still reports raw
+    /// motion past the edges). It warns `engine.cursor_grab` if neither works. [`Dock::grab_at`]
+    /// covers a grab starting off the view.
     fn hold_cursor(&mut self) {
         let Some(window) = &self.window else {
             return;
@@ -654,7 +667,7 @@ impl Handler<'_> {
             let at = PhysicalPosition::new(at.x * ppp, at.y * ppp);
             match window.set_cursor_position(at) {
                 Ok(()) => debug!(x = at.x, y = at.y, "Cursor moved onto the view"),
-                // Wayland moves no cursor it hasn't locked; the grab goes on where it is.
+                // Wayland moves no cursor it hasn't locked. The grab goes on where the cursor is.
                 Err(error) => debug!("The cursor can't move onto the view: {error}"),
             }
         }
@@ -676,16 +689,17 @@ impl Handler<'_> {
         debug!(grabbed = grab, "Cursor grab");
     }
 
-    /// Restarts the clock if a layer paused the frames (an open file dialog does), so no frame
-    /// counts the pause. Called at frame start and run end, not frame end, so it covers a dialog
-    /// shown for an event between frames, such as the OS's close button.
+    /// Restarts the clock if a layer paused the frames, so no frame counts the pause.
+    ///
+    /// An open file dialog pauses the frames. This is called at frame start and run end, not frame
+    /// end. So it covers a dialog shown for an event between frames, such as the OS's close button.
     fn take_pause(&mut self) {
         if mem::take(&mut self.cx.paused) {
             self.clock.resume();
         }
     }
 
-    /// Asks the layers whether to close the main window; exits unless one handles it.
+    /// Asks the layers whether to close the main window, and exits unless one handles it.
     fn close(&mut self, event_loop: &ActiveEventLoop) {
         if self.dispatch(&Event::CloseRequested).is_continue() {
             debug!("Window closed");
@@ -694,7 +708,8 @@ impl Handler<'_> {
     }
 
     /// Notes the main window's monitor's refresh rate once it moves to another monitor
-    /// ([`frame_rate::set_refresh_rate`]). Reading the rate asks the system, so not at each move.
+    /// ([`frame_rate::set_refresh_rate`]). Reading the rate asks the system, so it isn't read at
+    /// each move.
     #[cfg(feature = "dev")]
     fn follow_monitor(&mut self) {
         let Some(window) = &self.window else {
@@ -708,9 +723,10 @@ impl Handler<'_> {
         }
     }
 
-    /// Tells the layers the window lost or regained its area, pausing or resuming rendering. The
-    /// clock restarts at both, so no frame counts the pause, even the last if the app quits
-    /// minimized.
+    /// Tells the layers the window lost or regained its area, pausing or resuming rendering.
+    ///
+    /// The clock restarts at both, so no frame counts the pause. That holds even for the last
+    /// frame, if the app quits minimized.
     fn set_minimized(&mut self, minimized: bool) {
         if self.minimized == minimized {
             return;
@@ -738,9 +754,11 @@ impl Handler<'_> {
         dispatch(&mut self.app.stack, &mut self.cx, event)
     }
 
-    /// Gives the layers a press of each modifier the window says is held of a family they hold
-    /// neither key of, unless egui has the keys, and a release of each given since let go
-    /// ([`Modifiers::missing`]).
+    /// Gives the layers the modifier presses and releases they missed ([`Modifiers::missing`]).
+    ///
+    /// The layers get a press of each modifier the window says is held, where they hold neither
+    /// key of its family. They get no presses while egui has the keys. They get a release of each
+    /// press given that was since let go.
     fn give_modifiers(&mut self) {
         #[cfg(feature = "dev")]
         let presses = !self.egui.egui_wants_keyboard_input();
@@ -751,7 +769,7 @@ impl Handler<'_> {
         }
     }
 
-    /// What of `event` reaches the layers, given whether egui `consumed` it. In a dockspace the
+    /// What of `event` reaches the layers, given whether egui `consumed` it. In a dockspace, the
     /// view decides.
     #[cfg(feature = "dev")]
     fn view_reach(&mut self, event: &Event<'_>, consumed: bool) -> Reach {
@@ -763,8 +781,10 @@ impl Handler<'_> {
         input.route(&self.egui, event, consumed, under, shown)
     }
 
-    /// Whether keys reach the layers: in a dockspace, as its view says (no egui modal open, view
-    /// shown, view has the keys or cursor); otherwise while no egui widget has focus.
+    /// Whether keys reach the layers.
+    ///
+    /// In a dockspace, its view decides: no egui modal open, the view shown, and the view has the
+    /// keys or the cursor. Otherwise keys reach the layers while no egui widget has focus.
     #[cfg(feature = "dev")]
     fn keys(&self) -> bool {
         match &self.view_input {
@@ -789,7 +809,7 @@ impl Handler<'_> {
 
     /// Runs a frame, unless the window has no area to render into.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        // No frame runs without a window area, or it would count the pause.
+        // No frame runs without a window area, because it would count the pause.
         if !self.minimized {
             self.give_modifiers();
             self.frame(event_loop);
@@ -798,7 +818,8 @@ impl Handler<'_> {
         }
     }
 
-    /// Asks for a frame, unless it can't run. On macOS it asks for none: `about_to_wait` runs them.
+    /// Asks for a frame, unless it can't run. On macOS it asks for none, because `about_to_wait`
+    /// runs the frames.
     fn request_frame(&self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "macos")]
         let _ = event_loop;
@@ -812,8 +833,8 @@ impl Handler<'_> {
 }
 
 fn dispatch(stack: &mut Stack, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-    // Not cursor and mouse moves, which would drown the rest, nor pastes, which may be a
-    // session's code.
+    // Cursor and mouse moves aren't traced, because they would drown the rest. Pastes aren't
+    // either, because a paste may be a session's code.
     if !matches!(
         event,
         Event::CursorMoved { .. } | Event::MouseMotion { .. } | Event::Paste(_)
@@ -823,8 +844,10 @@ fn dispatch(stack: &mut Stack, cx: &mut Context, event: &Event<'_>) -> ControlFl
     stack.event(cx, event)
 }
 
-/// The OS's clipboard, opened at the first paste or copy (on Linux that connects to the display
-/// server). A failed open, read or write warns (`ui.clipboard`); that paste or copy does nothing.
+/// The OS's clipboard, opened at the first paste or copy.
+///
+/// On Linux, opening it connects to the display server. A failed open, read or write warns
+/// (`ui.clipboard`), and that paste or copy does nothing.
 #[derive(Default)]
 struct Clipboard(Option<arboard::Clipboard>);
 
@@ -896,13 +919,13 @@ impl ApplicationHandler for Handler<'_> {
             viewports.window_event(id, &event);
             return;
         }
-        // Without `dev` there's no UI and one window; events go straight to the layers.
+        // Without `dev` there's no UI and only one window. Events go straight to the layers.
         #[cfg(not(feature = "dev"))]
         let _ = id;
         // egui, the top overlay, sees each event first and keeps what it wants: clicks on its
-        // panels, keys while a widget has focus. egui-winit keeps every Tab press to move focus,
-        // so while keys reach the layers (see `keys`), Tab skips egui. Once egui has stopped
-        // running, as in an app with no UI, it sees nothing.
+        // panels, and keys while a widget has focus. egui-winit keeps every Tab press to move
+        // focus. So while keys reach the layers (see `keys`), Tab skips egui. Once egui has
+        // stopped running, as in an app with no UI, it sees nothing.
         #[cfg(feature = "dev")]
         let tab_for_layers = matches!(
             &event,
@@ -919,8 +942,9 @@ impl ApplicationHandler for Handler<'_> {
         {
             consumed = egui_winit.on_window_event(window, &event).consumed;
         }
-        // Releases reach the layers regardless: egui would keep the release of a key held before
-        // a text field took focus, or of a button pressed over the scene and released over a panel.
+        // Releases always reach the layers. Otherwise egui would keep the release of a key held
+        // before a text field took focus, or of a button pressed over the scene and released over
+        // a panel.
         #[cfg(feature = "dev")]
         {
             consumed &= !matches!(
@@ -934,8 +958,8 @@ impl ApplicationHandler for Handler<'_> {
                 }
             );
         }
-        // A press while an egui menu is open closes it, and is the menu's alone: egui doesn't
-        // count one outside its areas as its own.
+        // A press while an egui menu is open closes it, and only the menu gets it. egui doesn't
+        // count a press outside its areas as its own.
         #[cfg(feature = "dev")]
         {
             consumed |= self.egui_runs
@@ -966,12 +990,13 @@ impl ApplicationHandler for Handler<'_> {
                     width: size.width,
                     height: size.height,
                 });
-                // Frames stop without a window area; Windows doesn't call `about_to_wait` to
+                // Frames stop without a window area. Windows doesn't call `about_to_wait` to
                 // restart them while the user drags an edge.
                 self.request_frame(event_loop);
             }
-            // macOS keeps a minimized window's area and says only that it's hidden. Covered by
-            // other windows, it's hidden too, but frames go on: an agent's capture needs them.
+            // macOS keeps a minimized window's area and says only that it's hidden. A window
+            // covered by other windows is hidden too, but its frames go on, because an agent's
+            // capture needs them.
             #[cfg(target_os = "macos")]
             WindowEvent::Occluded(_) => {
                 let window = self.window.as_ref();
@@ -981,7 +1006,8 @@ impl ApplicationHandler for Handler<'_> {
             }
             WindowEvent::RedrawRequested => {
                 // A redraw asked for before minimizing still comes, and Windows sends one on
-                // restoring, before the resize that ends the pause. On macOS only AppKit's come.
+                // restoring, before the resize that ends the pause. On macOS only AppKit's
+                // redraws come.
                 self.redraw(event_loop);
                 // Windows doesn't call `about_to_wait` while it moves or resizes a window in its
                 // own loop, so each frame asks for the next. Otherwise winit calls it between
@@ -990,7 +1016,7 @@ impl ApplicationHandler for Handler<'_> {
             }
             #[cfg(feature = "dev")]
             WindowEvent::Moved(_) => self.follow_monitor(),
-            // Untraced, as `dispatch` leaves out cursor moves.
+            // Untraced, like the cursor moves `dispatch` leaves out.
             #[cfg(feature = "dev")]
             WindowEvent::CursorMoved { .. } if kept => {}
             #[cfg(feature = "dev")]
@@ -1042,8 +1068,10 @@ impl ApplicationHandler for Handler<'_> {
         }
     }
 
-    /// The mouse's raw motion: winit reports it while the window has focus (`WhenFocused`, its
-    /// default); in a dockspace, also while the view has the keys.
+    /// The mouse's raw motion.
+    ///
+    /// winit reports it while the window has focus (`WhenFocused`, its default). In a dockspace,
+    /// it reaches the layers only while keys do, or during a drag the view started.
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         let Some(event) = event::device(&event) else {
             return;
@@ -1056,13 +1084,13 @@ impl ApplicationHandler for Handler<'_> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Frames run back to back, paced by the render thread, itself paced by presentation
-        // (mailbox: the GPU; FIFO under `--vsync`: the display).
+        // Frames run back to back, paced by the render thread. Presentation paces the render
+        // thread: the GPU under mailbox, the display under FIFO (`--vsync`).
         #[cfg(not(target_os = "macos"))]
         self.request_frame(event_loop);
-        // winit's macOS loop takes its list of windows to redraw whole each turn, dropping its
-        // memory, so each `request_redraw` would allocate. Frames run here instead, the loop
-        // polling while they can and waiting while they can't.
+        // winit's macOS loop takes its whole list of windows to redraw each turn, dropping its
+        // memory, so each `request_redraw` would allocate. Frames run here instead. The loop polls
+        // while frames can run and waits while they can't.
         #[cfg(target_os = "macos")]
         {
             use winit::event_loop::ControlFlow as Flow;
@@ -1074,8 +1102,10 @@ impl ApplicationHandler for Handler<'_> {
         }
     }
 
-    /// A tool API request came, or stdin ended under `--supervised`. Frames handle both as they
-    /// start; while minimized, it's done here, and a request is answered unless it needs a frame.
+    /// Handles a tool API request, or stdin's end under `--supervised`, while minimized.
+    ///
+    /// Frames handle both as they start. While the window is minimized, this handles them instead,
+    /// and answers a request unless it needs a frame.
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
         if !self.minimized {
             return;
@@ -1095,7 +1125,7 @@ impl ApplicationHandler for Handler<'_> {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        // The last frame ends here; the frame handed over last renders, and counts, before the
+        // The last frame ends here. The frame handed over last renders, and counts, before the
         // run's end is timed.
         self.take_pause();
         (self.cx.perf).finish(self.clock.since_last(Instant::now()));
@@ -1152,7 +1182,9 @@ impl ApplicationHandler for Handler<'_> {
     }
 }
 
-/// The window's icon from `png`, decoded to RGBA. Fails with `engine.icon` if it doesn't decode.
+/// The window's icon from `png`, decoded to RGBA.
+///
+/// Fails with `engine.icon` if it doesn't decode.
 fn window_icon(png: &[u8]) -> Result<Icon> {
     let failed = |why: String| {
         let message = format!("can't give the window its icon, which {why}; it opens without one");

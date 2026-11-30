@@ -1,5 +1,7 @@
-//! Textures: images shaders sample, each in a bindless slot showing its own image, or another
-//! texture's as a stand-in until it has one.
+//! Textures: images that shaders sample, each through a bindless slot.
+//!
+//! A slot shows its texture's own image. Until the texture has one, the slot shows another
+//! texture's image as a stand-in.
 
 use std::iter;
 use std::sync::Arc;
@@ -11,8 +13,9 @@ use crate::device::Retired;
 use crate::vma::{Allocation, Memory};
 use crate::{COLOR_RANGE, Device, UploadPath, vk_error};
 
-/// The most pixels a side a texture has: what every Vulkan 1.4 device, the required version,
-/// takes.
+/// The most pixels a texture has on a side.
+///
+/// Every Vulkan 1.4 device, the required version, supports this size.
 pub const MAX_TEXTURE_SIZE: u32 = 8192;
 
 /// The most mip levels a texture has: a full chain of [`MAX_TEXTURE_SIZE`] pixels a side.
@@ -20,16 +23,18 @@ pub(crate) const MAX_LEVELS: usize = MAX_TEXTURE_SIZE.ilog2() as usize + 1;
 
 /// The level sizes of a full mip chain of a `width` by `height` image, largest first.
 ///
-/// Each is half the one before, rounded down but at least a pixel a side, down to a pixel. A
-/// mipmapped texture has these levels.
+/// Each level is half the one before, rounded down, with at least a pixel a side. The chain ends
+/// at a single pixel. A mipmapped texture has these levels.
 pub fn mip_sizes(width: u32, height: u32) -> impl Iterator<Item = [u32; 2]> {
     iter::successors(Some([width, height]), |&[width, height]| {
         (width > 1 || height > 1).then(|| [(width / 2).max(1), (height / 2).max(1)])
     })
 }
 
-/// The sizes of the first `count` levels of a `width` by `height` image's mip chain, and where
-/// each level's pixels, stored in `format`, start among all of them, packed in order.
+/// The sizes and offsets of the first `count` levels of a `width` by `height` image's mip chain.
+///
+/// The levels' pixels are stored in `format` and packed in order. Each offset says where a
+/// level's pixels start among all of them.
 fn levels(
     format: TextureFormat,
     width: u32,
@@ -49,29 +54,37 @@ fn levels(
 /// How a texture's pixels are stored, and how they read in shaders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureFormat {
-    /// 8-bit RGBA channels, read as they are, scaled to 0 to 1: for data, and for color a shader
-    /// decodes itself.
+    /// 8-bit RGBA channels, read as they are, scaled to 0 to 1.
+    ///
+    /// For data, and for color that a shader decodes itself.
     Rgba8Unorm,
-    /// 8-bit RGBA channels, read as color decoded from sRGB to linear before filtering, alpha as
-    /// it is: for color as images store it.
+    /// 8-bit RGBA channels, read as color decoded from sRGB to linear before filtering.
+    ///
+    /// Alpha reads as it is. For color as images store it.
     Rgba8Srgb,
-    /// Color compressed as BC7, in blocks of 4 by 4 pixels of 16 bytes each, sRGB-encoded as
-    /// [`TextureFormat::Rgba8Srgb`]'s are: read decoded to linear before filtering, alpha as it
-    /// is. For color as games' cooked textures store it. A side that isn't a multiple of 4, as a
-    /// mip level's may not be, still ends in a whole block.
+    /// Color compressed as BC7, in blocks of 4 by 4 pixels of 16 bytes each.
+    ///
+    /// It is sRGB-encoded like [`TextureFormat::Rgba8Srgb`]: color reads decoded to linear before
+    /// filtering, and alpha reads as it is. Games' cooked textures store color this way. A side
+    /// that isn't a multiple of 4, like a mip level's may not be, still ends in a whole block.
     Bc7Srgb,
-    /// Data compressed as BC7, as [`TextureFormat::Bc7Srgb`]'s blocks are, read as
-    /// [`TextureFormat::Rgba8Unorm`]'s: as cooked materials' data maps store it.
+    /// Data compressed as BC7, in the same blocks as [`TextureFormat::Bc7Srgb`].
+    ///
+    /// It reads like [`TextureFormat::Rgba8Unorm`]. Cooked materials' data maps store it.
     Bc7Unorm,
-    /// Two channels of data compressed as BC5, in blocks of 4 by 4 pixels of 16 bytes each, 8 per
-    /// channel, read as red and green from 0 to 1, blue 0 and alpha 1: as cooked normal maps store
-    /// their X and Y.
+    /// Two channels of data compressed as BC5, in blocks of 4 by 4 pixels of 16 bytes each.
+    ///
+    /// Each channel takes 8 bytes of a block. It reads as red and green from 0 to 1, blue 0 and
+    /// alpha 1. Cooked normal maps store their X and Y this way.
     Bc5Unorm,
-    /// 16-bit floats in linear RGBA, 8 bytes a pixel, read as they are: for high-dynamic-range
-    /// colors, as a sky's.
+    /// 16-bit floats in linear RGBA, 8 bytes a pixel, read as they are.
+    ///
+    /// For high-dynamic-range colors, like a sky's.
     Rgba16Float,
-    /// High-dynamic-range colors compressed as BC6H, unsigned, in blocks of 4 by 4 pixels of 16
-    /// bytes each, read as [`TextureFormat::Rgba16Float`]'s, alpha 1: as cooked skies store them.
+    /// High-dynamic-range colors compressed as BC6H, unsigned, in blocks of 4 by 4 pixels.
+    ///
+    /// Each block is 16 bytes. It reads like [`TextureFormat::Rgba16Float`], with alpha 1. Cooked
+    /// skies store their colors this way.
     Bc6hUfloat,
 }
 
@@ -99,18 +112,26 @@ impl TextureFormat {
         }
     }
 
-    /// Whether it's compressed, in blocks of 4 by 4 pixels, which copies move whole: so it's
-    /// streamed, never written a pixel at a time.
+    /// Whether the format is compressed, in blocks of 4 by 4 pixels.
+    ///
+    /// Copies move a block whole, so a compressed texture is streamed, never written a pixel at a
+    /// time.
     pub fn compressed(self) -> bool {
         self.block_size() != [1, 1]
     }
 
-    /// How many bytes fill a texture of `size` pixels in this format, as [`Frame::stream_texture`]
-    /// takes them: levels packed largest first, the first alone unless `mipmapped`, else every
-    /// level [`mip_sizes`] gives. A level of RGBA8 has 4 bytes a pixel, of 16-bit floats 8. A
-    /// level of BC7, BC5 or BC6H has 16 bytes per block of 4 by 4 pixels, its sides rounded up to
-    /// whole blocks, so a one-pixel level has a block. A level's bytes are a multiple of a pixel's
-    /// or block's, so each level starts as aligned as the first, as copies need.
+    /// How many bytes fill a texture of `size` pixels in this format.
+    ///
+    /// The bytes are laid out like [`Frame::stream_texture`] takes them: levels packed largest
+    /// first. Without `mipmapped` there is only the first level; with it, every level
+    /// [`mip_sizes`] gives.
+    ///
+    /// - A level of RGBA8 has 4 bytes a pixel, and a level of 16-bit floats 8.
+    /// - A level of BC7, BC5 or BC6H has 16 bytes per block of 4 by 4 pixels. Its sides round up
+    ///   to whole blocks, so a one-pixel level has a block.
+    ///
+    /// A level's bytes are a multiple of a pixel's or block's. So each level starts as aligned as
+    /// the first, which copies need.
     ///
     /// [`Frame::stream_texture`]: crate::Frame::stream_texture
     pub fn bytes(self, size: [u32; 2], mipmapped: bool) -> u64 {
@@ -126,8 +147,9 @@ impl TextureFormat {
         u64::from(width.div_ceil(bw)) * u64::from(height.div_ceil(bh)) * self.block_bytes()
     }
 
-    /// The pixels across and down of the texel block copies move whole: 1 by 1 for RGBA8 and
-    /// 16-bit floats, 4 by 4 for BC7, BC5 and BC6H.
+    /// The pixels across and down of a texel block, which copies move whole.
+    ///
+    /// A block is 1 by 1 for RGBA8 and 16-bit floats, and 4 by 4 for BC7, BC5 and BC6H.
     fn block_size(self) -> [u32; 2] {
         match self {
             Self::Rgba8Unorm | Self::Rgba8Srgb | Self::Rgba16Float => [1, 1],
@@ -135,8 +157,9 @@ impl TextureFormat {
         }
     }
 
-    /// The bytes of a texel block: each level's and each copy's pixels start a multiple of it
-    /// after the first's.
+    /// The bytes of a texel block.
+    ///
+    /// Each level's and each copy's pixels start a multiple of this after the first's.
     fn block_bytes(self) -> u64 {
         match self {
             Self::Rgba8Unorm | Self::Rgba8Srgb => 4,
@@ -148,29 +171,32 @@ impl TextureFormat {
 
 /// An image shaders sample, in one of the [`TextureFormat`]s, through a bindless slot.
 ///
-/// - Made with [`Texture::new`], it has an image of its own at once, one mip level or a full
-///   chain, whose pixels are undefined until a frame writes them
-///   ([`Frame::write_texture`](crate::Frame::write_texture)): the UI's textures.
-/// - Made with [`Texture::placed`], its slot shows another texture's image, a stand-in, until an
-///   image streamed into it a part at a time ([`Texture::refill`], then
-///   [`Frame::stream_texture`](crate::Frame::stream_texture)) is shown in its place once its
-///   last part is there ([`Frame::finish_texture`](crate::Frame::finish_texture)). Another
-///   refill streams another image, shown when it's there; the one before shows until then. The
-///   slot can show a stand-in again ([`Frame::hide_texture`](crate::Frame::hide_texture)).
+/// - Made with [`Texture::new`], it has an image of its own at once: one mip level or a full
+///   chain. The pixels are undefined until a frame writes them
+///   ([`Frame::write_texture`](crate::Frame::write_texture)). The UI's textures are made this way.
+/// - Made with [`Texture::placed`], its slot shows another texture's image as a stand-in. An image
+///   is streamed into it a part at a time ([`Texture::refill`], then
+///   [`Frame::stream_texture`](crate::Frame::stream_texture)). Once the last part is there, that
+///   image is shown in the stand-in's place
+///   ([`Frame::finish_texture`](crate::Frame::finish_texture)). Another refill streams another
+///   image, shown when it's there; the image before shows until then. The slot can show a
+///   stand-in again ([`Frame::hide_texture`](crate::Frame::hide_texture)).
 ///
-/// Dropping it retires its images and slot until the GPU is done with them; an image other
-/// textures' slots show as their stand-in retires once none does.
+/// Dropping it retires its images and slot until the GPU is done with them. An image that other
+/// textures' slots show as their stand-in retires only once no slot shows it.
 pub struct Texture {
     device: Arc<Device>,
     index: u32,
     /// Its own image, which its slot shows: none while the slot shows a stand-in.
     shown: Option<Image>,
-    /// The stand-in's image its slot shows while it has none of its own, held so it lives while
-    /// the slot shows it, however long the stand-in itself does.
+    /// The stand-in's image, which its slot shows while it has none of its own.
+    ///
+    /// It is held so the image lives while the slot shows it, however long the stand-in itself
+    /// lives.
     stood_in: Option<Arc<Owned>>,
     /// The image being streamed into it, shown once the last part is copied.
     pending: Option<Pending>,
-    /// Its debug name, which its errors name it by.
+    /// Its debug name, which its errors use.
     name: String,
 }
 
@@ -178,20 +204,22 @@ pub struct Texture {
 pub(crate) struct Image {
     pub(crate) raw: vk::Image,
     pub(crate) view: vk::ImageView,
-    /// The image, view and memory, which slots showing it as a stand-in hold too.
+    /// The image, view and memory. Slots showing the image as a stand-in hold them too.
     owned: Arc<Owned>,
     pub(crate) extent: vk::Extent2D,
     pub(crate) levels: u32,
     pub(crate) format: TextureFormat,
-    /// Whether a frame has filled or written it, which leaves it in the shader-read-only layout.
+    /// Whether a frame has filled or written it. Either leaves it in the shader-read-only layout.
     pub(crate) written: bool,
 }
 
-/// A texture's image and view in GPU memory, held by its texture and by the textures whose slots
-/// show it as their stand-in. It retires, until the GPU is done with the frames and copies that
-/// may use it, once none holds it. A slot that stops showing it has the new view in the recording
-/// frame's set at once and in each other set as its next frame begins, which retiring by frames
-/// covers, as for a texture's own image.
+/// A texture's image and view in GPU memory.
+///
+/// Its texture holds it, and so do the textures whose slots show it as their stand-in. Once none
+/// holds it, it retires until the GPU is done with the frames and copies that may use it. A slot
+/// that stops showing it gets the new view in the recording frame's set at once. Each other set
+/// gets the new view as its next frame begins. Retiring by frames covers that delay, like it does
+/// for a texture's own image.
 pub(crate) struct Owned {
     device: Arc<Device>,
     raw: vk::Image,
@@ -213,8 +241,9 @@ pub(crate) struct Pending {
     pub(crate) image: Image,
     /// How many bytes of its pixels have been copied, from the first.
     pub(crate) copied: u64,
-    /// The submission of transfer-queue copies that hands it over to the graphics queue once its
-    /// last part is recorded; 0 before.
+    /// The submission of transfer-queue copies that hands it over to the graphics queue.
+    ///
+    /// It is set once the last part is recorded, and is 0 before.
     pub(crate) released: u64,
 }
 
@@ -224,9 +253,10 @@ impl Texture {
         vk::ImageUsageFlags::SAMPLED.as_raw() | vk::ImageUsageFlags::TRANSFER_DST.as_raw(),
     );
 
-    /// A texture `name` of `width` by `height` pixels, with the full [`mip_sizes`] chain if
-    /// `mipmapped`, else one level, in a free unplaced bindless slot. It has an image of its own
-    /// at once, whose pixels are undefined until a frame writes them.
+    /// Makes a texture `name` of `width` by `height` pixels, in a free unplaced bindless slot.
+    ///
+    /// It has the full [`mip_sizes`] chain if `mipmapped`, else one level. It has an image of its
+    /// own at once. The image's pixels are undefined until a frame writes them.
     ///
     /// # Panics
     ///
@@ -249,9 +279,9 @@ impl Texture {
                 return Err(error);
             }
         };
-        // SAFETY: the view is of a live sampled image, which is in the shader-read-only layout
-        // before any shader can sample it: frames write it first. No frame uses the slot, which
-        // was free when it was reserved.
+        // SAFETY: the view is of a live sampled image. The image is in the shader-read-only layout
+        // before any shader can sample it, because frames write it first. No frame uses the slot,
+        // because it was free when it was reserved.
         unsafe { bindless.write(device.raw(), image.view, index) };
         Ok(Self {
             device: device.clone(),
@@ -263,25 +293,28 @@ impl Texture {
         })
     }
 
-    /// A texture `name` in placed slot `slot`, one of the first
-    /// [`PLACED_TEXTURES`](crate::PLACED_TEXTURES), so its index is known before it's made. It
-    /// has no image of its own: its slot shows the image `stand_in` shows, as a [`Texture::new`]
-    /// texture does, until an image streamed into it is shown. The texture holds that image while
-    /// its slot shows it, so the stand-in may be dropped, refilled or hidden meanwhile: the image
-    /// retires once neither it nor a slot showing it holds it.
+    /// Makes a texture `name` in placed slot `slot`, with no image of its own.
+    ///
+    /// `slot` is one of the first [`PLACED_TEXTURES`](crate::PLACED_TEXTURES), so its index is
+    /// known before the texture is made. Its slot shows the image `stand_in` shows, like a
+    /// [`Texture::new`] texture does, until an image streamed into it is shown. The texture holds
+    /// the stand-in's image while its slot shows it. So the stand-in may be dropped, refilled or
+    /// hidden meanwhile. The image retires once neither the stand-in nor a slot
+    /// showing it holds it.
     ///
     /// # Panics
     ///
-    /// If `slot` isn't placed, or is in use: by a texture, or by one dropped while the GPU may
-    /// still sample it; or if `stand_in` has no image of its own, or another device made it.
+    /// - If `slot` isn't placed.
+    /// - If `slot` is in use: by a texture, or by one dropped while the GPU may still sample it.
+    /// - If `stand_in` has no image of its own, or another device made it.
     pub fn placed(device: &Arc<Device>, slot: u32, stand_in: &Texture, name: &str) -> Result<Self> {
         device.check_made("the stand-in", stand_in.device());
         let stood_in = stand_in.image_shown("a stand-in");
         let bindless = device.bindless();
         let index = bindless.reserve(Some(slot), name)?;
-        // SAFETY: the view is of a live sampled image, which frames write before any shader
-        // samples it, as for the texture it's of, and which the texture holds while its slot shows
-        // it. No frame uses the slot, which was free when it was reserved.
+        // SAFETY: the view is of a live sampled image. Frames write the image before any shader
+        // samples it, like for the texture it's of. The texture holds the image while its slot
+        // shows it. No frame uses the slot, because it was free when it was reserved.
         unsafe { bindless.write(device.raw(), stood_in.view, index) };
         Ok(Self {
             device: device.clone(),
@@ -293,13 +326,15 @@ impl Texture {
         })
     }
 
-    /// Makes an image in `format` for the texture to stream pixels into, `width` by `height`, with
-    /// the full [`mip_sizes`] chain if `mipmapped`, else one level. Frames then copy its pixels a
-    /// part at a time ([`Frame::stream_texture`](crate::Frame::stream_texture)) and, once the last
-    /// is there, show it in the texture's slot
-    /// ([`Frame::finish_texture`](crate::Frame::finish_texture)), replacing what it showed. An
-    /// earlier image not yet shown retires, with whatever was copied into it. If it fails, the
-    /// texture is as it was.
+    /// Makes an image for the texture to stream pixels into.
+    ///
+    /// The image is `width` by `height` in `format`, with the full [`mip_sizes`] chain if
+    /// `mipmapped`, else one level. Frames then copy its pixels a part at a time
+    /// ([`Frame::stream_texture`](crate::Frame::stream_texture)). Once the last part is there, a
+    /// frame shows the image in the texture's slot
+    /// ([`Frame::finish_texture`](crate::Frame::finish_texture)), replacing what the slot showed.
+    /// An earlier image not yet shown retires, with whatever was copied into it. If this fails,
+    /// the texture is as it was.
     ///
     /// # Panics
     ///
@@ -323,17 +358,20 @@ impl Texture {
         Ok(())
     }
 
-    /// Drops the image being streamed into the texture, if any: it retires, with whatever was
-    /// copied into it, once the frames and copies that may use it have finished. The slot keeps
-    /// showing what it shows. For an image given up on before it's shown, as a replaced one is.
+    /// Drops the image being streamed into the texture, if any.
+    ///
+    /// The image retires, with whatever was copied into it, once the frames and copies that may
+    /// use it have finished. The slot keeps showing what it shows. Use it for an image given up on
+    /// before it's shown, like a replaced one.
     pub fn discard(&mut self) {
         if let Some(pending) = self.pending.take() {
             pending.image.retire();
         }
     }
 
-    /// How many bytes frames have copied into the image being streamed, from the first; 0 without
-    /// one.
+    /// How many bytes frames have copied into the image being streamed, from the first.
+    ///
+    /// It is 0 without such an image.
     pub fn streamed(&self) -> u64 {
         self.pending.as_ref().map_or(0, |pending| pending.copied)
     }
@@ -343,8 +381,9 @@ impl Texture {
         self.index
     }
 
-    /// The width and height in pixels of the first, largest level of the image it shows; `[0, 0]`
-    /// while its slot shows a stand-in.
+    /// The width and height in pixels of the first, largest level of the image it shows.
+    ///
+    /// It is `[0, 0]` while its slot shows a stand-in.
     pub fn size(&self) -> [u32; 2] {
         self.shown.as_ref().map_or([0, 0], Image::size)
     }
@@ -363,7 +402,7 @@ impl Texture {
     ///
     /// # Panics
     ///
-    /// If its slot shows a stand-in; `what` names the image in the message.
+    /// If its slot shows a stand-in. `what` names the image in the message.
     pub(crate) fn image_shown(&self, what: &str) -> &Image {
         self.shown.as_ref().unwrap_or_else(|| {
             panic!(
@@ -374,7 +413,7 @@ impl Texture {
         })
     }
 
-    /// As [`Texture::image_shown`], to write.
+    /// Like [`Texture::image_shown`], to write.
     pub(crate) fn image_shown_mut(&mut self, what: &str) -> &mut Image {
         self.image_shown(what);
         self.shown.as_mut().expect("just checked")
@@ -385,17 +424,21 @@ impl Texture {
         self.pending.as_mut()
     }
 
-    /// Shows `image` in the texture's own state, not the slot (the frame rewrites the slot, and
-    /// comes first). Returns the image it showed, which the caller retires, and lets go of the
-    /// stand-in's, which retires once nothing else holds it.
+    /// Shows `image` in the texture's own state, not the slot.
+    ///
+    /// The frame rewrites the slot, and comes first. Returns the image the texture showed, which
+    /// the caller retires. Lets go of the stand-in's image, which retires once nothing else holds
+    /// it.
     pub(crate) fn show(&mut self, image: Image) -> Option<Image> {
         self.stood_in = None;
         self.shown.replace(image)
     }
 
-    /// Shows `stand_in`'s image in the texture's own state, not the slot (the frame rewrites the
-    /// slot, and comes first), holding it while the slot shows it and letting go of any earlier
-    /// stand-in's. The caller takes and retires the image it showed of its own.
+    /// Shows `stand_in`'s image in the texture's own state, not the slot.
+    ///
+    /// The frame rewrites the slot, and comes first. The texture holds the image while the slot
+    /// shows it, and lets go of any earlier stand-in's. The caller takes and retires the image of
+    /// its own that the texture showed.
     pub(crate) fn stand_in(&mut self, stand_in: &Image) {
         self.stood_in = Some(stand_in.owned.clone());
     }
@@ -405,16 +448,18 @@ impl Texture {
         self.pending.take()
     }
 
-    /// Takes the image it shows, if it has one of its own, to retire: its slot shows a stand-in.
+    /// Takes the image it shows, if it has one of its own, to retire. Its slot shows a stand-in.
     pub(crate) fn take_shown(&mut self) -> Option<Image> {
         self.shown.take()
     }
 }
 
 impl Image {
-    /// An image of `width` by `height` pixels in `format` for a texture on `device`, with the full
-    /// [`mip_sizes`] chain if `mipmapped`, else one level, in GPU memory; it and its view are
-    /// named `name`.
+    /// Makes an image of `width` by `height` pixels in `format`, in GPU memory, for a texture on
+    /// `device`.
+    ///
+    /// It has the full [`mip_sizes`] chain if `mipmapped`, else one level. The image and its view
+    /// are named `name`.
     ///
     /// # Panics
     ///
@@ -437,8 +482,8 @@ impl Image {
         } else {
             1
         };
-        // Host copies need it; only devices whose drivers say it's free upload that way, unless
-        // a test asks.
+        // Host copies need this usage. Only devices whose drivers say it's free upload that way,
+        // unless a test asks.
         let usage = if device.upload_path() == UploadPath::HostImageCopy {
             Texture::USAGE | vk::ImageUsageFlags::HOST_TRANSFER_EXT
         } else {
@@ -495,9 +540,10 @@ impl Image {
         [self.extent.width, self.extent.height]
     }
 
-    /// Its mip levels' sizes, largest first, and where each level's pixels start among all of
-    /// them, packed in order. A level's bytes are a multiple of its format's pixel's or block's,
-    /// so each starts as aligned as the first.
+    /// Its mip levels' sizes, largest first, and where each level's pixels start.
+    ///
+    /// The offsets count among all levels' pixels, packed in order. A level's bytes are a multiple
+    /// of its format's pixel's or block's, so each level starts as aligned as the first.
     pub(crate) fn levels(&self) -> impl Iterator<Item = ([u32; 2], u64)> {
         levels(
             self.format,
@@ -512,8 +558,9 @@ impl Image {
         self.format.bytes(self.size(), self.levels > 1)
     }
 
-    /// Retires the image until the GPU is done with the frames and copies that may use it, once no
-    /// slot showing it as a stand-in holds it.
+    /// Retires the image until the GPU is done with the frames and copies that may use it.
+    ///
+    /// It retires only once no slot showing it as a stand-in holds it.
     pub(crate) fn retire(self) {
         drop(self);
     }
@@ -521,8 +568,8 @@ impl Image {
 
 impl Drop for Texture {
     fn drop(&mut self) {
-        // The slot first, retired by the same frames as the images it may show, which go once
-        // nothing else holds them.
+        // The slot retires first, by the same frames as the images it may show. The images go
+        // once nothing else holds them.
         self.device.retire(Retired::Slot(self.index));
         if let Some(pending) = self.pending.take() {
             pending.image.retire();
@@ -534,15 +581,17 @@ impl Drop for Texture {
     }
 }
 
-/// The part of a texture's pixels one copy takes, as the image regions it fills: whole rows of
-/// texel blocks of one level, or every level from one on when what's left of the texture fits a
-/// copy, so a mip tail's small levels go together.
+/// The part of a texture's pixels that one copy takes, as the image regions it fills.
+///
+/// A part is whole rows of texel blocks of one level. When what's left of the texture fits a
+/// copy, a part is every level from one on instead, so a mip tail's small levels go together.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Part {
     pub(crate) regions: [Region; MAX_LEVELS],
     /// How many of `regions` there are.
     pub(crate) count: usize,
-    /// Where its bytes start among the texture's, and how many: the regions', in order.
+    /// Where its bytes start among the texture's, and how many. They are the regions' bytes, in
+    /// order.
     pub(crate) offset: u64,
     pub(crate) bytes: u64,
 }
@@ -565,18 +614,21 @@ impl Part {
     }
 }
 
-/// The next part of a texture's pixels to copy, in `format`, in the levels `levels` gives as
-/// [`Image::levels`] does, after the first `copied` bytes: as many bytes as fit `budget`, but at
-/// least the smallest whole part, so each copy makes progress. A part is either:
-/// - Whole rows of blocks of one level, their count a multiple of `unit`, the copying queue's
-///   transfer granularity down, in blocks, unless it reaches the level's bottom: Vulkan lets a
-///   copy's extent there be unaligned, and a compressed image's copy end inside a block
+/// The next part of a texture's pixels to copy, after the first `copied` bytes.
+///
+/// The pixels are in `format`, in the levels `levels` gives like [`Image::levels`] does. A part
+/// is as many bytes as fit `budget`, but at least the smallest whole part, so each copy makes
+/// progress. A part is either:
+///
+/// - Whole rows of blocks of one level. Their count is a multiple of `unit`, the copying queue's
+///   transfer granularity down, in blocks, unless the rows reach the level's bottom. There Vulkan
+///   lets a copy's extent be unaligned, and a compressed image's copy end inside a block
 ///   (VUID-vkCmdCopyBufferToImage-imageOffset-07738 and -dstImage-00207 and -00208).
-/// - From the start of a level, every level left, when they all fit, so a mip tail of small
+/// - Every level left, from the start of a level, when they all fit. So a mip tail of small
 ///   levels goes in one copy.
 ///
-/// A part's bytes start where a level's or row's do, a multiple of the texel block's bytes after
-/// the first (VUID-vkCmdCopyBufferToImage-dstImage-07975).
+/// A part's bytes start where a level's or row's do. That is a multiple of the texel block's bytes
+/// after the first (VUID-vkCmdCopyBufferToImage-dstImage-07975).
 ///
 /// # Panics
 ///
@@ -723,7 +775,7 @@ mod tests {
                 let ([width, height], at) = *all.last().expect("a level");
                 let last = format.bytes([width, height], false);
                 assert_eq!(at + last, format.bytes(size, true), "{format:?} {size:?}");
-                // The second level's pixels start after the first alone.
+                // The second level's pixels start right after only the first level's.
                 let first = all.get(1).map_or(at + last, |&(_, second)| second);
                 assert_eq!(first, format.bytes(size, false), "{format:?} {size:?}");
                 assert!(all.iter().all(|&(_, at)| at % alignment == 0), "{all:?}");
@@ -731,8 +783,10 @@ mod tests {
         }
     }
 
-    /// The parts copying a `size` texture in `format`, one per call, each within `budget` but for
-    /// the smallest whole part, rows in multiples of `unit`: their regions and bytes.
+    /// The regions and bytes of the parts that copy a `size` texture in `format`, one per call.
+    ///
+    /// Each part is within `budget`, except the smallest whole part, with rows in multiples of
+    /// `unit`.
     fn parts(
         format: TextureFormat,
         size: [u32; 2],
@@ -761,8 +815,10 @@ mod tests {
         parts
     }
 
-    /// Rows of 256 bytes, 16 to a 4 KiB budget, in four parts; the second level, 4 KiB, whole;
-    /// then the tail of five levels, 1,364 bytes, at once.
+    /// The first level goes in four parts: rows of 256 bytes, 16 to a 4 KiB budget.
+    ///
+    /// The second level, 4 KiB, goes whole. Then the tail of five levels, 1,364 bytes, goes at
+    /// once.
     #[test]
     fn parts_are_whole_rows_within_the_budget_and_a_mip_tail_at_once() {
         let rgba8 = TextureFormat::Rgba8Srgb;
@@ -800,8 +856,10 @@ mod tests {
         assert_eq!(whole[0].0.len(), 7);
     }
 
-    /// With a granularity of 8 rows, a part is 8 rows though the budget holds 3, and 16 where it
-    /// holds 19; the rows left at a level's bottom go however many they are.
+    /// With a granularity of 8 rows, a part is 8 rows when the budget holds 3, and 16 when it
+    /// holds 19.
+    ///
+    /// The rows left at a level's bottom go at any count.
     #[test]
     fn parts_rows_are_multiples_of_the_granularity_unless_they_reach_the_bottom() {
         let rgba8 = TextureFormat::Rgba8Unorm;
@@ -821,9 +879,11 @@ mod tests {
         assert_eq!(heights, [16, 16, 4]);
     }
 
-    /// BC7's rows are rows of blocks, 4 texels down, a part's extent reaching the level's bottom
-    /// inside a block. A 13x5 chain's first level, two block rows of 64 bytes, goes in one part
-    /// under a granularity of 2 blocks though the budget holds one row; its tail goes together.
+    /// BC7's rows are rows of blocks, 4 texels down.
+    ///
+    /// A part's extent can reach the level's bottom inside a block. A 13x5 chain's first level is
+    /// two block rows of 64 bytes. It goes in one part under a granularity of 2 blocks, though the
+    /// budget holds one row. Its tail goes together.
     #[test]
     fn bc7_parts_are_rows_of_blocks() {
         let bc7 = TextureFormat::Bc7Srgb;

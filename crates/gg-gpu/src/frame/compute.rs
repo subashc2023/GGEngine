@@ -1,9 +1,13 @@
-//! Passes that compute: dispatches of compute shaders that write the storage images a graph's pass
-//! declares and sample the images it samples.
+//! Passes that compute: dispatches of compute shaders.
 //!
-//! The SAFETY comments lean on what the parent module keeps, as pass.rs's do: commands record until
-//! the frame is submitted, `Frame::outside_pass` checks that no pass is open, and
-//! `Frame::open_pass` has placed the barriers that put each image a pass uses in its layout.
+//! The shaders write the storage images the graph's pass declares, and sample the images the pass
+//! samples.
+//!
+//! The SAFETY comments rely on what the parent module keeps, like pass.rs's comments do:
+//!
+//! - Commands record until the frame is submitted.
+//! - `Frame::outside_pass` checks that no pass is open.
+//! - `Frame::open_pass` has placed the barriers that put each image a pass uses in its layout.
 
 use std::ffi::CStr;
 use std::ops::Range;
@@ -18,8 +22,9 @@ use crate::ComputePipeline;
 use crate::bindless::PUSH_CONSTANTS;
 
 impl<'a> Frame<'a> {
-    /// Records `pass`, which must be the graph's next pass to record and compute. Its dispatches
-    /// end when it's dropped.
+    /// Records `pass`, which must be the graph's next pass to record and must compute.
+    ///
+    /// The pass's dispatches end when the returned `Compute` is dropped.
     ///
     /// # Panics
     ///
@@ -41,27 +46,31 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// Dispatching compute shaders in a frame's pass, which ends when it's dropped. A forgotten pass
-/// stays open, which the frame's next call catches.
+/// Dispatches of compute shaders in a frame's pass.
 ///
-/// Shaders read [`Upload`]s and the buffers the pass uses through addresses pushed as push
-/// constants, write storage images through their levels' slots and buffers through their
-/// addresses, and sample the bindless set's textures, among them the images the pass samples.
+/// The pass ends when this is dropped. A forgotten pass stays open, and the frame's next call
+/// catches it.
+///
+/// The shaders:
+///
+/// - Read [`Upload`]s and the buffers the pass uses, through addresses pushed as push constants.
+/// - Write storage images through their levels' slots, and buffers through their addresses.
+/// - Sample the bindless set's textures, among them the images the pass samples.
 pub struct Compute<'p, 'a> {
     frame: &'p mut Frame<'a>,
-    /// Its uses, in its graph's.
+    /// The pass's range in its graph's uses.
     uses: Range<usize>,
-    /// Its buffer uses, in its graph's.
+    /// The pass's range in its graph's buffer uses.
     buffer_uses: Range<usize>,
-    /// How many labels inside it are open, which its drop closes.
+    /// How many labels inside the pass are open. The drop closes them.
     labels: u32,
-    /// Whether a pipeline is set, which dispatches need.
+    /// Whether a pipeline is set. Dispatches need one.
     pipeline_set: bool,
 }
 
 impl<'a> Compute<'_, 'a> {
-    /// The bindless index shaders sample `image` through, during the pass alone. The pass must
-    /// sample it, as its graph declared.
+    /// The bindless index shaders sample `image` through, only during the pass. The pass must
+    /// sample `image`, as its graph declared.
     ///
     /// # Panics
     ///
@@ -75,17 +84,19 @@ impl<'a> Compute<'_, 'a> {
         self.frame.sampled_index(image)
     }
 
-    /// The index among the bindless set's storage images that shaders write and read level
-    /// `level` of `image` through, during the pass alone. The pass must write `image`, as its
-    /// graph declared.
+    /// The index of level `level` of `image` among the bindless set's storage images.
     ///
-    /// It is a `RWTexture2DArray` of the layers, a cube's six faces in Vulkan's order (+X, -X, +Y,
-    /// -Y, +Z, -Z), of 16-bit floats in RGBA, or of a 32-bit float for an image of scalars
-    /// ([`Graph::scalar`](crate::Graph::scalar)). A graph's own image has one layer and one level.
+    /// Shaders write and read that level through the index, only during the pass. The pass must
+    /// write `image`, as its graph declared.
+    ///
+    /// The storage image is a `RWTexture2DArray` of the layers. A cube's layers are its six faces
+    /// in Vulkan's order (+X, -X, +Y, -Y, +Z, -Z). Its texels are 16-bit floats in RGBA, or a
+    /// 32-bit float for an image of scalars ([`Graph::scalar`](crate::Graph::scalar)). A graph's
+    /// own image has one layer and one level.
     ///
     /// # Panics
     ///
-    /// If the pass doesn't write `image`, or it hasn't that level.
+    /// If the pass doesn't write `image`, or `image` has no such level.
     pub fn storage(&self, image: ImageId, level: u32) -> u32 {
         let written = [true, false].map(|kept| self.declared(image, Use::Storage { kept }));
         assert!(
@@ -118,8 +129,8 @@ impl<'a> Compute<'_, 'a> {
         self.frame.graph.uses[self.uses.clone()].contains(&(image, use_))
     }
 
-    /// The address shaders read or write `buffer` through, during the pass alone. The pass must
-    /// read or write it, as its graph declared.
+    /// The address shaders read or write `buffer` through, only during the pass. The pass must
+    /// read or write `buffer`, as its graph declared.
     ///
     /// # Panics
     ///
@@ -135,13 +146,14 @@ impl<'a> Compute<'_, 'a> {
         self.frame.buffer_parts(buffer).0
     }
 
-    /// As [`Frame::upload`].
+    /// Same as [`Frame::upload`].
     pub fn upload(&mut self, bytes: &[u8]) -> Result<Upload<'a>> {
         self.frame.upload(bytes)
     }
 
-    /// Opens a label `name` that captures show the dispatches after it under, until
-    /// [`Compute::end_label`] or the pass's end closes it.
+    /// Opens a label `name`, and captures show the dispatches after it under that label.
+    ///
+    /// The label stays open until [`Compute::end_label`] or the pass's end closes it.
     pub fn begin_label(&mut self, name: &CStr) {
         // SAFETY: the commands are recording.
         unsafe { self.frame.frames.device.begin_label(self.commands(), name) };
@@ -155,7 +167,7 @@ impl<'a> Compute<'_, 'a> {
     /// If none is open.
     pub fn end_label(&mut self) {
         assert!(self.labels > 0, "a pass closes only the labels it opened");
-        // SAFETY: the commands are recording, with a label of the pass's open.
+        // SAFETY: the commands are recording, and one of the pass's labels is open.
         unsafe { self.frame.frames.device.end_label(self.commands()) };
         self.labels -= 1;
     }

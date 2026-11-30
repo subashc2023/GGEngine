@@ -1,10 +1,12 @@
-//! Images that layers load as textures, and models' images. Each is read as far as its header
-//! (which gives its size) when added, and decoded later by the loader, off the main thread:
+//! Images that layers load as textures, and models' images.
+//!
+//! Each image is read as far as its header when added. The header gives its size. The loader
+//! decodes the image later, off the main thread:
 //!
 //! - PNGs and JPEGs decode to RGBA8.
 //! - Radiance `.hdr` files (high dynamic range, such as skies) decode to RGBA of 16-bit floats.
 //! - Models' BC7 DDS images, named by `MSFT_texture_dds`, have their blocks taken out.
-//! - A game's package holds BC7, BC5 and BC6H in KTX2, as the cooker compressed them; the blocks
+//! - A game's package holds BC7, BC5 and BC6H in KTX2, as the cooker compressed them. The blocks
 //!   come out of any supercompression.
 
 use std::io::Cursor;
@@ -24,12 +26,15 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::package::{Files, Kind};
 
-/// The most bytes an image's file may hold: above a texture-sized PNG or JPEG's need (8,192 pixels
-/// square of 16-bit RGBA, uncompressed, is 512 MiB).
+/// The most bytes an image's file may hold.
+///
+/// It is above what a texture-sized PNG or JPEG needs: 8,192 pixels square of 16-bit RGBA,
+/// uncompressed, is 512 MiB.
 pub(crate) const MAX_FILE: u64 = 1 << 30;
 
-/// An image's size in pixels and its pixels, as its format says: colors sRGB-encoded, alpha not
-/// multiplied in.
+/// An image's size in pixels and its pixels, laid out as its format says.
+///
+/// Colors are sRGB-encoded, and alpha is not multiplied in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
     pub size: [u32; 2],
@@ -37,8 +42,9 @@ pub struct Image {
     pub format: Format,
 }
 
-/// What an [`Image`]'s pixels are: decoded, or a file read as far as its header, for the loader to
-/// decode.
+/// What an [`Image`]'s pixels are.
+///
+/// They are either decoded, or a file read as far as its header for the loader to decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     /// Tightly packed RGBA8 rows, top row first, one level.
@@ -46,9 +52,10 @@ pub enum Format {
     /// Tightly packed rows of linear 16-bit-float RGBA, 8 bytes a pixel, top row first, one level,
     /// alpha 1. [`Texels::Hdr`] takes them.
     Rgba16f,
-    /// Blocks of 4 by 4 pixels, 16 bytes each, compressed as `compressed` says, as a game's package
-    /// holds a texture: the first level or, if `mipmapped`, the cooker's full chain.
-    /// [`Texels::Bc7`] takes them.
+    /// Blocks of 4 by 4 pixels, 16 bytes each, compressed as `compressed` says.
+    ///
+    /// They are laid out like a texture in a game's package: the first level or, if `mipmapped`,
+    /// the cooker's full chain. [`Texels::Bc7`] takes them.
     Bc {
         compressed: Compressed,
         mipmapped: bool,
@@ -59,25 +66,28 @@ pub enum Format {
     Jpeg,
     /// A Radiance HDR file (`.hdr`), header read.
     Hdr,
-    /// A KTX2 file as the cooker writes one, header and level lengths read: blocks compressed as
-    /// `compressed` says, the first level or, if `mipmapped`, the full chain, each level zstd if
-    /// `zstd`. Decodes to the levels' blocks.
+    /// A KTX2 file as the cooker writes one, with its header and level lengths read.
+    ///
+    /// Its blocks are compressed as `compressed` says. It holds the first level or, if
+    /// `mipmapped`, the full chain. Each level is zstd if `zstd`. It decodes to the levels' blocks.
     Ktx2 {
         compressed: Compressed,
         mipmapped: bool,
         zstd: bool,
     },
-    /// A model's `MSFT_texture_dds` DDS file, headers read: BC7 blocks, sRGB or values as
-    /// `compressed` says, the first level or, if `mipmapped`, the full chain. Decodes to the
-    /// levels' blocks as they are.
+    /// A model's `MSFT_texture_dds` DDS file, with its headers read.
+    ///
+    /// It holds BC7 blocks, sRGB or values as `compressed` says. It holds the first level or, if
+    /// `mipmapped`, the full chain. It decodes to the levels' blocks as they are.
     Dds {
         compressed: Compressed,
         mipmapped: bool,
     },
 }
 
-/// How an image's blocks are compressed: as the cooker compressed them, or as a model's DDS image
-/// holds them.
+/// How an image's blocks are compressed.
+///
+/// The cooker compressed them so, or a model's DDS image holds them so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compressed {
     /// BC7 of sRGB-encoded colors: textures, and models' base colors and emission.
@@ -86,15 +96,17 @@ pub enum Compressed {
     Bc7Unorm,
     /// BC5 of a normal map's X and Y.
     Bc5,
-    /// Unsigned BC6H of colors of high dynamic range, as skies are, one level.
+    /// Unsigned BC6H of high-dynamic-range colors, such as skies, one level.
     Bc6h,
 }
 
 impl Compressed {
     const ALL: [Self; 4] = [Self::Bc7Srgb, Self::Bc7Unorm, Self::Bc5, Self::Bc6h];
 
-    /// How the cooker compresses `texels`: colors as sRGB BC7, a surface map as BC7 of values, a
-    /// normal map as BC5, high-dynamic-range colors as BC6H.
+    /// How the cooker compresses `texels`.
+    ///
+    /// Colors become sRGB BC7, a surface map BC7 of values, a normal map BC5, and
+    /// high-dynamic-range colors BC6H.
     pub fn of(texels: Texels) -> Self {
         match texels {
             Texels::Map(Map::Surface)
@@ -114,9 +126,10 @@ impl Compressed {
         }
     }
 
-    /// Whether a model's image of `texels` may be compressed so in a game's package: as
-    /// [`of`](Self::of) says, or, for a normal map, BC7 of values (the cooker keeps a DDS image's
-    /// blocks).
+    /// Whether a model's image of `texels` may be compressed so in a game's package.
+    ///
+    /// It may be compressed as [`of`](Self::of) says. A normal map may also be BC7 of values,
+    /// because the cooker keeps a DDS image's blocks.
     pub(crate) fn holds(self, texels: Texels) -> bool {
         let normals = matches!(Compressed::of(texels), Self::Bc5);
         self == Self::of(texels) || (normals && self == Self::Bc7Unorm)
@@ -133,10 +146,13 @@ impl Compressed {
 }
 
 impl Image {
-    /// What a texture of it holds. RGBA8 or what decodes to it: `texels`, a [`Texels::Color`] or
-    /// [`Texels::Map`], with smaller levels made per frame. A Radiance HDR: high-dynamic-range
-    /// colors, one level. A compressed image: its cooked or stored levels, BC7 as colors or maps
-    /// per `texels`, sRGB or values alike (the blocks are the same).
+    /// What a texture of this image holds.
+    ///
+    /// - RGBA8, or what decodes to it: `texels`, a [`Texels::Color`] or [`Texels::Map`], with
+    ///   smaller levels made per frame.
+    /// - A Radiance HDR: high-dynamic-range colors, one level.
+    /// - A compressed image: its cooked or stored levels. BC7 is colors or maps per `texels`, sRGB
+    ///   or values alike, because the blocks are the same.
     pub(crate) fn texels(&self, texels: Texels) -> Texels {
         let (compressed, mipmapped) = match self.format {
             Format::Rgba8 | Format::Png | Format::Jpeg => return texels,
@@ -163,7 +179,7 @@ impl Image {
         };
         match (compressed, map) {
             (Compressed::Bc6h, _) => Texels::Bc6h,
-            // BC5 holds a normal map's X and Y alone.
+            // BC5 holds only a normal map's X and Y.
             (Compressed::Bc5, map) => Texels::CompressedMap {
                 map: map.unwrap_or(Map::Normal),
                 bc5: true,
@@ -187,8 +203,10 @@ impl Image {
         }
     }
 
-    /// Bytes its pixels take decoded: RGBA8 or 16-bit-float RGBA of its size, or each level's
-    /// blocks. Reading a model counts what it will hold.
+    /// Bytes its pixels take once decoded.
+    ///
+    /// That is RGBA8 or 16-bit-float RGBA of its size, or each level's blocks. Reading a model
+    /// counts what it will hold.
     pub(crate) fn decoded_len(&self) -> usize {
         let [width, height] = self.size.map(|side| side as usize);
         match self.format {
@@ -204,8 +222,11 @@ impl Image {
         }
     }
 
-    /// It decoded: a PNG or JPEG to RGBA8 (see [`read`]), a KTX2 or DDS file to its levels' blocks
-    /// (out of zstd where supercompressed); itself if already decoded. The error says what's wrong.
+    /// Decodes the image.
+    ///
+    /// A PNG or JPEG decodes to RGBA8 (see [`read`]). A KTX2 or DDS file decodes to its levels'
+    /// blocks, out of zstd where supercompressed. An image already decoded returns itself. The
+    /// error says what's wrong.
     ///
     /// Fails for a file whose pixels don't decode (cut short or corrupt past the header), or that
     /// decodes to another size than its header said.
@@ -218,7 +239,7 @@ impl Image {
             Format::Ktx2 { .. } => decode_ktx2_levels,
             Format::Dds { .. } => decode_dds,
         };
-        // As the header's read is, in `read` and `read_ktx2`.
+        // Catches a decoder's panic, like the header's read in `read` and `read_ktx2`.
         let decoded = panic::catch_unwind(|| decode(&self.pixels))
             .unwrap_or_else(|_| Err("its decoder panicked on it".to_owned()))?;
         if decoded.size != self.size {
@@ -237,13 +258,15 @@ fn blocks([width, height]: [u32; 2]) -> usize {
     (width.div_ceil(4) as usize) * (height.div_ceil(4) as usize) * 16
 }
 
-/// Reads texture `name`'s image at `path` from `files` as far as its header: a PNG, JPEG or
-/// Radiance HDR on disk ([`read`], [`read_hdr`]), or the cooker's texture in the game's package
-/// ([`read_ktx2`]). [`decode_texture`] decodes it.
+/// Reads texture `name`'s image at `path` from `files` as far as its header.
 ///
-/// Fails with `engine.bad_texture` if the file can't be read, isn't a regular file, or doesn't
-/// read as any of those; or if the package lacks it as a texture or holds one not written as the
-/// cooker writes colors.
+/// The image is a PNG, JPEG or Radiance HDR on disk ([`read`], [`read_hdr`]), or the cooker's
+/// texture in the game's package ([`read_ktx2`]). [`decode_texture`] decodes it.
+///
+/// Fails with `engine.bad_texture` if:
+///
+/// - the file can't be read, isn't a regular file, or doesn't read as any of those;
+/// - the package lacks it as a texture, or holds one not written as the cooker writes colors.
 pub(crate) fn load_image(name: &str, path: &Path, files: &Files) -> Result<Image> {
     let zone = gg_core::zone!();
     zone.text(path.display());
@@ -288,8 +311,9 @@ pub(crate) fn decode_texture(name: &str, path: &Path, image: Image) -> Result<Im
 
 /// Reads and decodes a texture as the cooker writes it, into a game's package or a model it cooked.
 ///
-/// It is KTX2 of what [`Compressed`] says, a 2D image of one level or the full chain [`mip_sizes`]
-/// gives, each level plain or zstd-supercompressed. The error says what's wrong with it.
+/// The texture is KTX2 of what [`Compressed`] says. It is a 2D image of one level or of the full
+/// chain [`mip_sizes`] gives. Each level is plain or zstd-supercompressed. The error says what's
+/// wrong with it.
 pub fn decode_ktx2(bytes: &[u8]) -> Result<Image, String> {
     read_ktx2(bytes.to_vec())?.decoded()
 }
@@ -299,8 +323,8 @@ pub fn decode_ktx2(bytes: &[u8]) -> Result<Image, String> {
 ///
 /// Fails before allocating for pixels if a side is 0 or over [`MAX_TEXTURE_SIZE`].
 pub(crate) fn read_ktx2(bytes: Vec<u8>) -> Result<Image, String> {
-    // ktx2 (0.5.0) checks a file's sections against its length, but panics on a data format
-    // descriptor giving a block's side as 256: the file's doing, as with zune-jpeg's panics below.
+    // ktx2 (0.5.0) panics on a data format descriptor giving a block's side as 256. It does check
+    // a file's sections against its length. The panic is the file's doing, like zune-jpeg's below.
     let reader = match panic::catch_unwind(|| ktx2::Reader::new(&bytes[..])) {
         Ok(Ok(reader)) => reader,
         Ok(Err(error)) => return Err(format!("it isn't KTX2: {error}")),
@@ -366,11 +390,11 @@ fn decode_ktx2_levels(bytes: &[u8]) -> Result<Image, String> {
     let reader = ktx2::Reader::new(bytes).map_err(|error| format!("it isn't KTX2: {error}"))?;
     let header = reader.header();
     let size = [header.pixel_width, header.pixel_height];
-    // What `read_ktx2` read it to hold.
+    // The compression `read_ktx2` read the file to hold.
     let compressed = (Compressed::ALL.into_iter())
         .find(|compressed| header.format == Some(compressed.ktx2()))
         .unwrap_or(Compressed::Bc7Srgb);
-    // One level or the full chain, as read; zstd is the only supercompression read accepts.
+    // One level or the full chain, as read. zstd is the only supercompression the read accepts.
     let (mipmapped, zstd) = (
         header.level_count > 1,
         header.supercompression_scheme.is_some(),
@@ -403,18 +427,22 @@ fn decode_ktx2_levels(bytes: &[u8]) -> Result<Image, String> {
     })
 }
 
-/// Where a BC7 DDS file's blocks start: past the magic `DDS `, the 124-byte header and the 20-byte
-/// DX10 header naming the DXGI format, which BC7 needs.
+/// Where a BC7 DDS file's blocks start.
+///
+/// They start past the magic `DDS `, the 124-byte header and the 20-byte DX10 header. BC7 needs
+/// the DX10 header because it names the DXGI format.
 const DDS_BLOCKS: usize = 148;
 
 pub(crate) fn is_dds(bytes: &[u8]) -> bool {
     bytes.starts_with(b"DDS ")
 }
 
-/// Reads a DDS file, as a model's `MSFT_texture_dds` image is, as far as its headers, keeping
-/// `bytes` for [`Image::decoded`]. It's a 2D BC7 image, sRGB or values per its DXGI format, the
-/// first level alone or the full chain [`mip_sizes`] gives, blocks filling the file to its end as
-/// Microsoft's "Programming Guide for DDS" lays them out. The error says what's wrong with it.
+/// Reads a DDS file as far as its headers, keeping `bytes` for [`Image::decoded`].
+///
+/// A model's `MSFT_texture_dds` image is such a file. It's a 2D BC7 image, sRGB or values per its
+/// DXGI format. It holds only the first level, or the full chain [`mip_sizes`] gives. Its blocks
+/// fill the file to its end, laid out as in Microsoft's "Programming Guide for DDS". The error
+/// says what's wrong with it.
 ///
 /// Fails before allocating for the pixels if a side is 0 or over [`MAX_TEXTURE_SIZE`], or the file
 /// is over [`MAX_FILE`] bytes.
@@ -433,7 +461,9 @@ pub(crate) fn read_dds(bytes: Vec<u8>) -> Result<Image, String> {
     })
 }
 
-/// A DDS file's size, compression and full-chain flag, from its headers; checks the blocks fill it.
+/// Reads a DDS file's size, compression and full-chain flag from its headers.
+///
+/// Also checks that the blocks fill the file.
 fn dds_header(bytes: &[u8]) -> Result<([u32; 2], Compressed, bool), String> {
     if !is_dds(bytes) || bytes.len() < DDS_BLOCKS {
         return Err(format!(
@@ -441,7 +471,7 @@ fn dds_header(bytes: &[u8]) -> Result<([u32; 2], Compressed, bool), String> {
         ));
     }
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
-    // The header's size and the pixel format's, fixed by the format.
+    // The sizes of the header and of the pixel format, which the format fixes.
     if word(4) != 124 || word(76) != 32 {
         return Err("its header isn't a DDS header".to_owned());
     }
@@ -464,7 +494,7 @@ fn dds_header(bytes: &[u8]) -> Result<([u32; 2], Compressed, bool), String> {
     }
     let size = [word(16), word(12)];
     check_size(size[0], size[1])?;
-    // DDSD_MIPMAPCOUNT: without it, or with a count of 0, it has one level.
+    // DDSD_MIPMAPCOUNT. Without it, or with a count of 0, the file has one level.
     let levels = if word(8) & 0x2_0000 != 0 {
         word(28).max(1)
     } else {
@@ -503,10 +533,11 @@ fn decode_dds(bytes: &[u8]) -> Result<Image, String> {
     })
 }
 
-/// Reads a PNG or JPEG as far as its header, keeping `bytes` for [`Image::decoded`] to decode to
-/// RGBA8. The first bytes tell them apart, whatever the file's name or a model says. Color
-/// profiles and gamma are ignored, as glTF requires: colors are sRGB-encoded. The error says
-/// what's wrong with the image.
+/// Reads a PNG or JPEG as far as its header, keeping `bytes` for [`Image::decoded`].
+///
+/// [`Image::decoded`] decodes it to RGBA8. The first bytes tell PNG and JPEG apart, at any file
+/// name and whatever a model says. Color profiles and gamma are ignored, as glTF requires:
+/// colors are sRGB-encoded. The error says what's wrong with the image.
 ///
 /// Fails before decoding if a side is 0 or over [`MAX_TEXTURE_SIZE`], the file is over
 /// [`MAX_FILE`] bytes, or a JPEG ends before its end-of-image marker. What's past the header, such
@@ -524,8 +555,9 @@ pub(crate) fn read(bytes: Vec<u8>) -> Result<Image, String> {
             Err("it starts with neither a PNG's signature nor a JPEG's".to_owned())
         }
     };
-    // zune-jpeg can panic on a malformed file (its README allows it), png only by a bug; either
-    // way the file's doing, so it fails like an undecodable image. gg-core's panic hook logs it.
+    // zune-jpeg can panic on a malformed file, which its README allows. png panics only by a bug.
+    // Either way the panic is the file's doing, so the file fails like an undecodable image.
+    // gg-core's panic hook logs the panic.
     let (size, format) = panic::catch_unwind(AssertUnwindSafe(read))
         .unwrap_or_else(|_| Err("its decoder panicked on it".to_owned()))?;
     Ok(Image {
@@ -540,15 +572,18 @@ fn is_hdr(bytes: &[u8]) -> bool {
     bytes.starts_with(b"#?RADIANCE") || bytes.starts_with(b"#?RGBE")
 }
 
-/// A Radiance HDR decoder, read to the header: strict, except for the older signature, which only
-/// a decoder that takes the signature as a comment reads.
+/// A Radiance HDR decoder, read to the header.
+///
+/// It is strict, except for the older signature. Only a decoder that treats the signature as a
+/// comment reads the older one.
 fn hdr_decoder(bytes: &[u8]) -> Result<HdrDecoder<Cursor<&[u8]>>, String> {
     let strict = bytes.starts_with(b"#?RADIANCE");
     HdrDecoder::with_strictness(Cursor::new(bytes), strict).map_err(|error| error.to_string())
 }
 
-/// Reads a Radiance HDR as far as its header, keeping `bytes` for [`Image::decoded`] to decode to
-/// 16-bit-float RGBA. The error says what's wrong with it.
+/// Reads a Radiance HDR as far as its header, keeping `bytes` for [`Image::decoded`].
+///
+/// [`Image::decoded`] decodes it to 16-bit-float RGBA. The error says what's wrong with it.
 ///
 /// Fails before decoding if a side is 0 or over [`MAX_TEXTURE_SIZE`], or the file is over
 /// [`MAX_FILE`] bytes. What's past the header fails only as it decodes.
@@ -556,7 +591,7 @@ pub(crate) fn read_hdr(bytes: Vec<u8>) -> Result<Image, String> {
     if bytes.len() as u64 > MAX_FILE {
         return Err(format!("it's more than {} MiB", MAX_FILE >> 20));
     }
-    // Panics only by a bug; still the file's doing, as for a PNG.
+    // The decoder panics only by a bug. The panic is still the file's doing, like a PNG's.
     let size = panic::catch_unwind(|| {
         let (width, height) = hdr_decoder(&bytes)?.dimensions();
         check_size(width, height).map(|()| [width, height])
@@ -569,15 +604,16 @@ pub(crate) fn read_hdr(bytes: Vec<u8>) -> Result<Image, String> {
     })
 }
 
-/// Decodes a [`read_hdr`] Radiance HDR to linear 16-bit-float RGBA, alpha 1: each RGBE texel (run-
-/// length encoded or flat) to its color, clamped to 65,504, the most a 16-bit float holds short of
-/// infinity (a sky's sun disk can exceed it).
+/// Decodes a [`read_hdr`] Radiance HDR to linear 16-bit-float RGBA, alpha 1.
+///
+/// Each RGBE texel, run-length encoded or flat, decodes to its color. The color is clamped to
+/// 65,504, the most a 16-bit float holds short of infinity. A sky's sun disk can exceed it.
 fn decode_hdr(bytes: &[u8]) -> Result<Image, String> {
     let decoder = hdr_decoder(bytes)?;
     let (width, height) = decoder.dimensions();
     check_size(width, height)?;
-    // Three 4-byte floats a texel become four 2-byte ones in place, front to back; each texel is
-    // read before it's written over.
+    // Each texel's three 4-byte floats become four 2-byte ones in place, front to back. Each texel
+    // is read before it's written over.
     let count = width as usize * height as usize;
     let mut pixels = vec![0; count * 12];
     (decoder.read_image(&mut pixels)).map_err(|error| error.to_string())?;
@@ -621,7 +657,7 @@ fn png_decoder(bytes: &[u8]) -> png::Decoder<Cursor<&[u8]>> {
     decoder
 }
 
-/// Reads a PNG's chunks up to the first compressed rows, which hold the pixels: its size.
+/// Reads a PNG's size from its chunks up to the first compressed rows, which hold the pixels.
 fn read_png(bytes: &[u8]) -> Result<[u32; 2], String> {
     let png = |error: png::DecodingError| error.to_string();
     let mut decoder = png_decoder(bytes);
@@ -632,8 +668,10 @@ fn read_png(bytes: &[u8]) -> Result<[u32; 2], String> {
     Ok(size)
 }
 
-/// Decodes a PNG of any color type and bit depth to RGBA8: gray to equal red, green and blue,
-/// palettes to colors, 16-bit samples to their high bytes, missing alpha to opaque.
+/// Decodes a PNG of any color type and bit depth to RGBA8.
+///
+/// Gray becomes equal red, green and blue, palettes become colors, 16-bit samples become their
+/// high bytes, and missing alpha becomes opaque.
 pub(crate) fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     let png = |error: png::DecodingError| error.to_string();
     let mut decoder = png_decoder(bytes);
@@ -664,8 +702,10 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     })
 }
 
-/// A JPEG decoder to `colorspace`. It refuses a JPEG larger than a texture at the header, before
-/// allocating, and fails on a cut or corrupt scan rather than ending it in gray.
+/// A JPEG decoder to `colorspace`.
+///
+/// It refuses a JPEG larger than a texture at the header, before allocating. It fails on a cut or
+/// corrupt scan instead of ending the scan in gray.
 fn jpeg_decoder(bytes: &[u8], colorspace: ColorSpace) -> JpegDecoder<ZCursor<&[u8]>> {
     let options = DecoderOptions::default()
         .jpeg_set_out_colorspace(colorspace)
@@ -675,14 +715,14 @@ fn jpeg_decoder(bytes: &[u8], colorspace: ColorSpace) -> JpegDecoder<ZCursor<&[u
     JpegDecoder::new_with_options(ZCursor::new(bytes), options)
 }
 
-/// Reads a JPEG's headers and walks it to its end: its size.
+/// Reads a JPEG's size from its headers, and walks the JPEG to its end.
 fn read_jpeg(bytes: &[u8]) -> Result<[u32; 2], String> {
     let mut jpeg = jpeg_decoder(bytes, ColorSpace::RGBA);
     jpeg.decode_headers()
         .map_err(|error: DecodeErrors| error.to_string())?;
-    // Strict mode can miss a sequential scan cut in its last MCU row: the zeros zune-jpeg reads
-    // past the end finish its blocks. A file ending in an end-of-image marker wasn't cut in a scan
-    // (scan data holds none); any other is walked to its marker, if it has one.
+    // Strict mode can miss a sequential scan cut in its last MCU row, because the zeros zune-jpeg
+    // reads past the end finish its blocks. A file ending in an end-of-image marker wasn't cut in a
+    // scan, because scan data holds none. Any other file is walked to its marker, if it has one.
     if !bytes.ends_with(&[0xff, 0xd9]) && !reaches_its_end(bytes) {
         return Err("it ends before its end-of-image marker".to_owned());
     }
@@ -692,17 +732,22 @@ fn read_jpeg(bytes: &[u8]) -> Result<[u32; 2], String> {
     Ok([info.width.into(), info.height.into()])
 }
 
-/// Decodes a [`read_jpeg`] JPEG (Huffman-coded, 8-bit, sequential or progressive) to RGBA8: gray
-/// to equal red, green and blue; YCbCr, CMYK and YCCK converted, CMYK as Adobe stores it,
-/// inverted; RGB as is; alpha opaque.
+/// Decodes a [`read_jpeg`] JPEG to RGBA8.
+///
+/// The JPEG is Huffman-coded, 8-bit, sequential or progressive.
+///
+/// - Gray becomes equal red, green and blue.
+/// - YCbCr, CMYK and YCCK are converted. CMYK is read as Adobe stores it, inverted.
+/// - RGB stays as is.
+/// - Alpha is opaque.
 fn decode_jpeg(bytes: &[u8]) -> Result<Image, String> {
     let jpeg_error = |error: DecodeErrors| error.to_string();
     let mut jpeg = jpeg_decoder(bytes, ColorSpace::RGBA);
     jpeg.decode_headers().map_err(jpeg_error)?;
     // zune-jpeg (0.5.15) makes RGB rightly from every color space, but RGBA only from gray and
-    // YCbCr (it scrambles CMYK and YCCK, refuses RGB), and picks its conversion when it reads the
-    // headers. So the rest decode afresh to RGB, given alpha below. Its 0.5.16 release candidates
-    // fix RGBA for CMYK and YCCK, not RGB.
+    // YCbCr. It scrambles CMYK and YCCK, and refuses RGB. It picks its conversion when it reads
+    // the headers. So the other color spaces decode afresh to RGB, and get alpha below. Its 0.5.16
+    // release candidates fix RGBA for CMYK and YCCK, not for RGB.
     let rgb = !matches!(
         jpeg.input_colorspace(),
         Some(ColorSpace::Luma | ColorSpace::YCbCr)
@@ -715,9 +760,10 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, String> {
         unreachable!("a JPEG that decodes has had its header read");
     };
     // zune-jpeg settles some color spaces only while decoding, such as RGB from an Adobe marker's
-    // three-component CMYK. Strict mode refuses fewer components than the settled space takes,
-    // but takes too few for YCCK as YCbCr, rightly for three. Fewer than that, or more than the
-    // space takes (four that a later Adobe marker calls YCbCr), decode to wrong pixels.
+    // three-component CMYK. Strict mode refuses fewer components than the settled space takes.
+    // It treats too few for YCCK as YCbCr, which is right for three. Fewer than that decode to
+    // wrong pixels. So do more than the space takes, such as four that a later Adobe marker calls
+    // YCbCr.
     if colorspace.num_components() != usize::from(info.components) {
         return Err(format!(
             "its {} components don't make the gray, YCbCr, RGB, CMYK or YCCK that its markers say \
@@ -739,11 +785,14 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, String> {
     })
 }
 
-/// Whether a JPEG's segments (each as long as it says) and scan data (no markers but restarts)
-/// run from the start to the end-of-image marker, which a cut file has lost. What follows that
-/// marker, such as a motion photo's video, isn't read.
+/// Whether a JPEG runs from its start to its end-of-image marker.
+///
+/// The walk steps over segments, each as long as it says, and scan data, which holds no markers
+/// except restarts. A cut file has lost the end-of-image marker. What follows that marker, such as
+/// a motion photo's video, isn't read.
 fn reaches_its_end(bytes: &[u8]) -> bool {
-    // A marker, not a scan's 0xff, which has a 0 stuffed after it, a restart or a fill byte.
+    // A marker, not a scan's 0xff. A scan's 0xff is followed by a stuffed 0, a restart or a fill
+    // byte.
     let marker = |pair: &[u8]| pair[0] == 0xff && !matches!(pair[1], 0 | 0xd0..=0xd7 | 0xff);
     // Past the start-of-image marker.
     let mut at = 2;
@@ -852,12 +901,14 @@ pub(crate) mod tests {
         file
     }
 
-    /// A cooked texture reads as its levels' blocks: sRGB colors as BC7; a model's maps as BC7 of
-    /// values, a normal map as BC5, taken by a texture of maps as the kind it holds.
+    /// A cooked texture reads as its levels' blocks.
+    ///
+    /// sRGB colors read as BC7. A model's maps read as BC7 of values, and a normal map as BC5. A
+    /// texture of maps treats them as the kind it holds.
     #[test]
     fn a_cooked_texture_reads_as_its_levels_blocks() {
         const BC7_SRGB_BLOCK: ktx2::Format = ktx2::Format::BC7_SRGB_BLOCK;
-        // 5x5 texels are 2x2 blocks; the chain's 2x2 and 1x1 levels a block each.
+        // 5x5 texels are 2x2 blocks. The chain's 2x2 and 1x1 levels are a block each.
         let blocks = |count: usize, byte: u8| vec![byte; count * 16];
         let one = ktx2(BC7_SRGB_BLOCK, [5, 5], &[blocks(4, 1)], true);
         let image = decode_ktx2(&one).expect("a level");
@@ -911,8 +962,9 @@ pub(crate) mod tests {
         assert!(!Compressed::Bc5.holds(Texels::Map(Map::Surface)));
     }
 
-    /// A BC7 DDS file of DXGI `format` (98 values, 99 sRGB), laid out as Microsoft's guide and
-    /// etcpak, which made the Bistro's, do.
+    /// A BC7 DDS file of DXGI `format` (98 values, 99 sRGB).
+    ///
+    /// It is laid out like Microsoft's guide and etcpak lay one out. etcpak made the Bistro's.
     pub(crate) fn dds(format: u32, size: [u32; 2], levels: &[Vec<u8>]) -> Vec<u8> {
         let mut bytes = b"DDS ".to_vec();
         let mut words = [0u32; 31];
@@ -922,8 +974,8 @@ pub(crate) mod tests {
         [words[2], words[3]] = [size[1], size[0]];
         words[4] = levels[0].len() as u32;
         words[6] = levels.len() as u32;
-        // The pixel format's size, DDPF_FOURCC, its four characters; DDSCAPS_TEXTURE, MIPMAP and
-        // COMPLEX.
+        // The pixel format's size, DDPF_FOURCC and its four characters. Then DDSCAPS_TEXTURE,
+        // MIPMAP and COMPLEX.
         words[18] = 32;
         words[19] = 0x4;
         words[20] = u32::from_le_bytes(*b"DX10");
@@ -937,8 +989,9 @@ pub(crate) mod tests {
         bytes
     }
 
-    /// A BC7 DDS reads as far as its headers and decodes to its levels' blocks, as colors or a map
-    /// per what samples it, sRGB or values alike.
+    /// A BC7 DDS reads as far as its headers and decodes to its levels' blocks.
+    ///
+    /// The blocks are colors or a map per what samples them, sRGB or values alike.
     #[test]
     fn a_dds_of_bc7_decodes_to_its_levels_blocks() {
         let blocks = |count: usize, byte: u8| vec![byte; count * 16];
@@ -981,8 +1034,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A DDS that isn't one 2D BC7 image of one level or the full chain, blocks filling the file,
-    /// is refused, saying why.
+    /// A DDS is refused, saying why, unless it is one 2D BC7 image of one level or the full chain,
+    /// with blocks filling the file.
     #[test]
     fn a_dds_that_isnt_one_of_bc7_is_refused() {
         let blocks = |count: usize| vec![0; count * 16];
@@ -1024,8 +1077,8 @@ pub(crate) mod tests {
         // A level whose index says it decompresses to its blocks, though it decompresses to fewer.
         let level = ktx2::Header::LENGTH;
         short[level + 16..level + 24].copy_from_slice(&64u64.to_le_bytes());
-        // The data format descriptor's first block side, past its length, block header, color
-        // model, primaries, transfer and flags, set to 256 texels.
+        // Sets the data format descriptor's first block side to 256 texels. The side lies past
+        // the descriptor's length, block header, color model, primaries, transfer and flags.
         let mut side = ktx2(BC7_SRGB_BLOCK, [4, 4], &[blocks(1)], false);
         side[level + ktx2::LevelIndex::LENGTH + 16] = 0xff;
         let cases = [
@@ -1059,10 +1112,11 @@ pub(crate) mod tests {
         assert!(refused.contains("panicked"), "{refused}");
     }
 
-    /// A header reads apart from the pixels, kept as the file's bytes: size, texture contents and
-    /// decoded length are known at once; it decodes later, as the loader does. A PNG or KTX2 cut
-    /// short or corrupt past the header reads and fails on decode; a cut JPEG fails on read, when
-    /// walked to its end.
+    /// A header reads apart from the pixels, which are kept as the file's bytes.
+    ///
+    /// Size, texture contents and decoded length are known at once. The image decodes later, like
+    /// the loader decodes it. A PNG or KTX2 cut short or corrupt past the header reads, then fails
+    /// on decode. A cut JPEG fails on read, when it is walked to its end.
     #[test]
     fn an_images_header_reads_apart_from_its_pixels() {
         let rgb = &[10, 20, 30, 40, 50, 60];
@@ -1087,7 +1141,7 @@ pub(crate) mod tests {
         let cut = read(jpeg[..jpeg.len() - 20].to_vec());
         assert!(cut.expect_err("cut short").contains("end-of-image"));
 
-        // 5x5 texels are 2x2 blocks; the chain's 2x2 and 1x1 levels a block each.
+        // 5x5 texels are 2x2 blocks. The chain's 2x2 and 1x1 levels are a block each.
         const BC7_SRGB_BLOCK: ktx2::Format = ktx2::Format::BC7_SRGB_BLOCK;
         let levels = [vec![1; 64], vec![2; 16], vec![3; 16]];
         let file = ktx2(BC7_SRGB_BLOCK, [5, 5], &levels, true);
@@ -1119,10 +1173,11 @@ pub(crate) mod tests {
         assert!(short.decoded().is_err(), "its level decompressed short");
     }
 
-    /// A Radiance HDR of either signature reads to its header and decodes to 16-bit-float RGBA,
-    /// alpha 1, each texel its RGBE's color clamped to the most a 16-bit float holds. A texture of
-    /// it holds high-dynamic-range colors however it's added. Cut short, it fails on decode; too
-    /// large, on read.
+    /// A Radiance HDR of either signature reads to its header and decodes to 16-bit-float RGBA.
+    ///
+    /// Alpha is 1. Each texel is its RGBE's color, clamped to the most a 16-bit float holds. A
+    /// texture of it holds high-dynamic-range colors however it's added. A cut file fails on
+    /// decode. A file too large fails on read.
     #[test]
     fn a_radiance_hdr_decodes_to_16_bit_floats() {
         // 1, 0.5 and 0.25; 200, 100 and 50; and 255 times 2^14, then none.
@@ -1170,7 +1225,7 @@ pub(crate) mod tests {
                 [100, 100, 100, 7, 200, 200, 200, 250],
             ),
             (
-                // The first color transparent; the second, with no alpha entry, opaque.
+                // The first color is transparent. The second has no alpha entry, so it's opaque.
                 "a palette with alpha",
                 png(
                     Indexed,
@@ -1228,8 +1283,9 @@ pub(crate) mod tests {
         assert_eq!(shown.matches("(os error").count(), 1, "{shown}");
     }
 
-    /// A 16x16 baseline JPEG from Windows' encoder at quality 100, quadrants of `QUADRANTS`' colors
-    /// (top left, top right, bottom left, bottom right).
+    /// A 16x16 baseline JPEG from Windows' encoder at quality 100.
+    ///
+    /// Its quadrants have `QUADRANTS`' colors: top left, top right, bottom left, bottom right.
     fn jpeg() -> Vec<u8> {
         let base64 = concat!(
             "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
@@ -1249,8 +1305,10 @@ pub(crate) mod tests {
 
     const QUADRANTS: [[u8; 3]; 4] = [[200, 40, 40], [40, 160, 60], [50, 70, 190], [230, 210, 80]];
 
-    /// A 16x16 baseline CMYK JPEG, inverted as Adobe stores it, from libjpeg-turbo via Pillow at
-    /// quality 100: `QUADRANTS`' colors as ink, black ink 0, 20, 40 and 60%, making `INKED`.
+    /// A 16x16 baseline CMYK JPEG, inverted as Adobe stores it.
+    ///
+    /// It comes from libjpeg-turbo via Pillow at quality 100. It holds `QUADRANTS`' colors as ink,
+    /// with black ink at 0, 20, 40 and 60%, making `INKED`.
     fn cmyk() -> Vec<u8> {
         let base64 = concat!(
             "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
@@ -1260,8 +1318,9 @@ pub(crate) mod tests {
         crate::gltf::base64(base64).expect("base64")
     }
 
-    /// The image `cmyk` holds, from Windows' encoder at quality 100: YCCK, cyan, magenta and yellow
-    /// as subsampled YCbCr beside black.
+    /// The image `cmyk` holds, as YCCK from Windows' encoder at quality 100.
+    ///
+    /// Cyan, magenta and yellow are subsampled YCbCr beside black.
     fn ycck() -> Vec<u8> {
         let base64 = concat!(
             "/9j/7gAOQWRvYmUAZAAAAAAC/9sAQwABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
@@ -1294,9 +1353,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_jpeg_decodes_to_rgba8() {
-        // The JPEG; with components named R, G and B (as some encoders name RGB ones), so its YCbCr
-        // decodes as RGB; with an Adobe marker of transform 0, which says the same; and followed
-        // by what looks like a scan header, as a motion photo's video can.
+        // Four variants of the JPEG. One is as is. One has components named R, G and B, like some
+        // encoders name RGB ones, so its YCbCr decodes as RGB. One has an Adobe marker of transform
+        // 0, which says the same. One is followed by what looks like a scan header, like a motion
+        // photo's video can be.
         let jpeg = jpeg();
         let followed = [&jpeg[..], b"\xff\xda"].concat();
         let mut rgb = jpeg.clone();
@@ -1320,7 +1380,7 @@ pub(crate) mod tests {
         ] {
             let image = decode(&file).expect(kind);
             assert_eq!(image.size, [16, 16], "{kind}");
-            // JPEG loses a little: each quadrant, but for blurred edge pixels, is within 2 of its
+            // JPEG loses a little. Each quadrant, except blurred edge pixels, is within 2 of its
             // color, and opaque.
             for (quadrant, color) in colors.iter().enumerate() {
                 let corner = [quadrant % 2 * 8, quadrant / 2 * 8];
@@ -1338,9 +1398,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_jpeg_whose_components_make_no_color_space_is_refused() {
-        // `cmyk` cut to two components, too few for CMYK, which zune-jpeg refuses; and `cmyk` with
-        // its Adobe marker moved after the frame header, saying YCbCr, which zune-jpeg then decodes
-        // its four components as.
+        // Two variants of `cmyk`. One is cut to two components, too few for CMYK, so zune-jpeg
+        // refuses it. The other has its Adobe marker moved after the frame header, saying YCbCr,
+        // so zune-jpeg decodes its four components as YCbCr.
         let cmyk = cmyk();
         let mut two = cmyk.clone();
         let frame = (two.windows(2).position(|marker| marker == [0xff, 0xc0]))
@@ -1351,7 +1411,7 @@ pub(crate) mod tests {
             (two.windows(2).position(|marker| marker == [0xff, 0xda])).expect("a scan header");
         (two[scan + 3], two[scan + 4]) = (6 + 2 * 2, 2);
         two.drain(scan + 9..scan + 13);
-        // The Adobe marker is first; its last byte, the transform, names the components. The frame
+        // The Adobe marker is first. Its last byte, the transform, names the components. The frame
         // header ends where the Huffman tables start.
         let tables =
             (cmyk.windows(2).position(|marker| marker == [0xff, 0xc4])).expect("Huffman tables");
@@ -1368,8 +1428,8 @@ pub(crate) mod tests {
 
     #[test]
     fn an_image_too_large_for_a_texture_is_refused_from_its_header() {
-        // A PNG 9000 across, which would decode; and the JPEG with its header changed to say so,
-        // which zune-jpeg refuses on reading.
+        // A PNG 9000 across, which would decode. And the JPEG with its header changed to say 9000
+        // across, which zune-jpeg refuses on reading.
         use png::{BitDepth, ColorType};
         let png = png(ColorType::Grayscale, BitDepth::One, 9000, &[0; 1125], None);
         let mut jpeg = jpeg();
@@ -1402,8 +1462,8 @@ pub(crate) mod tests {
             ("a PNG cut short", &png[..png.len() - 20]),
             ("a JPEG's signature cut short", &jpeg[..2]),
             ("a JPEG cut short", &jpeg[..300]),
-            // `cmyk` cut in the first of two MCU rows, which zune-jpeg sees when the second starts;
-            // and `jpeg` in its only row, which only the lost end shows.
+            // `cmyk` cut in the first of two MCU rows, which zune-jpeg sees when the second starts.
+            // And `jpeg` cut in its only row, which only the lost end shows.
             ("a JPEG's scan cut short", &cmyk[..cmyk.len() - 20]),
             ("a JPEG's last row cut short", &jpeg[..jpeg.len() - 20]),
         ];

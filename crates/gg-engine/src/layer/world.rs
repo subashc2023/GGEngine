@@ -25,19 +25,27 @@ use crate::{App, MeshDraw, Transform};
 use crate::{Entity, World};
 
 impl Context {
-    /// The world, as the frame's ticks left it. After the layers' updates each frame, the engine
-    /// draws what has a [`Transform`] and a [`Sprite`], [`Circle`], [`Text`](crate::Text) or
-    /// [`MeshDraw`], after what the layers drew. Opaque-shader meshes come first, whatever their
-    /// z's, by shader, then mesh. The rest go back to front by z; at one z, sprites, circles,
-    /// then text, under meshes, each in ID order, children where their parents carry them. Each
-    /// is drawn on its way from where the latest tick started it to where the tick left it, so up
-    /// to a tick behind the world here.
+    /// The world, as the frame's ticks left it.
+    ///
+    /// After the layers' updates each frame, the engine draws what has a [`Transform`] and a
+    /// [`Sprite`], [`Circle`], [`Text`](crate::Text) or [`MeshDraw`]. It draws them after what the
+    /// layers drew, in this order:
+    ///
+    /// - Opaque-shader meshes come first at any z, sorted by shader, then mesh.
+    /// - The rest go back to front by z.
+    /// - At one z, sprites come first, then circles, then text, all under meshes. Each kind goes in
+    ///   ID order, with children where their parents carry them.
+    ///
+    /// Each item is drawn on its way from where the latest tick started it to where the tick left
+    /// it. So the drawing is up to a tick behind the world here.
     pub fn world(&self) -> &World {
         &self.world
     }
 
-    /// The world, to change as a layer attaches or detaches. Otherwise it changes only at ticks
-    /// ([`Layer::tick`] is given it) and this panics: a layer queues a command for its next tick.
+    /// The world, to change as a layer attaches or detaches.
+    ///
+    /// Otherwise the world changes only at ticks ([`Layer::tick`] is given it), and this panics. A
+    /// layer queues a command for its next tick instead.
     pub fn world_mut(&mut self) -> &mut World {
         assert!(
             !self.attached,
@@ -47,38 +55,39 @@ impl Context {
         &mut self.world
     }
 
-    /// Loads the scene file at `path` into the world as the layer attaches
-    /// ([`World::load_scene`] of what [`read_scene`](crate::ecs::read_scene) reads), and returns
-    /// its roots. It first loads each texture, model, font and prefab the scene names, by ID or
-    /// path from the asset root, that no layer has added ([`add_texture`](Self::add_texture),
-    /// [`add_model`](Self::add_model), [`add_font`](Self::add_font),
-    /// [`add_prefab`](Self::add_prefab)).
+    /// Loads the scene file at `path` into the world as the layer attaches, and returns its roots.
+    ///
+    /// It is [`World::load_scene`] of what [`read_scene`](crate::ecs::read_scene) reads. It first
+    /// loads each texture, model, font and prefab the scene names that no layer has added
+    /// ([`add_texture`](Self::add_texture), [`add_model`](Self::add_model),
+    /// [`add_font`](Self::add_font), [`add_prefab`](Self::add_prefab)). The scene names them by ID
+    /// or by path from the asset root.
     ///
     /// A development build watches the file. A save while the game runs applies between ticks as
-    /// operations taking the world's entities from what the file held to what it holds, keeping
-    /// what the file doesn't change. The edit's author is the file's path from the app's root,
-    /// such as `scenes/level.ron`; the tool API's `undo` takes it back. A run restored from a
-    /// snapshot watches the files its run had loaded.
+    /// operations. The operations take the world's entities from what the file held to what it
+    /// holds, and keep what the file doesn't change. The edit's author is the file's path from the
+    /// app's root, such as `scenes/level.ron`. The tool API's `undo` takes the edit back. A run
+    /// restored from a snapshot watches the files its run had loaded.
     ///
     /// Logs `scene.loaded`, with the roots made and the time taken.
     ///
-    /// Fails as `read_scene` and `load_scene` do, the path beginning the message. An asset that
-    /// can't be loaded gives `asset.no_texture`, `asset.no_model`, `asset.no_font` or
-    /// `asset.no_prefab`, with why. In a replay or a lockstep joiner, which goes as another run
-    /// went, such an asset stands in, warning `asset.stand_in`.
+    /// Fails like `read_scene` and `load_scene`, with the path beginning the message. An asset
+    /// that can't be loaded gives `asset.no_texture`, `asset.no_model`, `asset.no_font` or
+    /// `asset.no_prefab`, with why. A replay or a lockstep joiner goes as another run went, so
+    /// there such an asset stands in, warning `asset.stand_in`.
     ///
     /// # Panics
     ///
     /// Outside the layers' attach and detach, as [`world_mut`](Self::world_mut) does.
     pub fn load_scene_file(&mut self, path: impl AsRef<Path>) -> Result<Vec<Entity>> {
         let started = Instant::now();
-        // `ping` says so, so `gg run` gives the load longer than a hang.
+        // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
         let path = path.as_ref();
         let text = crate::ecs::read_scene_from(path, &self.files)?;
         let mut loaded = self.world_mut().load_scene(&text);
-        // Seldom: a scene that names what's loaded is read once.
+        // This is seldom: a scene that names only what's loaded is read once.
         if loaded.as_ref().is_err_and(|error| {
             matches!(
                 error.code(),
@@ -98,7 +107,7 @@ impl Context {
             self.scenes.open.author = Some(author.clone());
         }
         let file = SceneFile::new(path.to_owned(), author, text);
-        // For the scene changes to come, which may name it.
+        // Cached for the scene changes to come, which may name the file.
         self.scenes.cache(file.clone());
         self.scenes.loaded(file);
         info!(
@@ -111,14 +120,16 @@ impl Context {
         Ok(roots)
     }
 
-    /// Loads the project's start scene as the layer attaches
-    /// ([`load_scene_file`](Self::load_scene_file)) and returns its roots. It's the open scene,
-    /// which the tool API's `scene` saves, empties and replaces. It owns the entities its file
-    /// holds and those clients' edits make into it, never those the game's code makes. Its edits'
-    /// author is its path from the asset root, such as `scenes/arena.ron`.
+    /// Loads the project's start scene as the layer attaches, and returns its roots.
+    ///
+    /// It loads with [`load_scene_file`](Self::load_scene_file). The start scene is the open
+    /// scene, which the tool API's `scene` saves, empties and replaces. The open scene owns the
+    /// entities its file holds and those that clients' edits make into it. It never owns those the
+    /// game's code makes. Its edits' author is its path from the asset root, such as
+    /// `scenes/arena.ron`.
     ///
     /// Fails with `engine.no_project` for a game that isn't a project's
-    /// ([`App::project`](crate::App::project)), and as `load_scene_file` does.
+    /// ([`App::project`](crate::App::project)), and like `load_scene_file`.
     ///
     /// # Panics
     ///
@@ -132,10 +143,11 @@ impl Context {
         self.load_scene_file(start)
     }
 
-    /// Drops the scene a layer asked for outside a tick ([`World::change_scene`] in its `update`,
-    /// `event` or `attach`), warning `scene.not_in_tick`. It runs as each tick starts, before the
-    /// layers' ticks, so only what a tick asks for goes in, as a recording and the other lockstep
-    /// peer have it.
+    /// Drops the scene a layer asked for outside a tick, warning `scene.not_in_tick`.
+    ///
+    /// Such a request is [`World::change_scene`] in a layer's `update`, `event` or `attach`. This
+    /// runs as each tick starts, before the layers' ticks. So only what a tick asks for goes in,
+    /// matching what a recording and the other lockstep peer have.
     pub(crate) fn drop_untimely_scene(&mut self) {
         if let Some(scene) = self.world.take_asked_scene() {
             warn!(
@@ -147,12 +159,16 @@ impl Context {
         }
     }
 
-    /// If the world's last tick asked for a scene ([`World::change_scene`]), puts it in place of
-    /// the world's entities ([`change_scene`](Self::change_scene)), as each layer's tick returns,
-    /// in a rollback or a SyncTest too. Logs `scene.entered` at the debug level. On an error the
-    /// world stays as it was and notes it for [`confirm_scene`](Self::confirm_scene) to log once
-    /// the tick is final: a tick that may run again would log it twice, and one that never does
-    /// would log a refusal that didn't happen.
+    /// Puts the scene the world's last tick asked for in place of the world's entities.
+    ///
+    /// The tick asks with [`World::change_scene`], and this calls
+    /// [`change_scene`](Self::change_scene) as each layer's tick returns, in a rollback or a
+    /// SyncTest too. Logs `scene.entered` at the debug level.
+    ///
+    /// On an error the world stays as it was and notes the error for
+    /// [`confirm_scene`](Self::confirm_scene) to log once the tick is final. Logging it now is
+    /// wrong: a tick that may run again would log it twice, and a tick that never runs again would
+    /// log a refusal that didn't happen.
     pub(crate) fn change_asked_scene(&mut self) {
         let Some(scene) = self.world.take_asked_scene() else {
             return;
@@ -177,13 +193,16 @@ impl Context {
         }
     }
 
-    /// Puts scene file `scene` (its path from the asset root, `/` between parts) in place of the
-    /// world's entities ([`World::change_scene`]), and returns the roots made. The text is
-    /// [`scene_text`](Self::scene_text)'s. Models and prefabs it names that no layer has added
-    /// load first, none standing in; then textures and fonts, standing in if they can't load. So
-    /// whether the scene goes in depends on its text and its models and prefabs alone. A server's
-    /// session, clients too, loads nothing: a client reads its server's states only of the assets
-    /// loaded.
+    /// Puts scene file `scene` in place of the world's entities, and returns the roots made.
+    ///
+    /// `scene` is the file's path from the asset root, with `/` between parts. This is
+    /// [`World::change_scene`], and the text is [`scene_text`](Self::scene_text)'s.
+    ///
+    /// Models and prefabs the scene names that no layer has added load first, and none stands in.
+    /// Then textures and fonts load, standing in if they can't load. So whether the scene goes in
+    /// depends only on its text and its models and prefabs. A server's session loads nothing, and
+    /// its clients' sessions load nothing too. A client reads its server's states only of the
+    /// assets loaded.
     ///
     /// Fails, changing nothing, with:
     ///
@@ -192,8 +211,8 @@ impl Context {
     /// - `asset.no_model` or `asset.no_prefab`, saying why.
     /// - `net.no_scene_change` in a server's session for a scene that names an asset the layers
     ///   haven't loaded.
-    /// - The errors of `scene_text` and [`World::load_scene`] into the world without its
-    ///   entities, the name beginning the message.
+    /// - The errors of `scene_text`, and of [`World::load_scene`] into the world without its
+    ///   entities, with the name beginning the message.
     pub(crate) fn change_scene(&mut self, scene: &str) -> Result<usize> {
         let _zone = gg_core::zone!();
         if !package::inside(scene) || scene.chars().any(char::is_control) {
@@ -213,14 +232,15 @@ impl Context {
         Ok(roots.len())
     }
 
-    /// Loads what `text`, of scene `scene`, names that no layer has added
-    /// ([`change_scene`](Self::change_scene)). In a server's session it loads none and refuses a
-    /// scene that names what no layer loaded.
+    /// Loads what `text`, of scene `scene`, names that no layer has added.
     ///
-    /// Fails as `change_scene` does for what the scene names, the name beginning the message.
+    /// It serves [`change_scene`](Self::change_scene). In a server's session it loads nothing, and
+    /// refuses a scene that names what no layer loaded.
+    ///
+    /// Fails like `change_scene` for what the scene names, with the name beginning the message.
     pub(crate) fn load_assets_of(&mut self, scene: &str, text: &str) -> Result<()> {
-        // A world put in the world's place, as a SyncTest's copy, may share fewer assets than the
-        // layers have added since, which the scene may name.
+        // A world put in the world's place, such as a SyncTest's copy, may share fewer assets
+        // than the layers have added since. The scene may name the missing assets.
         self.share_assets();
         let named = |error: Error| {
             let message = format!("{scene}:{error}");
@@ -243,12 +263,15 @@ impl Context {
     }
 
     /// Loads what scene `text` names that no layer has added, for
-    /// [`change_scene`](Self::change_scene): models and prefabs first, and those the prefabs name
-    /// in turn, none standing in, so a refusal leaves no stand-in behind; then textures and
-    /// fonts, standing in if they can't be loaded.
+    /// [`change_scene`](Self::change_scene).
     ///
-    /// Fails as [`World::load_scene`] does into the world without its entities, but for what it
-    /// names, and with `asset.no_model` or `asset.no_prefab`, saying why.
+    /// Models and prefabs load first, with those the prefabs name in turn. None of them stands
+    /// in, so a refusal leaves no stand-in behind. Then textures and fonts load, standing in if
+    /// they can't be loaded.
+    ///
+    /// Fails like [`World::load_scene`] into the world without its entities, except for what the
+    /// scene names. For a model or prefab, fails with `asset.no_model` or `asset.no_prefab`,
+    /// saying why.
     fn load_change_assets(&mut self, text: &str) -> Result<()> {
         loop {
             let names = self.world.scene_assets(text)?;
@@ -275,11 +298,12 @@ impl Context {
         self.load_scene_assets_as(text, true).map(drop)
     }
 
-    /// The text of scene file `scene` (its path from the asset root) for the run's scene changes:
-    /// as the run read it once, as it started or as a change first named it, or as a development
-    /// build's edit took a save of it since, so a tick run again, a replay and each lockstep peer
-    /// read the same. Otherwise it's read now, from the package if the run reads one, else from
-    /// disk, and kept.
+    /// The text of scene file `scene`, its path from the asset root, for the run's scene changes.
+    ///
+    /// The text is kept as the run read it once, as it started or as a change first named it. A
+    /// development build's edit may since have taken a save of it. So a tick run again, a replay
+    /// and each lockstep peer read the same text. A text not yet kept is read now, from the
+    /// package if the run reads one, else from disk, and kept.
     ///
     /// Fails with:
     ///
@@ -304,9 +328,10 @@ impl Context {
         Ok(text)
     }
 
-    /// Reads scene file `scene`, at `path` under `root`, from `files`, as
-    /// [`scene_text`](Self::scene_text) does, on any thread. If `named`, checks its name against
-    /// the disk's, part by part, for one the disk didn't give.
+    /// Reads scene file `scene`, at `path` under `root`, from `files`, on any thread.
+    ///
+    /// It reads like [`scene_text`](Self::scene_text). If `named`, it checks the name against the
+    /// disk's, part by part, for a name the disk didn't give.
     pub(crate) fn read_scene_text(
         files: &Files,
         root: &Path,
@@ -314,7 +339,7 @@ impl Context {
         path: &Path,
         named: bool,
     ) -> Result<String> {
-        /// The most a scene file holds, as the most a prefab's does.
+        /// The most a scene file holds, the same as the most a prefab's file holds.
         const MOST: u64 = 16 << 20;
         let packaged = files.packaged().is_some();
         let not_found = |within: &str| {
@@ -380,10 +405,12 @@ impl Context {
         })
     }
 
-    /// Reads each scene file in the project's scenes folders, in a development build reading the
-    /// disk, and keeps its text as [`scene_text`](Self::scene_text) does. It runs as the run
-    /// starts, so each lockstep peer and a replay reads them then, not at a tick. One that can't
-    /// be read is left for a change to name, which fails as `scene_text` does.
+    /// Reads each scene file in the project's scenes folders, and keeps its text.
+    ///
+    /// This happens in a development build that reads the disk. The text is kept like
+    /// [`scene_text`](Self::scene_text) keeps it. It runs as the run starts, so each lockstep peer
+    /// and a replay reads the files then, not at a tick. A file that can't be read is left for a
+    /// change to name, and that change fails like `scene_text`.
     #[cfg(feature = "dev")]
     pub(crate) fn read_scenes(&mut self) {
         let _zone = gg_core::zone!();
@@ -439,28 +466,37 @@ impl Context {
         }
     }
 
-    /// Runs once a tick is final: at once in a run alone, a replay, a lockstep session that
-    /// predicts nothing and a server; in a rollback session once it has run on both peers'
-    /// inputs; and as such a tick starts, the world before it final too. It takes what changed the
-    /// world's scene since it last did ([`World::change_scene`]), logging `scene.replaced`. The
-    /// scene's file is then the scene file in the world (the open scene in a project's game),
-    /// which a development build applies saves of, in place of the layers' loads, whose entities
-    /// went. It also logs the last change refused since, at the error level, with its code and
-    /// count. A client's ticks are never final; its server's world is.
+    /// Runs once a tick is final, and takes the scene changes since its last run.
+    ///
+    /// It runs:
+    ///
+    /// - at once, in a run on its own, a replay, a lockstep session that predicts nothing and a
+    ///   server;
+    /// - in a rollback session, once the tick has run on both peers' inputs;
+    /// - as such a tick starts, because the world before it is final too.
+    ///
+    /// It takes what changed the world's scene since it last ran ([`World::change_scene`]),
+    /// logging `scene.replaced`. The new scene's file then becomes the scene file in the world
+    /// (the open scene in a project's game). A development build applies saves of that file. The
+    /// file takes the place of the layers' loads, whose entities went. It also logs the last change
+    /// refused since, at the error level, with its code and count. A client's ticks are never
+    /// final. Its server's world is.
     pub(crate) fn confirm_scene(&mut self) {
         self.confirm_scene_from(None);
     }
 
-    /// Takes the world's scene and refused changes as already confirmed, for a world that comes
-    /// in from a snapshot or a lockstep host, or held aside while a copy played, with its scene
-    /// files.
+    /// Treats the world's scene and refused changes as already confirmed.
+    ///
+    /// It serves a world that comes in with its scene files: from a snapshot or a lockstep host,
+    /// or held aside while a copy played.
     pub(crate) fn seen_scene(&mut self) {
         self.scene_seen = self.world.scene_changes();
         self.refused_seen = self.world.scenes_refused();
     }
 
-    /// [`confirm_scene`](Self::confirm_scene) of `world`, a final world, or the context's own for
-    /// `None`. It allocates nothing while nothing changed.
+    /// Runs [`confirm_scene`](Self::confirm_scene) on `world`, a final world.
+    ///
+    /// For `None` it runs on the context's own world. It allocates nothing while nothing changed.
     pub(crate) fn confirm_scene_from(&mut self, world: Option<&World>) {
         let world = match world {
             Some(world) => world,
@@ -508,11 +544,13 @@ impl Context {
         self.scenes.changed();
     }
 
-    /// Applies `edit`, an author's from outside the layers, to the world, between ticks,
-    /// unrecorded, as a replay does ([`Stack::edit`] records it first). A script's reload, which
-    /// no author undoes, goes to the [`Scripts`](crate::Scripts) that loaded it.
+    /// Applies `edit`, an author's edit from outside the layers, to the world between ticks.
     ///
-    /// Fails as [`Authors::edit`] does, and as [`Hosts::reload`](crate::luau::Hosts::reload) does.
+    /// The edit goes unrecorded, like a replay applies it ([`Stack::edit`] records it first). A
+    /// script's reload goes to the [`Scripts`](crate::Scripts) that loaded the script. No author
+    /// undoes a reload.
+    ///
+    /// Fails like [`Authors::edit`] and [`Hosts::reload`](crate::luau::Hosts::reload).
     pub(crate) fn apply_edit(&mut self, edit: Edit) -> Result<Done> {
         #[cfg(feature = "dev")]
         self.scenes.changed();
@@ -531,8 +569,8 @@ impl Context {
                 self.scenes.cache(file);
                 Ok(Done::Applied(Vec::new()))
             }
-            // Every log goes, the authors' and any layer's, which the renewed world refuses,
-            // freeing nothing twice.
+            // Every log goes, the authors' and any layer's. The renewed world refuses those logs,
+            // so nothing is freed twice.
             Edit::Renew => {
                 let dropped = self.authors.entries(&self.world);
                 self.authors.clear(&mut self.world);
@@ -550,18 +588,20 @@ impl Context {
             }
             edit => {
                 let done = self.authors.edit(&mut self.world, edit)?;
-                // Of the world in the context's place; a copy's edits pass through to the world as
-                // edited, setting it there too.
+                // This marks the world in the context's place. A copy's edits pass through to the
+                // world as edited, and set the mark there too.
                 self.scenes.open.edited = true;
                 Ok(done)
             }
         }
     }
 
-    /// Runs `f` with the world as edited, which a playing copy holds aside ([`Stack::play`]), in
-    /// the copy's place: that world, its authors' edits, its scene files and its open scene. What
-    /// `f` logs goes unlogged: the copy logged it already, and the caller warns of what differs.
-    /// `None`, running nothing, while no copy plays.
+    /// Runs `f` with the world as edited in the copy's place.
+    ///
+    /// A playing copy holds the world as edited aside ([`Stack::play`]). The swap covers that
+    /// world, its authors' edits, its scene files and its open scene. What `f` logs goes unlogged,
+    /// because the copy logged it already and the caller warns of what differs. Returns `None`,
+    /// running nothing, while no copy plays.
     #[cfg(feature = "dev")]
     pub(crate) fn in_edited<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let mut edited = self.dev.edited.take()?;

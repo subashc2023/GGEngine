@@ -1,12 +1,14 @@
-//! Physics, through rapier: bodies it moves at the world's ticks as their components describe
-//! them, and joints that hold them together, in the XY plane ([`dim2`]) or in space ([`dim3`]),
-//! with characters and casts in space. Also [`contacts`], the resources that hold rapier's state
-//! (snapshots copy it, snapshot files hold it), and colliders' outlines and joints' lines, drawn
-//! where their entities draw.
+//! Physics through rapier: bodies moved at the world's ticks, and joints that hold them together.
 //!
-//! rapier's builds are its `f64` ones, `rapier2d-f64` and `rapier3d-f64`, which the manifests name
-//! `rapier2d` and `rapier3d`. Bodies' positions go into rapier and come back as `f64`s, whole;
-//! velocities, sizes, offsets and gravity stay their components' `f32`s.
+//! - Bodies and joints work in the XY plane ([`dim2`]) or in space ([`dim3`]). Bodies move as
+//!   their components describe them. Characters and casts are only in space.
+//! - [`contacts`].
+//! - The resources that hold rapier's state. Snapshots copy it, and snapshot files hold it.
+//! - Colliders' outlines and joints' lines, drawn where their entities draw.
+//!
+//! rapier's builds are its `f64` ones, `rapier2d-f64` and `rapier3d-f64`. The manifests name them
+//! `rapier2d` and `rapier3d`. Bodies' positions go into rapier and come back whole, as `f64`s.
+//! Velocities, sizes, offsets and gravity stay their components' `f32`s.
 
 use std::f32::consts::TAU;
 
@@ -36,29 +38,30 @@ pub enum BodyType {
     /// By its velocity, which gravity and what it hits change.
     #[default]
     Dynamic,
-    /// By its velocity alone, which nothing it hits changes, pushing what's dynamic aside, as a
-    /// moving platform does.
+    /// Only by its velocity, which nothing it hits changes. It pushes what's dynamic aside, like a
+    /// moving platform.
     Kinematic,
-    /// Not at all: it stays where its transform puts it, as a floor or wall does.
+    /// Not at all: it stays where its transform puts it, like a floor or wall.
     Static,
 }
 
-/// Steps `world`'s physics a tick, [`Tick::DT`](crate::Tick::DT): 2D, then 3D. A system for a
-/// layer's tick, after what sets bodies' velocities, such as scripts.
+/// Steps `world`'s physics a tick, [`Tick::DT`](crate::Tick::DT): 2D, then 3D.
+///
+/// It's a system for a layer's tick, after what sets bodies' velocities, such as scripts.
 ///
 /// Each dimension first takes in what changed since its last step:
 ///
-/// - Bodies, made in query order for each entity that has come to have a [`RigidBody2D`] or
-///   [`RigidBody3D`] and a [`Transform`], and taken out where either is gone.
+/// - Bodies. A body is made, in query order, for each entity that has come to have a
+///   [`RigidBody2D`] or [`RigidBody3D`] and a [`Transform`]. It's taken out where either is gone.
 /// - A game's or an edit's change to a body's components (place, velocity, how it moves, its
 ///   colliders) that the last step didn't make.
 /// - Joints, from each [`Joint2D`] and [`Joint3D`].
 ///
 /// Then it moves the bodies and writes where each went and how fast into its components. A 2D
-/// body's translation is x and y, its z as it was, and its rotation turned about Z as far as the
+/// body's translation is x and y, its z as it was. Its rotation is turned about Z as far as the
 /// body turned, so what turns it otherwise stays. A 3D body's translation and rotation are
 /// whole. A world gets a [`Physics2D`] or [`Physics3D`] the first time it steps with a body of
-/// its kind and none.
+/// its kind and has no such resource.
 pub fn step_physics(world: &mut World) {
     let _zone = gg_core::zone!();
     dim2::step(world);
@@ -68,12 +71,13 @@ pub fn step_physics(world: &mut World) {
 /// No link, in [`Links::by_slot`].
 const NONE: u32 = u32::MAX;
 
-/// Which of a world's entities a physics resource has bodies for, in 2D and 3D alike: a link per
-/// entity with a body's component and a [`Transform`]. Those under a parent (their transforms are
-/// in its space) are warned of once and left where they are.
+/// Which of a world's entities a physics resource has bodies for, in 2D and 3D alike.
+///
+/// There's a link per entity with a body's component and a [`Transform`]. Entities under a parent
+/// (their transforms are in its space) are warned of once and left where they are.
 ///
 /// A non-finite component (NaN or infinity) in a transform, velocity or collider size is
-/// refused, so it doesn't spread through contacts: warned of once while it stays so, its body
+/// refused, so it doesn't spread through contacts. It's warned of once while it stays so. Its body
 /// keeps the last finite value, and an entity without a body gets none until it's finite.
 struct Links<L> {
     /// In the order their entities came.
@@ -128,7 +132,7 @@ impl<L: Clone> Clone for Links<L> {
 impl<L: Link> Links<L> {
     /// Links from a snapshot file: `linked` (an entity gone since its last step is
     /// [`Entity::DEAD`]) and `children`, the bodies warned of. Refused transforms are warned of
-    /// again. Fails with an entity linked twice.
+    /// again. Fails if an entity is linked twice.
     fn new(linked: Vec<L>, children: Vec<Entity>) -> Result<Self, Entity> {
         let mut by_slot = Vec::new();
         for (index, link) in (0..).zip(&linked) {
@@ -165,10 +169,12 @@ impl<L: Link> Links<L> {
     }
 
     /// Gives `link` each entity with a `B` and a [`Transform`], in query order, to make its body
-    /// or take in what changed. Not those under a parent, warned of once, naming `B` as `name`.
-    /// Those with a non-finite component, per `unfinite`, are warned of once while they stay so
-    /// (`physics.not_finite`): `link` gets those with a body, to take in the rest; none are made
-    /// for those without.
+    /// or take in what changed.
+    ///
+    /// It skips entities under a parent, and warns of each once, naming `B` as `name`. Entities
+    /// with a non-finite component, per `unfinite`, are warned of once while they stay so
+    /// (`physics.not_finite`). `link` gets those with a body, to take in the rest. No body is made
+    /// for those without one.
     fn find<B: Component>(
         &mut self,
         world: &World,
@@ -236,7 +242,7 @@ impl<L: Link> Links<L> {
         link.filter(|link| link.entity() == entity)
     }
 
-    /// Adds `link`; its entity has none yet.
+    /// Adds `link`. Its entity has no link yet.
     fn push(&mut self, link: L) {
         let index = u32::try_from(self.linked.len()).expect("fewer than 2^32 bodies");
         let slot = link.entity().slot();
@@ -248,7 +254,7 @@ impl<L: Link> Links<L> {
     }
 }
 
-/// A component physics takes only while finite, as [`Links`] refuses it otherwise.
+/// A component physics takes only while finite. [`Links`] refuses it otherwise.
 trait Finite: Copy {
     fn finite(&self) -> bool;
 }
@@ -276,7 +282,7 @@ fn unfinite<C: Finite + Component>(
         .then_some(name)
 }
 
-/// `now` if it's finite, else `was`, what was taken last, as [`Links`] refuses it.
+/// `now` if it's finite, else `was`, the value taken last. [`Links`] refuses a non-finite `now`.
 fn kept<C: Finite>(now: C, was: C) -> C {
     if now.finite() { now } else { was }
 }
@@ -292,10 +298,12 @@ fn kept_collider<C: Finite>(now: Option<C>, was: Option<C>) -> Option<C> {
 /// Why a joint joins nothing: its warning code, and why.
 type Unjoined = (&'static str, String);
 
-/// The bodies a joint's `body_a` and `body_b` (`named`) name, as `body_of` finds them: handle and
-/// what goes with it. Else why it joins nothing: a body not named, gone, or not moved by physics
-/// (no `body` component, or under a parent: `physics.joint_no_body`); or one body named twice,
-/// which only the handles tell (`physics.joint_one_body`).
+/// The bodies a joint's `body_a` and `body_b` (`named`) name, as `body_of` finds them.
+///
+/// Each is a handle and what goes with it. Else gives why the joint joins nothing. A body may be
+/// not named, gone, or not moved by physics (no `body` component, or under a parent:
+/// `physics.joint_no_body`). Or one body may be named twice, which only the handles tell
+/// (`physics.joint_one_body`).
 fn joined<H: Copy + PartialEq, S: Copy>(
     world: &World,
     named: [Option<Entity>; 2],
@@ -330,8 +338,9 @@ fn joined<H: Copy + PartialEq, S: Copy>(
     }
 }
 
-/// Warns that `entity`'s joint `name` joins nothing, as `unjoined` says, unless `warned` (why it
-/// was last warned of) already says so: once per reason.
+/// Warns that `entity`'s joint `name` joins nothing, for the reason `unjoined` gives.
+///
+/// It warns once per reason: not if `warned` (why it was last warned of) already says so.
 fn warn_unjoined(
     world: &World,
     entity: Entity,
@@ -360,8 +369,8 @@ const JOINT: Vec4 = Vec4::new(1.0, 0.55, 0.1, 1.0);
 /// How wide colliders' outlines draw, in points: pixels of a window at a scale of 1.
 const OUTLINE_WIDTH: f32 = 2.0;
 
-/// Lines in a circle's outline, and in each ring of a sphere's or capsule's: round to within a
-/// pixel up to some 800 pixels across.
+/// Lines in a circle's outline, and in each ring of a sphere's or capsule's. They're round to
+/// within a pixel up to some 800 pixels across.
 const SEGMENTS: usize = 64;
 
 /// A unit circle around the origin in the XY plane, from +X counterclockwise and back.
@@ -415,17 +424,20 @@ impl Outline {
 }
 
 /// Draws into `draws` the outline of each 2D and 3D collider in `world` whose entity has a
-/// [`Transform`], 2 points wide in a window of `scale` pixels a point, where `poses` draws its
-/// entity, with the entity's ID so a pick finds it: 2D colliders first. Then each joint's
-/// [`lines_between`], with its own entity's ID, 2D joints first. Lines use the engine's line
-/// shader, which `shaders` adds the first time any draw.
+/// [`Transform`], then each joint's lines.
 ///
-/// They draw over the view except where an opaque mesh is nearer, not nudged toward the camera.
-/// Sprites test depth without writing it, so an outline shows from behind a sprite as from in
-/// front; a joint inside its bodies' meshes shows only where they don't hide it.
+/// - Outlines are 2 points wide in a window of `scale` pixels a point. They draw where `poses`
+///   draws their entity, with the entity's ID so a pick finds it. 2D colliders come first.
+/// - Each joint's [`lines_between`] draw next, with its own entity's ID. 2D joints come first.
+/// - Lines use the engine's line shader, which `shaders` adds the first time any draw.
 ///
-/// A 3D collider holding `eye`, where a viewpoint with perspective is, from the poses' origin, is
-/// left out: seen from inside, as a first-person player's own, it would span the view.
+/// They draw over the view except where an opaque mesh is nearer. They aren't nudged toward the
+/// camera. Sprites test depth without writing it, so an outline shows from behind a sprite like
+/// from in front. A joint inside its bodies' meshes shows only where the meshes don't hide it.
+///
+/// A 3D collider holding `eye` is left out. `eye` is where a viewpoint with perspective is, from
+/// the poses' origin. Seen from inside, such as a first-person player's own collider, the
+/// collider would span the view.
 pub(crate) fn draw_colliders(
     world: &World,
     poses: &Poses<'_>,
@@ -465,9 +477,11 @@ pub(crate) fn draw_colliders(
     dim3::joint_lines(world, poses, &mut joined);
 }
 
-/// The entities `entity` touched at the last step of physics, alive and each once by ID, with
-/// whether a sensor's: its [contacts](World::contacts), then what a character hit as it moved, or
-/// what hit it, which rapier's contacts leave out. The tool API's `entity` answers them.
+/// The entities `entity` touched at the last step of physics, alive and each once by ID.
+///
+/// Each comes with whether the touch was a sensor's. They are its [contacts](World::contacts),
+/// then what a character hit as it moved, or what hit it. rapier's contacts leave those hits out.
+/// The tool API's `entity` answers them.
 #[cfg(feature = "dev")]
 pub(crate) fn touching(world: &World, entity: Entity) -> Vec<(Entity, bool)> {
     let contacts = world.contacts();
@@ -489,19 +503,22 @@ pub(crate) fn touching(world: &World, entity: Entity) -> Vec<(Entity, bool)> {
     touching
 }
 
-/// Gives `each` where the colliders touching after the last step of physics push, 2D's contacts
-/// then 3D's: the first collider's body's entity, if any; the point halfway between the colliders'
-/// surfaces; and the unit normal, from the first collider toward the second. Points are the
-/// world's, in `f64`; a 2D contact's Z is 0.
+/// Gives `each` where the colliders touching after the last step of physics push.
+///
+/// It gives 2D's contacts, then 3D's. Each comes with the first collider's body's entity, if any;
+/// the point halfway between the colliders' surfaces; and the unit normal, from the first collider
+/// toward the second. Points are the world's, in `f64`. A 2D contact's Z is 0.
 #[cfg(feature = "dev")]
 pub(crate) fn contact_points(world: &World, each: &mut impl FnMut(Option<Entity>, DVec3, DVec3)) {
     dim2::contact_points(world, each);
     dim3::contact_points(world, each);
 }
 
-/// Gives `each` a joint's lines in the world's space, with `id`, its entity's: from where `poses`
-/// draws its first body to its first anchor, second anchor, and second body. `anchors` are in
-/// each body's space. None where either body is gone or has no [`Transform`].
+/// Gives `each` a joint's lines in the world's space, with `id`, its entity's.
+///
+/// The lines go from where `poses` draws its first body to its first anchor, second anchor, and
+/// second body. `anchors` are in each body's space. There are no lines where either body is gone
+/// or has no [`Transform`].
 fn lines_between(
     world: &World,
     poses: &Poses<'_>,
@@ -532,9 +549,10 @@ fn lines_between(
     }
 }
 
-/// Gives `each` the lines `outline` draws with: the placing matrix and the ends in its space. A
-/// rect has none, as it draws as one. A sphere is three rings; a capsule has rings where the caps
-/// meet the side, the side's lines along X and Z, and the caps' arcs across them.
+/// Gives `each` the lines `outline` draws with: the placing matrix and the ends in its space.
+///
+/// A rect has none, because it draws as one rect. A sphere is three rings. A capsule has rings
+/// where the caps meet the side, the side's lines along X and Z, and the caps' arcs across them.
 fn lines(outline: Outline, ring: &Ring, mut each: impl FnMut(Mat4, Vec3, Vec3)) {
     // A line from each of `points` to the next, each where `at` puts it.
     let mut join = |placed: Mat4, points: &[Vec3], at: &dyn Fn(Vec3) -> Vec3| {
@@ -547,7 +565,8 @@ fn lines(outline: Outline, ring: &Ring, mut each: impl FnMut(Mat4, Vec3, Vec3)) 
         Outline::Rect(_) => {}
         Outline::Circle(placed) => join(placed, ring, &same),
         Outline::Cuboid(placed) => {
-            // Each corner by its bits, X's the lowest; an edge joins corners differing in one.
+            // Each corner is named by its bits, X's the lowest. An edge joins corners differing in
+            // one bit.
             let corner = |bits: usize| {
                 let half = |bit: usize| if bits & bit == 0 { -0.5 } else { 0.5 };
                 Vec3::new(half(1), half(2), half(4))
@@ -579,7 +598,8 @@ fn lines(outline: Outline, ring: &Ring, mut each: impl FnMut(Mat4, Vec3, Vec3)) 
                     &same,
                 );
             }
-            // The ring's upper half, from +X round to -X, arcs over the top; its lower the bottom.
+            // The ring's upper half, from +X round to -X, arcs over the top. Its lower half arcs
+            // over the bottom.
             let middle = SEGMENTS / 2;
             for (arc, y) in [(&ring[..=middle], half), (&ring[middle..], -half)] {
                 join(placed, arc, &|p| {
@@ -601,10 +621,10 @@ mod tests {
     use crate::Context;
     use crate::render_thread::Extracted;
 
-    /// A layer's lines and squares go over the world's entities, though drawn before the world,
-    /// with no entity ID. Colliders' outlines go over them while shown (2 points wide at a scale
+    /// A layer's lines and squares go over the world's entities with no entity ID, though drawn
+    /// before the world. Colliders' outlines go over them while shown (2 points wide at a scale
     /// of 1, with their entities' IDs), not while hidden. A layer's circle goes before the
-    /// world's entities, as its sprites do, with no entity ID.
+    /// world's entities, like its sprites, with no entity ID.
     #[test]
     fn lines_and_outlines_draw_over_the_world() {
         let mut cx = Context::seeded(3);
@@ -662,9 +682,9 @@ mod tests {
         found
     }
 
-    /// A cube's outline is its 12 unit edges between corners; a sphere's, three rings about its
-    /// axes, every point a unit from the middle; a capsule's, two rings, four side lines and four
-    /// cap arcs, every point a radius from its segment, every side reached. A rect has none.
+    /// A cube's outline is its 12 unit edges between corners. A sphere's is three rings about its
+    /// axes, every point a unit from the middle. A capsule's is two rings, four side lines and
+    /// four cap arcs, every point a radius from its segment, every side reached. A rect has none.
     #[test]
     fn outlines_draw_as_their_shapes_lines() {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
@@ -699,9 +719,9 @@ mod tests {
         assert!(drawn(Outline::Rect(Mat4::IDENTITY)).is_empty());
     }
 
-    /// A joint naming one body twice joins nothing (`physics.joint_one_body`), found by the
-    /// handle alone: what goes with it, as a NaN scale, which equals nothing, can't make one body
-    /// two.
+    /// A joint naming one body twice joins nothing (`physics.joint_one_body`). It's found only by
+    /// the handle. What goes with the handle can't make one body two, such as a NaN scale, which
+    /// equals nothing.
     #[test]
     fn a_joint_naming_one_body_twice_joins_nothing_whatever_its_scale() {
         let mut world = World::default();

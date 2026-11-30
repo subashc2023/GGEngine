@@ -2,17 +2,20 @@
 //! loaded and as it ends.
 
 /// The process's resident memory now and at its peak, in bytes. Each is `None` where the OS
-/// doesn't say: its call fails, or this OS isn't read.
+/// doesn't say, because its call fails or this OS isn't read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Resident {
     pub(crate) now: Option<u64>,
     pub(crate) peak: Option<u64>,
 }
 
-/// The process's resident memory: on Windows the working set and peak
-/// (`K32GetProcessMemoryInfo`); on Linux `/proc/self/status`'s `VmRSS` and `VmHWM`; on macOS
-/// `proc_pid_rusage`'s resident size and `getrusage`'s maximum. It asks the OS: read it once
-/// loaded and at the end, never each frame.
+/// The process's resident memory, read from the OS.
+///
+/// - Windows: the working set and peak (`K32GetProcessMemoryInfo`).
+/// - Linux: `/proc/self/status`'s `VmRSS` and `VmHWM`.
+/// - macOS: `proc_pid_rusage`'s resident size and `getrusage`'s maximum.
+///
+/// It asks the OS, so read it once loaded and at the end, never each frame.
 pub(crate) fn resident() -> Resident {
     #[cfg(target_os = "windows")]
     {
@@ -56,8 +59,9 @@ fn working_set() -> Resident {
     }
 }
 
-/// The resident memory and peak in bytes from `/proc/self/status`'s `text`: its `VmRSS` and
-/// `VmHWM` lines, each kibibytes then `kB`.
+/// The resident memory and peak in bytes from `/proc/self/status`'s `text`.
+///
+/// It reads the `VmRSS` and `VmHWM` lines, each a count of kibibytes followed by `kB`.
 #[cfg(any(target_os = "linux", test))]
 fn status(text: &str) -> Resident {
     let field = |name: &str| {
@@ -98,7 +102,7 @@ fn rusage() -> Resident {
 mod tests {
     use super::*;
 
-    /// Linux's status gives kibibytes, which come out as bytes; a missing or unreadable line gives
+    /// Linux's status gives kibibytes, which come out as bytes. A missing or unreadable line gives
     /// none.
     #[test]
     fn linux_status_gives_the_resident_size_and_its_peak() {

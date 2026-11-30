@@ -38,8 +38,10 @@ pub struct Instance {
     named: Once,
 }
 
-/// Counts the validation warnings and errors an instance reports. It outlives the instance, so
-/// reports made while the instance is destroyed, such as objects left undestroyed, count too.
+/// Counts the validation warnings and errors an instance reports.
+///
+/// It outlives the instance. So reports made while the instance is destroyed, such as objects
+/// left undestroyed, count too.
 #[derive(Clone)]
 pub struct Validation {
     messages: Arc<AtomicU32>,
@@ -58,28 +60,37 @@ impl Validation {
         self.enabled
     }
 
-    /// Whether the layer validated synchronization too. It didn't when the layer is too old to
-    /// take settings (`VK_EXT_layer_settings`), when RenderDoc's layer hides them, or when
-    /// validation is off.
+    /// Whether the layer validated synchronization too.
+    ///
+    /// It didn't in these cases:
+    ///
+    /// - The layer is too old to take settings (`VK_EXT_layer_settings`).
+    /// - RenderDoc's layer hides the settings.
+    /// - Validation is off.
     pub fn synchronization(&self) -> bool {
         self.synchronization
     }
 
-    /// Counts from 0 again, for the GPU tests' harness: tests that share an instance each count
-    /// their own reports.
+    /// Counts from 0 again.
+    ///
+    /// The GPU tests' harness uses it so that tests that share an instance each count their own
+    /// reports.
     pub(crate) fn reset(&self) {
         self.messages.store(0, Ordering::Relaxed);
     }
 }
 
 impl Instance {
-    /// Loads the Vulkan loader and makes an instance that can present to `desc.window`'s display,
-    /// under the validation layer if `desc.validation` and installed, as
-    /// [`Instance::validation`] tells.
-    /// The loader is the one the OS finds by name, but a macOS app's bundle loads its own,
-    /// `Contents/Frameworks/libvulkan.1.dylib`, by path. On macOS without one by name, it's the
-    /// Vulkan SDK's or Homebrew's, by path: in `VULKAN_SDK`'s lib, `/usr/local/lib` or
-    /// `/opt/homebrew/lib`.
+    /// Loads the Vulkan loader and makes an instance that can present to `desc.window`'s display.
+    ///
+    /// The instance runs under the validation layer if `desc.validation` is set and the layer is
+    /// installed. [`Instance::validation`] tells whether it does.
+    ///
+    /// The loader is the one the OS finds by name, with two exceptions:
+    ///
+    /// - A macOS app's bundle loads its own, `Contents/Frameworks/libvulkan.1.dylib`, by path.
+    /// - On macOS without a loader found by name, it's the Vulkan SDK's or Homebrew's, by path: in
+    ///   `VULKAN_SDK`'s lib, `/usr/local/lib` or `/opt/homebrew/lib`.
     ///
     /// Fails with:
     /// - `gpu.no_loader` without a loader.
@@ -93,8 +104,8 @@ impl Instance {
         let entry = match &bundled {
             Some(loader) => {
                 debug!(path = %loader.display(), "Loading the Vulkan loader the app's bundle holds");
-                // SAFETY: the library is the Khronos loader that `gg ship` put in the app's bundle,
-                // whose exports have the signatures ash expects.
+                // SAFETY: the library is the Khronos loader that `gg ship` put in the app's bundle.
+                // Its exports have the signatures ash expects.
                 unsafe { ash::Entry::load_from(loader) }
             }
             None => load_installed(),
@@ -168,7 +179,7 @@ impl Instance {
                     })
                 });
 
-        // Not VK_KHR_portability_enumeration, though ash's examples enable it on macOS:
+        // VK_KHR_portability_enumeration stays off, though ash's examples enable it on macOS.
         // KosmicKrisp needs no portability extensions, and leaving it off keeps MoltenVK out of
         // the devices the loader lists.
         let mut enabled: Vec<&CStr> = Vec::new();
@@ -202,10 +213,11 @@ impl Instance {
             // added through the extensions it was promoted from. Devices must still support 1.4.
             .api_version(vk::API_VERSION_1_3);
         let validation_layers = [VALIDATION_LAYER.as_ptr()];
-        // ash's `LayerSettingEXT::values` sets the count in bytes, not values, so the setting is
-        // filled in by hand (ash #985). ash's next release fixes it and has 1.4's headers: then the
-        // setting goes through `values`, the instance and VMA ask for 1.4, and a frame waits for
-        // its uploads' ownership transfers in fewer stages, through maintenance8 (`Frame::send`).
+        // The setting is filled in by hand, because ash's `LayerSettingEXT::values` sets the count
+        // in bytes, not values (ash #985). ash's next release fixes it and has 1.4's headers. Then
+        // the setting goes through `values`, and the instance and VMA ask for 1.4. A frame then
+        // waits for its uploads' ownership transfers in fewer stages, through maintenance8
+        // (`Frame::send`).
         let on = vk::TRUE;
         let settings = [vk::LayerSettingEXT {
             p_layer_name: VALIDATION_LAYER.as_ptr(),
@@ -249,8 +261,8 @@ impl Instance {
             );
             vk_error("vkCreateInstance", subject, e)
         })?;
-        // Checked after creation: by then RenderDoc's library is loaded if its layer, whose
-        // pre-instance hooks hide the extension, is active.
+        // Checked after creation, because by then RenderDoc's library is loaded if its layer is
+        // active. That layer's pre-instance hooks hide the extension.
         if validating && !layer_settings {
             let why = if capture::renderdoc().is_some() {
                 "RenderDoc's layer hides the validation layer's settings, so synchronization isn't validated"
@@ -277,8 +289,8 @@ impl Instance {
             raw,
         };
         if validating && let Some(debug_utils) = &instance.debug_utils {
-            // SAFETY: the instance is live, and the messenger's user data, the instance's
-            // message count, lives as long as the instance.
+            // SAFETY: the instance is live. The messenger's user data is the instance's message
+            // count, which lives as long as the instance.
             instance.messenger = unsafe {
                 debug_utils
                     .create_debug_utils_messenger(&messenger_info(&instance.validation), None)
@@ -322,12 +334,15 @@ impl Instance {
         self.debug_utils.is_some()
     }
 
-    /// Through `device`, names the instance `instance` and `device`'s GPU by its name, unless a
-    /// device has: naming must be externally synchronized, and devices may be made on several
-    /// threads. A device names only its own GPU, so a GPU only later devices use keeps no name.
+    /// Through `device`, names the instance `instance` and names `device`'s GPU by its name.
+    ///
+    /// Only the first device to call it names them, because naming must be externally
+    /// synchronized and devices may be made on several threads. A device names only its own GPU.
+    /// So a GPU that only later devices use keeps no name.
     pub(crate) fn name_through(&self, device: &Device) {
-        // SAFETY: the instance is live, and the device was made from it and from its GPU, the one
-        // physical device it may name (VUID-vkSetDebugUtilsObjectNameEXT-pNameInfo-07873).
+        // SAFETY: the instance is live, and the device was made from it and from its GPU. That GPU
+        // is the one physical device the device may name
+        // (VUID-vkSetDebugUtilsObjectNameEXT-pNameInfo-07873).
         self.named.call_once(|| unsafe {
             device.set_name(self.raw.handle(), "instance");
             device.set_name(device.physical(), device.name());
@@ -348,12 +363,12 @@ impl Drop for Instance {
     }
 }
 
-/// The Vulkan loader in the bundle of the app whose executable is at `exe`, on `os` as
-/// [`std::env::consts::OS`] gives it.
+/// The Vulkan loader in the bundle of the app whose executable is at `exe`.
 ///
-/// Only macOS, which has no loader of its own, has one: for an executable in `Contents/MacOS`, the
-/// bundle's `Contents/Frameworks/libvulkan.1.dylib`, as `gg ship` lays it out. `None` elsewhere.
-/// The loader finds the bundle's driver in `Contents/Resources/vulkan/icd.d`.
+/// `os` is as [`std::env::consts::OS`] gives it. Only macOS has a bundled loader, because it has
+/// no loader of its own. For an executable in `Contents/MacOS`, the loader is the bundle's
+/// `Contents/Frameworks/libvulkan.1.dylib`, as `gg ship` lays it out. `None` elsewhere. The loader
+/// finds the bundle's driver in `Contents/Resources/vulkan/icd.d`.
 fn bundled_loader(exe: &Path, os: &str) -> Option<PathBuf> {
     let macos = exe
         .parent()
@@ -363,10 +378,11 @@ fn bundled_loader(exe: &Path, os: &str) -> Option<PathBuf> {
 }
 
 /// Loads the Vulkan loader the OS finds by name, else the first of [`installed_loaders`] there is.
-/// Fails with the first's error, by name, when none is there.
+///
+/// When none is there, fails with the error of the load by name.
 fn load_installed() -> std::result::Result<ash::Entry, ash::LoadingError> {
-    // SAFETY: the library ash loads, vulkan-1.dll or libvulkan, is the Khronos loader, whose
-    // exports have the signatures ash expects.
+    // SAFETY: the library ash loads, vulkan-1.dll or libvulkan, is the Khronos loader. Its exports
+    // have the signatures ash expects.
     let by_name = match unsafe { ash::Entry::load() } {
         Ok(entry) => return Ok(entry),
         Err(error) => error,
@@ -377,18 +393,20 @@ fn load_installed() -> std::result::Result<ash::Entry, ash::LoadingError> {
         return Err(by_name);
     };
     debug!(path = %loader.display(), "Loading the Vulkan loader the OS didn't find by name");
-    // SAFETY: the library is the Khronos loader the Vulkan SDK or Homebrew installed, whose
-    // exports have the signatures ash expects.
+    // SAFETY: the library is the Khronos loader the Vulkan SDK or Homebrew installed. Its exports
+    // have the signatures ash expects.
     unsafe { ash::Entry::load_from(&loader) }
 }
 
 /// Where the Vulkan SDK and Homebrew install the loader on `os`, as [`std::env::consts::OS`] gives
-/// it: first in `sdk`, `VULKAN_SDK`'s value, then the SDK's system-wide install and Homebrew's.
+/// it.
 ///
-/// Only macOS has any. Its dyld finds a library named alone in `/usr/lib`, but in `/usr/local/lib`
-/// only through `DYLD_FALLBACK_LIBRARY_PATH`. Cargo sets that for what it runs. A game an installed
-/// `gg run` starts goes without, as does anything a system binary such as `nohup` starts: SIP
-/// drops it. The loader finds drivers and layers by their manifests' relative paths.
+/// The order is `sdk` (`VULKAN_SDK`'s value) first, then the SDK's system-wide install, then
+/// Homebrew's. Only macOS has any. Its dyld finds a library named only by its name in `/usr/lib`.
+/// It finds one in `/usr/local/lib` only through `DYLD_FALLBACK_LIBRARY_PATH`. Cargo sets that for
+/// what it runs. A game that an installed `gg run` starts goes without it, and so does anything a
+/// system binary such as `nohup` starts, because SIP drops it. The loader finds drivers and layers
+/// by their manifests' relative paths.
 fn installed_loaders(os: &str, sdk: Option<&OsStr>) -> Vec<PathBuf> {
     if os != "macos" {
         return Vec::new();
@@ -415,8 +433,10 @@ fn names<'a>(names: impl IntoIterator<Item = &'a CStr>) -> String {
     names.join(", ")
 }
 
-/// Reports warnings and errors, and the loader's and layers' informational messages when trace
-/// logging is on for either of [`on_message`]'s targets.
+/// The messenger's create info: it reports warnings and errors.
+///
+/// It also reports the loader's and layers' informational messages when trace logging is on for
+/// either of [`on_message`]'s targets.
 fn messenger_info(validation: &Validation) -> vk::DebugUtilsMessengerCreateInfoEXT<'static> {
     use vk::DebugUtilsMessageSeverityFlagsEXT as Severity;
     use vk::DebugUtilsMessageTypeFlagsEXT as Type;
@@ -449,7 +469,7 @@ unsafe extern "system" fn on_message(
     let Some(data) = (unsafe { data.as_ref() }) else {
         return vk::FALSE;
     };
-    // Only validation's messages count against a run: the loader and third-party layers, such as
+    // Only validation's messages count against a run. The loader and third-party layers, such as
     // a broken overlay, report problems of the machine rather than of the engine.
     let validation = types.contains(Type::VALIDATION);
     if validation && severity.intersects(Severity::WARNING | Severity::ERROR) {
@@ -475,7 +495,7 @@ unsafe extern "system" fn on_message(
     } else {
         "gpu.general"
     };
-    // Validation's message IDs are VUIDs; the loader calls all of its messages "Loader Message".
+    // Validation's message IDs are VUIDs. The loader calls all of its messages "Loader Message".
     let vuid = id.as_deref().filter(|_| validation);
     let objects = (!objects.0.is_empty()).then(|| tracing::field::display(&objects));
     let labels = (!labels.0.is_empty()).then(|| tracing::field::display(&labels));
@@ -490,9 +510,9 @@ unsafe extern "system" fn on_message(
             }
         };
     }
-    // The loader's and other layers' messages have a target of their own, so a filter can quiet
-    // them without quieting validation: the GPU tests quiet the loader's warning per skipped
-    // implicit layer.
+    // The loader's and other layers' messages have a target of their own. So a filter can quiet
+    // them without quieting validation. The GPU tests use this to quiet the loader's warning per
+    // skipped implicit layer.
     if code == "gpu.general" {
         log!("gg_gpu::vulkan::general");
     } else {
@@ -556,8 +576,8 @@ impl fmt::Display for Labels<'_> {
 mod tests {
     use super::*;
 
-    /// On macOS, an executable in an app's bundle loads the bundle's loader; any other, the one
-    /// the OS finds.
+    /// On macOS, an executable in an app's bundle loads the bundle's loader. Any other executable
+    /// loads the one the OS finds.
     #[test]
     fn a_macos_bundle_has_its_own_loader() {
         let exe = Path::new("/Applications/Shards.app/Contents/MacOS/gg-shards");
@@ -577,8 +597,10 @@ mod tests {
         }
     }
 
-    /// On macOS, a loader the OS doesn't find by name is looked for where `VULKAN_SDK` says, then
-    /// where the SDK and Homebrew install it; elsewhere, nowhere.
+    /// On macOS, a loader the OS doesn't find by name is looked for where `VULKAN_SDK` says.
+    ///
+    /// Then it is looked for where the SDK and Homebrew install it. On other OSes, it is looked
+    /// for nowhere.
     #[test]
     fn macos_looks_for_the_sdks_loader() {
         let sdk = OsStr::new("/Users/ada/VulkanSDK/1.4.363.1/macOS");

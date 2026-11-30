@@ -13,8 +13,8 @@ thread_local! {
 }
 
 impl State {
-    /// [`State::event`] with the thread's fonts, laid out first for a view 1,920 units across, as
-    /// [`GameUi::event`] does.
+    /// Calls [`State::event`] with the thread's fonts, after laying out for a view 1,920 units
+    /// across, like [`GameUi::event`] does.
     fn send(&mut self, event: &Event<'_>, cursor: Option<Vec2>, input: &Input) -> Option<UiEvent> {
         FONTS.with_borrow_mut(|fonts| {
             self.lay_out(fonts, Vec2::new(1920.0, 1080.0));
@@ -29,9 +29,11 @@ impl State {
     }
 }
 
-/// Four buttons, the third disabled, in a column in the view's middle; a row along the top with a
-/// button at each end and room between; a panel in the bottom right corner padded round a fixed
-/// stack. All sizes are fixed, so each position is known.
+/// A menu UI whose sizes are all fixed, so each position is known.
+///
+/// - Four buttons, the third disabled, in a column in the view's middle.
+/// - A row along the top with a button at each end and room between.
+/// - A panel in the bottom right corner, padded round a fixed stack.
 const MENU: &str = r#"(
     focus: "play",
     nodes: [
@@ -88,9 +90,10 @@ fn rect(state: &State, name: &str) -> [f32; 4] {
     [at.x, at.y, size.x, size.y]
 }
 
-/// A file reads as its nodes, each after its parent with its subtree's end; omitted fields take
-/// their kind's defaults; an optional field reads written bare or as `Some`; the focus lands on
-/// the button it names.
+/// A file reads as its nodes, each after its parent with its subtree's end.
+///
+/// Omitted fields take their kind's defaults. An optional field reads written bare or as `Some`.
+/// The focus lands on the button the file names.
 #[test]
 fn a_ui_file_reads_as_its_tree_of_nodes() {
     let document = parse(MENU).unwrap_or_else(|error| panic!("{error:#}"));
@@ -140,8 +143,9 @@ fn a_ui_file_reads_as_its_tree_of_nodes() {
     );
 }
 
-/// A bad file is refused with its code, at the line and column of the refusal: a name's own for a
-/// name, the node's end for its fields.
+/// A bad file is refused with its code, at the line and column of the refusal.
+///
+/// A bad name is refused at the name itself. Bad fields are refused at the node's end.
 #[test]
 fn a_malformed_ui_file_is_refused_with_its_line() {
     for (text, code, at) in [
@@ -208,7 +212,9 @@ fn a_malformed_ui_file_is_refused_with_its_line() {
 }
 
 /// Nodes lie where their sizes (fixed, fit, fill), padding, gaps, margins, alignment and anchors
-/// put them, in a 1,920-unit view and again in a 1,440 one, anchored ones keeping to their edges.
+/// put them.
+///
+/// This holds in a 1,920-unit view and again in a 1,440 one. Anchored nodes keep to their edges.
 #[test]
 fn nodes_lie_where_their_sizes_and_alignment_put_them() {
     let state = laid(MENU, 1920.0);
@@ -231,7 +237,7 @@ fn nodes_lie_where_their_sizes_and_alignment_put_them() {
     assert_eq!(rect(&narrower, "corner"), [1290.0, 960.0, 120.0, 90.0]);
 
     // Fills share what's left by share, none below its fit. Without a fill, the rest goes where
-    // the parent's alignment puts it; children are placed across by their anchor or its alignment.
+    // the parent's alignment puts it. Children are placed across by their anchor or its alignment.
     let row = r#"(nodes: [
         Row(name: "shared", width: Fixed(600.0), gap: 10.0, anchor: (Start, Start), children: [
             Stack(name: "one", width: Fill(1.0)),
@@ -304,8 +310,10 @@ fn nodes_lie_where_their_sizes_and_alignment_put_them() {
     assert_eq!(rect(&state, "big"), [930.0, 1040.0, 60.0, 40.0]);
 }
 
-/// One node over the limit is refused, the limit reads; and a row of many nodes at the largest
-/// sizes, margins, gaps and padding lays out finite, as the tool API lists it.
+/// One node over the limit is refused, and the limit reads.
+///
+/// A row of many nodes at the largest sizes, margins, gaps and padding lays out finite, like the
+/// tool API lists it.
 #[test]
 fn a_ui_is_bounded_in_its_nodes_and_numbers() {
     let stacks = |count: usize| format!("(nodes: [{}])", "Stack(),".repeat(count));
@@ -344,8 +352,9 @@ fn a_hidden_node_takes_no_room() {
     assert!(state.laid.shown[0]);
 }
 
-/// A hidden node with `keep_room` takes the room it would take shown, so nothing beside it moves;
-/// it and what's under it show nothing and take no focus.
+/// A hidden node with `keep_room` takes the room it would take shown, so nothing beside it moves.
+///
+/// It and what's under it show nothing and take no focus.
 #[test]
 fn a_hidden_node_may_keep_its_room() {
     let kept = MENU
@@ -381,9 +390,10 @@ fn a_hidden_node_may_keep_its_room() {
     assert_eq!(focused, Some(UiEvent::Focused("quit".into())), "past it");
 }
 
-/// Arrows move the focus to the nearest focusable button their way, past a disabled one, level
-/// ones first, and stop at the last. Tab goes in file order, wrapping; Shift+Tab back. A hidden
-/// button takes it no more.
+/// Arrows move the focus to the nearest focusable button their way, and stop at the last.
+///
+/// They pass a disabled button and prefer level ones. Tab goes in file order, wrapping, and
+/// Shift+Tab goes back. A hidden button takes the focus no more.
 #[test]
 fn the_focus_moves_spatially_and_by_tab() {
     let mut state = laid(MENU, 1920.0);
@@ -413,8 +423,8 @@ fn the_focus_moves_spatially_and_by_tab() {
         focused("options")
     );
     assert_eq!(pressed(&mut state, Key::ArrowUp, &input), focused("play"));
-    // The row's left and right buttons are equally near; the left comes first. Then the right,
-    // level with the left though the menu's top is nearer.
+    // The row's left and right buttons are equally near, and the left comes first. Then comes the
+    // right, because it's level with the left, though the menu's top is nearer.
     assert_eq!(pressed(&mut state, Key::ArrowUp, &input), focused("left"));
     assert_eq!(
         pressed(&mut state, Key::ArrowRight, &input),
@@ -435,15 +445,16 @@ fn the_focus_moves_spatially_and_by_tab() {
     let options = state.named("options").expect("a node");
     state.nodes[options].visible = false;
     assert_eq!(state.focused(), None, "hidden");
-    // With none focused, a move focuses the file's, here the first focusable.
+    // With none focused, a move focuses the file's focus, here the first focusable.
     assert_eq!(pressed(&mut state, Key::ArrowDown, &input), focused("play"));
     assert_eq!(pressed(&mut state, Key::Tab, &input), focused("quit"));
 }
 
-/// A click presses the button it went down on when let go over it; the cursor focuses a button it
-/// comes over. Enter, Space and pad South press the focused button, not on key repeat. A disabled
-/// button takes neither. Escape and pad East ask for back. A stick steps once per push, however it
-/// wavers, and again only after returning near rest.
+/// A click presses the button it went down on when let go over it.
+///
+/// The cursor focuses a button it comes over. Enter, Space and pad South press the focused button,
+/// not on key repeat. A disabled button takes neither. Escape and pad East ask for back. A stick
+/// steps once per push, however it wavers, and again only after returning near rest.
 #[test]
 fn a_click_or_a_key_presses_a_button_by_its_name() {
     let mut state = laid(MENU, 1920.0);
@@ -466,7 +477,7 @@ fn a_click_or_a_key_presses_a_button_by_its_name() {
     let event = state.send(&button(false), over, &input);
     assert_eq!(event, Some(UiEvent::Pressed("options".into())));
     assert_eq!(state.look(options), FOCUSED);
-    // Let go over another button, nothing is pressed.
+    // Let go over another button, a click presses nothing.
     state.send(&button(true), over, &input);
     assert_eq!(state.send(&button(false), at(&state, "play"), &input), None);
     // A disabled button takes neither focus nor click.
@@ -530,7 +541,9 @@ fn a_click_or_a_key_presses_a_button_by_its_name() {
 }
 
 /// On reload, a node keeps the text and visibility code set, where the same-named node still has
-/// text. The focus stays on its button by name wherever it moved, else goes to the file's.
+/// text.
+///
+/// The focus stays on its button by name wherever the button moved, else goes to the file's focus.
 #[test]
 fn a_reload_keeps_the_focus_and_what_code_set_by_name() {
     let menu = r#"(focus: "play", nodes: [Column(children: [
@@ -556,7 +569,7 @@ fn a_reload_keeps_the_focus_and_what_code_set_by_name() {
     let title = state.named("title").expect("a node");
     state.nodes[title].visible = false;
     state.set[title].visible = true;
-    // Reordered; score and title texts changed; a button added.
+    // Reordered, with the score and title texts changed and a button added.
     let edited = r#"(focus: "play", nodes: [Column(children: [
         Text(name: "title", text: "MAIN MENU"),
         Button(name: "play", text: "PLAY"),
@@ -577,7 +590,7 @@ fn a_reload_keeps_the_focus_and_what_code_set_by_name() {
     let title = state.named("title").expect("a node");
     assert!(!state.nodes[title].visible);
     assert_eq!(state.nodes[title].text, "MAIN MENU");
-    // The focused button gone, the focus goes to the file's.
+    // With the focused button gone, the focus goes to the file's focus.
     let without = r#"(focus: "play", nodes: [Button(name: "play")])"#;
     uis.reload(file, parse(without).unwrap());
     assert_eq!(uis.state(ui).focus, Some(0));
@@ -640,9 +653,10 @@ fn the_tool_api_lists_each_uis_nodes() {
     assert_eq!(json["uis"][0]["nodes"][1]["kind"], "button");
 }
 
-/// A centered column of a slider, toggle, drop-down, text field and button, each 400 wide; and a
-/// list of six buttons on the right edge, 250 high, reaching 530 down. All sizes are fixed, so
-/// each position is known.
+/// A widgets UI whose sizes are all fixed, so each position is known.
+///
+/// - A centered column of a slider, toggle, drop-down, text field and button, each 400 wide.
+/// - A list of six buttons on the right edge, 250 high, reaching 530 down.
 const WIDGETS: &str = r#"(
     focus: "volume",
     nodes: [
@@ -727,9 +741,11 @@ fn changed(name: &str, value: UiValue) -> Option<UiEvent> {
     Some(UiEvent::Changed(name.into(), value))
 }
 
-/// Widgets read with their kinds' defaults; a list filling its parent takes the room it's given.
-/// Refused with their codes: a widget without a name, a field its kind doesn't take, bad slider
-/// bounds or value, a drop-down without options or with a bad choice, an over-full text field.
+/// Widgets read with their kinds' defaults. A list filling its parent takes the room it's given.
+///
+/// These are refused with their codes: a widget without a name, a field its kind doesn't take, bad
+/// slider bounds or value, a drop-down without options or with a bad choice, an over-full text
+/// field.
 #[test]
 fn widgets_read_from_their_file_and_are_refused_with_their_codes() {
     let state = laid(WIDGETS, 1920.0);
@@ -809,9 +825,11 @@ fn widgets_read_from_their_file_and_are_refused_with_their_codes() {
 }
 
 /// A slider steps by its step with the left and right arrows (also on repeat), the D-pad and the
-/// stick (once per push), and goes to its ends with Home and End, no further. A click on its
-/// track sets the nearest step; a drag keeps setting it, the slider pressed until let go. Each
-/// change gives its new value, none if nothing changes. Up and down arrows move the focus.
+/// stick (once per push).
+///
+/// Home and End take it to its ends, no further. A click on its track sets the nearest step. A drag
+/// keeps setting it, and the slider stays pressed until let go. Each change gives its new value,
+/// and nothing changing gives none. Up and down arrows move the focus.
 #[test]
 fn a_slider_steps_by_keys_and_a_pad_and_follows_the_mouse() {
     let mut state = laid(WIDGETS, 1920.0);
@@ -858,7 +876,7 @@ fn a_slider_steps_by_keys_and_a_pad_and_follows_the_mouse() {
     assert_eq!(state.send(&moved, past, &input), None);
     assert_eq!(state.send(&click(false), past, &input), None);
     assert_eq!(state.look(volume), FOCUSED, "let go");
-    // A drag ends if the slider is hidden or disabled, as when a menu page closes.
+    // A drag ends if the slider is hidden or disabled, like when a menu page closes.
     for hide in [true, false] {
         state.send(&click(true), at, &input);
         match hide {
@@ -879,7 +897,7 @@ fn a_slider_steps_by_keys_and_a_pad_and_follows_the_mouse() {
 }
 
 /// A slider off its step grid (from `min`) steps to the next grid point either way. Keys and a
-/// drag reach `max` past the last point, as they reach `min`.
+/// drag reach `max` past the last point, like they reach `min`.
 #[test]
 fn a_slider_steps_to_its_grid_and_reaches_its_ends() {
     let text = r#"(focus: "coarse", nodes: [
@@ -898,8 +916,8 @@ fn a_slider_steps_to_its_grid_and_reaches_its_ends() {
         None,
         "its max"
     );
-    // The track runs from 784 to 1136: its end is `max`, 97% along is nearer it than 0.9, its
-    // start is `min`.
+    // The track runs from 784 to 1136. Its end is `max`, 97% along is nearer `max` than 0.9, and
+    // its start is `min`.
     let moved = Event::CursorMoved { x: 0.0, y: 0.0 };
     let along = |state: &State, share: f32| {
         on(state, "coarse", 0.0).map(|at| at + Vec2::new(24.0 + 352.0 * share, 0.0))
@@ -914,8 +932,10 @@ fn a_slider_steps_to_its_grid_and_reaches_its_ends() {
     near(number(state.send(&moved, along(&state, 1.0), &input)), 1.0);
 }
 
-/// A toggle flips by Enter, Space and pad South, held pressed until let go, and by a click let go
-/// over it, not off it. Left and right arrows move the focus, as a button's do.
+/// A toggle flips by Enter, Space and pad South, held pressed until let go.
+///
+/// A click flips it when let go over it, not off it. Left and right arrows move the focus, like a
+/// button's do.
 #[test]
 fn a_toggle_flips_by_a_press_or_a_click() {
     let mut state = laid(WIDGETS, 1920.0);
@@ -953,10 +973,12 @@ fn a_toggle_flips_by_a_press_or_a_click() {
     assert_eq!(event, Some(UiEvent::Focused("save_0".into())));
 }
 
-/// Left and right arrows step a drop-down's choice within its options. Enter or a click opens the
-/// options with the choice lit; they take every event. The arrows and the stick light another;
-/// Enter, or letting go of a click over an option, chooses it, closing them with a change. Escape,
-/// pad East or a click outside closes them unchanged.
+/// Left and right arrows step a drop-down's choice within its options.
+///
+/// Enter or a click opens the options with the choice lit, and the open options take every event.
+/// The arrows and the stick light another option. Enter, or letting go of a click over an option,
+/// chooses it and closes the options with a change. Escape, pad East or a click outside closes
+/// them unchanged.
 #[test]
 fn a_dropdown_steps_and_chooses_from_its_options() {
     let mut state = laid(WIDGETS, 1920.0);
@@ -996,7 +1018,7 @@ fn a_dropdown_steps_and_chooses_from_its_options() {
     assert_eq!(state.open.map(|open| open.lit), Some(1));
     assert_eq!(state.send(&press(Key::Escape), None, &input), None);
     assert_eq!(state.open, None, "closed as it was, without back");
-    // Options open below, each as tall as it: HARD is the third.
+    // Options open below, each as tall as the drop-down. HARD is the third.
     let over = on(&state, "difficulty", 0.5);
     state.send(&click(true), over, &input);
     assert_eq!(state.send(&click(false), over, &input), None);
@@ -1020,8 +1042,9 @@ fn a_dropdown_steps_and_chooses_from_its_options() {
     assert_eq!(state.open, None);
 }
 
-/// Hiding or disabling a drop-down, or reloading its file, closes its open options; the next
-/// event goes to the rest as if they never opened.
+/// Hiding or disabling a drop-down, or reloading its file, closes its open options.
+///
+/// The next event goes to the rest as if the options never opened.
 #[test]
 fn an_open_dropdown_closes_as_its_hidden_disabled_or_read_again() {
     let mut uis = Uis::default();
@@ -1065,11 +1088,12 @@ fn an_open_dropdown_closes_as_its_hidden_disabled_or_read_again() {
     assert_eq!(uis.state(ui).open, None, "read again");
 }
 
-/// A text field takes the focus by a click (not hover), caret where clicked. It takes typed text
-/// at the caret, up to its limit, no control characters. Arrows, Home and End move the caret;
-/// Shift selects; Ctrl+A selects all; typing or Backspace replaces the selection. Backspace and
-/// Delete cut a character either side. Space types without pressing; Enter presses; the down
-/// arrow moves the focus on.
+/// A text field takes the focus by a click (not hover), with the caret where clicked.
+///
+/// It takes typed text at the caret, up to its limit, with no control characters. Arrows, Home and
+/// End move the caret. Shift selects and Ctrl+A selects all. Typing or Backspace replaces the
+/// selection. Backspace and Delete cut a character either side. Space types without pressing.
+/// Enter presses. The down arrow moves the focus on.
 #[test]
 fn a_text_field_takes_typed_text_at_its_caret() {
     let mut state = laid(WIDGETS, 1920.0);
@@ -1101,7 +1125,7 @@ fn a_text_field_takes_typed_text_at_its_caret() {
         None,
         "no control character"
     );
-    // Space types, as its text event follows; it presses nothing.
+    // Space types, because its text event follows. It presses nothing.
     assert_eq!(state.send(&press(Key::Space), None, &input), None);
     assert_eq!(state.send(&Event::Text(" "), None, &input), typed("ab "));
     assert_eq!(
@@ -1125,7 +1149,7 @@ fn a_text_field_takes_typed_text_at_its_caret() {
         None,
         "at its start"
     );
-    // Shift+End selects to the end; typing replaces it.
+    // Shift+End selects to the end, and typing replaces the selection.
     input.record(&press(Key::ShiftLeft));
     state.send(&press(Key::ArrowRight), None, &input);
     state.send(&press(Key::End), None, &input);
@@ -1137,7 +1161,7 @@ fn a_text_field_takes_typed_text_at_its_caret() {
     });
     assert_eq!(state.send(&Event::Text("é"), None, &input), typed("é"));
     assert_eq!(state.caret.at, 2, "after its two bytes");
-    // Ctrl+A selects all; Backspace cuts it.
+    // Ctrl+A selects all, and Backspace cuts it.
     state.send(&Event::Text("xy"), None, &input);
     input.record(&press(Key::ControlLeft));
     state.send(&press(Key::KeyA), None, &input);
@@ -1162,9 +1186,11 @@ fn a_text_field_takes_typed_text_at_its_caret() {
     assert_eq!(state.caret.at, 8, "past its end");
 }
 
-/// A text field takes a paste at the caret over the selection: its first line minus control
-/// characters, up to its limit. Ctrl+C copies the selection and Ctrl+X cuts it (Cmd on macOS),
-/// nothing if empty. Ctrl+V types nothing itself; the paste follows.
+/// A text field takes a paste at the caret, over the selection.
+///
+/// It takes the paste's first line minus control characters, up to its limit. Ctrl+C copies the
+/// selection and Ctrl+X cuts it (Cmd on macOS), nothing if the selection is empty. Ctrl+V types
+/// nothing itself. The paste follows.
 #[test]
 fn a_text_field_pastes_at_its_caret_and_copies_its_selection() {
     let mut state = laid(WIDGETS, 1920.0);
@@ -1178,7 +1204,7 @@ fn a_text_field_pastes_at_its_caret_and_copies_its_selection() {
         state.send(&paste("ab\tc\r\nsecond"), None, &input),
         typed("abc")
     );
-    // Shift+Home selects it all; the paste replaces it, 8 at most.
+    // Shift+Home selects it all, and the paste replaces it, 8 at most.
     input.record(&press(Key::ShiftLeft));
     state.send(&press(Key::Home), None, &input);
     let let_go = |key| Event::Key {
@@ -1219,8 +1245,8 @@ fn a_text_field_pastes_at_its_caret_and_copies_its_selection() {
     );
 }
 
-/// A copy from a layer's UI goes to the context, for the window to put on the OS clipboard; a
-/// paste reaches the field.
+/// A copy from a layer's UI goes to the context, for the window to put on the OS clipboard. A paste
+/// reaches the field.
 #[test]
 fn a_ui_s_copies_go_to_the_context() {
     let scratch = crate::dirs::tests::Scratch::new("ui-copies");
@@ -1245,9 +1271,11 @@ fn a_ui_s_copies_go_to_the_context() {
     assert_eq!(cx.copied.as_deref(), Some("code"));
 }
 
-/// A list's children lie down from its top, clipped to it. The wheel scrolls them no further than
-/// they reach, and a relayout keeps the scroll. A child scrolled out takes no click. The focus
-/// moving to a child by keys scrolls it into view; the cursor coming over one at the edge doesn't.
+/// A list's children lie down from its top, clipped to it.
+///
+/// The wheel scrolls them no further than they reach, and a relayout keeps the scroll. A child
+/// scrolled out takes no click. The focus moving to a child by keys scrolls it into view. The
+/// cursor coming over a child at the edge doesn't.
 #[test]
 fn a_list_scrolls_by_the_wheel_and_to_the_focus() {
     let mut state = laid(WIDGETS, 1920.0);
@@ -1314,10 +1342,11 @@ fn a_list_scrolls_by_the_wheel_and_to_the_focus() {
     assert_eq!(rect(&state, "save_0")[1], 415.0, "at its top");
 }
 
-/// Code reads and sets widget values by name (a slider's clamped; another widget's kind of value
-/// refused) and sets the focus by name, scrolling it into view. A value set by code or input
-/// survives a reload, a slider's clamped to its new bounds; a drop-down's choice past its new
-/// options reverts to the file's. A list keeps its scroll.
+/// Code reads and sets widget values by name, and sets the focus by name, scrolling it into view.
+///
+/// A slider's value is clamped, and another widget's kind of value is refused. A value set by code
+/// or input survives a reload, a slider's clamped to its new bounds. A drop-down's choice past its
+/// new options reverts to the file's. A list keeps its scroll.
 #[test]
 fn values_are_read_and_set_by_name_and_kept_through_a_reload() {
     let scratch = crate::dirs::tests::Scratch::new("ui-widgets");
@@ -1392,9 +1421,13 @@ fn values_are_read_and_set_by_name_and_kept_through_a_reload() {
     assert_eq!(state.nodes[list].scroll, 280.0, "kept");
 }
 
-/// [`State::takes`] takes mouse buttons and wheel from the layers below over a button, widget
-/// (disabled too) or list, not over a panel, stack or nothing; a release after a press it holds,
-/// anywhere; everything anywhere while options are open; nothing while it takes no input.
+/// [`State::takes`] takes these events from the layers below.
+///
+/// - Mouse buttons and wheel over a button, widget (disabled too) or list, not over a panel, stack
+///   or nothing.
+/// - A release after a press it holds, anywhere.
+/// - Everything anywhere while options are open.
+/// - Nothing while it takes no input.
 #[test]
 fn the_mouse_over_a_button_a_widget_or_a_list_is_taken_from_the_layers_below() {
     let mut menu = laid(MENU, 1920.0);
@@ -1416,7 +1449,7 @@ fn the_mouse_over_a_button_a_widget_or_a_list_is_taken_from_the_layers_below() {
         !takes(&menu, &click(true), None),
         "a press outside the view"
     );
-    // Held: a release away from the press, as a slider's drag ends outside it.
+    // Held: a release away from the press, like a slider's drag that ends outside it.
     let _ = menu.send(&click(true), on(&menu, "play", 0.5), &Input::default());
     assert!(takes(&menu, &click(false), on(&menu, "room", 0.5)), "held");
     let _ = menu.send(&click(false), on(&menu, "room", 0.5), &Input::default());
@@ -1471,7 +1504,7 @@ fn options_left_open_under_a_hidden_or_disabled_drop_down_take_nothing() {
     assert!(!state.pointer_over(Vec2::new(100.0, 100.0)));
 }
 
-/// A UI that didn't draw in the last frame, or takes no input, takes nothing: a menu no longer
+/// A UI that didn't draw in the last frame, or takes no input, takes nothing. So a menu no longer
 /// drawn doesn't swallow clicks over its invisible buttons.
 #[test]
 fn a_ui_that_didnt_draw_in_the_last_frame_takes_nothing() {
@@ -1484,8 +1517,10 @@ fn a_ui_that_didnt_draw_in_the_last_frame_takes_nothing() {
     assert!(!state.takes(&click(true), at, 5), "not for two frames");
 }
 
-/// While a text field has the focus, keys and typed text are taken from the layers below, so a
-/// typed name doesn't walk the player; pad buttons aren't. Without the focus, keys aren't.
+/// While a text field has the focus, keys and typed text are taken from the layers below.
+///
+/// So a typed name doesn't walk the player. Pad buttons aren't taken. Without the focus, keys
+/// aren't taken.
 #[test]
 fn keys_and_text_are_taken_while_a_text_field_has_the_focus() {
     let mut state = laid(WIDGETS, 1920.0);
@@ -1508,8 +1543,11 @@ fn keys_and_text_are_taken_while_a_text_field_has_the_focus() {
     );
 }
 
-/// Three cards in a row, 200 by 100 with 20 between, the middle one at x 860 to 1060 and y 490 to
-/// 590 in a view 1,920 across; a list of two buttons at the top left, 150 high, reaching 200.
+/// A UI of cards and a list, in a view 1,920 across.
+///
+/// - Three cards in a row, 200 by 100 with 20 between. The middle one is at x 860 to 1060 and y 490
+///   to 590.
+/// - A list of two buttons at the top left, 150 high, reaching 200.
 const CARDS: &str = r#"(
     nodes: [
         Row(
@@ -1534,8 +1572,12 @@ const CARDS: &str = r#"(
     ],
 )"#;
 
-/// A backing panel, then two buttons in a row: `a` at x 750 to 950, `b` at 970 to 1170, y 490 to
-/// 590; then a veil over the left 1,070 units of the view, which holds `again`, at x 435 to 635.
+/// A UI with a veil drawn over buttons, in file order:
+///
+/// - A backing panel.
+/// - Two buttons in a row, y 490 to 590: `a` at x 750 to 950, `b` at 970 to 1170.
+/// - A veil over the left 1,070 units of the view. It holds `again`, at x 435 to 635.
+///
 /// The veil covers `a` wholly and `b` in part.
 const COVER: &str = r#"(
     focus: "again",
@@ -1566,10 +1608,11 @@ fn clicked(state: &mut State, name: &str, along: f32) -> [Option<UiEvent>; 2] {
     [true, false].map(|down| state.send(&click(down), at, &input))
 }
 
-/// A panel drawn over a button takes the pointer there: the cursor focuses nothing and a click
-/// presses nothing under it, though the veil's own button and the part of a button it leaves bare
-/// work. Panels drawn before a button, as its backing, don't block it. A text doesn't cover. A
-/// hidden panel covers nothing.
+/// A panel drawn over a button takes the pointer there.
+///
+/// Under the panel, the cursor focuses nothing and a click presses nothing. The veil's own button
+/// and the part of a button the veil leaves bare still work. Panels drawn before a button, like its
+/// backing, don't block it. A text doesn't cover. A hidden panel covers nothing.
 #[test]
 fn a_panel_drawn_over_a_button_takes_the_pointer_there() {
     let mut state = laid(COVER, 1920.0);
@@ -1602,8 +1645,8 @@ fn a_panel_drawn_over_a_button_takes_the_pointer_there() {
         "the veil's own"
     );
 
-    // Taken from the layers below as a click on a button is, where a button is covered; not over
-    // a veil with nothing under it.
+    // Taken from the layers below like a click on a button is, where a button is covered. Not
+    // taken over a veil with nothing under it.
     let covered = on(&state, "a", 0.5).expect("a point");
     assert!(state.pointer_over(covered));
     assert!(state.takes(&click(true), Some(covered), 0));
@@ -1657,7 +1700,9 @@ fn a_list_of_panels_scrolls_by_the_wheel_over_them() {
 }
 
 /// A panel covering a node wholly takes it out of the focus's moves by key or pad, Tab and the
-/// file's focus; one covering it in part leaves it in. The focus the node already has stays.
+/// file's focus.
+///
+/// A panel covering the node in part leaves it in. The focus the node already has stays.
 #[test]
 fn focus_moves_skip_a_button_a_panel_wholly_covers() {
     let mut state = laid(COVER, 1920.0);
@@ -1700,8 +1745,9 @@ fn focus_moves_skip_a_button_a_panel_wholly_covers() {
 }
 
 /// Writes `files` (name and text) to a scratch directory and gives a context with the first added
-/// as UI `name`, its view 1,280 by 720 from (100, 50) so the cursor's pixels are in a scale
-/// of two thirds.
+/// as UI `name`.
+///
+/// Its view is 1,280 by 720 from (100, 50), so the cursor's pixels are in a scale of two thirds.
 fn viewed(scratch: &str, name: &str, text: &str) -> (Context, GameUi) {
     let scratch = crate::dirs::tests::Scratch::new(scratch);
     std::fs::create_dir_all(&scratch.0).expect("a directory");
@@ -1726,9 +1772,10 @@ fn point_at(cx: &mut Context, x: f64, y: f64) {
     cx.record_input(&event);
 }
 
-/// `hovered` names the button or widget under the cursor now, disabled or not, not what a panel
-/// covers, and nothing once the cursor is off all of them, outside the view or gone, where
-/// `focused` stays on the last the cursor came over.
+/// `hovered` names the button or widget under the cursor now, disabled or not.
+///
+/// It doesn't name what a panel covers. It names nothing once the cursor is off all of them,
+/// outside the view or gone. There, `focused` stays on the last one the cursor came over.
 #[test]
 fn hovered_goes_with_the_cursor() {
     let (mut cx, ui) = viewed("ui-hovered", "cover", COVER);
@@ -1765,10 +1812,14 @@ fn settled(state: &mut State) {
     FONTS.with_borrow_mut(|fonts| state.lay_out(fonts, Vec2::new(1920.0, 1080.0)));
 }
 
-/// An offset moves a node and its subtree where they draw and where the pointer finds them, and
-/// no other node or layout; offsets add down the tree; a list's clip moves with it; an offset
-/// takes no new layout; code refuses a name no node has and an offset that isn't finite; and a
-/// reload keeps it.
+/// An offset moves a node and its subtree where they draw and where the pointer finds them.
+///
+/// - It moves no other node or layout.
+/// - Offsets add down the tree.
+/// - A list's clip moves with it.
+/// - An offset takes no new layout.
+/// - Code refuses a name no node has and an offset that isn't finite.
+/// - A reload keeps it.
 #[test]
 fn an_offset_moves_where_a_node_draws_and_is_found_and_nothing_else() {
     let (mut cx, ui) = viewed("ui-offset", "cards", CARDS);
@@ -1797,7 +1848,7 @@ fn an_offset_moves_where_a_node_draws_and_is_found_and_nothing_else() {
             assert_eq!(after[i], before[i], "{name} stays");
         }
     }
-    // The pointer finds c1 where it draws: its old bottom strip is bare; its new top is c1.
+    // The pointer finds c1 where it draws. Its old bottom strip is bare, and its new top is c1.
     let (middle, strip, top) = (
         Vec2::new(960.0, 500.0),
         Vec2::new(960.0, 580.0),
@@ -1825,7 +1876,7 @@ fn an_offset_moves_where_a_node_draws_and_is_found_and_nothing_else() {
     settled(state);
     assert_eq!(rect(state, "c0"), before[1], "put back");
 
-    // A list's clip moves with it: s1 reaches past the list's 150 high, and shows to there.
+    // A list's clip moves with the list. s1 reaches past the list's 150 high, and shows to there.
     let state = cx.ui_parts().uis.state(ui);
     assert_eq!(state.pointed_at(Vec2::new(150.0, 130.0)), state.named("s1"));
     assert_eq!(state.pointed_at(Vec2::new(150.0, 170.0)), None, "clipped");

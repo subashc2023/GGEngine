@@ -8,17 +8,20 @@ use crate::ecs::scene::tests::unchanged;
 use crate::reflect::tests::{Everything, Handle, everything, same_snapshots, snapshot};
 use crate::{Reflect, Sprite, Transform};
 
-/// Opaque as a whole, like [`MeshDraw`](crate::MeshDraw): a world keeps one, no value makes one.
+/// A component opaque as a whole, like [`MeshDraw`](crate::MeshDraw).
+///
+/// A world keeps one, but no value makes one.
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 #[reflect(opaque)]
 pub(in crate::ecs) struct Sealed(pub(in crate::ecs) u32);
 
 /// A seeded world's entities, the same each time:
+///
 /// - `r`, a root, with children `a` then `s`.
 /// - `a`, with a sprite of its own texture and children `b`, `c`, `d`.
 /// - `e`, `b`'s child.
 /// - `f`, a root whose `Everything` targets `e` and keeps `Handle(99)`.
-/// - `g`, a root that's `Sealed` alone.
+/// - `g`, a root with only `Sealed`.
 pub(in crate::ecs) struct Fixture {
     pub(in crate::ecs) world: World,
     pub(in crate::ecs) r: Entity,
@@ -96,7 +99,7 @@ pub(in crate::ecs) fn fixture() -> Fixture {
     }
 }
 
-/// Every component of every entity, by entity then component, whatever the table.
+/// Every component of every entity, by entity then component, in any table.
 pub(in crate::ecs) fn sorted(world: &World) -> Vec<(Entity, EntityId, String, Value)> {
     let mut all = snapshot(world);
     all.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
@@ -111,8 +114,9 @@ fn named(name: &'static str, value: Value) -> (Ident, Value) {
     (name.into(), value)
 }
 
-/// Applies `operation`, undoes, redoes and undoes it, checking the world against its state
-/// before and after, by handle. Returns what redoes it.
+/// Applies `operation`, undoes, redoes and undoes it, and returns what redoes it.
+///
+/// It checks the world against its state before and after, by handle.
 fn round_trip(world: &mut World, mut operation: Operation) -> Inverse {
     let said = operation.to_string();
     let before = sorted(world);
@@ -202,9 +206,10 @@ fn each_operation_is_undone_and_redone_exactly() {
 
 /// A duplicate copies an entity and its descendants, opaque state included, each under a new
 /// ID.
-/// - The entity's copy is its parent's last child; other copies sit under their parent's copy,
+///
+/// - The entity's copy is its parent's last child. Other copies sit under their parent's copy,
 ///   in the originals' order.
-/// - A reference to a copied entity points at its copy; one outside stays.
+/// - A reference to a copied entity points at its copy. A reference to an entity outside stays.
 /// - Undo is refused, changing nothing, once a copy has a foreign child or is gone.
 #[test]
 fn a_duplicate_copies_a_subtree_typed_under_ids_of_its_own() {
@@ -270,8 +275,10 @@ fn a_duplicate_copies_a_subtree_typed_under_ids_of_its_own() {
     }
 }
 
-/// Refers to entities each way a value can, plus what a set refuses: a count above its max, and
-/// a non-unit rotation in a variant with an entity.
+/// Refers to entities each way a value can, and holds what a set refuses.
+///
+/// What a set refuses is a count above its max, and a non-unit rotation in a variant with an
+/// entity.
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Links {
     to: Option<Entity>,
@@ -286,8 +293,10 @@ enum Tie {
     Turned { to: Entity, turn: Quat },
 }
 
-/// A duplicate retargets copies' references to originals at the copies, wherever held, without
-/// setting the components again: the rest is copied bit for bit, even what a set would refuse.
+/// A duplicate points copies' references to originals at the copies, wherever held.
+///
+/// It doesn't set the components again, so the rest is copied bit for bit, even what a set would
+/// refuse.
 #[test]
 fn a_duplicate_points_references_at_the_copies_keeping_what_a_set_refuses() {
     let mut x = fixture();
@@ -334,7 +343,7 @@ fn a_duplicate_points_references_at_the_copies_keeping_what_a_set_refuses() {
     check_links(&x.world);
 }
 
-/// A duplicate's copies of an exclusive field are false: it stays true on the original alone.
+/// A duplicate's copies of an exclusive field are false, so it stays true only on the original.
 #[test]
 fn a_duplicates_exclusive_fields_are_false() {
     let (mut world, [lit, ..], _) = lamps();
@@ -367,11 +376,11 @@ fn a_delete_undone_gives_back_each_entity_under_its_handle() {
         assert_eq!(x.world.entity(x.id(gone)), None, "{gone}");
     }
     assert_eq!(children(&x.world, x.r), [x.s]);
-    // A reference into it dangles, as after a despawn: the world saves it as none.
+    // A reference into it dangles, like after a despawn, so the world saves it as none.
     let roots = [x.r, x.f, x.g];
     let saved = x.world.save_scene(&roots).expect("saved");
     assert!(saved.contains("target: None,"), "{saved}");
-    // Kept: its slots aren't reused by entities spawned meanwhile.
+    // Its slots are kept, so entities spawned meanwhile don't reuse them.
     let spawned: Vec<Entity> = (0..taken.len()).map(|_| x.world.spawn(())).collect();
     let elsewhere = |new: &Entity| taken.iter().all(|gone| gone.index != new.index);
     assert!(spawned.iter().all(elsewhere), "{spawned:?}");
@@ -392,7 +401,7 @@ fn a_delete_undone_gives_back_each_entity_under_its_handle() {
     assert_eq!(sprite.texture, Some(x.texture));
     check_ids(&x.world);
     check_links(&x.world);
-    // Redone and dropped: gone for good, slots free at the next generation.
+    // Once redone and dropped, it's gone for good, and its slots are free at the next generation.
     x.world.undo(&mut inverse).expect("redone");
     x.world.release(inverse);
     let spawned: Vec<Entity> = (0..taken.len()).map(|_| x.world.spawn(())).collect();
@@ -597,7 +606,7 @@ fn fresh() -> EntityId {
 
 #[test]
 fn an_undo_the_world_has_moved_past_is_refused_whole() {
-    // Each: an operation, a change code makes after it, and the code refusing its undo.
+    // Each case is an operation, a change code makes after it, and the code refusing its undo.
     type Case = (
         &'static str,
         fn(&Fixture) -> Operation,
@@ -677,7 +686,7 @@ fn an_undo_the_world_has_moved_past_is_refused_whole() {
         let mut inverse = inverse.unwrap_or_else(|error| panic!("{case}: {error}"));
         change(&mut x);
         let (before, version) = (sorted(&x.world), x.world.version());
-        // Twice: a refusal leaves the inverse as it was.
+        // Tried twice, because a refusal leaves the inverse as it was.
         for _ in 0..2 {
             let error = x.world.undo(&mut inverse).expect_err(case);
             assert_eq!(error.code(), code, "{case}: {error}");
@@ -788,8 +797,10 @@ fn an_operation_that_makes_an_exclusive_field_true_makes_it_false_on_every_other
     }
 }
 
-/// An undo or redo that lights a lamp again puts out each lit since, by another author or code,
-/// and its own undo lights them again. Those lit as its operation applied stay lit, as the test
+/// An undo or redo that lights a lamp again puts out each lamp lit since, by another author or
+/// code.
+///
+/// Its own undo lights them again. Those lit when its operation applied stay lit, as the test
 /// above shows.
 #[test]
 fn an_undo_that_makes_an_exclusive_field_true_again_makes_it_false_on_those_made_true_since() {
@@ -805,7 +816,7 @@ fn an_undo_that_makes_an_exclusive_field_true_again_makes_it_false_on_those_made
         lit.map(|lit| lit.expect("a lamp")).collect()
     };
     light(&mut world, b, false);
-    // A delete takes lit a; code lights c; undoing the delete puts c out, and back.
+    // A delete takes lit a, then code lights c. Undoing the delete puts c out, and back.
     let mut delete = Operation::Delete {
         entity: world.id(a).expect("alive"),
     };
@@ -819,7 +830,7 @@ fn an_undo_that_makes_an_exclusive_field_true_again_makes_it_false_on_those_made
     assert_eq!(lit_of(&world, &[a, b, c]), [true, false, false]);
     world.release(inverse);
 
-    // Lighting c puts a out; undone, code lights b; redoing it puts b out too, and back.
+    // Lighting c puts a out. Once it's undone, code lights b. Redoing it puts b out too, and back.
     let mut set = Operation::Set {
         entity: world.id(c).expect("alive"),
         component: "Lamp".into(),
@@ -839,9 +850,10 @@ fn an_undo_that_makes_an_exclusive_field_true_again_makes_it_false_on_those_made
     check_ids(&world);
 }
 
-/// A scene or prefab that code loads holding a lit lamp puts out the world's others, and lamps lit
-/// together in one stay lit; one holding none lit puts none out. A create of an instance whose
-/// prefab gives a lit lamp puts the others out as one edit.
+/// A scene or prefab that code loads holding a lit lamp puts out the world's other lamps.
+///
+/// Lamps lit together in one load stay lit. A load holding no lit lamp puts none out. A create of
+/// an instance whose prefab gives a lit lamp puts the others out as one edit.
 #[test]
 fn a_load_holding_an_exclusive_field_true_makes_it_false_on_the_worlds_others() {
     let scene = |lits: &[bool]| {
@@ -936,7 +948,7 @@ fn an_undo_that_would_set_an_exclusive_field_again_where_it_cant_is_refused_whol
         let mut inverse = world.apply(&mut light).expect("lit");
         change(&mut world, lamps[0]);
         let (before, version) = (sorted(&world), world.version());
-        // Twice: a refusal leaves the inverse as it was.
+        // Tried twice, because a refusal leaves the inverse as it was.
         for _ in 0..2 {
             let error = world.undo(&mut inverse).expect_err(case);
             assert_eq!(error.code(), code, "{case}: {error}");
@@ -980,7 +992,7 @@ fn a_components_exclusive_field_is_a_bool_of_its_own() {
         assert_eq!(error.code(), "ecs.bad_exclusive", "{error}");
     }
     assert_eq!(world.component_types().count(), 1, "`Parent` alone");
-    // Nor are their descriptions kept: they'd take their names.
+    // Their descriptions aren't kept either, because they'd take their names.
     assert_eq!(world.types().iter().len(), described);
     world.register::<Lamp>().expect("registered");
 }
@@ -1032,7 +1044,7 @@ impl crate::Component for Slots {
 impl crate::ecs::Writable for Slots {}
 
 /// - A set that takes an element out of a list leaves each later element its own opaque state,
-///   not its predecessor's; one that puts an element back (as an undo does) does too.
+///   not its predecessor's. A set that puts an element back, like an undo, does too.
 /// - Undo gives back the element taken out, state included, and the variant switched from,
 ///   whose state the new variant lacks. Redo takes them out again.
 #[test]
@@ -1083,7 +1095,7 @@ fn opaque_state_stays_with_its_element_and_comes_back_with_an_undo() {
     world.undo(&mut inverse).expect("undone again");
     assert_eq!(get(&world), held);
     world.release(inverse);
-    // One put in leaves later ones their state but can't make its own.
+    // An element put in leaves later ones their state, but can't make its own.
     let grown = slots(&[slot(1, 10), slot(9, 0), slot(2, 20), slot(3, 30)]);
     let Err(error) = world.apply(&mut set("slots", field(&grown.to_value()))) else {
         panic!("an opaque handle made");
@@ -1108,7 +1120,7 @@ fn opaque_state_stays_with_its_element_and_comes_back_with_an_undo() {
     world.undo(&mut switched).expect("undone again");
     assert_eq!(get(&world).form, Form::Held(Handle(7)));
     world.release(switched);
-    // A set of a field holding nothing opaque keeps no copy: its undo needs none.
+    // A set of a field holding nothing opaque keeps no copy, because its undo needs none.
     other = world
         .apply(&mut set("slots[1].at", Value::UInt(6)))
         .expect("set");
@@ -1116,8 +1128,9 @@ fn opaque_state_stays_with_its_element_and_comes_back_with_an_undo() {
     world.release(other);
 }
 
-/// An undo taken back, as a log's refused after it turned, leaves the inverse as before: its next
-/// undo still brings back the variant switched from, opaque state included.
+/// An undo taken back, like a log's refused after it turned, leaves the inverse as before.
+///
+/// Its next undo still brings back the variant switched from, opaque state included.
 #[test]
 fn an_undo_taken_back_still_brings_back_opaque_state() {
     use crate::reflect::tests::Form;
@@ -1146,7 +1159,7 @@ fn an_undo_taken_back_still_brings_back_opaque_state() {
     world.release(switched);
 }
 
-/// A form that may hold a handle, a list of slots, a slot and a turn; code changes all freely.
+/// A form that may hold a handle, a list of slots, a slot and a turn. Code changes all freely.
 #[derive(Clone, Debug, PartialEq, crate::Reflect)]
 struct Rigged {
     form: crate::reflect::tests::Form,
@@ -1163,11 +1176,12 @@ impl crate::Component for Rigged {
 
 impl crate::ecs::Writable for Rigged {}
 
-/// Undoing a set that switched away from a variant with opaque state restores that field alone,
-/// state included. The rest of the component stays as code left it: a swapped-in handle, a
-/// grown list of elements no value could make, a non-unit turn a set would refuse. A set keeps
-/// the component for its undo only where it may drop opaque state: a variant switch or a list
-/// of another length.
+/// Undoing a set that switched away from a variant with opaque state restores only that field,
+/// state included.
+///
+/// The rest of the component stays as code left it: a swapped-in handle, a grown list of elements
+/// no value could make, a non-unit turn a set would refuse. A set keeps the component for its undo
+/// only where it may drop opaque state: a variant switch or a list of another length.
 #[test]
 fn an_undo_from_the_component_kept_puts_back_its_field_alone() {
     use crate::reflect::tests::Form;
@@ -1214,7 +1228,7 @@ fn an_undo_from_the_component_kept_puts_back_its_field_alone() {
         Form::Point
     );
     world.release(switched);
-    // Same length and variants: nothing opaque can go, so nothing's kept.
+    // With the same length and variants, nothing opaque can go, so nothing's kept.
     let slots = vec![slot(3, 0), slot(4, 0)];
     let same = |slots: &[Slot]| Value::List(slots.iter().map(Reflect::to_value).collect());
     let mut kept = world.apply(&mut set("slots", same(&slots))).expect("set");
@@ -1227,7 +1241,7 @@ fn an_undo_from_the_component_kept_puts_back_its_field_alone() {
     let rigged = world.get::<Rigged>(entity).expect("rigged");
     assert_eq!(rigged.slots, [slot(3, 10), slot(4, 20)]);
     assert_eq!(rigged.cursor, slot(5, 77));
-    // Shorter, or a variant switched: kept.
+    // A set to a shorter list, or a variant switch, keeps the component.
     kept = world
         .apply(&mut set("slots", same(&slots[..1])))
         .expect("set");
@@ -1241,8 +1255,8 @@ fn an_undo_from_the_component_kept_puts_back_its_field_alone() {
         "switched from a variant holding nothing opaque"
     );
     world.release(kept);
-    // In a list of another length, a removed element's state passes to the next: the values
-    // can't tell them apart.
+    // In a list of another length, a removed element's state passes to the next, because the
+    // values can't tell them apart.
     let list = vec![slot(1, 10), slot(2, 20), slot(3, 30)];
     let set_to = list.with_value(&same(&[slot(1, 0), slot(9, 0)]));
     assert_eq!(set_to.expect("set"), [slot(1, 10), slot(9, 20)]);

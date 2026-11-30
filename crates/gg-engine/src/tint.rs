@@ -8,9 +8,9 @@ use crate::Component;
 ///
 /// It multiplies the colors of the entity's [`Sprite`], [`Circle`] and [`Text`](crate::Text),
 /// and the base color of its model draws ([`MeshDraw::with_material`]'s). It tints everything the
-/// entity carries too: its children, a model root's nodes. Tints down the hierarchy multiply, as
-/// transforms do. No tint is white. Particles and other shaders' meshes ignore it. A red cube, a
-/// hit's flash or a team's color needs no asset of its own.
+/// entity carries too: its children, and a model root's nodes. Tints down the hierarchy multiply,
+/// like transforms. No tint is white. Particles and other shaders' meshes ignore it. So a red cube,
+/// a hit's flash or a team's color needs no asset of its own.
 ///
 /// [`Sprite`]: crate::Sprite
 /// [`Circle`]: crate::Circle
@@ -32,7 +32,7 @@ mod tests {
     use crate::World;
     use crate::reflect::{Reflect, Shape, Show};
 
-    /// Added by name it's white; its one field shows as a color and sets as any component's does.
+    /// A tint added by name is white. Its one field shows as a color and sets like any component's.
     #[test]
     fn a_tint_is_white_shown_as_a_color_and_set_by_name() {
         let mut world = World::default();

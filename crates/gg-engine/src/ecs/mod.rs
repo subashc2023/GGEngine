@@ -72,59 +72,69 @@ use crate::reflect::Reflect;
 
 /// Data an entity can have: a struct or enum with `#[derive(Clone, Component)]`.
 ///
-/// The derive also implements [`Reflect`], so tools reach it by name, and [`Writable`]. `Clone`
-/// lets snapshots copy the world; `Send + Sync` lets [`par_for_each`](QueryIterMut::par_for_each)
-/// hand rows to job threads. A type registers when an entity first has one, or through
-/// [`World::register`].
+/// The derive also implements [`Writable`], and [`Reflect`] so tools reach the type by name.
+/// `Clone` lets snapshots copy the world. `Send + Sync` lets
+/// [`par_for_each`](QueryIterMut::par_for_each) hand rows to job threads. A type registers when an
+/// entity first has one, or through [`World::register`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a component",
     note = "a type becomes one with `#[derive(Clone, gg_engine::Component)]`"
 )]
 pub trait Component: Reflect + Clone {
-    /// What a scene builds its component on, to supply what's opaque (a field marked
-    /// `#[reflect(opaque)]`, which scenes leave out): it uses
-    /// [`with_value`](Reflect::with_value). `None`, the derive's, uses
-    /// [`from_value`](Reflect::from_value), which fails on an opaque field, so such a type
-    /// implements `Component` by hand to load.
+    /// What a scene builds its component on, to supply what's opaque.
+    ///
+    /// An opaque field is one marked `#[reflect(opaque)]`, which scenes leave out. The scene
+    /// builds on the base with [`with_value`](Reflect::with_value). `None`, the derive's, makes
+    /// the scene use [`from_value`](Reflect::from_value) instead. That fails on an opaque field,
+    /// so a type with one implements `Component` by hand to load.
     fn base() -> Option<Self> {
         None
     }
 
     /// Its exclusive field, if any: a `bool` field of a struct with named fields that
-    /// [`Operation`]s keep true on at most one entity. An operation that makes it true on an
-    /// entity (a create, an add, a set or a prefab's entities) makes it false on every other;
-    /// undoing restores them, as one edit. An undo or redo that makes it true again, as a delete
-    /// undone does, makes it false on each entity made true since, and back. A scene, prefab or
-    /// cell that loads holding it true makes it false on the world's others too. Code setting
-    /// it, and a scene holding it true on several, may leave several true.
-    /// [`Camera`](crate::Camera)'s `primary` is one. `None`, the derive's.
+    /// [`Operation`]s keep true on at most one entity.
+    ///
+    /// [`Camera`](crate::Camera)'s `primary` is one.
+    ///
+    /// - An operation that makes it true on an entity (a create, an add, a set or a prefab's
+    ///   entities) makes it false on every other. Undoing restores them, as one edit.
+    /// - An undo or redo that makes it true again, like a delete undone, makes it false on each
+    ///   entity made true since, and back.
+    /// - A scene, prefab or cell that loads holding it true makes it false on the world's others
+    ///   too.
+    ///
+    /// Code setting it, and a scene holding it true on several entities, may leave several true.
+    /// `None`, the derive's.
     fn exclusive() -> Option<&'static str> {
         None
     }
 
-    /// Its fields that a delete clears: `Option<Entity>` fields of a struct with named fields. A
-    /// [`Log`]'s delete of an entity, or of what's under it, first sets each to `None` on every
-    /// surviving entity whose field names a deleted one. That is part of the same edit, and the
-    /// undo sets it to the entity remade under the named one's ID, as a scene file's relink of an
-    /// instance does. So a component that holds two entities together, such as a
-    /// [`Joint3D`](crate::Joint3D)'s bodies, never names one gone, which a scene couldn't save
-    /// (`ecs.no_entity`). `None`, the derive's.
+    /// Its fields that a delete clears: `Option<Entity>` fields of a struct with named fields.
+    ///
+    /// A [`Log`]'s delete of an entity, or of what's under it, first sets each such field to
+    /// `None` on every surviving entity whose field names a deleted one. That is part of the same
+    /// edit. The undo sets the field to the entity remade under the named one's ID, like a scene
+    /// file's relink of an instance. So a component that holds two entities together, such as a
+    /// [`Joint3D`](crate::Joint3D)'s bodies, never names one gone. A scene couldn't save a
+    /// component that did (`ecs.no_entity`). Empty, the derive's.
     fn cleared() -> &'static [&'static str] {
         &[]
     }
 
     /// What a snapshot file keeps of a component whose type is opaque as a whole, such as
-    /// [`MeshDraw`](crate::MeshDraw): a line of text that [`load_opaque`](Self::load_opaque) reads
-    /// back, in a run whose layers added the same assets in the same order as the run it was taken
-    /// from. `None`, the derive's, keeps nothing, which a restart leaves out.
+    /// [`MeshDraw`](crate::MeshDraw).
+    ///
+    /// It's a line of text that [`load_opaque`](Self::load_opaque) reads back. The reading run's
+    /// layers must add the same assets in the same order as the run the snapshot was taken from.
+    /// `None`, the derive's, keeps nothing, so a restart leaves the component out.
     fn save_opaque(&self) -> Option<String> {
         None
     }
 
     /// Makes a component from `text`, which [`save_opaque`](Self::save_opaque) gave.
     ///
-    /// Fails with `snapshot.opaque` by default, for a type that keeps nothing, or as the type
-    /// says for text it doesn't take.
+    /// Fails with `snapshot.opaque` by default, for a type that keeps nothing. Otherwise fails as
+    /// the type says for text it doesn't take.
     fn load_opaque(_text: &str) -> Result<Self> {
         Err(Error::new(
             "snapshot.opaque",
@@ -136,9 +146,9 @@ pub trait Component: Reflect + Clone {
 /// A component code may spawn, insert, remove and edit.
 ///
 /// That is through [`World::spawn`], [`World::insert`], [`World::remove`], [`World::get_mut`] and
-/// `&mut T` in [`World::query_mut`]. The derive implements it; a hand-written component implements
-/// it beside `Component`. Every engine component is one but [`Parent`], which the world keeps so
-/// the hierarchy stays whole: only [`World::set_parent`] changes it.
+/// `&mut T` in [`World::query_mut`]. The derive implements it, and a hand-written component
+/// implements it beside `Component`. Every engine component is one except [`Parent`]. The world
+/// keeps `Parent` so the hierarchy stays whole: only [`World::set_parent`] changes it.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a component that code changes",
     note = "a type becomes one with `#[derive(Clone, gg_engine::Component)]`, or with \
@@ -174,14 +184,14 @@ pub struct Entity {
 }
 
 impl Entity {
-    /// Names no entity in any world, for one dead where it's read: its slot is the hierarchy's
+    /// Names no entity in any world, for one dead where it's read. Its slot is the hierarchy's
     /// "none", which no entity takes.
     pub(crate) const DEAD: Self = Self {
         index: u32::MAX,
         generation: NonZeroU32::MIN,
     };
 
-    /// Its slot as an index; no other living entity has it.
+    /// Its slot as an index. No other living entity has it.
     pub(crate) fn slot(self) -> usize {
         self.index as usize
     }
@@ -214,15 +224,16 @@ impl fmt::Debug for Entity {
 
 /// Entities and their components.
 ///
-/// Each set of component types has a table: rows are the entities with exactly those types, in the
-/// order they joined; columns are each type's values. Despawning an entity, or giving or taking a
-/// component, moves the table's last row into its place. So query order follows from the changes
-/// made and is the same every time, but a game shouldn't depend on it: order anything (such as
-/// what's drawn over what) by component values or entity IDs.
+/// Each set of component types has a table. Its rows are the entities with exactly those types, in
+/// the order they joined. Its columns are each type's values. Despawning an entity, or giving or
+/// taking a component, moves the table's last row into its place. So query order follows from the
+/// changes made and is the same every time. But a game shouldn't depend on it: order anything
+/// (such as what's drawn over what) by component values or entity IDs.
 ///
-/// A copy of the world is a snapshot: [`clone`](Clone::clone) takes one, and
+/// A copy of the world is a snapshot. [`clone`](Clone::clone) takes one, and
 /// [`clone_from`](Clone::clone_from) restores the world from one, or takes one into a copy kept
 /// from before. A copy holds all of the world:
+///
 /// - each slot under its generation, the free ones in the order they're taken, and those kept for
 ///   entities a [`Log`] can put back, with their IDs;
 /// - each entity under its handle and ID, in its table and row, with its parent, children and
@@ -230,16 +241,16 @@ impl fmt::Debug for Entity {
 /// - the tables in the order made (a restore cuts those made since);
 /// - the ID stream, the component types, and the [`Resource`]s.
 ///
-/// So a restored world goes on as the original did: given the same changes, it spawns the same
-/// handles with the same IDs, and its queries find the same order. But it's another world: drawing
-/// sorts its rows again and doesn't interpolate into it from the world before, and it refuses what
-/// undoes an operation applied before. So the slots kept when the snapshot was taken stay vacant,
-/// with their IDs, until [`clear`](Self::clear) or [`replace_scene`](Self::replace_scene) frees
-/// them.
+/// So a restored world goes on like the original did. Given the same changes, it spawns the same
+/// handles with the same IDs, and its queries find the same order. But it's another world. Drawing
+/// sorts its rows again and doesn't interpolate into it from the world before. The world refuses
+/// what undoes an operation applied before. So the slots kept when the snapshot was taken stay
+/// vacant, with their IDs, until [`clear`](Self::clear) or [`replace_scene`](Self::replace_scene)
+/// frees them.
 ///
 /// A snapshot taken or restored again copies into the memory the world holds. That allocates
-/// nothing while the tables, component types and world size stay as they were, for components and
-/// resources whose `Clone` allocates nothing.
+/// nothing while the tables, component types and world size stay as they were. This holds for
+/// components and resources whose `Clone` allocates nothing.
 ///
 /// ```
 /// use gg_engine::{Transform, World};
@@ -258,70 +269,74 @@ pub struct World {
     meta: Vec<Meta>,
     /// The slots free for new entities, the last freed taken first.
     free: Vec<u32>,
-    /// Each slot's persistent ID. Kept beside `Meta`, which every handle lookup reads, so `Meta`
-    /// stays small. Read through [`World::id`], which checks the handle. `None` while the slot is
-    /// free, vacant or retired.
+    /// Each slot's persistent ID. It's kept beside `Meta`, which every handle lookup reads, so
+    /// `Meta` stays small. Read through [`World::id`], which checks the handle. `None` while the
+    /// slot is free, vacant or retired.
     entity_ids: Vec<Option<EntityId>>,
     /// Each slot's entity's last [`reset_interpolation`](World::reset_interpolation), as the
-    /// count of resets it made; 0 if none. Beside `Meta` like the IDs: only drawing reads it.
-    /// Neither it nor the count is hashed, saved or recorded.
+    /// count of resets it made; 0 if none. It's beside `Meta` like the IDs, because only drawing
+    /// reads it. Neither it nor the count is hashed, saved or recorded.
     resets: Vec<u64>,
-    /// How many interpolation resets there have been; numbers each reset.
+    /// How many interpolation resets there have been. It numbers each reset.
     reset_count: u64,
-    /// Each living entity by ID; looked up, never iterated. SipHash with a random key, so IDs from
-    /// files can't be chosen to collide.
+    /// Each living entity by ID, looked up and never iterated. It uses SipHash with a random key,
+    /// so IDs from files can't be chosen to collide.
     by_id: HashMap<EntityId, Entity>,
-    /// The room `by_id` got as it last grew; removals' leftover entries hide it from `capacity`.
+    /// The room `by_id` got when it last grew. Removals' leftover entries hide it from `capacity`.
     /// [`find_by_id`](Self::find_by_id) keeps it at most half full.
     id_room: usize,
-    /// How many vacant slots keep each ID: IDs of entities a delete took, which no draw gives to
-    /// another entity while an undo can give them back. Looked up, never iterated, hashed like
-    /// `by_id`.
+    /// How many vacant slots keep each ID. These are IDs of entities a delete took. No draw gives
+    /// them to another entity while an undo can give them back. Looked up, never iterated, hashed
+    /// like `by_id`.
     kept: HashMap<EntityId, u32>,
     stream: IdStream,
-    /// Which world this is among the process's, so what's kept per world (drawing's order, a
-    /// pass of scripts' entity list, undo entries) never passes for another's, as when a game
-    /// replaces its world. A copy takes another, as does a world restored, cleared, renewed or
-    /// given a scene's entities.
+    /// Which world this is among the process's worlds.
+    ///
+    /// So what's kept per world (drawing's order, a pass of scripts' entity list, undo entries)
+    /// never passes for another's, like when a game replaces its world. A copy takes another
+    /// serial. So does a world restored, cleared, renewed or given a scene's entities.
     serial: u64,
     /// How many times entities' rows have changed (spawned, despawned, moved to other tables).
     /// Drawing keeps its sorted order while this and `serial` stay.
     version: u64,
-    /// What each table marks changed rows with, as [`Changed`](table::Changed) says. The engine
-    /// moves it on as [`advance`](Self::advance) says, so drawing finds what changed since it
-    /// last drew, and a server what changed since a client's state. Neither it nor the marks are
-    /// hashed, saved or recorded.
+    /// What each table marks changed rows with (see [`Changed`](table::Changed)).
+    ///
+    /// The engine moves it on (see [`advance`](Self::advance)). So drawing finds what changed
+    /// since it last drew, and a server finds what changed since a client's state. Neither it nor
+    /// the marks are hashed, saved or recorded.
     change_tick: u64,
-    /// In the order made, which is the order queries search them.
+    /// The tables in the order made, which is the order queries search them.
     tables: Vec<Table>,
-    /// Each table by sorted component types; looked up, never iterated, so its random order never
+    /// Each table by sorted component types. Looked up, never iterated, so its random order never
     /// shows.
     by_signature: HashMap<Box<[ComponentId]>, u32>,
     components: Components,
     /// The component types of the table an entity moves to.
     scratch: Vec<ComponentId>,
     /// Lists of entities kept for their memory, for what lists entities while changing the world
-    /// (a model spawning, a pass of scripts): as many as were ever taken at once, since a pass of
-    /// scripts run within another takes its own.
+    /// (a model spawning, a pass of scripts). There are as many as were ever taken at once,
+    /// because a pass of scripts run within another takes its own.
     lists: Vec<Vec<Entity>>,
     resources: Resources,
     /// Names the textures its components show, where they cross into text. It's the context's,
-    /// shared with copies, and the context gives it again after each layer's tick.
+    /// shared with copies. The context gives it again after each layer's tick.
     assets: Arc<Assets>,
 }
 
 impl Default for World {
-    /// An empty world with [`Parent`] registered, so tools find it, `set_field` refuses it by name
-    /// in any world, and no game's type takes its name. Its IDs come from a randomly seeded
-    /// stream, so each world's are its own.
+    /// An empty world with [`Parent`] registered.
+    ///
+    /// So tools find `Parent`, `set_field` refuses it by name in any world, and no game's type
+    /// takes its name. The world's IDs come from a randomly seeded stream, so each world's IDs are
+    /// its own.
     fn default() -> Self {
-        // std seeds its hashers' keys from the OS's randomness once a thread and steps them for
-        // each `RandomState`, so each world gets another seed.
+        // std seeds its hashers' keys from the OS's randomness once a thread, and steps them for
+        // each `RandomState`. So each world gets another seed.
         Self::seeded(RandomState::new().hash_one(()))
     }
 }
 
-/// How many worlds the process has made, which numbers each.
+/// How many worlds the process has made. It numbers each world.
 static WORLDS: AtomicU64 = AtomicU64::new(0);
 
 /// A serial no other world has had: for a world made, copied, restored, cleared, renewed or
@@ -335,8 +350,8 @@ fn next_serial() -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Meta {
     generation: NonZeroU32,
-    /// `None` while the slot is free, vacant (kept for an entity a delete took, which its inverse
-    /// puts back) or retired.
+    /// `None` while the slot is free, vacant or retired. A vacant slot is kept for an entity a
+    /// delete took, which the delete's inverse puts back.
     location: Option<Location>,
     /// Its entity's parent and children; a free slot has none.
     links: Links,
@@ -395,9 +410,11 @@ impl World {
         Arc::make_mut(&mut self.assets)
     }
 
-    /// Shares the context's `assets` unless it does already. The world may be a replacement that
-    /// names others, a new one that names none, or a copy from before an asset was added; the
-    /// context's hold all the layers added, which only grow.
+    /// Shares the context's `assets` unless it does already.
+    ///
+    /// The world may be a replacement that names other assets, a new one that names none, or a
+    /// copy from before an asset was added. The context's assets hold all the layers added, and
+    /// they only grow.
     pub(crate) fn share_assets(&mut self, assets: &Arc<Assets>) {
         if !Arc::ptr_eq(&self.assets, assets) {
             self.assets.clone_from(assets);
@@ -414,8 +431,8 @@ impl World {
         self.spawn_as(None, components)
     }
 
-    /// Like [`spawn`](Self::spawn), with ID `id` (no living entity has it) if given, as a model's
-    /// node's is, else drawn.
+    /// Like [`spawn`](Self::spawn), with ID `id` if given, like a model's node's, else a drawn ID.
+    /// No living entity has `id`.
     fn spawn_as<B: Bundle>(&mut self, id: Option<EntityId>, components: B) -> Entity {
         let mut ids = [ComponentId::default(); MOST];
         let ids = &mut ids[..B::COUNT];
@@ -453,10 +470,14 @@ impl World {
         entity
     }
 
-    /// Draws an ID for `entity` from the stream, and finds it by it from now on. A draw that meets
-    /// a living entity's ID (as when the stream has walked into the run of the session that saved
-    /// a loaded scene), one a delete keeps for its undo, or one of `given` (a duplicate's
-    /// not-yet-placed copies) reseeds the stream and draws again.
+    /// Draws an ID for `entity` from the stream, and finds `entity` by that ID from now on.
+    ///
+    /// A draw reseeds the stream and draws again if it meets:
+    ///
+    /// - a living entity's ID, like when the stream has walked into the run of the session that
+    ///   saved a loaded scene;
+    /// - an ID a delete keeps for its undo;
+    /// - one of `given` (a duplicate's not-yet-placed copies).
     fn draw_id(&mut self, entity: Entity, given: &[EntityId]) -> EntityId {
         loop {
             let id = self.stream.draw();
@@ -491,10 +512,11 @@ impl World {
         self.place(entity, id, row);
     }
 
-    /// An empty list in memory kept by [`keep_list`](Self::keep_list), for what lists entities
-    /// while changing the world, such as [`Model::spawn`](crate::Model::spawn) and
-    /// [`run_scripts`](crate::run_scripts). It allocates nothing once the world has listed as many
-    /// entities, in as many lists at once.
+    /// An empty list in memory kept by [`keep_list`](Self::keep_list).
+    ///
+    /// It's for what lists entities while changing the world, such as
+    /// [`Model::spawn`](crate::Model::spawn) and [`run_scripts`](crate::run_scripts). It allocates
+    /// nothing once the world has listed as many entities, in as many lists at once.
     pub(crate) fn take_list(&mut self) -> Vec<Entity> {
         let mut list = self.lists.pop().unwrap_or_default();
         list.clear();
@@ -569,7 +591,7 @@ impl World {
         Ok(Some(component))
     }
 
-    /// [`put`](Self::put) for an unknown type: gives `entity`, at `at` and without component
+    /// [`put`](Self::put) for an unknown type. Gives `entity`, at `at` and without component
     /// `id`, the value in one-row `column`.
     fn give(
         &mut self,
@@ -585,7 +607,7 @@ impl World {
         into.push_from(position, &mut *column);
     }
 
-    /// [`take`](Self::take) for an unknown type: takes `entity`'s component `id`, at `at`, into a
+    /// [`take`](Self::take) for an unknown type. Takes `entity`'s component `id`, at `at`, into a
     /// one-row column.
     fn take_out(&mut self, entity: Entity, at: Location, id: ComponentId) -> Box<dyn AnyColumn> {
         let mut column = self.components.new_column(id);
@@ -642,11 +664,12 @@ impl World {
         self.location(entity).is_some()
     }
 
-    /// Draws `entity`'s own transform where this tick leaves it, not interpolated from where the
-    /// tick found it, until its next tick. For a move that jumps, such as a teleport or a wrap;
-    /// call it before or after the move, within the tick. Its descendants jump with it; its
-    /// ancestors still carry it on their way. Only drawing reads it: it changes no hash, scene,
-    /// recording or drawing order.
+    /// Draws `entity`'s own transform where this tick leaves it, until its next tick.
+    ///
+    /// The transform isn't interpolated from where the tick found it. This is for a move that
+    /// jumps, such as a teleport or a wrap. Call it before or after the move, within the tick. Its
+    /// descendants jump with it, and its ancestors still carry it on their way. Only drawing reads
+    /// it, so it changes no hash, scene, recording or drawing order.
     ///
     /// Fails with `ecs.no_entity` if it isn't alive.
     pub fn reset_interpolation(&mut self, entity: Entity) -> Result<()> {
@@ -657,10 +680,12 @@ impl World {
     }
 
     /// Despawns every entity and lets go of what logs keep for undos (the slots and IDs of
-    /// deleted entities), so no handle from before names an entity. The component types and
-    /// [`Resource`]s stay, and no ID drawn before is drawn again. The world becomes another (see
-    /// [`serial`](Self::serial)) and refuses what undoes an earlier operation: clear any [`Log`]
-    /// of it too.
+    /// deleted entities).
+    ///
+    /// So no handle from before names an entity. The component types and [`Resource`]s stay, and
+    /// no ID drawn before is drawn again. The world becomes another (see
+    /// [`serial`](Self::serial)) and refuses what undoes an earlier operation. So clear any
+    /// [`Log`] of it too.
     pub fn clear(&mut self) {
         let _zone = gg_core::zone!();
         let mut emptied = self.emptied();
@@ -669,14 +694,15 @@ impl World {
         self.forget_all_marks();
     }
 
-    /// Like [`clear`](Self::clear), but keeps the entities: each slot a log kept for a deleted
-    /// entity is [freed](Self::free_slot) under its next generation and its ID let go. The world
-    /// becomes another and refuses every earlier log entry, so drop any log of it for a fresh
-    /// history, as after the tool API's `scene open` and `scene new`, and on a lockstep host
-    /// sending its joiner its world.
+    /// Like [`clear`](Self::clear), but keeps the entities.
     ///
-    /// Slots are freed in slot order, after the free ones, as a load of the world's text frees
-    /// those it names vacant. So a host and its joiner give the same slots to later spawns, as
+    /// Each slot a log kept for a deleted entity is [freed](Self::free_slot) under its next
+    /// generation, and its ID is let go. The world becomes another and refuses every earlier log
+    /// entry. So drop any log of it for a fresh history, like after the tool API's `scene open`
+    /// and `scene new`, and on a lockstep host sending its joiner its world.
+    ///
+    /// Slots are freed in slot order, after the free ones, like a load of the world's text frees
+    /// those it names vacant. So a host and its joiner give the same slots to later spawns, which
     /// code ordering by [`Entity`] needs. A retired slot stays retired.
     pub(crate) fn renew(&mut self) {
         let mut free = vec![false; self.meta.len()];
@@ -697,8 +723,8 @@ impl World {
     }
 
     /// The entities with every component `Q` reads, table by table, such as
-    /// `world.query::<(Entity, &Transform)>()`. Read-only; [`query_mut`](Self::query_mut) may
-    /// change components.
+    /// `world.query::<(Entity, &Transform)>()`. It's read-only. [`query_mut`](Self::query_mut)
+    /// may change components.
     ///
     /// # Panics
     ///
@@ -727,35 +753,38 @@ impl World {
         self.components.get(TypeId::of::<T>())
     }
 
-    /// Which world this is among the process's. A copy is another, and so is a world restored,
-    /// [cleared](Self::clear) or [replaced](Self::replace_scene). Another world refuses a
-    /// [`Log`]'s earlier entries, so whoever keeps a log, or entities picked, lets go of them when
-    /// the serial changes.
+    /// Which world this is among the process's worlds.
+    ///
+    /// A copy is another world, and so is a world restored, [cleared](Self::clear) or
+    /// [replaced](Self::replace_scene). Another world refuses a [`Log`]'s earlier entries. So
+    /// whoever keeps a log, or entities picked, lets go of them when the serial changes.
     pub fn serial(&self) -> u64 {
         self.serial
     }
 
-    /// The serial, and how many times entities' rows have changed: drawing keeps its sorted order
-    /// while both stay, and a pass of scripts ends once the world isn't the one it listed.
+    /// The serial, and how many times entities' rows have changed. Drawing keeps its sorted order
+    /// while both stay. A pass of scripts ends once the world isn't the one it listed.
     pub(crate) fn version(&self) -> (u64, u64) {
         (self.serial, self.version)
     }
 
-    /// The change tick, from 1 on, which tables mark changed rows with (see
+    /// The change tick, from 1 on. Tables mark changed rows with it (see
     /// [`Changed`](table::Changed)). Only [`advance`](Self::advance) moves it, so later marks are
     /// past earlier ones.
     pub(crate) fn change_tick(&self) -> u64 {
         self.change_tick
     }
 
-    /// Moves the change tick on as each tick starts and each frame has drawn the world, so
-    /// drawing sees what changed since it last looked. A server's world, which draws nothing,
-    /// advances as each tick ends, so each client's state sees what changed since its tick.
+    /// Moves the change tick on.
+    ///
+    /// It moves on as each tick starts and each frame has drawn the world, so drawing sees what
+    /// changed since it last looked. A server's world draws nothing, so it advances as each tick
+    /// ends. So each client's state sees what changed since its tick.
     pub(crate) fn advance(&mut self) {
         self.change_tick += 1;
     }
 
-    /// How many interpolation resets there have been; drawing keeps it before a tick.
+    /// How many interpolation resets there have been. Drawing keeps it before a tick.
     pub(crate) fn resets(&self) -> u64 {
         self.reset_count
     }
@@ -765,7 +794,7 @@ impl World {
         self.resets[entity.slot()] > count
     }
 
-    /// How many slots, free or not: every entity's [`slot`](Entity::slot) is below it.
+    /// How many slots, free or not. Every entity's [`slot`](Entity::slot) is below it.
     pub(crate) fn slots(&self) -> usize {
         self.meta.len()
     }
@@ -825,8 +854,8 @@ impl World {
         Entity { index, generation }
     }
 
-    /// The handles the next spawns take, as [`take_slot`](Self::take_slot) gives them: free slots,
-    /// last freed first, then new ones.
+    /// The handles the next spawns take, like [`take_slot`](Self::take_slot) gives them: free
+    /// slots, last freed first, then new ones.
     fn next_slots(&self) -> impl Iterator<Item = Entity> + '_ {
         let free = self.free.iter().rev().map(|&index| Entity {
             index,
@@ -853,8 +882,10 @@ impl World {
     }
 
     /// Like [`remove_slot`](Self::remove_slot), but returns the entity's components and leaves the
-    /// slot vacant, not free: same generation, taken by no entity until freed, so the entity can
-    /// come back under its handle, as an undone delete does. Its ID stays out of draws until then.
+    /// slot vacant, not free.
+    ///
+    /// A vacant slot keeps its generation and takes no entity until freed. So the entity can come
+    /// back under its handle, like an undone delete does. Its ID stays out of draws until then.
     fn vacate(&mut self, index: u32) -> Row {
         let at = self.meta[index as usize].location;
         let at = at.expect("the slot's entity is alive");
@@ -865,8 +896,8 @@ impl World {
         row
     }
 
-    /// Finishes taking slot `index`'s entity, at `at`, out of its table, whose row `moved` (if any)
-    /// took. Returns its ID, which goes from the world with it.
+    /// Finishes taking slot `index`'s entity, at `at`, out of its table. `moved` (if any) took the
+    /// entity's row. Returns its ID, which goes from the world with it.
     fn leave(&mut self, index: u32, at: Location, moved: Option<Entity>) -> EntityId {
         if let Some(moved) = moved {
             self.meta[moved.index as usize].location = Some(at);
@@ -879,9 +910,9 @@ impl World {
         id
     }
 
-    /// Releases one vacant slot's keeping of `id`, as its entity comes back or the slot is freed.
-    /// Another slot may still keep it: a create or load gave it to another entity meanwhile, which
-    /// a delete took too.
+    /// Releases one vacant slot's keeping of `id`, when its entity comes back or the slot is freed.
+    /// Another slot may still keep the ID: a create or load gave it to another entity meanwhile,
+    /// and a delete took that entity too.
     fn free_id(&mut self, id: EntityId) {
         let Entry::Occupied(mut kept) = self.kept.entry(id) else {
             unreachable!("a vacant slot keeps its entity's ID");
@@ -897,20 +928,22 @@ impl World {
     /// never names another entity.
     fn free_slot(&mut self, index: u32) {
         let meta = &mut self.meta[index as usize];
-        // A slot whose generation can't go higher retires, so no handle names another entity: its
-        // `Meta` stays, for every 4 billion entities spawned in the slot.
+        // A slot whose generation can't go higher retires, so no handle names another entity. Its
+        // `Meta` stays: one for every 4 billion entities spawned in the slot.
         if let Some(next) = meta.generation.checked_add(1) {
             meta.generation = next;
             self.free.push(index);
         }
     }
 
-    /// This world without its entities. Each slot that held one, or that a log kept for a deleted
-    /// one, is [freed](Self::free_slot) under its next generation, after the free ones and in slot
-    /// order, as despawning each in turn would, so no old handle names an entity. It keeps the
-    /// component types, ID stream (so none is drawn twice) and reset count. It has no tables, as a
-    /// new world has none, so it costs the slots, not the components; and no resources, which the
-    /// caller moves over, since copying would allocate.
+    /// This world without its entities.
+    ///
+    /// Each slot that held one, or that a log kept for a deleted one, is
+    /// [freed](Self::free_slot) under its next generation. The slots are freed after the free ones
+    /// and in slot order, like despawning each in turn would, so no old handle names an entity.
+    /// It keeps the component types, ID stream (so none is drawn twice) and reset count. It has no
+    /// tables, like a new world, so it costs the slots, not the components. It has no resources
+    /// either: the caller moves them over, because copying would allocate.
     fn emptied(&self) -> World {
         let slots = self.meta.len();
         let mut was_free = vec![false; slots];
@@ -953,9 +986,10 @@ impl World {
         world
     }
 
-    /// A world of no entities with this one's component types and assets, for a prefab's text to
-    /// load its template into and a scene to parse in (see [parse_scene](Self::parse_scene)). It
-    /// costs neither this world's slots nor tables.
+    /// A world of no entities with this one's component types and assets.
+    ///
+    /// It's for a prefab's text to load its template into, and for a scene to parse in (see
+    /// [parse_scene](Self::parse_scene)). It costs neither this world's slots nor tables.
     pub(crate) fn scratch(&self) -> World {
         let mut world = World::seeded(0);
         world.components = self.components.clone();
@@ -1097,10 +1131,13 @@ mod tests {
         table.changed(id).expect("it has one").row(at.row as usize)
     }
 
-    /// Rows keep the tick they last changed at: on spawn or a move into a table, in every column;
-    /// through `get_mut`, `insert` or a set, in that component alone; through a query's `&mut`
-    /// term, in its column's rows only. A row keeps its ticks when it takes a leaver's place; a
-    /// rewind changes every row.
+    /// Rows keep the tick they last changed at.
+    ///
+    /// - On spawn or a move into a table: in every column.
+    /// - Through `get_mut`, `insert` or a set: in that component only.
+    /// - Through a query's `&mut` term: in its column's rows only.
+    ///
+    /// A row keeps its ticks when it takes a leaver's place. A rewind changes every row.
     #[test]
     fn rows_keep_the_tick_they_last_changed_at() -> Result<()> {
         let mut world = World::default();
@@ -1235,7 +1272,7 @@ mod tests {
     }
 
     /// Clearing frees every slot that held an entity, or that a log kept for a deleted one, under
-    /// its next generation, after the free ones (a slot at its highest generation retires). No old
+    /// its next generation, after the free ones. A slot at its highest generation retires. No old
     /// handle names an entity after, and no ID is drawn again. The component types stay. The
     /// world is another and refuses the log's entries.
     #[test]
@@ -1267,8 +1304,8 @@ mod tests {
         assert!(ids.iter().all(|&id| world.entity(id).is_none()));
         let listed = world.component_types().map(str::to_owned);
         assert!(listed.eq(types), "the component types");
-        // g's slot, freed before, then the others in slot order, those the log kept among them;
-        // the worn one retired.
+        // g's slot, freed before, then the others in slot order, those the log kept among them.
+        // The worn slot retired.
         let slots = handles.map(|entity| entity.index);
         assert_eq!(world.free, slots);
         assert_eq!(vacated(world), 0, "the slots the log kept");
@@ -1277,7 +1314,7 @@ mod tests {
         assert_eq!(error.code(), "ops.other_world", "{error}");
         log.clear(world);
         assert_eq!(world.free, slots, "freed once");
-        // The freed slots take new entities, under handles and IDs of their own, then a new slot
+        // The freed slots take new entities, under handles and IDs of their own. Then a new slot
         // does, never the retired one.
         let spawned: Vec<Entity> = (1..11).map(|i| world.spawn(Index(i))).collect();
         assert_eq!(
@@ -1294,8 +1331,8 @@ mod tests {
     }
 
     /// Renewing frees each slot a log kept for a deleted entity, under its next generation, and
-    /// lets its ID go; entities stay as they were. The world is another, its version moved on, and
-    /// refuses the log's entries.
+    /// lets its ID go. Entities stay as they were. The world is another, its version moved on, and
+    /// it refuses the log's entries.
     #[cfg(feature = "dev")]
     #[test]
     fn renewing_the_world_frees_what_logs_kept_and_keeps_the_entities() {
@@ -1329,9 +1366,9 @@ mod tests {
         check_ids(world);
     }
 
-    /// A reset belongs to its slot alone and changes neither the hash nor the version, which
-    /// drawing sorts by. Snapshots keep it and the count, and a slot's next entity starts without
-    /// its last's.
+    /// A reset belongs only to its slot and changes neither the hash nor the version, which
+    /// drawing sorts by. Snapshots keep it and the count. A slot's next entity starts without its
+    /// last entity's reset.
     #[test]
     fn a_reset_touches_its_slot_alone() {
         let mut world = World::seeded(1);
@@ -1402,8 +1439,8 @@ mod tests {
     }
 
     /// Saves every root and loads the scene into another world (types registered in another
-    /// order, slots freed). Checks against the model: each entity by ID with components and parent,
-    /// children in ID order, `world`'s content hash, and a save that matches the first.
+    /// order, slots freed). Then checks against the model: each entity by ID with components and
+    /// parent, children in ID order, `world`'s content hash, and a save that matches the first.
     fn scene_matches_the_model(world: &World, live: &[(Entity, Has)], step: usize) {
         let roots = live.iter().filter(|(_, has)| has.parent.is_none());
         let roots: Vec<Entity> = roots.map(|&(entity, _)| entity).collect();
@@ -1476,9 +1513,11 @@ mod tests {
         }
     }
 
-    /// Takes random steps (spawn, despawn, give, take, change through queries and by name, set
-    /// parents, now and then clear) and checks the world against a model after each: each living
-    /// entity's components, parent and ID, and when it became its parent's child.
+    /// Takes random steps and checks the world against a model after each.
+    ///
+    /// The steps spawn, despawn, give, take, change through queries and by name, set parents, and
+    /// now and then clear. The checks cover each living entity's components, parent and ID, and
+    /// when it became its parent's child.
     #[test]
     fn the_world_matches_a_model() {
         // Seeded, so its IDs are the same every run too.
@@ -1486,7 +1525,7 @@ mod tests {
         let mut rng = Rng(7);
         let mut live: Vec<(Entity, Has)> = Vec::new();
         let mut dead: Vec<(Entity, EntityId)> = Vec::new();
-        // Each ID drawn, which none is again.
+        // Each ID drawn. No ID is drawn again.
         let mut seen = HashSet::new();
         let mut spawned = |world: &World, entity: Entity, mut has: Has| {
             let id = world.id(entity).expect("alive");
@@ -1498,7 +1537,7 @@ mod tests {
         let mut joined: HashMap<Entity, usize> = HashMap::new();
         // How many steps cleared the world.
         let mut cleared = 0;
-        // Order A, C, B, D puts C's column between A's and B's: a query of B then A takes them
+        // Order A, C, B, D puts C's column between A's and B's. So a query of B then A takes them
         // out of the tables' order.
         let first = world.spawn((A(0), C, B(0), D("0".to_owned())));
         let all = |n: u32| Has {
@@ -1634,8 +1673,9 @@ mod tests {
                     }
                 }
                 6 => {
-                    // Terms out of the tables' order, with an entity among them, written in a `for`
-                    // loop, `for_each`, or one then `for_each`: each takes rows differently.
+                    // Terms out of the tables' order, with an entity among them. Each way of
+                    // writing (a `for` loop, `for_each`, or one then `for_each`) takes rows
+                    // differently.
                     let mut found = Vec::new();
                     let mut write = |(b, entity, a): (&mut B, Entity, &mut A)| {
                         b.0 += 1;
@@ -1694,7 +1734,7 @@ mod tests {
                     }
                 }
                 9 if !live.is_empty() => {
-                    // As tools set fields, on an entity with the component or without it.
+                    // Like tools set fields, on an entity with the component or without it.
                     let picked = rng.below(live.len());
                     let (entity, has) = &mut live[picked];
                     let (component, value, old) = match rng.below(3) {
@@ -1719,7 +1759,7 @@ mod tests {
                     assert_eq!(got, expected.is_ok().then_some(value), "step {step}");
                 }
                 10 if !live.is_empty() => {
-                    // A parent, or none; a cycle, as the model predicts it, is refused.
+                    // A parent, or none. A cycle, as the model predicts it, is refused.
                     let child = live[rng.below(live.len())].0;
                     let parent = match rng.below(4) {
                         0 => None,

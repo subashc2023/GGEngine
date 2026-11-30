@@ -16,8 +16,8 @@ pub(crate) enum Walk {
     Crate(f32),
 }
 
-/// Builds a world of cells on attach, like [`streaming`], over [`project`]'s `cells` folder, and
-/// moves what its commands say each tick.
+/// Builds a world of cells on attach, like [`streaming`], over [`project`]'s `cells` folder. Each
+/// tick, it moves what its commands say.
 #[derive(Default)]
 pub(crate) struct Walker(Vec<Walk>);
 
@@ -49,8 +49,8 @@ impl Layer for Walker {
     }
 }
 
-/// A walk across [`project`]'s cells: out to cell 3, cell 1's entity moved, away from all and back,
-/// so cells come and go and cell 1 returns from its keep.
+/// A walk across [`project`]'s cells, so cells come and go and cell 1 returns from its keep. It
+/// goes out to cell 3, moves cell 1's entity, goes away from all cells and comes back.
 pub(crate) const WALK: [Option<Walk>; 7] = [
     None,
     Some(Walk::Viewer(25.0)),
@@ -178,7 +178,7 @@ fn a_cell_s_file_names_it_by_its_place() {
     }
 }
 
-/// A point's cell is each axis's floor over the size, below the origin too; a world without
+/// A point's cell is each axis's floor over the size, below the origin too. A world without
 /// `Cells`, or with a size that isn't finite and positive, has none.
 #[test]
 fn a_point_is_in_the_cell_of_its_floor_over_the_size() {
@@ -204,12 +204,17 @@ fn a_point_is_in_the_cell_of_its_floor_over_the_size() {
     assert_eq!(world.cell_at(DVec3::ZERO), None);
 }
 
-/// Cells come in, with their files' streaming entities, as a viewer comes within its radius, and
-/// go out past its radius plus half a cell, keeping their entities as they were: one moved within
-/// its cell returns where it was left, not where the file has it; one moved into a cell that's out
-/// goes out at once and returns with that cell; a cell that goes out as it came keeps nothing and
-/// returns from its file; what doesn't stream, or holds a viewer, stays. A file whose name isn't a
-/// cell's counts for nothing.
+/// Cells come in as a viewer comes within its radius, and go out past its radius plus half a cell.
+///
+/// They come in with their files' streaming entities, and go out keeping their entities as they
+/// were:
+///
+/// - One moved within its cell returns where it was left, not where the file has it.
+/// - One moved into a cell that's out goes out at once and returns with that cell.
+/// - A cell that goes out as it came keeps nothing and returns from its file.
+/// - What doesn't stream, or holds a viewer, stays.
+///
+/// A file whose name isn't a cell's counts for nothing.
 #[test]
 fn cells_come_in_near_a_viewer_and_go_out_keeping_what_they_held() {
     let logged = crate::testing::logged();
@@ -303,8 +308,8 @@ fn cells_come_in_near_a_viewer_and_go_out_keeping_what_they_held() {
 #[derive(Clone, Debug, PartialEq, crate::Component)]
 struct Sight(Option<Entity>);
 
-/// A cell going out whose entity aims at one despawned keeps it as aiming at none, and says so,
-/// as a save of the open scene's file does.
+/// A cell going out whose entity aims at a despawned one keeps it as aiming at none, and says so.
+/// A save of the open scene's file does the same.
 #[test]
 fn a_cell_going_out_with_a_despawned_target_keeps_none_and_warns() {
     let mut world = World::seeded(3);
@@ -325,10 +330,11 @@ fn a_cell_going_out_with_a_despawned_target_keeps_none_and_warns() {
     );
 }
 
-/// A cell that goes out as it came from its file keeps nothing and its file is no longer noted as
-/// come in, so the world holds only cells in and changed, not those a viewer crossed; it returns
-/// from its file. One changed keeps what it holds, and keeps it again as it goes out as it came
-/// back, which its file no longer stands for.
+/// A cell that goes out as it came from its file keeps nothing, and returns from its file.
+///
+/// Its file is no longer noted as come in. So the world holds only cells in and changed, not those
+/// a viewer crossed. A changed cell keeps what it holds. It keeps it again as it goes out as it
+/// came back, because its file no longer stands for it.
 #[test]
 fn a_cell_going_out_as_it_came_keeps_nothing() {
     let dir = Scratch::new("cells-as-they-came");
@@ -369,9 +375,10 @@ fn a_cell_going_out_as_it_came_keeps_nothing() {
     assert_eq!(kept, [0], "kept again");
 }
 
-/// A cell whose file text the run takes again while in, as a file save applies, no longer goes out
-/// as it came but keeps what it holds, so an edit since (even one undoing the save) stays; another
-/// cell's goes out as it came.
+/// A cell whose file text the run takes again while in no longer goes out as it came.
+///
+/// The run takes the text again as a file save applies. The cell then keeps what it holds, so an
+/// edit since (even one undoing the save) stays. Another cell goes out as it came.
 #[test]
 fn a_cell_whose_file_changed_since_it_came_keeps_what_it_holds() {
     let dir = Scratch::new("cells-file-changed");
@@ -397,7 +404,7 @@ fn a_cell_whose_file_changed_since_it_came_keeps_what_it_holds() {
     );
 }
 
-/// Like [`make`], as it loads.
+/// Does [`make`] as it loads.
 struct Maker;
 
 impl Layer for Maker {
@@ -422,16 +429,19 @@ fn made_id(x: i32) -> EntityId {
     EntityId::new((0x100 + x) as u64).expect("an ID")
 }
 
-/// Made cells come in around a viewer like file cells, from the game's making; a file replaces the
-/// making for its cell; none comes in outside what's made; the run keeps none of their texts; each
-/// goes out as it came, keeping nothing, so a viewer crossing them leaves nothing behind.
+/// Made cells come in around a viewer like file cells, from the game's making.
+///
+/// - A file replaces the making for its cell.
+/// - None comes in outside what's made.
+/// - The run keeps none of their texts.
+/// - Each goes out as it came, keeping nothing, so a viewer crossing them leaves nothing behind.
 #[test]
 fn the_cells_a_game_makes_come_in_as_those_of_files_do() {
     let dir = Scratch::new("cells-made");
     let root = project(&dir.0);
     let (mut cx, viewer) = streaming(&root, "cells");
     make(&mut cx);
-    // As a run's ticks do, taking what preparing finished.
+    // Steps like a run's ticks, taking what preparing finished.
     let step = |cx: &mut Context| {
         cx.stream_cells();
         assert!(cx.cells_ready());
@@ -460,7 +470,7 @@ fn the_cells_a_game_makes_come_in_as_those_of_files_do() {
     };
     assert!(!cx.scenes.cached.iter().any(made), "made again, not kept");
 
-    // One changed keeps what it holds, as a file's does.
+    // A changed one keeps what it holds, like a file's cell.
     move_to(&mut cx, viewer, 55.0);
     step(&mut cx);
     let five = cx.world().entity(made_id(5)).expect("in");
@@ -474,9 +484,11 @@ fn the_cells_a_game_makes_come_in_as_those_of_files_do() {
     assert_eq!(found(&cx, made_id(5)), Some((56.0, true)), "as it was left");
 }
 
-/// Cells within a viewer's radius plus a cell are prepared ahead as a tick ends and come in from
-/// that; a tick whose cells coming in aren't prepared waits, runs once they are, and logs how long
-/// it waited; what's prepared of cells no viewer is near any more is dropped.
+/// Cells within a viewer's radius plus a cell are prepared ahead as a tick ends, and come in from
+/// that.
+///
+/// A tick whose cells coming in aren't prepared waits, runs once they are, and logs how long it
+/// waited. What's prepared of cells no viewer is near any more is dropped.
 #[test]
 fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     let logged = crate::testing::logged();
@@ -514,7 +526,7 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     cx.enter_coming();
     assert_eq!(cells_in(&cx), [0, 1, 2]);
     assert_eq!(found(&cx, id_of(2)), Some((99.0, true)), "as prepared");
-    // Cell 3's preparing stands for a file it no longer has, as after a save: it comes in from its
+    // Cell 3's preparing stands for a file it no longer has, as after a save. It comes in from its
     // file.
     let three = Cell(IVec3::new(3, 0, 0));
     let moved = scene(&[(id_of(3).get(), 99.0)]);
@@ -553,9 +565,10 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     assert_eq!(count("cells.prepared"), 5, "{codes:?}");
 }
 
-/// Cells prepared on threads, one naming a model no layer loaded (a thread reads it), come in as if
-/// prepared on the spot: a SyncTest, which reruns each tick on a world copy, preparing cells there,
-/// finds every tick alike.
+/// Cells prepared on threads come in as if prepared on the spot.
+///
+/// One cell names a model no layer loaded, so a thread reads it. A SyncTest reruns each tick on a
+/// world copy, preparing cells there, and finds every tick alike.
 #[test]
 fn cells_prepared_on_threads_come_in_as_prepared_on_the_spot() {
     use crate::App;
@@ -611,7 +624,7 @@ fn cells_prepared_on_threads_come_in_as_prepared_on_the_spot() {
 }
 
 /// A model's add takes the files a cell's preparing read on a thread, if it did, instead of reading
-/// again, and reads them itself after.
+/// again. After that, the add reads them itself.
 #[test]
 fn a_model_s_add_takes_its_files_as_a_thread_read_them() {
     let dir = Scratch::new("cells-model-read");
@@ -644,7 +657,7 @@ fn a_server_s_client_brings_no_cells_in() {
 }
 
 /// A cell whose file gives an ID that's alive is refused, warning once, and stays out without
-/// retrying while a viewer stays near; once every viewer has gone, it retries as one returns.
+/// retrying while a viewer stays near. Once every viewer has gone, it retries as one returns.
 #[test]
 fn a_cell_refused_stays_out_until_its_viewers_go() {
     let logged = crate::testing::logged();
@@ -674,9 +687,9 @@ fn a_cell_refused_stays_out_until_its_viewers_go() {
     assert_eq!(found(&cx, id_of(0)), Some((5.0, true)));
 }
 
-/// A scene change empties the world's cells' state with its entities, and a world with empty cell
-/// state hashes as one that never had cells; worlds differing only in a cell's keep hash apart, by
-/// layout alone.
+/// A scene change empties the world's cells' state with its entities. A world with empty cell
+/// state hashes as one that never had cells. Worlds differing only in a cell's keep hash apart, by
+/// layout only.
 #[test]
 fn a_scene_change_empties_the_cells_and_what_cells_keep_is_hashed() {
     let dir = Scratch::new("cells-hashed");
@@ -696,7 +709,7 @@ fn a_scene_change_empties_the_cells_and_what_cells_keep_is_hashed() {
     let (one, other) = (one.world().hash(), other.world().hash());
     assert_eq!(one.content, other.content, "neither holds the entity");
     assert_ne!(one.layout, other.layout, "the texts kept differ");
-    // Alike but for a cell coming, a came-in file's digest, or what a cell in came as.
+    // Alike except for a cell coming, a came-in file's digest, or what a cell in came as.
     let [mut coming, mut filed, mut came] = [kept(6.0), kept(6.0), kept(6.0)];
     let alike = coming.world().hash();
     let two = Cell(IVec3::new(2, 0, 0));
@@ -729,7 +742,7 @@ fn a_scene_change_empties_the_cells_and_what_cells_keep_is_hashed() {
     assert_eq!(cx.world().hash(), emptied);
 }
 
-/// A world's text (snapshot, lockstep joiner's world, server state) holds what its cells keep; a
+/// A world's text (snapshot, lockstep joiner's world, server state) holds what its cells keep. A
 /// world read from it has the same, and hashes alike.
 #[test]
 fn a_world_s_text_holds_what_its_cells_keep() {
@@ -763,10 +776,16 @@ fn a_world_s_text_holds_what_its_cells_keep() {
 #[derive(Clone, Component)]
 struct Aim(Entity);
 
-/// A server's client's view of a world, written as its states are and read as its copy reads it,
-/// hashes as `hash_seen` does: unseen cells' streamed roots gone with what's under them, references
-/// to them dead, their slots retired so the next spawn takes the server's slot; the cells' state
-/// its own: the cells it sees in, nothing kept. A world without cells is seen whole.
+/// A server's client's view of a world hashes as `hash_seen` does.
+///
+/// The view is written as its states are, and read as its copy reads it. In it:
+///
+/// - Unseen cells' streamed roots are gone with what's under them.
+/// - References to them are dead.
+/// - Their slots are retired, so the next spawn takes the server's slot.
+/// - The cells' state is its own: the cells it sees in, nothing kept.
+///
+/// A world without cells is seen whole.
 #[test]
 fn a_client_s_view_loads_as_it_hashes() {
     let dir = Scratch::new("cells-seen");
@@ -774,7 +793,7 @@ fn a_client_s_view_loads_as_it_hashes() {
     let (mut cx, viewer) = streaming(&root, "cells");
     let world = cx.world_mut();
     world.insert(viewer, Owner { player: 0 }).expect("alive");
-    // A viewer no player owns, keeping cells 2 and 3 in, which is no client's.
+    // A viewer no player owns, so no client's, keeping cells 2 and 3 in.
     world.spawn((at(35.0), Viewer { radius: 10.0 }));
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0, 1, 2, 3]);
@@ -784,7 +803,7 @@ fn a_client_s_view_loads_as_it_hashes() {
     world.set_parent(child, Some(far)).expect("no cycle");
     let aimed = world.entity(id_of(2)).expect("in");
     let aimer = world.spawn(Aim(aimed));
-    // A freed slot, which the server's next spawn takes, so the client's must.
+    // A freed slot. The server's next spawn takes it, so the client's must.
     let freed = world.spawn(at(0.0));
     world.despawn(freed).expect("alive");
 
@@ -832,10 +851,12 @@ fn a_client_s_view_loads_as_it_hashes() {
     assert_eq!(world.hash_seen(Some(&seen)), world.hash());
 }
 
-/// A server's client sees the cells in within its own viewers' radius (a viewer is its own if it
-/// or an ancestor is its player's, per `Owner`) and keeps one it saw to the radius plus half a
-/// cell, like the cells' step; it sees none through a viewer no player owns, or without a viewer;
-/// and no view hides a streamed root holding the client's own viewer.
+/// A server's client sees the cells in within its own viewers' radius.
+///
+/// - A viewer is its own if it or an ancestor is its player's, per `Owner`.
+/// - It keeps a cell it saw out to the radius plus half a cell, like the cells' step.
+/// - It sees none through a viewer no player owns, or without a viewer.
+/// - No view hides a streamed root holding the client's own viewer.
 #[test]
 fn a_client_sees_the_cells_near_its_own_viewers() {
     let dir = Scratch::new("cells-seen-by");
@@ -890,9 +911,9 @@ fn a_client_sees_the_cells_near_its_own_viewers() {
     );
 }
 
-/// Past [`MOST_CELLS`] the nearest come in and the plan says full; with cells made everywhere, a
-/// radius of thousands of cells searches a bounded box, whose nearest come in as far as a flat
-/// world's reach.
+/// Past [`MOST_CELLS`], the nearest come in and the plan says full. With cells made everywhere, a
+/// radius of thousands of cells searches a bounded box. The box's nearest cells come in, as far as
+/// a flat world's reach.
 #[test]
 fn past_the_most_cells_the_nearest_come_in() {
     let mut cx = Context::seeded(1);
@@ -932,8 +953,8 @@ fn past_the_most_cells_the_nearest_come_in() {
     );
 }
 
-/// `Cells` with a size that isn't finite and positive bring nothing in, warning once; of several,
-/// the lowest ID streams, warning as the tie arises; a folder that can't be listed brings no cell
+/// `Cells` with a size that isn't finite and positive bring nothing in, warning once. Of several,
+/// the lowest ID streams, warning as the tie arises. A folder that can't be listed brings no cell
 /// in from a file, warning once.
 #[test]
 fn cells_that_can_t_stream_warn_once() {
@@ -966,8 +987,8 @@ fn cells_that_can_t_stream_warn_once() {
     assert_eq!(count("cells.listing"), 1, "{codes:?}");
 }
 
-/// A run from a game's package, as a build without `dev` runs, lists the cells' folder and reads
-/// each file from it, though none is on the disk.
+/// A run from a game's package lists the cells' folder and reads each file from it, though none is
+/// on the disk. A build without `dev` runs this way.
 #[test]
 fn a_run_from_a_package_lists_and_reads_its_cells_there() {
     use crate::package::{Kind, Package, Writer};
@@ -993,8 +1014,8 @@ fn a_run_from_a_package_lists_and_reads_its_cells_there() {
     assert_eq!(found(&cx, id_of(1)), Some((15.0, true)));
 }
 
-/// Cells go out as each tick ends and those found coming come in as the next starts; a SyncTest
-/// reruns that on a world copy alike, and a recording replays to every hash, its cells coming and
+/// Cells go out as each tick ends, and those found coming come in as the next starts. A SyncTest
+/// reruns that on a world copy alike. A recording replays to every hash, its cells coming and
 /// going at the ticks the run's did.
 #[test]
 fn a_streaming_run_runs_again_alike_and_replays_to_its_hashes() {
@@ -1088,9 +1109,9 @@ fn a_made_world_needs_no_folder() {
     );
 }
 
-/// A run whose game makes cells reruns alike in a SyncTest, and its recording replays to its
-/// hashes, naming the cells whose files came in as they came; cells 2 and 3 go out again as they
-/// came at the end of their tick, and no made cell is named.
+/// A run whose game makes cells reruns alike in a SyncTest. Its recording replays to its hashes,
+/// naming the cells whose files came in as they came. Cells 2 and 3 go out again as they came at
+/// the end of their tick, and no made cell is named.
 #[test]
 fn a_run_of_made_cells_replays_naming_no_made_cell() {
     const WALK: [Option<Walk>; 6] = [
@@ -1168,10 +1189,12 @@ pub(crate) fn look_at(cx: &mut Context, x: f32) {
     });
 }
 
-/// While the run is stopped and a world edited, cells come in around the look's viewpoint, 512
-/// across unless a viewer's radius is larger, as they're prepared; as it leaves, an edited cell
-/// stays in, those as their files have them go, keeping nothing, and return from their files; a
-/// root moved into a cell out brings the cell's file in with it.
+/// While the run is stopped and a world edited, cells come in around the look's viewpoint as
+/// they're prepared.
+///
+/// They come in 512 across, unless a viewer's radius is larger. As the viewpoint leaves, an edited
+/// cell stays in. Cells as their files have them go, keeping nothing, and return from their files.
+/// A root moved into a cell out brings the cell's file in with it.
 #[cfg(feature = "dev")]
 #[test]
 fn stopped_cells_come_and_go_around_the_look_s_viewpoint() {

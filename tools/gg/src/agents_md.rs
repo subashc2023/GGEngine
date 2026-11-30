@@ -1,5 +1,7 @@
-//! Checks the workspace's AGENTS.md links: each leads to a file or folder that's there and, with
-//! an anchor, to one of its headings.
+//! Checks the links in the workspace's AGENTS.md files.
+//!
+//! Each link must lead to a file or folder that exists. A link with an anchor must also lead to one
+//! of that file's headings.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,8 +49,9 @@ fn links(text: &str) -> Vec<&str> {
     found
 }
 
-/// Heading anchors outside fenced code, as GitHub makes them: lowercase, `-` for a space, no
-/// punctuation but `-` and `_`.
+/// The heading anchors outside fenced code, made like GitHub's.
+///
+/// An anchor is lowercase, has `-` for a space, and has no punctuation except `-` and `_`.
 fn anchors(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut fenced = false;

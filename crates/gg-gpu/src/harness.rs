@@ -1,8 +1,10 @@
-//! The harness gg-gpu's and gg-renderer's GPU tests share; hidden, as no game uses it.
+//! The harness that gg-gpu's and gg-renderer's GPU tests share. It is hidden because no game uses
+//! it.
 //!
-//! Each runs its tests in one process with a main of its own. It [`begin`]s before any thread
-//! exists, then runs the tests one after another through [`Tests`]: those whose names contain a
-//! non-flag argument, as libtest picks them, or all without one. Tests may share an [`instance`].
+//! Each crate runs its tests in one process with a main of its own. It [`begin`]s before any
+//! thread exists. Then it runs the tests one after another through [`Tests`]. It runs the tests
+//! whose names contain a non-flag argument, like libtest picks them, or all of them without one.
+//! Tests may share an [`instance`].
 
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -11,19 +13,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::{Instance, InstanceDesc, Validation};
 
-/// What [`instance`] gives, made by its first call. [`Tests::finish`] destroys it.
+/// The instance [`instance`] gives, made by its first call. [`Tests::finish`] destroys it.
 static SHARED: Mutex<Option<Arc<Instance>>> = Mutex::new(None);
 
-/// Readies a run of `name`'s GPU tests, logging into `dir`. Returns the JSON log's path, or `None`
-/// where the tests are skipped, which it prints.
+/// Readies a run of `name`'s GPU tests, logging into `dir`.
+///
+/// Returns the JSON log's path, or `None` where the tests are skipped. It prints that they are
+/// skipped.
 ///
 /// # Safety
 ///
-/// No other thread may exist yet: it sets the environment.
+/// No other thread may exist yet, because it sets the environment.
 ///
 /// # Panics
 ///
-/// - With gg-core's `tracy` feature, which starts Tracy's thread before main.
+/// - With gg-core's `tracy` feature, because that starts Tracy's thread before main.
 /// - If the JSON log can't be made.
 pub unsafe fn begin(name: &str, dir: &Path) -> Option<PathBuf> {
     if gg_core::profile::ENABLED {
@@ -32,18 +36,18 @@ pub unsafe fn begin(name: &str, dir: &Path) -> Option<PathBuf> {
              before main; run them without the tracy feature"
         );
     }
-    // CI runners without a GPU or a Vulkan driver, Windows' and macOS's, set this. Linux CI runs
+    // CI runners without a GPU or a Vulkan driver set this: Windows' and macOS's. Linux CI runs
     // the tests on lavapipe instead.
     if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
         println!("GPU tests skipped: GG_SKIP_GPU_TESTS is set");
         return None;
     }
-    // Overlays such as Steam's and OBS's load into every instance as implicit layers and can add
-    // validation errors of their own. Apps keep implicit layers, since RenderDoc's capture layer
-    // is one; the loader warns about each one left out here. Unless `RUST_LOG` is set, only
-    // warnings and errors are logged, and of the loader's and other layers' messages only errors,
-    // so a passing run's output is its test results, not what each instance, device and pipeline
-    // logs as it's made.
+    // The tests disable implicit layers. Overlays such as Steam's and OBS's load into every
+    // instance as implicit layers and can add validation errors of their own. Apps keep implicit
+    // layers, since RenderDoc's capture layer is one. The loader warns about each one left out
+    // here. Unless `RUST_LOG` is set, only warnings and errors are logged, and only errors of the
+    // loader's and other layers' messages. So a passing run's output is its test results, not what
+    // each instance, device and pipeline logs as it's made.
     // SAFETY: the caller guarantees that no other thread exists yet to read the environment.
     unsafe {
         std::env::set_var("VK_LOADER_LAYERS_DISABLE", "~implicit~");
@@ -57,11 +61,11 @@ pub unsafe fn begin(name: &str, dir: &Path) -> Option<PathBuf> {
 /// An instance under validation for the tests to share.
 ///
 /// Making one per renderer took over a quarter of gg-renderer's GPU tests' time on an RTX 4090.
-/// [`Tests::run`] counts what validation reports through it against the test running.
+/// [`Tests::run`] counts what validation reports through it against the running test.
 ///
 /// # Panics
 ///
-/// - If the instance can't be made, or doesn't validate as [`assert_validating`] asks.
+/// - If the instance can't be made, or doesn't validate the way [`assert_validating`] asks.
 pub fn instance() -> Arc<Instance> {
     let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     let instance = shared.get_or_insert_with(|| {
@@ -85,8 +89,9 @@ fn shared_validation() -> Option<Validation> {
 
 /// Runs the tests the arguments pick, one after another, and counts how they go.
 pub struct Tests {
-    /// The arguments that aren't libtest's flags or their values: a test runs if its name
-    /// contains one, or if there are none.
+    /// The arguments that aren't libtest's flags or their values.
+    ///
+    /// A test runs if its name contains one, or if there are none.
     filters: Vec<String>,
     passed: usize,
     failed: usize,
@@ -120,9 +125,10 @@ impl Tests {
         }
     }
 
-    /// Runs `test` if the filters pick it, and prints whether it passed. A failing test stops
-    /// there and the log shows its panic, but later tests still run. A test also fails if
-    /// validation reports anything through the shared [`instance`] while it runs.
+    /// Runs `test` if the filters pick it, and prints whether it passed.
+    ///
+    /// A failing test stops there and the log shows its panic, but later tests still run. A test
+    /// also fails if validation reports anything through the shared [`instance`] while it runs.
     pub fn run(&mut self, name: &str, test: impl FnOnce()) {
         let picked = self.filters.is_empty()
             || (self.filters.iter()).any(|filter| name.contains(filter.as_str()));
@@ -147,8 +153,10 @@ impl Tests {
         }
     }
 
-    /// Destroys the shared [`instance`], prints how many tests passed and failed, and fails the
-    /// run if any failed or validation reported anything as the instance was destroyed.
+    /// Destroys the shared [`instance`] and prints how many tests passed and failed.
+    ///
+    /// Fails the run if any test failed, or if validation reported anything as the instance was
+    /// destroyed.
     pub fn finish(self) -> ExitCode {
         let Self { passed, failed, .. } = self;
         let shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -173,7 +181,7 @@ impl Tests {
     }
 }
 
-/// Asserts that `validation` is on, synchronization validation among it, as GPU tests run.
+/// Asserts that `validation` is on, including synchronization validation, as GPU tests run.
 #[track_caller]
 pub fn assert_validating(validation: &Validation) {
     assert!(
@@ -187,8 +195,9 @@ pub fn assert_validating(validation: &Validation) {
     );
 }
 
-/// Checks that validation reported nothing, once what it validated has been dropped: through the
-/// shared [`instance`], nothing since the test began.
+/// Checks that validation reported nothing, once what it validated has been dropped.
+///
+/// Through the shared [`instance`], it checks that nothing was reported since the test began.
 #[track_caller]
 pub fn check(validation: &Validation) {
     assert_eq!(

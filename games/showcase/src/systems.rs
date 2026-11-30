@@ -57,7 +57,7 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
         }
         Command::Look { by } => {
             for (look, transform) in world.query_mut::<(&mut Look, &mut Transform)>() {
-                // Right turns to the right, about the world's up, and down looks down.
+                // The mouse's right turns right about the world's up, and its down looks down.
                 look.yaw -= by.x * look.sensitivity;
                 look.pitch = (look.pitch - by.y * look.sensitivity).clamp(-MAX_PITCH, MAX_PITCH);
                 transform.rotation =
@@ -71,13 +71,13 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
         Err(_) => return,
     };
     for walker in walkers {
-        // A walker whose script holds no such field, as one edited to drop it, goes without.
+        // A walker whose script holds no such field goes without, such as one edited to drop it.
         let _ = world.set_field(walker, "Walk", field, &value);
     }
 }
 
 impl Showcase {
-    /// Rings each of `world`'s chimes whose time has come, from its entity, flashing its circle.
+    /// Rings each of `world`'s chimes whose time has come, from its entity, and flashes its circle.
     pub(crate) fn ring(&mut self, world: &mut World) {
         let dt = Tick::DT.as_secs_f32();
         for (entity, chime) in world.query_mut::<(Entity, &mut Chime)>() {
@@ -129,8 +129,8 @@ impl Showcase {
         }
     }
 
-    /// Places each of `world`'s tethers between its joint's anchors, as its bodies are now. A
-    /// tether already in place isn't written, and one whose joint lacks a body stays put.
+    /// Places each of `world`'s tethers between its joint's anchors, as its bodies are now.
+    /// A tether already in place isn't written. A tether whose joint lacks a body stays put.
     pub(crate) fn tether(&mut self, world: &mut World) {
         let anchored = |body: Option<Entity>, anchor: Vec3| {
             let transform = world.get::<Transform>(body?)?;
@@ -184,7 +184,7 @@ impl Showcase {
         }
     }
 
-    /// Has each of `world`'s state labels say its state machine's state and speed, where that
+    /// Has each of `world`'s state labels say its state machine's state and speed, where those
     /// changed.
     pub(crate) fn label(&mut self, world: &mut World) {
         let labels = world.query::<(Entity, &StateLabel)>();

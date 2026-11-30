@@ -1,4 +1,5 @@
-//! Compiling a script as the engine has Luau compile it, and what it refuses before.
+//! Compiling a script the way the engine has Luau compile it, and what the engine refuses before
+//! compiling.
 
 use gg_core::{Error, Result};
 use mlua::chunk::Compiler;
@@ -8,17 +9,21 @@ use super::Scripts;
 use super::host::bad;
 use super::{bytecode, hooks};
 
-/// The `math` functions whose precision is the platform's, which libm's replace. The compiler is
-/// told they aren't builtins, or it would call the C library's.
+/// The `math` functions whose precision is the platform's. libm's functions replace them.
+///
+/// The compiler is told they aren't builtins, or it would call the C library's.
 const LIBM: [&str; 14] = [
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "exp", "log",
     "log10", "pow",
 ];
 
-/// The scripts' compiler: optimization level 1 whatever a script asks; libm's math in place of
-/// builtins the C library's would be; the library functions with checked integer arguments called
-/// as checked; and full debug information, local and upvalue names included, which the debugger
-/// shows ([`Scripts`]).
+/// The scripts' compiler.
+///
+/// - Optimization level 1, at any level a script asks for.
+/// - libm's math in place of builtins that would be the C library's.
+/// - The library functions with checked integer arguments called as checked.
+/// - Full debug information, local and upvalue names included. The debugger shows it
+///   ([`Scripts`]).
 pub(super) fn compiler() -> Compiler {
     let libm = LIBM.map(|name| format!("math.{name}"));
     Compiler::new()
@@ -27,7 +32,7 @@ pub(super) fn compiler() -> Compiler {
         .set_disabled_builtins(libm.into_iter().chain(hooks::not_builtins()))
 }
 
-/// Checks that `text` compiles as [`compiled`] does.
+/// Checks that `text` compiles like [`compiled`] compiles it.
 #[cfg(feature = "dev")]
 pub(crate) fn compiles(path: &str, text: &str) -> Result<()> {
     compiled(path, text).map(drop)
@@ -35,7 +40,7 @@ pub(crate) fn compiles(path: &str, text: &str) -> Result<()> {
 
 /// The bytecode of `text`, the script at `path`'s, unless it's refused:
 ///
-/// - as [`check`] refuses it;
+/// - like [`check`] refuses it;
 /// - `script.bad`, with the compiler's message, if it doesn't compile;
 /// - `script.state` if a function assigns a local of its chunk ([`Scripts`]).
 pub(super) fn compiled(path: &str, text: &str) -> Result<Vec<u8>> {
@@ -62,9 +67,11 @@ pub(super) fn compiled(path: &str, text: &str) -> Result<Vec<u8>> {
     Ok(bytecode)
 }
 
-/// Checks what the compiler doesn't of the script `text`: no `^` (`script.pow`) and nothing set
-/// of how it compiles (`script.header`). Either message starts with its line, then `: `. Strings,
-/// comments and interpolated strings' text are skipped.
+/// Checks what the compiler doesn't check of the script `text`.
+///
+/// The script has no `^` (`script.pow`) and sets nothing of how it compiles (`script.header`).
+/// Either message starts with its line, then `: `. Strings, comments and interpolated strings' text
+/// are skipped.
 pub(super) fn check(text: &str) -> Result<()> {
     let bytes = text.as_bytes();
     let mut line = 1;
@@ -173,8 +180,8 @@ fn long_bracket(bytes: &[u8], at: usize) -> Option<usize> {
     (bytes.get(at + 1 + level) == Some(&b'[')).then_some(level)
 }
 
-/// Where the long string or comment of `level` opening at `at` ends, past its close, adding its
-/// lines to `line`.
+/// Where the long string or comment of `level` opening at `at` ends, past its close. Adds its lines
+/// to `line`.
 fn skip_long(bytes: &[u8], at: usize, level: usize, line: &mut usize) -> usize {
     let mut i = at + level + 2;
     while i < bytes.len() {

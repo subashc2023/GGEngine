@@ -1,5 +1,6 @@
-//! Motion blur: the view blurred along its motion while the shutter was open, by McGuire et al.'s
-//! reconstruction filter (`shaders/motion_blur.slang`).
+//! Motion blur: blurs the view along its motion while the shutter was open.
+//!
+//! It uses McGuire et al.'s reconstruction filter (`shaders/motion_blur.slang`).
 
 use std::sync::Arc;
 
@@ -16,19 +17,22 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/motion_blur.spv"
 /// `shaders/motion_blur.slang`.
 const GROUP: u32 = 8;
 
-/// Tiles down the view's height. A tile's side is the farthest a pixel blurs either way: 20 pixels
-/// at 720, as McGuire et al. have it.
+/// Tiles down the view's height.
+///
+/// A tile's side is the farthest a pixel blurs either way. It is 20 pixels at 720, like McGuire et
+/// al.'s.
 const TILES_DOWN: u32 = 36;
 
 /// Motion blur, as [`RenderData::motion_blur`](crate::RenderData::motion_blur) gives it.
 ///
-/// The view is blurred along how far things moved while the shutter was open, centered on where
-/// they show. Motion is as [`Antialiasing::Taa`](crate::Antialiasing::Taa) says. A headless frame
-/// draws a tick, so its motion is a tick's.
+/// The view is blurred along how far things moved while the shutter was open. The blur is centered
+/// on where things show. Motion is as [`Antialiasing::Taa`](crate::Antialiasing::Taa) says. A
+/// headless frame draws a tick, so its motion is a tick's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionBlur {
-    /// The share of the frame the shutter is open, as a film shutter's angle is of a turn: 0 none,
-    /// 1 a frame's motion, ½ (film's 180°) by default.
+    /// The share of the frame the shutter is open, like a film shutter's angle is of a turn.
+    ///
+    /// 0 blurs none, and 1 blurs a frame's motion. The default is ½ (film's 180°).
     pub shutter: f32,
 }
 
@@ -93,8 +97,10 @@ pub(crate) struct MotionBlurPass {
     last: Option<Blurred>,
 }
 
-/// A frame's motion blur in its graph: it reads `drawn` (colors, depth, motion) and writes
-/// `blurred`, which the view shows after it. The passes are in order.
+/// A frame's motion blur in its graph.
+///
+/// It reads `drawn` (colors, depth, motion) and writes `blurred`. The view shows `blurred` after
+/// it. The passes are in order.
 pub(crate) struct Plan {
     shutter: f32,
     size: [u32; 2],
@@ -116,8 +122,9 @@ impl Plan {
 
 impl MotionBlurPass {
     /// Moves what it keeps of the frame before into the space of a frame whose origin is `by`
-    /// further on: what was at `p` is at `p - by`, as
-    /// [`RenderData::origin`](crate::RenderData::origin) says.
+    /// further on.
+    ///
+    /// What was at `p` is at `p - by`, as [`RenderData::origin`](crate::RenderData::origin) says.
     pub(crate) fn moved(&mut self, by: Vec3) {
         if let Some(last) = &mut self.last {
             let along = Mat4::from_translation(by);
@@ -136,8 +143,10 @@ impl MotionBlurPass {
         })
     }
 
-    /// Declares in `graph` the motion blur, by `blur`, of the view's `drawn` colors, depth and
-    /// motion, `size` pixels, into blurred colors of the graph's own.
+    /// Declares the motion blur, by `blur`, in `graph`.
+    ///
+    /// It blurs the view's `drawn` colors, depth and motion, `size` pixels, into blurred colors of
+    /// the graph's own.
     pub(crate) fn plan(
         graph: &mut Graph,
         blur: MotionBlur,
@@ -174,9 +183,10 @@ impl MotionBlurPass {
         }
     }
 
-    /// Records `plan`'s passes against the frame before's view, if it blurred at this size and the
-    /// view isn't `cut` to its viewpoint; else as though the camera stood still. Keeps this frame's
-    /// view for the next.
+    /// Records `plan`'s passes and keeps this frame's view for the next.
+    ///
+    /// The passes blur against the frame before's view if that frame blurred at this size and the
+    /// view isn't `cut` to its viewpoint. Otherwise they blur as though the camera stood still.
     pub(crate) fn record(
         &mut self,
         frame: &mut Frame<'_>,

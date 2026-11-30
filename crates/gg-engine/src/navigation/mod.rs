@@ -1,12 +1,16 @@
-//! Navigation: a navmesh baked from the world's static 3D colliders ([`NavMeshVolume`]), paths
-//! found over it ([`World::find_path`]), and agents that walk them, steering round each other
-//! ([`NavAgent`]). [`step_navigation`] steps it. Its state is the agents' components and the
-//! world's [`Navigation`]: snapshots copy it, and a run restored from a snapshot file bakes again.
+//! Navigation: navmeshes, paths over them, and agents that walk the paths.
+//!
+//! - A navmesh is baked from the world's static 3D colliders ([`NavMeshVolume`]).
+//! - Paths are found over it ([`World::find_path`]).
+//! - Agents walk the paths, steering round each other ([`NavAgent`]).
+//!
+//! [`step_navigation`] steps navigation. Its state is the agents' components and the world's
+//! [`Navigation`]. Snapshots copy that state, and a run restored from a snapshot file bakes again.
 //! The navmesh's polygons and the agents' paths draw as lines.
 //!
-//! Bits are the same on every platform, as the reference hash in `tests.rs` checks: plain `f32`
-//! arithmetic and square roots, libm's cosine and sine, comparisons instead of `min` and `max`
-//! (their zeros' signs are the platform's), and everything ordered by entity IDs.
+//! Bits are the same on every platform, as the reference hash in `tests.rs` checks. Navigation
+//! uses plain `f32` arithmetic and square roots, libm's cosine and sine, and comparisons instead of
+//! `min` and `max`, whose zeros' signs are the platform's. Everything is ordered by entity IDs.
 
 mod agents;
 mod avoid;
@@ -39,18 +43,22 @@ use path::Search;
 /// What the world's navmesh is baked from, for what size of agent: the static 3D colliders inside a
 /// box around its entity's origin.
 ///
-/// The box is in its entity's space and moves, turns and scales with it; the bake uses the box
+/// The box is in its entity's space and moves, turns and scales with it. The bake uses the box
 /// bounding it along the world's axes. Colliders are as physics has them.
 ///
 /// Surfaces are voxelized into cells `cell_size` across and `cell_height` tall. Cells are kept
-/// where an agent can stand: a surface no steeper than `max_slope`, `agent_height` of room above,
-/// neighbors joined where the step is at most `agent_climb`. The area is eroded by `agent_radius`,
-/// so a path keeps an agent's middle that far from walls and edges. Finer cells find narrower
-/// ways and bake slower.
+/// where an agent can stand:
 ///
-/// A volume of more than 4,194,304 columns or 65,533 levels isn't baked (`navigation.too_large`),
-/// nor one without a size (`navigation.bad_volume`). The world bakes one navmesh, from the volume
-/// of the least ID, and warns of the others (`navigation.volumes`).
+/// - a surface no steeper than `max_slope`;
+/// - `agent_height` of room above;
+/// - neighbors joined where the step is at most `agent_climb`.
+///
+/// The area is eroded by `agent_radius`, so a path keeps an agent's middle that far from walls and
+/// edges. Finer cells find narrower ways and bake slower.
+///
+/// A volume of more than 4,194,304 columns or 65,533 levels isn't baked (`navigation.too_large`).
+/// Neither is one without a size (`navigation.bad_volume`). The world bakes one navmesh, from the
+/// volume of the least ID, and warns of the others (`navigation.volumes`).
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct NavMeshVolume {
     /// Width, height and depth of its box.
@@ -65,13 +73,13 @@ pub struct NavMeshVolume {
     /// The highest step an agent climbs, in units.
     #[reflect(min = 0.0, default = 0.3)]
     pub agent_climb: f32,
-    /// The steepest slope an agent climbs, from level; steeper ones aren't walked.
+    /// The steepest slope an agent climbs, from level. Steeper slopes aren't walked.
     #[reflect(degrees, min = 0.0, default = FRAC_PI_4)]
     pub max_slope: f32,
     /// Width and depth of the heightfield's cells, in units.
     #[reflect(min = 0.01, default = 0.25)]
     pub cell_size: f32,
-    /// Height of the heightfield's cells, in units: floor heights are its multiples.
+    /// Height of the heightfield's cells, in units. Floor heights are its multiples.
     #[reflect(min = 0.01, default = 0.1)]
     pub cell_height: f32,
 }
@@ -92,34 +100,38 @@ impl Default for NavMeshVolume {
 
 /// An agent that walks the world's navmesh to its `destination`, as [`step_navigation`] steps it.
 ///
-/// - It plans its path from its [`Transform`] when its destination or the navmesh changes, and
-///   each tick while it has a destination and no path (as while falling onto the navmesh). Both
-///   ends snap to the navmesh within the agent's height of the volume.
-/// - It heads for the next corner, passing each once within its radius of it on its floor, or
-///   once the next is in sight over the navmesh. Coming over a corner on another floor, it plans
-///   again.
+/// - It plans its path from its [`Transform`] when its destination or the navmesh changes. It also
+///   plans each tick while it has a destination and no path, such as while falling onto the
+///   navmesh. Both ends snap to the navmesh within the agent's height of the volume.
+/// - It heads for the next corner. It passes each corner once within its radius of it on its
+///   floor, or once the next corner is in sight over the navmesh. Coming over a corner on another
+///   floor, it plans again.
 /// - It slows to stop within `stopping_distance` of the last corner, on its floor, and returns if
 ///   pushed off.
 /// - It steers round near agents by ORCA, each giving way half as much as two need.
 ///
-/// Its velocity, across, goes to its [`CharacterController3D`](crate::CharacterController3D),
-/// which slides it along walls and up steps and slopes; else its [`RigidBody3D`] (gravity is
-/// physics'); else its transform, moved along the navmesh, its height following the floor. An
-/// agent under a parent isn't moved (`navigation.child_agent`). Without a [`NavMeshVolume`] it
-/// stands (`navigation.no_volume`). Its rotation is the game's to set, as from `velocity`.
+/// Its velocity, across, goes to the first of these it has:
+///
+/// - its [`CharacterController3D`](crate::CharacterController3D), which slides it along walls and
+///   up steps and slopes;
+/// - its [`RigidBody3D`], where gravity is physics';
+/// - its transform, moved along the navmesh, its height following the floor.
+///
+/// An agent under a parent isn't moved (`navigation.child_agent`). Without a [`NavMeshVolume`] it
+/// stands (`navigation.no_volume`). Its rotation is the game's to set, such as from `velocity`.
 ///
 /// Its path is simulation state, so snapshots, replays and peers go alike. The steps write
-/// `corners`, `corner`, `planned`, `arrived` and `velocity`; code, scripts and tools read them
-/// and steer the agent by setting its destination, speed and the rest.
+/// `corners`, `corner`, `planned`, `arrived` and `velocity`. Code, scripts and tools read them, and
+/// steer the agent by setting its destination, speed and the rest.
 #[derive(Debug, PartialEq, Component)]
 pub struct NavAgent {
-    /// Where it's going, a point on or near the navmesh; none to stand where it is.
+    /// Where it's going, a point on or near the navmesh. None stands it where it is.
     pub destination: Option<Vec3>,
     /// How fast it walks, in units a second.
     #[reflect(min = 0.0, default = 3.5)]
     pub speed: f32,
-    /// How far round it other agents keep, in units; also how near a corner of its path it comes
-    /// before heading for the next.
+    /// How far round it other agents keep, in units. It's also how near a corner of its path it
+    /// comes before heading for the next.
     #[reflect(min = 0.0, default = 0.5)]
     pub radius: f32,
     /// How near its destination, across, counts as there.
@@ -129,13 +141,13 @@ pub struct NavAgent {
     pub arrived: bool,
     /// The velocity it chose at the last step, across, in units a second.
     pub velocity: Vec3,
-    /// The corners of its path, points on the navmesh, the last its destination snapped to it;
-    /// none without a destination or a path to it.
+    /// The corners of its path, points on the navmesh. The last is its destination snapped to the
+    /// navmesh. Empty without a destination or a path to it.
     pub corners: Vec<Vec3>,
     /// The index in `corners` it heads for.
     pub corner: u32,
-    /// What its path was planned from: the navmesh's fingerprint mixed with its destination. It
-    /// plans again when either changes; 0 for none.
+    /// What its path was planned from: the navmesh's fingerprint mixed with its destination, or 0
+    /// for none. It plans again when either changes.
     pub planned: u64,
 }
 
@@ -165,8 +177,9 @@ impl Clone for NavAgent {
         agent
     }
 
-    /// Copies `source` into this one's memory, its corners into its vector, so a snapshot into a
-    /// kept world allocates nothing unless its path grew.
+    /// Copies `source` into this agent's memory, and its corners into this agent's vector.
+    ///
+    /// So a snapshot into a kept world allocates nothing unless the path grew.
     fn clone_from(&mut self, source: &Self) {
         let corners = std::mem::take(&mut self.corners);
         *self = Self { corners, ..*source };
@@ -178,28 +191,30 @@ impl Clone for NavAgent {
 /// step.
 ///
 /// A world with a [`NavMeshVolume`] or a [`NavAgent`] gets it. It holds the navmesh and a
-/// fingerprint of what it was baked from: the volume and each static body's transform and
-/// colliders, by entity ID. A changed fingerprint bakes again; agents' paths are planned on it.
+/// fingerprint of what the navmesh was baked from: the volume and each static body's transform and
+/// colliders, by entity ID. A changed fingerprint bakes again. Agents' paths are planned on the
+/// fingerprint.
 ///
-/// Snapshots share the navmesh with their world. Snapshot files don't hold it: the same entities
-/// and assets bake the same navmesh, bit for bit, so a restored run bakes it at its first step,
-/// under the fingerprint its agents planned on.
+/// Snapshots share the navmesh with their world. Snapshot files don't hold it, because the same
+/// entities and assets bake the same navmesh, bit for bit. So a restored run bakes it at its first
+/// step, under the fingerprint its agents planned on.
 #[derive(Default)]
 pub struct Navigation {
     mesh: Option<Arc<NavMesh>>,
     fingerprint: u64,
-    /// The entity of the volume the navmesh was baked from; its lines are picked as it.
+    /// The entity of the volume the navmesh was baked from. The navmesh's lines are picked as it.
     volume: Option<EntityId>,
-    /// The surfaces of the models mesh colliders were made of, as last seen, each with its
+    /// The surfaces of the models mesh colliders were made of, as last seen. Each has its
     /// triangles' hash, which the fingerprint takes.
     surfaces: Vec<(Arc<Vec<Surface>>, u64, bool)>,
     /// The agents under a parent, warned of once each.
     children: Vec<Entity>,
-    /// Whether it warned of destinations with no volume since it last had one, and of several
-    /// volumes.
+    /// Whether it warned of destinations with no volume since it last had a volume, and whether it
+    /// warned of several volumes.
     alone: bool,
     volumes: bool,
-    /// What searches and agents' steps work in. Nothing carries over, so a copy makes them anew.
+    /// What searches and agents' steps work in. Nothing in them carries over, so a copy makes them
+    /// anew.
     search: Search,
     crowd: Crowd,
 }
@@ -219,7 +234,7 @@ impl Clone for Navigation {
         }
     }
 
-    /// Copies `source` into this one's memory, keeping its own workspaces.
+    /// Copies `source` into this navigation's memory, keeping its own workspaces.
     fn clone_from(&mut self, source: &Self) {
         self.mesh.clone_from(&source.mesh);
         self.fingerprint = source.fingerprint;
@@ -233,8 +248,8 @@ impl Clone for Navigation {
 
 /// Steps `world`'s navigation a tick: updates the navmesh, then each [`NavAgent`] plans and steers.
 ///
-/// Each agent heads for its next corner and steers round the rest. A layer's tick runs it after
-/// what sets destinations (such as scripts) and before physics, which moves characters as their
+/// Each agent heads for its next corner and steers round the rest. A layer's tick runs this after
+/// what sets destinations (such as scripts) and before physics. Physics moves characters as their
 /// agents set.
 pub fn step_navigation(world: &mut World) {
     let _zone = gg_core::zone!();
@@ -242,14 +257,17 @@ pub fn step_navigation(world: &mut World) {
     world.resource_scope(|world, navigation: &mut Navigation| agents::step(navigation, world));
 }
 
-/// Brings `world`'s navmesh up to date: bakes again if what it's baked from changed, logging
-/// `Navmesh baked` with its polygons and the time taken. A world restored from a snapshot file has
-/// no navmesh yet; one loaded whole may keep another world's. Gives the world a [`Navigation`] if
-/// it has none and has a [`NavMeshVolume`] or a [`NavAgent`].
+/// Brings `world`'s navmesh up to date.
 ///
-/// Searches and steps go through it, so a path is planned on what the static colliders give now,
-/// whichever came first after a load: peers that loaded at different times must agree. So must a
-/// client's copy of the server's world, which holds the resources the client's does.
+/// It bakes again if what the navmesh is baked from changed, and logs `Navmesh baked` with its
+/// polygons and the time taken. A world restored from a snapshot file has no navmesh yet. A world
+/// loaded whole may keep another world's. Gives the world a [`Navigation`] if it has none and has a
+/// [`NavMeshVolume`] or a [`NavAgent`].
+///
+/// Searches and steps go through this function. So a path is planned on what the static colliders
+/// give now, whichever came first after a load, because peers that loaded at different times must
+/// agree. So must a client's copy of the server's world, which holds the resources the client's
+/// does.
 pub(crate) fn refresh(world: &mut World) {
     if world.resource::<Navigation>().is_none() {
         let volumes = world.query::<&NavMeshVolume>().next().is_some();
@@ -276,7 +294,7 @@ impl Navigation {
         }
     }
 
-    /// The world's volume, the one of the least ID; warns once while there's another.
+    /// The world's volume, the one of the least ID. Warns once while there's another.
     fn volume_of(&mut self, world: &World) -> Option<Entity> {
         let mut volumes = world.query::<(Entity, &NavMeshVolume)>();
         let first = volumes.next().map(|(entity, _)| entity)?;
@@ -302,9 +320,11 @@ impl Navigation {
         Some(chosen.1)
     }
 
-    /// The fingerprint of what the navmesh is baked from: the volume's ID, pose and fields, and
-    /// each static body's ID, transform and colliders (a mesh collider by its model's triangles'
-    /// hash). Bodies' hashes are summed, so find order counts for nothing. Never 0 (no navmesh).
+    /// The fingerprint of what the navmesh is baked from.
+    ///
+    /// It covers the volume's ID, pose and fields, and each static body's ID, transform and
+    /// colliders. A mesh collider counts by its model's triangles' hash. Bodies' hashes are
+    /// summed, so find order counts for nothing. It's never 0, which stands for no navmesh.
     fn fingerprint(&mut self, world: &World, volume: Entity) -> u64 {
         let floats = |mut hash: u64, floats: &[f32]| {
             for float in floats {
@@ -364,8 +384,10 @@ impl Navigation {
         mix64(volume_hash ^ statics).max(1)
     }
 
-    /// The hash of the triangles of `entity`'s [`ModelRoot`]'s model, as they are now, hashed once
-    /// per read of the surfaces; 0 for none.
+    /// The hash of the triangles of `entity`'s [`ModelRoot`]'s model as they are now, or 0 for
+    /// none.
+    ///
+    /// The triangles are hashed once per read of the surfaces.
     fn surface_hash(&mut self, world: &World, entity: Entity) -> u64 {
         let model = world.get::<ModelRoot>(entity).map(|root| root.0);
         let Some(nodes) = model.and_then(|model| world.assets().nodes(model)) else {
@@ -395,22 +417,24 @@ impl Navigation {
     }
 }
 
-/// `rotation` normalized as physics does bodies', so shapes keep their sizes; identity if it has
-/// no length.
+/// `rotation` normalized like physics normalizes bodies', so shapes keep their sizes.
+///
+/// Gives identity if it has no length.
 fn unit(rotation: Quat) -> Quat {
     let unit = Vec4::from(rotation).try_normalize();
     unit.map_or(Quat::IDENTITY, Quat::from_vec4)
 }
 
-/// Bakes the navmesh of `world`'s static colliders inside `volume`'s box, bodies in entity ID
-/// order, so the same entities bake the same navmesh whatever order queries find them in. Logs
-/// the bake, or warns of a volume it can't bake.
+/// Bakes the navmesh of `world`'s static colliders inside `volume`'s box.
+///
+/// Bodies go in entity ID order, so the same entities bake the same navmesh at any order queries
+/// find them in. Logs the bake, or warns of a volume it can't bake.
 fn bake_from(world: &World, volume: Entity) -> Option<NavMesh> {
     let _zone = gg_core::zone!();
     let started = Instant::now();
     let id = world.id(volume).expect("found alive");
     let shape = *world.get::<NavMeshVolume>(volume).expect("found with one");
-    // Navigation is in `f32`, as precise as that within some 16 km of the origin.
+    // Navigation is in `f32`, which is precise enough within some 16 km of the origin.
     let placed = world
         .pose(volume)
         .map_or(Mat4::IDENTITY, |pose| Mat4::from(pose.matrix.as_affine3a()));
@@ -471,9 +495,11 @@ fn bake_from(world: &World, volume: Entity) -> Option<NavMesh> {
     }
 }
 
-/// The shapes of a static body's colliders for a bake, in world space as physics places them:
-/// box, sphere and capsule as solids, scaled and offset as physics does, and the mesh collider's
-/// triangles as a surface, wound the other way if mirrored, so a floor still faces up.
+/// The shapes of a static body's colliders for a bake, in world space as physics places them.
+///
+/// - Box, sphere and capsule are solids, scaled and offset like physics does.
+/// - The mesh collider's triangles are a surface. They're wound the other way if mirrored, so a
+///   floor still faces up.
 fn shapes_of(world: &World, entity: Entity) -> Vec<Shape> {
     let transform = *world.get::<Transform>(entity).expect("found with one");
     let (rotation, scale) = (unit(transform.rotation), transform.scale);
@@ -521,15 +547,17 @@ fn shapes_of(world: &World, entity: Entity) -> Vec<Shape> {
 }
 
 impl World {
-    /// The corners of the shortest path over the world's navmesh from `from` to `to`: points where
-    /// it turns, past `from`, the last `to`. An end is on the navmesh where it is (an agent's
-    /// middle above its floor), else snapped to the nearest point within the agent's height.
+    /// The corners of the shortest path over the world's navmesh from `from` to `to`.
+    ///
+    /// The corners are points where the path turns, past `from`. The last is `to`. An end is on
+    /// the navmesh where it is (an agent's middle above its floor). Else it's snapped to the
+    /// nearest point within the agent's height.
     ///
     /// The navmesh is brought up to date first, so a search sees what the static colliders give
-    /// now, even in a world restored from a snapshot file before navigation stepped. That costs a
-    /// fingerprint per search, and a bake if they changed.
+    /// now. That holds even in a world restored from a snapshot file before navigation stepped. It
+    /// costs a fingerprint per search, and a bake if the colliders changed.
     ///
-    /// Nothing for a world without a volume, an end farther off the navmesh, or no path.
+    /// Gives nothing for a world without a volume, an end farther off the navmesh, or no path.
     pub fn find_path(&mut self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
         refresh(self);
         let found = self.resource_scope(|_, navigation: &mut Navigation| {
@@ -543,7 +571,7 @@ impl World {
     }
 }
 
-/// The navmesh `world` holds, by address, to tell one kept from one baked again.
+/// The navmesh `world` holds, by address, to tell a kept navmesh from one baked again.
 #[cfg(test)]
 pub(crate) fn navmesh_of(world: &World) -> Option<usize> {
     let mesh = world.resource::<Navigation>()?.mesh.as_ref()?;
@@ -556,7 +584,7 @@ const POLYGONS: Vec4 = Vec4::new(0.1, 0.55, 1.0, 1.0);
 /// Paths' linear color: amber, over the blue.
 const PATHS: Vec4 = Vec4::new(1.0, 0.5, 0.05, 1.0);
 
-/// Line width in points, as colliders' outlines.
+/// Line width in points, like colliders' outlines.
 const WIDTH: f32 = 2.0;
 
 /// How far above floors lines draw, to show over their meshes.
@@ -565,10 +593,14 @@ const LIFT: Vec3 = Vec3::new(0.0, 0.04, 0.0);
 /// How far each way of a destination its mark reaches, in units.
 const MARK: f32 = 0.2;
 
-/// Draws the navmesh (each polygon's outline along its cells' floors, picked as the volume's
-/// entity) and each agent's path from where `poses` has it through the corners it has left, its
-/// destination marked by a diamond, picked as the agent. Lines are [`WIDTH`] points wide at
-/// `scale` pixels a point, a little above the floor. `shaders` adds the line shader on first use.
+/// Draws the navmesh and each agent's path.
+///
+/// - The navmesh is each polygon's outline along its cells' floors, picked as the volume's entity.
+/// - An agent's path runs from where `poses` has the agent through the corners it has left. Its
+///   destination is marked by a diamond. The path is picked as the agent.
+///
+/// Lines are [`WIDTH`] points wide at `scale` pixels a point, a little above the floor. `shaders`
+/// adds the line shader on first use.
 pub(crate) fn draw_navigation(
     world: &World,
     poses: &Poses<'_>,
@@ -637,9 +669,11 @@ pub(crate) fn draw_navigation(
     }
 }
 
-/// Gives `each` the lines outlining polygon `polygon`: along each edge from grid corner to grid
-/// corner, at the cells' floors (halfway between two cells' floors between them). A run rising
-/// evenly, as a flat floor or ramp, is one line.
+/// Gives `each` the lines outlining polygon `polygon`.
+///
+/// The lines run along each edge from grid corner to grid corner, at the cells' floors. Between two
+/// cells, a line is halfway between their floors. A run rising evenly, such as a flat floor or
+/// ramp, is one line.
 fn outline(mesh: &NavMesh, polygon: u32, mut each: impl FnMut(Vec3, Vec3)) {
     let rect = mesh.polygons[polygon as usize];
     let floor = |x: u32, z: u32| {
@@ -654,7 +688,7 @@ fn outline(mesh: &NavMesh, polygon: u32, mut each: impl FnMut(Vec3, Vec3)) {
         )
     };
     let (x, z, width, depth) = (rect.x, rect.z, rect.width, rect.depth);
-    // Each edge, -X, +Z, +X and -Z: its length in cells, its cell and grid corner at a step.
+    // Each edge, -X, +Z, +X and -Z: its length in cells, and its cell and grid corner at a step.
     for edge in 0..4 {
         let length = if edge % 2 == 0 { depth } else { width };
         let cell = |k: u32| match edge {

@@ -16,8 +16,8 @@ use crate::reflect::Value;
 use crate::snapshot::{self, Run, Snapshot};
 use crate::{Context, Entity, ModelNode, ModelRoot, Reflect, Tick, Transform, World};
 
-/// Writes `text` at `path`, stamped `later` seconds past now, so a look sees it changed whatever
-/// the clock's grain.
+/// Writes `text` at `path`, stamped `later` seconds past now, so a look sees it changed at any
+/// grain of the clock.
 pub(crate) fn save(path: &Path, text: &str, later: u64) {
     fs::write(path, text).expect("written");
     let at = SystemTime::now() + Duration::from_secs(later);
@@ -31,8 +31,10 @@ pub(crate) fn look_now(cx: &mut Context, stack: &mut Stack) {
     look(cx, stack);
 }
 
-/// Writes a project's manifest in `dir`: a game whose start scene `scenes/main.ron` holds `count`
-/// entities with transforms, saved from a world of their own. Returns that world and their IDs.
+/// Writes a project's manifest in `dir`.
+///
+/// The game's start scene `scenes/main.ron` holds `count` entities with transforms, saved from a
+/// world of their own. Returns that world and the entities' IDs.
 pub(crate) fn project(dir: &Path, count: usize) -> (World, Vec<EntityId>) {
     fs::create_dir_all(dir.join("scenes")).expect("a directory");
     let project = gg_api::Project {
@@ -79,7 +81,7 @@ fn set_x(id: EntityId, x: f32) -> Operation {
     }
 }
 
-/// Applies `edit`, a client's, now through `stack`, as the tool API does; returns what it did.
+/// Applies `edit`, a client's, now through `stack`, as the tool API does. Returns what it did.
 fn client(cx: &mut Context, stack: &mut Stack, edit: Edit) -> Done {
     match stack.offer(cx, edit, false) {
         Offered::Now(done) => done.unwrap_or_else(|error| panic!("{error:#}")),
@@ -87,7 +89,7 @@ fn client(cx: &mut Context, stack: &mut Stack, edit: Edit) -> Done {
     }
 }
 
-/// Applies `operations` as client `author`'s edit ([`client`]); returns the IDs it made.
+/// Applies `operations` as client `author`'s edit ([`client`]). Returns the IDs it made.
 fn apply(
     cx: &mut Context,
     stack: &mut Stack,
@@ -128,8 +130,10 @@ fn sorted(mut ids: Vec<EntityId>) -> Vec<EntityId> {
     ids
 }
 
-/// A project's start scene loads as a watched scene file, its edits' author its path from the
-/// asset root, and is the open scene; a game that isn't a project's has none.
+/// A project's start scene loads as a watched scene file and is the open scene.
+///
+/// Its edits' author is its path from the asset root. A game that isn't a project's has no open
+/// scene.
 #[test]
 fn the_start_scene_loads_as_a_scene_file_of_its_project() {
     let dir = Scratch::new("start-scene");
@@ -164,8 +168,10 @@ fn the_start_scene_loads_as_a_scene_file_of_its_project() {
     assert_eq!(none.map(|error| error.code()), Some("engine.no_project"));
 }
 
-/// A saved scene file applies as an edit of its own, which an undo of its author takes back. One
-/// that doesn't load changes nothing; the next save is compared with the file as last applied.
+/// A saved scene file applies as an edit of its own, which an undo of its author takes back.
+///
+/// A file that doesn't load changes nothing. The next save is compared with the file as last
+/// applied.
 #[test]
 fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     let dir = Scratch::new("scene-files");
@@ -183,7 +189,7 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
         cx.scenes.looked = None;
         look(cx, stack);
     };
-    // A first look sees it as loaded, and says when it looked, which `status` gives.
+    // A first look sees it as loaded, and says when it looked. `status` gives that time.
     assert_eq!(cx.scenes.looked_at, None);
     let before = SystemTime::now();
     look(&mut cx, &mut stack);
@@ -212,8 +218,8 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     };
     stack.edit(&mut cx, undo).expect("undone");
     assert_eq!(at(&cx), Transform::IDENTITY);
-    // Broken, it changes nothing; fixed, it's compared with the file as last applied, which
-    // the undo didn't change, so the world stays as it is but for what the save changes.
+    // Broken, it changes nothing. Fixed, it's compared with the file as last applied, which the
+    // undo didn't change. So the world stays as it is except for what the save changes.
     save(&path, "(entities: {", 4);
     look(&mut cx, &mut stack);
     assert_eq!(at(&cx), Transform::IDENTITY);
@@ -234,7 +240,7 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     );
 }
 
-/// A save changing only an entity the game deleted since applies, as nothing, and is logged.
+/// A save changing only an entity the game deleted since applies as nothing, and is logged.
 #[test]
 fn a_save_changing_what_the_game_deleted_applies_nothing_and_is_logged() {
     let logged = crate::testing::logged();
@@ -267,8 +273,10 @@ fn a_save_changing_what_the_game_deleted_applies_nothing_and_is_logged() {
     );
 }
 
-/// What `scene.applied` says of the entities left out: each by name and ID, or ID alone, the
-/// first five, then how many more; nothing for none.
+/// What `scene.applied` says of the entities left out.
+///
+/// It names the first five, each by name and ID or only by ID, then says how many more. It says
+/// nothing for none.
 #[test]
 fn scene_applied_names_the_first_entities_left_out_and_counts_the_rest() {
     assert_eq!(watch::left_out_told(&[]), "");
@@ -288,8 +296,9 @@ fn scene_applied_names_the_first_entities_left_out_and_counts_the_rest() {
     assert!(!told.contains("0000000000000006"), "{told}");
 }
 
-/// A scene file saved while a copy plays applies to the copy and to the world as edited, each as
-/// the file's own edit; the next look after `stop` applies nothing more.
+/// A scene file saved while a copy plays applies to the copy and to the world as edited.
+///
+/// Each world applies it as the file's own edit. The next look after `stop` applies nothing more.
 #[test]
 fn a_scene_file_saved_while_a_copy_plays_applies_to_both_worlds() {
     let dir = Scratch::new("scene-files-play");
@@ -328,9 +337,11 @@ fn a_scene_file_saved_while_a_copy_plays_applies_to_both_worlds() {
 }
 
 /// While a copy plays, a client's edits pass through to the world as edited, as the copy's log
-/// applied them, so a create there takes the ID the copy drew, and a save writes them but not
-/// what the copy's ticks did. An undo or redo passes where both logs would step the same edit:
-/// one the world as edited refused, of an entity the copy alone has, isn't undone there.
+/// applied them.
+///
+/// So a create there takes the ID the copy drew, and a save writes the edits but not what the
+/// copy's ticks did. An undo or redo passes where both logs would step the same edit. An edit the
+/// world as edited refused, of an entity only the copy has, isn't undone there.
 #[test]
 fn a_clients_edits_while_a_copy_plays_pass_through_to_the_world_as_edited() {
     let dir = Scratch::new("scene-files-through");
@@ -417,10 +428,11 @@ fn playing(dir: &Scratch) -> (Context, Stack, EntityId) {
     (cx, stack, ids[0])
 }
 
-/// An edit of the copy alone (the API's `play`) stays out of the world as edited, and so does
-/// undoing or redoing it, unwarned, even where the world as edited's last edit has the same
-/// operations. The client's other edits pass through as before, one taking the place of an edit
-/// of the copy alone that it drops included.
+/// An edit of only the copy (the API's `play`) stays out of the world as edited.
+///
+/// So does undoing or redoing it, unwarned, even where the world as edited's last edit has the
+/// same operations. The client's other edits pass through as before. They include an edit that
+/// takes the place of an edit of only the copy, which it drops.
 #[test]
 fn an_edit_of_the_copy_alone_stays_out_of_the_world_as_edited() {
     let logged = crate::testing::logged();
@@ -471,7 +483,7 @@ fn an_edit_of_the_copy_alone_stays_out_of_the_world_as_edited() {
         2.0,
         "the world as edited, without the copy's own"
     );
-    // In the place of the undone edit of the copy alone.
+    // In the place of the undone edit of only the copy.
     apply(&mut cx, &mut stack, "gg", vec![set_x(id, 5.0)]);
     assert_eq!(both(&cx), (5.0, 5.0));
     assert_eq!(step(&mut cx, &mut stack, true), (7.0, 2.0));
@@ -486,7 +498,7 @@ fn an_edit_of_the_copy_alone_stays_out_of_the_world_as_edited() {
     assert_eq!(x(cx.world(), id), 0.0);
 }
 
-/// Refuses `edit` in the copy, as `stack` offers it; returns the code.
+/// Refuses `edit` in the copy, as `stack` offers it. Returns the code.
 fn refused(cx: &mut Context, stack: &mut Stack, edit: Edit) -> String {
     match stack.offer(cx, edit, false) {
         Offered::Now(Err(error)) => error.code().to_owned(),
@@ -495,8 +507,9 @@ fn refused(cx: &mut Context, stack: &mut Stack, edit: Edit) -> String {
     }
 }
 
-/// While a copy plays, an undo over another author's later set is refused and kept in both logs;
-/// forced, it goes over theirs in both worlds. Their set of the copy alone refuses it in the copy.
+/// While a copy plays, an undo over another author's later set is refused and kept in both logs.
+///
+/// Forced, it goes over theirs in both worlds. Their set of only the copy refuses it in the copy.
 #[test]
 fn an_undo_over_another_authors_set_is_kept_in_both_worlds_until_forced() {
     let logged = crate::testing::logged();
@@ -538,8 +551,10 @@ fn an_undo_over_another_authors_set_is_kept_in_both_worlds_until_forced() {
 }
 
 /// A copy plays with copies of the authors' logs, so its undo steps on into edits made before
-/// `play`, in both worlds, as does its redo, a create's taking back the entity under its ID. So
-/// they do after a `stop` and another `play`.
+/// `play`.
+///
+/// It does so in both worlds, and so does its redo: a create's redo takes back the entity under its
+/// ID. They do the same after a `stop` and another `play`.
 #[test]
 fn a_copys_undo_steps_on_into_edits_made_before_play() {
     let logged = crate::testing::logged();
@@ -597,8 +612,10 @@ fn a_copys_undo_steps_on_into_edits_made_before_play() {
     assert!(cx.world().entity(made).is_some());
 }
 
-/// A frame of `stack`'s as far as the game's own Inspector goes: the edits it sent apply as the
-/// frame starts, the layers update, then draw their UI in a pass of egui's.
+/// A frame of `stack`'s as far as the game's own Inspector goes.
+///
+/// The edits it sent apply as the frame starts. The layers update, then draw their UI in a pass of
+/// egui's.
 fn inspector_frame(cx: &mut Context, stack: &mut Stack) {
     stack.author(cx);
     stack.update(cx, Duration::ZERO);
@@ -612,10 +629,11 @@ fn inspector_frame(cx: &mut Context, stack: &mut Stack) {
     output.textures_delta.clear();
 }
 
-/// The game's own Inspector edits as author `inspector`, a client's peer: the run applies what it
-/// sent as the next frame starts, ticking or not.
+/// The game's own Inspector edits as author `inspector`, a client's peer.
 ///
-/// - Stopped, with no tick, its create applies, joins the open scene and leaves it unsaved; its
+/// The run applies what it sent as the next frame starts, ticking or not.
+///
+/// - Stopped, with no tick, its create applies, joins the open scene and leaves it unsaved. Its
 ///   next update picks what it made.
 /// - While a copy plays, its sets pass through to the world as edited, and a client undoes and
 ///   redoes them in both as that author's.
@@ -682,8 +700,10 @@ fn the_games_own_inspector_edits_as_an_author_between_ticks() {
     );
 }
 
-/// An edit the copy refuses, but an amend, ends its author's gesture in the world as edited too:
-/// the next amend starts an edit of its own in both, so an undo takes back the same in both.
+/// An edit the copy refuses, except an amend, ends its author's gesture in the world as edited too.
+///
+/// The next amend starts an edit of its own in both worlds, so an undo takes back the same in
+/// both.
 #[test]
 fn a_refused_edit_ends_a_gesture_in_both_worlds() {
     let dir = Scratch::new("scene-files-through-gesture");
@@ -709,8 +729,9 @@ fn a_refused_edit_ends_a_gesture_in_both_worlds() {
     assert_eq!((x(cx.world(), id), x(held(&cx), id)), (1.0, 1.0));
 }
 
-/// An append the copy refuses rolls back and drops the edit it adds to; the world as edited undoes
-/// that edit.
+/// An append the copy refuses rolls back and drops the edit it adds to.
+///
+/// The world as edited undoes that edit.
 #[test]
 fn a_refused_append_drops_its_edit_in_both_worlds() {
     let dir = Scratch::new("scene-files-through-append");
@@ -732,14 +753,15 @@ fn a_refused_append_drops_its_edit_in_both_worlds() {
     );
 }
 
-/// Once the copy's ticks change scene, no edit passes through, nor an undo the copy refuses for the
-/// change (`ops.scene_changed`), which keeps its edit.
+/// Once the copy's ticks change scene, no edit passes through.
+///
+/// Nor does an undo the copy refuses for the change (`ops.scene_changed`), which keeps its edit.
 #[test]
 fn a_copy_that_changed_scene_passes_no_edit_through() {
     let dir = Scratch::new("scene-files-through-changed");
     let (mut cx, mut stack, id) = playing(&dir);
     apply(&mut cx, &mut stack, "gg", vec![set_x(id, 2.0)]);
-    // As the copy's ticks might, for their next level: here the same file again.
+    // As the copy's ticks might for their next level. Here it's the same file again.
     let text = fs::read_to_string(dir.0.join("scenes/main.ron")).expect("read");
     let world = cx.world_mut();
     world
@@ -758,8 +780,9 @@ fn a_copy_that_changed_scene_passes_no_edit_through() {
     assert_eq!(x(held(&cx), id), 2.0, "not undone there");
 }
 
-/// A prefab saved while a copy plays holds its entities as the world as edited has them, not as
-/// the copy's ticks left them, and its link passes through to that world.
+/// A prefab saved while a copy plays holds its entities as the world as edited has them.
+///
+/// It doesn't hold them as the copy's ticks left them. Its link passes through to that world.
 #[test]
 fn a_prefab_saved_while_a_copy_plays_holds_the_world_as_edited() {
     let dir = Scratch::new("scene-files-through-prefab");
@@ -794,8 +817,9 @@ fn a_prefab_saved_while_a_copy_plays_holds_the_world_as_edited() {
     }
 }
 
-/// In a lockstep session, whose saves apply at a tick to come, a file put back before its save
-/// applies is a save too, and the world ends as the file does.
+/// In a lockstep session, a file put back before its save applies is a save too.
+///
+/// The session's saves apply at a tick to come. The world ends as the file does.
 #[test]
 fn a_file_put_back_before_its_save_applies_applies_as_put_back() {
     let dir = Scratch::new("scene-files-lockstep");
@@ -835,8 +859,10 @@ fn a_file_put_back_before_its_save_applies_applies_as_put_back() {
     assert_eq!(cx.scenes.files[0].text, old);
 }
 
-/// The open scene owns its file's entities and those clients make into it, not the game's, nor
-/// another scene file's. An entity its file's save deleted stays owned; an undo restores it.
+/// The open scene owns its file's entities and those clients make into it.
+///
+/// It doesn't own the game's, nor another scene file's. An entity its file's save deleted stays
+/// owned, and an undo restores it.
 #[test]
 fn the_open_scene_owns_its_files_entities_and_what_clients_make_into_it() {
     let dir = Scratch::new("open-scene-owns");
@@ -885,9 +911,10 @@ fn the_open_scene_owns_its_files_entities_and_what_clients_make_into_it() {
     assert_eq!(owned_ids(&cx), sorted([&ids[..], &made[..]].concat()));
 }
 
-/// A file save that deletes an entity deletes its child and a game-made child. An undo of the
-/// file's author restores all three: the scene owns the two its file held, not the game's, and a
-/// save writes them as they were, without it.
+/// A file save that deletes an entity deletes its child and a game-made child.
+///
+/// An undo of the file's author restores all three. The scene owns the two its file held, not the
+/// game's. A save writes the two as they were, without the game's.
 #[test]
 fn an_undo_of_its_files_save_brings_back_what_it_deleted_owned() {
     let dir = Scratch::new("open-scene-undo-save");
@@ -932,8 +959,10 @@ fn an_undo_of_its_files_save_brings_back_what_it_deleted_owned() {
     assert!(loaded.entity(game).is_none(), "the game's");
 }
 
-/// An entity a client deleted, which its file's save then took out of the text, comes back owned
-/// when the client undoes the delete, so a save doesn't leave it out.
+/// An entity a client deleted comes back owned when the client undoes the delete.
+///
+/// This holds though its file's save took it out of the text in between. So a save doesn't leave
+/// it out.
 #[test]
 fn what_its_files_save_takes_out_while_gone_comes_back_owned() {
     let dir = Scratch::new("open-scene-undo-gone");
@@ -955,9 +984,10 @@ fn what_its_files_save_takes_out_while_gone_comes_back_owned() {
     assert_eq!(owned_ids(&cx), [ids[0]]);
 }
 
-/// A save writes exactly the entities the open scene owns to its file, leaving out a game-made
-/// child, and changes no world. The watch's next look applies nothing of it, and nothing is
-/// unsaved after. A gone owned entity stays owned; an undo restores it.
+/// A save writes exactly the entities the open scene owns to its file, and changes no world.
+///
+/// It leaves out a game-made child. The watch's next look applies nothing of it, and nothing is
+/// unsaved after. A gone owned entity stays owned, and an undo restores it.
 #[test]
 fn a_save_writes_what_the_open_scene_owns_which_the_watch_applies_nothing_of() {
     let logged = crate::testing::logged();
@@ -1005,7 +1035,7 @@ fn a_save_writes_what_the_open_scene_owns_which_the_watch_applies_nothing_of() {
         !codes.iter().any(|code| code == "scene.applied"),
         "{codes:?}"
     );
-    // d gone, its file's save leaves it out but owns it still, and an undo brings it back.
+    // With d gone, its file's save leaves it out but still owns it, and an undo brings it back.
     apply(
         &mut cx,
         &mut stack,
@@ -1024,9 +1054,13 @@ fn a_save_writes_what_the_open_scene_owns_which_the_watch_applies_nothing_of() {
     assert!(open_scene::unsaved(&mut cx, 0));
 }
 
-/// A save is refused, saving nothing, for a file the watch hasn't applied, an untitled scene
-/// without a path, and another scene file's path. To a path, it saves there; that file is open
-/// from then on and the old one unwatched.
+/// A save is refused, saving nothing, in these cases:
+///
+/// - a file the watch hasn't applied;
+/// - an untitled scene without a path;
+/// - another scene file's path.
+///
+/// To a path, it saves there. That file is open from then on, and the old one is unwatched.
 #[test]
 fn a_save_is_refused_what_would_lose_an_edit_and_saves_as_another_file() {
     let dir = Scratch::new("open-scene-save-as");
@@ -1076,15 +1110,17 @@ fn a_save_is_refused_what_would_lose_an_edit_and_saves_as_another_file() {
         .collect();
     assert_eq!(watching, ["scenes/copy.ron", "scenes/other.ron"]);
     assert!(!open_scene::unsaved(&mut cx, 0));
-    // An untitled scene saves to a path alone.
+    // An untitled scene saves only to a path.
     open_scene::new(&mut cx, &mut stack).expect("emptied");
     let untitled = open_scene::save(&mut cx, None, false).expect_err("untitled");
     assert_eq!(untitled.code(), "scene.untitled", "{untitled}");
 }
 
-/// A lockstep host's save is sent: it writes the open scene's file alone, keeping the text last
-/// applied, so the watch's next look applies the save as any other, as both peers do at a tick.
-/// Another path is refused, as no peer watches it.
+/// A lockstep host's save is sent: it writes only the open scene's file, keeping the text last
+/// applied.
+///
+/// So the watch's next look applies the save like any other, as both peers do at a tick. Another
+/// path is refused, because no peer watches it.
 #[test]
 fn a_sent_save_writes_the_file_alone_for_the_watch_to_apply() {
     let dir = Scratch::new("open-scene-save-sent");
@@ -1112,9 +1148,10 @@ fn a_sent_save_writes_the_file_alone_for_the_watch_to_apply() {
     assert_eq!(refused.code(), "scene.watched", "{refused}");
 }
 
-/// While a copy plays, a save writes the world as edited, held aside, which a client's edits pass
-/// through to and the copy's ticks don't; the copy's scene files follow. Neither world applies it,
-/// then or once `stop` brings the world as edited back.
+/// While a copy plays, a save writes the world as edited, held aside.
+///
+/// A client's edits pass through to that world, and the copy's ticks don't. The copy's scene files
+/// follow. Neither world applies the save, then or once `stop` brings the world as edited back.
 #[test]
 fn a_save_while_a_copy_plays_writes_the_world_as_edited() {
     let dir = Scratch::new("open-scene-save-playing");
@@ -1146,10 +1183,11 @@ fn a_save_while_a_copy_plays_writes_the_world_as_edited() {
     assert_eq!(authors(&cx), ["agent"], "no edit of the file's");
 }
 
-/// New is refused while the open scene has unsaved edits, unless discarded. It deletes the
-/// scene's entities, keeping the game's own (a child of theirs becomes a root), and leaves the
-/// scene untitled, its file unwatched and unchanged. Every author's history starts afresh, and
-/// the layers are told. Untitled, the scene is unsaved once it owns an entity.
+/// New is refused while the open scene has unsaved edits, unless discarded.
+///
+/// It deletes the scene's entities, keeping the game's own (a child of theirs becomes a root). It
+/// leaves the scene untitled, its file unwatched and unchanged. Every author's history starts
+/// afresh, and the layers are told. Untitled, the scene is unsaved once it owns an entity.
 #[test]
 fn new_empties_the_open_scene_and_starts_history_afresh() {
     let dir = Scratch::new("open-scene-new");
@@ -1205,10 +1243,16 @@ impl crate::Layer for Counted {
     }
 }
 
-/// Open is refused, changing nothing, for undiscarded unsaved edits, another scene file's path, a
-/// file that doesn't load, and one giving a game entity's ID. Otherwise it replaces the open
-/// scene's entities with the file's, keeping the game's own; the file is watched from then on,
-/// the old one not, and history starts afresh. Opening the open scene's file again reverts it.
+/// Open is refused, changing nothing, in these cases:
+///
+/// - undiscarded unsaved edits;
+/// - another scene file's path;
+/// - a file that doesn't load;
+/// - a file giving a game entity's ID.
+///
+/// Otherwise it replaces the open scene's entities with the file's, keeping the game's own. The
+/// file is watched from then on, the old one not, and history starts afresh. Opening the open
+/// scene's file again reverts it.
 #[test]
 fn open_puts_a_files_entities_in_place_of_the_open_scenes() {
     let dir = Scratch::new("open-scene-open");
@@ -1293,9 +1337,11 @@ fn open_puts_a_files_entities_in_place_of_the_open_scenes() {
     assert_eq!((x(cx.world(), p), x(cx.world(), q)), (1.0, 0.0));
 }
 
-/// Open and new delete a model root with its nodes, which scenes don't save, and whatever code
-/// put under them, as a change of its model does. Its file, opened again, respawns the nodes
-/// under the same IDs; a file may give an entity a node's ID, which the node frees as it goes.
+/// Open and new delete a model root with its nodes, which scenes don't save, and anything code put
+/// under them.
+///
+/// They do it like a change of its model does. Its file, opened again, respawns the nodes under
+/// the same IDs. A file may give an entity a node's ID, which the node frees as it goes.
 #[test]
 fn open_and_new_take_a_models_nodes_with_its_root() {
     let dir = Scratch::new("open-scene-model");
@@ -1355,9 +1401,14 @@ fn open_and_new_take_a_models_nodes_with_its_root() {
     assert_eq!(nodes(world), []);
 }
 
-/// A path names a scene file from the asset root, relative or absolute, in its folder's own
-/// form. Refused: a path outside the scenes folders, a file to open that isn't there, a
-/// directory to save in that isn't, and any path in a game that isn't a project's.
+/// A path names a scene file from the asset root, relative or absolute, in its folder's own form.
+///
+/// These are refused:
+///
+/// - a path outside the scenes folders;
+/// - a file to open that isn't there;
+/// - a directory to save in that isn't;
+/// - any path in a game that isn't a project's.
 #[test]
 fn a_path_names_a_scene_file_in_the_projects_scenes_folders() {
     let dir = Scratch::new("open-scene-paths");
@@ -1396,9 +1447,11 @@ fn a_path_names_a_scene_file_in_the_projects_scenes_folders() {
     assert_eq!(none.map(|error| error.code()), Some("engine.no_project"));
 }
 
-/// A playing copy has a copy of the open scene; what clients make into it passes through to the
-/// world as edited's. A snapshot keeps the open scene of the run's world and the held edited
-/// world; one written before open scenes existed opens the start scene's file.
+/// A playing copy has a copy of the open scene, and what clients make into it passes through to
+/// the world as edited's.
+///
+/// A snapshot keeps the open scene of the run's world and the held edited world. A snapshot written
+/// before open scenes existed opens the start scene's file.
 #[test]
 fn the_open_scene_lasts_across_play_stop_and_a_snapshots_restore() {
     let dir = Scratch::new("open-scene-kept");
@@ -1463,9 +1516,10 @@ fn the_open_scene_lasts_across_play_stop_and_a_snapshots_restore() {
     );
 }
 
-/// Unsaved is compared in canonical form, so a hand-written file isn't unsaved as loaded; it's
-/// found again after an edit or another tick and kept otherwise; and a file whose text as last
-/// applied no longer loads is unsaved.
+/// Unsaved is compared in canonical form, so a hand-written file isn't unsaved as loaded.
+///
+/// Unsaved is found again after an edit or another tick, and kept otherwise. A file whose text as
+/// last applied no longer loads is unsaved.
 #[test]
 fn unsaved_compares_canonically_and_is_kept_until_the_world_as_edited_changes() {
     let dir = Scratch::new("open-scene-unsaved");
@@ -1496,9 +1550,11 @@ fn unsaved_compares_canonically_and_is_kept_until_the_world_as_edited_changes() 
         "a text that no longer loads"
     );
 }
-/// A tick's change makes the open scene unsaved but not edited; an author's apply makes it
-/// edited, a copy's passing through. A script reload, a renewal, another scene file's save, and a
-/// play and its stop leave it as found. A save, the open scene's file applying, and New clear it.
+/// A tick's change makes the open scene unsaved but not edited.
+///
+/// An author's apply makes it edited, and so does a copy's apply passing through. A script reload,
+/// a renewal, another scene file's save, and a play and its stop leave it as found. A save, the
+/// open scene's file applying, and New clear it.
 #[test]
 fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
     let dir = Scratch::new("open-scene-edited");
@@ -1544,7 +1600,7 @@ fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
     );
     saved.expect("applied");
     assert!(cx.scenes.open.edited, "kept by others' edits");
-    // A play and its stop bring back the world as edited's, whatever the copy's edits did.
+    // A play and its stop bring back the world as edited's, no matter what the copy's edits did.
     stack.play(&mut cx, 1);
     stack.stop(&mut cx);
     assert!(cx.scenes.open.edited, "kept across a play");
@@ -1579,9 +1635,11 @@ fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
 /// The world's own entity in [`world_project`]'s start scene, beside its `Cells`.
 const OWN: u64 = 0xb0;
 
-/// Like [`project`], but the start scene is a world of cells in `scenes/cells`, 10 units on a
-/// side, with its own entity [`OWN`] at x 100 beside its `Cells`. Cells 0 to 2 along x each hold an
-/// entity ([`id_of`]) at their middle, cell 100 one at x 1005. Returns the scenes folder.
+/// Like [`project`], but the start scene is a world of cells in `scenes/cells`, 10 units on a side.
+///
+/// The world has its own entity [`OWN`] at x 100 beside its `Cells`. Cells 0 to 2 along x each hold
+/// an entity ([`id_of`]) at their middle, and cell 100 holds one at x 1005. Returns the scenes
+/// folder.
 fn world_project(dir: &Path) -> PathBuf {
     project(dir, 0);
     let scenes = dir.join("scenes");
@@ -1603,8 +1661,8 @@ fn world_project(dir: &Path) -> PathBuf {
     scenes
 }
 
-/// Brings in `cx`'s world's cells near x 15, as the look's viewpoint does while the run is
-/// stopped: cells 0 to 2.
+/// Brings in `cx`'s world's cells near x 15, cells 0 to 2, as the look's viewpoint does while the
+/// run is stopped.
 fn bring_cells_in(cx: &mut Context) {
     look_at(cx, 15.0);
     cx.stream_stopped();
@@ -1618,16 +1676,18 @@ fn file_ids(path: &Path) -> Vec<u64> {
     ids.into_iter().map(EntityId::get).collect()
 }
 
-/// A world's save writes each changed cell's file: each streamed root, and a duplicate of one,
-/// in its cell's file without `Streamed`; the world's file without them, but for one whose
-/// `Streamed` was taken away. An unchanged cell's file isn't written. Unsaved follows.
+/// A world's save writes each changed cell's file.
+///
+/// Each streamed root, and a duplicate of one, goes in its cell's file without `Streamed`. The
+/// world's file holds none of them, except one whose `Streamed` was taken away. An unchanged
+/// cell's file isn't written. Unsaved follows.
 #[test]
 fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
     let dir = Scratch::new("open-scene-world-save");
     let scenes = world_project(&dir.0);
     let mut cx = started(&dir.0);
     let mut stack = Stack::default();
-    // Attached, as a run's is, whose world changes between ticks through the engine alone.
+    // Attached, as a run's is. A run's world changes between ticks only through the engine.
     stack.attach(&mut cx).expect("loaded");
     bring_cells_in(&mut cx);
     assert!(!open_scene::unsaved(&mut cx, 0), "as loaded");
@@ -1670,7 +1730,7 @@ fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
     assert_eq!(file_ids(&cell(2)), [zero]);
     assert_eq!(file_ids(&scenes.join("main.ron")), [two, 0xa0, OWN]);
     assert!(!open_scene::unsaved(&mut cx, 0));
-    // Into cell 3, which has no file: it comes in, and the save makes its file, which holds
+    // Into cell 3, which has no file: it comes in, and the save makes its file. That file holds
     // what the cell does from then on.
     apply(&mut cx, &mut stack, "agent", vec![set_x(id_of(1), 35.0)]);
     cx.stream_stopped();
@@ -1682,9 +1742,11 @@ fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
     open_scene::save(&mut cx, None, false).expect("saved again");
 }
 
-/// Made cells come in around the look's viewpoint while the run is stopped and go out as they
-/// came. A save writes a made cell's file only once it changed, and that file stands for it from
-/// then on. A root moved into a made cell that hasn't come in is refused until it has.
+/// Made cells come in around the look's viewpoint while the run is stopped, and go out as they
+/// came.
+///
+/// A save writes a made cell's file only once the cell changed, and that file stands for the cell
+/// from then on. A root moved into a made cell that hasn't come in is refused until it has.
 #[test]
 fn a_world_s_save_writes_a_made_cell_s_file_once_it_changes() {
     use crate::cells::Cell;
@@ -1750,8 +1812,10 @@ fn a_world_s_save_writes_a_made_cell_s_file_once_it_changes() {
     assert_eq!(file_ids(&cell(80)), [id_of(0).get(), 0x150]);
 }
 
-/// A world's save is refused, writing nothing, for a cell's file saved since it last applied, and
-/// a root moved into a cell whose file hasn't come in, until it has; unsaved meanwhile.
+/// A world's save is refused, writing nothing, for a cell's file saved since it last applied.
+///
+/// It's also refused for a root moved into a cell whose file hasn't come in, until it has. The
+/// scene is unsaved meanwhile.
 #[test]
 fn a_world_s_save_is_refused_what_would_lose_a_cell_s_file() {
     let dir = Scratch::new("open-scene-world-refused");
@@ -1812,9 +1876,11 @@ fn new_and_open_from_a_world_leave_none_of_its_cells() {
     assert!(xs(cx.world()).is_empty());
 }
 
-/// A saved cell file applies to its cell in like the open scene's file: an edit of its own, which
-/// an undo takes back, a root it adds streaming. A cell file made since brings its cell in. One
-/// saved while a copy plays applies to the world as edited too.
+/// A saved cell file applies to its cell in like the open scene's file.
+///
+/// It applies as an edit of its own, which an undo takes back, and a root it adds streams. A cell
+/// file made since brings its cell in. A cell file saved while a copy plays applies to the world as
+/// edited too.
 #[test]
 fn a_cell_s_file_saved_applies_to_its_cell_in() {
     let dir = Scratch::new("open-scene-world-watch");

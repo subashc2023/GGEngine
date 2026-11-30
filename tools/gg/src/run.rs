@@ -1,6 +1,8 @@
-//! Running a game's development build: supervised, patched as its code changes, and restarted from
-//! a snapshot after a crash, a hang or a rebuild, until it exits. Alone, or as the two peers of a
-//! lockstep session; or headless for a set number of frames, as a check.
+//! Runs a game's development build under supervision until it exits.
+//!
+//! The run patches the game as its code changes, and restarts it from a snapshot after a crash, a
+//! hang or a rebuild. It runs the game by itself, or as the two peers of a lockstep session. As a
+//! check, it runs the game headless for a set number of frames.
 
 use std::fs::{self, TryLockError};
 use std::io;
@@ -19,8 +21,10 @@ use crate::patch::{self, Patches, Process, Watcher};
 use crate::runs::{self, Asked, State, Told};
 use crate::{Scope, build, game, settings};
 
-/// What `gg run` runs. `hang`: how long frames may stop before the game has hung, `None` for as
-/// long as they stop. `snapshot`: how often, zero for never. `peers`: 1 for a game alone.
+/// What `gg run` runs.
+///
+/// `hang` is how long frames may stop before the game has hung, or `None` for as long as they stop.
+/// `snapshot` is how often to snapshot, zero for never. `peers` is 1 for a lone game.
 pub(crate) struct Run {
     pub(crate) package: String,
     pub(crate) project: Option<Scope>,
@@ -34,8 +38,9 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    /// Why the run's options turn patches off, if they do. Restarts off does: an edit no patch
-    /// carries restarts the game, and a recording would replay without the patches its run took.
+    /// Why the run's options turn patches off, if they do. Restarts off turns them off too: an edit
+    /// no patch carries restarts the game, and a recording would replay without the patches its
+    /// run took.
     pub(crate) fn unpatched(&self) -> Option<&'static str> {
         let why = if !self.patches {
             "`--no-patch` turns them off"
@@ -57,8 +62,8 @@ impl Run {
         !self.given("--no-api") && !self.given("--replay")
     }
 
-    /// Whether the game restarts: only if snapshotted (which takes the API) and not recording: a
-    /// restart would truncate the recording.
+    /// Whether the game restarts. It restarts only if snapshotted, which takes the API, and not
+    /// recording, because a restart would truncate the recording.
     pub(crate) fn restarts(&self) -> bool {
         self.serves() && !self.given("--record") && !self.snapshot.is_zero()
     }
@@ -85,9 +90,10 @@ pub(crate) struct Check {
     pub(crate) args: Vec<String>,
 }
 
-/// How long a game has to run its first frame, unless it waits for the user, before it's hung: a
-/// debug build loading much takes a while. A load later, which `ping` says is `loading`, gets as
-/// long.
+/// How long a game has to run its first frame before it's hung, unless it waits for the user.
+///
+/// A debug build that loads much takes a while. A later load, which `ping` reports as `loading`,
+/// gets as long.
 const STARTUP: Duration = Duration::from_secs(120);
 
 /// What `ping` says while the game loads a scene file, a scene's assets or a model.
@@ -95,8 +101,8 @@ const LOADING: &str = "loading";
 
 const PING: Duration = Duration::from_secs(1);
 
-/// How long a turn of the supervising loop waits: a save is seen, and a patch's end acted on,
-/// within it.
+/// How long a turn of the supervising loop waits. A save is seen, and a patch's end acted on,
+/// within one turn.
 const TURN: Duration = Duration::from_millis(25);
 
 /// A ping's answer comes from the connection's own thread.
@@ -117,15 +123,16 @@ const QUIT: Duration = Duration::from_secs(10);
 /// A changed executable must stay the same this long to count as rebuilt: cargo may be writing it.
 const SETTLE: Duration = Duration::from_secs(1);
 
-/// How long copying the executable, or removing the copy or a patch's library, is tried for:
+/// How long copying the executable, or removing the copy or a patch's library, is tried for.
 /// Windows holds a file briefly after the process that ran or loaded it ends.
 const COPYING: Duration = Duration::from_secs(5);
 
 /// How long a game may take from its launch to serving, in ms, before `serving` says why on macOS.
-/// A game serves within ~40 ms of `main`; macOS scans a new executable before `main`, about 3 s
+///
+/// A game serves within ~40 ms of `main`. macOS scans a new executable before `main`, about 3 s
 /// for a 200 MB debug build, unless the launching app is one of its Developer Tools. Gatekeeper
-/// also scans the bundle `dx` builds patches in as the first loads, 2.4 s for a new game on an M3
-/// Pro, and the provenance it records spares the rest.
+/// also scans the bundle `dx` builds patches in as the first patch loads: 2.4 s for a new game on
+/// an M3 Pro. The provenance Gatekeeper records spares the rest.
 const SCANNED: u64 = 1500;
 
 const SCAN_HINT: &str = "the game took this long to launch, as macOS scans each new build as it \
@@ -142,8 +149,8 @@ pub(crate) fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// `event` with `queued_ms` if the build it tells of waited `queued` for dx's lock; its `build_ms`
-/// leaves that wait out.
+/// `event` with `queued_ms` if the build it tells of waited `queued` for dx's lock. The event's
+/// `build_ms` leaves that wait out.
 pub(crate) fn with_queued(mut event: Value, queued: Duration) -> Value {
     if !queued.is_zero() {
         event["queued_ms"] = json!(millis(queued));
@@ -151,30 +158,34 @@ pub(crate) fn with_queued(mut event: Value, queued: Duration) -> Value {
     event
 }
 
-/// Builds `run`'s package ([`Patches::new`]), prints `built` with the time, and supervises a copy
-/// of its executable, so the original can be rebuilt meanwhile, until the game exits cleanly.
-/// Returns whether it did, printing a line per event.
+/// Builds and supervises `run`'s game until it exits cleanly, printing a line per event.
 ///
-/// - Restarts on: snapshots the game as it serves the API, and restarts it from a snapshot after a
-///   crash, a hang or a rebuild ([`next`]). Off: the game's first end ends the run.
-/// - Patches on: patches or rebuilds the game as its sources change ([`Patches::tend`]).
+/// It builds `run`'s package ([`Patches::new`]) and prints `built` with the time. It supervises a
+/// copy of the executable, so the original can be rebuilt meanwhile. Returns whether the game
+/// exited cleanly.
+///
+/// - With restarts on, it snapshots the game as it serves the API, and restarts it from a snapshot
+///   after a crash, a hang or a rebuild ([`next`]). With restarts off, the game's first end ends
+///   the run.
+/// - With patches on, it patches or rebuilds the game as its sources change ([`Patches::tend`]).
 /// - Two peers run as one game: the host (`--host`, at a loopback port the OS picks) and the
-///   joiner (`--join` there), each a copy of its own from its own snapshot, the joiner going on
-///   from the host's world as it joins. They are patched, stopped and restarted together, so they
-///   always run the same code.
-/// - Embedded: each game gets `--embedded`. The run ends cleanly, stopping its games, once gg's
-///   stdin closes; a build under way finishes first.
+///   joiner (`--join` there). Each runs a copy of its own from its own snapshot. The joiner goes
+///   on from the host's world as it joins. The peers are patched, stopped and restarted together,
+///   so they always run the same code.
+/// - Embedded, each game gets `--embedded`. The run ends cleanly, stopping its games, once gg's
+///   stdin closes. A build under way finishes first.
 ///
-/// Each game gets `--supervised` and a stdin gg holds, which closes as gg ends, however it ends,
-/// and ends the game. A game still running as the run fails is killed.
+/// Each game gets `--supervised` and a stdin gg holds. That stdin closes as gg ends, however gg
+/// ends, and its closing ends the game. A game still running as the run fails is killed.
 ///
 /// # Errors
 ///
-/// Fails as [`check_game`] does, and with:
+/// Fails like [`check_game`], and with:
 /// - `gg.running` if another `gg run` of the package runs ([`lock`])
-/// - `gg.build` if it doesn't build
+/// - `gg.build` if the package doesn't build
 /// - `gg.cargo` if cargo can't say what the package is
-/// - `gg.run` if it can't be copied, started or waited for, or no port is free for the peers
+/// - `gg.run` if the game can't be copied, started or waited for, or no port is free for the
+///   peers
 pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     check_game(&run.package, run.project.as_ref())?;
     let (_lock, target) = lock(&run.package, run.dir())?;
@@ -276,7 +287,7 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     if let Some(patches) = &mut supervisor.patches {
         patches.finish();
     }
-    // Once its games have ended; one still running keeps its copy and the libraries it loaded.
+    // Once its games have ended. A game still running keeps its copy and the libraries it loaded.
     let copies = supervisor.peers.iter();
     let kept = copies
         .filter(|peer| retrying(|| remove(&peer.copy)).is_err())
@@ -300,15 +311,15 @@ enum First {
 
 /// Builds `run`'s game the first time ([`Patches::new`]), returning its patches.
 ///
-/// While it watches the sources (patches and restarts on), a failed build prints `build_failed`
-/// and tells `waiting` with rustc's errors until the sources change or `gg rebuild` asks
-/// ([`Told::asked_to_rebuild`]), then builds again, answering the ask.
+/// While the run watches the sources (patches and restarts on), a failed build prints
+/// `build_failed` and tells `waiting` with rustc's errors. It waits until the sources change or
+/// `gg rebuild` asks ([`Told::asked_to_rebuild`]), then builds again and answers the ask. Returns
 /// [`First::Closed`] if `closed` says the tool ended meanwhile, and [`First::Quit`] if `gg quit`
 /// asked ([`Told::asked_to_quit`]).
 ///
 /// # Errors
 ///
-/// Fails as `Patches::new` does, but not with `gg.build` while it watches.
+/// Fails like `Patches::new`, except not with `gg.build` while the run watches.
 fn first_build(run: &Run, told: &Told, closed: Option<&AtomicBool>) -> Result<First, Failure> {
     let watches = run.patches && run.restarts();
     let mut asked = None;
@@ -361,10 +372,11 @@ fn first_build(run: &Run, told: &Told, closed: Option<&AtomicBool>) -> Result<Fi
     }
 }
 
-/// Takes the lock of `package`'s `gg run`, a file in the target directory cargo builds into from
-/// `dir` ([`build::target_dir`]), held until the process ends. A second `gg run` is refused: the
-/// two would build, patch and restart the game over each other. Returns it with the target
-/// directory.
+/// Takes the lock of `package`'s `gg run`, held until the process ends.
+///
+/// The lock is a file in the target directory cargo builds into from `dir`
+/// ([`build::target_dir`]). A second `gg run` is refused, because the two would build, patch and
+/// restart the game over each other. Returns the lock with the target directory.
 ///
 /// # Errors
 ///
@@ -403,8 +415,8 @@ fn lock_at(path: &Path, package: &str) -> Result<fs::File, Failure> {
     }
 }
 
-/// Watches gg's stdin on a thread, which sets the result once stdin closes (the embedding tool
-/// ended), whatever was written.
+/// Watches gg's stdin on a thread. The thread sets the result once stdin closes (the embedding
+/// tool ended), regardless of what was written.
 fn closes() -> Arc<AtomicBool> {
     let closed = Arc::new(AtomicBool::new(false));
     let setting = closed.clone();
@@ -418,9 +430,11 @@ fn closes() -> Arc<AtomicBool> {
 /// A peer's arguments beside the run's, and its session's code, for `GG_CODE`.
 type PeerArgs = (Vec<String>, Option<String>);
 
-/// Each peer's arguments beside the run's, and its session's code: none for a game alone; for two,
-/// `--host` and `--join` at a free loopback port, and a code ([`session_code`]) each takes from
-/// `GG_CODE`, as other users see arguments in the process list.
+/// Each peer's arguments beside the run's, and its session's code.
+///
+/// A lone game gets none. Two peers get `--host` and `--join` at a free loopback port, and a code
+/// ([`session_code`]). Each peer takes the code from `GG_CODE`, because other users see arguments
+/// in the process list.
 ///
 /// # Errors
 ///
@@ -441,9 +455,10 @@ fn peers_args(peers: usize) -> Result<Vec<PeerArgs>, Failure> {
     Ok(vec![session("--host"), session("--join")])
 }
 
-/// A session's code, as gg-engine's `--code` reads it: 80 bits from the OS's secure randomness, as
-/// 16 Crockford base-32 symbols in fours, like `7KQ2-9XMB-4TZD-P0WH`. It keeps the session from
-/// this machine's other runs.
+/// A session's code, as gg-engine's `--code` reads it.
+///
+/// The code is 80 bits from the OS's secure randomness, as 16 Crockford base-32 symbols in fours,
+/// like `7KQ2-9XMB-4TZD-P0WH`. It keeps the session apart from this machine's other runs.
 fn session_code() -> Result<String, Failure> {
     const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     let mut drawn = [0; 16];
@@ -464,7 +479,7 @@ fn session_code() -> Result<String, Failure> {
     Ok(code)
 }
 
-/// `sandbox-42.snapshot`; `shards-42-1.snapshot` for a joiner.
+/// A snapshot's file name, like `sandbox-42.snapshot`, or `shards-42-1.snapshot` for a joiner.
 fn snapshot_name(package: &str, pid: u32, peer: usize) -> String {
     match peer {
         0 => format!("{package}-{pid}.snapshot"),
@@ -494,7 +509,7 @@ struct Supervisor<'a> {
     told: Option<Told>,
 }
 
-/// A peer, or the game alone.
+/// A peer, or the lone game.
 struct Peer {
     args: Vec<String>,
     /// Its session's code, which it takes from `GG_CODE`.
@@ -518,11 +533,12 @@ struct Game {
     pinged: Instant,
     /// What frames had paused for at the last ping answered.
     waiting: Option<String>,
-    /// When it was first seen loading, while it is ([`going_on`]).
+    /// When the game was first seen loading, while it still loads ([`going_on`]).
     loading: Option<Instant>,
-    /// When it was last asked for a snapshot, or its first frame was seen: the first snapshot
-    /// comes an interval of running after the start, so a game that soon ends the same way
-    /// doesn't restart from a snapshot of that end.
+    /// When the game was last asked for a snapshot, or its first frame was seen.
+    ///
+    /// The first snapshot comes an interval of running after the start. So a game that soon ends
+    /// the same way doesn't restart from a snapshot of that end.
     snapped: Instant,
     snapshotted: bool,
     /// On a thread, so pings go on meanwhile.
@@ -530,10 +546,12 @@ struct Game {
 }
 
 impl Supervisor<'_> {
-    /// Runs the game until it exits cleanly (with restarts off, ends at all). Peers go together:
-    /// as one ends, the others stop, and what [`next`] says of it is what all do.
+    /// Runs the game until it exits cleanly, or with restarts off, until it ends at all.
+    ///
+    /// Peers go together: as one ends, the others stop. What [`next`] says of the one that ended
+    /// is what all do.
     fn supervise(&mut self) -> Result<bool, Failure> {
-        // Taken before the first copy, so a rebuild as it's made shows.
+        // Taken before the first copy, so a rebuild made during the copy shows.
         let mut watch = Watch::new(stamp(&self.exe), Instant::now());
         // Empty while it waits for a rebuild.
         let mut games = self.start(vec![None; self.peers.len()])?;
@@ -593,15 +611,15 @@ impl Supervisor<'_> {
                 thread::sleep(TURN);
                 continue;
             };
-            // A restart in place that failed ends the game, its world in the snapshot.
+            // A restart in place that failed ends the game, with its world in the snapshot.
             if let Some(patches) = &mut self.patches {
                 patches.settle();
                 for (peer, taken) in patches.taken() {
                     self.peers[peer].latest = Some(taken);
                 }
             }
-            // The rest stop, snapshotted first so they restart with the one that ended; on
-            // `Closed` all stop, unsnapshotted, as they do to start afresh.
+            // The rest stop, snapshotted first so they restart with the one that ended. On
+            // `Closed`, all stop unsnapshotted, like they do to start afresh.
             let all = matches!(happened, Happened::Rebuilt { .. } | Happened::Closed);
             let afresh = matches!(happened, Happened::Rebuilt { fresh: true });
             let snapshot = !afresh && !matches!(happened, Happened::Closed);
@@ -671,9 +689,10 @@ impl Supervisor<'_> {
         }
     }
 
-    /// Tells what the run is doing, as of a look at the sources at `looked`: [`Patches::state`]
-    /// with patches on; else starting until every process serves, then running. `games` is empty
-    /// while it waits (for `waits`) for a rebuild.
+    /// Tells what the run is doing, as of a look at the sources at `looked`.
+    ///
+    /// With patches on, that is [`Patches::state`]. Otherwise it is starting until every process
+    /// serves, then running. `games` is empty while the run waits for a rebuild, for `waits`.
     fn tell(&self, games: &[Game], waits: Option<&'static str>, looked: u64) {
         let Some(told) = &self.told else {
             return;
@@ -703,7 +722,7 @@ impl Supervisor<'_> {
         told.tell(&State { why, ..state }, looked);
     }
 
-    /// Has [`Patches::warned`] keep what `games` warned of, which their restart on a rebuild hides.
+    /// Has [`Patches::warned`] keep what `games` warned of. Their restart on a rebuild hides it.
     fn keep_warnings(&mut self, games: &[Game]) {
         let Some(patches) = &mut self.patches else {
             return;
@@ -720,8 +739,10 @@ impl Supervisor<'_> {
         patches.warned(&events);
     }
 
-    /// Whether `gg quit` asked the run to end ([`Told::asked_to_quit`]) as it waits for a rebuild,
-    /// with no game and no build under way: one under way would hold the quit until it ends.
+    /// Whether `gg quit` asked the run to end ([`Told::asked_to_quit`]) as it waits for a rebuild.
+    ///
+    /// It counts only with no game and no build under way. A build under way would hold the quit
+    /// until the build ends.
     fn asked_to_quit(&self, games: &[Game]) -> bool {
         let waits = games.is_empty()
             && (self.patches.as_ref()).is_none_or(|patches| patches.state(&[]).phase == "waiting");
@@ -745,8 +766,8 @@ impl Supervisor<'_> {
             .collect()
     }
 
-    /// Starts peer `peer` from `from`, or afresh: copies the executable if `built`, runs the copy,
-    /// prints `started`.
+    /// Starts peer `peer` from `from`, or afresh. Copies the executable if `built`, runs the copy
+    /// and prints `started`.
     fn start_peer(
         &mut self,
         peer: usize,
@@ -763,7 +784,7 @@ impl Supervisor<'_> {
             .args(&them.args)
             .envs(them.code.as_ref().map(|code| ("GG_CODE", code)))
             .stdin(Stdio::piped())
-            // gg's stdout is JSON lines alone: the game's own output goes to stderr.
+            // gg's stdout is only JSON lines, so the game's own output goes to stderr.
             .stdout(io::stderr());
         if let Some(from) = &from {
             command.arg("--restore").arg(&from.path);
@@ -802,16 +823,18 @@ impl Supervisor<'_> {
         })
     }
 
-    /// Looks after `game` for a turn of the loop: finds its session once it serves (warning if its
-    /// API revision isn't gg's), snapshots it, pings it. Returns what happened, printed, if it
-    /// ended, or hung and was killed.
+    /// Looks after `game` for a turn of the loop.
+    ///
+    /// It finds the game's session once the game serves, warning if its API revision isn't gg's.
+    /// It snapshots the game and pings it. Returns what happened, printed, if the game ended, or
+    /// hung and was killed.
     fn tend(&mut self, peer: usize, game: &mut Game) -> Result<Option<Happened>, Failure> {
         let ended = game.child.try_wait();
         if let Some(status) = ended.map_err(|error| failed(&self.peers[peer].copy, error))? {
             return Ok(Some(self.ended(peer, game, status)));
         }
-        // A game started afresh refuses one until its first tick, as one started paused may wait
-        // long for it: the next asks again, quietly. A restart's refused snapshot is still told.
+        // A game started afresh refuses a snapshot until its first tick, which may come late if it
+        // started paused. The next asks again, quietly. A restart's refused snapshot is still told.
         if let Some(taking) = &game.snapshotting
             && taking.is_finished()
             && let Some(taken) = game.landed()
@@ -851,7 +874,7 @@ impl Supervisor<'_> {
         if self.restarts
             && game.frames > 0
             && game.snapshotting.is_none()
-            // A load's snapshot waits for it: a game streaming as it plays may load often.
+            // A snapshot in a load waits for it: a game streaming as it plays may load often.
             && (game.waiting.as_deref()).is_none_or(|waiting| waiting == LOADING)
             && game.snapped.elapsed() >= self.run.snapshot
         {
@@ -875,7 +898,7 @@ impl Supervisor<'_> {
             }
             game.waiting = pulse.waiting;
         }
-        // `--hang 0` turns off hangs, a run that never runs a frame included.
+        // `--hang 0` turns off hangs, including for a run that never runs a frame.
         let Some(hang) = self.run.hang else {
             return Ok(None);
         };
@@ -900,9 +923,11 @@ impl Supervisor<'_> {
         Ok(Some(game.failed(self.served)))
     }
 
-    /// What happened as the process ended with `status`, printed: exited, crashed, or (from a
-    /// snapshot) refused it with a `snapshot.` error. A game that came to its own end logs
-    /// `engine.perf` and counts as exited whatever its status (1 if validation reported anything).
+    /// What happened as the process ended with `status`, printed.
+    ///
+    /// The game exited, crashed, or refused the snapshot it started from with a `snapshot.` error.
+    /// A game that came to its own end logs `engine.perf`, and counts as exited at any status (1 if
+    /// validation reported anything).
     fn ended(&mut self, peer: usize, game: &mut Game, status: ExitStatus) -> Happened {
         let (log, errors) = self.remains(peer, game);
         let refusal = |error: &Value| {
@@ -938,8 +963,9 @@ impl Supervisor<'_> {
         }
     }
 
-    /// What `game` left: its log and errors; removes its session file. A snapshot in flight counts
-    /// if written first; if it failed, the end is why.
+    /// What `game` left: its log and errors. Removes its session file.
+    ///
+    /// A snapshot in flight counts if it was written first. If it failed, the end is why.
     fn remains(&mut self, peer: usize, game: &mut Game) -> (Option<PathBuf>, Vec<Value>) {
         if let Some(Ok(taken)) = game.landed() {
             self.note(peer, game, Ok(taken));
@@ -950,8 +976,8 @@ impl Supervisor<'_> {
         (log, errors)
     }
 
-    /// Removes the ended process `pid`'s session files. One killed or aborted leaves its own, and
-    /// a later process given its PID would be mistaken for it.
+    /// Removes the ended process `pid`'s session files. A process killed or aborted leaves its own,
+    /// and a later process given its PID would be mistaken for it.
     fn forget(&self, pid: u32) {
         for (path, session) in Session::list(&Session::dir(&self.dir)) {
             if session.pid == pid {
@@ -960,10 +986,13 @@ impl Supervisor<'_> {
         }
     }
 
-    /// Stops `game`. If it serves, asks it to end once a snapshot in flight is done, snapshotted
-    /// first if `snapshot` ([`end`]), and kills it if it hasn't ended within [`QUIT`]; if not yet,
-    /// kills it. One [`holding`] before it's asked or while the snapshots wait is killed at once,
-    /// printing `killed` with the snapshot it restarts from, if any; what changed since is lost.
+    /// Stops `game`.
+    ///
+    /// - If the game serves, it asks the game to end once a snapshot in flight is done, snapshotted
+    ///   first if `snapshot` ([`end`]). It kills the game if it hasn't ended within [`QUIT`].
+    /// - If the game doesn't serve yet, it kills the game.
+    /// - A game [`holding`] before it's asked, or while the snapshots wait, is killed at once. That
+    ///   prints `killed` with the snapshot it restarts from, if any. What changed since is lost.
     fn stop(&mut self, peer: usize, game: &mut Game, snapshot: bool) -> Result<(), Failure> {
         let mut asked = None;
         match game.session.clone() {
@@ -1003,7 +1032,9 @@ impl Supervisor<'_> {
     }
 
     /// Asks `game` to end once the snapshot in flight is done, snapshotted first if `snapshot`
-    /// ([`end`]). Returns what that snapshot gave, if asked, with when; the caller notes it once
+    /// ([`end`]).
+    ///
+    /// Returns what that snapshot gave, if asked, with when it was asked. The caller notes it once
     /// the game has ended.
     ///
     /// # Errors
@@ -1037,8 +1068,8 @@ impl Supervisor<'_> {
         Ok(ended.flatten().map(|taken| (taken, sent)))
     }
 
-    /// Notes a snapshot, which restarts start from, or its failure, printed unless the last had
-    /// its code.
+    /// Notes a snapshot, which restarts start from, or its failure. A failure is printed unless
+    /// the last failure had its code.
     fn note(&mut self, peer: usize, game: &mut Game, taken: Result<Snapshotted, Failure>) {
         match taken {
             Ok(taken) => {
@@ -1065,7 +1096,8 @@ impl Game {
         }
     }
 
-    /// The snapshot in flight's result, waiting for it; `None` if none, or its thread panicked.
+    /// The snapshot in flight's result, waiting for it. `None` if there's none, or its thread
+    /// panicked.
     fn landed(&mut self) -> Option<Result<Snapshotted, Failure>> {
         self.snapshotting.take()?.join().ok()
     }
@@ -1080,15 +1112,17 @@ impl Game {
 }
 
 impl Drop for Game {
-    /// Kills its process, so a run that fails while games run (the joiner can't start after the
-    /// host has) leaves none behind. A reaped one is left alone: std signals none.
+    /// Kills its process, so a run that fails while games run leaves none behind.
+    ///
+    /// For example, the joiner can't start after the host has. A reaped process is left alone,
+    /// because std signals none.
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-/// What happened to a game; [`next`] says what follows.
+/// What happened to a game. [`next`] says what follows.
 enum Happened {
     /// It came to its own end (window closed, `quit` asked, frames ran out). `clean` if it exited
     /// cleanly, not with what validation reported.
@@ -1102,15 +1136,16 @@ enum Happened {
     },
     /// It refused the snapshot it started from.
     Refused,
-    /// Its executable was rebuilt, and its process, if any, stopped; `fresh` if
+    /// Its executable was rebuilt, and its process, if any, stopped. `fresh` if
     /// `gg rebuild --fresh` asked to start it afresh, so it stopped unsnapshotted.
     Rebuilt { fresh: bool },
     /// gg's stdin closed (the embedding tool ended), and its processes stopped.
     Closed,
 }
 
-/// A snapshot asked of a game as it ended, and when: tells a file written before the end from an
-/// older one, should the answer not have come.
+/// A snapshot asked of a game as it ended, and when it was asked.
+///
+/// The time tells a file written before the end from an older one, if the answer didn't come.
 type SnapshotAsked = (Result<Snapshotted, Failure>, SystemTime);
 
 /// What `gg run` does next.
@@ -1127,11 +1162,13 @@ enum Next {
 /// What `gg run` does after `happened`, given the last successful snapshot, `latest`.
 ///
 /// - A crash or hang restarts from the latest snapshot if one was taken (an interval of running
-///   past the start). Else it would likely end the same way, so it waits for a rebuild.
-/// - A game none of whose processes has served the API can't be snapshotted, nor told from one
-///   that never will (given an argument it doesn't take, which no rebuild changes): the run ends.
-/// - A rebuild restarts from the latest snapshot, the one taken as it stopped if that succeeded;
-///   one `gg rebuild --fresh` asked for starts afresh.
+///   past the start). Otherwise the game would likely end the same way, so the run waits for a
+///   rebuild.
+/// - The run ends if none of the game's processes has served the API. Such a game can't be
+///   snapshotted, nor told from one that never will, such as one given an argument it doesn't
+///   take, which no rebuild changes.
+/// - A rebuild restarts from the latest snapshot: the one taken as the game stopped, if that
+///   succeeded. A rebuild `gg rebuild --fresh` asked for starts afresh.
 /// - A refused snapshot starts afresh.
 fn next(happened: Happened, latest: Option<&Snapshotted>, restarts: bool) -> Next {
     match happened {
@@ -1150,7 +1187,7 @@ fn next(happened: Happened, latest: Option<&Snapshotted>, restarts: bool) -> Nex
     }
 }
 
-/// A file's modified time and length; `None` while unreadable, as while cargo replaces it.
+/// A file's modified time and length. `None` while unreadable, such as while cargo replaces it.
 pub(crate) type Stamp = Option<(SystemTime, u64)>;
 
 fn stamp(exe: &Path) -> Stamp {
@@ -1180,8 +1217,8 @@ impl Watch {
         }
     }
 
-    /// Takes the executable's `stamp` at `now`; returns whether it was rebuilt since it last said
-    /// so. An unreadable one (removed) isn't a build.
+    /// Takes the executable's `stamp` at `now`, and returns whether it was rebuilt since it last
+    /// said so. An unreadable stamp (a removed executable) isn't a build.
     fn rebuilt(&mut self, stamp: Stamp, now: Instant) -> bool {
         if stamp != self.seen {
             (self.seen, self.since) = (stamp, now);
@@ -1195,9 +1232,11 @@ impl Watch {
     }
 }
 
-/// Where process `pid`'s `gg run` copies `exe` to run peer `peer` (the game alone is 0). Beside
-/// `exe`, so what the game writes there stays put; named for the process and peer, so each has
-/// its own: `gg-sandbox-running-42.exe`, `gg-shards-running-42-1.exe` for a joiner.
+/// Where process `pid`'s `gg run` copies `exe` to run peer `peer` (the lone game is 0).
+///
+/// The copy sits beside `exe`, so what the game writes there stays put. It is named for the
+/// process and peer, so each has its own: `gg-sandbox-running-42.exe`, or
+/// `gg-shards-running-42-1.exe` for a joiner.
 fn running_copy(exe: &Path, pid: u32, peer: usize) -> PathBuf {
     let mut name = exe.file_stem().unwrap_or_default().to_owned();
     name.push(format!("-running-{pid}"));
@@ -1211,8 +1250,8 @@ fn running_copy(exe: &Path, pid: u32, peer: usize) -> PathBuf {
     exe.with_file_name(name)
 }
 
-/// Removes the copies of `exe` that other processes' runs left (a killed run). One a game runs
-/// from stays on Windows; elsewhere its run copies it again first.
+/// Removes the copies of `exe` that other processes' runs left, such as a killed run. A copy a
+/// game runs from stays on Windows. Elsewhere, its run copies it again first.
 fn remove_leftovers(exe: &Path, pid: u32) {
     let Some(dir) = exe.parent() else {
         return;
@@ -1236,8 +1275,9 @@ fn remove_leftovers(exe: &Path, pid: u32) {
     }
 }
 
-/// Removes the snapshots in `dir` that other processes' `gg run`s of `package` left (a killed run,
-/// or a game that crashed for good). None is another's to start from: no other run holds the lock.
+/// Removes the snapshots in `dir` that other processes' `gg run`s of `package` left, such as a
+/// killed run or a game that crashed for good. None is another run's to start from, because no
+/// other run holds the lock.
 fn remove_snapshots_left(dir: &Path, package: &str, pid: u32) {
     let prefix = format!("{package}-");
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -1291,17 +1331,18 @@ pub(crate) fn retrying(mut what: impl FnMut() -> io::Result<()>) -> io::Result<(
     }
 }
 
-/// Has the game write a snapshot at `path`, through a connection that waits [`SNAPSHOT`]; ends
-/// the game once it's written, if `quit`.
+/// Has the game write a snapshot at `path`, through a connection that waits [`SNAPSHOT`]. Ends
+/// the game once the snapshot is written, if `quit`.
 fn snapshot(session: &Session, path: &Path, quit: bool) -> Result<Snapshotted, Failure> {
     let path = Some(path.to_owned());
     Client::connect(session, "gg", SNAPSHOT)?.call_as("snapshot", Snapshot { path, quit })
 }
 
-/// Asks the game to end, snapshotted at `path` first if given, as one request: one in between
-/// would apply and be lost as the game restarts from the snapshot. Returns the snapshot's result,
-/// if asked. A snapshot the game didn't take (before its first tick) leaves it running, so it's
-/// then asked to quit alone.
+/// Asks the game to end, snapshotted at `path` first if given, as one request.
+///
+/// A request in between would apply and be lost as the game restarts from the snapshot. Returns
+/// the snapshot's result, if asked. A snapshot the game didn't take (before its first tick) leaves
+/// it running, so it's then asked only to quit.
 fn end(session: &Session, path: Option<&Path>) -> Option<Result<Snapshotted, Failure>> {
     let taken = path.map(|path| snapshot(session, path, true));
     if !matches!(taken, Some(Ok(_)))
@@ -1312,13 +1353,14 @@ fn end(session: &Session, path: Option<&Path>) -> Option<Result<Snapshotted, Fai
     taken
 }
 
-/// What `taking`, a thread asking the game for something, gives, or `None` if it panicked; pings
-/// the game through `client` every [`PING`] meanwhile.
+/// What `taking`, a thread asking the game for something, gives, or `None` if it panicked.
+///
+/// Pings the game through `client` every [`PING`] meanwhile.
 ///
 /// # Errors
 ///
-/// - What the game waits for, with the thread, if it comes to be [`holding`]: the thread would
-///   only wait it out.
+/// - What the game waits for, with the thread, if the game comes to be [`holding`]. The thread
+///   would only wait it out.
 fn awaiting<T>(
     taking: JoinHandle<T>,
     client: &mut Option<Client>,
@@ -1338,7 +1380,7 @@ fn awaiting<T>(
 }
 
 /// The `killed` event of process `pid`, killed as it waited for `waiting`. It restarts from
-/// `latest`, else afresh.
+/// `latest`, or afresh without one.
 fn killed(pid: u32, waiting: &str, latest: Option<&Snapshotted>) -> Value {
     let from = latest.map(|latest| json!({"snapshot": latest.path, "ticks": latest.ticks}));
     let lost = match latest {
@@ -1357,7 +1399,8 @@ fn killed(pid: u32, waiting: &str, latest: Option<&Snapshotted>) -> Value {
     })
 }
 
-/// The snapshot at `path`, if written whole since `since`, as by a game that ended unanswering.
+/// The snapshot at `path`, if written whole since `since`, such as by a game that ended without
+/// answering.
 pub(crate) fn written_since(path: &Path, since: SystemTime) -> Option<Snapshotted> {
     let metadata = fs::metadata(path).ok()?;
     if metadata.modified().ok()? < since {
@@ -1382,9 +1425,10 @@ pub(crate) fn written_since(path: &Path, since: SystemTime) -> Option<Snapshotte
     })
 }
 
-/// What the game waits for, if it holds its main thread, so only its connections' threads answer:
-/// a breakpoint, a file dialog, or the window menu Windows runs. `None` for anything else, as a
-/// minimized window, which answers between frames.
+/// What the game waits for, if it holds its main thread so only its connections' threads answer.
+///
+/// That is a breakpoint, a file dialog, or the window menu Windows runs. `None` for anything else,
+/// such as a minimized window, which answers between frames.
 fn holding(client: &mut Option<Client>, session: &Session) -> Option<String> {
     let waiting = ping(client, session)?.waiting?;
     ["breakpoint", "dialog", "menu"]
@@ -1392,11 +1436,13 @@ fn holding(client: &mut Option<Client>, session: &Session) -> Option<String> {
         .then_some(waiting)
 }
 
-/// Whether `pulse`, answered at `now`, shows a game that had run `frames` frames going on: running
-/// more, waiting for the user, or loading for at most `most` since `loading`, when it was first
-/// seen loading, which this keeps. A load isn't the user's doing: one that outlasts `most` is
-/// stopped frames, and so a hang once they outlast [`hang_limit`]. Each pulse while it loads
-/// counts as a move, so the frame that follows has the whole limit.
+/// Whether `pulse`, answered at `now`, shows a game that had run `frames` frames going on.
+///
+/// The game goes on if it runs more frames, waits for the user, or loads for at most `most` since
+/// `loading`. `loading` is when it was first seen loading, which this keeps. A load isn't the
+/// user's doing: one that outlasts `most` counts as stopped frames, and so as a hang once they
+/// outlast [`hang_limit`]. Each pulse while it loads counts as a move, so the frame that follows
+/// has the whole limit.
 fn going_on(
     pulse: &Pulse,
     frames: u64,
@@ -1411,13 +1457,13 @@ fn going_on(
     pulse.frames != frames || waits || within
 }
 
-/// How long frames may stop before a game is hung, given `hang`: [`STARTUP`], if longer, before its
-/// first frame (`frames` 0).
+/// How long frames may stop before a game is hung, given `hang`. Before its first frame (`frames`
+/// 0), the limit is [`STARTUP`] if that is longer.
 fn hang_limit(frames: u64, hang: Duration) -> Duration {
     if frames == 0 { STARTUP.max(hang) } else { hang }
 }
 
-/// The game's pulse through `client`, reconnected once it breaks; `None` if no answer in time.
+/// The game's pulse through `client`, reconnected once it breaks. `None` if no answer in time.
 fn ping(client: &mut Option<Client>, session: &Session) -> Option<Pulse> {
     if client.is_none() {
         *client = Client::connect(session, "gg", PULSE).ok();
@@ -1453,14 +1499,17 @@ fn failed(exe: &Path, error: std::io::Error) -> Failure {
 }
 
 /// Builds `check`'s package, runs it headless for its frames without the tool API, and prints a
-/// line of JSON: exit status, warnings, errors and `engine.perf`'s frame times. Returns whether it
-/// passed: exited cleanly, in time, with no error. [`warn_settings`] warns first, without failing.
+/// line of JSON.
+///
+/// The line holds the exit status, warnings, errors and `engine.perf`'s frame times. Returns
+/// whether the game passed: exited cleanly, in time, with no error. [`warn_settings`] warns first,
+/// without failing.
 ///
 /// # Errors
 ///
-/// Fails as [`check_game`] and [`warn_settings`] do, and with:
-/// - `gg.build` if it doesn't build
-/// - `gg.run` if it can't start or be waited for
+/// Fails like [`check_game`] and [`warn_settings`], and with:
+/// - `gg.build` if the package doesn't build
+/// - `gg.run` if the game can't start or be waited for
 pub(crate) fn check(check: &Check) -> Result<bool, Failure> {
     check_game(&check.package, check.project.as_ref())?;
     warn_settings(&check.package, check.project.as_ref())?;
@@ -1519,14 +1568,16 @@ pub(crate) fn check(check: &Check) -> Result<bool, Failure> {
     Ok(passed)
 }
 
-/// Warns `gg.settings`, on stderr, of each setting of `package` that isn't the engine's it builds
-/// against ([`settings::drifts`]). Finds clippy.toml as clippy does (`CLIPPY_CONF_DIR`, else the
-/// package's directory) and rust-toolchain.toml as rustup does (the directory cargo runs in). A
-/// package against no engine has nothing to warn of.
+/// Warns `gg.settings`, on stderr, of each setting of `package` that isn't the engine's.
+///
+/// The engine is the one the package builds against ([`settings::drifts`]). It finds clippy.toml
+/// like clippy does (`CLIPPY_CONF_DIR`, else the package's directory), and rust-toolchain.toml
+/// like rustup does (the directory cargo runs in). A package against no engine has nothing to warn
+/// of.
 ///
 /// # Errors
 ///
-/// Fails as [`build::package`] does, and with:
+/// Fails like [`build::package`], and with:
 /// - `gg.run` if gg can't tell its working directory
 fn warn_settings(package: &str, project: Option<&Scope>) -> Result<(), Failure> {
     let dir = project.map(Scope::dir);
@@ -1556,9 +1607,11 @@ fn release(release: bool) -> &'static [&'static str] {
     if release { &["--release"] } else { &[] }
 }
 
-/// The manifest of the project whose game `run` runs, which its state names for gg's other
-/// commands to find: the scope's, if its game; else the one beside the package's own manifest, if
-/// that's its game's, as for `gg run showcase` from the workspace's root.
+/// The manifest of the project whose game `run` runs.
+///
+/// The run's state names it for gg's other commands to find. It is the scope's manifest, if the
+/// scope's game is the package. Otherwise it is the one beside the package's own manifest, if that
+/// project's game is the package, such as for `gg run showcase` from the workspace's root.
 fn project_of(run: &Run) -> Option<PathBuf> {
     if let Some(scope) = &run.project
         && scope.game == run.package
@@ -1579,7 +1632,7 @@ pub(crate) fn check_game(package: &str, project: Option<&Scope>) -> Result<(), F
     }
 }
 
-/// Waits for `child` to end for at most `timeout`, past which it's killed and `None` returned.
+/// Waits at most `timeout` for `child` to end. Past that, it kills `child` and returns `None`.
 fn wait(child: &mut Child, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
     let start = Instant::now();
     loop {
@@ -1598,9 +1651,10 @@ fn wait(child: &mut Child, timeout: Duration) -> std::io::Result<Option<ExitStat
 /// The longest a hung game's stacks take to sample before it's killed anyway.
 const SAMPLING: Duration = Duration::from_secs(10);
 
-/// Writes where each of process `pid`'s threads is to `path`, as the platform's sampler sees it:
-/// `sample` on macOS, `gdb` on Linux where it's installed and may attach. Returns whether it did.
-/// A hang's stacks say what it waits on, which its log can't.
+/// Writes where each of process `pid`'s threads is to `path`, as the platform's sampler sees it.
+///
+/// The sampler is `sample` on macOS, and `gdb` on Linux where it's installed and may attach.
+/// Returns whether it wrote the stacks. A hang's stacks say what it waits on, which its log can't.
 fn sample_stacks(pid: u32, path: &Path) -> bool {
     let pid = pid.to_string();
     let mut command = if cfg!(target_os = "macos") {
@@ -1662,9 +1716,11 @@ mod tests {
         }
     }
 
-    /// A run names the project whose game it runs, for gg's other commands run there to find:
-    /// given by package from outside, as the workspace's root, it's the one beside the package's
-    /// manifest. A package that's no project's game, as the sandbox, names none.
+    /// A run names the project whose game it runs, for gg's other commands run there to find.
+    ///
+    /// Given by package from outside, such as from the workspace's root, the project is the one
+    /// beside the package's manifest. A package that's no project's game, such as the sandbox,
+    /// names none.
     #[test]
     fn a_run_names_its_games_project_wherever_it_starts() {
         let showcase = Run {
@@ -1712,10 +1768,11 @@ mod tests {
         assert_ne!(drawn(), drawn());
     }
 
-    /// A game goes on while its frames count or it waits for the user, and while it loads, until
-    /// the load outlasts its most: then its stopped frames count toward a hang. A pulse after a
-    /// load, frames not yet counted on, finds it went on a moment ago. Before its first frame it
-    /// has [`STARTUP`], or `--hang`'s if longer.
+    /// A game goes on while its frames count, while it waits for the user, and while it loads.
+    ///
+    /// Once a load outlasts its most, the game's stopped frames count toward a hang. A pulse after
+    /// a load, with frames not yet counted on, finds the game went on a moment ago. Before its
+    /// first frame it has [`STARTUP`], or `--hang`'s if longer.
     #[test]
     fn a_game_goes_on_while_it_loads_for_as_long_as_a_start() {
         let pulse = |frames, waiting: Option<&str>| Pulse {
@@ -1803,7 +1860,7 @@ mod tests {
 
     #[test]
     fn a_game_dropped_kills_its_process() {
-        // Runs for a minute whatever its stdin; closing stdin alone wouldn't end it.
+        // Runs for a minute regardless of its stdin, so closing stdin wouldn't end it.
         #[cfg(windows)]
         let mut command = Command::new("ping");
         #[cfg(windows)]
@@ -1952,11 +2009,11 @@ mod tests {
         Taken,
         /// With `api.not_ticked`.
         Refused,
-        /// Never, as a game whose main thread a breakpoint holds.
+        /// Never, like a game whose main thread a breakpoint holds.
         Never,
     }
 
-    /// As [`faking_with`], waiting for `waiting` for good.
+    /// Like [`faking_with`], waiting for `waiting` for good.
     fn faking(waiting: Option<&'static str>, snapshots: bool) -> (Session, Asked) {
         let snapshots = if snapshots {
             Snapshots::Taken
@@ -1966,9 +2023,10 @@ mod tests {
         faking_with(Arc::new(waiting.into()), snapshots)
     }
 
-    /// Serves the tool API on the loopback as a game would, a thread per connection: `ping` as
-    /// `waits` says as it comes, `snapshot` as `snapshots` says, anything else with `{}`. Returns
-    /// its session and what it's asked.
+    /// Serves the tool API on the loopback as a game would, a thread per connection.
+    ///
+    /// It answers `ping` with what `waits` says at the time, `snapshot` as `snapshots` says, and
+    /// anything else with `{}`. Returns its session and what it's asked.
     fn faking_with(waits: Waits, snapshots: Snapshots) -> (Session, Asked) {
         use std::io::{BufReader, Write as _};
 
@@ -2045,7 +2103,7 @@ mod tests {
         (session, asked)
     }
 
-    /// The methods asked but `hello`, each with whether it asked to quit.
+    /// The methods asked, except `hello`, each with whether it asked to quit.
     fn methods(asked: &Asked) -> Vec<(String, bool)> {
         let asked = asked.lock().expect("noted");
         let asked = asked.iter().filter(|(method, _)| method != "hello");
@@ -2055,8 +2113,8 @@ mod tests {
             .collect()
     }
 
-    /// Snapshot and quit are one request, so no edit lands between to be lost; a refused snapshot
-    /// is followed by a quit alone, as is a stop without one.
+    /// Snapshot and quit are one request, so no edit lands between them to be lost. A refused
+    /// snapshot is followed by only a quit, and so is a stop without a snapshot.
     #[test]
     fn a_game_is_snapshotted_and_quits_in_one_request() {
         let path = std::env::temp_dir().join("gg-ends.snapshot");
@@ -2075,7 +2133,7 @@ mod tests {
     }
 
     /// A breakpoint, file dialog or window menu holds the main thread, which answers neither a
-    /// snapshot nor a quit; a minimized or idle game doesn't.
+    /// snapshot nor a quit. A minimized or idle game doesn't hold it.
     #[test]
     fn a_game_waiting_where_it_cant_answer_is_told_apart() {
         for (waiting, holds) in [
@@ -2089,7 +2147,7 @@ mod tests {
             let held = holding(&mut None, &session);
             assert_eq!(held.is_some(), holds, "{waiting:?}");
         }
-        // One that doesn't answer a ping, as an ended one, isn't.
+        // A game that doesn't answer a ping, such as an ended one, isn't held.
         let (mut gone, _) = faking(None, true);
         gone.address = "127.0.0.1:1".parse().expect("an address");
         assert_eq!(holding(&mut None, &gone), None);
@@ -2232,8 +2290,8 @@ mod tests {
             restored,
             served: true,
         };
-        // Its own end ends the run, clean or not; a crash or hang does only with restarts off or
-        // if no process ever served.
+        // Its own end ends the run, clean or not. A crash or hang ends it only with restarts off,
+        // or if no process ever served.
         for (restarts, clean) in [(true, true), (true, false), (false, true)] {
             assert_eq!(
                 next(Happened::Exited { clean }, Some(&latest), restarts),
@@ -2252,14 +2310,14 @@ mod tests {
         assert_eq!(next(unserved, None, true), Next::End(false));
         // After a snapshot of it, from the latest.
         assert_eq!(next(failed(true, true), Some(&latest), true), from_latest);
-        // Before one, it waits for a rebuild, whatever an earlier process took.
+        // Before one, it waits for a rebuild, regardless of what an earlier process took.
         for restored in [false, true] {
             let waits = next(failed(false, restored), Some(&latest), true);
             assert!(matches!(waits, Next::Wait(_)), "{waits:?}");
         }
-        // The tool an embedded run is for ending ends it cleanly.
+        // The end of the tool an embedded run is for ends the run cleanly.
         assert_eq!(next(Happened::Closed, Some(&latest), true), Next::End(true));
-        // A rebuild starts from the latest, or afresh if none or asked to; a refusal, afresh.
+        // A rebuild starts from the latest, or afresh if none or asked to. A refusal starts afresh.
         let rebuilt = |fresh| Happened::Rebuilt { fresh };
         assert_eq!(next(rebuilt(false), Some(&latest), true), from_latest);
         assert_eq!(next(rebuilt(false), None, true), Next::Start(None));

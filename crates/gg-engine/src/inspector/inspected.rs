@@ -1,5 +1,7 @@
-//! What the panels show: a world by its entities' IDs, a [`World`] or a game's in another process
-//! through the tool API; and what waits to change it, which they draw as it will be.
+//! What the panels show, and what waits to change it.
+//!
+//! The panels show a world by its entities' IDs: a [`World`], or a game's in another process
+//! through the tool API. They draw the world as it will be after what waits to change it.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -8,19 +10,21 @@ use super::Edit;
 use crate::reflect::{Types, Value};
 use crate::{EntityId, World};
 
-/// A world as the panels read it, by its entities' IDs: [`World`]'s own, and the remote
-/// Inspector's copy of a game's.
+/// A world as the panels read it, by its entities' IDs.
+///
+/// It is [`World`]'s own, or the remote Inspector's copy of a game's.
 pub(super) trait Inspected {
     fn types(&self) -> &Types;
 
     /// Component types, in the order they registered.
     fn component_types(&self) -> Box<dyn Iterator<Item = &str> + '_>;
 
-    /// `None` while that isn't known, as for an entity another process has just made.
+    /// `None` while that isn't known, such as for an entity another process has just made.
     fn alive(&self, id: EntityId) -> Option<bool>;
 
-    /// As [`World::name`] says: its [`Name`](crate::Name), or a model's node's name in the model's
-    /// file.
+    /// The entity's [`Name`](crate::Name), or a model's node's name in the model's file.
+    ///
+    /// See [`World::name`].
     fn name(&self, id: EntityId) -> Option<String>;
 
     fn parent(&self, id: EntityId) -> Option<EntityId>;
@@ -31,14 +35,17 @@ pub(super) trait Inspected {
     /// Component types, in the order they registered.
     fn components(&self, id: EntityId) -> Vec<&str>;
 
-    /// The component `name`, whole: `None` while it isn't known, `Err` with why it can't be read.
+    /// The whole component `name`.
+    ///
+    /// `None` while it isn't known. `Err` says why it can't be read.
     fn component(&self, id: EntityId, name: &str) -> Option<Result<Cow<'_, Value>, String>>;
 
     /// What an add of component type `name` gives, or why an add would be refused.
     fn default_of(&self, name: &str) -> Result<Value, String>;
 
-    /// How many entities have component `with`, or how many there are; `Err` says why they can't
-    /// be listed.
+    /// How many entities have component `with`, or how many there are.
+    ///
+    /// `Err` says why they can't be listed.
     fn count(&self, with: Option<&str>) -> Result<usize, String>;
 
     /// The entities with component `with`, or all, at places `rows` among them, in query order.
@@ -47,8 +54,9 @@ pub(super) trait Inspected {
     /// How many entities have no parent.
     fn roots(&self) -> usize;
 
-    /// The entities without a parent at places `at`, in [`World::roots`]' order. A range, so a
-    /// page of the tree takes them in one go.
+    /// The entities without a parent at places `at`, in [`World::roots`]' order.
+    ///
+    /// `at` is a range so a page of the tree takes them in one go.
     fn roots_page(&self, at: Range<usize>) -> Vec<EntityId>;
 
     /// The entity's place among those without a parent, if it's one.
@@ -60,18 +68,20 @@ pub(super) trait Inspected {
     /// What a texture, model or font field holding `value` shows.
     fn asset_label(&self, value: &Value) -> String;
 
-    /// What differs from its prefab, as the tool API's `entity` has it. `None` for a
-    /// non-instance, or while unknown.
+    /// What differs from the entity's prefab, like the tool API's `entity` reports it.
+    ///
+    /// `None` for a non-instance, or while unknown.
     fn instance(&self, id: EntityId) -> Option<Cow<'_, gg_api::Instanced>>;
 
-    /// Whether the Entities panel saves prefabs, like the tool API's `save_prefab`. Only a game's,
-    /// through the API: a save writes files, which a replay or lockstep peer of a game's own
-    /// Inspector's commands wouldn't have.
+    /// Whether the Entities panel saves prefabs, like the tool API's `save_prefab`.
+    ///
+    /// Only a game's world, through the API, saves them. A save writes files. A replay or lockstep
+    /// peer of a game's own Inspector's commands wouldn't have those files.
     fn saves_prefabs(&self) -> bool {
         false
     }
 
-    /// Why the world isn't shown yet, as while another process is reached.
+    /// Why the world isn't shown yet, such as while another process is reached.
     fn waiting(&self) -> Option<&str> {
         None
     }
@@ -142,7 +152,7 @@ impl Inspected for World {
     }
 
     fn roots_page(&self, at: Range<usize>) -> Vec<EntityId> {
-        // A skip steps over whole tables, as `nth` does.
+        // A skip steps over whole tables, like `nth`.
         let page = World::roots(self).skip(at.start).take(at.len());
         page.map(|root| self.id(root).expect("a root is alive"))
             .collect()
@@ -165,7 +175,7 @@ impl Inspected for World {
 
     fn asset_label(&self, value: &Value) -> String {
         match *value {
-            // Shown by its path; picking another comes with the Assets panel's images.
+            // Shown by its path. Picking another comes with the Assets panel's images.
             Value::Texture(texture) => match self.assets().path(texture) {
                 Some(path) => path.to_owned(),
                 None => format!("texture {}", texture.index()),
@@ -177,15 +187,19 @@ impl Inspected for World {
         }
     }
 
-    /// Found again each frame, parsing the prefab's text: for the picked entity alone.
+    /// Found again each frame by parsing the prefab's text, only for the picked entity.
     fn instance(&self, id: EntityId) -> Option<Cow<'_, gg_api::Instanced>> {
         crate::api::instanced(self, self.entity(id)?).map(Cow::Owned)
     }
 }
 
-/// What waits to change what the panels show, which they draw as it will be: the sets of the
-/// picked entity's fields, in order; the adds and removes of components (`true` for an add), in
-/// order; and the edits Undo and Redo would step through, in words.
+/// What waits to change what the panels show.
+///
+/// The panels draw what they show as it will be after:
+///
+/// - the sets of the picked entity's fields, in order;
+/// - the adds and removes of components (`true` for an add), in order;
+/// - the edits Undo and Redo would step through, in words.
 #[derive(Default)]
 pub(super) struct Pending {
     pub(super) waiting: Vec<Edit>,
@@ -196,7 +210,9 @@ pub(super) struct Pending {
 
 impl Pending {
     /// Whether an add (`Some(true)`) or a remove (`Some(false)`) of component `name` of entity
-    /// `id` waits, the last if several do.
+    /// `id` waits.
+    ///
+    /// If several wait, it is the last.
     pub(super) fn change(&self, id: EntityId, name: &str) -> Option<bool> {
         let changes = self.changes.iter().rev();
         let mut of = changes.filter(|(entity, component, _)| *entity == id && component == name);

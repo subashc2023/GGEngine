@@ -13,8 +13,13 @@ use crate::packed::MeshletBounds;
 use crate::texture::{self, Map, Texels};
 use crate::{Streaming, Uploads, model};
 
-/// A texture's slot: its texture; its kind, which picks its stand-in; whether removed (showing the
-/// stand-in for good, as stale handles may sample it); and how many times it has switched images.
+/// A texture's slot.
+///
+/// - Its texture.
+/// - Its kind, which picks its stand-in.
+/// - Whether removed. A removed slot shows the stand-in for good, because stale handles may sample
+///   it.
+/// - How many times it has switched images.
 pub(super) struct TextureSlot {
     texture: GpuTexture,
     kind: texture::Kind,
@@ -22,9 +27,13 @@ pub(super) struct TextureSlot {
     shown: u64,
 }
 
-/// Shown until images arrive: white for colors (sprites show their tint) and surface maps
-/// (materials show their factors), zeros for data (text draws nothing), a flat normal for normal
-/// maps. Written in the first frame.
+/// Shown until images arrive.
+///
+/// - White for colors (sprites show their tint) and surface maps (materials show their factors).
+/// - Zeros for data (text draws nothing).
+/// - A flat normal for normal maps.
+///
+/// They are written in the first frame.
 pub(super) struct StandIns {
     white: GpuTexture,
     zeros: GpuTexture,
@@ -58,16 +67,17 @@ impl StandIns {
         }
         frame.write_texture(&mut self.white, [0, 0], [1, 1], &[255; 4])?;
         frame.write_texture(&mut self.zeros, [0, 0], [1, 1], &[0; 4])?;
-        // X and Y of 0, which a byte holds as nearly as 128 does.
+        // X and Y of 0. 128 is as near to 0 as a byte holds.
         frame.write_texture(&mut self.flat, [0, 0], [1, 1], &[128, 128, 255, 255])?;
         self.written = true;
         Ok(())
     }
 }
 
-/// The materials table, by handle, in GPU memory, written in the frame's commands before its
-/// passes. Grown at twice the size from the CPU's copy, the old one retiring until the GPU is done
-/// with it.
+/// The materials table, by handle, in GPU memory.
+///
+/// It is written in the frame's commands before its passes. It grows to twice the size from the
+/// CPU's copy. The old table retires until the GPU is done with it.
 pub(super) struct MaterialTable {
     /// The table, and how many materials it holds.
     pub(super) table: Option<(GpuBuffer, usize)>,
@@ -79,11 +89,14 @@ impl MaterialTable {
     const LEAST: usize = 64;
 
     /// Writes `changes` (each a material's index and entry) into the table, making or growing it as
-    /// needed: one copy from the first changed entry to the last, or of all into a grown table.
+    /// needed.
+    ///
+    /// It makes one copy from the first changed entry to the last, or one copy of all entries into
+    /// a grown table.
     ///
     /// # Panics
     ///
-    /// - If a material's index skips past those before it, as from another `Materials`.
+    /// - If a material's index skips past those before it, such as one from another `Materials`.
     fn write(
         &mut self,
         device: &Arc<Device>,
@@ -120,17 +133,18 @@ impl MaterialTable {
         frame.write_buffer(table, (first * size) as u64, bytes)
     }
 
-    /// Shaders read the materials through it; 0 before any is added.
+    /// Shaders read the materials through it. 0 before any is added.
     fn address(&self) -> u64 {
         self.table.as_ref().map_or(0, |(table, _)| table.address())
     }
 }
 
-/// Every mesh's meshlet bounds, as one GPU table at one address (`shaders/meshlets.slang` takes
-/// addresses from push constants). Written in the frame's commands before its passes; grown at
-/// twice the size from the CPU's copy, the old one retiring. A removed or replaced mesh's run stays
-/// unused, as texture slots do, so it grows with every mesh; reuse runs once a game streams levels
-/// in and out.
+/// Every mesh's meshlet bounds, as one GPU table at one address.
+///
+/// It has one address because `shaders/meshlets.slang` takes addresses from push constants. It is
+/// written in the frame's commands before its passes. It grows to twice the size from the CPU's
+/// copy, and the old table retires. A removed or replaced mesh's run stays unused, like texture
+/// slots, so the table grows with every mesh. Reuse runs once a game streams levels in and out.
 pub(super) struct MeshletTable {
     /// The table, and how many entries it has room for.
     pub(super) table: Option<(GpuBuffer, usize)>,
@@ -143,15 +157,16 @@ impl MeshletTable {
     /// The fewest entries a table holds.
     const LEAST: usize = 1024;
 
-    /// Adds a mesh's meshlets' `bounds`; returns where they start.
+    /// Adds a mesh's meshlets' `bounds`. Returns where they start.
     fn add(&mut self, bounds: &[MeshletBounds]) -> u32 {
         let first = self.entries.len();
         self.entries.extend_from_slice(bounds);
         u32::try_from(first).expect("fewer than 2^32 meshlets")
     }
 
-    /// Writes the entries added since last time, making or growing the table as needed: one copy of
-    /// the new ones, or of all into a grown table.
+    /// Writes the entries added since last time, making or growing the table as needed.
+    ///
+    /// It makes one copy of the new entries, or one copy of all entries into a grown table.
     fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
         let len = self.entries.len();
         if self.written == len {
@@ -203,7 +218,7 @@ enum Asset {
         /// Kept until the last part is copied.
         vertices: Vec<u8>,
         indices: Vec<u32>,
-        /// Its vertices' bytes, the first of `total`; its indices are the rest.
+        /// Its vertices' bytes, the first of `total`. Its indices are the rest.
         vertex_bytes: u64,
         vertex_size: usize,
         lods: Lods,
@@ -216,7 +231,7 @@ enum Asset {
     Texture {
         size: [u32; 2],
         texels: Texels,
-        /// Kept until the last part is copied, with the mip levels made once its image is.
+        /// Kept until the last part is copied. The mip levels are added once its image is made.
         pixels: Vec<u8>,
         /// Whether its image is made, once there's room.
         made: bool,
@@ -237,9 +252,11 @@ impl Item {
         }
     }
 
-    /// Logs that it is drawable, `renderer.mesh_streamed` or `renderer.texture_streamed`, at debug,
-    /// as there may be many: its bytes on the GPU and time since queued (waiting, copying, and
-    /// making a texture's levels if its loader didn't).
+    /// Logs that it is drawable: `renderer.mesh_streamed` or `renderer.texture_streamed`.
+    ///
+    /// It logs at debug, because there may be many. It logs its bytes on the GPU and the time since
+    /// queued. That time covers waiting, copying, and making a texture's levels if its loader
+    /// didn't.
     fn streamed(&self) {
         let ms = gg_core::log::millis(self.queued.elapsed());
         match &self.asset {
@@ -269,14 +286,17 @@ enum Kind {
 }
 
 /// Unfinished transfer submissions at a frame's start past which it copies nothing
-/// ([`Frame::uploads_behind`]). With two frames in flight, a copy engine that keeps up leaves at
-/// most one; two means it's behind (a slow link, contention). Holding off bounds what's in flight
-/// to two frames' parts, staging and command buffers, plus the frame recording, at any frame rate.
+/// ([`Frame::uploads_behind`]).
+///
+/// With two frames in flight, a copy engine that keeps up leaves at most one. Two means it's
+/// behind (a slow link, contention). Holding off bounds what's in flight to two frames' parts,
+/// staging and command buffers, plus the frame recording, at any frame rate.
 const MAX_UPLOADS_BEHIND: u64 = 2;
 
-/// The bytes a frame may copy of `budget` with `behind` copies unfinished: none at
-/// [`MAX_UPLOADS_BEHIND`], when the frame neither copies nor makes buffers or images, but takes
-/// what's drawable.
+/// The bytes a frame may copy of `budget` with `behind` copies unfinished.
+///
+/// None at [`MAX_UPLOADS_BEHIND`]. Then the frame neither copies nor makes buffers or images, but
+/// takes what's drawable.
 pub(super) fn budget_behind(behind: u64, budget: u64) -> u64 {
     if behind >= MAX_UPLOADS_BEHIND {
         0
@@ -290,16 +310,20 @@ pub(super) fn exceeds(usage: u64, budget: u64, bytes: u64) -> bool {
     usage.saturating_add(bytes) > budget
 }
 
-/// Whether an asset of `bytes` waits for GPU memory: while it would take `usage` past `budget`,
-/// unless nothing is `copying`. Then it goes ahead alone, so a game starts, an asset at a time, on
-/// a GPU already past budget from other processes.
+/// Whether an asset of `bytes` waits for GPU memory.
+///
+/// It waits while it would take `usage` past `budget`, unless nothing is `copying`. Then it goes
+/// ahead alone. So a game starts, an asset at a time, on a GPU already past budget from other
+/// processes.
 pub(super) fn waits(usage: u64, budget: u64, bytes: u64, copying: bool) -> bool {
     exceeds(usage, budget, bytes) && copying
 }
 
 /// Whether asset `name`, of `bytes`, waits for GPU memory, as [`waits`] decides from `device`'s
-/// report. Warns the first time it's past the budget (kept in `warned`), whether it waits or goes
-/// ahead.
+/// report.
+///
+/// Warns the first time it's past the budget, whether it waits or goes ahead. `warned` keeps
+/// whether it has warned.
 fn waits_for_room(
     device: &Device,
     name: &str,
@@ -332,15 +356,18 @@ fn waits_for_room(
     waits
 }
 
-/// Whether making a buffer or image failed for want of memory, which [`room_for`] waits out rather
-/// than ending the renderer: its budget gate is an estimate.
+/// Whether making a buffer or image failed for want of memory.
+///
+/// [`room_for`] waits this out rather than ending the renderer, because its budget gate is an
+/// estimate.
 fn out_of_memory(error: &Error) -> bool {
     error.code() == "gpu.out_of_memory"
 }
 
-/// What `made`, asset `name`'s buffers or image of `bytes`, gave: `None` if GPU memory had no room,
-/// warning once (kept in `warned`) and leaving the asset to retry as room comes; any other error as
-/// is.
+/// What `made` gave: asset `name`'s buffers or image of `bytes`.
+///
+/// `None` if GPU memory had no room. Then it warns once, keeping that it warned in `warned`, and
+/// leaves the asset to retry as room comes. Any other error passes as is.
 pub(super) fn room_for<T>(
     made: Result<T>,
     name: &str,
@@ -380,13 +407,17 @@ fn mesh_buffers(
 }
 
 impl MeshPass {
-    /// Takes `uploads`' changes to meshes, textures and materials, writes materials and the scene's
-    /// changes to their tables, and streams the queue within the frame's budget, before the frame's
-    /// passes. Assets queue in order. Each frame copies parts, making an asset's buffers or image
-    /// in its turn if memory has room ([`waits`], [`room_for`]); else it waits, warning once, while
-    /// later ones go on. A frame whose transfer queue is behind copies nothing ([`budget_behind`]).
-    /// Until an asset is there, its slot shows a stand-in, or a replaced one its old data. Removals
-    /// take effect this frame, dropping what was queued.
+    /// Takes `uploads`' changes to meshes, textures and materials, and streams the queue, before
+    /// the frame's passes.
+    ///
+    /// - It writes materials and the scene's changes to their tables.
+    /// - Assets queue in order. Each frame copies parts, within the frame's budget.
+    /// - An asset's buffers or image are made in its turn if memory has room ([`waits`],
+    ///   [`room_for`]). Else it waits, warning once, while later ones go on.
+    /// - A frame whose transfer queue is behind copies nothing ([`budget_behind`]).
+    /// - Until an asset is there, its slot shows a stand-in. A replaced asset's slot shows its old
+    ///   data.
+    /// - Removals take effect this frame, dropping what was queued.
     ///
     /// # Panics
     ///
@@ -413,7 +444,7 @@ impl MeshPass {
         self.meshlet_table.write(&self.device, frame)
     }
 
-    /// The materials table's address, which the frame's data carries: 0 before any is added.
+    /// The materials table's address, which the frame's data carries. 0 before any is added.
     pub(crate) fn materials_address(&self) -> u64 {
         self.materials.address()
     }
@@ -432,7 +463,7 @@ impl MeshPass {
             }
         };
         let index = added.index as usize;
-        // A replaced mesh is one the pass has; any other is its `Meshes`' next.
+        // A replaced mesh is one the pass has. Any other mesh is its `Meshes`' next.
         let follows = if added.replacement {
             index < self.meshes.len()
         } else {
@@ -446,7 +477,7 @@ impl MeshPass {
             !matches!(self.meshes[index], Held::Removed),
             "its `Meshes` drops a removed mesh's replacement"
         );
-        // In place of any of the mesh still queued, whose buffers go with it.
+        // It replaces any of the mesh still queued. That item's buffers go with it.
         self.streaming
             .retain(|item| !item.is(Kind::Mesh, added.index));
         let vertex_bytes = added.vertices.len() as u64;
@@ -487,7 +518,7 @@ impl MeshPass {
                     textures.len(),
                     "a renderer samples the textures of one `Textures`"
                 );
-                // In the slot of its handle's index, which shaders sample it by.
+                // In the slot of its handle's index. Shaders sample it by that index.
                 let texture = GpuTexture::placed(device, index, stand_ins.of(kind), &name)?;
                 textures.push(TextureSlot {
                     texture,
@@ -503,8 +534,8 @@ impl MeshPass {
                     !slot.removed,
                     "its `Textures` drops a removed texture's images"
                 );
-                // In place of any of the texture's image still queued, which, if made, retires with
-                // what was copied in.
+                // It replaces any of the texture's image still queued. If made, that image retires
+                // with what was copied in.
                 streaming.retain(|item| !item.is(Kind::Texture, added.index));
                 slot.texture.discard();
                 let (format, mipmapped) = (added.texels.format(), added.texels.mipmapped());
@@ -535,8 +566,8 @@ impl MeshPass {
         Ok(())
     }
 
-    /// Copies the queue's next parts in order within the frame's budget (none if the transfer queue
-    /// is behind), and moves what's drawable into place.
+    /// Copies the queue's next parts in order within the frame's budget, and moves what's drawable
+    /// into place. It copies none if the transfer queue is behind.
     fn stream(&mut self, frame: &mut Frame<'_>) -> Result<()> {
         if self.streaming.is_empty() {
             return Ok(());
@@ -558,9 +589,11 @@ impl MeshPass {
         Ok(())
     }
 
-    /// Advances the `i`th queued asset: makes its buffers or image if there's room (setting
-    /// `copying`), copies parts while `spent` is under `budget`, and once all are there takes it
-    /// for drawing. Returns whether it's drawable, and so done.
+    /// Advances the `i`th queued asset. Returns whether it's drawable, and so done.
+    ///
+    /// - Makes its buffers or image if there's room, setting `copying`.
+    /// - Copies parts while `spent` is under `budget`.
+    /// - Once all parts are there, takes it for drawing.
     fn advance(
         &mut self,
         frame: &mut Frame<'_>,
@@ -627,7 +660,7 @@ impl MeshPass {
                 if copied(vertex_buffer, index_buffer) < item.total {
                     return Ok(false);
                 }
-                // The last part is copied: the bytes go, whatever else waits.
+                // The last part is copied, so the bytes go, even if something else waits.
                 *vertices = Vec::new();
                 *indices = Vec::new();
                 let vertices_ready = frame.finish_buffer(vertex_buffer)?;
@@ -653,8 +686,8 @@ impl MeshPass {
                     positions: positions.take().map(|positions| *positions),
                 };
                 let held = &mut meshes[item.index as usize];
-                // Draws' sizes are checked against it: its own type, as only the `Meshes` that
-                // added it replaces it.
+                // Draws' sizes are checked against it, so a replacement keeps its own type. That
+                // holds because only the `Meshes` that added it replaces it.
                 if let Some(old) = held.ready() {
                     assert_eq!(
                         old.vertex_size, mesh.vertex_size,
@@ -689,13 +722,14 @@ impl MeshPass {
                     }
                     let [width, height] = *size;
                     // A replacement may be compressed where the old image wasn't, or the other way
-                    // round, as its `Textures` keeps only its kind.
+                    // round, because its `Textures` keeps only its kind.
                     let refilled =
                         texture.refill(width, height, texels.format(), texels.mipmapped());
                     if room_for(refilled, &item.name, item.total, &mut item.warned)?.is_none() {
                         return Ok(false);
                     }
-                    // Once the image is there, so a retried refill doesn't make them again.
+                    // Levels are added once the image is there, so a retried refill doesn't make
+                    // them again.
                     texture::add_levels(pixels, *size, *texels);
                     *made = true;
                     *copying = true;
@@ -707,7 +741,7 @@ impl MeshPass {
                 if texture.streamed() < item.total {
                     return Ok(false);
                 }
-                // The last part is copied: the pixels go, whatever else waits.
+                // The last part is copied, so the pixels go, even if something else waits.
                 *pixels = Vec::new();
                 let finished = frame.finish_texture(texture)?;
                 slot.shown += u64::from(finished);
@@ -716,9 +750,10 @@ impl MeshPass {
         }
     }
 
-    /// What `texture`'s slot shows, if its own image rather than a stand-in: its size, and how many
-    /// times the slot has switched images, telling this one from earlier ones. `None` for a texture
-    /// that isn't the pass's.
+    /// What `texture`'s slot shows, if its own image rather than a stand-in.
+    ///
+    /// It gives the image's size, and how many times the slot has switched images. The count tells
+    /// this image from earlier ones. `None` for a texture that isn't the pass's.
     pub(crate) fn texture_shown(&self, texture: crate::Texture) -> Option<([u32; 2], u64)> {
         let slot = self.textures.get(texture.index as usize)?;
         let size = slot.texture.size();

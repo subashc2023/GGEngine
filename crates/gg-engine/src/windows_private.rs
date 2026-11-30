@@ -1,9 +1,15 @@
-//! A file only its owner can open, on Windows, as the tool API's session file (whose token unlocks
-//! the game) must be. It's created with its own DACL: no ACEs inherited from its directory, all
-//! access for its owner (the user the process runs as) and none for anyone else, so no other user
-//! ever holds a handle, even one opened before a byte is written. std's `OpenOptions` inherits
-//! its directory's ACEs, and a DACL set afterwards leaves earlier handles as they were, so this
-//! calls `CreateFileW` itself.
+//! A file only its owner can open, on Windows.
+//!
+//! The tool API's session file must be such a file, because its token unlocks the game. The file
+//! is created with its own DACL:
+//!
+//! - No ACEs inherited from its directory.
+//! - All access for its owner, the user the process runs as.
+//! - No access for anyone else.
+//!
+//! So no other user ever holds a handle, even one opened before a byte is written. This module
+//! calls `CreateFileW` itself. std's `OpenOptions` inherits its directory's ACEs, and a DACL set
+//! afterwards leaves earlier handles as they were.
 
 use std::fs::{self, File};
 use std::io;
@@ -22,20 +28,25 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE,
 };
 
-/// A private file's DACL, in SDDL: protected (`P`), inheriting no ACEs, with one ACE allowing
-/// (`A`) all file access rights (`FA`) to its owner (`OW`, the Owner Rights SID), replacing the
-/// read and change-DACL rights an owner has without one. The owner is the creator token's default:
-/// the user the process runs as, or, for an elevated administrator where policy says so (Windows
-/// Server's default), the Administrators group, whose members can take any file anyway.
+/// A private file's DACL, in SDDL.
+///
+/// The DACL is protected (`P`) and inherits no ACEs. Its one ACE allows (`A`) all file access
+/// rights (`FA`) to the file's owner (`OW`, the Owner Rights SID). That ACE replaces the read and
+/// change-DACL rights an owner has without one.
+///
+/// The owner is the creator token's default: the user the process runs as. For an elevated
+/// administrator where policy says so (Windows Server's default), the owner is the Administrators
+/// group. Members of that group can take any file anyway.
 const OWNER_ALONE: &str = "D:P(A;;FA;;;OW)";
 
 /// Creates a new file at `path`, open for writing, with [`OWNER_ALONE`] from creation.
 ///
-/// Fails with `AlreadyExists` if anything is there, a link too (not followed, as `O_EXCL` on
-/// Unix), and with `InvalidInput` for a path with a NUL, as std does.
+/// Fails with `AlreadyExists` if anything is there, a link too. A link isn't followed, like
+/// `O_EXCL` on Unix. Fails with `InvalidInput` for a path with a NUL, like std does.
 pub(crate) fn create_new(path: &Path) -> io::Result<File> {
     // Paths as long as std's threshold (MAX_PATH less room for an 8.3 name) work only in verbatim
-    // form, `\\?\`, as std makes it for its own calls; `fs::canonicalize` gives the directory so.
+    // form, `\\?\`. std uses that form for its own calls. `fs::canonicalize` gives the directory
+    // in that form.
     let verbatim;
     let path = match (path.parent(), path.file_name()) {
         (Some(dir), Some(name)) if path.as_os_str().len() >= 248 => {
@@ -52,7 +63,7 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
     let sddl: Vec<u16> = OWNER_ALONE.encode_utf16().chain([0]).collect();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: the SDDL ends in 0 and outlives the call. `descriptor` takes the descriptor made,
-    // freed below; its size isn't asked for.
+    // which is freed below. Its size isn't asked for.
     let made = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
@@ -69,8 +80,9 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
         lpSecurityDescriptor: descriptor,
         bInheritHandle: 0,
     };
-    // SAFETY: the path ends in 0, and the attributes hold the descriptor just made; both outlive
-    // the call, which copies the descriptor into the file. Shared as std shares files it opens.
+    // SAFETY: the path ends in 0, and the attributes hold the descriptor just made. Both outlive
+    // the call, which copies the descriptor into the file. The file is shared like std shares the
+    // files it opens.
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
@@ -82,14 +94,15 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
             0,
         )
     };
-    // Before freeing the descriptor, which may set the thread's last error.
+    // The error is read before freeing the descriptor, because freeing may set the thread's last
+    // error.
     let created = if handle == INVALID_HANDLE_VALUE {
         Err(io::Error::last_os_error())
     } else {
         Ok(handle)
     };
-    // SAFETY: the conversion above allocated the descriptor, as `LocalFree` frees; nothing refers
-    // to it now that `CreateFileW` has returned; it's freed once.
+    // SAFETY: the conversion above allocated the descriptor the way `LocalFree` frees. Nothing
+    // refers to it now that `CreateFileW` has returned, and it's freed once.
     unsafe { LocalFree(descriptor) };
     let handle = created?;
     // SAFETY: the handle is an open file's, just returned by `CreateFileW`; nothing else owns or
@@ -113,8 +126,8 @@ mod tests {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: the path ends in 0 and outlives the call. `descriptor` takes the descriptor
-        // allocated, freed below; the DACL pointer (into it), owner, group and SACL aren't asked
-        // for.
+        // allocated, which is freed below. The DACL pointer (into it), owner, group and SACL
+        // aren't asked for.
         let read = unsafe {
             GetNamedSecurityInfoW(
                 wide.as_ptr(),
@@ -130,8 +143,8 @@ mod tests {
         assert_eq!(read, 0, "the file's DACL wasn't read");
         let mut sddl: PWSTR = ptr::null_mut();
         let mut len = 0;
-        // SAFETY: the descriptor is the one just read. `sddl` takes the string allocated, freed
-        // below, and `len` its length, its 0 included.
+        // SAFETY: the descriptor is the one just read. `sddl` takes the string allocated, which
+        // is freed below. `len` takes its length, its 0 included.
         let converted = unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
                 descriptor,
@@ -145,8 +158,8 @@ mod tests {
         // SAFETY: the string is `len` UTF-16 units, alive until freed after this.
         let units = unsafe { std::slice::from_raw_parts(sddl, len as usize) };
         let text = String::from_utf16(units).expect("UTF-16");
-        // SAFETY: each was allocated by its call, as `LocalFree` frees, and is freed once with
-        // nothing referring to it after.
+        // SAFETY: each was allocated by its call the way `LocalFree` frees. Each is freed once,
+        // with nothing referring to it after.
         unsafe {
             LocalFree(sddl.cast());
             LocalFree(descriptor);
@@ -154,8 +167,8 @@ mod tests {
         text.trim_end_matches('\0').to_owned()
     }
 
-    /// A private file's DACL is [`OWNER_ALONE`] (the owner can read it), even over a file there
-    /// before, whose DACL it doesn't take, and past MAX_PATH.
+    /// A private file's DACL is [`OWNER_ALONE`], and the owner can read the file. This holds over
+    /// a file there before, whose DACL it doesn't take, and past MAX_PATH.
     #[test]
     fn a_private_file_is_its_owner_s_alone_whatever_was_there() {
         let scratch = Scratch::new("private-dacl");

@@ -1,6 +1,7 @@
-//! GPU culling of a frame's opaque runs, the draws' and the scene's, per view: the game's view's
-//! two passes and the shadow cascades. The second pass also tests the depth pyramid of the first's
-//! depth.
+//! GPU culling of a frame's opaque runs, per view.
+//!
+//! It culls the draws' runs and the scene's runs. The views are the game's view's two passes and
+//! the shadow cascades. The second pass also tests the depth pyramid of the first pass's depth.
 //!
 //! `shaders/gather.slang` gathers the instances, `shaders/cull.slang` culls them and picks their
 //! levels of detail, and `shaders/meshlets.slang` culls kept instances' meshlets. Each view draws
@@ -33,16 +34,19 @@ const NO_MESHLETS: u32 = u32::MAX;
 /// `shaders/meshlets.slang` and `shaders/model.slang`.
 const MESHLET_ACROSS: u64 = 32_768;
 
-/// The most meshlets a run's draw takes per view: `VK_EXT_mesh_shader`'s least
-/// `maxMeshWorkGroupTotalCount`, `MESHLET_ACROSS` by 128 rows. Kept meshlets past it are dropped.
+/// The most meshlets a run's draw takes per view.
+///
+/// It is `VK_EXT_mesh_shader`'s least `maxMeshWorkGroupTotalCount`: `MESHLET_ACROSS` by 128 rows.
+/// Kept meshlets past it are dropped.
 const MOST_MESHLETS: u64 = 1 << 22;
 
 // Within `VK_EXT_mesh_shader`'s least `maxMeshWorkGroupCount` each way.
 const _: () = assert!(MESHLET_ACROSS <= 65_535 && MOST_MESHLETS / MESHLET_ACROSS <= 65_535);
 
-/// Words of a run's meshlet draw before its kept meshlets (two words each), per `offsets_main` in
-/// `shaders/cull.slang`: a `VkDrawIndirectCommand`, a `VkDrawMeshTasksIndirectCommandEXT` and the
-/// count kept.
+/// Words of a run's meshlet draw before its kept meshlets.
+///
+/// See `offsets_main` in `shaders/cull.slang`. They hold a `VkDrawIndirectCommand`, a
+/// `VkDrawMeshTasksIndirectCommandEXT` and the count kept. Each kept meshlet then takes two words.
 const MESHLET_DRAW: u64 = 8;
 
 /// A run's meshlet room per view: every meshlet of its largest level, per instance, up to
@@ -56,13 +60,15 @@ fn meshlet_words(placed: &PlacedMeshlets, count: u64) -> u64 {
     MESHLET_DRAW + 2 * meshlet_room(placed, count)
 }
 
-/// The most meshlet words a frame plans per view; runs past it draw by their levels' indices,
-/// without meshlet culling or a visibility buffer. It fits one run's largest draw: 32 MiB a view,
-/// 64 MiB for the game's view's two passes, 192 MiB with cascades drawn through mesh shaders.
+/// The most meshlet words a frame plans per view.
 ///
-/// Room is planned per meshlet of every instance, so without a ceiling a few runs of many instances
+/// Runs past it draw by their levels' indices, without meshlet culling or a visibility buffer. It
+/// fits one run's largest draw: 32 MiB a view, 64 MiB for the game's view's two passes, and 192 MiB
+/// with cascades drawn through mesh shaders.
+///
+/// Room is planned per meshlet of every instance. Without a ceiling, a few runs of many instances
 /// (foliage) outgrow GPU memory, and a frame that can't make its buffers ends the renderer. Room
-/// for a second such run would cost 8 bytes per meshlet per view, and the graph's power-of-two
+/// for a second such run would cost 8 bytes per meshlet per view. The graph's power-of-two
 /// rounding takes six views from 256 MiB to 512 MiB.
 const MOST_MESHLET_WORDS: u64 = MESHLET_DRAW + 2 * MOST_MESHLETS;
 
@@ -72,8 +78,9 @@ const SCENE: u32 = u32::MAX;
 /// Instances per workgroup: `BLOCK` in `shaders/cull.slang`.
 const BLOCK: u64 = 64;
 
-/// The most workgroups across a dispatch, Vulkan's least `maxComputeWorkGroupCount`; past it, each
-/// takes blocks that many apart. `MOST_GROUPS` in `shaders/cull.slang`.
+/// The most workgroups across a dispatch: Vulkan's least `maxComputeWorkGroupCount`.
+///
+/// Past it, each workgroup takes blocks that many apart. See `MOST_GROUPS` in `shaders/cull.slang`.
 const MOST_GROUPS: u64 = 65_535;
 
 /// Bytes of a `VkDrawIndexedIndirectCommand`.
@@ -89,8 +96,10 @@ const PYRAMID_GROUP: u32 = 8;
 /// One per halving of a side of up to 2^32 pixels.
 const MOST_PYRAMID_LEVELS: usize = 32;
 
-/// The game's view's first pass's slot: `FIRST` in `shaders/cull.slang`. The cascades follow if
-/// drawn, each at 1 past its index, then the second pass ([`CullPlan::second`]).
+/// The game's view's first pass's slot: `FIRST` in `shaders/cull.slang`.
+///
+/// If drawn, the cascades follow, each at its index plus 1. The second pass
+/// ([`CullPlan::second`]) comes last.
 pub(crate) const FIRST: usize = 0;
 
 /// The game's view's two passes and the shadow cascades.
@@ -109,8 +118,9 @@ enum Keep {
     Unhidden = 2,
 }
 
-/// The culling and pyramid pipelines, and what a frame culls, kept so a frame culling no more than
-/// the last allocates nothing.
+/// The culling and pyramid pipelines, and what a frame culls.
+///
+/// They are kept so that a frame culling no more than the last frame allocates nothing.
 pub(crate) struct Culling {
     gather: ComputePipeline,
     choose: ComputePipeline,
@@ -125,21 +135,25 @@ pub(crate) struct Culling {
     /// A block of a run each, as `blocks` has them.
     copies: Vec<GpuCopy>,
     levels: Vec<GpuLevel>,
-    /// In slot order; the second pass's last.
+    /// In slot order, with the second pass's last.
     views: Vec<GpuView>,
-    /// By the draws' run index, its index in `runs`, if culled.
+    /// The index in `runs` of each of the draws' runs, if culled.
     of_run: Vec<Option<u32>>,
     /// Likewise for the scene's runs.
     of_scene: Vec<Option<u32>>,
     /// Instances and parameter words of `runs`: each view's room.
     instances: u32,
     params_words: u32,
-    /// The first pass's push; the second's differs only in view and pyramid. `None` if no run is
-    /// culled. `meshlets_pushed` likewise, if any run is culled by meshlets.
+    /// The first pass's push. `None` if no run is culled.
+    ///
+    /// The second pass's push differs only in view and pyramid. `meshlets_pushed` is the push for
+    /// meshlets, and is `None` unless a run is culled by meshlets.
     pushed: Option<CullPush>,
     meshlets_pushed: Option<MeshletPush>,
-    /// Meshlet words per view the frame planned. Runs past them draw by indices: a mesh drawable
-    /// only since the plan, or runs past [`MOST_MESHLET_WORDS`].
+    /// Meshlet words per view that the frame planned.
+    ///
+    /// Runs past them draw by indices. Such runs are a mesh drawable only since the plan, or runs
+    /// past [`MOST_MESHLET_WORDS`].
     meshlet_budget: u64,
 }
 
@@ -187,9 +201,10 @@ impl Culling {
         self.runs[run].meshlets != NO_MESHLETS
     }
 
-    /// Addresses, in the graph buffer at `buffer`, of `views` views' kept instance arrays:
-    /// transforms (then `previous` arrays of last frame's), IDs, parameters. Each array holds one
-    /// view after another.
+    /// Addresses of `views` views' kept instance arrays, in the graph buffer at `buffer`.
+    ///
+    /// The arrays are transforms, then `previous` arrays of last frame's transforms, then IDs, then
+    /// parameters. Each array holds one view after another.
     fn kept(&self, buffer: u64, views: u64, previous: u64) -> [u64; 3] {
         let ids = buffer + (views + previous) * u64::from(self.instances) * TRANSFORM;
         [buffer, ids, ids + views * u64::from(self.instances) * ID]
@@ -204,8 +219,9 @@ fn previous_of(slot: usize, views: usize) -> u32 {
     (views + usize::from(slot != FIRST)) as u32
 }
 
-/// The most a frame's culling takes: runs, instances, blocks of [`BLOCK`] (each run's apart) and
-/// parameter words.
+/// The most a frame's culling takes: runs, instances, blocks of [`BLOCK`] and parameter words.
+///
+/// Each run's blocks are apart from other runs'.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Bounds {
     runs: u64,
@@ -216,16 +232,19 @@ pub(crate) struct Bounds {
     meshlet_words: u64,
     /// Runs drawn by indices: those without meshlets or past [`MOST_MESHLET_WORDS`].
     by_indices: u64,
-    /// Whether the cascades cull and draw by meshlets too, as they do through mesh shaders. Through
-    /// vertex shaders, they draw by their levels' indices: a meshlet drawn so shades three corners
-    /// for each of [`MAX_MESHLET_TRIANGLES`](crate::packed::MAX_MESHLET_TRIANGLES), its own or
-    /// not, where an indexed draw reuses shaded vertices. Depth alone needs no meshlet IDs.
+    /// Whether the cascades also cull and draw by meshlets, which they do through mesh shaders.
+    ///
+    /// Through vertex shaders, the cascades draw by their levels' indices. A meshlet drawn through
+    /// vertex shaders shades three corners for each of
+    /// [`MAX_MESHLET_TRIANGLES`](crate::packed::MAX_MESHLET_TRIANGLES), its own or not. An indexed
+    /// draw reuses shaded vertices instead. Drawing only depth needs no meshlet IDs.
     cascade_meshlets: bool,
 }
 
 impl Bounds {
-    /// Adds a run of `count` instances of `params_words` words each, drawn by `placed` meshlets as
-    /// far as [`MOST_MESHLET_WORDS`] holds, else by indices.
+    /// Adds a run of `count` instances of `params_words` words each.
+    ///
+    /// The run draws by `placed` meshlets as far as [`MOST_MESHLET_WORDS`] holds, else by indices.
     fn add(&mut self, count: u64, params_words: u64, placed: Option<&PlacedMeshlets>) {
         self.runs += 1;
         self.instances += count;
@@ -251,8 +270,9 @@ impl Bounds {
         self.runs * MAX_LEVELS as u64 * COMMAND
     }
 
-    /// Where the `index`th view with meshlet room has its meshlets, in words: after all `views`
-    /// views' commands, view after view.
+    /// Where the `index`th view with meshlet room has its meshlets, in words.
+    ///
+    /// The meshlets follow all `views` views' commands, view after view.
     fn meshlets_at(&self, views: u64, index: u64) -> u64 {
         views * self.commands_bytes() / 4 + index * self.meshlet_words
     }
@@ -263,8 +283,10 @@ impl Bounds {
     }
 }
 
-/// Levels and total texels of a `size` view's depth pyramid: halving, rounded up, from half the
-/// view down to a texel, as `shaders/pyramid.slang` builds and `shaders/cull.slang` reads it.
+/// Levels and total texels of a `size` view's depth pyramid.
+///
+/// Each level halves, rounded up, from half the view down to a texel. `shaders/pyramid.slang`
+/// builds the pyramid this way, and `shaders/cull.slang` reads it this way.
 fn pyramid(size: [u32; 2]) -> (usize, u64) {
     let mut texels = size.map(|side| side.div_ceil(2));
     let (mut levels, mut total) = (1, 0);
@@ -278,13 +300,15 @@ fn pyramid(size: [u32; 2]) -> (usize, u64) {
     }
 }
 
-/// A frame's culling in its graph: buffers (a view's room per view), readback and passes. The first
-/// pass, for the view's first pass and cascades, precedes their draws. The pyramid's and the second
-/// pass follow the view's first pass, before its second.
+/// A frame's culling in its graph: buffers, readback and passes.
+///
+/// The buffers hold a view's room per view. The first culling pass, for the view's first pass and
+/// the cascades, precedes their draws. The pyramid's passes and the second culling pass follow the
+/// view's first pass, before its second.
 pub(crate) struct CullPlan {
     views: usize,
-    /// Views with meshlet room: all, or the game's view's two passes if the cascades draw by
-    /// indices ([`Bounds::cascade_meshlets`]).
+    /// Views with meshlet room: all views, or only the game's view's two passes if the cascades
+    /// draw by indices ([`Bounds::cascade_meshlets`]).
     meshlet_views: usize,
     bounds: Bounds,
     /// Culled instances, gathered as one view's are kept.
@@ -293,8 +317,8 @@ pub(crate) struct CullPlan {
     instances: BufferId,
     /// Each view's commands, then each meshlet view's meshlets: each run's draw and those kept.
     commands: BufferId,
-    /// Whether each instance was unhidden, kept across frames; then each view's places and block
-    /// counts.
+    /// Whether each instance was unhidden, kept across frames. Each view's places and block counts
+    /// follow.
     scratch: BufferId,
     /// What the game's view drew, as `shaders/cull.slang` counts it.
     counts: BufferId,
@@ -323,10 +347,12 @@ struct SecondPass {
 }
 
 impl CullPlan {
-    /// Declares the culling of runs within `bounds` for the view's two passes, and the cascades if
-    /// `cascades`. The first pass runs on the compute queue, before the draws that take it through
-    /// [`CullPlan::drawn`]. The second ([`CullPlan::second_pass`]) follows the view's first, on the
-    /// graphics queue, as it samples depth.
+    /// Declares the culling of runs within `bounds` for the view's two passes, and for the cascades
+    /// if `cascades`.
+    ///
+    /// The first pass runs on the compute queue, before the draws that take it through
+    /// [`CullPlan::drawn`]. The second pass ([`CullPlan::second_pass`]) follows the view's first
+    /// pass on the graphics queue, because it samples depth.
     pub(crate) fn new(graph: &mut Graph, bounds: Bounds, cascades: bool) -> Self {
         let views = if cascades { MAX_VIEWS } else { 2 };
         let meshlet_views = if bounds.cascade_meshlets { views } else { 2 };
@@ -388,9 +414,11 @@ impl CullPlan {
         }
     }
 
-    /// Declares, after the view's first pass, the pyramid from `depth` (`size` pixels), the second
-    /// culling pass against it, and the readback of what the view drew. The view's second pass
-    /// takes it through [`CullPlan::drawn`].
+    /// Declares the pyramid, the second culling pass and a readback, after the view's first pass.
+    ///
+    /// The pyramid is built from `depth` (`size` pixels), and the second culling pass tests against
+    /// it. The readback reads what the view drew. The view's second pass takes the second culling
+    /// pass through [`CullPlan::drawn`].
     ///
     /// # Panics
     ///
@@ -452,8 +480,9 @@ impl CullPlan {
         pass.read_buffer(self.instances).indirect(self.commands)
     }
 
-    /// Where view `slot`'s meshlets start among the commands, in words. `None` for a cascade
-    /// without meshlet room, which draws by indices alone.
+    /// Where view `slot`'s meshlets start among the commands, in words.
+    ///
+    /// `None` for a cascade without meshlet room. Such a cascade draws only by indices.
     fn meshlets_at(&self, slot: usize) -> Option<u64> {
         let index = if self.meshlet_views == self.views {
             slot
@@ -467,8 +496,9 @@ impl CullPlan {
         Some(self.bounds.meshlets_at(self.views as u64, index as u64))
     }
 
-    /// Whether view `slot` draws culled run `run` of `culling` by its kept meshlets: if it has
-    /// meshlet room and the culling kept the run's meshlets.
+    /// Whether view `slot` draws culled run `run` of `culling` by its kept meshlets.
+    ///
+    /// It does if the view has meshlet room and the culling kept the run's meshlets.
     pub(super) fn draws_meshlets(&self, slot: usize, culling: &Culling, run: usize) -> bool {
         self.meshlets_at(slot).is_some() && culling.by_meshlets(run)
     }
@@ -478,8 +508,10 @@ impl CullPlan {
         self.bounds.meshlet_words > 0
     }
 
-    /// Whether it may cull runs by indices, outside a visibility buffer: meshes without meshlets or
-    /// not drawable when planned, or meshlets past the frame's room.
+    /// Whether it may cull runs by indices, outside a visibility buffer.
+    ///
+    /// Such runs are meshes without meshlets, meshes not drawable when planned, or meshlets past
+    /// the frame's room.
     pub(crate) fn by_indices(&self) -> bool {
         self.bounds.by_indices > 0
     }
@@ -491,10 +523,12 @@ impl CullPlan {
     }
 }
 
-/// What shading the view from its visibility buffer reads of the culling: addresses of its runs,
-/// commands, and kept transforms and parameters; each view's instance and parameter-word room; and
-/// per pass of the view, its slot, its meshlets' start in words, and its last-frame transforms'
-/// array index.
+/// What shading the view from its visibility buffer reads of the culling.
+///
+/// - Addresses of its runs, commands, and kept transforms and parameters.
+/// - Each view's instance and parameter-word room.
+/// - Per pass of the view: its slot, its meshlets' start in words, and its last-frame transforms'
+///   array index.
 pub(super) struct Kept {
     pub(super) runs: u64,
     pub(super) commands: u64,
@@ -508,8 +542,9 @@ pub(super) struct Kept {
 }
 
 impl MeshPass {
-    /// What `pass` ([`CullPlan::shaded`]) reads of `plan`'s kept instances. No runs if the culling
-    /// ran none, as the visibility buffer is empty.
+    /// What `pass` ([`CullPlan::shaded`]) reads of `plan`'s kept instances.
+    ///
+    /// No runs if the culling ran none, because the visibility buffer is then empty.
     pub(super) fn kept(&self, plan: &CullPlan, pass: &Compute<'_, '_>) -> Kept {
         let culling = &self.culling;
         let views = plan.views as u64;
@@ -536,17 +571,19 @@ impl MeshPass {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CullView {
     pub(crate) clip_from_world: Mat4,
-    /// In pixels, across then down; it picks levels of detail.
+    /// In pixels, across then down. It picks levels of detail.
     pub(crate) size: [u32; 2],
-    /// Whether depth clamps at its near side, as a cascade's does, so nearer things draw there,
-    /// unculled.
+    /// Whether depth clamps at its near side, as a cascade's does.
+    ///
+    /// Nearer things then draw at the near side, unculled.
     pub(crate) clamped: bool,
-    /// More planes, as [`planes`] has them, that what it keeps reaches inside: a cascade's
-    /// [`casters`](crate::shadow::Cascades::casters). [`Vec4::W`] holds all.
+    /// More planes that what the view keeps reaches inside, laid out like [`planes`].
+    ///
+    /// They are a cascade's [`casters`](crate::shadow::Cascades::casters). [`Vec4::W`] holds all.
     pub(crate) casters: [Vec4; OUTLINE],
 }
 
-/// The buffer the game's view's drawn counts go in, which frames read back.
+/// The buffer the game's view's drawn counts go in. Frames read it back.
 pub(crate) const COUNTS: &str = "culled counts";
 
 /// What the game's view drew, as `shaders/cull.slang` counts it: draws, instances, and the
@@ -649,7 +686,7 @@ struct GpuView {
     pyramid_levels: u32,
     meshlets: u32,
     eye: Vec4,
-    /// For the view's passes, where last frame's kept transforms go ([`previous_of`]);
+    /// For the view's passes, where last frame's kept transforms go ([`previous_of`]).
     /// [`NO_PREVIOUS`] for a cascade.
     previous: u32,
     unused: [u32; 3],
@@ -696,9 +733,11 @@ impl GpuView {
     }
 }
 
-/// The eye of `clip_from_world`. Under perspective: the camera, where clip W is 0, and 1.
-/// Otherwise: the way it looks, and 0; along it clip X and Y stay put and depth falls, as reversed
-/// depth falls away from the camera.
+/// The eye of `clip_from_world`.
+///
+/// Under perspective, the eye is the camera, where clip W is 0, with a W of 1. Otherwise, the eye
+/// is the way the view looks, with a W of 0. Along that way, clip X and Y stay put and depth falls,
+/// because reversed depth falls away from the camera.
 fn eye(clip_from_world: &Mat4) -> Vec4 {
     let [x, y, z, w] = [0, 1, 2, 3].map(|row| clip_from_world.row(row));
     if w.truncate() != Vec3::ZERO {
@@ -775,10 +814,12 @@ struct PyramidPush {
     unused: u32,
 }
 
-/// The planes of `clip_from_world`'s view in Vulkan's clip space: a point is inside where its dot
-/// product with a plane's XYZ, plus W, is at least 0. The sides, the near (depth 1; none if
-/// `clamped`), then the far (depth 0), which holds everything when seeing to infinity. Gribb and
-/// Hartmann, "Fast Extraction of Viewing Frustum Planes from the World-View-Projection Matrix".
+/// The planes of `clip_from_world`'s view in Vulkan's clip space.
+///
+/// A point is inside where its dot product with a plane's XYZ, plus W, is at least 0. The planes
+/// are the sides, then the near (depth 1; none if `clamped`), then the far (depth 0). The far plane
+/// holds everything when seeing to infinity. From Gribb and Hartmann, "Fast Extraction of Viewing
+/// Frustum Planes from the World-View-Projection Matrix".
 fn planes(clip_from_world: &Mat4, clamped: bool) -> [Vec4; 6] {
     let [x, y, z, w] = [0, 1, 2, 3].map(|row| clip_from_world.row(row));
     let near = if clamped { Vec4::W } else { w - z };
@@ -786,9 +827,10 @@ fn planes(clip_from_world: &Mat4, clamped: bool) -> [Vec4; 6] {
 }
 
 impl MeshPass {
-    /// The most culling `draws` and the scene takes ([`Bounds::add`]): their runs with opaque
-    /// shaders, and the meshlets of those drawn by them, of meshes drawable now. `None` if no
-    /// shader is opaque.
+    /// The most culling that `draws` and the scene take ([`Bounds::add`]).
+    ///
+    /// It counts their runs with opaque shaders. For the runs drawn by meshlets, it counts the
+    /// meshlets of meshes drawable now. `None` if no shader is opaque.
     pub(crate) fn cull_bounds(&self, draws: &Draws) -> Option<Bounds> {
         let mut bounds = Bounds {
             cascade_meshlets: self.device.mesh_shaders(),
@@ -811,11 +853,13 @@ impl MeshPass {
         (bounds.runs > 0).then_some(bounds)
     }
 
-    /// Culls, as `plan` declared, the runs of `draws` and the scene with drawable meshes and opaque
-    /// shaders, for the first pass: the view (`seen`) and `cascades`. It gathers their instances
-    /// first (`uploaded` for the draws, the scene's table for its own) and records the frame's next
-    /// passes. Returns whether it culled any run; if not, the readback counts nothing.
-    /// [`MeshPass::cull_second`] culls for the second pass.
+    /// Culls the runs of `draws` and the scene for the first pass, as `plan` declared.
+    ///
+    /// It culls the runs with drawable meshes and opaque shaders, for the view (`seen`) and
+    /// `cascades`. It first gathers their instances: `uploaded` for the draws, and the scene's
+    /// table for the scene's own. It records the frame's next passes. Returns whether it culled any
+    /// run. If it culled none, the readback counts nothing. [`MeshPass::cull_second`] culls for the
+    /// second pass.
     ///
     /// # Panics
     ///
@@ -848,8 +892,8 @@ impl MeshPass {
         culling.meshlets_pushed = None;
         culling.meshlet_budget = plan.bounds.meshlet_words;
         let mut totals = Totals::default();
-        // The scene's first, so its instances' gathered places, which keep what was unhidden, don't
-        // move as the draws change.
+        // The scene's runs come first, so that its instances' gathered places don't move as the
+        // draws change. Those places keep what was unhidden.
         for run in self.scene.runs() {
             let source = Source::Scene { first: run.first };
             let count = run.count as usize;
@@ -944,7 +988,7 @@ impl MeshPass {
             commands,
             scratch,
             counts,
-            // The second pass's alone, once the pyramid is built.
+            // Only the second pass's, once the pyramid is built.
             pyramid: 0,
             run_count: run_count as u32,
             block_count: block_count as u32,
@@ -956,7 +1000,7 @@ impl MeshPass {
         pass.push_constants(bytemuck::bytes_of(&gather));
         pass.dispatch([groups, 1, 1]);
         drop(pass);
-        // Every view but the second pass's, the last.
+        // Every view except the second pass's, which is the last.
         culling.dispatch(
             frame,
             [plan.choose, plan.offsets, plan.write],
@@ -990,9 +1034,10 @@ impl MeshPass {
         Ok(true)
     }
 
-    /// Builds the view's depth pyramid from its first pass's depth, and culls against it, for the
-    /// second pass, the runs [`MeshPass::cull`] culled, as `plan` declared. Records the frame's
-    /// next passes and the readback of what the view drew.
+    /// Culls the runs [`MeshPass::cull`] culled again, for the second pass, as `plan` declared.
+    ///
+    /// It builds the view's depth pyramid from its first pass's depth, and culls against the
+    /// pyramid. It records the frame's next passes and the readback of what the view drew.
     ///
     /// # Panics
     ///
@@ -1044,7 +1089,7 @@ impl MeshPass {
             (source, source_size) = (target, target_size);
             target += target_size[0] * target_size[1];
         }
-        // The second pass's view alone, the last.
+        // Only the second pass's view, which is the last.
         let view = (plan.second() * size_of::<GpuView>()) as u64;
         let push = CullPush {
             views: push.views + view,
@@ -1068,7 +1113,9 @@ impl MeshPass {
     }
 
     /// Draws what view `slot` of `plan` kept of culled run `run`, with `push`'s mesh, as `way`
-    /// draws: a draw per level, as its commands say, or its kept meshlets
+    /// draws.
+    ///
+    /// It draws a draw per level, as the run's commands say, or the run's kept meshlets
     /// ([`MeshPass::by_meshlets`]).
     pub(super) fn draw_culled(
         &self,
@@ -1084,8 +1131,8 @@ impl MeshPass {
         let run = &culling.runs[run];
         let [transforms, ids, params] =
             culling.kept(pass.address(plan.instances), plan.views as u64, PREVIOUS);
-        // The view's passes read their last-frame transforms past every view's, `previous`
-        // transforms on; a cascade's read their own.
+        // The view's passes read their last-frame transforms past every view's transforms,
+        // `previous` transforms on. A cascade reads its own.
         let previous = if slot == FIRST || slot == plan.second() {
             (previous_of(slot, plan.views) - slot as u32) * culling.instances
         } else {
@@ -1157,9 +1204,10 @@ struct Totals {
 }
 
 impl Totals {
-    /// Takes a run's meshlet words per view, if within the planned `budget`, and returns its draw's
-    /// start among them and its meshlet room. Past the budget it takes nothing, and the run draws
-    /// by indices.
+    /// Takes a run's meshlet words per view, if they fit within the planned `budget`.
+    ///
+    /// Returns the run's draw's start among the words, and its meshlet room. Past the budget it
+    /// takes nothing, and the run draws by indices.
     fn take_meshlets(
         &mut self,
         placed: &PlacedMeshlets,
@@ -1240,10 +1288,11 @@ impl Culling {
         pass.dispatch([groups, views as u32, 1]);
     }
 
-    /// Adds `run`, of `count` instances at `source`, to the culled runs with its blocks and copies,
-    /// if its mesh is drawable and its shader opaque, and returns its index; else `None`. If its
-    /// mesh has meshlets and its shader draws them, it's drawn by them, given room the frame
-    /// planned.
+    /// Adds `run` to the culled runs, with its blocks and copies, and returns its index.
+    ///
+    /// The run has `count` instances at `source`. It's added only if its mesh is drawable and its
+    /// shader opaque; else this returns `None`. If its mesh has meshlets and its shader draws them,
+    /// the run is drawn by meshlets, given room the frame planned.
     ///
     /// # Panics
     ///
@@ -1364,8 +1413,10 @@ mod tests {
             .all(|plane| plane.truncate().dot(point) + plane.w >= 0.0)
     }
 
-    /// A perspective's planes hold what's ahead within its angle, however far, and nothing behind
-    /// or nearer than its near plane; a clamped view's hold what's nearer too.
+    /// A perspective's planes hold what's ahead within its angle, at any distance.
+    ///
+    /// They hold nothing behind or nearer than its near plane. A clamped view's planes also hold
+    /// what's nearer.
     #[test]
     fn a_views_planes_hold_what_it_sees() {
         let viewpoint = Viewpoint {
@@ -1397,8 +1448,8 @@ mod tests {
         assert_eq!(clamped[4], Vec4::W, "no plane at its near side");
     }
 
-    /// A perspective view's eye is its camera; an orthographic one's is the way it faces, however
-    /// turned.
+    /// A perspective view's eye is its camera. An orthographic view's eye is the way it faces, at
+    /// any turn.
     #[test]
     fn a_view_sees_from_its_camera_or_looks_its_way() {
         let rotation = Quat::from_euler(gg_core::math::EulerRot::YXZ, 0.7, -0.4, 0.2);
@@ -1433,9 +1484,11 @@ mod tests {
         );
     }
 
-    /// Meshlet room is planned per view up to [`MOST_MESHLET_WORDS`]. Culling draws by meshlets the
-    /// runs that fit, in turn, and the rest by indices, taking no room. The plan counts as by
-    /// indices the runs without meshlets and each past the full room.
+    /// Meshlet room is planned per view, up to [`MOST_MESHLET_WORDS`].
+    ///
+    /// Culling draws the runs that fit by meshlets, in turn. It draws the rest by indices, and they
+    /// take no room. The plan counts the runs without meshlets, and each run past the full room, as
+    /// drawn by indices.
     #[test]
     fn runs_past_a_views_room_for_meshlets_are_drawn_by_their_indices() {
         let placed = |most| PlacedMeshlets {
@@ -1444,7 +1497,7 @@ mod tests {
             most,
         };
         let (small, large) = (placed(2), placed(64));
-        // Each a draw and 2 words for each of 3 instances' 2 meshlets.
+        // Each run takes a draw, and 2 words for each of 3 instances' 2 meshlets.
         let small_words = MESHLET_DRAW + 2 * 6;
         let mut bounds = Bounds::default();
         bounds.add(3, 1, Some(&small));

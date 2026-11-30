@@ -69,7 +69,7 @@ return Spin
 "#;
 
 /// A context rooted at `dir` with `Mover` registered, and a host that has loaded `scripts` (path
-/// in `dir`, text), writing each there.
+/// in `dir`, text). Each script is written to its path first.
 fn loaded(dir: &Scratch, scripts: &[(&str, &str)]) -> (Context, Scripts) {
     fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
     let mut cx = Context::seeded(1).root(&dir.0);
@@ -184,9 +184,11 @@ fn scripts_go_without_what_would_run_otherwise_on_another_platform_or_in_another
     assert_eq!(log, Some(Value::F64(libm::log(10.0) / libm::log(3.0))));
 }
 
-/// Library functions that make an integer of a number fail on one out of range or not finite
-/// (platforms cast these differently), as functions or methods; so does `string.format`'s
-/// conversion. In range they work as Luau's own; `table.insert`'s value may be any size.
+/// Library functions that make an integer of a number fail on one out of range or not finite.
+///
+/// Platforms cast such numbers differently. The functions fail called as functions or as methods.
+/// `string.format`'s conversion fails the same way. In range, the functions work as Luau's own.
+/// `table.insert`'s value may be any size.
 #[test]
 fn library_functions_refuse_numbers_that_platforms_make_other_integers_of() {
     let dir = Scratch::new("luau-integers");
@@ -324,8 +326,8 @@ fn a_reload_runs_from_the_next_tick_its_components_keeping_the_fields_it_keeps()
     host.run(cx.world_mut());
     let steps = |cx: &Context| cx.world().get::<Mover>(mover).expect("a mover").steps;
     assert_eq!(steps(&cx), 55);
-    // `gone` dropped, `on` changed kind, `added` added; `by` now sorts second, where the other
-    // script's handle must find it.
+    // `gone` is dropped, `on` changed kind, and `added` is added. `by` now sorts second, where the
+    // other script's handle must find it.
     let fields = "by = 2, on = 7, added = vector.create(1, 2, 3)";
     reload(&mut cx, stepper(100, fields)).expect("reloaded");
     let world = cx.world();
@@ -356,9 +358,10 @@ fn a_reload_runs_from_the_next_tick_its_components_keeping_the_fields_it_keeps()
     assert_eq!(steps(&cx), 1055);
 }
 
-/// A reload that moves its type's fields reaches the handles every other VM holds (another
-/// layer's, a mod's) as it reaches its own: each finds its field where it is now, and one to a
-/// field gone fails.
+/// A reload that moves its type's fields reaches the handles every other VM holds, like its own.
+///
+/// Such VMs include another layer's and a mod's. Each handle finds its field where it is now, and a
+/// handle to a field gone fails.
 #[test]
 fn a_reload_reaches_the_handles_other_vms_hold_of_its_fields() {
     let dir = Scratch::new("luau-reload-elsewhere");
@@ -389,8 +392,8 @@ fn a_reload_reaches_the_handles_other_vms_hold_of_its_fields() {
     assert_eq!(speed(&cx), 1.0, "its field gone");
 }
 
-/// A world from before a reload that changed fields, which `stop` brings back, holds them as they
-/// are now once back; so do components an undo restores.
+/// A world from before a reload that changed fields holds them as they are now, once `stop` brings
+/// it back. So do components an undo restores.
 #[cfg(feature = "dev")]
 #[test]
 fn what_comes_back_from_before_a_reload_holds_its_fields_as_they_are_now() {
@@ -466,8 +469,13 @@ fn local(stop: &gg_api::Stop, name: &str) -> serde_json::Value {
 }
 
 /// A script stops at a breakpoint in its tick and waits, with stack and locals, until told to go
-/// on: step over goes to the next line, step out to the next entity's tick, continue to the next
-/// stop. The ticks then end as they would have.
+/// on.
+///
+/// - Step over goes to the next line.
+/// - Step out goes to the next entity's tick.
+/// - Continue goes to the next stop.
+///
+/// The ticks then end as they would have.
 #[cfg(feature = "dev")]
 #[test]
 fn a_script_stops_at_a_breakpoint_and_steps_over_and_out_until_it_goes_on() {
@@ -540,8 +548,8 @@ fn a_script_stops_at_a_breakpoint_and_steps_over_and_out_until_it_goes_on() {
     assert_eq!(refused.code(), "script.not_stopped");
 }
 
-/// A pause stops at the next line a script runs, its tick's first; one asked during a call is
-/// found by an interrupt in it.
+/// A pause stops at the next line a script runs, its tick's first. An interrupt in a running call
+/// finds a pause asked during that call.
 #[cfg(feature = "dev")]
 #[test]
 fn a_pause_stops_the_next_line_a_script_runs() {
@@ -573,8 +581,8 @@ fn a_pause_stops_the_next_line_a_script_runs() {
     assert!(matches!(interrupt, Interrupt::Pause));
 }
 
-/// A breakpoint takes the next line with code from the line asked, is kept for a script until it
-/// loads, and is placed again in its new functions on reload.
+/// A breakpoint takes the next line with code from the line asked. It is kept for a script until
+/// the script loads, and is placed again in the script's new functions on reload.
 #[cfg(feature = "dev")]
 #[test]
 fn a_breakpoint_takes_the_next_line_with_code_and_follows_its_script_as_it_reloads() {
@@ -613,7 +621,7 @@ fn a_breakpoint_takes_the_next_line_with_code_and_follows_its_script_as_it_reloa
 }
 
 /// A call into a script that never returns fails past its budget, saying where, and the game goes
-/// on: for a tick, the others run; for a chunk, as it loads.
+/// on. For a tick, the others run. For a chunk, the call fails as the chunk loads.
 #[test]
 fn a_call_into_a_script_that_never_returns_fails_past_its_budget() {
     let dir = Scratch::new("luau-budget");
@@ -654,9 +662,11 @@ fn a_call_into_a_script_that_never_returns_fails_past_its_budget() {
     );
 }
 
-/// No script code runs outside a call into a script, the only place its budget holds. A chunk is
-/// checked against what it returns by identity, so its tables' `__eq` (which never returns) isn't
-/// called; a script's function called outside any call fails at its first interrupt.
+/// No script code runs outside a call into a script, the only place a script's budget holds.
+///
+/// A chunk is checked against what it returns by identity, so its tables' `__eq` isn't called.
+/// That `__eq` never returns. A script's function called outside any call fails at its first
+/// interrupt.
 #[test]
 fn no_script_code_runs_outside_a_call_into_a_script() {
     let eq = "local mt = { __eq = function() while true do end end }\n\
@@ -681,9 +691,11 @@ fn no_script_code_runs_outside_a_call_into_a_script() {
     );
 }
 
-/// A script's write is refused as `World::set_field` refuses it, with its code, the field left
-/// as it was: a number out of the field's bounds (a collider's density below 0, or not finite),
-/// and `Parent`, which the world keeps.
+/// A script's write is refused like `World::set_field` refuses it, with its code, and the field
+/// stays as it was.
+///
+/// The refused writes are a number out of the field's bounds (a collider's density below 0, or
+/// not finite), and `Parent`, which the world keeps.
 #[test]
 fn a_script_s_write_is_refused_as_a_field_set_by_name_is() {
     let dir = Scratch::new("luau-checked");
@@ -772,7 +784,7 @@ fn a_declared_component_copies_hashes_and_saves_as_a_rust_one_does() {
     assert_eq!(whole(&changed), whole(world));
 }
 
-/// Declares `name` after `chunk`; its tick runs `tick`, then sets its mover's steps to 7.
+/// Declares `name` after `chunk`. Its tick runs `tick`, then sets its mover's steps to 7.
 fn keeper(name: &str, chunk: &str, tick: &str) -> String {
     format!(
         "local Mover = gg.component(\"Mover\")\n{chunk}\n\
@@ -782,11 +794,12 @@ fn keeper(name: &str, chunk: &str, tick: &str) -> String {
     )
 }
 
-/// A chunk keeps nothing that changes. Refused with `script.state`, saying where: a function
-/// assigning a chunk local (directly or through another function), or a chunk keeping a coroutine
-/// or buffer. Once it has run, its tables and globals are frozen, so a tick writing them fails, and
-/// so is the metatable entities share. A function may assign its own and its enclosing
-/// function's locals.
+/// A chunk keeps nothing that changes.
+///
+/// `script.state` refuses a function assigning a chunk local (directly or through another
+/// function), or a chunk keeping a coroutine or buffer, saying where. Once a chunk has run, its
+/// tables and globals are frozen, so a tick writing them fails. The metatable entities share is
+/// frozen too. A function may assign its own and its enclosing function's locals.
 #[test]
 fn a_script_keeps_its_state_in_its_components() {
     let between = "local count = 0\n\
@@ -933,9 +946,11 @@ end
 return Look
 "#;
 
-/// A script casts through the world's 3D colliders as code does: a ray's first hit (entity,
-/// point, normal, distance), a ray past a named entity, and a swept sphere, box and capsule (nil
-/// on no hit within the distance).
+/// A script casts through the world's 3D colliders like code does.
+///
+/// - A ray's first hit (entity, point, normal, distance).
+/// - A ray past a named entity.
+/// - A swept sphere, box and capsule (nil on no hit within the distance).
 #[test]
 fn a_script_casts_through_the_world_s_colliders() {
     use crate::{BodyType, BoxCollider3D, RigidBody3D, Transform, step_physics};
@@ -991,7 +1006,8 @@ return Drive
 "#;
 
 /// A script sets a joint motor's target through the joint's fields, and later steps drive the
-/// joint by it: a door hinged about Y turns counterclockwise from above at the script's speed.
+/// joint by that target. A door hinged about Y turns counterclockwise from above at the script's
+/// speed.
 #[test]
 fn a_script_drives_a_joints_motor_through_its_fields() {
     use crate::{
@@ -1043,9 +1059,10 @@ fn a_script_drives_a_joints_motor_through_its_fields() {
     );
 }
 
-/// Sends its agent across the floor and finds a path, keeping the corner count, the end's X,
-/// whether the agent had a destination, and whether a path off the floor is found. Next tick,
-/// seeing a destination, it stops the agent.
+/// Sends its agent across the floor and finds a path.
+///
+/// It keeps the corner count, the end's X, whether the agent had a destination, and whether a
+/// path off the floor is found. At the next tick it sees a destination and stops the agent.
 const STEER: &str = r#"
 local NavAgent = gg.component("NavAgent")
 local Steer = gg.declare("Steer", { corners = -1, last = 0, had = true, missed = false })
@@ -1067,7 +1084,7 @@ return Steer
 "#;
 
 /// A script steers an agent by its destination (a vector or nil) and finds paths over the world's
-/// navmesh as code does: an array of corners ending at the end, or nil off the mesh.
+/// navmesh like code does. A path is an array of corners ending at the end, or nil off the mesh.
 #[test]
 fn a_script_steers_an_agent_and_finds_paths() {
     use crate::{
@@ -1112,9 +1129,10 @@ fn a_script_steers_an_agent_and_finds_paths() {
     assert_eq!(destination(cx.world()), None);
 }
 
-/// Starts its entity's tweens at its first tick: scale, eased in; its own size, looping after a
-/// wait; and rotation. Counts the tweens refused: a scale to a number, a nonexistent curve or
-/// option, and negative seconds.
+/// Starts its entity's tweens at its first tick, and counts the tweens refused.
+///
+/// The tweens are scale, eased in; its own size, looping after a wait; and rotation. The refused
+/// ones are a scale to a number, a nonexistent curve or option, and negative seconds.
 const PULSE: &str = r#"
 local Transform = gg.component("Transform")
 local Pulse = gg.declare("Pulse", { started = false, size = 1, refused = 0 })
@@ -1145,7 +1163,7 @@ return Pulse
 "#;
 
 /// A script tweens its entity's fields, Rust's and its own, from their values, with the curve,
-/// ease, playback and wait it names, as code does. A tween it can't start is refused where asked,
+/// ease, playback and wait it names, like code does. A tween it can't start is refused where asked,
 /// starting nothing.
 #[test]
 fn a_script_tweens_its_entity_s_fields() {
@@ -1184,8 +1202,9 @@ fn a_script_tweens_its_entity_s_fields() {
     assert_eq!(tweens.len(), 2, "the scale's ended");
 }
 
-/// Sets its entity's state machine's speed to its own each tick, and at its first pulls a trigger
-/// and sets a bool. Counts the refusals: a missing parameter, a number for a bool, a string.
+/// Sets its entity's state machine's speed to its own each tick, and at its first tick pulls a
+/// trigger and sets a bool. Counts the refusals: a missing parameter, a number for a bool, a
+/// string.
 const PACE: &str = r#"
 local Pace = gg.declare("Pace", { speed = 2.5, started = false, refused = 0 })
 
@@ -1212,8 +1231,8 @@ end
 return Pace
 "#;
 
-/// A script sets its entity's state machine's parameters as code does (a float by a number, a
-/// trigger or bool by a boolean); one it can't set is refused where asked.
+/// A script sets its entity's state machine's parameters like code does (a float by a number, a
+/// trigger or bool by a boolean). A parameter it can't set is refused where asked.
 #[test]
 fn a_script_sets_its_entity_s_state_machine_s_parameters() {
     use crate::{AnimationParam, AnimationStates, ParamValue};
@@ -1242,16 +1261,16 @@ fn a_script_sets_its_entity_s_state_machine_s_parameters() {
     assert_eq!(machine.param("grounded"), Some(ParamValue::Bool(false)));
     let refused = world.get_field(pacing, "Pace", "refused");
     assert_eq!(refused.expect("a field"), Value::F64(3.0));
-    // A call refused for its value keeps no name; those past the checks are kept, including the
-    // missing parameter's.
+    // A call refused for its value keeps no name. Names of calls past the checks are kept,
+    // including the missing parameter's.
     let host = host.host.borrow();
     let names = host.shared.names.borrow();
     let kept: Vec<&str> = names.iter().map(|(_, name)| &**name).collect();
     assert_eq!(kept, ["speed", "pounce", "grounded", "height"]);
 }
 
-/// Sets 70 parameters of its entity's state machine at its first tick, each by its own name:
-/// more than a VM keeps.
+/// Sets 70 parameters of its entity's state machine at its first tick, each by its own name. That
+/// is more names than a VM keeps.
 const MANY: &str = r#"
 local Many = gg.declare("Many", { done = false })
 
@@ -1311,8 +1330,8 @@ return gg.declare("Shown", {
 "#;
 
 /// A script's `tostring` and `string.format`'s `%*` write a table, function, thread or buffer by
-/// type name (Luau writes an address), so every run and peer agrees. A table with `__tostring`
-/// and an entity write as Luau's do.
+/// type name, so every run and peer agrees. Luau writes an address instead. A table with
+/// `__tostring` and an entity write like Luau's do.
 #[test]
 fn tostring_writes_what_holds_an_address_by_its_type_alone() {
     let dir = Scratch::new("luau-tostring");
@@ -1369,7 +1388,7 @@ fn userdata_is_written_by_its_tostring_or_its_type() {
 }
 
 /// A printed line past [`PRINTED`] bytes is cut there, at a character's start, saying so and how
-/// long it was; a shorter one prints whole.
+/// long it was. A shorter one prints whole.
 #[test]
 fn a_printed_line_is_cut_at_a_few_kilobytes() {
     let lua = Host::vm().expect("Luau starts");
@@ -1406,9 +1425,10 @@ end
 return gg.declare("Order", { order = order })
 "#;
 
-/// A component's field handles are the same in every VM, whatever handles it made before: a
-/// lockstep host's VM has loaded and reloaded scripts, its joiner's starts afresh. A table keyed
-/// by them iterates alike.
+/// A component's field handles are the same in every VM, at any handles it made before.
+///
+/// A lockstep host's VM has loaded and reloaded scripts, while its joiner's VM starts afresh. A
+/// table keyed by the handles iterates alike.
 #[test]
 fn the_handles_of_fields_are_the_same_whatever_a_vm_made_before() {
     let order = |name: &str, scripts: &[(&str, &str)]| {

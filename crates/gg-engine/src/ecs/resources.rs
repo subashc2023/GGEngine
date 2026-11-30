@@ -1,6 +1,8 @@
-//! Resources: what a world holds beside its entities, one of each type, such as 2D physics' bodies
-//! and contacts. Snapshots copy them and restores bring them back. Snapshot files hold those that
-//! save themselves. No scene, hash, recording or dump holds any.
+//! Resources: what a world holds beside its entities, one of each type.
+//!
+//! 2D physics' bodies and contacts are resources. Snapshots copy resources and restores bring them
+//! back. Snapshot files hold the resources that save themselves. No scene, hash, recording or dump
+//! holds any.
 
 use std::any::{Any, TypeId};
 
@@ -9,34 +11,38 @@ use gg_core::{Error, Result};
 use super::{Entity, World};
 use crate::cells::{CellState, Seen};
 
-/// What a world holds beside its entities, one of each type: the rest of the simulation, such as
-/// [`Physics2D`](crate::Physics2D)'s bodies and contacts. Any `Clone + Send + Sync` type is one.
+/// What a world holds beside its entities, one of each type.
 ///
-/// No scene, hash, recording or dump holds it: a world loaded from a scene starts without it, and
-/// the hash, which reads components, ignores it. So it's what can be remade from the entities, or
+/// A resource is the rest of the simulation, such as [`Physics2D`](crate::Physics2D)'s bodies and
+/// contacts. Any `Clone + Send + Sync` type is one.
+///
+/// No scene, hash, recording or dump holds it. A world loaded from a scene starts without it. The
+/// hash reads components and ignores it. So a resource is what can be remade from the entities, or
 /// what the simulation carries on from.
 pub trait Resource: Clone + Send + Sync + 'static {}
 
 impl<T: Clone + Send + Sync + 'static> Resource for T {}
 
-/// A resource that snapshot files hold, so a run restored in another process gets it back as it
-/// was, like [`Physics2D`](crate::Physics2D). It has a name and is one line of text, written by
-/// [`save`](Self::save) and read by [`load`](Self::load).
+/// A resource that snapshot files hold, like [`Physics2D`](crate::Physics2D).
+///
+/// A run restored in another process gets it back as it was. It has a name and is one line of
+/// text. [`save`](Self::save) writes the line and [`load`](Self::load) reads it.
 ///
 /// A file holds the types registered with [`World::register_saved`]. Others are left out and
-/// remade from the entities, as after a scene loads.
+/// remade from the entities, like after a scene loads.
 pub trait Saved: Resource {
     /// Its name in snapshot files, unique among saved resource types.
     const NAME: &'static str;
 
     /// Writes it as one line of text, naming entities by their [`World::id`]s.
     ///
-    /// Fails as the type says, for what it can't write.
+    /// Fails for what it can't write, as the type says.
     fn save(&self, world: &World) -> Result<String>;
 
-    /// Like [`save`](Self::save), as a server's client sees `world`: without the entities `hides`
-    /// says, which the client's world lacks. Defaults to `save`; physics leaves out hidden
-    /// entities' bodies.
+    /// Like [`save`](Self::save), as a server's client sees `world`.
+    ///
+    /// It leaves out the entities `hides` names, because the client's world lacks them. It defaults
+    /// to `save`; physics leaves out hidden entities' bodies.
     ///
     /// Fails like `save`.
     fn save_seen(&self, world: &World, hides: &dyn Fn(Entity) -> bool) -> Result<String> {
@@ -44,15 +50,18 @@ pub trait Saved: Resource {
         self.save(world)
     }
 
-    /// Makes it again from `text`, which [`save`](Self::save) wrote, in `world`, whose entities
-    /// are back under their IDs.
+    /// Makes it again in `world` from `text`, which [`save`](Self::save) wrote.
     ///
-    /// Fails as the type says, for text it doesn't take.
+    /// The entities of `world` are back under their IDs.
+    ///
+    /// Fails for text it doesn't take, as the type says.
     fn load(text: &str, world: &World) -> Result<Self>;
 }
 
-/// A world's resources in the order their types first came, which copies keep so a repeated copy
-/// goes resource into resource; plus the types that save themselves.
+/// A world's resources, and the types that save themselves.
+///
+/// The resources are in the order their types first came. Copies keep that order, so a repeated
+/// copy goes resource into resource.
 #[derive(Default)]
 pub(super) struct Resources {
     slots: Vec<Slot>,
@@ -124,8 +133,10 @@ impl Clone for Resources {
         }
     }
 
-    /// Copies each resource into the one in its place, in the memory it holds, while the slots
-    /// are of the same types in the same order; copies them whole otherwise.
+    /// Copies each resource into the one in its place, in the memory that one holds.
+    ///
+    /// That needs the slots to be of the same types in the same order. Otherwise it copies the
+    /// resources whole.
     fn clone_from(&mut self, source: &Self) {
         self.saved.clone_from(&source.saved);
         let ours = self.slots.iter().map(|slot| slot.type_id);
@@ -167,8 +178,10 @@ impl Resources {
         self.saved.iter().find(|saved| saved.name == name).copied()
     }
 
-    /// Each saved resource's text, by name, in type order. With `seen`, as that client sees it:
-    /// [`Saved::save_seen`], and its cells' state in place of the world's.
+    /// Each saved resource's text, by name, in type order.
+    ///
+    /// With `seen`, the text is as that client sees it: [`Saved::save_seen`], and the client's
+    /// cells' state in place of the world's.
     ///
     /// Fails like [`Saved::save_seen`], with `snapshot.bad_name` for a name that isn't a word and
     /// `snapshot.line_break` for text with a line break.
@@ -213,8 +226,9 @@ impl Resources {
         }
     }
 
-    /// Takes, after its own, each resource `from` holds of a type it holds none of. A world loaded
-    /// from a file keeps the resources its layers made as they loaded.
+    /// Appends each resource `from` holds of a type that `self` holds none of.
+    ///
+    /// A world loaded from a file keeps the resources its layers made as they loaded.
     pub(super) fn keep(&mut self, from: Self) {
         for slot in from.slots {
             let ours = self.slots.iter().any(|ours| ours.type_id == slot.type_id);
@@ -226,8 +240,10 @@ impl Resources {
 }
 
 impl World {
-    /// Has snapshot files hold the world's `T`, as [`Saved`] says, and its copies' and loaded
-    /// worlds'. Registering it again changes nothing.
+    /// Has snapshot files hold the world's `T`, as [`Saved`] says.
+    ///
+    /// The same holds for the world's copies and its loaded worlds. Registering `T` again changes
+    /// nothing.
     ///
     /// Fails with `ecs.name_taken` if another type saves under its name.
     pub fn register_saved<T: Saved>(&mut self) -> Result<()> {
@@ -288,11 +304,12 @@ impl World {
         Some(*resource.expect("a slot holds its type's resource"))
     }
 
-    /// Runs `f` on the world and its `T` apart, so it can change both, and returns `f`'s result;
-    /// `None`, without running `f`, if there's no `T`.
+    /// Runs `f` on the world and its `T` apart, so `f` can change both, and returns `f`'s result.
     ///
-    /// Meanwhile the world has no `T`: a copy leaves it out, and one `f` inserts is replaced when
-    /// the `T` goes back. It allocates nothing.
+    /// Returns `None`, without running `f`, if there's no `T`.
+    ///
+    /// Meanwhile the world has no `T`: a copy leaves it out. A `T` that `f` inserts is replaced
+    /// when the `T` goes back. It allocates nothing.
     pub fn resource_scope<T: Resource, R>(
         &mut self,
         f: impl FnOnce(&mut World, &mut T) -> R,
@@ -356,7 +373,7 @@ mod tests {
     }
 
     /// Restoring a snapshot brings the resources back as they were, into the memory the same type
-    /// holds; one the snapshot lacked goes, and one the world lacked comes back.
+    /// holds. A resource the snapshot lacked goes, and one the world lacked comes back.
     #[test]
     fn snapshots_copy_the_resources_and_restores_bring_them_back() {
         let mut world = World::default();
@@ -383,8 +400,10 @@ mod tests {
         assert_eq!(other.resource::<Gravity>(), Some(&Gravity(-9.81)));
     }
 
-    /// Clearing a world, or replacing its entities with a scene's, keeps its resources, as it keeps
-    /// its component types and stream of IDs: they belong to the world, not its entities.
+    /// Clearing a world, or replacing its entities with a scene's, keeps its resources.
+    ///
+    /// It keeps its component types and stream of IDs too. They belong to the world, not its
+    /// entities.
     #[test]
     fn clearing_or_replacing_the_entities_keeps_the_resources() {
         let mut world = World::default();
@@ -400,8 +419,10 @@ mod tests {
         assert_eq!(world.resource::<Gravity>(), Some(&Gravity(-9.81)));
     }
 
-    /// A scope has the world without the resource meanwhile, so a copy leaves it out; it goes back
-    /// at the end, in place of one inserted meanwhile. A world without it runs nothing.
+    /// A scope has the world without the resource meanwhile, so a copy leaves the resource out.
+    ///
+    /// The resource goes back at the end, in place of one inserted meanwhile. A world without it
+    /// runs nothing.
     #[test]
     fn a_scope_has_the_world_and_its_resource_apart() {
         let mut world = World::default();

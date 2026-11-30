@@ -46,8 +46,8 @@ fn silence(frames: usize) -> StaticSoundData {
     decoded.expect("a WAV decodes")
 }
 
-/// How a 2D game's camera hears `at`: 10 units above the origin, seeing 10 units bottom to top of
-/// a view 20 across.
+/// How a 2D game's camera hears `at`. The camera is 10 units above the origin, seeing 10 units
+/// bottom to top of a view 20 across.
 fn heard_above(at: Vec3) -> (f32, f32) {
     let camera = Viewpoint {
         position: DVec3::Z * 10.0,
@@ -73,9 +73,11 @@ fn near((pan, volume): (f32, f32), (want_pan, want_volume): (f32, f32)) {
 }
 
 /// In a view without perspective, a sound pans toward its side, halfway at the edge and no
-/// further beyond; it's full volume inside the view and fades to silence a view past the edges,
-/// across or down. From nowhere or before any view it's centered at full volume; at a point
-/// that isn't a number it's silent.
+/// further beyond.
+///
+/// It's at full volume inside the view, and fades to silence a view past the edges, across or
+/// down. From nowhere, or before any view, it's centered at full volume. At a point that isn't a
+/// number, it's silent.
 #[test]
 fn the_view_pans_and_fades_what_it_hears() {
     near(heard_above(Vec3::ZERO), (0.0, 0.0));
@@ -94,10 +96,12 @@ fn the_view_pans_and_fades_what_it_hears() {
     assert_eq!(heard(Some(&listener), None), middle);
 }
 
-/// A camera with perspective hears by direction and distance: full volume within a unit, fading
-/// linearly in decibels to silence at 100 units and past. Panning is three quarters of the way
-/// toward the side straight out to it, less as the sound is more before or behind, equal behind
-/// and before, and turns with the camera. A point that isn't a number is silent.
+/// A camera with perspective hears by direction and distance.
+///
+/// A sound is at full volume within a unit, fading linearly in decibels to silence at 100 units
+/// and past. Panning is three quarters of the way toward the side when the sound is straight out
+/// to it. Panning is less as the sound is more before or behind, equal behind and before, and
+/// turns with the camera. A point that isn't a number is silent.
 #[test]
 fn a_camera_with_perspective_hears_by_direction_and_distance() {
     // At (0, 2, 10), turned a quarter turn left: it looks along -X, its right along -Z.
@@ -138,7 +142,7 @@ fn a_camera_with_perspective_hears_by_direction_and_distance() {
 }
 
 /// 1,000 km from the origin, views with and without perspective hear what's near them as at the
-/// origin, though `f32` would place each sound only to the nearest 6 cm.
+/// origin. That holds even though `f32` would place each sound only to the nearest 6 cm.
 #[test]
 fn far_from_the_origin_what_hears_hears_as_at_it() {
     let far = DVec3::new(1.0e6 + 0.3, -2.0e6, 1.0e6 - 0.3);
@@ -177,8 +181,8 @@ fn far_from_the_origin_what_hears_hears_as_at_it() {
     }
 }
 
-/// A sound on an entity follows it, and once it's despawned plays from where it was last. One
-/// queued on a gone entity plays from nowhere.
+/// A sound on an entity follows it. Once the entity is despawned, the sound plays from where the
+/// entity was last. A sound queued on a gone entity plays from nowhere.
 #[test]
 fn a_sound_on_an_entity_follows_it_and_plays_out_where_it_was_last() {
     let mut world = World::default();
@@ -220,8 +224,10 @@ fn a_worlds_queue_empties_as_its_sounds_play() {
     assert!(queue.sounds.capacity() >= 2 && audio.queued.capacity() >= 2);
 }
 
-/// A sound queued by name plays as the one added under it, and one no sound has plays nothing,
-/// warned of once; a tick rollback runs again plays a named sound once.
+/// A sound queued by name plays as the sound added under that name.
+///
+/// A name no sound has plays nothing and is warned of once. A tick that rollback runs again plays
+/// a named sound once.
 #[test]
 fn sounds_queued_by_name_play_as_the_sound_added_so() {
     let mut audio: Audio = Audio::default();
@@ -246,8 +252,8 @@ fn sounds_queued_by_name_play_as_the_sound_added_so() {
     }
 }
 
-/// A run without an output, as headless, logs each sound and music it starts all the same, so an
-/// agent sees what a game plays; stopped, it starts none, and logs none.
+/// A run without an output, such as headless, logs each sound and music it starts all the same.
+/// So an agent sees what a game plays. Stopped, it starts none and logs none.
 #[test]
 fn a_run_without_output_logs_what_it_starts() {
     let mut audio: Audio = Audio::default();
@@ -273,8 +279,9 @@ fn a_run_without_output_logs_what_it_starts() {
     );
 }
 
-/// A sound decodes to what kira's own decoding does: frames, rate, settings and slice alike.
-/// Covers the crate's test sounds, WAV and Ogg Vorbis (whose first packet decodes to no frames).
+/// A sound decodes to what kira's own decoding gives: frames, rate, settings and slice alike.
+/// It covers the crate's test sounds, WAV and Ogg Vorbis. Ogg Vorbis's first packet decodes to no
+/// frames.
 #[test]
 fn a_sound_decodes_as_kiras_decoding_of_it_does() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/audio");
@@ -295,9 +302,10 @@ fn a_sound_decodes_as_kiras_decoding_of_it_does() {
     }
 }
 
-/// A sound decoding to more frames than a sound holds is refused, naming it; one of exactly that
-/// many isn't. A WAV of 2,000 frames, which symphonia reads in packets of 1,152, so the second
-/// packet passes the most, 1,999.
+/// A sound that decodes to more frames than a sound holds is refused, naming the sound.
+///
+/// A sound of exactly that many frames isn't refused. The test uses a WAV of 2,000 frames, which
+/// symphonia reads in packets of 1,152. So the second packet passes the most, 1,999.
 #[test]
 fn a_sound_longer_than_a_sound_holds_is_refused() {
     let path = Path::new("long.wav");
@@ -313,7 +321,7 @@ fn a_sound_longer_than_a_sound_holds_is_refused() {
 }
 
 /// Ogg Vorbis seeked back to the start, as at a loop's end, decodes bit for bit as it did the
-/// first time, not running on from before the seek a block out of place.
+/// first time. It doesn't run on from before the seek, a block out of place.
 #[test]
 fn music_decodes_alike_after_seeking_back_as_a_loop_does() {
     let bytes = include_bytes!("../../tests/audio/tone.ogg");
@@ -322,8 +330,8 @@ fn music_decodes_alike_after_seeking_back_as_a_loop_does() {
     let mut passes = Vec::new();
     for _ in 0..2 {
         let start = stream.seek(0).expect("a seek to the start");
-        // A packet may decode to no frames (Vorbis's first), so read until the stream's frames
-        // are, as kira does.
+        // A packet may decode to no frames, like Vorbis's first. So read until the stream's frame
+        // count is reached, as kira does.
         let mut frames = Vec::new();
         for _ in 0..1_000 {
             frames.extend(stream.decode().expect("a packet"));
@@ -339,8 +347,10 @@ fn music_decodes_alike_after_seeking_back_as_a_loop_does() {
 }
 
 /// Music whose file states more frames than its packets decode plays silence to its stated end,
-/// as kira asks for, where it gave kira's thread nothing and spun it; seeked back, it plays from
-/// the start again.
+/// as kira asks for.
+///
+/// Without the silence, it would give kira's thread nothing and spin it. Seeked back, it plays
+/// from the start again.
 #[test]
 fn music_shorter_than_it_says_plays_silence_to_its_end() {
     let bytes = include_bytes!("../../tests/audio/tone.ogg");
@@ -362,14 +372,14 @@ fn music_shorter_than_it_says_plays_silence_to_its_end() {
         assert_eq!(frames.len(), 30_000);
         assert!(frames[..24_000].iter().any(|&frame| frame != Frame::ZERO));
         assert!(frames[24_000..].iter().all(|&frame| frame == Frame::ZERO));
-        // At its end, still a frame, as kira would spin on none.
+        // At its end, still a frame, because kira would spin on none.
         assert_eq!(stream.decode().expect("silence").len(), 1);
     }
     assert!(stream.short, "warned");
 }
 
-/// A codec that wraps another and counts packets, but panics past the first, as symphonia's can
-/// on a malformed one.
+/// A codec that wraps another and counts packets, but panics past the first packet. symphonia's
+/// codecs can panic like that on a malformed packet.
 struct Panicking(Box<dyn AudioDecoder>, Arc<AtomicU32>);
 
 impl AudioDecoder for Panicking {
@@ -403,9 +413,11 @@ impl AudioDecoder for Panicking {
     }
 }
 
-/// Music whose decoder panics past its first packet (which reading checked) fails as a file
-/// that doesn't decode, on kira's thread: the play stops and says so, and the panic doesn't end
-/// the thread. It then fails at once, without decoding again.
+/// Music whose decoder panics past its first packet fails as a file that doesn't decode, on
+/// kira's thread.
+///
+/// Reading checked the first packet. The play stops and says so, and the panic doesn't end the
+/// thread. It then fails at once, without decoding again.
 #[test]
 fn music_whose_decoder_panics_as_it_plays_fails() {
     let bytes = include_bytes!("../../tests/audio/tone.ogg");
@@ -424,9 +436,11 @@ fn music_whose_decoder_panics_as_it_plays_fails() {
     assert_eq!(decoded.load(Ordering::Relaxed), 2, "decoded again");
 }
 
-/// The music last played plays until another or none; playing it again starts nothing, so a
-/// layer can say each frame what plays. Each bus starts at full volume and keeps what a layer
-/// last set (below 0 is silence), also in a run that plays no sound.
+/// The music last played plays until another or none.
+///
+/// Playing it again starts nothing, so a layer can say each frame what plays. Each bus starts at
+/// full volume and keeps what a layer last set. Below 0 is silence. This also holds in a run that
+/// plays no sound.
 #[test]
 fn music_plays_one_at_a_time_and_buses_keep_their_volumes() {
     let mut audio: Audio = Audio::default();
@@ -459,8 +473,8 @@ fn music_plays_one_at_a_time_and_buses_keep_their_volumes() {
     assert_eq!(audio.volume(Bus::Main), 1.0);
 }
 
-/// Audio on kira's mock output, which plays only as [`render`] renders it, at 12,800 frames a
-/// second: 128 frames take 10 ms, kira's quickest fade.
+/// Audio on kira's mock output, at 12,800 frames a second. It plays only as [`render`] renders
+/// it. So 128 frames take 10 ms, kira's quickest fade.
 fn mocked() -> Audio<MockBackend> {
     let volumes = [1.0; 3];
     let settings = AudioManagerSettings {
@@ -476,8 +490,8 @@ fn mocked() -> Audio<MockBackend> {
     }
 }
 
-/// Renders `audio`'s mock output for 30 ms, as its audio thread would: long enough for commands
-/// to take hold, quickest fades to end and stopped plays to go.
+/// Renders `audio`'s mock output for 30 ms, as its audio thread would. That's long enough for
+/// commands to take hold, quickest fades to end and stopped plays to go.
 fn render(audio: &mut Audio<MockBackend>) {
     let Output::Open(mixer) = &mut audio.output else {
         panic!("a mock output");
@@ -502,9 +516,12 @@ fn tracks(audio: &Audio<MockBackend>) -> [(usize, bool); 2] {
     })
 }
 
-/// What plays follows the run. Stopped, nothing starts, though the layers' music is still theirs.
-/// Playing, that music and sounds start. Paused, the tracks hold what plays and no sound starts.
-/// Stopped again, what plays stops, and the next play restarts the music from its start.
+/// What plays follows the run.
+///
+/// - Stopped, nothing starts, though the layers' music is still theirs.
+/// - Playing, that music and sounds start.
+/// - Paused, the tracks hold what plays and no sound starts.
+/// - Stopped again, what plays stops, and the next play restarts the music from its start.
 #[test]
 fn what_plays_follows_the_run_as_it_plays_pauses_and_stops() {
     let mut audio = mocked();
@@ -557,8 +574,10 @@ fn what_plays_follows_the_run_as_it_plays_pauses_and_stops() {
     );
 }
 
-/// A tick rollback reruns plays only what its earlier runs didn't: each sound they played is
-/// skipped once, and extra plays are added to them. The queue empties either way.
+/// A tick that rollback reruns plays only what its earlier runs didn't.
+///
+/// Each sound they played is skipped once, and extra plays are added to them. The queue empties
+/// either way.
 #[test]
 fn a_tick_run_again_plays_only_the_sounds_its_runs_before_didnt() {
     let scratch = crate::dirs::tests::Scratch::new("sounds-again");
@@ -612,8 +631,8 @@ fn music_reads_whole_and_refuses_what_isnt_any() {
     assert_eq!(error.code(), "engine.bad_music");
 }
 
-/// Playing sounds give where they play from, those from nowhere left out, and an entity's sound
-/// follows it while it lives and stays where it was after.
+/// Playing sounds give where they play from, leaving out those from nowhere. An entity's sound
+/// follows it while it lives, and stays where it was after.
 #[cfg(feature = "dev")]
 #[test]
 fn places_give_where_positional_sounds_play() {

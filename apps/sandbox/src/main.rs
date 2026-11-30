@@ -1,6 +1,8 @@
-//! The engine's development app. A swarm of up to 100,000 sprites drifts on the job system's
-//! threads, measuring how fast the engine simulates and draws. Over it, a grid loads from its scene
-//! file, which development builds apply as it's saved.
+//! The engine's development app.
+//!
+//! A swarm of up to 100,000 sprites drifts on the job system's threads. It measures how fast the
+//! engine simulates and draws. Over the swarm, a grid loads from its scene file. Development builds
+//! apply the scene file as it's saved.
 
 use std::f32::consts::TAU;
 use std::mem;
@@ -20,7 +22,7 @@ fn main() -> ExitCode {
     gg_engine::run(app())
 }
 
-/// The sandbox, as `main` runs it and its recordings replay it.
+/// The sandbox app, which `main` runs and its recordings replay.
 fn app() -> App {
     let app = App::new("Sandbox").root(env!("CARGO_MANIFEST_DIR"));
     let app = app.custom_title_bar();
@@ -33,7 +35,7 @@ const SWARM_Z: f32 = 0.1;
 
 const SWARM_MAX: u32 = 100_000;
 
-/// A tenth of the swarm in debug builds, whose unoptimized code would draw it all slowly.
+/// A tenth of the swarm in debug builds, because their unoptimized code would draw it all slowly.
 const SWARM_START: u32 = if cfg!(debug_assertions) {
     SWARM_MAX / 10
 } else {
@@ -65,7 +67,7 @@ struct SwarmShapes {
 /// One of the swarm's sprites. Its motion is picked once from its index.
 #[derive(Clone, Copy, Component)]
 struct Drifter {
-    /// Its place in the swarm, from 0. The swarm shrinks from its last.
+    /// Its place in the swarm, from 0. The swarm shrinks from its last drifter.
     index: u32,
     /// Where it starts, from the field's bottom left.
     start: Vec2,
@@ -74,7 +76,7 @@ struct Drifter {
     /// Its turn at the start.
     #[reflect(degrees)]
     turn: f32,
-    /// Its turn a second.
+    /// Its turn per second.
     #[reflect(degrees)]
     spin: f32,
     /// Its width, in units.
@@ -82,7 +84,7 @@ struct Drifter {
 }
 
 impl Drifter {
-    /// It, and which of the sheet's shapes it shows, row by row.
+    /// The drifter at `index`, and which of the sheet's shapes it shows, counted row by row.
     fn new(index: u32) -> (Self, usize) {
         let pick = |salt| pick(index, salt);
         let direction = Vec2::from_angle(pick(0) * TAU);
@@ -97,8 +99,9 @@ impl Drifter {
         (drifter, (pick(1) * 16.0) as usize % 16)
     }
 
-    /// Where it is `t` seconds after the swarm starts. Place and turn wrap in `f64` before they're
-    /// narrowed, so the swarm moves as smoothly however long it has run.
+    /// Where it is `t` seconds after the swarm starts.
+    /// Place and turn wrap in `f64` before they're narrowed, so the swarm moves just as smoothly no
+    /// matter how long it has run.
     fn transform(&self, t: f64) -> Transform {
         let wrap = |start: f32, speed: f32, every: f32| {
             (f64::from(start) + f64::from(speed) * t).rem_euclid(f64::from(every)) as f32
@@ -118,7 +121,7 @@ impl Drifter {
 /// One of the grid's squares. Its sprite takes the color.
 #[derive(Clone, Copy, Component)]
 struct GridCell {
-    /// The grid's first color or its second, alternating as a checkerboard's.
+    /// The grid's first color or its second, alternating like a checkerboard's.
     #[reflect(max = 1)]
     color: u32,
 }
@@ -172,15 +175,15 @@ fn reload_grid(world: &mut World, text: &str, colors: [[f32; 3]; 2]) {
     }
 }
 
-/// Replaces the grid with the scene `text`. If that's refused, the old grid loads back, keeping its
-/// IDs and so the Inspector's pick.
+/// Replaces the grid with the scene `text`.
+/// If `text` is refused, the old grid loads back. It keeps its IDs, so the Inspector's pick holds.
 fn replace_grid(world: &mut World, text: &str) -> Result<(), Error> {
     let cells = grid(world);
     let kept = world
         .save_scene(&cells)
         .expect("the grid saves, since its squares refer to nothing outside it");
     for cell in cells {
-        // A square that's another's descendant went with it.
+        // A square that's another square's descendant was despawned with it.
         if world.contains(cell) {
             world.despawn(cell).expect("the square is alive");
         }
@@ -194,12 +197,13 @@ fn replace_grid(world: &mut World, text: &str) -> Result<(), Error> {
     loaded.map(drop)
 }
 
-/// Moves each drifter to where it is at `t`, on the job system's threads. Those that wrap go in
-/// `wrapped`, their interpolation reset so they don't draw on their way across.
+/// Moves each drifter to where it is at `t`, on the job system's threads.
+/// The drifters that wrap go in `wrapped`. Their interpolation is reset so they don't draw on their
+/// way across.
 fn drift(world: &mut World, t: f64, wrapped: &mut Mutex<Vec<Entity>>) {
     let _zone = gg_engine::zone!();
-    // Kept for its memory, and its lock, which macOS's std makes as it's first taken. The jobs find
-    // them in any order, which only drawing reads.
+    // Kept for its memory and its lock. macOS's std makes the lock when it's first taken. The jobs
+    // find the drifters in any order, which only drawing reads.
     let found = &*wrapped;
     world
         .query_mut::<(Entity, &Drifter, &mut Transform)>()
@@ -247,34 +251,36 @@ fn pick(index: u32, salt: u32) -> f32 {
     (x >> 8) as f32 / (1 << 24) as f32
 }
 
-/// The sandbox's layer. The swarm and the grid are entities, so the world holds the whole
-/// simulation: a snapshot restores it, and a recording of the commands replays it. The camera
-/// turns too, by the keys [`OrthographicCameraController`] gives. It logs the key, mouse and pad
-/// presses that reach it, which those on panels don't.
+/// The sandbox's layer.
+///
+/// The swarm and the grid are entities, so the world holds the whole simulation: a snapshot
+/// restores it, and a recording of the commands replays it. The camera turns too, by the keys
+/// [`OrthographicCameraController`] gives. The layer logs the key, mouse and pad presses that reach
+/// it. Presses on panels don't reach it.
 struct Sandbox {
     /// The grid's two colors, in linear RGB.
     grid_colors: [[f32; 3]; 2],
     camera: OrthographicCameraController,
     /// The swarm's size, as its panel says.
     swarm: u32,
-    /// Once loaded.
+    /// Set once loaded.
     scene: Option<SwarmShapes>,
     /// What the panels and the File menu changed since the last tick.
     commands: Vec<Command>,
-    /// A tick's wrapped drifters, kept for its memory and lock. Empty between ticks.
+    /// A tick's wrapped drifters, kept for the vector's memory and the lock. Empty between ticks.
     wrapped: Mutex<Vec<Entity>>,
 }
 
-/// What the panels and File menu change of the world, applied at the next tick, before its
-/// systems. Recordings keep them.
+/// A change the panels and File menu make to the world.
+/// It applies at the next tick, before the tick's systems. Recordings keep these commands.
 #[derive(Reflect)]
 enum Command {
     /// Spawns or despawns drifters until the swarm has this many.
     Swarm(u32),
     /// Colors the grid's squares in these, in linear RGB.
     GridColors([[f32; 3]; 2]),
-    /// Replaces the grid with `text`, read from its scene at the menu's click, colored in the
-    /// panel's `colors` then.
+    /// Replaces the grid with `text`, colored in `colors`.
+    /// Both are taken at the menu's click: `text` from the grid's scene, `colors` from the panel.
     ReloadGrid { text: String, colors: [[f32; 3]; 2] },
 }
 
@@ -293,8 +299,8 @@ impl Sandbox {
         }
     }
 
-    /// Spawns or despawns drifters, from the end, until the swarm is its first `swarm`, new ones
-    /// placed as at `t`.
+    /// Spawns or despawns drifters at the end until the swarm is its first `swarm` drifters.
+    /// New drifters are placed where they'd be at `t`.
     fn resize_swarm(&self, world: &mut World, swarm: u32, t: f64) {
         let _zone = gg_engine::zone!();
         let Some(scene) = &self.scene else {
@@ -337,7 +343,7 @@ impl Layer for Sandbox {
             return;
         }
         color_grid(cx.world_mut(), self.grid_colors);
-        // At the first tick, so recordings hold the swarm's size, which differs by build.
+        // Sent at the first tick, so recordings hold the swarm's size. The size differs by build.
         self.commands.push(Command::Swarm(self.swarm));
     }
 
@@ -345,7 +351,8 @@ impl Layer for Sandbox {
     fn restored(&mut self, cx: &mut Context) {
         let world = cx.world();
         self.swarm = world.query::<&Drifter>().count() as u32;
-        // Each color is its squares' most common, so one recolored in the Inspector doesn't count.
+        // Each color is its squares' most common, so one square recolored in the Inspector doesn't
+        // count.
         let mut counts: [Vec<([f32; 3], u32)>; 2] = Default::default();
         for (cell, sprite) in world.query::<(&GridCell, &Sprite)>() {
             let seen = sprite.color.truncate().to_array();
@@ -366,7 +373,7 @@ impl Layer for Sandbox {
         let _zone = gg_engine::zone!();
         let t = tick.time().as_secs_f64();
         let mut commands = mem::take(&mut self.commands);
-        // The last size alone: a slider dragged between two ticks queues several.
+        // Only the last size: a slider dragged between two ticks queues several.
         let mut swarm = None;
         for command in commands.drain(..) {
             match command {
@@ -429,7 +436,7 @@ impl Layer for Sandbox {
         if save && let Err(error) = save_grid(cx.world()) {
             error!(code = error.code(), "{error:#}");
         }
-        // Read now, so the tick goes by its commands alone. Colored as the panel says.
+        // Read now, so the tick goes only by its commands. The grid is colored as the panel says.
         if reload && let Some(text) = read_grid() {
             let colors = self.grid_colors;
             self.commands.push(Command::ReloadGrid { text, colors });
@@ -457,8 +464,8 @@ impl Layer for Sandbox {
                 self.commands.push(Command::Swarm(self.swarm));
             }
         });
-        // By the colors, not the buttons' changes: egui's picker alters them, even at its first
-        // draw, and the world takes what it makes, as the grid's scene saves them.
+        // Compares the colors, not the buttons' changes. egui's picker alters the colors, even at
+        // its first draw. The world takes what the picker makes, as the grid's scene saves them.
         let colors = self.grid_colors;
         ui.panel("Grid", |ui| {
             ui.horizontal(|ui| {

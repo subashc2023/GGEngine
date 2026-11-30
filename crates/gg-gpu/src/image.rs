@@ -1,6 +1,7 @@
-//! Offscreen color images: frames render into them as targets, as headless runs do, later passes
-//! sample them and the CPU reads them back. Also what making an image takes, which a graph's own
-//! images share.
+//! Offscreen color images, and the helpers that make images.
+//!
+//! Frames render into color images as targets, as headless runs do. Later passes sample them and
+//! the CPU reads them back. A graph's own images share the helpers that make an image.
 
 use std::sync::Arc;
 
@@ -32,13 +33,16 @@ pub struct ColorImage {
 }
 
 impl ColorImage {
-    /// The format of every color image: 8-bit sRGB, as windows usually present, so read-backs
-    /// match what a window would show. The game's view is one, so games' pipelines are made for it.
+    /// The format of every color image: 8-bit sRGB.
+    ///
+    /// Windows usually present in it, so read-backs match what a window would show. The game's
+    /// view is a color image, so games' pipelines are made for this format.
     pub const FORMAT: Format = Format::new(vk::Format::R8G8B8A8_SRGB);
 
-    /// An image of `width` by `height` pixels, in a free bindless slot past the placed ones, with
-    /// `name` as its debug name. Fails with `gpu.image_too_large` if a side is past the device's
-    /// most.
+    /// An image of `width` by `height` pixels, with `name` as its debug name.
+    ///
+    /// It takes a free bindless slot past the placed ones. Fails with `gpu.image_too_large` if a
+    /// side is past the device's most.
     ///
     /// # Panics
     ///
@@ -63,7 +67,7 @@ impl ColorImage {
                 return Err(error);
             }
         };
-        // SAFETY: the view is of a live sampled image of the device, which shaders sample only
+        // SAFETY: the view is of a live sampled image of the device. Shaders sample the image only
         // through a pass that samples it, once its barrier has put it in the shader-read-only
         // layout.
         let index = match unsafe { device.bindless().add(device.raw(), view, None, name) } {
@@ -148,8 +152,9 @@ impl ColorImage {
         [self.extent.width, self.extent.height]
     }
 
-    /// The image's handle, for code that breaks the safe API's rules on purpose, such as tests of
-    /// validation catching mistakes.
+    /// The image's handle, for code that breaks the safe API's rules on purpose.
+    ///
+    /// An example is a test of validation catching mistakes.
     pub fn raw(&self) -> vk::Image {
         self.raw
     }
@@ -188,8 +193,9 @@ impl Drop for ColorImage {
     }
 }
 
-/// Checks that a one-layer 2D image `name` of `size` pixels fits `device`'s limits, failing with
-/// `gpu.image_too_large` before Vulkan is asked to make it
+/// Checks that a one-layer 2D image `name` of `size` pixels fits `device`'s limits.
+///
+/// It fails with `gpu.image_too_large` before Vulkan is asked to make the image
 /// (VUID-VkImageCreateInfo-extent-02252 and -02253).
 pub(crate) fn check_size(device: &Device, size: [u32; 2], name: &str) -> Result<()> {
     let most = device.limits().max_image_dimension2_d;
@@ -207,8 +213,9 @@ pub(crate) fn check_size(device: &Device, size: [u32; 2], name: &str) -> Result<
     ))
 }
 
-/// An image of `size` pixels, `format` and `usage`: one level, one layer, one sample per pixel,
-/// in the GPU's optimal tiling.
+/// The create info of an image of `size` pixels, `format` and `usage`.
+///
+/// The image has one level, one layer and one sample per pixel, in the GPU's optimal tiling.
 pub(crate) fn image_info(
     size: [u32; 2],
     format: vk::Format,
@@ -230,8 +237,9 @@ pub(crate) fn image_info(
         .usage(usage)
 }
 
-/// A view of `range` of `image`, shaped as `shape`, in `format`. It names the view and the image
-/// `name`.
+/// Makes a view of `range` of `image`, shaped as `shape`, in `format`.
+///
+/// It names both the view and the image `name`.
 pub(crate) fn image_view(
     device: &Device,
     image: vk::Image,

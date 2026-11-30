@@ -1,6 +1,7 @@
-//! The frame around the app's windows: who draws it, and what the UI draws when it does. The main
-//! window's title bar holds a menu drawer's button, the layers' controls, a settings gear and
-//! panel toggles; every window gets minimize, maximize and close buttons and resizing edges. On
+//! The frame around the app's windows: who draws it, and what the UI draws when it does.
+//!
+//! The main window's title bar holds a menu drawer's button, the layers' controls, a settings gear
+//! and panel toggles. Every window gets minimize, maximize and close buttons and resizing edges. On
 //! Windows the rest of the frame stays the OS's, which `windows_frame` gives back.
 
 use std::mem;
@@ -16,7 +17,7 @@ use egui::{
 use winit::dpi::LogicalSize;
 use winit::window::WindowAttributes;
 
-/// The title bar's height in points, also the menus' bar below the OS's.
+/// The title bar's height in points. It's also the height of the menus' bar below the OS's.
 pub(crate) const BAR: f32 = 32.0;
 /// The height that centers the traffic lights.
 const BAR_AROUND_TRAFFIC_LIGHTS: f32 = 28.0;
@@ -48,9 +49,10 @@ pub(crate) enum Chrome {
     Os,
     /// The UI: title bar, buttons and edges. On X11 and Wayland.
     Drawn,
-    /// The UI's title bar and buttons in Windows' own frame: the OS's borders resize the window,
-    /// the bar's free space moves it as the OS's title bar does, and the OS shows Snap Layouts
-    /// over the maximize button. On Windows.
+    /// The UI's title bar and buttons in Windows' own frame. On Windows.
+    ///
+    /// The OS's borders resize the window. The bar's free space moves it, like the OS's title bar.
+    /// The OS shows Snap Layouts over the maximize button.
     InWindowsFrame,
     /// The UI around the OS's traffic lights, which keep the edges too. On macOS.
     AroundTrafficLights,
@@ -90,7 +92,7 @@ pub(crate) fn attributes(chrome: Chrome, attributes: WindowAttributes) -> Window
 #[cfg(target_os = "macos")]
 fn frameless(attributes: WindowAttributes) -> WindowAttributes {
     use winit::platform::macos::WindowAttributesExtMacOS;
-    // The content goes under the title bar, of which only the traffic lights show.
+    // The content goes under the title bar. Only the title bar's traffic lights show.
     attributes
         .with_titlebar_transparent(true)
         .with_fullsize_content_view(true)
@@ -110,35 +112,37 @@ pub(crate) enum Sidebar {
     Right,
 }
 
-/// The main window's title bar, or under the OS's frame a bar below its title bar: the menus'
-/// drawer and button, the layers' controls and, where the UI draws the frame, the gear, settings,
-/// panel toggles and window buttons. The dock owns it: it comes off the window before the dock
-/// arranges the rest.
+/// The main window's title bar, or, under the OS's frame, a bar below the OS's title bar.
+///
+/// It holds the menus' drawer and button and the layers' controls. Where the UI draws the frame,
+/// it also holds the gear, settings, panel toggles and window buttons. The dock owns it: it comes
+/// off the window before the dock arranges the rest.
 pub(crate) struct TitleBar {
     chrome: Chrome,
-    /// The bar this pass and its Ui; `lead` is where its buttons start (the menu button), `start`
-    /// where its free space starts.
+    /// The bar this pass and its Ui. `lead` is where its buttons start (the menu button). `start`
+    /// is where its free space starts.
     bar: Rect,
     ui: Option<egui::Ui>,
     lead: f32,
     start: f32,
-    /// The drawer's Ui while open, and the menus' height last pass, which the drawer takes since
-    /// they come after it shows.
+    /// The drawer's Ui while open, and the menus' height last pass. The drawer takes last pass's
+    /// height because the menus come after it shows.
     drawer: Option<egui::Ui>,
     drawer_height: f32,
-    /// Whether a press has come since the drawer opened, whose click may close it.
+    /// Whether a press has come since the drawer opened. That press's click may close the drawer.
     pressed: bool,
     /// The same for the settings, and how many groups were added this pass (a line parts them).
     settings: Option<egui::Ui>,
-    /// Whether the settings show: here rather than in egui's memory, which holds one popup at a
-    /// time, so a dropdown's list opens over them without closing them.
+    /// Whether the settings show. It's held here rather than in egui's memory, because egui's
+    /// memory holds one popup at a time. So a dropdown's list opens over them without closing them.
     settings_open: bool,
-    /// Whether egui showed a popup as the last pass ended, whose closing click leaves the settings
-    /// open: a click opening one this pass, as the drawer's button, still closes them.
+    /// Whether egui showed a popup as the last pass ended. The click that closes that popup leaves
+    /// the settings open. A click opening a popup this pass, like the drawer's button, still closes
+    /// them.
     popup_shown: bool,
     settings_height: f32,
     settings_added: usize,
-    /// The controls' Ui, their width last pass (which centers them), and whether any were added
+    /// The controls' Ui; their width last pass, which centers them; and whether any were added
     /// this pass and the last.
     middle: Option<egui::Ui>,
     middle_width: f32,
@@ -155,12 +159,14 @@ pub(crate) struct TitleBar {
 }
 
 /// The main window's title bar parts that are the OS's under [`Chrome::InWindowsFrame`], in
-/// points: the free space, which moves the window like the OS's title bar, and the maximize
-/// button, over which the OS shows Snap Layouts.
+/// points.
+///
+/// The parts are the free space and the maximize button. The free space moves the window like the
+/// OS's title bar. The OS shows Snap Layouts over the maximize button.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Caption {
-    /// Left of the menu button; and right of it, either side of the controls, or, without any, as
-    /// far as the bar's buttons, and nothing.
+    /// Left of the menu button, then right of it on either side of the controls. Without
+    /// controls, the second runs as far as the bar's buttons and the third is nothing.
     pub(crate) drag: [Rect; 3],
     pub(crate) maximize: Rect,
 }
@@ -193,8 +199,8 @@ impl TitleBar {
         }
     }
 
-    /// Starts a pass: takes the bar off the top of `root`. Under [`Chrome::Os`], from the pass
-    /// after a menu or control first shows.
+    /// Starts a pass: takes the bar off the top of `root`. Under [`Chrome::Os`], it does so only
+    /// from the pass after a menu or control first shows.
     pub(crate) fn begin(&mut self, root: &mut egui::Ui) {
         self.had_menus = !self.shown.is_empty();
         self.shown.clear();
@@ -254,8 +260,8 @@ impl TitleBar {
                     let gear = Rect::from_min_size(pos2(end, bar.min.y), vec2(TOOL, bar.height()));
                     let open = self.settings_open;
                     let button = tool(&mut ui, gear, Tool::Settings, open, true);
-                    // Before the settings show, so a gear click while open closes them instead of
-                    // closing them as a click outside and reopening them.
+                    // Before the settings show, so a gear click while open closes them. Otherwise
+                    // the click would close them as a click outside and reopen them.
                     if button.on_hover_text("Settings").clicked() {
                         self.settings_open = !open;
                     }
@@ -281,9 +287,11 @@ impl TitleBar {
         sidebars + window
     }
 
-    /// Shows the drawer while open, at the left edge below the bar, `out` of the way out as it
-    /// slides, over the dock: pushing it aside would resize the game's view. Returns the menus'
-    /// Ui. It closes on its button, Escape and, per [`TitleBar::end`], clicks.
+    /// Shows the drawer while open, at the left edge below the bar, over the dock.
+    ///
+    /// `out` is how far of the way out it is as it slides. It shows over the dock because pushing
+    /// the dock aside would resize the game's view. Returns the menus' Ui. It closes on its button,
+    /// Escape and, per [`TitleBar::end`], clicks.
     fn show_drawer(&self, ui: &egui::Ui, out: f32) -> Option<egui::Ui> {
         let ctx = ui.ctx();
         // Square against the edges it comes from.
@@ -296,7 +304,7 @@ impl TitleBar {
         let mut menus = None;
         let edge = self.bar.with_max_x(self.bar.min.x);
         // egui would check the closing click as the drawer shows, before its menus, and close it
-        // whatever's open in them; `end` does that instead.
+        // even with a menu open in it. `end` does that check instead.
         let config = MenuConfig::new()
             .close_behavior(PopupCloseBehavior::CloseOnClick)
             .style(crate::menu_style);
@@ -324,8 +332,8 @@ impl TitleBar {
         menus
     }
 
-    /// Adds menu `name` (`add_contents`) to the drawer, opening beside it as a submenu does. A
-    /// repeated name doesn't show.
+    /// Adds menu `name` (`add_contents`) to the drawer. It opens beside the drawer, like a submenu.
+    /// A repeated name doesn't show.
     pub(crate) fn menu(&mut self, name: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
         if self.shown.iter().any(|shown| shown == name) {
             return;
@@ -338,8 +346,8 @@ impl TitleBar {
     }
 
     /// Shows the settings while open, below `gear`, over the dock. They close on the gear,
-    /// Escape and a click outside, but not while a popup shows, such as a dropdown's list in them:
-    /// that click closes it alone.
+    /// Escape and a click outside. They don't close while a popup shows, such as a dropdown's list
+    /// in them: that click closes only the popup.
     fn show_settings(&mut self, ui: &egui::Ui, gear: Rect) -> Option<egui::Ui> {
         let height = self.settings_height;
         let close = if self.popup_shown {
@@ -362,8 +370,8 @@ impl TitleBar {
         settings
     }
 
-    /// Adds a group to the open settings, parted by a line. Nothing under [`Chrome::Os`], which
-    /// has no gear.
+    /// Adds a group to the open settings, parted by a line. Does nothing under [`Chrome::Os`],
+    /// which has no gear.
     pub(crate) fn settings(&mut self, add_contents: impl FnOnce(&mut egui::Ui)) {
         let Some(settings) = &mut self.settings else {
             return;
@@ -375,7 +383,7 @@ impl TitleBar {
         add_contents(settings);
     }
 
-    /// Adds to the controls at the bar's middle, in place of the title; returns `add_contents`'s
+    /// Adds to the controls at the bar's middle, in place of the title. Returns `add_contents`'s
     /// result, or `None` while the bar doesn't show.
     pub(crate) fn controls<R>(
         &mut self,
@@ -385,10 +393,11 @@ impl TitleBar {
         self.middle.as_mut().map(add_contents)
     }
 
-    /// Ends the pass: draws the title (unless controls take the middle), the panel toggles
-    /// (`sidebars` says per side: `None` if nothing is docked there, else whether it shows) and,
-    /// where the UI draws the frame, the window's buttons and edges. Returns the side whose
-    /// toggle was clicked.
+    /// Ends the pass: draws the title, the panel toggles and, where the UI draws the frame, the
+    /// window's buttons and edges.
+    ///
+    /// The title doesn't show when controls take the middle. `sidebars` says per side: `None` if
+    /// nothing is docked there, else whether it shows. Returns the side whose toggle was clicked.
     pub(crate) fn end(&mut self, sidebars: impl Fn(Sidebar) -> Option<bool>) -> Option<Sidebar> {
         self.caption = None;
         // Dropped within the pass: a Ui's drop records its rect in egui.
@@ -413,7 +422,7 @@ impl TitleBar {
                 ctx.request_discard("the menus' drawer changed size");
             }
             // Closed by a chosen item, or by a click pressed while open with none of its menus
-            // open: an open menu takes the click, as egui's menus do.
+            // open. An open menu takes the click, like egui's menus.
             let clicked = self.pressed && ctx.input(|i| i.pointer.any_click());
             let menu_open = !MenuState::is_deepest_open_sub_menu(&ctx, drawer_id());
             if drawer.should_close() || (clicked && !menu_open) {
@@ -467,7 +476,7 @@ impl TitleBar {
         }
 
         // The bar left of the menu button (the traffic lights' place on macOS) and the free
-        // space stand for the OS's title bar, covering no button or control. In Windows' frame
+        // space stand for the OS's title bar. They cover no button or control. In Windows' frame
         // they're the OS's own, and egui sees the pointer over them only while it takes the whole
         // bar.
         let drag = match controls {
@@ -513,7 +522,7 @@ impl TitleBar {
             }
         }
 
-        // Right of the gear; the window's buttons stay rightmost, as the OS's do.
+        // Right of the gear. The window's buttons stay rightmost, like the OS's.
         let mut toggled = None;
         let all = [Sidebar::Left, Sidebar::Bottom, Sidebar::Right];
         for (i, sidebar) in all.into_iter().enumerate() {
@@ -574,8 +583,8 @@ impl TitleBar {
         toggled
     }
 
-    /// The bar's OS-owned parts last pass: none unless the frame is Windows' own, or while egui
-    /// shows something over the bar.
+    /// The bar's OS-owned parts last pass. None unless the frame is Windows' own, and none while
+    /// egui shows something over the bar.
     #[cfg_attr(
         not(target_os = "windows"),
         allow(dead_code, reason = "only Windows' frame asks")
@@ -584,7 +593,8 @@ impl TitleBar {
         self.caption
     }
 
-    /// The maximize button's look from the next pass, as the OS says when it hit-tests it.
+    /// The maximize button's look from the next pass, as the OS reports it when it hit-tests the
+    /// button.
     #[cfg_attr(
         not(target_os = "windows"),
         allow(dead_code, reason = "only Windows' frame says")
@@ -599,8 +609,8 @@ impl TitleBar {
     }
 }
 
-/// Whether egui shows something over `bar` (a window) or has a menu open that a click on the bar
-/// should close: then the UI takes the whole bar, none to the OS.
+/// Whether egui shows something over `bar` (a window), or has a menu open that a click on the bar
+/// should close. Then the UI takes the whole bar, leaving none to the OS.
 fn covered(ctx: &Context, bar: Rect) -> bool {
     ctx.any_popup_open()
         || ctx.memory(|memory| {
@@ -613,8 +623,8 @@ fn covered(ctx: &Context, bar: Rect) -> bool {
         })
 }
 
-/// Has the window's edges resize it, as Areas above everything, so a press there reaches neither
-/// the game nor egui's widgets. None while maximized or fullscreen.
+/// Has the window's edges resize it. The edges are Areas above everything, so a press there
+/// reaches neither the game nor egui's widgets. None while maximized or fullscreen.
 pub(crate) fn edges(ctx: &Context) {
     let (window, maximized, fullscreen) = ctx.input(|i| {
         let info = i.viewport();
@@ -703,7 +713,7 @@ pub(crate) enum Look {
     Pressed,
 }
 
-/// A title-bar button over `rect`, lit under the pointer: red for Close, as on Windows. Where the
+/// A title-bar button over `rect`, lit under the pointer: red for Close, like on Windows. Where the
 /// OS hit-tests it, egui sees no pointer, and `os` is the look the OS reports.
 pub(crate) fn button(ui: &egui::Ui, rect: Rect, icon: Icon, os: Look) -> Response {
     let response = ui.interact(
@@ -828,8 +838,8 @@ impl Tool {
     }
 }
 
-/// Draws `tool` over `rect`, the bar's full height, lit under the pointer or while `lit`; off
-/// unless `enabled`.
+/// Draws `tool` over `rect`, the bar's full height. It's lit under the pointer or while `lit`, and
+/// off unless `enabled`.
 fn tool(ui: &mut egui::Ui, rect: Rect, tool: Tool, lit: bool, enabled: bool) -> Response {
     let icon = Atom::paint(Vec2::splat(ICON), move |ui, args| {
         tool.paint(ui.painter(), args.rect, args.fallback_text_color);
@@ -1067,8 +1077,8 @@ mod tests {
             Run::new(Chrome::AroundTrafficLights).top,
             BAR_AROUND_TRAFFIC_LIGHTS
         );
-        // Under the OS's frame it's a bar of its own from the frame after a menu or control
-        // first shows; with neither there's none.
+        // Under the OS's frame, it's a bar of its own from the frame after a menu or control
+        // first shows. With neither, there's none.
         assert_eq!(Run::new(Chrome::Os).top, BAR);
         let mut run = Run::with_menus(Chrome::Os, &[]);
         assert_eq!(run.top, 0.0);
@@ -1118,7 +1128,7 @@ mod tests {
     }
 
     /// Controls show centered in place of the title. The free space either side is the OS's
-    /// caption in Windows' frame; elsewhere a drag on the controls doesn't move the window.
+    /// caption in Windows' frame. Elsewhere, a drag on the controls doesn't move the window.
     #[test]
     fn controls_take_the_middle_of_the_bar_in_place_of_the_title() {
         let mut run = Run::new(Chrome::InWindowsFrame);
@@ -1140,8 +1150,8 @@ mod tests {
         assert_eq!(run.drag(at, at + vec2(30.0, 20.0)), []);
     }
 
-    /// The toggles sit left of the window's buttons (at the bar's end around the traffic lights);
-    /// a click says which side, while panels are docked there. None under the OS's frame.
+    /// The toggles sit left of the window's buttons, or at the bar's end around the traffic lights.
+    /// A click says which side, while panels are docked there. None under the OS's frame.
     #[test]
     fn the_sidebars_buttons_say_which_was_clicked() {
         let left_of_buttons = SCREEN.x - 3.0 * BUTTON;
@@ -1176,7 +1186,7 @@ mod tests {
     }
 
     /// The gear, left of the toggles, opens the settings below it, groups stacked. A click inside
-    /// leaves them open; the gear, a click outside and Escape close them. No gear under the OS's
+    /// leaves them open. The gear, a click outside and Escape close them. No gear under the OS's
     /// frame.
     #[test]
     fn the_gear_opens_the_settings_below_it() {
@@ -1220,7 +1230,7 @@ mod tests {
     fn dragging_the_free_space_moves_the_window_and_dragging_a_button_doesnt() {
         let mut run = Run::new(Chrome::Drawn);
         run.info.outer_rect = Some(Rect::from_min_size(pos2(100.0, 50.0), SCREEN));
-        // egui starts the drag a step in, (7.5, 5) points from the press; the window catches up
+        // egui starts the drag a step in, (7.5, 5) points from the press. The window catches up
         // there before the OS moves it.
         let (from, to) = (FREE, FREE + vec2(30.0, 20.0));
         let catch_up = ViewportCommand::OuterPosition(pos2(107.5, 55.0));

@@ -1,10 +1,13 @@
-//! Skinning: a compute pass before the frame draws (`shaders/skin.slang`). It moves the vertices of
-//! each skinned mesh in [`Draws::skin`] by its joints' matrices into the frame's own buffer, where
-//! the mesh's draws read them instead. Each mesh moves into its own part, header copied first, so
-//! draws read it as any mesh's buffer; each separately posed instance is a mesh of its own.
+//! Skinning: a compute pass before the frame draws (`shaders/skin.slang`).
 //!
-//! A skinned mesh has no meshlets, whose bounds its joints would leave behind, so it draws by its
-//! indices, outside the visibility buffer. Its motion is its instance's alone, not its joints'.
+//! It moves the vertices of each skinned mesh in [`Draws::skin`] by its joints' matrices into the
+//! frame's own buffer. The mesh's draws read them there instead. Each mesh moves into its own part,
+//! with its header copied first, so draws read it like any mesh's buffer. Each separately posed
+//! instance is a mesh of its own.
+//!
+//! A skinned mesh has no meshlets, because its joints would leave their bounds behind. So it draws
+//! by its indices, outside the visibility buffer. Its motion is only its instance's, not its
+//! joints'.
 
 use std::sync::Arc;
 
@@ -25,7 +28,7 @@ const GROUP: u32 = 64;
 /// dispatches.
 const MOST_GROUPS: u32 = 65_535;
 
-/// Vertices' room a mesh's header takes: `HEADER_VERTICES` in src/packed.rs.
+/// How many vertices' room a mesh's header takes: `HEADER_VERTICES` in src/packed.rs.
 const HEADER_VERTICES: u64 = 2;
 
 /// Each mesh's part of the buffer starts at a multiple of this many bytes.
@@ -44,8 +47,8 @@ struct SkinPush {
     unused: u32,
 }
 
-/// A mesh the frame moves: its handle, buffer, vertex count, joints' place among the frame's, and
-/// its part's start in the frame's buffer.
+/// A mesh the frame moves: its handle, buffer, vertex count, its joints' place among the frame's,
+/// and its part's start in the frame's buffer.
 struct Planned {
     mesh: u32,
     source: u64,
@@ -74,8 +77,9 @@ impl Skinning {
         })
     }
 
-    /// Declares in `graph`, on the graphics queue before the passes that draw, the buffer and pass
-    /// that move `draws`' skins of `meshes`' skinned, drawable meshes, in order, if any.
+    /// Declares in `graph` the buffer and pass that move `draws`' skins of `meshes`' skinned,
+    /// drawable meshes, in order, if any. The pass runs on the graphics queue before the passes
+    /// that draw.
     pub(crate) fn plan(
         &mut self,
         graph: &mut Graph,
@@ -109,8 +113,9 @@ impl Skinning {
     }
 
     /// Records `plan`'s pass as the frame's next, moving each planned mesh by its joints' matrices
-    /// in `draws`, and has `meshes`' draws read each where it moved. Without a plan, they read
-    /// their own.
+    /// in `draws`.
+    ///
+    /// `meshes`' draws then read each mesh where it moved. Without a plan, they read their own.
     pub(crate) fn record(
         &self,
         frame: &mut Frame<'_>,

@@ -1,8 +1,11 @@
 //! The reader: one typed `ron` parse of a scene's text, driven by seeds from reflection's
-//! descriptions, never `ron`'s own values, which can't tell a struct from a map or an `f32` from an
+//! descriptions.
+//!
+//! It never uses `ron`'s own values, which can't tell a struct from a map or an `f32` from an
 //! `f64`. It checks everything a load could refuse before anything changes, and builds each
-//! component as it ends. To locate a refusal, the parse numbers each key and value it enters, then
-//! parses again and stops as it enters the refused one, with `ron`'s cursor at its first character.
+//! component as it ends. To locate a refusal, the parse numbers each key and value it enters. It
+//! then parses again and stops as it enters the refused one, with `ron`'s cursor at its first
+//! character.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -35,12 +38,12 @@ pub(super) struct Loaded {
     /// Components as the text gives them, until the parse builds them into `row`.
     given: Vec<Given>,
     pub(super) row: Row,
-    /// Its parent's index among the scene's entities, and the item its `Parent` is (for an
-    /// instance's entity placed by its prefab: its root's `PrefabRoot` item).
+    /// Its parent's index among the scene's entities, and the item its `Parent` is. For an
+    /// instance's entity placed by its prefab, that item is its root's `PrefabRoot` item.
     pub(super) parent: Option<(usize, u32)>,
     /// For an entity an instance's prefab gives: the index of the instance's root (or of the inner
-    /// instance's root whose prefab gives it), and its ID in that prefab, which mixes from that
-    /// root's. `None` for the text's own.
+    /// instance's root whose prefab gives it), and its ID in that prefab. That ID mixes from that
+    /// root's. `None` for the text's own entities.
     pub(super) spawned: Option<(usize, EntityId)>,
     /// The item its key is, once read.
     key: Option<u32>,
@@ -48,7 +51,7 @@ pub(super) struct Loaded {
     first: u32,
 }
 
-/// A component as the text gives it: type, value item and value. Built once the parse knows
+/// A component as the text gives it: type, value item and value. It's built once the parse knows
 /// whether its entity is an instance's.
 struct Given {
     component: ComponentId,
@@ -56,18 +59,22 @@ struct Given {
     value: Partial,
 }
 
-/// A component's value as the text gives it: a struct of named fields, whose missing fields come
-/// from the prefab for an instance's entity; or another type's value, whole.
+/// A component's value as the text gives it.
+///
+/// It's either a struct of named fields or another type's value, whole. For an instance's entity,
+/// the struct's missing fields come from the prefab.
 enum Partial {
     Fields(Vec<Option<Value>>),
     Whole(Value),
 }
 
 /// The scene `text`'s entities in the order it first names them, then the instances' entities it
-/// leaves out, with the handles they take in that order. With `prefab`, the text is a prefab's:
-/// its IDs are its own and it has one root. An instance's entities are its prefab's (`expanding`
-/// makes the templates) under IDs mixed from its root's; a field the text leaves out takes the
-/// prefab's ([`PrefabRoot`]).
+/// leaves out.
+///
+/// The entities take handles in that order. With `prefab`, the text is a prefab's: its IDs are its
+/// own and it has one root. An instance's entities are its prefab's (`expanding` makes the
+/// templates), under IDs mixed from its root's. A field the text leaves out takes the prefab's
+/// ([`PrefabRoot`]).
 pub(super) fn parse(
     world: &World,
     text: &str,
@@ -85,12 +92,14 @@ pub(super) fn parse(
     resolve(world, text, load, expanding)
 }
 
-/// The textures, models, fonts and prefabs scene `text` names that none loaded has, each once, in
-/// first-named order: [`parse`] into `world`, reading on past them. Then those the loaded prefabs
-/// it names name, through the prefabs they name in turn.
+/// The textures, models, fonts and prefabs scene `text` names that no loaded one has.
 ///
-/// Fails like the parse, except for those. A loaded prefab's text that doesn't parse is the
-/// parse's to refuse.
+/// Each comes once, in first-named order. They come from [`parse`] into `world`, reading on past
+/// them. Then come those that the loaded prefabs it names name, through the prefabs they name in
+/// turn.
+///
+/// Fails like the parse, except for those. A loaded prefab's text that doesn't parse is for the
+/// parse to refuse.
 pub(super) fn assets(world: &World, text: &str) -> Result<Vec<Asset<String>>> {
     let mut load = Load::new(world, false, None, true);
     let mut reading = deserializer(text)?;
@@ -172,7 +181,7 @@ fn resolve(
         }
         roots.push((i, of, link.item));
     }
-    // Each instance's template and entity IDs; and each entity an instance gives, by ID, with the
+    // Each instance's template and entity IDs. Also each entity an instance gives, by ID, with the
     // instance and its place in the template.
     let mut instances = Vec::with_capacity(roots.len());
     let mut claims: HashMap<EntityId, (usize, usize)> = HashMap::new();
@@ -255,8 +264,8 @@ fn resolve(
             });
         }
     }
-    // Each template entity's handle in it, mapped to the instance's handle: the retarget for its
-    // references.
+    // Each template entity's handle in it, mapped to the instance's handle. This map retargets the
+    // entity's references.
     let handles: Vec<HashMap<Entity, Entity>> = (instances.iter())
         .map(|(template, ids)| {
             let parts = template.parts.iter().zip(ids);
@@ -291,7 +300,7 @@ fn resolve(
                 *entity = handles.get(entity).copied().unwrap_or(Entity::DEAD);
             });
         };
-        // A root's transform is its own, which takes nothing of its prefab's.
+        // A root's transform is its own and takes nothing of its prefab's.
         let rooted =
             |component| base.is_some_and(|(_, at)| at == 0) && Some(component) == transform;
         for given in given {
@@ -382,8 +391,10 @@ fn resolve(
     Ok(entities)
 }
 
-/// The entity IDs of scene `text`, read from its syntax alone without the world's types, so a text
-/// naming a component type or field the world no longer has still says which entities it holds.
+/// The entity IDs of scene `text`, read from its syntax only, without the world's types.
+///
+/// So a text naming a component type or field the world no longer has still says which entities
+/// it holds.
 ///
 /// Fails with `scene.syntax` for text that isn't a scene's RON or enables RON's extensions, and
 /// `ecs.bad_id` for a key that isn't an ID.
@@ -409,9 +420,9 @@ pub(super) fn ids(text: &str) -> Result<Vec<EntityId>> {
 
 /// The folders scene `text`'s worlds keep their cells' files in, from the asset root.
 ///
-/// They're in ID order, read from its syntax alone, for a tool to list those files as a world's
-/// cells, not as scenes. A [`Cells`](crate::Cells) a prefab gives, or one without its folder,
-/// gives none.
+/// They're in ID order, read from its syntax only. A tool uses them to list those files as a
+/// world's cells, not as scenes. A [`Cells`](crate::Cells) a prefab gives, or one without its
+/// folder, gives none.
 ///
 /// Fails with `scene.syntax` for text that isn't a scene's RON or enables RON's extensions.
 #[cfg(feature = "dev")]
@@ -435,7 +446,7 @@ pub fn cells_folders(text: &str) -> Result<Vec<String>> {
         #[serde(default, deserialize_with = "given")]
         folder: Option<String>,
     }
-    /// A value written bare, as scenes write them, which `ron` reads as an `Option` only in
+    /// A value written bare, like scenes write values. `ron` reads it as an `Option` only in
     /// `Some(...)`.
     fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         value: D,
@@ -464,7 +475,7 @@ fn cycle(entities: &[Loaded]) -> Option<u32> {
     let mut state = vec![NEW; entities.len()];
     let up = |at: usize| entities[at].parent.map(|(up, _)| up);
     for start in 0..entities.len() {
-        // Up from each to a root or an entity walked before; reaching one walked on this walk is
+        // Up from each to a root or an entity walked before. Reaching one walked on this walk is
         // a cycle.
         let mut at = Some(start);
         while let Some(i) = at.filter(|&i| state[i] == NEW) {
@@ -483,16 +494,16 @@ fn cycle(entities: &[Loaded]) -> Option<u32> {
     None
 }
 
-/// A deserializer of `text` that refuses `ron`'s extensions: they change its grammar.
+/// A deserializer of `text` that refuses `ron`'s extensions, because they change its grammar.
 fn deserializer(text: &str) -> Result<ron::Deserializer<'_>> {
     // Each level of a value takes `ron` at most 4 levels of its recursion.
     let options = Options::default().with_recursion_limit(4 * MAX_DEPTH as usize + 16);
     let deserializer =
         ron::Deserializer::from_str_with_options(text, &options).map_err(|e| syntax(&e))?;
     if deserializer.extensions() != Extensions::empty() {
-        // The enabling attribute begins at the last `#` before the value `ron` reads the text up
-        // to with none enabled: the text up to a `#` inside it doesn't read, and up to one after it
-        // reads with one enabled.
+        // The enabling attribute begins at the last `#` before the value, up to which `ron` reads
+        // the text with none enabled. The text up to a `#` inside the attribute doesn't read. The
+        // text up to a `#` after it reads with one enabled.
         let attributes = &text[..text.len() - deserializer.remainder().len()];
         let none_before = |&at: &usize| {
             ron::Deserializer::from_str(&text[..at]).is_ok_and(|d| d.extensions().is_empty())
@@ -530,8 +541,10 @@ fn syntax(error: &SpannedError) -> Error {
     )
 }
 
-/// `refusal` at item `item`, with its location: parses again (past missing assets if `collect`)
-/// to the item and carries the refusal out from there, gathering entity, component and path.
+/// `refusal` at item `item`, with its location.
+///
+/// It parses again (past missing assets if `collect`) to the item. It carries the refusal out from
+/// there, gathering entity, component and path.
 fn locate(
     world: &World,
     text: &str,
@@ -564,7 +577,7 @@ struct Load<'w> {
     by_id: HashMap<EntityId, usize>,
     /// The entity the last reference named: what a `Parent` names.
     referenced: usize,
-    /// Keys and values entered so far; numbers each.
+    /// The count of keys and values entered so far, which numbers each.
     items: u32,
     /// The item of the map of entities.
     map: u32,
@@ -574,9 +587,9 @@ struct Load<'w> {
     /// `carried`.
     stop: Option<(u32, Error)>,
     carried: Option<Error>,
-    /// Assets named that none loaded has: [`assets`] collects them instead of refusing.
+    /// Assets named that no loaded one has. [`assets`] collects them instead of refusing.
     missing: Option<Vec<Asset<String>>>,
-    /// The loaded prefabs named, each once, whose names [`assets`] gathers too.
+    /// The loaded prefabs named, each once. [`assets`] gathers their names too.
     prefabs: Vec<Prefab>,
 }
 
@@ -600,7 +613,7 @@ impl<'w> Load<'w> {
         }
     }
 
-    /// Enters the next item and returns its number; stops at the refusal's item when locating.
+    /// Enters the next item and returns its number. When locating, it stops at the refusal's item.
     fn enter<E: de::Error>(&mut self) -> Result<u32, E> {
         self.items += 1;
         if self
@@ -627,7 +640,7 @@ impl<'w> Load<'w> {
         }
     }
 
-    /// The index of entity `id`, named at `item`; the first naming adds it with the next handle.
+    /// The index of entity `id`, named at `item`. The first naming adds it with the next handle.
     fn named(&mut self, id: EntityId, item: u32) -> usize {
         if let Some(&index) = self.by_id.get(&id) {
             return index;
@@ -675,8 +688,9 @@ impl<'w> Load<'w> {
     }
 }
 
-/// A closure for the error a part's refusal stops the parse with: records that the refusal is in
-/// part `$step`, such as a field name or `[2]`.
+/// A closure for the error a part's refusal stops the parse with.
+///
+/// It records that the refusal is in part `$step`, such as a field name or `[2]`.
 macro_rules! within {
     ($load:expr, $step:expr) => {
         |_| $load.wrap(|refusal| reflect::within(refusal, $step))
@@ -698,7 +712,7 @@ impl<T, F: FnOnce(&str) -> T> Visitor<'_> for Text<F> {
     }
 }
 
-/// What a tuple is given past its parts: refused on entry with the error `.1` makes.
+/// What a tuple is given past its parts. It's refused on entry with the error `.1` makes.
 struct Extra<'a, 'w, F>(&'a mut Load<'w>, F);
 
 impl<'de, F: FnOnce() -> Error> DeserializeSeed<'de> for Extra<'_, '_, F> {
@@ -795,7 +809,7 @@ impl<'de> DeserializeSeed<'de> for EntityMap<'_, '_> {
 impl<'de> Visitor<'de> for EntityMap<'_, '_> {
     type Value = ();
 
-    /// Not starting `struct `, which `ron` takes for a flattened struct's.
+    /// It doesn't start with `struct `, because `ron` takes that for a flattened struct's.
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a map of entities by ID")
     }
@@ -935,8 +949,10 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
     }
 }
 
-/// A component's value with its item: a struct of named fields field by field (the parse fills in
-/// and builds it once it knows whether its entity is an instance's); another type's, whole.
+/// A component's value with its item.
+///
+/// A struct of named fields is read field by field. The parse fills it in and builds it once it
+/// knows whether its entity is an instance's. Another type's value is read whole.
 struct Top<'a, 'w> {
     load: &'a mut Load<'w>,
     component: ComponentId,
@@ -955,7 +971,7 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
                 tuple: false,
             } = &self.load.types.info(index).shape
         {
-            // As `Read` enters it, a level deep.
+            // Entered like `Read` enters it, a level deep.
             self.load.enter()?;
             let fields = Fields {
                 load: &mut *self.load,
@@ -972,7 +988,7 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
             depth: 1,
         };
         let value = read.deserialize(deserializer)?;
-        // Built as read: a whole value takes none of a prefab's fields, so a value its type
+        // Built as it's read. A whole value takes none of a prefab's fields, so a value its type
         // refuses is refused where it's read.
         let mut column = world.components.new_column(self.component);
         let built = column.push_value(&value);
@@ -985,7 +1001,7 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
 ///
 /// # Panics
 ///
-/// If it isn't one.
+/// - `component` isn't a struct type.
 fn named_fields(world: &World, component: ComponentId) -> &[Field] {
     let Type::Named(index) = world.components.ty(component) else {
         unreachable!("a struct's fields are given for a struct");
@@ -996,7 +1012,7 @@ fn named_fields(world: &World, component: ComponentId) -> &[Field] {
     }
 }
 
-/// A value of type `ty`, a field's of hints `meta`, `depth` levels deep.
+/// A value of type `ty`, `depth` levels deep, with the hints `meta` of its field.
 struct Read<'a, 'w> {
     load: &'a mut Load<'w>,
     ty: &'a Type,
@@ -1140,9 +1156,12 @@ fn saved<'f>(types: &Types, fields: &'f [Field]) -> impl Iterator<Item = (usize,
     saved.filter(move |(_, field)| !field.ty.is_opaque(types))
 }
 
-/// The fields `given` of `fields` in description order, for a struct or variant at `item`: saved
-/// fields from the scene, opaque ones as [`Value::Opaque`], any other the scene leaves out (as
-/// one saved before its type had the field) at its default.
+/// The fields `given` of `fields` in description order, for a struct or variant at `item`.
+///
+/// - Saved fields come from the scene.
+/// - Opaque ones are [`Value::Opaque`].
+/// - Any other the scene leaves out takes its default, such as in a scene saved before its type
+///   had the field.
 fn assemble<E: de::Error>(
     load: &mut Load<'_>,
     item: u32,
@@ -1362,7 +1381,7 @@ impl<'de> Visitor<'de> for Vector<'_, '_> {
             Type::DVec3 => "a DVec3",
             _ => "a quaternion",
         };
-        // Each read as the f32 or f64 it is, so that an f32's text rounds once.
+        // Each is read as the f32 or f64 it is, so that an f32's text rounds once.
         let wide = *self.ty == Type::DVec3;
         let mut xs = [0.0; 4];
         for (i, x) in xs[..len].iter_mut().enumerate() {
@@ -1491,7 +1510,7 @@ impl<'de> Visitor<'de> for List<'_, '_> {
     }
 }
 
-/// Named fields: each given value at its place among `fields`; [`assemble`] fills in the rest.
+/// Named fields: each given value at its place among `fields`. [`assemble`] fills in the rest.
 struct Fields<'a, 'w> {
     load: &'a mut Load<'w>,
     fields: &'a [Field],
@@ -1605,7 +1624,7 @@ impl<'de> Visitor<'de> for Parts<'_, '_> {
                 .inspect_err(within!(self.load, &field.name))?
             {
                 Some(value) => given[i] = Some(value),
-                // Those left out take their defaults, as a struct's fields do.
+                // Those left out take their defaults, like a struct's fields.
                 None => return assemble(self.load, self.item, self.fields, given),
             }
         }

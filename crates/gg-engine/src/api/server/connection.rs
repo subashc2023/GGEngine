@@ -26,11 +26,14 @@ const UNNAMED: &str = "api";
 /// How long a connection has to deliver its whole `hello` before it's dropped.
 pub(super) const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The most connections saying hello at once; more are refused. Any local process may open
-/// connections that never say it, each holding a thread until dropped.
+/// The most connections saying hello at once. More are refused.
+///
+/// Any local process may open connections that never say hello. Each such connection holds a
+/// thread until dropped.
 pub(super) const MOST_SAYING_HELLO: usize = 8;
 
-/// The longest, in milliseconds, a `logs` waits for an event or a `debug` for a script to stop.
+/// The longest, in milliseconds, a `logs` waits for an event or a `debug` waits for a script to
+/// stop.
 const MOST_WAIT_MS: u64 = 10_000;
 
 /// The levels of `tracing`, in the order [`gg_api::LEVELS`] names them.
@@ -42,18 +45,19 @@ const LEVELS: [Level; 5] = [
     Level::TRACE,
 ];
 
-/// Where a request's answer goes: the connection's writer, which drops it once the connection is
-/// gone.
+/// Where a request's answer goes: the connection's writer. The writer drops the answer once the
+/// connection is gone.
 pub(super) struct Reply {
     pub(super) id: u64,
     pub(super) to: Sender<Answer>,
     pub(super) flight: Flight,
-    /// The request's key and the answers kept by key, which the answer goes into, for the
-    /// requests with that key waiting and to come ([`Keyed`]).
+    /// The request's key and the answers kept by key ([`Keyed`]).
+    ///
+    /// The answer goes into the kept answers, for the requests with that key waiting and to come.
     pub(super) keyed: Option<(Arc<Mutex<Keyed>>, String)>,
 }
 
-/// An answer line; its [`Flight`] is given up once the line is written.
+/// An answer line. Its [`Flight`] is given up once the line is written.
 pub(super) type Answer = (String, Flight);
 
 impl Reply {
@@ -77,8 +81,9 @@ impl Reply {
         ));
     }
 
-    /// Told once the answer is written, or can't be (connection gone), so a run that ends after
-    /// answering ends after the client has it.
+    /// A receiver told once the answer is written, or can't be (connection gone).
+    ///
+    /// So a run that ends after answering ends after the client has the answer.
     pub(super) fn landing(&mut self) -> Receiver<()> {
         let (landed, landing) = mpsc::channel();
         self.flight.1 = Some(landed);
@@ -86,10 +91,12 @@ impl Reply {
     }
 }
 
-/// The answers to the last [`gg_api::KEPT_KEYS`] requests given a key ([`Request::key`]), by method
-/// and key, from any connection, and the requests under way with theirs waiting for them. A
-/// request of a method and key kept is answered as the first was, and not done again. Only those
-/// answered are dropped, the oldest first.
+/// The answers to the last [`gg_api::KEPT_KEYS`] requests given a key ([`Request::key`]).
+///
+/// Answers are kept by method and key, from any connection. The requests under way are kept too,
+/// with the requests of the same method and key waiting for them. A request of a method and key
+/// kept is answered like the first was, and not done again. Only answered entries are dropped,
+/// the oldest first.
 #[derive(Default)]
 pub(super) struct Keyed {
     answers: HashMap<String, Keeping>,
@@ -103,10 +110,12 @@ enum Keeping {
 }
 
 impl Keyed {
-    /// Takes `reply`, to a request of `method` with `key`: answers it as the first such request
-    /// was, or holds it until that one is answered, and returns `None`; or for a pair not kept,
-    /// keeps it and returns the reply, whose answer goes in. A request sent `again` for a pair not
-    /// kept fails with `api.forgotten`.
+    /// Takes `reply`, to a request of `method` with `key`.
+    ///
+    /// - For a pair kept, it answers `reply` like the first such request was answered, or holds
+    ///   it until that one is answered. It returns `None`.
+    /// - For a pair not kept, it keeps the pair and returns the reply. The reply's answer goes in.
+    /// - A request sent `again` for a pair not kept fails with `api.forgotten`.
     pub(super) fn take(
         this: &Arc<Mutex<Self>>,
         method: &str,
@@ -161,7 +170,7 @@ impl Keyed {
         }
     }
 
-    /// Keeps `answer` as `key`'s, if kept, returning the replies waiting for it.
+    /// Keeps `answer` as `key`'s answer, if `key` is kept. Returns the replies waiting for it.
     fn answered(&mut self, key: &str, answer: &Result<String, Failure>) -> Vec<Reply> {
         match self.answers.get_mut(key) {
             Some(keeping) => match mem::replace(keeping, Keeping::Answered(answer.clone())) {
@@ -174,8 +183,10 @@ impl Keyed {
 }
 
 /// Serves each connection on `listener` on its own threads ([`connection`]) until the process
-/// ends. While [`MOST_SAYING_HELLO`] are saying hello, closes new ones, warning
-/// `api.too_many_hellos` once until one is served again.
+/// ends.
+///
+/// While [`MOST_SAYING_HELLO`] connections are saying hello, it closes new ones. It warns
+/// `api.too_many_hellos` once, until a connection is served again.
 pub(super) fn accept(
     listener: &TcpListener,
     token: &str,
@@ -251,8 +262,10 @@ impl InFlight {
     }
 }
 
-/// A request's place in flight, given up on drop (answer written, or unanswered because the
-/// connection is gone). Then it tells [`Reply::landing`]'s receiver.
+/// A request's place in flight, given up on drop.
+///
+/// It drops once the answer is written, or unanswered because the connection is gone. Then it
+/// tells [`Reply::landing`]'s receiver.
 pub(super) struct Flight(Arc<InFlight>, Option<Sender<()>>);
 
 impl Drop for Flight {
@@ -265,17 +278,17 @@ impl Drop for Flight {
     }
 }
 
-/// Serves connection `stream`, which holds `place` among those saying hello until it has.
+/// Serves connection `stream`, which holds `place` among those saying hello until it has said it.
 ///
-/// - The first request must be `hello` with `token` ([`hello`], within [`HELLO_TIMEOUT`]); it's
+/// - The first request must be `hello` with `token` ([`hello`], within [`HELLO_TIMEOUT`]). It's
 ///   answered with `welcome`.
-/// - `ping`, `logs`, `note` and `debug` are answered here; the rest go to the main loop through
+/// - `ping`, `logs`, `note` and `debug` are answered here. The rest go to the main loop through
 ///   `to_main`, waking it.
 /// - A thread started once the `hello` is granted writes the answers as they come.
 ///
-/// A request is read only while fewer than [`gg_api::MOST_IN_FLIGHT`] are in flight, so a client
-/// sending faster than it reads, or than the game answers, is held back, not buffered without
-/// bound. A line that isn't a request ends the connection.
+/// A request is read only while fewer than [`gg_api::MOST_IN_FLIGHT`] are in flight. So a client
+/// sending faster than it reads, or faster than the game answers, is held back, not buffered
+/// without bound. A line that isn't a request ends the connection.
 fn connection(
     stream: TcpStream,
     token: &str,
@@ -322,7 +335,7 @@ fn connection(
             flight,
             keyed: None,
         };
-        // A request with a key already taken is answered as that one was, not done again.
+        // A request with a key already taken is answered like that one was, not done again.
         let reply = match request.key.as_deref() {
             Some(key) => {
                 match Keyed::take(&shared.keyed, &request.method, key, request.again, reply) {
@@ -343,8 +356,8 @@ fn connection(
             continue;
         }
         if request.method == "ping" {
-            // A stopped script comes first: it holds the main thread even while the window's
-            // minimized, when it otherwise answers between frames.
+            // A stopped script comes first, because it holds the main thread even while the
+            // window's minimized. Otherwise the main thread answers between frames then.
             let stopped = shared.debugger.stopped().then_some("breakpoint");
             let waiting = || Waiting::now().map(Waiting::name);
             let loading = || super::super::loads().then_some("loading");
@@ -402,8 +415,10 @@ fn connection(
     }
 }
 
-/// The capabilities `call` needs: `read` or `write` of the type it names, else of the whole
-/// world; or its method's tool API capability, plus `files` for a path to write at.
+/// The capabilities `call` needs.
+///
+/// These are `read` or `write` of the type it names, else of the whole world. Or they are its
+/// method's tool API capability, plus `files` for a path to write at.
 pub(super) fn needs(call: &Call) -> Vec<Capability> {
     use Capability::{Files, Input, Patch, Play, Quit, Read, Scene, Snapshot, View, Write};
 
@@ -424,7 +439,7 @@ pub(super) fn needs(call: &Call) -> Vec<Capability> {
         | Call::Images => vec![View],
         Call::Project(Projecting::Point(_)) => vec![View],
         Call::Project(Projecting::Entity(_)) => vec![View, Read(None)],
-        // An aim reads where its entity is, as `project` does.
+        // An aim reads where its entity is, like `project` does.
         Call::Input(events, hold) => {
             let runs = (hold.iter()).flat_map(|hold| hold.runs.iter().flat_map(|(_, run)| run));
             let aims = (events.iter().chain(runs)).filter_map(|given| match given {
@@ -476,7 +491,7 @@ pub(super) fn needs(call: &Call) -> Vec<Capability> {
 
 /// Checks `grant` covers each of `needs` for a request of `method`.
 ///
-/// Fails with `api.ungranted`, naming the first it doesn't.
+/// Fails with `api.ungranted`, naming the first need `grant` doesn't cover.
 pub(super) fn granted(grant: &Grant, method: &str, needs: &[Capability]) -> Result<(), Failure> {
     match needs.iter().find(|need| !grant.has(need)) {
         None => Ok(()),
@@ -490,9 +505,11 @@ pub(super) fn granted(grant: &Grant, method: &str, needs: &[Capability]) -> Resu
     }
 }
 
-/// Whether `given` is `token`, in time independent of where they first differ, so refusal timing
-/// can't leak the token. Only a length mismatch returns early; the length, 32, is no secret.
-/// `black_box` keeps the compiler from ending the loop early, as far as std's best effort goes.
+/// Whether `given` is `token`, in time independent of where they first differ.
+///
+/// So refusal timing can't leak the token. Only a length mismatch returns early, and the length,
+/// 32, is no secret. `black_box` keeps the compiler from ending the loop early, as far as std's
+/// best effort goes.
 pub(super) fn same_token(given: &str, token: &str) -> bool {
     let (given, token) = (given.as_bytes(), token.as_bytes());
     given.len() == token.len()
@@ -501,8 +518,8 @@ pub(super) fn same_token(given: &str, token: &str) -> bool {
             == 0
 }
 
-/// Answers `logs` (see gg-api's docs) from `shared`'s events, on the connection's thread, which a
-/// wait holds.
+/// Answers `logs` (see gg-api's docs) from `shared`'s events, on the connection's thread. A wait
+/// holds that thread.
 ///
 /// Fails with `api.bad_params` for untaken parameters, an unknown `level`, or a wait over
 /// [`MOST_WAIT_MS`].
@@ -532,14 +549,15 @@ fn logs(params: &Value, shared: &Shared) -> Result<String, Failure> {
         let what = format!("waits at most {MOST_WAIT_MS} ms, not {wait_ms}");
         return Err(bad_params(method, what));
     }
-    // Another run's cursor numbers its own events, so all of this run's are new to it.
+    // Another run's cursor numbers that run's own events, so all of this run's events are new to
+    // it.
     let from = match (from, run) {
         (Some(_), Some(run)) if run != shared.run => Some(0),
         (from, _) => from,
     };
     let wait = Duration::from_millis(wait_ms);
     let read = (shared.events).read(from, last, min, wait, gg_api::MAX_LINE / 2);
-    // Each line is already a JSON object, as the log wrote it.
+    // Each line is already a JSON object, the way the log wrote it.
     let mut answer = format!(
         r#"{{"run":{},"next":{},"end":{},"missed":{},"events":["#,
         shared.run, read.next, read.end, read.missed
@@ -554,9 +572,11 @@ fn logs(params: &Value, shared: &Shared) -> Result<String, Failure> {
     Ok(answer)
 }
 
-/// Answers `note` (see gg-api's docs) by logging its event at its level with its code, message,
-/// `client`, and its fields as one JSON text field, `fields` (an event's fields are flat). Runs on
-/// the connection's thread, so a note comes through while frames pause.
+/// Answers `note` (see gg-api's docs) by logging its event.
+///
+/// The event has the note's level, code, message and `client`. The note's fields go in one JSON
+/// text field, `fields`, because an event's fields are flat. It runs on the connection's thread,
+/// so a note comes through while frames pause.
 ///
 /// Fails with `api.bad_params` for:
 ///
@@ -610,10 +630,12 @@ pub(super) fn note(params: &Value, client: &str) -> Result<String, Failure> {
     Ok("{}".to_owned())
 }
 
-/// Answers `debug` (see gg-api's docs) from `shared`'s debugger, on the connection's thread, so it
-/// answers while a stopped script holds the main thread; a wait holds it. Breakpoints and a pause
-/// wake the main loop, which places them, or steps to the pause, as a frame starts. Each `debug`
-/// keeps a stop waiting a while longer, as [`Debugger::heard`](crate::luau::Debugger::heard) says.
+/// Answers `debug` (see gg-api's docs) from `shared`'s debugger, on the connection's thread.
+///
+/// So it answers while a stopped script holds the main thread. A wait holds the connection's
+/// thread. Breakpoints and a pause wake the main loop. As a frame starts, the main loop places the
+/// breakpoints, or steps to the pause. Each `debug` keeps a stop waiting a while longer, as
+/// [`Debugger::heard`](crate::luau::Debugger::heard) says.
 ///
 /// Fails with:
 ///
@@ -665,7 +687,7 @@ fn debug(params: &Value, shared: &Shared) -> Result<String, Failure> {
 }
 
 /// Whether `code` has a stable code's shape: two or more dot-joined names of lowercase ASCII
-/// letters, digits and `_`, each starting with a letter, as `gg.patch_failed`.
+/// letters, digits and `_`, each starting with a letter, such as `gg.patch_failed`.
 fn is_code(code: &str) -> bool {
     let name = |name: &str| {
         name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -675,8 +697,10 @@ fn is_code(code: &str) -> bool {
 }
 
 /// The ID, client and grant of the `hello` read from `reader` by `deadline` ([`read_hello`]), if it
-/// gives `token`. Otherwise (not a `hello`, or a grant naming an unknown capability) answers the
-/// failure and returns `None`.
+/// gives `token`.
+///
+/// Otherwise it answers the failure and returns `None`. A failure is a request that isn't a
+/// `hello`, or a grant naming an unknown capability.
 fn hello(
     reader: &mut BufReader<TcpStream>,
     token: &str,
@@ -700,10 +724,11 @@ fn hello(
     match granted {
         Ok((client, grant)) => Some((hello.id, client.as_deref().unwrap_or(UNNAMED).into(), grant)),
         Err(failure) => {
-            // Written here: no writer thread exists until the `hello` is granted. The line is
-            // short (the hello's bound keeps it to tens of KiB even escaped), so loopback buffers
-            // take it without the client reading; the timeout covers buffers that don't, so a
-            // client that never reads can't keep its place among those saying hello.
+            // The failure is written here, because no writer thread exists until the `hello` is
+            // granted. The line is short: the hello's bound keeps it to tens of KiB even escaped.
+            // So loopback buffers take it without the client reading. The timeout covers buffers
+            // that don't, so a client that never reads can't keep its place among those saying
+            // hello.
             let line = gg_api::answer_line(hello.id, Err(&failure));
             let _ = reader.get_ref().set_write_timeout(Some(HELLO_TIMEOUT));
             let _ = reader.get_ref().write_all(line.as_bytes());
@@ -713,11 +738,12 @@ fn hello(
 }
 
 /// The `hello`: `reader`'s first line, at most [`gg_api::MAX_HELLO`] bytes (line break aside),
-/// whole by `deadline`. Each read waits only for the time left, so a byte-at-a-time client can't
-/// hold the connection longer.
+/// whole by `deadline`.
 ///
-/// `None` if it doesn't arrive so, the connection ends or breaks first, or it isn't a request. An
-/// overlong line is refused once seen to be, the rest unread.
+/// Each read waits only for the time left, so a byte-at-a-time client can't hold the connection
+/// longer. `None` if the line doesn't arrive so, the connection ends or breaks first, or the line
+/// isn't a request. An overlong line is refused once it's seen to be overlong, and the rest stays
+/// unread.
 pub(super) fn read_hello(reader: &mut BufReader<TcpStream>, deadline: Instant) -> Option<Request> {
     let mut line = Vec::new();
     loop {
@@ -755,13 +781,13 @@ pub(super) fn read_hello(reader: &mut BufReader<TcpStream>, deadline: Instant) -
     }
 }
 
-/// The next request; `None` once the connection ends or breaks, or at a non-request line.
+/// The next request. `None` once the connection ends or breaks, or at a non-request line.
 fn next_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
     let line = gg_api::read_line(reader).ok()??;
     request(line.as_bytes())
 }
 
-/// The request `line` is, which may end in a line break; `None` if it isn't one.
+/// The request `line` is. `None` if it isn't one. The line may end in a line break.
 fn request(line: &[u8]) -> Option<Request> {
     serde_json::from_slice(line)
         .inspect_err(|error| {
@@ -773,7 +799,7 @@ fn request(line: &[u8]) -> Option<Request> {
         .ok()
 }
 
-/// Writes `answers`' lines to `stream` until the connection breaks or no more come; each place in
+/// Writes `answers`' lines to `stream` until the connection breaks or no more come. Each place in
 /// flight goes once its line is written.
 fn write_answers(mut stream: TcpStream, answers: &Receiver<Answer>) {
     for (line, _flight) in answers {

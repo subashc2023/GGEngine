@@ -1,6 +1,8 @@
-//! Shading the game's view from its visibility buffer, where the opaque and masked model shaders'
-//! kept meshlets draw, a pixel at a time (`shaders/visibility.slang`); and first finding its
-//! normals there, for reflections.
+//! Shading the game's view from its visibility buffer, a pixel at a time
+//! (`shaders/visibility.slang`).
+//!
+//! The opaque and masked model shaders' kept meshlets draw into the visibility buffer. This module
+//! also first finds the view's normals there, for reflections.
 
 use bytemuck::NoUninit;
 use gg_core::Result;
@@ -55,8 +57,8 @@ pub(crate) struct Shaded {
     pub(crate) clear: [f32; 4],
     /// In pixels.
     pub(crate) size: [u32; 2],
-    /// Its visibility buffer, which the pass samples; its HDR colors and motion, which it
-    /// overwrites.
+    /// Its visibility buffer, which the pass samples. The next fields are its HDR colors and
+    /// motion, which the pass overwrites.
     pub(crate) visibility: ImageId,
     pub(crate) colors: ImageId,
     pub(crate) motion: ImageId,
@@ -80,18 +82,21 @@ pub(crate) struct Normals {
     pub(crate) clip_from_world: Mat4,
     /// In pixels.
     pub(crate) size: [u32; 2],
-    /// Its visibility buffer, which the pass samples; its normals, which it overwrites.
+    /// Its visibility buffer, which the pass samples. The next field is its normals, which the pass
+    /// overwrites.
     pub(crate) visibility: ImageId,
     pub(crate) normals: ImageId,
-    /// The address of the frame's data, materials among it, as what's drawn into the visibility
-    /// buffer reads it.
+    /// The address of the frame's data, materials among it. What's drawn into the visibility buffer
+    /// reads it too.
     pub(crate) frame: u64,
 }
 
 impl MeshPass {
     /// Records into `pass` the shading of `view` from its visibility buffer, reading what `plan`
-    /// kept ([`CullPlan::shaded`]). Where a run's meshlets drew, each pixel's color and motion are
-    /// as the model shader's fragment would write them; elsewhere, the clear color and no motion.
+    /// kept ([`CullPlan::shaded`]).
+    ///
+    /// Where a run's meshlets drew, each pixel's color and motion are what the model shader's
+    /// fragment would write. Elsewhere, each pixel gets the clear color and no motion.
     pub(crate) fn shade(
         &self,
         pass: &mut Compute<'_, '_>,
@@ -110,8 +115,10 @@ impl MeshPass {
     }
 
     /// Records into `pass` the finding of `view`'s normals from its visibility buffer, reading what
-    /// `plan` kept ([`CullPlan::shaded`]). Where a run's meshlets drew, each pixel's world normal
-    /// as shading turns it, alpha 1; elsewhere 0.
+    /// `plan` kept ([`CullPlan::shaded`]).
+    ///
+    /// Where a run's meshlets drew, each pixel gets its world normal as shading turns it, with
+    /// alpha 1. Elsewhere it gets 0.
     pub(crate) fn find_normals(
         &self,
         pass: &mut Compute<'_, '_>,
@@ -129,8 +136,10 @@ impl MeshPass {
         self.over_visibility(pass, plan, &self.normals, &seen, targets)
     }
 
-    /// Records `pipeline` over `seen`, a pixel per thread, into `pass`, reading what `plan` kept
-    /// and writing the storage images at `targets` (target and motion, as `ShadePush` names them).
+    /// Records `pipeline` over `seen`, a pixel per thread, into `pass`.
+    ///
+    /// It reads what `plan` kept, and writes the storage images at `targets`: target and motion, as
+    /// `ShadePush` names them.
     fn over_visibility(
         &self,
         pass: &mut Compute<'_, '_>,

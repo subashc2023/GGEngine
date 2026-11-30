@@ -1,5 +1,7 @@
-//! Textures compressed in KTX2, as a game's package holds them. Colors and values go to BC7,
-//! normal maps' X and Y to BC5, and colors of high dynamic range, as a sky's, to BC6H.
+//! Textures compressed in KTX2, as a game's package holds them.
+//!
+//! Colors and values go to BC7, and normal maps' X and Y go to BC5. Colors of high dynamic range,
+//! such as a sky's, go to BC6H.
 //!
 //! A layer's texture and a sky have one level. A model's images have full mip chains, which the
 //! engine makes for the cooker as a run makes them. A model's BC7 DDS images keep their blocks and
@@ -15,19 +17,22 @@ use ctt::{
 use gg_engine::cook::{Compressed, mip_sizes};
 use gg_engine::{Error, Result};
 
-/// The zstd level of each mip level's supercompression: zstd's highest short of its ultra levels,
-/// which take far more memory. Blocks shrink little at any level, but a higher one reads back no
-/// slower.
+/// The zstd level of each mip level's supercompression.
+///
+/// It's zstd's highest level short of its ultra levels, which take far more memory. Blocks shrink
+/// little at any level, but a higher one reads back no slower.
 const ZSTD_LEVEL: i32 = 19;
 
-/// Texture `name`'s `pixels`, compressed as `compressed` says into KTX2, as
-/// [`decode_ktx2`](gg_engine::cook::decode_ktx2) reads it, each level supercompressed by zstd.
+/// Texture `name`'s `pixels`, compressed into KTX2 as `compressed` says.
 ///
-/// `pixels` are rows of `size` texels, RGBA8 with alpha not multiplied in, or for BC6H RGBA of
-/// 16-bit floats. If `mipmapped`, the rest of their full chain of levels follows, smallest last.
+/// The KTX2 is the form [`decode_ktx2`](gg_engine::cook::decode_ktx2) reads, with each level
+/// supercompressed by zstd.
 ///
-/// - sRGB colors go to BC7 by bc7enc_rdo's perceptual encoder, and values, as stored, by the same
-///   encoder weighing each channel alike.
+/// `pixels` are rows of `size` texels: RGBA8 with alpha not multiplied in, or RGBA of 16-bit floats
+/// for BC6H. If `mipmapped`, the rest of their full chain of levels follows, smallest last.
+///
+/// - sRGB colors go to BC7 by bc7enc_rdo's perceptual encoder. Values, as stored, go to BC7 by the
+///   same encoder weighing each channel alike.
 /// - A normal map's X and Y, in red and green, go to BC5 by Intel's ISPC Texture Compressor, which
 ///   drops blue and alpha. Colors of high dynamic range go to BC6H by the same, which drops alpha.
 ///
@@ -105,10 +110,11 @@ pub(crate) fn compress(
         desc: FormatDesc {
             format: input,
             color_space,
-            // Though alpha isn't multiplied in: ctt multiplies it in as it reads and divides it out
-            // for the encoder, blackening a transparent texel's color. A run's filtering mixes that
-            // into its neighbors, where a development run's texture keeps the color. Taken as
-            // opaque, texels reach the encoder as they are, alpha compressed as the colors are.
+            // Opaque, though alpha isn't multiplied in. ctt multiplies alpha in as it reads and
+            // divides it out for the encoder, which blackens a transparent texel's color. A run's
+            // filtering mixes that black into its neighbors, where a development run's texture
+            // keeps the color. Taken as opaque, texels reach the encoder as they are, and alpha is
+            // compressed like the colors.
             alpha: AlphaMode::Opaque,
         },
     };
@@ -134,9 +140,10 @@ pub(crate) fn compress(
     }
 }
 
-/// Texture `name`'s BC7 `blocks`, as a model's DDS image holds them, kept as they are in KTX2 as
-/// [`compress`] writes it. They're `size` texels' first level, or if `mipmapped` its full chain, of
-/// sRGB or values as `compressed` says.
+/// Texture `name`'s BC7 `blocks`, as a model's DDS image holds them, kept as they are.
+///
+/// They go into KTX2 as [`compress`] writes it. They're `size` texels' first level, or if
+/// `mipmapped` its full chain, of sRGB or values as `compressed` says.
 ///
 /// Fails with `cook.uncompressed` if ctt can't write them.
 ///
@@ -210,8 +217,9 @@ mod tests {
 
     use super::*;
 
-    /// A level's `blocks`, BC7 or BC5 as `compressed` says, decoded as a GPU does: rows of `size`
-    /// RGBA8 texels, top first, BC5's with blue 0 and alpha 255.
+    /// A level's `blocks`, BC7 or BC5 as `compressed` says, decoded as a GPU does.
+    /// The result is rows of `size` RGBA8 texels, top first. BC5's texels have blue 0 and alpha
+    /// 255.
     fn decoded(blocks: &[u8], [width, height]: [u32; 2], compressed: Compressed) -> Vec<[u8; 4]> {
         let (width, height) = (width as usize, height as usize);
         let across = width.div_ceil(4);
@@ -244,8 +252,9 @@ mod tests {
         (texel.iter().zip(expected)).all(|(&got, want)| got.abs_diff(want) <= 3)
     }
 
-    /// A texture compresses to KTX2 a run reads back: BC7 decoding to its colors, a transparent
-    /// texel's too, or its values; or BC5 decoding to a normal map's X and Y.
+    /// A texture compresses to KTX2 a run reads back.
+    /// BC7 decodes to its colors, a transparent texel's too, or to its values. BC5 decodes to a
+    /// normal map's X and Y.
     #[test]
     fn a_texture_compresses_to_what_it_holds() {
         // 8x4 texels: opaque on the left, transparent but colored on the right.
@@ -279,8 +288,8 @@ mod tests {
         }
     }
 
-    /// Colors of high dynamic range compress to BC6H a run reads back, each block decoding to its
-    /// color within compression's loss, far past 1 and below it.
+    /// Colors of high dynamic range compress to BC6H a run reads back.
+    /// Each block decodes to its color within compression's loss, far past 1 and below it.
     #[test]
     fn colors_of_high_dynamic_range_compress_to_bc6h() {
         // 8x4 texels, a block of each color.
@@ -314,8 +323,8 @@ mod tests {
         }
     }
 
-    /// A full chain compresses to KTX2 a run reads back, each level's blocks where a run looks,
-    /// largest first, and to the same bytes every time.
+    /// A full chain compresses to KTX2 a run reads back, and to the same bytes every time.
+    /// Each level's blocks are where a run looks, largest first.
     #[test]
     fn a_textures_levels_compress_in_their_order() {
         // 13x5 texels, whose levels are 6x2, 3x1 and 1x1, each a color of its own.

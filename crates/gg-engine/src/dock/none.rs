@@ -1,7 +1,7 @@
 //! A build without `dev`: the dock items games name, which draw nothing.
 //!
-//! Game code, layers' `ui` included, compiles unchanged. [`Ui`] has no values and `dev`'s
-//! signatures; its methods never run, as the engine has no `Ui` to give
+//! Game code, layers' `ui` included, compiles unchanged. [`Ui`] has no values and has `dev`'s
+//! signatures. Its methods never run, because the engine has no `Ui` to give
 //! [`Layer::ui`](crate::Layer::ui). [`Docked`] is `dev`'s, and [`App::dock`](crate::App::dock)
 //! ignores it.
 
@@ -21,7 +21,7 @@ pub use docked::Docked;
 /// What [`Layer::ui`](crate::Layer::ui) draws through. Here no value can exist.
 pub struct Ui<'a> {
     never: Infallible,
-    /// Stands for what `dev`'s holds for `'a`: egui's UI and the dock.
+    /// Stands for what `dev`'s `Ui` holds for `'a`: egui's UI and the dock.
     _ui: PhantomData<&'a mut egui::Ui>,
 }
 

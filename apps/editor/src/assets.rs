@@ -1,4 +1,4 @@
-//! The Assets panel: the project's asset root, a folder at a time, as a content browser shows it.
+//! The Assets panel: the project's asset root, one folder at a time, like a content browser.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -20,26 +20,29 @@ const CELL: f32 = 88.0;
 const ICON: f32 = 48.0;
 /// The space around an entry's icon and its name, inside its cell, in points.
 const PAD: f32 = 4.0;
-/// The side of Back's icon, in points, as the toolbar's.
+/// The side of Back's icon, in points, the same as the toolbar's icons.
 const BACK: f32 = 16.0;
-/// How long a listing lasts before the folder is listed again, so others' changes there show, such
-/// as an agent's scene.
+/// How long a listing lasts before the folder is listed again.
+///
+/// Listing again shows others' changes in the folder, such as an agent's scene.
 const RELIST: Duration = Duration::from_secs(1);
 
-/// A texture, model, font or prefab dragged from the panel, by its file, as egui's drag and drop
-/// holds it. The view takes it as [`game`](crate::game) says.
+/// A texture, model, font or prefab dragged from the panel, named by its file.
+///
+/// egui's drag and drop holds it. The view takes it as [`game`](crate::game) says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dragged {
     pub path: PathBuf,
     pub kind: AssetKind,
 }
 
-/// The Assets panel: a folder under its root at a time, folders first, then files, by name, in rows
-/// as many across as fit.
+/// The Assets panel: it shows one folder under its root at a time.
 ///
-/// - A double click on a folder shows it; Back, the folder above, up to the root.
-/// - A texture, model, font or prefab drags as a [`Dragged`], egui drawing its cell under the
-///   cursor. Other files show dimmed: nothing opens or drags them yet.
+/// Folders come first, then files, by name, in rows of as many as fit across.
+///
+/// - A double click on a folder shows it. Back shows the folder above, up to the root.
+/// - A texture, model, font or prefab drags as a [`Dragged`], and egui draws its cell under the
+///   cursor. Other files show dimmed, because nothing opens or drags them yet.
 /// - An asset's ID file, `<file>.meta` beside it, doesn't show.
 pub struct Assets {
     root: PathBuf,
@@ -57,7 +60,7 @@ struct Listed {
 
 struct Entry {
     path: PathBuf,
-    /// As shown, its non-Unicode parts replaced.
+    /// The name as shown, with its non-Unicode parts replaced.
     name: String,
     kind: Kind,
 }
@@ -65,13 +68,15 @@ struct Entry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Folder,
-    /// A texture, model, font or prefab, by extension: it drags.
+    /// A texture, model, font or prefab, known by extension. It drags.
     Asset(AssetKind),
     File,
 }
 
 impl Assets {
-    /// The panel at folder `root`, which needn't exist: the panel then says why it can't list it.
+    /// Makes the panel at folder `root`.
+    ///
+    /// `root` needn't exist. If it doesn't, the panel says why it can't list it.
     pub fn new(root: PathBuf) -> Self {
         Self {
             folder: root.clone(),
@@ -80,9 +85,11 @@ impl Assets {
         }
     }
 
-    /// Draws the panel: Back, off at the root, and where the folder shown is; then its entries, or
-    /// why it couldn't be listed. Lists first if the listing is older than [`RELIST`]. A click's
-    /// choice shows from the next frame.
+    /// Draws the panel.
+    ///
+    /// First come Back, off at the root, and where the folder shown is. Then come the folder's
+    /// entries, or why it couldn't be listed. The panel lists first if the listing is older than
+    /// [`RELIST`]. A click's choice shows from the next frame.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let now = Instant::now();
         let fresh = |listed: &Listed| now.duration_since(listed.at) < RELIST;
@@ -120,7 +127,7 @@ impl Assets {
         }
     }
 
-    /// Where the folder shown is: the root's name, then the folders down to it, such as
+    /// Says where the folder shown is: the root's name, then the folders down to it, such as
     /// `assets/scenes`.
     fn place(&self) -> String {
         let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_owned();
@@ -149,20 +156,22 @@ impl Assets {
     }
 }
 
-/// `folder`'s entries but assets' ID files beside them: folders first, then files, each by name
-/// regardless of case, then as spelled. A link is what it leads to, and a file if it leads nowhere.
-/// A link to an asset is a file too, as the game's scan takes no asset through a link.
+/// Lists `folder`'s entries, except assets' ID files beside them.
 ///
-/// Listed on the main thread: a folder of many thousands of files would hold it up some
-/// milliseconds each second it shows. A watching thread wouldn't.
+/// Folders come first, then files. Each sorts by name regardless of case, then as spelled. A link
+/// counts as what it leads to, and as a file if it leads nowhere. A link to an asset is a file too,
+/// because the game's scan takes no asset through a link.
+///
+/// The listing runs on the main thread. A folder of many thousands of files would hold up the main
+/// thread some milliseconds each second it shows. A watching thread wouldn't.
 fn entries(folder: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    // The regular files, links not followed, as the game's scan takes its assets.
+    // The regular files, with links not followed, like the game's scan of its assets.
     let mut files = HashSet::new();
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let path = entry.path();
-        // Listing gives each entry's type without following links; only a link takes a call more.
+        // Listing gives each entry's type without following links. Only a link takes one more call.
         let file_type = entry.file_type()?;
         let is_folder = if file_type.is_symlink() {
             path.is_dir()
@@ -172,19 +181,20 @@ fn entries(folder: &Path) -> io::Result<Vec<Entry>> {
         if file_type.is_file() {
             files.insert(path.clone());
         }
-        // An asset is a regular file, as the game's scan takes them.
+        // An asset is a regular file, like in the game's scan.
         let kind = match AssetKind::of(&path) {
             _ if is_folder => Kind::Folder,
-            // A UI's file, which nothing in the view takes, doesn't drag.
+            // A UI's file doesn't drag, because nothing in the view takes it.
             Some(asset) if file_type.is_file() && asset != AssetKind::Ui => Kind::Asset(asset),
             _ => Kind::File,
         };
         let name = entry.file_name().to_string_lossy().into_owned();
         entries.push(Entry { path, name, kind });
     }
-    // An ID file beside its asset goes, as it would only double it. One without its asset, named
-    // for it but for case, or beside a link, which the game warns of, shows. Names match exactly,
-    // as the game's scan does, whatever the file system ignores.
+    // An ID file beside its asset is dropped, because it would only double the asset. Other ID
+    // files show, and the game warns of each: one without its asset, one named for its asset except
+    // for case, and one beside a link. Names match exactly, like in the game's scan, whatever the
+    // file system ignores.
     entries.retain(|entry| {
         let asset = entry.path.with_extension("");
         let id_file = entry.kind != Kind::Folder
@@ -199,15 +209,16 @@ fn entries(folder: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-/// Draws `folder`'s `entries` in rows as many across as fit, scrolling down. Gives the folder a
-/// double click chose.
+/// Draws `folder`'s `entries` in rows of as many as fit across, scrolling down.
+///
+/// Returns the folder a double click chose.
 fn cells(ui: &mut egui::Ui, folder: &Path, entries: &[Entry]) -> Option<PathBuf> {
     let gap = ui.spacing().item_spacing.x;
     let across = (ui.available_width() + gap) / (CELL + gap);
     let across = across.floor().max(1.0) as usize;
     let rows = entries.len().div_ceil(across);
     let mut chosen = None;
-    // A scroll of each folder's own, so that one shows from its top.
+    // Each folder has its own scroll, so a folder shows from its top.
     let scroll = ScrollArea::vertical().id_salt(folder).auto_shrink(false);
     scroll.show_rows(ui, cell_height(ui), rows, |ui, rows| {
         for row in rows {
@@ -225,10 +236,11 @@ fn cells(ui: &mut egui::Ui, folder: &Path, entries: &[Entry]) -> Option<PathBuf>
     chosen
 }
 
-/// Draws `entry`'s cell, giving its folder if double-clicked. An asset's cell is a drag source. A
-/// name cut short gives itself whole as the tooltip.
+/// Draws `entry`'s cell, and returns its folder if double-clicked.
+///
+/// An asset's cell is a drag source. A name cut short shows whole as the tooltip.
 fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<PathBuf> {
-    // By its path, so that no two cells share one, however alike they look.
+    // The ID comes from the path, so no two cells share one, however alike they look.
     let id = Id::unique(("gg editor asset", &entry.path));
     let (response, cut) = match entry.kind {
         Kind::Asset(kind) => {
@@ -254,8 +266,10 @@ fn cell_height(ui: &egui::Ui) -> f32 {
     3.0 * PAD + ICON + ui.text_style_height(&TextStyle::Body)
 }
 
-/// Places and paints `entry`'s cell: lit under the pointer, its icon, and its name, cut short with
-/// an ellipsis if wider than the cell. Gives the cell's rect and whether the name was cut.
+/// Places and paints `entry`'s cell.
+///
+/// The cell is lit under the pointer, then shows its icon and its name. A name wider than the cell
+/// is cut short with an ellipsis. Returns the cell's rect and whether the name was cut.
 fn draw(ui: &mut egui::Ui, entry: &Entry) -> (Rect, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(CELL, cell_height(ui)), Sense::hover());
     let width = CELL - 2.0 * PAD;
@@ -284,8 +298,9 @@ fn draw(ui: &mut egui::Ui, entry: &Entry) -> (Rect, bool) {
     (rect, cut)
 }
 
-/// Paints a `kind` entry's icon in square `rect`, in `color`, as shapes like the toolbar's: a
-/// folder, or a page with a folded corner.
+/// Paints a `kind` entry's icon in square `rect`, in `color`.
+///
+/// The icon is shapes like the toolbar's: a folder, or a page with a folded corner.
 fn paint(painter: &Painter, rect: Rect, kind: Kind, color: Color32) {
     let scale = rect.width() / 16.0;
     // From the top left of a square 16 across.
@@ -313,7 +328,7 @@ fn paint(painter: &Painter, rect: Rect, kind: Kind, color: Color32) {
     }
 }
 
-/// Back's icon: a left arrow, painted as the toolbar's icons are.
+/// Back's icon: a left arrow, painted like the toolbar's icons.
 fn back() -> Atom<'static> {
     Atom::paint(Vec2::splat(BACK), |ui, args| {
         let (rect, color) = (args.rect, args.fallback_text_color);
@@ -332,8 +347,9 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// A test's own empty directory in the OS's temp directory, removed as the test ends, failed or
-    /// not.
+    /// A test's own empty directory in the OS's temp directory.
+    ///
+    /// It is removed as the test ends, whether the test failed or not.
     pub(crate) struct Scratch(pub(crate) PathBuf);
 
     impl Scratch {
@@ -379,14 +395,20 @@ pub(crate) mod tests {
         found.unwrap_or_else(|| panic!("no {text}: {texts:?}")).1
     }
 
-    /// Folders come first, then files, by name regardless of case, then as spelled, non-Latin names
-    /// among them. A folder's name never makes it a file or an asset. Textures, models, fonts and
-    /// prefabs are assets by extension, in any case; a UI's file is a file that doesn't drag.
+    /// Folders come first, then files, by name regardless of case, then as spelled.
     ///
-    /// An asset's ID file beside it doesn't show, nor a UI's. These do: one named for its asset but
-    /// for case, which the game warns of; one without its asset; a folder at its name; any other
-    /// `.meta` file, even beside its namesake; and, where links can be made, one beside a link to a
-    /// file, which neither the game's scan nor the panel takes as an asset.
+    /// Non-Latin names sort among them. A folder's name never makes it a file or an asset.
+    /// Textures, models, fonts and prefabs are assets by extension, in any case. A UI's file is a
+    /// file that doesn't drag.
+    ///
+    /// An asset's ID file beside it doesn't show, and neither does a UI's. These ID files do show:
+    ///
+    /// - one named for its asset except for case, which the game warns of;
+    /// - one without its asset;
+    /// - a folder at its name;
+    /// - any other `.meta` file, even beside its namesake;
+    /// - where links can be made, one beside a link to a file. Neither the game's scan nor the
+    ///   panel takes the link as an asset.
     #[test]
     fn a_folder_lists_its_folders_then_its_files_by_name() {
         let scratch = Scratch::new("assets-listed");
@@ -462,7 +484,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// A frame of `assets` 400 points wide, with `events`: the text it drew.
+    /// Runs a frame of `assets` 400 points wide, with `events`, and returns the text it drew.
     fn frame(ctx: &egui::Context, assets: &mut Assets, events: Vec<Event>) -> Vec<(String, Rect)> {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
@@ -470,12 +492,12 @@ pub(crate) mod tests {
             ..RawInput::default()
         };
         let mut output = ctx.run_ui(input, |ui| assets.show(ui));
-        // As the renderer would have.
+        // Like the renderer would.
         output.textures_delta.clear();
         texts(&output.shapes)
     }
 
-    /// Clicks at `at`, `times` over, an event a frame.
+    /// Clicks at `at`, `times` times, one event a frame.
     fn click(ctx: &egui::Context, assets: &mut Assets, at: Pos2, times: usize) {
         let button = |pressed| Event::PointerButton {
             pos: at,
@@ -490,8 +512,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// A double click on a folder shows it from the next frame, with where it is. Back shows the
-    /// folder above, up to the root, where Back is off.
+    /// A double click on a folder shows it from the next frame, with where it is.
+    ///
+    /// Back shows the folder above, up to the root. At the root, Back is off.
     #[test]
     fn a_double_click_shows_a_folder_and_back_the_one_above() {
         let scratch = Scratch::new("assets-browsed");
@@ -503,7 +526,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         frame(&ctx, &mut assets, Vec::new());
         let shown = frame(&ctx, &mut assets, Vec::new());
-        // Left of where it is, inside Back's button.
+        // Back's button: left of where the folder is.
         let place = find(&shown, &root);
         let back = Pos2::new(place.min.x - 16.0, place.center().y);
         click(&ctx, &mut assets, find(&shown, "scenes").center(), 1);
@@ -527,7 +550,8 @@ pub(crate) mod tests {
     }
 
     /// The folder shown is listed again once its listing is a second old, so a file added shows.
-    /// One that can't be listed, as once gone, says why.
+    ///
+    /// A folder that can't be listed, such as one that is gone, says why.
     #[test]
     fn the_folder_shown_is_listed_again_a_second_on() {
         let scratch = Scratch::new("assets-relisted");
@@ -536,7 +560,7 @@ pub(crate) mod tests {
         let drew = |shown: &[(String, Rect)], text: &str| shown.iter().any(|(t, _)| t == text);
         assert!(drew(&frame(&ctx, &mut assets, Vec::new()), "Empty"));
         fs::write(scratch.0.join("level.ron"), "").expect("written");
-        // As though it was listed just now, however long the first frame took.
+        // Mark it listed just now, however long the first frame took.
         assets.listed.as_mut().expect("listed").at = Instant::now();
         let shown = frame(&ctx, &mut assets, Vec::new());
         assert!(!drew(&shown, "level.ron"), "not yet a second on");

@@ -1,13 +1,16 @@
-//! Where a remote Inspector's pick is, as its link gives it. Builds without `dev` have the type
-//! too, with a link that gives none, so a layer that reads it builds in both.
+//! Where a remote Inspector's pick is, as its link gives it.
+//!
+//! Builds without `dev` have the type too, with a link that gives none. A layer that reads it
+//! builds in both.
 
 use gg_core::math::DVec3;
 
 use crate::ecs::Pose;
 use crate::{EntityId, Transform};
 
-/// Where a remote Inspector's pick is in the game's world, as the game's last read gave it. For a
-/// tool's handles, as [`World::pose`] gives an entity of an app's own world.
+/// Where a remote Inspector's pick is in the game's world, as the game's last read gave it.
+///
+/// It is for a tool's handles, like [`World::pose`] for an entity of an app's own world.
 ///
 /// Given by [`InspectorLink::placed`](crate::inspector::InspectorLink::placed).
 ///
@@ -18,18 +21,22 @@ pub struct Placed {
     pub id: EntityId,
     /// Its own transform.
     pub local: Transform,
-    /// Where its transform's space sits in the world: its parent's pose as the game's latest tick
-    /// left it, or the identity for a root.
+    /// Where its transform's space sits in the world.
+    ///
+    /// That is its parent's pose as the game's latest tick left it, or the identity for a root.
     pub space: Pose,
-    /// The sphere (center, radius) round what it and every entity under it draw, in the world,
-    /// for a tool to frame it by. `None` if nothing there draws, or the game doesn't say.
+    /// The world-space sphere (center, radius) round what it and every entity under it draw.
+    ///
+    /// A tool frames the pick by it. `None` if nothing there draws, or the game doesn't say.
     pub bounds: Option<(DVec3, f32)>,
-    /// Whether it's a model's node. The world spawns it from the model under its root and tools'
-    /// operations refuse to change it, as [`ModelRoot`](crate::ModelRoot) says, so no handles move
-    /// it.
+    /// Whether it's a model's node.
+    ///
+    /// The world spawns a node from the model under its root. Tools' operations refuse to change a
+    /// node, as [`ModelRoot`](crate::ModelRoot) says, so no handles move it.
     pub node: bool,
-    /// How many times the Inspector has been reached, to a game or to none. Goes up at each
-    /// reach, its reads of the game before gone, as [`World::serial`](crate::World::serial)
-    /// changes for another world.
+    /// How many times the Inspector has been reached, to a game or to none.
+    ///
+    /// It goes up at each reach, and the Inspector's reads of the game before it are gone. It
+    /// changes like [`World::serial`](crate::World::serial) changes for another world.
     pub generation: u64,
 }

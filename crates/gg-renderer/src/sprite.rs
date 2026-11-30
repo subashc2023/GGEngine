@@ -1,5 +1,6 @@
-//! Sprites: tinted rectangles of textures, drawn on the engine's quad by their own shader; and the
-//! sprite sheets whose cells they show.
+//! Sprites, and the sprite sheets whose cells they show.
+//!
+//! A sprite is a tinted rectangle of a texture, drawn on the engine's quad by its own shader.
 
 use bytemuck::NoUninit;
 use gg_core::math::{Vec2, Vec3, Vec4};
@@ -12,26 +13,29 @@ pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprit
 /// A tinted rectangle of a texture, on a unit square centered on its origin in its XY plane, facing
 /// +Z.
 ///
-/// `rect`'s top left is at its top left (+Y up). The draw's transform places, sizes and turns it.
-/// It blends by straight alpha over what's drawn before it, testing depth without writing it.
-/// `Sprite::default()` shows the engine's white texture untinted, so a plain color is `Sprite {
-/// color, ..Sprite::default() }`.
+/// `rect`'s top left is at the sprite's top left (+Y up). The draw's transform places, sizes and
+/// turns the sprite. It blends by straight alpha over what's drawn before it. It tests depth
+/// without writing it. `Sprite::default()` shows the engine's white texture untinted, so a plain
+/// color is `Sprite { color, ..Sprite::default() }`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sprite {
-    /// Linear RGBA, alpha not premultiplied, multiplying the texture's colors and alpha. White by
+    /// Linear RGBA, alpha not premultiplied. It multiplies the texture's colors and alpha. White by
     /// default.
     pub color: Vec4,
     /// `None` (the default) is the engine's white texture, a pixel across.
     pub texture: Option<Texture>,
-    /// The part of `texture` shown, top left then bottom right, in texture coordinates: (0, 0) at
-    /// its top left, (1, 1) at its bottom right. The whole texture by default; a sheet's cells from
-    /// [`SpriteSheet::sprite`]. Past 0 or 1, a repeating sampler tiles it; a left past its right,
-    /// or a top below its bottom, flips it.
+    /// The part of `texture` shown, top left then bottom right, in texture coordinates.
     ///
-    /// The sprite samples only texels the rectangle covers, never nearer its edges than their
-    /// centers. So under either sampler, cells packed edge to edge show nothing of each other, a
-    /// tiled sprite's edges don't blend with what they'd wrap to, and linear sprites side by side
-    /// don't blend.
+    /// (0, 0) is the texture's top left and (1, 1) its bottom right. The default is the whole
+    /// texture. [`SpriteSheet::sprite`] gives a sheet's cells. Past 0 or 1, a repeating sampler
+    /// tiles the texture. A left past its right, or a top below its bottom, flips it.
+    ///
+    /// The sprite samples only texels the rectangle covers, never nearer its edges than the texels'
+    /// centers. So under either sampler:
+    ///
+    /// - Cells packed edge to edge show nothing of each other.
+    /// - A tiled sprite's edges don't blend with what they'd wrap to.
+    /// - Linear sprites side by side don't blend.
     pub rect: [Vec2; 2],
     /// [`Sampler::LinearClamp`] by default.
     pub sampler: Sampler,
@@ -50,8 +54,8 @@ impl Default for Sprite {
 
 /// A texture cut into `cell`-pixel cells packed edge to edge from its top left.
 ///
-/// It is how tile sets and animation frames come. Cells a pixel across allow any rectangle of
-/// pixels, as an atlas of images of different sizes. `size` is the texture's, in pixels.
+/// Tile sets and animation frames come as sprite sheets. Cells a pixel across allow any rectangle
+/// of pixels, like an atlas of images of different sizes. `size` is the texture's size, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpriteSheet {
     pub texture: Texture,
@@ -62,9 +66,10 @@ pub struct SpriteSheet {
 }
 
 impl SpriteSheet {
-    /// A sprite of `span` cells across and down from `at` (column, row from the top left): `[1, 1]`
-    /// for one cell. The rest is `Sprite::default()`'s: untinted and filtered linearly. Pixel art
-    /// wants [`Sampler::NearestClamp`].
+    /// A sprite of `span` cells across and down from `at` (column, row from the top left).
+    ///
+    /// `[1, 1]` is one cell. The rest is `Sprite::default()`'s: untinted and filtered linearly.
+    /// Pixel art wants [`Sampler::NearestClamp`].
     ///
     /// # Panics
     ///
@@ -72,7 +77,7 @@ impl SpriteSheet {
     /// - `span` or `cell` has a side of 0.
     pub fn sprite(&self, at: [u32; 2], span: [u32; 2]) -> Sprite {
         // The cells' start and end on an axis, as fractions of the sheet. Pixels count in u64,
-        // where only the end can overflow, and an overflow fails the check.
+        // where only the end can overflow. An overflow fails the check.
         let fractions = |axis: usize| {
             let (cell, size) = (u64::from(self.cell[axis]), u64::from(self.size[axis]));
             let start = u64::from(at[axis]) * cell;
@@ -107,9 +112,10 @@ impl Sprite {
     }
 }
 
-/// A corner of the quad: `Corner` in `shaders/mesh.slang`, read by the sprite, circle and line
-/// shaders. Its position in the quad's space, and its place in the sprite's rectangle, (0, 0) top
-/// left to (1, 1) bottom right.
+/// A corner of the quad: `Corner` in `shaders/mesh.slang`.
+///
+/// The sprite, circle and line shaders read it. It holds its position in the quad's space, and its
+/// place in the sprite's rectangle, from (0, 0) top left to (1, 1) bottom right.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 pub(crate) struct Corner {

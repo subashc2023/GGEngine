@@ -1,10 +1,10 @@
 //! Particles of the frame's emitters, owned by the frames, not the world.
 //!
-//! Each particle is a birth record in a GPU pool kept across frames, in its emitter's ring. Its age
-//! alone gives where it is and how it looks. So a frame writes only births, in a compute pass
-//! before the view's (`shaders/emit.slang`), and draws every ring slot among the blended draws
-//! (`shaders/particles.slang`). They draw before TAA's resolve and write no motion, so the resolve
-//! takes what's behind them; their soft edges shimmer little under its jitter.
+//! Each particle is a birth record in its emitter's ring, in a GPU pool kept across frames. Only
+//! its age gives where it is and how it looks. So a frame writes only births, in a compute pass
+//! before the view's (`shaders/emit.slang`). It draws every ring slot among the blended draws
+//! (`shaders/particles.slang`). Particles draw before TAA's resolve and write no motion, so the
+//! resolve takes what's behind them. Their soft edges shimmer little under its jitter.
 
 use std::sync::Arc;
 
@@ -40,19 +40,22 @@ const RECORD: u64 = 32;
 /// Threads of a `shaders/emit.slang` workgroup, a slot or a word each.
 const GROUP: u32 = 64;
 
-/// The most workgroups across a dispatch that every device takes. Growing a larger pool takes
-/// several dispatches.
+/// The most workgroups across a dispatch that every device takes.
+///
+/// Growing a larger pool takes several dispatches.
 const MOST_GROUPS: u32 = 65_535;
 
 /// `DISC` in `shaders/particle.slang`: a soft disc in place of a texture.
 const DISC: u32 = u32::MAX;
 
-/// The pool's names, alternating as it grows, so the frame that grows it declares both and copies
-/// one into the other.
+/// The pool's names, which alternate as it grows.
+///
+/// So the frame that grows the pool declares both names and copies one into the other.
 const POOLS: [&str; 2] = ["particle pool a", "particle pool b"];
 
-/// Where particles are born in the emitter's space, and which way they go. Unrotated, they go up
-/// +Y.
+/// Where particles are born in the emitter's space, and which way they go.
+///
+/// Unrotated, they go up +Y.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ParticleShape {
     /// At its origin, any way.
@@ -70,8 +73,9 @@ pub enum ParticleShape {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Emission {
     pub shape: ParticleShape,
-    /// Least and most speed at birth, in world units a second, whatever the emitter's scale. Each
-    /// particle picks at random between them, as for lifetime and spin.
+    /// Least and most speed at birth, in world units a second, at any emitter scale.
+    ///
+    /// Each particle picks at random between them. Lifetime and spin are picked the same way.
     pub speed: [f32; 2],
     /// Least and most seconds alive. 0 or less is never drawn.
     pub lifetime: [f32; 2],
@@ -87,8 +91,9 @@ pub struct Emission {
     pub color: [Vec4; 2],
     /// Tinted by `color`, sampled as stored by [`Sampler::LinearClamp`]. `None` is a soft disc.
     pub texture: Option<Texture>,
-    /// Even cells across and down, played row by row from the top left over a life. `[1, 1]` is the
-    /// whole texture; a side of 0 is 1.
+    /// Even cells across and down, played row by row from the top left over a life.
+    ///
+    /// `[1, 1]` is the whole texture. A side of 0 counts as 1.
     pub cells: [u32; 2],
     /// Adds light to what's behind, rather than blending by alpha.
     pub additive: bool,
@@ -96,8 +101,9 @@ pub struct Emission {
 
 /// An emitter's births in a frame: `count` particles numbered from `first`.
 ///
-/// The first is born at `time` (world ticks), each next `every` ticks later, at `along` of the way
-/// from `from` (last frame's transform) to `to` (this frame's), each next `step` further.
+/// The first is born at `time` (world ticks), and each next one `every` ticks later. The first is
+/// born at `along` of the way from `from` (last frame's transform) to `to` (this frame's). Each
+/// next one is born `step` further.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Births {
     pub first: u64,
@@ -126,8 +132,10 @@ impl Births {
     }
 }
 
-/// An emitter's bursts in a frame: `count` bursts of `size`, numbered from `first`, less the first
-/// `skip` particles. All are born at `time` (world ticks), where `at` places the emitter.
+/// An emitter's bursts in a frame: `count` bursts of `size`, numbered from `first`.
+///
+/// The first `skip` particles are left out. All are born at `time` (world ticks), where `at` places
+/// the emitter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bursts {
     pub first: u32,
@@ -159,18 +167,20 @@ impl Bursts {
 /// An emitter's particles in a frame, drawn where [`Draws::push_particles`] puts them.
 ///
 /// The renderer keeps them across frames by `id`, in a ring of their own, while each frame draws
-/// them. A particle's randomness hashes `id` with its number (or its burst's and its own). They
-/// write `id` for picks.
+/// them. A particle's randomness hashes `id` with its number (or with its burst's and its own). The
+/// particles write `id` for picks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Particles {
     pub id: u64,
-    /// Whether its ring starts empty this frame, as when the engine restarts an emitter.
+    /// Whether its ring starts empty this frame, like when the engine restarts an emitter.
     pub fresh: bool,
     /// The most alive at once, its ring's size: births a second times the most lifetime, plus a
-    /// burst. A frame's oldest births past that aren't drawn. Past [`MAX_PARTICLES`], the newest
-    /// draw alone, with a warning (`renderer.particles_full`).
+    /// burst.
+    ///
+    /// A frame's oldest births past that aren't drawn. Past [`MAX_PARTICLES`], only the newest
+    /// draw, with a warning (`renderer.particles_full`).
     pub most: u32,
-    /// World ticks the frame draws; ages are taken from it.
+    /// The time the frame draws, in world ticks. Ages are taken from it.
     pub now: f64,
     /// Seconds per tick.
     pub tick: f32,
@@ -192,8 +202,10 @@ impl Block {
     }
 }
 
-/// An emitter's ring. `next` takes the next birth and holds the oldest particle; `seen` means a
-/// draw of the frame being planned names it.
+/// An emitter's ring.
+///
+/// `next` takes the next birth and holds the oldest particle. `seen` means a draw of the frame
+/// being planned names the ring.
 #[derive(Clone, Copy, Debug)]
 struct Ring {
     id: u64,
@@ -205,8 +217,8 @@ struct Ring {
 /// A frame's work for an emitter:
 ///
 /// - `index`: its draw's index among the frame's particles.
-/// - `write_at`: where births go, after what a ring made or grown (`rebuilt`) keeps; such a ring
-///   writes every slot.
+/// - `write_at`: where births go, after what a ring made or grown (`rebuilt`) keeps. A ring made
+///   or grown writes every slot.
 /// - `dropped`: the oldest births not written.
 /// - `burst_skip`: how many more of the first burst it skips.
 /// - `drawn_from`: the oldest slot once written, drawn first.
@@ -224,7 +236,7 @@ struct Planned {
 }
 
 impl Planned {
-    /// Every slot of a ring made or grown, else its births and bursts.
+    /// Every slot of a ring made or grown. Otherwise, its births and bursts.
     fn writes(&self) -> u32 {
         match self.rebuilt {
             Some(_) => self.block.slots(),
@@ -233,8 +245,9 @@ impl Planned {
     }
 }
 
-/// What a ring made or grown keeps of its old one: the old block, the first kept slot (from its
-/// start), and how many.
+/// What a ring made or grown keeps of its old ring.
+///
+/// It holds the old block, the first kept slot (from the block's start), and how many are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Kept {
     block: Block,
@@ -253,8 +266,10 @@ impl Kept {
     };
 }
 
-/// The pool a frame writes and draws. `name` indexes [`POOLS`]. `grown_from` is the slots before it
-/// grew in the frame; 0 for a new pool, with nothing to copy.
+/// The pool a frame writes and draws.
+///
+/// `name` indexes [`POOLS`]. `grown_from` is the slots before the pool grew in the frame. It is 0
+/// for a new pool, which has nothing to copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pool {
     slots: u32,
@@ -262,17 +277,18 @@ struct Pool {
     grown_from: Option<u32>,
 }
 
-/// The rings, planned on the CPU and kept across frames. A buddy allocator: the pool is a power of
-/// two slots, cut into power-of-two blocks, one per ring, doubling up to [`MAX_PARTICLES`]. A freed
-/// block is free from the next frame, so a ring taking its place can't overwrite what the frame
-/// copies out of it.
+/// The rings, planned on the CPU and kept across frames.
+///
+/// It is a buddy allocator. The pool is a power of two slots, cut into power-of-two blocks, one
+/// per ring. The pool doubles up to [`MAX_PARTICLES`]. A freed block is free only from the next
+/// frame, so a ring taking its place can't overwrite what the frame copies out of it.
 #[derive(Default)]
 struct Rings {
     /// By emitter ID.
     rings: Vec<Ring>,
     /// Offsets of free blocks, per order.
     free: [Vec<u32>; ORDERS],
-    /// Freed this frame; free from the next.
+    /// Freed this frame. Free from the next.
     freed: Vec<Block>,
     /// 0 for none.
     slots: u32,
@@ -282,14 +298,15 @@ struct Rings {
     grown_from: Option<u32>,
     /// This frame's work, in draw order.
     planned: Vec<Planned>,
-    /// Emitters warned of having no room, not warned again while drawn without it.
+    /// Emitters warned of having no room. They aren't warned again while drawn without room.
     warned: Vec<u64>,
 }
 
 impl Rings {
-    /// Plans a frame's `particles`. An emitter drawn last frame keeps its ring if it fits;
-    /// otherwise its ring is made or grown, keeping its particles, and the pool grows as needed.
-    /// Undrawn emitters' rings go. Returns the pool, if any.
+    /// Plans a frame's `particles` and returns the pool, if any.
+    ///
+    /// An emitter drawn last frame keeps its ring if it fits. Otherwise its ring is made or grown,
+    /// keeping its particles, and the pool grows as needed. Undrawn emitters' rings go.
     fn plan(&mut self, particles: &[Particles]) -> Option<Pool> {
         let _zone = gg_core::zone!("plan particles");
         for i in 0..self.freed.len() {
@@ -459,7 +476,7 @@ impl Rings {
             if grown > MAX_PARTICLES {
                 return None;
             }
-            // Growing a pool switches its name once, however often it doubles, and copies the old
+            // Growing a pool switches its name once, at any number of doublings, and copies the old
             // pool.
             if self.grown_from.is_none() {
                 self.grown_from = Some(self.slots);
@@ -477,7 +494,7 @@ impl Rings {
         }
     }
 
-    /// The smallest free block large enough, halved down to `order`, the other halves freed.
+    /// The smallest free block large enough, halved down to `order`, with the other halves freed.
     fn take(&mut self, order: u32) -> Option<Block> {
         let found = (order as usize..ORDERS).find(|&k| !self.free[k].is_empty())?;
         let offset = self.free[found].pop()?;
@@ -505,8 +522,9 @@ impl Rings {
         self.free[block.order as usize].push(block.offset);
     }
 
-    /// Forgets every ring and the pool, for a frame that doesn't declare it: the graph lets go of
-    /// such a buffer.
+    /// Forgets every ring and the pool, for a frame that doesn't declare the pool.
+    ///
+    /// The graph lets go of a buffer a frame doesn't declare.
     fn forget(&mut self) {
         self.rings.clear();
         self.free.iter_mut().for_each(Vec::clear);
@@ -615,8 +633,9 @@ struct GpuEmitter {
     emission: GpuEmission,
 }
 
-/// World ticks as the shaders take them: the low 32 bits of the whole ticks (they wrap alike when
-/// subtracted), and the fraction.
+/// World ticks as the shaders take them: the low 32 bits of the whole ticks, and the fraction.
+///
+/// The low bits wrap alike when subtracted.
 fn split(ticks: f64) -> (u32, f32) {
     let whole = ticks.floor();
     // A saturating cast, then the low bits.
@@ -704,13 +723,14 @@ fn gpu_emitter(drawn: &Particles, planned: &Planned) -> GpuEmitter {
     }
 }
 
-/// What a frame's particles declare in its graph: the pool and the births' pass, plus the old pool
-/// and the copy's pass when it grows.
+/// What a frame's particles declare in its graph: the pool and the births' pass.
+///
+/// When the pool grows, they also declare the old pool and the copy's pass.
 pub(crate) struct ParticlePlan {
     pub(crate) pool: BufferId,
     emit: PassId,
     grow: Option<(BufferId, PassId, u32)>,
-    /// The pass moving particles with the origin, by how far, and the pool's slots.
+    /// The pass that moves particles with the origin, how far it moves them, and the pool's slots.
     moved: Option<(PassId, Vec3, u32)>,
 }
 
@@ -728,8 +748,9 @@ pub(crate) struct Emitted {
     emitters: u64,
 }
 
-/// The particle pipelines, rings and plan, kept across frames so a frame allocates nothing once
-/// they've grown.
+/// The particle pipelines, rings and plan, kept across frames.
+///
+/// Once they've grown, a frame allocates nothing.
 pub(crate) struct ParticlePass {
     emit: ComputePipeline,
     grow: ComputePipeline,
@@ -753,8 +774,8 @@ impl ParticlePass {
                 mesh: None,
                 fragment: Some(c"fragment_main"),
                 format: Format::HDR.with_ids().with_motion().with_depth(),
-                // Premultiplied alpha; writing alpha 0 adds light. They test depth, but write
-                // neither it nor motion.
+                // Premultiplied alpha: writing alpha 0 adds light. Particles test depth, but write
+                // neither depth nor motion.
                 blend: Blend::PremultipliedAlpha,
                 depth_write: false,
                 ids_write: true,
@@ -773,14 +794,17 @@ impl ParticlePass {
         })
     }
 
-    /// Moves live particles into a frame whose origin is `by` further on, before the next births:
+    /// Moves live particles into a frame whose origin is `by` further on, before the next births.
+    ///
     /// `p` becomes `p - by`, as [`RenderData::origin`](crate::RenderData::origin) says.
     pub(crate) fn moved(&mut self, by: Vec3) {
         self.shift += by;
     }
 
-    /// Declares in `graph` what `draws`' particles take, if any: the pool, the copy into a grown
-    /// pool, and the births' pass, on the graphics queue, before the drawing passes.
+    /// Declares in `graph` what `draws`' particles take, if any.
+    ///
+    /// That is the pool, the copy into a grown pool, and the births' pass. They run on the
+    /// graphics queue, before the drawing passes.
     pub(crate) fn plan(&mut self, graph: &mut Graph, draws: &Draws) -> Option<ParticlePlan> {
         // A frame without particles lets them go, and forgets the shift.
         let shift = std::mem::replace(&mut self.shift, Vec3::ZERO);
@@ -789,7 +813,7 @@ impl ParticlePass {
         let from = (pool.grown_from.filter(|&slots| slots > 0))
             .map(|slots| (graph.buffer(POOLS[pool.name ^ 1], bytes(slots)), slots));
         let buffer = graph.buffer(POOLS[pool.name], bytes(pool.slots));
-        // The graph has a pass read what no earlier pass wrote by declaring a write.
+        // For a pass to read what no earlier pass wrote, the graph has it declare a write.
         let grow = from.map(|(from, slots)| {
             let grow = graph.compute(label!("particle pool growth"));
             let pass = grow.write_buffer(from).write_buffer(buffer).add();
@@ -810,8 +834,9 @@ impl ParticlePass {
         })
     }
 
-    /// Forgets every ring, for a frame that doesn't render the view, or renders nothing. The next
-    /// particles start in new rings.
+    /// Forgets every ring, for a frame that doesn't render the view or renders nothing.
+    ///
+    /// The next particles start in new rings.
     pub(crate) fn forget(&mut self) {
         self.rings.forget();
     }
@@ -900,8 +925,10 @@ impl ParticlePass {
         Ok(Emitted { pool, emitters })
     }
 
-    /// For the view's passes, once [`record`](Self::record) has written the particles where
-    /// `emitted` says. They face the view along `right` and `up`.
+    /// The particle draws for the view's passes.
+    ///
+    /// Call it once [`record`](Self::record) has written the particles where `emitted` says. The
+    /// particles face the view along `right` and `up`.
     pub(crate) fn draws(&self, emitted: Emitted, right: Vec3, up: Vec3) -> ParticleDraws<'_> {
         ParticleDraws {
             pipeline: &self.draw,
@@ -924,8 +951,11 @@ pub(crate) struct ParticleDraws<'a> {
 }
 
 impl ParticleDraws<'_> {
-    /// Draws the particles of the frame's draw `index`, if they have a ring: an instance of the
-    /// quad (indices `quad`) per slot, fogged by the frame data at `frame`. Returns what it drew.
+    /// Draws the particles of the frame's draw `index`, if they have a ring, and returns what it
+    /// drew.
+    ///
+    /// It draws an instance of the quad (indices `quad`) per slot, fogged by the frame data at
+    /// `frame`.
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,
@@ -1011,11 +1041,13 @@ mod tests {
         rings.planned.iter().map(planned).collect()
     }
 
-    /// A new ring is made whole: the least slots, or the power of two at or past its most. Next
-    /// frame's births follow the last's round the ring, oldest drawn first. Births past its room
-    /// drop the oldest, before any burst. An emitter needing more grows its ring, keeping its
-    /// particles oldest first (the newest, where births leave too little room). The pool doubles
-    /// from its least.
+    /// A new ring is made whole: the least slots, or the power of two at or past its most.
+    ///
+    /// - Next frame's births follow the last's round the ring, oldest drawn first.
+    /// - Births past its room drop the oldest, before any burst.
+    /// - An emitter needing more grows its ring, keeping its particles oldest first. Where births
+    ///   leave too little room, it keeps the newest.
+    /// - The pool doubles from its least.
     #[test]
     fn rings_hold_their_emitters_particles_from_frame_to_frame() {
         let mut rings = Rings::default();
@@ -1046,8 +1078,8 @@ mod tests {
         rings.plan(&[particles(7, 10, 5, 62)]);
         let both = rings.planned[0];
         assert_eq!((both.births, both.bursts, both.dropped), (2, 62, 3));
-        // Grown to 256 slots for 200 with 150 births: the 64 kept go first, oldest first from slot
-        // 3, in a block past the first's, which is free again only from the next frame.
+        // Grown to 256 slots for 200 with 150 births. The 64 kept go first, oldest first from slot
+        // 3, in a block past the first's. The first block is free again only from the next frame.
         rings.plan(&[particles(7, 200, 150, 0)]);
         let grown = Block {
             offset: 256,
@@ -1090,9 +1122,10 @@ mod tests {
         assert_eq!(pool, Some(kept));
     }
 
-    /// An emitter that doesn't fit beside the rest draws nothing, warned once while drawn without
-    /// room. It gets a ring the frame after unused rings are freed. One larger than the pool warns
-    /// too, and draws what fits.
+    /// An emitter that doesn't fit beside the rest draws nothing.
+    ///
+    /// It is warned of once while drawn without room. It gets a ring the frame after unused rings
+    /// are freed. An emitter larger than the pool warns too, and draws what fits.
     #[test]
     fn the_pool_holds_its_most_and_no_more() {
         let mut rings = Rings::default();
@@ -1126,9 +1159,10 @@ mod tests {
         assert_eq!((rings.slots, rings.rings.len()), (0, 0));
     }
 
-    /// A pool cut fine by small rings has its whole room for a large one once they're gone. In the
-    /// frame they go, a large ring doubles the pool, as their blocks are free only from the next
-    /// frame; one in the frame after takes their merged room.
+    /// A pool cut fine by small rings has its whole room for a large ring once they're gone.
+    ///
+    /// In the frame the small rings go, a large ring doubles the pool, because their blocks are
+    /// free only from the next frame. A large ring in the frame after takes their merged room.
     #[test]
     fn freed_blocks_join_their_buddies() {
         let mut rings = Rings::default();

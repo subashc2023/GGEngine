@@ -7,22 +7,28 @@ use gg_engine::prelude::*;
 use crate::components::Match;
 use crate::{COLORS, ITEMS};
 
-/// The scores, in canvas units: their inset from the view's top corners, and the em of a score
-/// and of its matches won, below it.
+/// The scores, in canvas units: their inset from the view's top corners, the em of a score, and
+/// the em of its matches won below it.
 const HUD_INSET: f32 = 40.0;
 const SCORE_SIZE: f32 = 80.0;
 const WINS_SIZE: f32 = 32.0;
 
-/// The menu, in canvas units from the view's middle: each button's size, the first item's middle
-/// above the view's, the step down to each next, and the title's middle.
+/// The menu, in canvas units from the view's middle.
+///
+/// - `BUTTON`: each button's size.
+/// - `FIRST_ITEM`: the first item's middle, above the view's.
+/// - `ITEM_STEP`: the step down to each next item.
+/// - `TITLE`: the title's middle.
 pub(crate) const BUTTON: Vec2 = Vec2::new(440.0, 84.0);
 const FIRST_ITEM: f32 = 50.0;
 const ITEM_STEP: f32 = 104.0;
 const TITLE: f32 = 180.0;
 
-/// Draws each player's shards, and its matches won below them, in its color in the top corner on
-/// its side, growing toward the middle, where the arena's Target says how many shards win. Each
-/// text is written into `text`.
+/// Draws each player's shards, and its matches won below them.
+///
+/// Each player's texts are in its color, in the top corner on its side, and grow toward the middle.
+/// The middle is where the arena's Target says how many shards win. Each text is written into
+/// `text`.
 pub(crate) fn draw_scores(cx: &mut Context, found: &Match, font: Font, text: &mut String) {
     for (index, &color) in COLORS.iter().enumerate() {
         let (corner, inward) = if index == 0 {
@@ -51,7 +57,7 @@ pub(crate) fn draw_scores(cx: &mut Context, found: &Match, font: Font, text: &mu
     }
 }
 
-/// Draws the keys that open the menu at the view's bottom.
+/// Draws the keys that open the menu, at the view's bottom.
 pub(crate) fn draw_hint(cx: &mut Context, font: Font) {
     let style = TextStyle {
         font: Some(font),
@@ -64,8 +70,8 @@ pub(crate) fn draw_hint(cx: &mut Context, font: Font) {
     canvas.draw_text(at, "ESC / START: MENU", &style);
 }
 
-/// Draws the menu in the view's middle: a dark panel, its title, and each item's button, `focus`'s
-/// lit in `lit`, linear RGB.
+/// Draws the menu in the view's middle: a dark panel, its title, and each item's button.
+/// The button of item `focus` is lit in `lit`, linear RGB.
 pub(crate) fn draw_menu(cx: &mut Context, font: Font, focus: usize, lit: [f32; 3]) {
     let mut canvas = cx.canvas([Align::Center; 2]);
     let rect = |middle: Vec2, size: Vec2| {

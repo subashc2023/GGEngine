@@ -1,8 +1,8 @@
 //! Component types scripts declare as they load, backed by no Rust type.
 //!
-//! Each is a struct of bools, numbers, vectors and entities, kept flat in one `Vec` per column, so
-//! copying the world allocates no more than for a Rust type. Reflection reaches them through
-//! [`Components::declare`](super::table::Components::declare)'s descriptions.
+//! Each is a struct of bools, numbers, vectors and entities. Its rows are kept flat in one `Vec`
+//! per column, so copying the world allocates no more than for a Rust type. Reflection reaches them
+//! through [`Components::declare`](super::table::Components::declare)'s descriptions.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -68,8 +68,9 @@ impl Declared {
                 })
     }
 
-    /// Pushes `row` of `from`'s fields onto `to` as a row of these: fields `from` has by name and
-    /// kind keep their values, the others take defaults.
+    /// Pushes `row` of `from`'s fields onto `to` as a row of these fields.
+    ///
+    /// A field `from` has by name and kind keeps its value. The others take defaults.
     fn fit(&self, from: &Self, row: &[Slot], to: &mut Vec<Slot>) {
         for ((name, kind), default) in self.fields.iter().zip(&self.defaults) {
             let kept = (from.fields.iter()).position(|(field, of)| field == name && of == kind);
@@ -177,7 +178,8 @@ impl AnyColumn for Column {
         if same(&self.declared, &to.declared) {
             to.slots.extend_from_slice(self.row(row));
         } else {
-            // Kept from before the type's fields changed, as a delete's undo keeps it.
+            // The row was kept from before the type's fields changed, like a delete's undo keeps
+            // it.
             to.declared
                 .fit(&self.declared, self.row(row), &mut to.slots);
         }
@@ -252,8 +254,8 @@ impl AnyColumn for Column {
             self.row_mut(row).swap_with_slice(with.row_mut(0));
             return;
         }
-        // Kept from before the fields changed: it returns refitted, and the row it takes keeps
-        // its fields.
+        // `with` was kept from before the fields changed. Its row returns refitted, and the row
+        // `with` takes keeps its fields.
         let mut fitted = Vec::with_capacity(self.declared.fields.len());
         self.declared.fit(&with.declared, with.row(0), &mut fitted);
         with.slots = self.row(row).to_vec();
@@ -269,7 +271,7 @@ impl AnyColumn for Column {
     }
 
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64 {
-        // As a Rust struct's derived digest: each field's, in their order.
+        // Like a Rust struct's derived digest: each field's digest, in field order.
         (0..self.len).zip(rows).fold(0, |sum, (row, &entity)| {
             if hash::hidden(hidden, entity) {
                 return sum;
@@ -289,7 +291,7 @@ fn same(a: &Arc<Declared>, b: &Arc<Declared>) -> bool {
     Arc::ptr_eq(a, b) || a == b
 }
 
-/// Refits `column`'s rows to `to`, the type's fields now, as [`Declared::fit`] does.
+/// Refits `column`'s rows to `to`, the type's current fields, like [`Declared::fit`].
 pub(super) fn migrate(column: &mut dyn AnyColumn, to: &Arc<Declared>) {
     let column = Column::of(column);
     let mut slots = Vec::with_capacity(column.len * to.fields.len());
@@ -300,8 +302,9 @@ pub(super) fn migrate(column: &mut dyn AnyColumn, to: &Arc<Declared>) {
     column.declared = Arc::clone(to);
 }
 
-/// Whether `name` is a Luau and Rust identifier (a letter or `_`, then letters, digits or `_`), so
-/// paths and scripts can both name it.
+/// Whether `name` is a Luau and Rust identifier: a letter or `_`, then letters, digits or `_`.
+///
+/// So both paths and scripts can name it.
 pub(crate) fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars
@@ -390,8 +393,8 @@ mod tests {
         assert_eq!(refused.code(), "reflect.has_component");
     }
 
-    /// A type declared again refits its rows in every table, and components an undo puts back:
-    /// fields of the same name and kind keep values, the rest take defaults.
+    /// A type declared again refits its rows in every table, and the components an undo puts back.
+    /// Fields of the same name and kind keep values, and the rest take defaults.
     #[test]
     fn a_type_declared_again_has_its_rows_and_those_put_back_hold_its_fields_as_they_are() {
         use crate::Transform;

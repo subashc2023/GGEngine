@@ -29,22 +29,23 @@ use crate::scene_files::SceneFile;
 use crate::{Entity, Shape};
 
 impl Context {
-    /// Makes the cells of the world's [`Cells`](crate::Cells) of folder `folder` that have no file,
-    /// from `from` to `to` on each axis. `text` gives each cell's scene text, as its file would
-    /// hold it. A development build's save writes a file for a made cell that changed, and the
-    /// file stands for the making.
+    /// Makes the cells of the world's [`Cells`](crate::Cells) of folder `folder` that have no file.
+    ///
+    /// It makes them from `from` to `to` on each axis. `text` gives each cell's scene text, as its
+    /// file would hold it. A development build's save writes a file for a made cell that changed,
+    /// and the file stands for the making.
     ///
     /// A layer calls this in its [`load`](crate::Layer::load), which a restart and a replay run
     /// too. A second call for the same folder replaces the first.
     ///
     /// `text` runs on a preparing thread, and again whenever the cell comes in. It reads only its
-    /// cell and gives the same text each time and on every platform, as ticks must. Its entities'
-    /// IDs are theirs alone. The text's digest is noted in the world, neither kept by the run nor
-    /// written to a recording; the world's hash checks it.
+    /// cell. It gives the same text each time and on every platform, because ticks must. Its
+    /// entities' IDs are used by no other entity. The text's digest is noted in the world. The run
+    /// doesn't keep the digest, and a recording doesn't hold it; the world's hash checks it.
     ///
-    /// Each tick looks for cells within each viewer's radius and a cell and a half, in a box of at
-    /// most 32,768 cells round the viewer: a world one cell deep reaches some 90 cells either way,
-    /// and the 4,096 nearest, a world's most at once, are always among them.
+    /// Each tick looks for cells within each viewer's radius plus a cell and a half. It looks in a
+    /// box of at most 32,768 cells round the viewer. A world one cell deep reaches some 90 cells
+    /// either way. The 4,096 nearest cells, a world's most at once, are always among them.
     pub fn make_cells(
         &mut self,
         folder: &str,
@@ -64,16 +65,18 @@ impl Context {
         }
     }
 
-    /// Takes the world's cells out and finds those coming in, as [`Cells`](crate::Cells),
-    /// [`Viewer`](crate::Viewer) and [`Streamed`](crate::Streamed) say. It runs as each tick ends,
-    /// after its layers', in a rollback or a SyncTest too, from the world alone
-    /// ([`World::plan_cells`]), so every run of the tick does the same. Cells go out first, in
-    /// order, then the roots left in cells out. Cells coming in are noted in the world; the next
-    /// tick brings them in ([`enter_coming`](Self::enter_coming)), waiting if they aren't ready.
+    /// Takes the world's cells out and finds those coming in.
+    ///
+    /// [`Cells`](crate::Cells), [`Viewer`](crate::Viewer) and [`Streamed`](crate::Streamed) say
+    /// which. It runs as each tick ends, after the tick's layers, in a rollback or a SyncTest too.
+    /// It plans only from the world ([`World::plan_cells`]), so every run of the tick does the
+    /// same. Cells go out first, in order, then the roots left in cells that are out. Cells coming
+    /// in are noted in the world. The next tick brings them in
+    /// ([`enter_coming`](Self::enter_coming)), and waits if they aren't ready.
     ///
     /// Logs `cells.left` at the debug level. A cell whose roots can't be kept as text stays in,
-    /// warning `cells.held`. A server's client takes none out: its cells come and go with its
-    /// server's states. [`CellRun`] keeps the plan's room from tick to tick.
+    /// and warns `cells.held`. A server's client takes no cell out, because its cells come and go
+    /// with its server's states. [`CellRun`] keeps the plan's room from tick to tick.
     pub(crate) fn stream_cells(&mut self) {
         if self.client {
             return;
@@ -110,7 +113,7 @@ impl Context {
         self.world
             .plan_cells(size, &listed, made, None, &mut run.plan);
         let plan = mem::take(&mut run.plan);
-        // Those no viewer is near any more.
+        // Drops the prepared cells no viewer is near any more.
         (run.preparing.cells).retain(|cell, _| plan.nearby.binary_search(cell).is_ok());
         let size = f64::from(size);
         let unprepared = |prepared: &BTreeMap<Cell, Prep>, &(past, cell): &(f64, Cell)| {
@@ -142,7 +145,7 @@ impl Context {
             while strays.next_if_eq(&cell).is_some() {}
             let roots = of(&plan.strays, cell);
             match self.world.keep_cell(cell, &roots, false) {
-                // What was prepared stands for what it kept before.
+                // What was prepared stands for what the cell kept before, so it's dropped.
                 Ok(_) => drop(self.cells.preparing.cells.remove(&cell)),
                 Err(error) => self.held(cell, &error),
             }
@@ -172,20 +175,21 @@ impl Context {
         self.cells.plan = plan;
     }
 
-    /// The cells' step each frame while the run is stopped. Like
-    /// [`stream_cells`](Self::stream_cells), except:
+    /// Streams the cells each frame while the run is stopped.
     ///
-    /// - The look's viewpoint is a viewer too, its radius the largest of the world's viewers' and
-    ///   [`VIEWED_RADIUS`].
+    /// It works like [`stream_cells`](Self::stream_cells), except:
+    ///
+    /// - The look's viewpoint is a viewer too. Its radius is the largest of the world's viewers'
+    ///   radii and [`VIEWED_RADIUS`].
     /// - Cells coming in come once all are prepared ([`cells_ready`](Self::cells_ready)).
     /// - A cell that a streamed root is in comes in wherever it is, so a root moved into a cell
     ///   brings the cell's file with it.
-    /// - A cell no viewer is near goes out only if its roots, written as a save would
+    /// - A cell no viewer is near goes out only if its roots, written as a save would write them
     ///   ([`World::cell_written`]), equal the file as last applied. It keeps nothing
     ///   ([`World::forget_cell`]) and logs `cells.left` at the debug level.
     ///
     /// So what's edited stays in until saved, and nothing edited is kept as text. A server's client
-    /// streams none.
+    /// streams no cell.
     #[cfg(feature = "dev")]
     pub(crate) fn stream_stopped(&mut self) {
         if self.client {
@@ -195,12 +199,12 @@ impl Context {
             return;
         };
         let size = cells.size;
-        // The tick's step warns of it, as the copy plays.
+        // The tick's step warns of a bad size as the copy plays.
         if !(size.is_finite() && size > 0.0) {
             return;
         }
         let folder = cells.folder.clone();
-        // Every frame, so what's prepared ahead goes on from stage to stage.
+        // Runs every frame, so what's prepared ahead goes on from stage to stage.
         self.prepare_cells();
         let state = self.world.resource::<CellState>();
         let mut changed = false;
@@ -219,7 +223,7 @@ impl Context {
         let mut plan = mem::take(&mut self.cells.plan);
         self.world
             .plan_cells(size, &listed, made, viewer, &mut plan);
-        // Cells with streamed roots, out and neither coming nor refused, come in too.
+        // Cells with streamed roots come in too, if they're out and neither coming nor refused.
         let mut entering = plan.entering.clone();
         let state = self.world.resource::<CellState>();
         let waiting = |cell: &Cell| {
@@ -289,9 +293,10 @@ impl Context {
     #[cfg(not(feature = "dev"))]
     pub(crate) fn stream_stopped(&mut self) {}
 
-    /// The world's cells for the tool API's `cells`, as edited at `ticks`
-    /// ([`scene_files::unsaved_cells`] finds those a save would write). When `stopped`, the look's
-    /// viewpoint is a viewer ([`stream_stopped`](Self::stream_stopped)).
+    /// The world's cells for the tool API's `cells`, as edited at `ticks`.
+    ///
+    /// [`scene_files::unsaved_cells`] finds the cells a save would write. When `stopped`, the
+    /// look's viewpoint is a viewer ([`stream_stopped`](Self::stream_stopped)).
     #[cfg(feature = "dev")]
     pub(crate) fn cells_read(&mut self, stopped: bool, ticks: u64) -> gg_api::CellList {
         let Some((id, cells, _)) = self.world.world_cells() else {
@@ -364,9 +369,10 @@ impl Context {
         gg_api::CellList { world: Some(world) }
     }
 
-    /// Lists the cells' folder again, as a development build does while the run can stop: a file
-    /// made since brings its cell in, one taken away no longer does. A folder that can't be listed
-    /// keeps its cells, its first listing having warned (`cells.listing`).
+    /// Lists the cells' folder again, as a development build does while the run can stop.
+    ///
+    /// A file made since brings its cell in, and a file taken away no longer does. A folder that
+    /// can't be listed keeps its cells. Its first listing has warned (`cells.listing`).
     #[cfg(feature = "dev")]
     pub(crate) fn list_cells_again(&mut self) {
         let Some((_, cells, _)) = self.world.world_cells() else {
@@ -382,8 +388,9 @@ impl Context {
         }
     }
 
-    /// [`World::note_filed`] for each cell, in the world held aside while a copy plays, else the
-    /// context's own.
+    /// Calls [`World::note_filed`] for each cell.
+    ///
+    /// It notes them in the world held aside while a copy plays, else in the context's own world.
     #[cfg(feature = "dev")]
     pub(crate) fn note_filed(&mut self, cells: impl IntoIterator<Item = (Cell, u64)>) {
         let world = match &mut self.dev.edited {
@@ -395,8 +402,10 @@ impl Context {
         }
     }
 
-    /// Empties what the world holds of its cells and what the run prepared of them, as the tool
-    /// API's `scene new` and `open` do, so the next world's cells come in from their files.
+    /// Empties what the world holds of its cells and what the run prepared of them.
+    ///
+    /// The tool API's `scene new` and `open` do this, so the next world's cells come in from their
+    /// files.
     #[cfg(feature = "dev")]
     pub(crate) fn empty_cells(&mut self) {
         self.world.empty_cells();
@@ -404,17 +413,23 @@ impl Context {
         self.cells.held = Default::default();
     }
 
-    /// Brings in the cells the last tick's end found coming ([`stream_cells`](Self::stream_cells)),
-    /// as a tick starts, before its layers'. Each cell in order: its file is read, unless what the
-    /// cell keeps stands for it ([`scene_text`](Self::scene_text)); what it and the kept texts name
-    /// is loaded ([`load_assets_of`](Self::load_assets_of), none in a server's session); each text
-    /// is parsed and the entities spawned. A world whose `Cells` went meanwhile drops them. A
-    /// server's client brings none in.
+    /// Brings in the cells the last tick's end found coming ([`stream_cells`](Self::stream_cells)).
     ///
-    /// Logs `cells.entered` at the debug level, and notes, for a recording, the digest of each
-    /// cell's file that came in. A cell that doesn't come in, as one whose file gives an entity's
-    /// ID that's alive (`ecs.id_taken`) or names a model that doesn't load, stays out, warning
-    /// `cells.refused` with why, until every viewer has gone.
+    /// It runs as a tick starts, before the tick's layers. For each cell in order:
+    ///
+    /// - Its file is read, unless what the cell keeps stands for it
+    ///   ([`scene_text`](Self::scene_text)).
+    /// - What the file and the kept texts name is loaded ([`load_assets_of`](Self::load_assets_of),
+    ///   none in a server's session).
+    /// - Each text is parsed and the entities spawned.
+    ///
+    /// A world whose `Cells` went meanwhile drops the coming cells. A server's client brings no
+    /// cell in.
+    ///
+    /// Logs `cells.entered` at the debug level. For a recording, notes the digest of each cell's
+    /// file that came in. A cell that doesn't come in stays out until every viewer has gone, and
+    /// warns `cells.refused` with why. Examples are a cell whose file gives the ID of an entity
+    /// that's alive (`ecs.id_taken`), or names a model that doesn't load.
     pub(crate) fn enter_coming(&mut self) {
         self.cells.came.clear();
         if self.client {
@@ -435,7 +450,8 @@ impl Context {
             let filed = matches!(source, Some(CellSource::File));
             match self.enter_cell(&folder, cell, source) {
                 Ok((roots, file, prepared)) => {
-                    // A text the game made isn't a file's, which a recording would name.
+                    // A recording names only a file's digest, and a text the game made isn't a
+                    // file's.
                     let file = file.filter(|_| filed);
                     self.cells.came.extend(file.map(|digest| (cell, digest)));
                     debug!(
@@ -462,13 +478,15 @@ impl Context {
         }
     }
 
-    /// Brings `cell` of `folder` in, from what was prepared ahead if it still
-    /// [stands for](Self::stands_for) the texts. Returns the roots that came, its file's digest if
-    /// it came, and whether it came as prepared.
+    /// Brings `cell` of `folder` in.
     ///
-    /// Fails, bringing nothing in, as [`scene_text`](Self::scene_text),
-    /// [`load_assets_of`](Self::load_assets_of), [`World::parse_scene`] and [`World::enter_cell`]
-    /// do, the cell's path beginning the message.
+    /// It uses what was prepared ahead if that still [stands for](Self::stands_for) the texts.
+    /// Returns the roots that came, the file's digest if a file came, and whether the cell came as
+    /// prepared.
+    ///
+    /// Fails like [`scene_text`](Self::scene_text), [`load_assets_of`](Self::load_assets_of),
+    /// [`World::parse_scene`] and [`World::enter_cell`], and then brings nothing in. The cell's
+    /// path begins the message.
     fn enter_cell(
         &mut self,
         folder: &str,
@@ -532,9 +550,11 @@ impl Context {
         Ok((roots, file, false))
     }
 
-    /// Whether `prepared`, cell `path`'s, was parsed from the texts the cell would bring in now:
-    /// `source`'s, if the cell is yet to come in, and `kept`. A save of the file since, a file
-    /// made for a made cell, or a root left in the cell since, ends that.
+    /// Whether `prepared`, cell `path`'s, was parsed from the texts the cell would bring in now.
+    ///
+    /// Those texts are `source`'s, if the cell is yet to come in, and `kept`. Any of these since
+    /// the preparing makes it stale: a save of the file, a file made for a made cell, or a root
+    /// left in the cell.
     fn stands_for(
         &mut self,
         prepared: &Prepared,
@@ -558,11 +578,14 @@ impl Context {
         }
     }
 
-    /// The text `cell` of `folder` comes in from, per `source`: its file's
-    /// ([`scene_text`](Self::scene_text)), or the game's making, unless the run keeps a file of it
-    /// (a development build's save of a changed made cell writes one).
+    /// The text `cell` of `folder` comes in from, per `source`.
     ///
-    /// Fails as `scene_text` does, and with `scene.not_found` for a cell of neither.
+    /// The text is the file's ([`scene_text`](Self::scene_text)), or the game's making. A made
+    /// cell's text is the file the run keeps of it, if any. A development build's save of a
+    /// changed made cell writes such a file.
+    ///
+    /// Fails like `scene_text`, and with `scene.not_found` for a cell with neither a file nor a
+    /// making.
     pub(crate) fn source_text(
         &mut self,
         folder: &str,
@@ -582,8 +605,9 @@ impl Context {
         }
     }
 
-    /// Starts preparing `cell` of `folder` on a thread ([`Preparing`]): `source`'s text, if it's
-    /// yet to come in, with the texts it keeps.
+    /// Starts preparing `cell` of `folder` on a thread ([`Preparing`]).
+    ///
+    /// It prepares `source`'s text, if the cell is yet to come in, with the texts the cell keeps.
     fn start_preparing(&mut self, folder: &str, cell: Cell, source: Option<CellSource>) {
         let path = format!("{folder}/{cell}.ron");
         let state = self.world.resource::<CellState>();
@@ -619,11 +643,17 @@ impl Context {
         (self.cells.preparing).read((cell, number), (path, made), read, kept, world);
     }
 
-    /// Takes what the preparing threads have finished, and starts each cell's next stage: models'
-    /// files read on threads, the rest loaded here ([`load_assets_of`](Self::load_assets_of), none
-    /// in a server's session), then the texts parsed on a thread. A cell prepared, or that
-    /// couldn't be, logs `cells.prepared` at the debug level. A file read is kept as
-    /// [`scene_text`](Self::scene_text) keeps it, unless the run has it.
+    /// Takes what the preparing threads have finished, and starts each cell's next stage.
+    ///
+    /// The stages are:
+    ///
+    /// - models' files read on threads;
+    /// - the rest loaded here ([`load_assets_of`](Self::load_assets_of), none in a server's
+    ///   session);
+    /// - the texts parsed on a thread.
+    ///
+    /// A cell that was prepared, or couldn't be, logs `cells.prepared` at the debug level. A file
+    /// read is kept like [`scene_text`](Self::scene_text) keeps it, unless the run has it.
     pub(crate) fn prepare_cells(&mut self) {
         while let Some(done) = self.cells.preparing.take() {
             let started = Instant::now();
@@ -638,7 +668,7 @@ impl Context {
                     if self.cells.preparing.prep(cell, number).is_none() {
                         continue;
                     }
-                    // A text the game made it makes again.
+                    // Only a file's text is cached: the game makes its own text again.
                     if let Ok(Texts {
                         path,
                         file: Some((text, _)),
@@ -712,8 +742,10 @@ impl Context {
         self.cells.preparing.forget_models();
     }
 
-    /// Reads the models among `missing` on threads and waits for them, unless none is to read
-    /// (none in a server's session); then [`finish_loading`](Self::finish_loading).
+    /// Reads the models among `missing` on threads and waits for them, then
+    /// [`finish_loading`](Self::finish_loading).
+    ///
+    /// It goes straight to `finish_loading` if no model is to read, as in a server's session.
     fn load_for(
         &mut self,
         (cell, number): (Cell, u64),
@@ -729,7 +761,7 @@ impl Context {
             if Shape::named(name).is_some() {
                 continue;
             }
-            // What fails here, `load_assets_of` says as it loads them.
+            // `load_assets_of` reports what fails here, as it loads the assets.
             let Ok(path) = self.asset_path(name, "model", false) else {
                 continue;
             };
@@ -754,8 +786,10 @@ impl Context {
         }
     }
 
-    /// Loads what `texts` name ([`load_assets_of`](Self::load_assets_of)), then parses them on a
-    /// thread in a scratch world. Or the stage is ready with why it couldn't be loaded.
+    /// Loads what `texts` name ([`load_assets_of`](Self::load_assets_of)), then parses the texts on
+    /// a thread in a scratch world.
+    ///
+    /// If an asset doesn't load, the stage is ready with why.
     fn finish_loading(&mut self, (cell, number): (Cell, u64), texts: Texts) -> Stage {
         for text in texts.each() {
             if let Err(error) = self.load_assets_of(&texts.path, text) {
@@ -769,15 +803,17 @@ impl Context {
     }
 
     /// Whether the cells that [`enter_coming`](Self::enter_coming) brings in as the next tick
-    /// starts are prepared. It runs [`prepare_cells`](Self::prepare_cells) and starts preparing
-    /// those coming that aren't. True for a server's client, and with none coming. A wait logs
-    /// `cells.waited` at the debug level as it ends. Without threads, as in a test, each is
-    /// prepared then and there.
+    /// starts are prepared.
+    ///
+    /// It runs [`prepare_cells`](Self::prepare_cells) and starts preparing the coming cells that
+    /// aren't. True for a server's client, and when no cell is coming. A wait logs `cells.waited`
+    /// at the debug level as it ends. Without threads, as in a test, each cell is prepared then
+    /// and there.
     pub(crate) fn cells_ready(&mut self) -> bool {
         if self.client {
             return true;
         }
-        // Every tick, so what's prepared ahead goes on from stage to stage.
+        // Runs every tick, so what's prepared ahead goes on from stage to stage.
         self.prepare_cells();
         let state = self.world.resource::<CellState>();
         let Some(coming) = state.map(|state| &state.coming).filter(|c| !c.is_empty()) else {
@@ -840,11 +876,13 @@ impl Context {
 }
 
 /// The least radius of the look's viewpoint as a viewer while the run is stopped
-/// ([`Context::stream_stopped`]): a [`Viewer`](cells::Viewer)'s default.
+/// ([`Context::stream_stopped`]).
+///
+/// It's a [`Viewer`](cells::Viewer)'s default radius.
 #[cfg(feature = "dev")]
 const VIEWED_RADIUS: f32 = 512.0;
 
-/// Those of `roots`, sorted by cell, that are in `cell`.
+/// The roots in `cell`, from `roots` sorted by cell.
 fn roots_of(roots: &[(Cell, Entity)], cell: Cell) -> Vec<Entity> {
     let from = roots.partition_point(|&(other, _)| other < cell);
     let to = roots.partition_point(|&(other, _)| other <= cell);

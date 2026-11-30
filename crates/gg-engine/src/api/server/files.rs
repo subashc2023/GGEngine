@@ -16,12 +16,15 @@ use crate::render_thread::Shot;
 use crate::scene_files::{Open, SceneFile};
 use crate::snapshot::{self, Run};
 
-/// How many newest PNGs the `captures` directory beside the executable keeps. Captures without a
-/// path go there; older ones go, earlier runs' too.
+/// How many newest PNGs the `captures` directory beside the executable keeps.
+///
+/// Captures without a path go there. Older PNGs are removed, earlier runs' PNGs too.
 const KEPT_CAPTURES: usize = 32;
 
-/// How many newest snapshots the `snapshots` directory beside the executable keeps. Snapshots
-/// without a path go there. `gg run` removes its own, in a subdirectory of its own.
+/// How many newest snapshots the `snapshots` directory beside the executable keeps.
+///
+/// Snapshots without a path go there. `gg run` removes its own snapshots, kept in a subdirectory of
+/// its own.
 const KEPT_SNAPSHOTS: usize = 8;
 
 /// A snapshot for the writing thread. `ticks` is when it was taken.
@@ -35,22 +38,23 @@ pub(super) struct Taken {
     /// The scripts the layers loaded, each a path and its text as last applied.
     pub(super) scripts: Vec<(String, String)>,
     pub(super) mods: Vec<crate::luau::ModText>,
-    /// What the run was doing, with any world as edited it held; the restored run goes on.
+    /// What the run was doing, with any world as edited it held. The restored run goes on doing it.
     pub(super) run: Run,
     /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up.
     pub(super) queued: Vec<(&'static str, Vec<crate::reflect::Value>)>,
-    /// Whether the simulation was paused; the restored run then is.
+    /// Whether the simulation was paused. If so, the restored run is paused too.
     pub(super) paused: bool,
     pub(super) ticks: u64,
     pub(super) path: PathBuf,
-    /// Whether the engine named the path (none given); then the directory is pruned.
+    /// Whether the engine named the path (none given). If so, the directory is pruned.
     pub(super) named: bool,
     /// The layers' names, bottom up, which a snapshot records.
     pub(super) layers: Vec<&'static str>,
-    /// Where the answer goes; `None` for a restart in place's snapshot, whose `patch` answers.
+    /// Where the answer goes. `None` for a restart in place's snapshot, because its `patch`
+    /// answers.
     pub(super) reply: Option<Reply>,
-    /// Told after the answer why the snapshot wasn't written, if it wasn't, for a snapshot the run
-    /// waits for.
+    /// For a snapshot the run waits for: told after the answer why the snapshot wasn't written, if
+    /// it wasn't.
     pub(super) written: Option<Sender<Option<Failure>>>,
 }
 
@@ -61,15 +65,16 @@ pub(super) struct Png {
     pub(super) path: Option<PathBuf>,
     /// The pixel whose bytes the answer gives.
     pub(super) at: Option<[f64; 2]>,
-    /// Whether the engine named the path (none given); then the directory is pruned.
+    /// Whether the engine named the path (none given). If so, the directory is pruned.
     pub(super) named: bool,
     pub(super) ticks: u64,
     pub(super) streaming: bool,
     pub(super) reply: Reply,
 }
 
-/// A capture, or a `frames`' frames into its directory, numbered from 1 and answered once all
-/// are written.
+/// A capture, or a `frames`' frames into its directory.
+///
+/// The frames are numbered from 1 and answered once all are written.
 pub(super) enum Writing {
     Capture(Png),
     Frames {
@@ -126,12 +131,12 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
     }
 }
 
-/// The PNG's RGBA bytes of the pixel `at` falls in (`[x, y]` from the view's top left); `None`
-/// outside.
+/// The PNG's RGBA bytes of the pixel `at` falls in (`[x, y]` from the view's top left). `None`
+/// outside the view.
 fn pixel_at(shot: &Shot, at: [f64; 2]) -> Option<[u8; 4]> {
     let [width, height] = shot.size;
     let [x, y] = at.map(f64::floor);
-    // Negative and non-finite positions were refused with the request; this keeps the index valid.
+    // This keeps the index valid. Negative and non-finite positions were refused with the request.
     if !(0.0..f64::from(width)).contains(&x) || !(0.0..f64::from(height)).contains(&y) {
         return None;
     }
@@ -139,8 +144,9 @@ fn pixel_at(shot: &Shot, at: [f64; 2]) -> Option<[u8; 4]> {
     shot.pixels.as_chunks::<4>().0.get(index).copied()
 }
 
-/// Writes `taken`'s snapshots of app `app` ([`snapshot::write`]), whole or not at all, making the
-/// `snapshots` directory if needed. Answers each, until the API drops.
+/// Writes `taken`'s snapshots of app `app` ([`snapshot::write`]), whole or not at all.
+///
+/// It makes the `snapshots` directory if needed. It answers each snapshot, until the API drops.
 pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
     for Taken {
         world,
@@ -200,9 +206,10 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
     }
 }
 
-/// Writes `shot` as an 8-bit RGB PNG at `path`, quickly compressed, whole or not at all, making the
-/// `captures` directory if needed. The pixels are sRGB, as a PNG without a chunk saying otherwise
-/// is taken to be. Alpha is dropped: the view shows opaque.
+/// Writes `shot` as an 8-bit RGB PNG at `path`, quickly compressed, whole or not at all.
+///
+/// It makes the `captures` directory if needed. The pixels are sRGB, which readers assume for a
+/// PNG without a chunk saying otherwise. Alpha is dropped, because the view shows opaque.
 ///
 /// Fails with `api.capture_file`.
 fn write_png(path: &Path, shot: &Shot, named: bool) -> Result<()> {
@@ -219,7 +226,8 @@ fn write_png(path: &Path, shot: &Shot, named: bool) -> Result<()> {
     let mut encoder = png::Encoder::new(&mut data, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
-    // A 1280 by 720 view in 0.05 s rather than 0.17, its file some 30% larger: agents ask often.
+    // Fast compression writes a 1280 by 720 view in 0.05 s rather than 0.17, with a file some 30%
+    // larger. Agents ask often.
     encoder.set_compression(png::Compression::Fast);
     let encoded = encoder.write_header().and_then(|mut writer| {
         writer.write_image_data(&rgb)?;
@@ -237,9 +245,11 @@ fn write_png(path: &Path, shot: &Shot, named: bool) -> Result<()> {
     Ok(())
 }
 
-/// Removes `dir`'s engine-named files ([`engine_named`]) with `extension`, but the newest `keep` by
-/// last write. Client-named files and subdirectories stay. A file that can't be removed, such as
-/// one a client reads on Windows, waits for the next prune.
+/// Removes `dir`'s engine-named files ([`engine_named`]) with `extension`, except the newest `keep`
+/// by last write.
+///
+/// Client-named files and subdirectories stay. A file that can't be removed, such as one a client
+/// reads on Windows, waits for the next prune.
 pub(super) fn prune(dir: &Path, extension: &str, keep: usize) {
     let entries = fs::read_dir(dir).into_iter().flatten().flatten();
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
@@ -254,8 +264,11 @@ pub(super) fn prune(dir: &Path, extension: &str, keep: usize) {
     }
 }
 
-/// Whether `name`, with `extension`, is one the engine gives a capture or snapshot without a path:
-/// the session file's stem (app and process), then the number, as in `sandbox-4242-7.png`.
+/// Whether `name`, with `extension`, is a name the engine gives a capture or snapshot without a
+/// path.
+///
+/// Such a name is the session file's stem (app and process), then the number, as in
+/// `sandbox-4242-7.png`.
 pub(super) fn engine_named(name: &str, extension: &str) -> bool {
     let Some(stem) = name
         .strip_suffix(extension)

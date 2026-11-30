@@ -13,12 +13,13 @@ use super::{Held, Host};
 use crate::grant::Grant;
 use crate::{Context, World};
 
-/// The most memory a mod's VM may hold; past it an allocation fails as an error.
+/// The most memory a mod's VM may hold. An allocation past it fails as an error.
 const MEMORY: usize = 64 << 20;
 
-/// A layer's mods: scripts a player installs. They run like a game's own
-/// [`Scripts`](super::Scripts), each mod in a VM of its own. docs/LUAU.md's Mods and The sandbox
-/// sections are the reference.
+/// A layer's mods: scripts a player installs.
+///
+/// Mods run like a game's own [`Scripts`](super::Scripts), each mod in a VM of its own.
+/// docs/LUAU.md's Mods and The sandbox sections are the reference.
 ///
 /// A mod is a folder holding `mod.ron` and the scripts it lists, as source:
 ///
@@ -33,34 +34,36 @@ const MEMORY: usize = 64 << 20;
 /// ```
 ///
 /// A windowed run's installed mods are those in `mods` in the game's per-user folder. A run given
-/// `--mods <DIR>` has that folder's instead; a replay runs its recording's. [`load`](Self::load)
-/// loads them in name order, warning of each it refuses; the game runs without it.
-/// [`run`](Self::run) runs them where the layer's tick chooses.
+/// `--mods <DIR>` has that folder's mods instead, and a replay runs its recording's.
+/// [`load`](Self::load) loads them in name order. It warns of each mod it refuses, and the game
+/// runs without that mod. [`run`](Self::run) runs them where the layer's tick chooses.
 ///
 /// A mod asks for `read` and `write`, of the whole world or of named component types
-/// (`read:Shard`), and its scripts are kept to them: `gg.component` refuses a type they may
+/// (`read:Shard`). Its scripts are kept to what it asks for. `gg.component` refuses a type they may
 /// neither read nor write (`mod.ungranted`), and a field access fails unless allowed. Types a mod
-/// declares are its own; a name another script declared is refused. A mod reaches the game's
+/// declares are its own, and a name another script declared is refused. A mod reaches the game's
 /// entities through a component of its own riding on one of the game's (`gg.declare`'s `on`).
 ///
-/// A game registers its component types before loading mods, since a mod may declare any free
-/// name. Once a world has loaded mods, whatever is installed, it refuses a Rust type's
-/// registration (`ecs.registered_late`), and a spawn of an unregistered type panics.
+/// A game registers its component types before loading mods, because a mod may declare any free
+/// name. Once a world has loaded mods, it refuses a Rust type's registration
+/// (`ecs.registered_late`), at any set of installed mods. A spawn of an unregistered type then
+/// panics.
 ///
-/// Each mod's VM holds at most 64 MiB, failing at the same allocation on every platform for runs
-/// that went alike. Its calls in a tick share one budget of a million Luau interrupts, past which
-/// they fail until the next tick. It prints at most 32 lines a second of ticks; `mod.unprinted`
-/// warns of the rest.
+/// Each mod's VM holds at most 64 MiB. It fails at the same allocation on every platform, for runs
+/// that went alike. A mod's calls in a tick share one budget of a million Luau interrupts. Past
+/// that budget, they fail until the next tick. A mod prints at most 32 lines a second of ticks, and
+/// `mod.unprinted` warns of the rest.
 ///
-/// A run's mods go whole into its snapshots and recording, so a lockstep joiner runs its host's
-/// and a replay its recording's, each granted no more than its own game grants. A run restored
-/// from a snapshot loads those installed.
+/// A run's mods go whole into its snapshots and recording. So a lockstep joiner runs its host's
+/// mods, and a replay runs its recording's, each granted no more than its own game grants. A run
+/// restored from a snapshot loads those installed.
 pub struct Mods {
     set: Rc<RefCell<Set>>,
 }
 
-/// A mod as it travels in a snapshot or a recording: its manifest's text, and its scripts' (path in
-/// its folder, text) in manifest order.
+/// A mod as it travels in a snapshot or a recording.
+///
+/// It holds its manifest's text, and its scripts' (path in its folder, text) in manifest order.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ModText {
     pub(crate) manifest: String,
@@ -91,8 +94,10 @@ struct Loaded {
     host: Host,
 }
 
-/// A run's mods, kept in its context: where they come from, and the [`Mods`] its layers loaded,
-/// which a lockstep joiner's [`take`](Self::take) reaches.
+/// A run's mods, kept in its context.
+///
+/// It holds where the mods come from, and the [`Mods`] its layers loaded. A lockstep joiner's
+/// [`take`](Self::take) reaches the loaded ones.
 #[derive(Default)]
 pub(crate) struct RunMods {
     /// The game's name, which a mod's manifest must name.
@@ -105,8 +110,10 @@ pub(crate) struct RunMods {
 }
 
 impl Mods {
-    /// Loads the run's mods into `cx`'s world, where their scripts declare their components. Each
-    /// is granted what it asks for if `limits` allows. Warns of each it refuses:
+    /// Loads the run's mods into `cx`'s world.
+    ///
+    /// Their scripts declare their components in that world. Each mod is granted what it asks for
+    /// if `limits` allows. Warns of each mod it refuses:
     ///
     /// - `mod.unreadable`: files that can't be read.
     /// - `mod.bad`: a manifest that doesn't read, a script path that isn't a `.luau` file inside
@@ -246,7 +253,9 @@ impl RunMods {
     }
 
     /// Has each of the run's [`Mods`] run `mods` in place of those it loaded, unless they're the
-    /// same. A lockstep joiner's: its host's mods come with its world.
+    /// same.
+    ///
+    /// A lockstep joiner calls this, because its host's mods come with the host's world.
     pub(crate) fn take(&self, world: &mut World, mods: &[ModText]) {
         for set in self.sets.iter().filter_map(Weak::upgrade) {
             let mut set = set.borrow_mut();
@@ -271,8 +280,9 @@ fn manifest(text: &str) -> Result<Manifest> {
     })
 }
 
-/// Whether `path`, a script's in a manifest, is a `.luau` file inside the mod's folder: relative,
-/// `/`-separated, so every platform reads it alike.
+/// Whether `path`, a script's path in a manifest, is a `.luau` file inside the mod's folder.
+///
+/// The path must be relative and `/`-separated, so every platform reads it alike.
 fn inside(path: &str) -> bool {
     let path = Path::new(path);
     !path.as_os_str().is_empty()
@@ -285,7 +295,7 @@ fn inside(path: &str) -> bool {
             .is_some_and(|extension| extension == "luau")
 }
 
-/// The mods installed in `dir`, one folder each, in folder-name order; none if `dir` isn't there.
+/// The mods installed in `dir`, one folder each, in folder-name order. None if `dir` isn't there.
 ///
 /// Warns `mod.unreadable` of a mod whose files can't be read, and `mod.bad` of one whose manifest
 /// doesn't read or names a script outside its folder.
@@ -392,10 +402,17 @@ mod tests {
             .collect()
     }
 
-    /// Mods load in name order, each held to what it asks for and the game grants. Refused:
-    /// asking for more (`mod.ungranted`), another game's, a tool API capability, a chunk reaching
-    /// an ungranted type, and another mod's component type. A tick writing what it isn't granted
-    /// fails there with a warning, and the game goes on.
+    /// Mods load in name order, each held to what it asks for and the game grants.
+    ///
+    /// These mods are refused:
+    ///
+    /// - one asking for more (`mod.ungranted`);
+    /// - another game's;
+    /// - one asking for a tool API capability;
+    /// - one whose chunk reaches an ungranted type;
+    /// - one declaring another mod's component type.
+    ///
+    /// A tick writing what it isn't granted fails there with a warning, and the game goes on.
     #[test]
     fn mods_load_held_to_what_they_ask_for_and_the_game_grants() {
         let logged = crate::testing::logged();
@@ -441,9 +458,13 @@ mod tests {
         );
     }
 
-    /// A mod's calls in a tick share one budget until the next tick; prints past 32 a second of
-    /// ticks go unprinted; allocations past its memory fail, and the next tick goes on. The memory
-    /// its VM holds after loading a script that allocates is alike on every platform.
+    /// A mod is held to its budget, its prints and its memory.
+    ///
+    /// - A mod's calls in a tick share one budget until the next tick.
+    /// - Prints past 32 a second of ticks go unprinted.
+    /// - Allocations past its memory fail, and the next tick goes on.
+    ///
+    /// The memory its VM holds after loading a script that allocates is alike on every platform.
     #[test]
     fn a_mod_is_held_to_its_budget_its_prints_and_its_memory() {
         let dir = Scratch::new("mods-limits");
@@ -477,7 +498,7 @@ mod tests {
             let held = host.shared.held.as_ref().expect("a mod's");
             (held.unprinted.get(), host.lua.used_memory())
         };
-        // A reference: a Luau or mlua change may move it (object sizes, a VM's startup), a
+        // A reference value. A Luau or mlua change may move it (object sizes, a VM's startup), a
         // platform never.
         assert_eq!(
             held(&mods).1,
@@ -513,12 +534,14 @@ mod tests {
         assert_eq!(counts(&cx), [3, 4, 2]);
     }
 
-    /// Once a world has loaded mods, registering a Rust type or inserting an unregistered one is
-    /// refused, whether or not a mod declared its name, in the world and its copies. Types
-    /// registered before go on as ever.
+    /// Once a world has loaded mods, it refuses registering a Rust type or inserting an
+    /// unregistered one.
+    ///
+    /// The refusal holds whether or not a mod declared the type's name, in the world and its
+    /// copies. Types registered before go on as ever.
     #[test]
     fn a_type_that_registers_after_mods_load_is_refused_whatever_is_installed() {
-        /// A type the game registers late; a mod declares its name.
+        /// A type the game registers late. A mod declares its name.
         #[derive(Clone, Component)]
         struct Late {
             at: u32,
@@ -549,7 +572,7 @@ mod tests {
         }
     }
 
-    /// A lockstep joiner taking its host's mods runs those in place of its own; taking the same
+    /// A lockstep joiner taking its host's mods runs those in place of its own. Taking the same
     /// mods again changes nothing.
     #[test]
     fn a_joiner_runs_its_host_s_mods_in_place_of_its_own() {
@@ -578,9 +601,10 @@ mod tests {
         assert_eq!(counted.count, 10);
     }
 
-    /// A mod's script casts rays and finds paths only if its mod may read the whole world, since a
-    /// collider's position tells of every entity with one. A mod granted one type's reads fails at
-    /// its cast or path with a warning, and the game goes on.
+    /// A mod's script casts rays and finds paths only if its mod may read the whole world.
+    ///
+    /// The reason is that a collider's position tells of every entity with one. A mod granted one
+    /// type's reads fails at its cast or path with a warning, and the game goes on.
     #[test]
     fn a_mod_casts_and_finds_paths_only_reading_the_whole_world() {
         let logged = crate::testing::logged();
@@ -633,8 +657,10 @@ mod tests {
         assert_eq!(failed.count(), 2, "{codes:?}");
     }
 
-    /// A mod's script tweens a field only if its mod may write `Tweens`, which hold the tween, as
-    /// well as the field. One without fails at its tween with a warning, and the game goes on.
+    /// A mod's script tweens a field only if its mod may write the field and `Tweens`.
+    ///
+    /// `Tweens` holds the tween. A mod without that grant fails at its tween with a warning, and
+    /// the game goes on.
     #[test]
     fn a_mod_tweens_only_writing_tweens() {
         let logged = crate::testing::logged();

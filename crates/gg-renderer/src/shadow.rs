@@ -1,18 +1,21 @@
 //! Shadows: a directional light's cascades of shadow maps, fitted to the view and steadied against
 //! its moves, and their GPU form.
 //!
-//! The view's depth, from its near plane to the shadows' reach, splits into [`CASCADES`] slices,
-//! the nearest the shortest, by the practical split scheme (Zhang, Sun, Xu and Lo, "Parallel-Split
-//! Shadow Maps on Programmable GPUs", GPU Gems 3, ch. 10). Each cascade is the light-space box
-//! round the smallest sphere holding its slice, as in Valient's stable cascades ("Stable Rendering
-//! of Cascaded Shadow Maps", ShaderX6). The sphere's size depends on the projection alone, not the
-//! view's heading, and its center moves in whole texels in the light's space. So texels stay put in
-//! the world as the view moves, and edges don't shimmer. Casters between the light and a box's near
-//! plane still cast, their depth clamped there.
+//! The view's depth, from its near plane to the shadows' reach, splits into [`CASCADES`] slices.
+//! The nearest slice is the shortest. The split follows the practical split scheme (Zhang, Sun, Xu
+//! and Lo, "Parallel-Split Shadow Maps on Programmable GPUs", GPU Gems 3, ch. 10).
 //!
-//! A box holds much the view doesn't see: past the shadows' reach, beside the view, behind it. A
-//! cascade draws only casters whose shadows can fall on what the view sees within the reach: those
-//! inside the outline of that part of the view, seen from the light, grown by [`MARGIN`] texels.
+//! Each cascade is the light-space box round the smallest sphere holding its slice, like in
+//! Valient's stable cascades ("Stable Rendering of Cascaded Shadow Maps", ShaderX6). The sphere's
+//! size depends only on the projection, not on the view's heading. Its center moves in whole texels
+//! in the light's space. So texels stay put in the world as the view moves, and edges don't
+//! shimmer. Casters between the light and a box's near plane still cast, with their depth clamped
+//! there.
+//!
+//! A box holds much the view doesn't see: past the shadows' reach, beside the view, behind it. So a
+//! cascade draws only casters whose shadows can fall on what the view sees within the reach. Those
+//! casters are inside the outline of that part of the view, seen from the light, grown by
+//! [`MARGIN`] texels.
 
 use bytemuck::NoUninit;
 use gg_core::math::camera::rh::view;
@@ -23,7 +26,7 @@ use crate::{Light, LightKind, Projection, Viewpoint};
 /// Cascades per light, each its own shadow map.
 pub(crate) const CASCADES: usize = 4;
 
-/// The most sides of the view's outline seen from the light: a hexahedron's has at most 6.
+/// The most sides of the view's outline seen from the light. A hexahedron's outline has at most 6.
 pub(crate) const OUTLINE: usize = 6;
 
 /// Each map's texels across and down: 16 MiB of 32-bit depth.
@@ -41,17 +44,20 @@ pub(crate) const DEPTH_BIAS: f32 = 1.0;
 /// so short that the far ones run out of texels.
 const LOGARITHMIC: f32 = 0.75;
 
-/// The texels inside its map's edges where each cascade keeps the points it shadows, which grow its
-/// sphere: the filter's reach, 3, the normal offset, at most 3, and 2 to spare. Equals `MARGIN` in
-/// `shaders/model.slang`.
+/// The texels inside its map's edges where each cascade keeps the points it shadows.
+///
+/// These texels grow the cascade's sphere. They're the filter's reach, 3, the normal offset, at
+/// most 3, and 2 to spare. Equals `MARGIN` in `shaders/model.slang`.
 const MARGIN: f32 = 8.0;
 
 /// The share of their reach after which the shadows fade, so they end without an edge.
 const FADE_FROM: f32 = 0.9;
 
-/// The brightest shadow caster among `lights` (the first among equals): its index, its unit
-/// direction and its shadow distance. A caster is directional, has some light, shines some way, and
-/// has a finite, positive shadow distance.
+/// The brightest shadow caster among `lights`: its index, its unit direction and its shadow
+/// distance.
+///
+/// The first among equals wins. A caster is directional, has some light, shines some way, and has a
+/// finite, positive shadow distance.
 pub(crate) fn caster(lights: &[Light]) -> Option<(usize, Vec3, f32)> {
     let luminance = |light: &Light| light.color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     (lights.iter().enumerate())
@@ -78,7 +84,7 @@ pub(crate) fn caster(lights: &[Light]) -> Option<(usize, Vec3, f32)> {
 pub(crate) struct Cascades {
     /// The light's index as shaders read the lights.
     light: u32,
-    /// Turns with the light alone; its -Z is the way the light shines.
+    /// Turns only with the light. Its -Z is the way the light shines.
     light_from_world: Mat4,
     /// Each cascade's sphere, nearest first: its center in the light's space, X and Y in whole
     /// texels, and its radius.
@@ -96,7 +102,7 @@ pub(crate) struct Cascades {
 
 impl Cascades {
     /// The cascades of [`caster`]'s light among `lights`, fitted to `viewpoint` at `aspect` (width
-    /// over height). `None` if none casts, or the view sees nothing within the distance.
+    /// over height). `None` if no light casts, or the view sees nothing within the distance.
     pub(crate) fn fit(lights: &[Light], viewpoint: &Viewpoint, aspect: f32) -> Option<Self> {
         let (light, direction, distance) = caster(lights)?;
         // Any up but one along the light.
@@ -106,8 +112,8 @@ impl Cascades {
             Vec3::Y
         };
         let light_from_world = view::look_to_mat4(Vec3::ZERO, direction, up);
-        // How far the view sees, and how far it reaches off its axis at a distance: in proportion
-        // under perspective, the same everywhere without.
+        // How far the view sees, and how far it reaches off its axis at a distance. The reach is in
+        // proportion to the distance under perspective, and the same everywhere without.
         let diagonal = (1.0 + aspect * aspect).sqrt();
         let (near, far, across, logarithmic) = match viewpoint.projection {
             Projection::Perspective { fov, near } => {
@@ -164,14 +170,16 @@ impl Cascades {
         })
     }
 
-    /// The world to Vulkan clip space matrix cascade `i` is drawn with: its box, seen from the
-    /// light, onto clip space, depth 1 at the light's side to 0 at the far, as the renderer's
-    /// cameras project.
+    /// The world to Vulkan clip space matrix cascade `i` is drawn with.
+    ///
+    /// It maps the cascade's box, seen from the light, onto clip space. Depth runs from 1 at the
+    /// light's side to 0 at the far side, like the renderer's cameras project.
     pub(crate) fn clip_from_world(&self, i: usize) -> Mat4 {
         let sphere = self.spheres[i];
         let (center, scale) = (sphere.truncate(), 1.0 / sphere.w);
         // A light-space point `p` is at `n = (p - center) * scale` in the box, -1 to 1 each way.
-        // Clip space's X is n's X, its Y (pointing down) n's -Y, and its depth n's Z / 2 + 1/2.
+        // Clip space's X is n's X, its Y (pointing down) is n's -Y, and its depth is
+        // n's Z / 2 + 1/2.
         let into_box = Mat4::from_cols(
             Vec4::new(scale, 0.0, 0.0, 0.0),
             Vec4::new(0.0, -scale, 0.0, 0.0),
@@ -186,9 +194,11 @@ impl Cascades {
         into_box * self.light_from_world
     }
 
-    /// The world planes that cascade `i`'s casters reach inside, besides its box's: the sides of
-    /// the view's outline, along the light and grown by [`MARGIN`] of the cascade's texels. A point
-    /// is inside where its dot product with XYZ, plus W, is at least 0. [`Vec4::W`] holds all.
+    /// The world planes that cascade `i`'s casters reach inside, besides its box's.
+    ///
+    /// They're the sides of the view's outline, along the light, grown by [`MARGIN`] of the
+    /// cascade's texels. A point is inside where its dot product with XYZ, plus W, is at least 0.
+    /// [`Vec4::W`] holds all points.
     pub(crate) fn casters(&self, i: usize) -> [Vec4; OUTLINE] {
         let grow = MARGIN * 2.0 * self.spheres[i].w / MAP_SIZE as f32;
         let (x, y) = (self.light_from_world.row(0), self.light_from_world.row(1));
@@ -201,7 +211,7 @@ impl Cascades {
         })
     }
 
-    /// The shadows' GPU form, the maps at slots `maps` of the bindless set.
+    /// The shadows' GPU form, with the maps at slots `maps` of the bindless set.
     pub(crate) fn data(&self, maps: [u32; CASCADES]) -> ShadowData {
         ShadowData {
             light_from_world: self.light_from_world,
@@ -218,8 +228,8 @@ impl Cascades {
     }
 }
 
-/// The cascades' split distances from `near` to `far`: each a `logarithmic` blend of the same ratio
-/// from the one before and the same distance from it.
+/// The cascades' split distances from `near` to `far`. Each is a `logarithmic` blend of the same
+/// ratio from the one before and the same distance from it.
 fn splits(near: f32, far: f32, logarithmic: f32) -> [f32; CASCADES + 1] {
     std::array::from_fn(|i| {
         let t = i as f32 / CASCADES as f32;
@@ -232,8 +242,8 @@ fn splits(near: f32, far: f32, logarithmic: f32) -> [f32; CASCADES + 1] {
     })
 }
 
-/// The sides of `points`' convex hull, as [`Cascades::outline`] has them, by Andrew's monotone
-/// chain. Sides past [`OUTLINE`] are left out, which holds more.
+/// The sides of `points`' convex hull, like [`Cascades::outline`] has them, by Andrew's monotone
+/// chain. Sides past [`OUTLINE`] are left out, so the outline holds more.
 fn outline(mut points: [Vec2; 8]) -> [Vec3; OUTLINE] {
     points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     // Turning left from `o` to `a` to `b`.
@@ -248,8 +258,8 @@ fn outline(mut points: [Vec2; 8]) -> [Vec3; OUTLINE] {
         hull[*len] = p;
         *len += 1;
     };
-    // The lower chain left to right, then the upper right to left from the lower's end:
-    // anticlockwise.
+    // The lower chain left to right, then the upper chain right to left from the lower's end. Both
+    // run anticlockwise.
     for &p in &points {
         add(p, 0, &mut len);
     }
@@ -293,8 +303,8 @@ impl Across {
     /// The slice's corners are `from` or `to` ahead, and `a` or `b` off the axis. A sphere centered
     /// `c` ahead holds the near ones within `(c - from)² + a²` and the far ones within `(to - c)² +
     /// b²`. These are equal at `c = (from + to) / 2 + (b² - a²) / (2 (to - from))`, where the
-    /// sphere is smallest. If that's past the slice's end, the center is the end, where the far
-    /// corners alone reach it.
+    /// sphere is smallest. If that's past the slice's end, the center is the end, where only the
+    /// far corners reach it.
     fn sphere(self, from: f32, to: f32) -> (f32, f32) {
         let (a, b) = (self.off_axis(from), self.off_axis(to));
         let center = ((from + to) / 2.0 + (b * b - a * a) / (2.0 * (to - from))).clamp(from, to);
@@ -317,7 +327,7 @@ pub(crate) struct ShadowData {
     /// Each map's slot in the bindless set.
     maps: [u32; CASCADES],
     view_depth: Vec4,
-    /// As [`Cascades::light`]; `u32::MAX` for none.
+    /// Like [`Cascades::light`]. `u32::MAX` for none.
     light: u32,
     fade_from: f32,
     reach: f32,
@@ -374,8 +384,8 @@ mod tests {
         }
     }
 
-    /// The first among equals. Not point lights, nor directional ones without a distance, with one
-    /// of 0 or infinity, shining no way, or of no light.
+    /// The first among equals casts. These don't: point lights, and directional lights without a
+    /// distance, with a distance of 0 or infinity, shining no way, or of no light.
     #[test]
     fn the_brightest_directional_light_with_a_distance_casts() {
         let view = looking(Vec3::ZERO, Quat::IDENTITY);
@@ -403,9 +413,9 @@ mod tests {
         assert_eq!(fit(&[sun(down, Some(50.0), 0.0)]), None, "one of no light");
     }
 
-    /// Every corner inside the box by `MARGIN` texels, less the half texel the center snaps by; the
-    /// size the same wherever the view is and however it turns; and the matrix taking the center to
-    /// the middle of clip space.
+    /// Every corner is inside the box by `MARGIN` texels, except the half texel the center snaps
+    /// by. The size is the same wherever the view is and however it turns. The matrix takes the
+    /// center to the middle of clip space.
     #[test]
     fn cascades_hold_their_slices_keep_their_size_and_stay_on_their_texels() {
         let lights = [sun(Vec3::new(0.3, -1.0, 0.2).normalize(), Some(80.0), 1.0)];
@@ -491,8 +501,8 @@ mod tests {
     }
 
     /// Under a sun straight down, the far cascade's box reaches past the shadows' reach and behind
-    /// the view, but its casters don't. Whatever the light, every point the view sees within the
-    /// reach is inside each cascade's casters by `MARGIN` texels, less a little for rounding.
+    /// the view, but its casters don't. At any light, every point the view sees within the reach is
+    /// inside each cascade's casters by `MARGIN` texels, except a little for rounding.
     #[test]
     fn cascades_cast_from_over_what_the_view_sees() {
         let rotation = Quat::from_rotation_y(0.6) * Quat::from_rotation_x(-0.2);
@@ -548,8 +558,8 @@ mod tests {
         }
     }
 
-    /// With perspective, in ever longer slices. Without, as far as the view sees, if nearer, in
-    /// even slices. They fade out over the last tenth.
+    /// With perspective, shadows reach their distance in ever longer slices. Without, they reach as
+    /// far as the view sees if that's nearer, in even slices. They fade out over the last tenth.
     #[test]
     fn shadows_reach_their_distance_or_the_end_of_the_view() {
         let near = splits(0.1, 80.0, LOGARITHMIC);

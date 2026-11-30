@@ -63,7 +63,7 @@ pub(crate) struct Everything {
     pub(crate) handle: Handle,
 }
 
-/// Built by [`everything`], as a component with an opaque field is.
+/// Built by [`everything`], like a component with an opaque field.
 impl Component for Everything {
     fn base() -> Option<Self> {
         Some(everything())
@@ -323,8 +323,8 @@ fn a_recursive_type_describes_itself_once() {
     assert_eq!(Node::from_value(&tree.to_value()).expect("a tree"), tree);
 }
 
-/// Consts named as the derives' bindings turn those bindings into const patterns, which don't
-/// compile.
+/// Consts named like the derives' bindings turn those bindings into const patterns, and those
+/// don't compile.
 mod beside_lowercase_consts {
     #![allow(
         dead_code,
@@ -386,7 +386,7 @@ mod beside_lowercase_consts {
 }
 
 mod other {
-    /// Named as the outer module's `Inner` is.
+    /// Named like the outer module's `Inner`.
     #[derive(Clone, super::Reflect)]
     pub(super) struct Inner {
         pub(super) x: f32,
@@ -870,7 +870,7 @@ fn a_type_defaults_to_zero_or_the_bound_nearest_it() {
     }
 }
 
-/// Fields take their hints' defaults; `spare`, like `shade`, takes its type's.
+/// Fields take their hints' defaults. `spare`, like `shade`, takes its type's default.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 struct Lamp {
     #[reflect(min = 0.0, default = 2.5)]
@@ -1010,8 +1010,8 @@ enum Glow {
     Tinted(#[reflect(color, max = 1, default = Vec3::new(1.0, 2.0, 1.0))] Vec3),
 }
 
-/// Registering describes `Moons`, whose default holds an orbit its bounds refuse; only `Orbit`'s
-/// later-finished description says so.
+/// Registering describes `Moons`, whose default holds an orbit its bounds refuse. Only `Orbit`'s
+/// description, finished later, says so.
 #[derive(Clone, crate::Component)]
 struct Orbit {
     moons: Moons,
@@ -1036,9 +1036,11 @@ struct Plugged {
     socket: Socket,
 }
 
-/// Registering refuses a default its field's bounds refuse (even one holding the registering
-/// type, checked once described) and one opaque as a whole. Either leaves the type and every
-/// type described with it unregistered.
+/// Registering refuses a default its field's bounds refuse, and a default for a type opaque as a
+/// whole.
+///
+/// The first holds even for a default holding the registering type, checked once that type is
+/// described. Either refusal leaves the type and every type described with it unregistered.
 #[test]
 fn a_bad_default_is_refused_as_its_type_registers() {
     let mut world = World::default();
@@ -1077,9 +1079,14 @@ fn a_bad_default_is_refused_as_its_type_registers() {
     assert_eq!(types.iter().len(), 0);
 }
 
-/// An engine component's default makes it as an add does: `Transform` the identity, `Sprite`
-/// its default, `Name` empty, one with an opaque field from its base. `MeshDraw` (opaque, no
-/// base) and `Parent` (holds an entity) have none.
+/// An engine component's default makes it like an add does.
+///
+/// - `Transform` is the identity.
+/// - `Sprite` is its default.
+/// - `Name` is empty.
+/// - A component with an opaque field comes from its base.
+///
+/// `MeshDraw` (opaque, no base) and `Parent` (holds an entity) have none.
 #[test]
 fn the_engines_components_defaults_make_them() {
     let mut world = World::default();
@@ -1115,7 +1122,7 @@ fn the_engines_components_defaults_make_them() {
     }
     let error = world.default_of("Inner").expect_err("a type of fields");
     assert_eq!(error.code(), "reflect.unknown_type");
-    // A field's name, given for its component's, names the component.
+    // A field's name, given in place of its component's, gets an error naming the component.
     let error = world.default_of("translation").expect_err("a field's name");
     assert_eq!(error.code(), "reflect.unknown_type");
     let says = "there's no component type `translation`, but there's a field: \

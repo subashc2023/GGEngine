@@ -1,6 +1,7 @@
-//! Gamepads, through gilrs: the only code that names it. Layers see pads through `Pads`, which
-//! knows nothing of gilrs and owns the dead zones, stick and trigger moves as one event, and the
-//! focus rule.
+//! Gamepads, through gilrs. This is the only code that names gilrs.
+//!
+//! Layers see pads through `Pads`, which knows nothing of gilrs. `Pads` owns the dead zones, stick
+//! and trigger moves as one event, and the focus rule.
 
 use std::mem;
 use std::time::{Duration, Instant};
@@ -12,15 +13,18 @@ use tracing::{info, warn};
 
 use crate::{Event, Pad, PadButton, Stick, Trigger};
 
-/// How far from rest a stick or trigger must go to count, and how far counts as all the way (so a
-/// worn stick still reaches it): Microsoft's dead zone for the pads Windows.Gaming.Input reads,
-/// which gilrs gives them too.
+/// How far from rest a stick or trigger must go to count, and how far counts as all the way.
+///
+/// `FULL` is set so a worn stick still reaches it. These are Microsoft's dead zone for the pads
+/// Windows.Gaming.Input reads, and gilrs gives them to those pads too.
 const DEAD_ZONE: f32 = 0.1;
 const FULL: f32 = 0.9;
-/// How long after the main window gains focus the pads' input starts to count: long enough for
-/// gilrs's threads (reading every 8 ms on Windows.Gaming.Input, 10 on XInput) to have read the
-/// pads in focus, since Windows gives pads to the focused window alone. So what's held as focus
-/// returns waits for its next press. A backend slower than that would count it at once.
+/// How long after the main window gains focus the pads' input starts to count.
+///
+/// It is long enough for gilrs's threads to have read the pads in focus. They read every 8 ms on
+/// Windows.Gaming.Input, and every 10 on XInput. This matters because Windows gives pads only to
+/// the focused window. So what's held as focus returns waits for its next press. A backend slower
+/// than that would count it at once.
 const SETTLE: Duration = Duration::from_millis(40);
 
 /// The gamepads of a windowed run. Headless runs and replays have none.
@@ -32,13 +36,14 @@ pub(crate) struct Gamepads {
 }
 
 impl Gamepads {
-    /// Starts gilrs, or logs why not and goes on without pads. `focused`: the main window has
-    /// focus.
+    /// Starts gilrs, or logs why not and goes on without pads.
+    ///
+    /// `focused` says whether the main window has focus.
     pub(crate) fn open(focused: bool) -> Self {
         let _zone = gg_core::zone!();
         // No gilrs filters: their dead zone differs by backend, and the engine applies its own.
-        // No state kept as events come: the D-pad filter `poll` runs reads it, so `update` must
-        // write it after. No force feedback: it starts a thread.
+        // No state kept as events come: the D-pad filter that `poll` runs reads the state, so
+        // `update` must write it after. No force feedback: it starts a thread.
         let built = GilrsBuilder::new()
             .with_default_filters(false)
             .set_update_state(false)
@@ -77,7 +82,7 @@ impl Gamepads {
             return;
         };
         let _zone = gg_core::zone!();
-        // A D-pad that reports as a hat, as on Linux and macOS, becomes its four buttons.
+        // A D-pad that reports as a hat, like on Linux and macOS, becomes its four buttons.
         while let Some(event) = gilrs.next_event().filter_ev(&axis_dpad_to_button, gilrs) {
             if event.is_dropped() {
                 continue;
@@ -91,7 +96,7 @@ impl Gamepads {
         self.pads.moved(Instant::now(), &mut emit);
     }
 
-    /// The main window gained or lost focus; call before the layers hear.
+    /// The main window gained or lost focus. Call it before the layers hear.
     pub(crate) fn focus(&mut self, focused: bool, mut emit: impl FnMut(Event<'static>)) {
         self.pads.focus(focused, Instant::now(), &mut emit);
     }
@@ -102,7 +107,7 @@ impl Gamepads {
     }
 }
 
-/// A gilrs event in the engine's names; `None` for the unnamed.
+/// A gilrs event in the engine's names. `None` for an event the engine doesn't name.
 fn reading(gilrs: &Gilrs, id: GamepadId, event: EventType) -> Option<Reading> {
     let pad = Pad(usize::from(id));
     Some(match event {
@@ -133,8 +138,10 @@ fn reading(gilrs: &Gilrs, id: GamepadId, event: EventType) -> Option<Reading> {
     })
 }
 
-/// gilrs's button names: its `LeftTrigger` is the bumper, `LeftTrigger2` the trigger. C and Z,
-/// which few pads have, have none.
+/// Maps gilrs's button names to the engine's.
+///
+/// gilrs's `LeftTrigger` is the bumper, and `LeftTrigger2` the trigger. C and Z have no engine
+/// name, because few pads have them.
 fn pad_button(button: Button) -> Option<PadButton> {
     Some(match button {
         Button::South => PadButton::South,
@@ -158,8 +165,10 @@ fn pad_button(button: Button) -> Option<PadButton> {
     })
 }
 
-/// A stick's axis: 0 across, 1 up. A D-pad left as a hat, and the Z axes some Linux drivers
-/// report triggers as (gilrs #200), have none.
+/// A stick's axis: 0 across, 1 up.
+///
+/// Two kinds of axis have none: a D-pad left as a hat, and the Z axes some Linux drivers report
+/// triggers as (gilrs #200).
 fn stick_axis(axis: Axis) -> Option<(Stick, usize)> {
     Some(match axis {
         Axis::LeftStickX => (Stick::Left, 0),
@@ -180,16 +189,19 @@ enum Reading {
     Disconnected(Pad),
 }
 
-/// What layers see of the pads: readings through the dead zone; a stick's or trigger's moves at
-/// their last reading, once a poll and before each of its pad's button events, so a press sees
-/// the moves before it; and nothing out of focus on any platform (Windows gives pads to the
-/// focused window alone, Linux and macOS to any).
+/// What layers see of the pads.
+///
+/// - Readings go through the dead zone.
+/// - A stick's or trigger's moves come at their last reading, once a poll and before each of its
+///   pad's button events. So a press sees the moves before it.
+/// - Nothing comes out of focus, on any platform. Windows gives pads only to the focused window,
+///   while Linux and macOS give them to any.
 #[derive(Debug, Default)]
 struct Pads {
-    /// When input starts to count: `SETTLE` after the main window gained focus; `None` while
+    /// When input starts to count: `SETTLE` after the main window gained focus. `None` while
     /// unfocused.
     counts_from: Option<Instant>,
-    /// Whether it counts, as of the last poll.
+    /// Whether input counts, as of the last poll.
     counting: bool,
     /// Each pad's controls by number, from its first reading.
     pads: Vec<Controls>,
@@ -219,13 +231,15 @@ struct Control {
     read: Vec2,
     /// As the layers last saw it.
     shown: Vec2,
-    /// Away from rest as input began to count: unseen until it has rested.
+    /// Whether the control was away from rest as input began to count. It stays unseen until it
+    /// has rested.
     muted: bool,
 }
 
 impl Control {
-    /// Shows the layers the control, returning the value if it changed. At rest while input
-    /// doesn't count and while muted.
+    /// Shows the layers the control, and returns the value if it changed.
+    ///
+    /// The control shows at rest while input doesn't count and while it is muted.
     fn show(&mut self, counting: bool) -> Option<Vec2> {
         let value = dead_zone(self.read);
         self.muted &= value != Vec2::ZERO;
@@ -241,9 +255,11 @@ impl Control {
     }
 }
 
-/// A reading through the dead zone: round, so a stick near an axis doesn't snap onto it, and
-/// scaled from exactly 0 at its edge to 1 at `FULL`, where it stops. A trigger's travel is across;
-/// a button's 0 or 1 is unchanged.
+/// A reading through the dead zone.
+///
+/// The dead zone is round, so a stick near an axis doesn't snap onto it. The reading is scaled from
+/// exactly 0 at the zone's edge to 1 at `FULL`, where it stops. A trigger's travel is across. A
+/// button's 0 or 1 is unchanged.
 fn dead_zone(read: Vec2) -> Vec2 {
     let length = read.length();
     if length <= DEAD_ZONE {
@@ -284,9 +300,11 @@ impl Pads {
         }
     }
 
-    /// Ends a poll at `now`: emits each stick and trigger that moved since last seen, at its last
-    /// reading, once input counts. As counting starts, what's away from rest is muted until it has
-    /// rested, as a key counts from its next press.
+    /// Ends a poll at `now`.
+    ///
+    /// Once input counts, it emits each stick and trigger that moved since last seen, at its last
+    /// reading. As counting starts, what's away from rest is muted until it has rested, like a key
+    /// counts from its next press.
     fn moved(&mut self, now: Instant, emit: &mut impl FnMut(Event<'static>)) {
         if !self.counting && self.counts_from.is_some_and(|from| now >= from) {
             self.counting = true;
@@ -325,7 +343,7 @@ impl Pads {
         }
     }
 
-    /// Lets go of what of `pad` the layers saw away from rest.
+    /// Lets go of each control of `pad` that the layers saw away from rest.
     fn let_go(&mut self, pad: Pad, emit: &mut impl FnMut(Event<'static>)) {
         let Some(controls) = self.pads.get_mut(pad.0) else {
             return;
@@ -362,9 +380,10 @@ impl Pads {
         }
     }
 
-    /// Losing focus lets go of everything. Nothing counts until `SETTLE` after focus returns, at
-    /// `now`: what the pads did out of focus (which gilrs may still hold) and just after is
-    /// ignored.
+    /// Losing focus lets go of everything.
+    ///
+    /// Nothing counts until `SETTLE` after focus returns at `now`. What the pads did out of focus
+    /// (which gilrs may still hold) and just after is ignored.
     fn focus(&mut self, focused: bool, now: Instant, emit: &mut impl FnMut(Event<'static>)) {
         if focused {
             self.counts_from.get_or_insert(now + SETTLE);
@@ -377,8 +396,9 @@ impl Pads {
         }
     }
 
-    /// The main window was restored at `now` after unpolled frames: what the pads did meanwhile is
-    /// ignored, as out of focus.
+    /// The main window was restored at `now` after unpolled frames.
+    ///
+    /// What the pads did meanwhile is ignored, like input out of focus.
     fn restored(&mut self, now: Instant, emit: &mut impl FnMut(Event<'static>)) {
         if self.counts_from.is_some() {
             self.focus(false, now, emit);
@@ -520,8 +540,8 @@ mod tests {
             Reading::Stick(A, Stick::Left, 0, 0.5),
         ];
         assert_eq!(poll(&mut pads, t, &away), NONE);
-        // Nothing counts just after focus returns either: a frame polls before gilrs rereads
-        // the pads, then West, pressed while away, is read.
+        // Nothing counts just after focus returns either. A frame polls before gilrs rereads the
+        // pads. Then West, pressed while away, is read.
         let back = t + Duration::from_secs(1);
         assert_eq!(focus(&mut pads, true, back), NONE);
         assert_eq!(poll(&mut pads, back, &[]), NONE);
@@ -595,7 +615,7 @@ mod tests {
             },
         ];
         assert_eq!(poll(&mut pads, t, &[Reading::Disconnected(A)]), let_go);
-        // Back and held again, then connected again over it, as gilrs restarts a known pad.
+        // Back and held again, then connected again over it, like gilrs restarts a known pad.
         poll(&mut pads, t, &[Reading::Connected(A)]);
         poll(&mut pads, t, &held[..2]);
         assert_eq!(poll(&mut pads, t, &[Reading::Connected(A)]), let_go);

@@ -14,8 +14,8 @@ pub(crate) enum Tone {
     Pluck,
 }
 
-/// Rings its tone from its entity every `every` seconds of the world's ticks: `sounds.ron`'s and
-/// `listen.ron`'s chimes. A `Circle` on the entity flashes as it rings.
+/// Rings its tone from its entity every `every` seconds of the world's ticks.
+/// It is the chimes of `sounds.ron` and `listen.ron`. A `Circle` on the entity flashes as it rings.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Chime {
     /// What it rings.
@@ -23,32 +23,32 @@ pub(crate) struct Chime {
     /// The seconds between its rings.
     #[reflect(min = 0.05, default = 1.0)]
     pub(crate) every: f32,
-    /// The seconds since it last rang; negative, a wait before its first.
+    /// The seconds since it last rang. A negative value is a wait before its first ring.
     pub(crate) time: f32,
 }
 
-/// Bursts its entity's [`ParticleEmitter`] every `every` seconds of the world's ticks, by raising
-/// the emitter's count of bursts: `particles.ron`'s sparks.
+/// Bursts its entity's [`ParticleEmitter`] every `every` seconds of the world's ticks.
+/// It raises the emitter's count of bursts. It is the sparks of `particles.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Burster {
     /// The seconds between its bursts.
     #[reflect(min = 0.05, default = 1.0)]
     pub(crate) every: f32,
-    /// The seconds since it last burst; negative, a wait before its first.
+    /// The seconds since it last burst. A negative value is a wait before its first burst.
     pub(crate) time: f32,
 }
 
-/// Plays `music/loop.ogg` while its entity is in the world: `music.ron`'s. The music fades in,
-/// fades out once no jukebox is left, and plays on through a pause.
+/// Plays `music/loop.ogg` while its entity is in the world, in `music.ron`.
+/// The music fades in, fades out once no jukebox is left, and plays on through a pause.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Jukebox {
-    /// How loud the music's bus plays it: 1 as loud as the music is, 0 silent.
+    /// How loud the music's bus plays the music: 1 is as loud as the music is, and 0 is silent.
     #[reflect(min = 0.0, max = 1.0, default = 1.0)]
     pub(crate) volume: f32,
 }
 
-/// Has the showcase draw its HUD on the view's canvas while its entity is in the world: `ui.ron`'s.
-/// Clicks on its button reach the world as commands.
+/// Has the showcase draw its HUD on the view's canvas while its entity is in the world.
+/// It is used in `ui.ron`. Clicks on its button reach the world as commands.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Hud {
     /// The ticks it has been in the world for.
@@ -57,19 +57,23 @@ pub(crate) struct Hud {
     pub(crate) clicks: u32,
 }
 
-/// Has the showcase draw `ui/menu.ui` and give it input while its entity is in the world:
-/// `menu.ron`'s. Its presses reach the world as commands, which record them here.
+/// Has the showcase draw `ui/menu.ui` and give it input while its entity is in the world.
+///
+/// It is used in `menu.ron`. The menu's presses reach the world as commands, and the commands
+/// record them here.
 #[derive(Clone, Debug, PartialEq, Component)]
 pub(crate) struct Menu {
     /// The ticks it has been in the world for.
     pub(crate) ticks: u32,
-    /// The presses of its buttons, and of back, and the name of the last pressed.
+    /// The presses of its buttons and of back, then the name of the last one pressed.
     pub(crate) presses: u32,
     pub(crate) pressed: String,
 }
 
-/// Has the showcase draw `ui/widgets.ui` and give it input while its entity is in the world:
-/// `widgets.ron`'s. Their changes reach the world as commands, which record the last here.
+/// Has the showcase draw `ui/widgets.ui` and give it input while its entity is in the world.
+///
+/// It is used in `widgets.ron`. The widgets' changes reach the world as commands, and the commands
+/// record the last change here.
 #[derive(Clone, Debug, PartialEq, Component)]
 pub(crate) struct Widgets {
     /// How many changes and presses there have been, then the last: a widget's name and value.
@@ -78,7 +82,7 @@ pub(crate) struct Widgets {
 }
 
 /// Has the game's shader, `shaders/plasma.slang`, draw its entity as a unit square of drifting
-/// waves, once the world ticks: `shader.ron`'s.
+/// waves, once the world ticks. It is used in `shader.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Plasma {
     /// What the waves' colors are multiplied by, in linear RGB. Its alpha is unused.
@@ -87,13 +91,13 @@ pub(crate) struct Plasma {
     /// How many waves cross the square.
     #[reflect(min = 0.0, default = 1.0)]
     pub(crate) cells: f32,
-    /// How fast the waves drift, 1 a radian a second.
+    /// How fast the waves drift: 1 is a radian a second.
     #[reflect(default = 1.0)]
     pub(crate) speed: f32,
 }
 
-/// Turns its entity, a camera, by the mouse while the cursor is grabbed: `listen.ron`'s. A click in
-/// the view grabs the cursor, and Escape lets it go.
+/// Turns its entity, a camera, by the mouse while the cursor is grabbed, in `listen.ron`.
+/// A click in the view grabs the cursor, and Escape lets it go.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Look {
     /// Its turn to its left about the world's up, in radians, from facing -Z.
@@ -106,19 +110,20 @@ pub(crate) struct Look {
     pub(crate) sensitivity: f32,
 }
 
-/// The furthest a [`Look`] turns up or down: 89°, short of straight, where its yaw would spin.
+/// The furthest a [`Look`] turns up or down: 89°. It stops short of straight, where its yaw would
+/// spin.
 pub(crate) const MAX_PITCH: f32 = 1.553_343;
 
-/// Has its entity's [`Text`] give `of`'s state machine's state and `speed`, as `Move  ·  speed 3.3`:
-/// `states.ron`'s.
+/// Has its entity's [`Text`] give `of`'s state machine's state and `speed`, in `states.ron`.
+/// The text reads like `Move  ·  speed 3.3`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct StateLabel {
     /// The entity whose [`AnimationStates`] it tells of.
     pub(crate) of: Option<Entity>,
 }
 
-/// Stretches its entity, a model a unit tall along Y, between the anchors of the [`Joint3D`] on it:
-/// `joints.ron`'s rope.
+/// Stretches its entity, a model a unit tall along Y, between the anchors of the [`Joint3D`] on it.
+/// It is the rope of `joints.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Tether {
     /// How wide and deep it is.
@@ -126,8 +131,8 @@ pub(crate) struct Tether {
     pub(crate) thickness: f32,
 }
 
-/// Fires its entity, a body, from `from` every `every` seconds of the world's ticks: `joints.ron`'s
-/// balls, fired at a thin plate.
+/// Fires its entity, a body, from `from` every `every` seconds of the world's ticks.
+/// It is the balls of `joints.ron`, fired at a thin plate.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Launch {
     /// Where it's fired from.
@@ -137,12 +142,13 @@ pub(crate) struct Launch {
     /// The seconds between its firings.
     #[reflect(min = 0.05, default = 1.0)]
     pub(crate) every: f32,
-    /// The seconds since it was last fired; negative, a wait before its first.
+    /// The seconds since it was last fired. A negative value is a wait before its first firing.
     pub(crate) time: f32,
 }
 
-/// Registers the game's own components with `world`, so that its scenes, the Inspector's Add
-/// Component and the tool API know them before any entity has one.
+/// Registers the game's own components with `world`.
+/// Its scenes, the Inspector's Add Component and the tool API then know them before any entity has
+/// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
     world.register_all::<(Chime, Burster, Jukebox, Hud, Menu, Widgets, Plasma, Look)>()?;
     world.register_all::<(StateLabel, Tether, Launch)>()

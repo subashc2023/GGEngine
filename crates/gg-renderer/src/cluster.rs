@@ -1,10 +1,11 @@
-//! Clustered lighting: the view cut into tiles across and down by slices along its depth, and the
-//! frame's lights binned into those clusters on the GPU. Each lit fragment then shades by its
-//! cluster's lights, not every light. `shaders/clusters.slang` bins them and `shaders/model.slang`
-//! reads them.
+//! Clustered lighting: the frame's lights binned into clusters of the view on the GPU.
 //!
-//! After Olsson, Billeter and Assarsson, "Clustered Deferred and Forward Shading", HPG 2012: slices
-//! grow exponentially with depth under perspective.
+//! The view is cut into tiles across and down, and into slices along its depth. Each lit fragment
+//! then shades by its cluster's lights, not every light. `shaders/clusters.slang` bins the lights
+//! and `shaders/model.slang` reads them.
+//!
+//! It follows Olsson, Billeter and Assarsson, "Clustered Deferred and Forward Shading", HPG 2012.
+//! Slices grow exponentially with depth under perspective.
 
 use std::sync::Arc;
 
@@ -28,28 +29,30 @@ const CLUSTERS: u32 = ACROSS * DOWN * SLICES;
 /// The frame's lights as shaders read them, and the binning pipeline.
 pub(crate) struct Lighting {
     binning: ComputePipeline,
-    /// Those [`Light::everywhere`] first, then the rest, each in the frame's order. Kept between
-    /// frames, so a frame with no more lights than the last allocates nothing.
+    /// The lights that are [`Light::everywhere`] first, then the rest, each in the frame's order.
+    ///
+    /// Kept between frames, so a frame with no more lights than the last allocates nothing.
     lights: Vec<GpuLight>,
     everywhere: u32,
-    /// How far ahead of the view the farthest binned light reaches, where a perspective's slices
-    /// end.
+    /// How far ahead of the view the farthest binned light reaches. A perspective's slices end
+    /// there.
     reach: f32,
 }
 
-/// The clusters' buffer in a frame's graph, and the pass that copies the lights to its front and
-/// bins them.
+/// The clusters' buffer in a frame's graph, and the pass that copies the lights to the buffer's
+/// front and bins them.
 pub(crate) struct ClusterPlan {
     pub(crate) buffer: BufferId,
     pass: PassId,
     /// Each cluster's words, a bit per binned light.
     words: u32,
-    /// The light copies' words, after which the clusters start.
+    /// The light copies' words. The clusters start after them.
     bits: u32,
 }
 
-/// `Clusters` in `shaders/mesh.slang`, field for field, which documents them. The default has no
-/// clusters, so every fragment shades by every light.
+/// `Clusters` in `shaders/mesh.slang`, field for field. `Clusters` documents the fields.
+///
+/// The default has no clusters, so every fragment shades by every light.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, NoUninit)]
 pub(crate) struct ClusterData {
@@ -160,10 +163,12 @@ impl Lighting {
         })
     }
 
-    /// Records `plan`'s pass, the frame's next: copies the lights from `lights`, where the frame
-    /// uploaded them, to the buffer's front, and bins them for `viewpoint` at `aspect` (width over
-    /// height). Returns the lights' address for the view's shaders (the copies) and the clusters'
-    /// data. Without a plan, `lights` and no clusters.
+    /// Records `plan`'s pass as the frame's next.
+    ///
+    /// The pass copies the lights from `lights`, where the frame uploaded them, to the buffer's
+    /// front. It bins them for `viewpoint` at `aspect` (width over height). Returns the lights'
+    /// address for the view's shaders (the copies) and the clusters' data. Without a plan, returns
+    /// `lights` and no clusters.
     pub(crate) fn bin(
         &self,
         frame: &mut Frame<'_>,
@@ -219,9 +224,11 @@ impl Lighting {
     }
 }
 
-/// The clusters for `viewpoint` at `aspect`, without their words. Tiles follow the projection. With
-/// perspective, slices grow exponentially from the near plane to `reach` (or twice the near
-/// distance, if farther); without, they're even from near to far.
+/// Returns the clusters for `viewpoint` at `aspect`, without their words.
+///
+/// Tiles follow the projection. With perspective, slices grow exponentially from the near plane to
+/// `reach`, or to twice the near distance if that's farther. Without perspective, slices are even
+/// from near to far.
 fn clusters(everywhere: u32, reach: f32, viewpoint: &Viewpoint, aspect: f32) -> ClusterData {
     let clip = viewpoint.view_projection(aspect);
     let [x, y, _, w] = [0, 1, 2, 3].map(|row| clip.row(row));
@@ -243,7 +250,7 @@ fn clusters(everywhere: u32, reach: f32, viewpoint: &Viewpoint, aspect: f32) -> 
         everywhere,
         words: 0,
         bits: 0,
-        // Clip space's -1..1 onto 0..tiles across, and down, as its Y points down.
+        // Maps clip space's -1..1 onto 0..tiles across, and down, because its Y points down.
         x: (x + w) * (0.5 * ACROSS as f32),
         y: (y + w) * (0.5 * DOWN as f32),
         w,
@@ -266,8 +273,8 @@ mod tests {
 
     use super::*;
 
-    /// Where `data` puts `p`, as `cluster` in `shaders/model.slang` finds it: tile across, down,
-    /// and slice.
+    /// Where `data` puts `p`: tile across, down, and slice. It finds them like `cluster` in
+    /// `shaders/model.slang`.
     fn placed(data: &ClusterData, p: Vec3) -> [f32; 3] {
         let q = p.extend(1.0);
         let w = data.w.dot(q);
@@ -288,10 +295,10 @@ mod tests {
         a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
     }
 
-    /// The clusters span the view: its top left at the first tile, its bottom right past the last.
-    /// With perspective, the near plane is at the first slice, and the lights' reach (at least
-    /// twice the near distance) past the last, each doubling of distance getting the same slices.
-    /// Without, near to far in even slices.
+    /// The clusters span the view: its top left is at the first tile, its bottom right past the
+    /// last. With perspective, the near plane is at the first slice, and the lights' reach (at
+    /// least twice the near distance) is past the last. Each doubling of distance gets the same
+    /// number of slices. Without perspective, near to far is cut in even slices.
     #[test]
     fn clusters_span_the_view() {
         let aspect = 16.0 / 9.0;

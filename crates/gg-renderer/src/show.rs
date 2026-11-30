@@ -1,8 +1,13 @@
-//! What the game's view shows in place of its light, to see how it's made, as the tool API's look
-//! and captures ask. Either a part of what lit shading takes or makes, which shading.slang's `lit`
-//! returns in place of its light; or an image the frame makes, by debug name, which
-//! `shaders/show.slang`'s pass writes into the view's own colors. [`showing`] says how each frame
-//! draws.
+//! What the game's view shows in place of its light, to see how it's made.
+//!
+//! The tool API's look and captures ask for it. It's one of two things:
+//!
+//! - A part of what lit shading takes or makes, which shading.slang's `lit` returns in place of its
+//!   light.
+//! - An image the frame makes, by debug name, which `shaders/show.slang`'s pass writes into the
+//!   view's own colors.
+//!
+//! [`showing`] says how each frame draws.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -23,7 +28,8 @@ const GROUP: u32 = 8;
 pub enum Show<'a> {
     /// A part of what lit shading takes or makes, at each point models draw.
     Shading(Channel),
-    /// An image the frame makes, by its debug name as RenderDoc shows it, the last of that name:
+    /// An image the frame makes, by its debug name as RenderDoc shows it. The last image of that
+    /// name shows:
     ///
     /// - Colors as they are, HDR ones through the tonemapper.
     /// - Depth as `1 + log2(depth) / 24`.
@@ -32,13 +38,15 @@ pub enum Show<'a> {
     /// - A one-float pixel as its value.
     /// - Values as [`Channel`] says the view stores them.
     ///
-    /// One the frame doesn't make shows black, warning `renderer.no_image` once.
+    /// An image the frame doesn't make shows black, warning `renderer.no_image` once.
     Image(&'a str),
     /// The view's light as paths traced through its opaque and masked models find it, `samples`
-    /// paths a pixel: a reference for the light the view shades, shown as a light channel is.
-    /// `shaders/trace.slang` says what it computes and leaves out, and
-    /// [`Renderer::path_traced`](crate::Renderer::path_traced) how far it's got. Black without ray
-    /// queries, warning `renderer.no_ray_query` once.
+    /// paths a pixel.
+    ///
+    /// It's a reference for the light the view shades, shown like a light channel is.
+    /// `shaders/trace.slang` says what it computes and leaves out.
+    /// [`Renderer::path_traced`](crate::Renderer::path_traced) says how far it's got. Black without
+    /// ray queries, warning `renderer.no_ray_query` once.
     PathTraced { samples: u32 },
 }
 
@@ -55,9 +63,12 @@ pub struct FrameImage {
     pub size: [u32; 2],
 }
 
-/// Lists into `images` the graph's own images added so far, in order, but those at the places
-/// `unlisted`: each name once, at its first place, as its last image, which a show finds. It scans
-/// those listed for each, of the tens a frame makes, only in a frame asked to list them.
+/// Lists into `images` the graph's own images added so far, in order, except those at the places
+/// `unlisted`.
+///
+/// Each name is listed once, at its first place, as its last image, because a show finds the last
+/// image. It scans the images listed for each of the tens of images a frame makes. It does so only
+/// in a frame asked to list them.
 pub(crate) fn list(images: &mut Vec<FrameImage>, graph: &Graph, unlisted: Range<usize>) {
     let listed = graph.images().enumerate();
     let listed = listed.filter(|(i, _)| !unlisted.contains(i));
@@ -77,13 +88,13 @@ pub(crate) fn list(images: &mut Vec<FrameImage>, graph: &Graph, unlisted: Range<
 ///   stores them, as bytes over 255.
 /// - Light, exposed, without the haze, which the tonemapper maps.
 ///
-/// An unlit material shows its base color, and black for the rest, which it doesn't read.
-/// Shading.slang's `SHOW_` constants number them, as `Channel::index` does.
+/// An unlit material shows its base color, and black for the rest, because it doesn't read them.
+/// Shading.slang's `SHOW_` constants number the channels, like `Channel::index` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
-    /// Its texture's, vertices' and factor's; a specular-glossiness material's diffuse color.
+    /// Its texture's, vertices' and factor's. A specular-glossiness material's diffuse color.
     BaseColor = 1,
-    /// Which way it faces in the world, as shading turns it, normal map included.
+    /// Which way it faces in the world, as shading turns it, including its normal map.
     Normal,
     /// Which way it faces before its normal map.
     SurfaceNormal,
@@ -96,8 +107,8 @@ pub enum Channel {
     Occlusion,
     /// The light it gives off.
     Emission,
-    /// What it reflects head-on: a metallic-roughness material's 0.04 mixed with its base color by
-    /// how metallic it is; a specular-glossiness material's specular color.
+    /// What it reflects head-on. For a metallic-roughness material, 0.04 mixed with its base color
+    /// by how metallic it is. For a specular-glossiness material, its specular color.
     SpecularColor,
     /// The frame's lights' shading, shadows and all.
     DirectLight,
@@ -106,18 +117,18 @@ pub enum Channel {
     SkyLight,
     /// The view's reflections, as much as replaces the sky's specular light.
     Reflection,
-    /// Diffused light, the frame's lights' and the sky's.
+    /// Diffused light: the frame's lights' and the sky's.
     DiffuseLight,
     /// Reflected light: the frame's lights' highlights, the sky's specular light and the view's
     /// reflections.
     SpecularLight,
     /// The view's reflection as traced, before its blur: the light its ray found times its trust.
-    /// Every opaque point's, whatever its roughness.
+    /// It covers every opaque point, at any roughness.
     TracedReflection,
     /// Why each opaque point's reflection ray found what it did, or nothing, by color:
     ///
-    /// - Red how far behind what's there it passed, green its trust: a trusted hit green.
-    /// - Orange: found where the frame before didn't show, whose colors it reads.
+    /// - Red: how far behind what's there it passed. Green: its trust. A trusted hit is green.
+    /// - Orange: found where the frame before didn't show. The ray reads that frame's colors.
     /// - Magenta: found from behind a surface no back face bounds.
     /// - Gray: found nothing opaque.
     /// - Yellow: found its own surface, within 2 pixels.
@@ -128,8 +139,8 @@ pub enum Channel {
 }
 
 impl Channel {
-    /// Its number in shading.slang's `SHOW_` constants, which the frame's data carries: from 1, 0
-    /// being the view's light.
+    /// Its number in shading.slang's `SHOW_` constants, which the frame's data carries. Numbers
+    /// start from 1, because 0 is the view's light.
     pub(crate) fn index(self) -> u32 {
         self as u32
     }
@@ -149,10 +160,12 @@ impl Channel {
 }
 
 /// `data` as a frame renders it to show something in place of the view's light, as
-/// [`RenderData::show`] says. Without antialiasing, each pixel shows as drawn at its center. A part
-/// of shading skips the tonemapper unless it's light, so the view's sRGB image stores colors and
-/// values as they are. An image comes from a frame drawn as the game's but for antialiasing, so the
-/// passes after the view's make their images.
+/// [`RenderData::show`] says.
+///
+/// Without antialiasing, each pixel shows as drawn at its center. A part of shading skips the
+/// tonemapper unless it's light, so the view's sRGB image stores colors and values as they are. An
+/// image comes from a frame drawn like the game's except for antialiasing, so the passes after the
+/// view's make their images.
 pub(crate) fn showing(data: RenderData<'_>) -> RenderData<'_> {
     match data.show {
         None => data,
@@ -189,7 +202,7 @@ struct ShowPush {
     unused: u32,
 }
 
-/// `kind`'s number, as `shaders/show.slang` has it; 0 is none.
+/// `kind`'s number, as `shaders/show.slang` has it. 0 is none.
 fn kind(kind: ImageKind) -> u32 {
     match kind {
         ImageKind::Color => 1,
@@ -208,8 +221,8 @@ pub(crate) struct ShowPass {
     pipeline: ComputePipeline,
 }
 
-/// The pass in a frame's graph, the view's size, the image shown and its kind if the frame makes
-/// it, and what it writes, which the view shows.
+/// A frame's show pass: the pass in its graph, the view's size, the image shown and its kind if the
+/// frame makes it, and what the pass writes, which the view shows.
 pub(crate) struct Plan {
     pass: PassId,
     size: [u32; 2],
@@ -222,8 +235,8 @@ impl Plan {
         self.shown
     }
 
-    /// The tonemapper the view shows through: `tonemapper`, the frame's, for HDR colors, which are
-    /// light; none for the rest.
+    /// The tonemapper the view shows through. It's `tonemapper`, the frame's, for HDR colors,
+    /// because they're light. It's none for the rest.
     pub(crate) fn tonemapper(&self, tonemapper: Tonemapper) -> Tonemapper {
         match self.source {
             Some((_, ImageKind::Hdr)) => tonemapper,
@@ -239,8 +252,11 @@ impl ShowPass {
         })
     }
 
-    /// Declares in `graph` the pass showing `source`, the graph's last image of that name so far,
-    /// by its kind, or black if there's none, into colors of the view's own of `size` pixels.
+    /// Declares in `graph` the pass showing `source` by its kind, into colors of the view's own of
+    /// `size` pixels.
+    ///
+    /// `source` is the graph's last image of that name so far. The pass shows black if there's
+    /// none.
     pub(crate) fn plan(
         graph: &mut Graph,
         source: Option<(ImageId, ImageKind)>,
@@ -285,7 +301,7 @@ mod tests {
     use super::*;
 
     /// A name the graph has twice is listed once, at its first place, as its last image, which a
-    /// show finds. A target, which has no name, isn't listed, nor are those at the places left out.
+    /// show finds. A target has no name, so it isn't listed. Nor are images at the places left out.
     #[test]
     fn a_name_twice_is_listed_once_as_the_last_of_it() {
         let mut graph = Graph::default();

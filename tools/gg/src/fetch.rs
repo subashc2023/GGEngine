@@ -1,6 +1,8 @@
-//! `gg fetch`: fetches with curl the files of a project's `fetch.ron` (gg-api's `Fetch`), each
-//! checked against its SHA-256 before it takes its place. Each asset under the asset root gets an
-//! ID file with the list's ID, so every checkout has the ID its scenes name, else a fresh one.
+//! `gg fetch`: fetches the files of a project's `fetch.ron` (gg-api's `Fetch`) with curl.
+//!
+//! Each file is checked against its SHA-256 before it takes its place. Each asset under the asset
+//! root gets an ID file with the list's ID, so every checkout has the ID its scenes name. An asset
+//! the list gives no ID gets a fresh one.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,10 +16,11 @@ use serde_json::json;
 
 use crate::Scope;
 
-/// Prints a JSON line per file (`fetched` with its bytes, or `kept`; `id` if written), then one
-/// for the list.
+/// Prints a JSON line per file, then one for the list.
 ///
-/// Fails as `Fetch::read`, `Project::read` and [`fetch_with`] do.
+/// A file's line has `fetched` with its bytes, or `kept`. It has `id` if an ID file was written.
+///
+/// Fails like `Fetch::read`, `Project::read` and [`fetch_with`] do.
 pub(crate) fn fetch(scope: &Scope) -> Result<(), Failure> {
     let dir = scope.dir();
     let project = Project::read(dir)?;
@@ -28,7 +31,7 @@ pub(crate) fn fetch(scope: &Scope) -> Result<(), Failure> {
         .join("fetched.json");
     let mut checked = Checked::read(&record);
     let fetched = fetch_with(&list, dir, &root, &mut checked, curl, crate::print);
-    // What it hashed, kept though a download failed, so a run again hashes it no more.
+    // Records what it hashed even if a download failed, so the next run doesn't hash it again.
     checked.write(&record);
     let (fetched, kept) = fetched?;
     let path = dir.join(Fetch::FILE);
@@ -36,15 +39,22 @@ pub(crate) fn fetch(scope: &Scope) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Fetches into `dir` the files of `list` not there with the list's SHA-256, by `download` (a
-/// URL to a file), through `<name>.part`. A file whose size and modification time `checked` holds
-/// isn't hashed again; each hashed or fetched joins it. Each asset (texture, model, font, prefab
-/// or UI) under `root` gets an ID file: the list's ID unless it holds that, else a fresh one if
-/// none. Hands `print` a JSON line per file; returns the counts fetched and kept.
+/// Fetches into `dir` the files of `list` that aren't there with the list's SHA-256.
+///
+/// Each file comes through `<name>.part`, by `download` (a URL to a file). A file whose size and
+/// modification time `checked` holds isn't hashed again. Each file hashed or fetched joins
+/// `checked`.
+///
+/// Each asset (texture, model, font, prefab or UI) under `root` gets an ID file. The ID file gets
+/// the list's ID unless it already holds that ID. Without a list's ID, an asset without an ID file
+/// gets a fresh one.
+///
+/// Hands `print` a JSON line per file. Returns the counts fetched and kept.
 ///
 /// Fails with `gg.fetch` for:
 /// - a file that can't be read or written, or a download that fails;
-/// - a download whose SHA-256 isn't the list's, which it removes, keeping earlier files.
+/// - a download whose SHA-256 isn't the list's. The download is removed, and earlier files are
+///   kept.
 fn fetch_with(
     list: &Fetch,
     dir: &Path,
@@ -107,10 +117,12 @@ fn fetch_with(
     Ok((fetched, kept))
 }
 
-/// What `gg fetch` last found of each file it hashed, in the target directory's
-/// `gg/fetched.json`: by path, its size, modification time in nanoseconds, and SHA-256. A file
-/// whose size and time are as recorded isn't hashed again, as rsync's quick check: the showcase's
-/// 2.1 GB take minutes in a debug build. A record lost, or a file touched, costs a hash alone.
+/// What `gg fetch` last found of each file it hashed.
+///
+/// The record is the target directory's `gg/fetched.json`. It maps each path to the file's size,
+/// modification time in nanoseconds, and SHA-256. A file whose size and time are as recorded isn't
+/// hashed again, like rsync's quick check. The reason is that the showcase's 2.1 GB take minutes to
+/// hash in a debug build. A lost record, or a touched file, costs only a hash.
 #[derive(Default)]
 struct Checked(BTreeMap<PathBuf, (u64, u64, String)>);
 
@@ -123,7 +135,7 @@ impl Checked {
         Self(json)
     }
 
-    /// Writes the record to `path`, as best it can: without it, the next run hashes again.
+    /// Writes the record to `path`, as best it can. Without the record, the next run hashes again.
     fn write(&self, path: &Path) {
         let Ok(text) = serde_json::to_vec(&self.0) else {
             return;
@@ -137,8 +149,10 @@ impl Checked {
         }
     }
 
-    /// The SHA-256 of file `at`, as recorded if its size and time are, else hashed and recorded;
-    /// `None` if it can't be read.
+    /// The SHA-256 of file `at`, or `None` if the file can't be read.
+    ///
+    /// If the file's size and time are as recorded, it's the recorded SHA-256. Otherwise the file
+    /// is hashed, and its SHA-256 recorded.
     fn sha256(&mut self, at: &Path) -> Option<String> {
         let stamp = stamp(at)?;
         if let Some((size, time, sha256)) = self.0.get(at)
@@ -169,7 +183,8 @@ fn stamp(at: &Path) -> Option<(u64, u64)> {
 
 /// Writes `url` to file `to` with curl, following redirects.
 ///
-/// Fails with `gg.no_curl` if curl doesn't start, and `gg.fetch`, with its message, if it fails.
+/// Fails with `gg.no_curl` if curl doesn't start, and with `gg.fetch` and curl's message if curl
+/// fails.
 fn curl(url: &str, to: &Path) -> Result<(), Failure> {
     let output = Command::new("curl")
         .args([
@@ -267,7 +282,8 @@ mod tests {
 
     use super::*;
 
-    /// NIST's examples, with padding that spills into a block of its own and that doesn't.
+    /// NIST's examples hash as NIST says. Some examples' padding spills into a block of its own,
+    /// and some examples' padding doesn't.
     #[test]
     fn sha256_is_fips_180_4s() {
         let cases = [
@@ -299,9 +315,11 @@ mod tests {
         );
     }
 
-    /// Missing or changed files are fetched, matching ones kept. Assets get ID files: the list's
-    /// ID, restored if another is held, else a fresh one, kept. A wrong download is refused,
-    /// leaving nothing in its place.
+    /// Missing or changed files are fetched, and matching ones are kept.
+    ///
+    /// Assets get ID files with the list's ID. An ID file holding another ID gets the list's ID
+    /// back. An asset without a list's ID gets a fresh one, which is then kept. A wrong download is
+    /// refused and leaves nothing in its place.
     #[test]
     fn fetching_puts_the_lists_files_in_place_and_refuses_others() {
         let dir = std::env::temp_dir().join(format!("gg-fetch-{}", std::process::id()));
@@ -335,7 +353,7 @@ mod tests {
         let fetched = fetch_with(&list, &dir, &dir, &mut checked, serve, |_| {});
         let ids = [id_of("m.gltf"), id_of("m.png")];
         let unmeta = Meta::path(&at("m.bin")).exists();
-        // Kept as they are, but one whose bytes changed, and an ID file holding another ID.
+        // Files stay as they are, except one whose bytes changed and an ID file with another ID.
         fs::write(at("m.bin"), b"changed").expect("written");
         let other = Meta {
             id: "0a1b2c3d4e5f6071".parse().expect("an ID"),
@@ -365,8 +383,10 @@ mod tests {
         assert_eq!(left, [false, false]);
     }
 
-    /// A file whose size and modification time are as recorded isn't hashed again, so bytes
-    /// changed under both go unseen; without the record, they're hashed and fetched again.
+    /// A file whose size and modification time are as recorded isn't hashed again.
+    ///
+    /// So bytes changed under the same size and time go unseen. Without the record, those bytes
+    /// are hashed, and the file is fetched again.
     #[test]
     fn a_file_as_recorded_is_not_hashed_again() {
         let dir = std::env::temp_dir().join(format!("gg-fetch-checked-{}", std::process::id()));

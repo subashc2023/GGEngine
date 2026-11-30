@@ -1,5 +1,7 @@
-//! The canonical writer: a scene's text as the engine writes it, so that its bytes depend on the
-//! entities alone, never on a library's formatting, line endings or a Rust release's escapes.
+//! The canonical writer: a scene's text as the engine writes it.
+//!
+//! The text's bytes depend only on the entities, never on a library's formatting, line endings or
+//! a Rust release's escapes.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -17,8 +19,9 @@ use crate::ecs::{Entity, EntityId, Parent, World};
 use crate::reflect::{self, Field, Shape, Type, Types, Value};
 use crate::{ModelNode, PrefabRoot};
 
-/// RON's words, which a scene writes raw as names (`r#None`), as `ron` does, so that a reader
-/// without the types never takes a name for a value.
+/// RON's words, which a scene writes raw as names (`r#None`), like `ron` does.
+///
+/// So a reader without the types never takes a name for a value.
 const WORDS: [&str; 10] = [
     "true", "false", "Some", "None", "inf", "inff32", "inff64", "NaN", "NaNf32", "NaNf64",
 ];
@@ -32,12 +35,12 @@ pub(crate) struct Gone {
     pub(crate) held: Held,
 }
 
-/// What held a reference to an entity not alive, which says what a save did with it.
+/// What held a reference to an entity not alive. It says what a save did with the reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Held {
     /// An `Option`, saved as `None`.
     Option,
-    /// A list, saved without it.
+    /// A list, saved without the reference.
     List,
     /// A bare field or an array: the component isn't saved.
     Bare,
@@ -100,8 +103,9 @@ pub(super) fn save(
     Ok((writer.out, writer.gone))
 }
 
-/// The instances among `saved` whose roots are, each claimed by the outermost. The entities they
-/// give join `saved` with their roots.
+/// The instances whose roots are among `saved`, each claimed by the outermost instance.
+///
+/// The entities they give join `saved` with their roots.
 ///
 /// Fails like [`Expanding::template`], and with `scene.prefab_missing` for an entity the prefab
 /// gives that code despawned.
@@ -152,8 +156,9 @@ fn instances(world: &World, saved: &mut Vec<(EntityId, Entity)>) -> Result<Claim
     Ok(claims)
 }
 
-/// Fails with `scene.model_node` if anything under `node`, a model's node, isn't a node too: a
-/// scene can't save it, as its parent isn't saved.
+/// Fails with `scene.model_node` if anything under `node`, a model's node, isn't a node too.
+///
+/// A scene can't save that entity, because its parent isn't saved.
 fn only_nodes(world: &World, node: Entity) -> Result<()> {
     let mut next = vec![node];
     while let Some(entity) = next.pop() {
@@ -186,14 +191,14 @@ struct Writer<'w> {
     /// The instances whose roots are saved, and the entities they give.
     claims: &'w Claims,
     out: String,
-    /// A column per component type saved, in which each component is made again as a load makes
+    /// A column per component type saved. Each component is made again in it like a load makes
     /// it, then taken out.
     built: HashMap<ComponentId, Box<dyn AnyColumn>>,
     /// The entity and component being written.
     at: Option<(EntityId, &'w str)>,
     /// The references to entities not alive that it saved as `None` or left out.
     gone: Vec<Gone>,
-    /// The entity not alive that a bare reference named, refusing its component's write.
+    /// The entity not alive that a bare reference named, so its component's write was refused.
     bare: Option<Entity>,
 }
 
@@ -211,15 +216,17 @@ impl<'w> Writer<'w> {
         Ok(())
     }
 
-    /// Writes entity `id` and its components in name order. For an instance's root or an entity a
-    /// saved instance gives, only what differs from the prefab (a named-field struct as its
-    /// differing fields); nothing if none differs.
+    /// Writes entity `id` and its components in name order.
+    ///
+    /// For an instance's root or an entity a saved instance gives, it writes only what differs
+    /// from the prefab (a named-field struct as its differing fields). It writes nothing if nothing
+    /// differs.
     fn entity(&mut self, id: EntityId, entity: Entity) -> Result<()> {
         let world = self.world;
         let at = world.location(entity).expect("a saved entity is alive");
         let table = &world.tables[at.table as usize];
         let parent = world.component::<Parent>();
-        // What its prefab gives it, if an instance saved does: the instance, and its part.
+        // What its prefab gives it, if a saved instance gives it: the instance, and its part.
         let claims = self.claims;
         let roots = claims.instances.iter();
         let base = (claims.of(id)).or_else(|| {
@@ -227,8 +234,8 @@ impl<'w> Writer<'w> {
             root.map(|at| (at, 0))
         });
         let instance = base.map(|(at, part)| (&claims.instances[at].1, part));
-        // An entity an instance gives needs a saved parent: a load puts one without it under its
-        // prefab's.
+        // An entity an instance gives needs a saved parent. Without one, a load puts the entity
+        // under its prefab's parent.
         if let Some((at, part)) = base
             && part > 0
         {
@@ -315,7 +322,7 @@ impl<'w> Writer<'w> {
             self.bare = None;
             match self.component(id, name, component, &value, written) {
                 Ok(()) => kept += 1,
-                // Its prefab's would load in its place.
+                // Its prefab's component would load in its place.
                 Err(error) if from_prefab => return Err(error),
                 Err(error) => {
                     let Some(to) = self.bare.take() else {
@@ -395,8 +402,9 @@ impl<'w> Writer<'w> {
         id.is_some_and(|id| self.saved.binary_search_by_key(&id, |&(id, _)| id).is_ok())
     }
 
-    /// Writes `value` of type `ty`, `depth` levels deep, from a line indented `indent` levels. A
-    /// block (struct or variant with saved fields, list with elements) opens at the line's end,
+    /// Writes `value` of type `ty`, `depth` levels deep, from a line indented `indent` levels.
+    ///
+    /// A block (struct or variant with saved fields, list with elements) opens at the line's end,
     /// puts each part on its own line a level deeper, and closes on its own line.
     fn value(&mut self, ty: &Type, value: &Value, indent: usize, depth: u32) -> Result<()> {
         if depth > MAX_DEPTH {
@@ -434,7 +442,7 @@ impl<'w> Writer<'w> {
             (_, &Value::Font(font)) => quote(out, self.world.assets().font_name(font)),
             (_, &Value::Prefab(prefab)) => quote(out, self.world.assets().prefab_name(prefab)),
             (Type::Option(_), Value::Option(None)) => out.push_str("None"),
-            // A despawned entity, as a target that died, is no entity to a load.
+            // A despawned entity, such as a target that died, is no entity to a load.
             (Type::Option(_), Value::Option(Some(value))) if matches!(**value, Value::Entity(to) if self.world.id(to).is_none()) =>
             {
                 let Value::Entity(to) = **value else {
@@ -455,7 +463,7 @@ impl<'w> Writer<'w> {
                 out.push_str("[]");
             }
             (Type::List(inner) | Type::Array(inner, _), Value::List(items)) => {
-                // A list leaves out entities despawned, as targets that died; an array can't.
+                // A list leaves out despawned entities, such as targets that died; an array can't.
                 let listed = matches!(ty, Type::List(_));
                 let mut opened = false;
                 for (i, item) in items.iter().enumerate() {
@@ -536,8 +544,9 @@ impl<'w> Writer<'w> {
         parts.collect()
     }
 
-    /// Writes `parts` (at least one) of a struct or variant, a tuple's by position: a lone tuple
-    /// part as `(v)`, keeping its form; otherwise a block.
+    /// Writes `parts` (at least one) of a struct or variant, a tuple's by position.
+    ///
+    /// A lone tuple part is written as `(v)`, keeping its form. Otherwise the parts are a block.
     fn block(
         &mut self,
         parts: &[(&Field, &Value)],
@@ -571,7 +580,7 @@ impl<'w> Writer<'w> {
         Ok(())
     }
 
-    /// Notes that the value being written refers to `to`, which isn't alive, `held` so.
+    /// Notes that the value being written refers to `to`, which isn't alive, held as `held` says.
     fn note_gone(&mut self, to: Entity, held: Held) {
         let (entity, component) = self.at.expect("values are written in a component");
         self.gone.push(Gone {
@@ -621,9 +630,11 @@ fn pad(out: &mut String, indent: usize) {
     }
 }
 
-/// Writes a float as Rust's `Display` does: the shortest text that reads back to the same bits,
-/// never an exponent, `.0` if it has no point; `inf` and `-inf`; `NaN` and `-NaN`, which keep a
-/// NaN's sign but not its payload.
+/// Writes a float like Rust's `Display`.
+///
+/// It writes the shortest text that reads back to the same bits, never an exponent, and `.0` if it
+/// has no point. Infinities are `inf` and `-inf`. NaNs are `NaN` and `-NaN`, which keep a NaN's
+/// sign but not its payload.
 pub(crate) fn float(
     out: &mut String,
     x: impl fmt::Display,
@@ -679,8 +690,10 @@ macro_rules! floats {
 
 floats!(f32, f64);
 
-/// Writes `text` quoted, by the scene's own escapes: `\\`, `\"`, `\n`, `\r` and `\t`; `\u{..}` for
-/// other [`hidden`] characters; everything else as it is.
+/// Writes `text` quoted, by the scene's own escapes.
+///
+/// The escapes are `\\`, `\"`, `\n`, `\r` and `\t`, and `\u{..}` for other [`hidden`] characters.
+/// Everything else is written as it is.
 pub(crate) fn quote(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
@@ -699,14 +712,17 @@ pub(crate) fn quote(out: &mut String, text: &str) {
     out.push('"');
 }
 
-/// Whether `c` draws nothing or changes how the surrounding text reads, so a scene escapes it: a
-/// control (Cc); a format character (Cf) such as a bidirectional control, joiner or tag; a line or
-/// paragraph separator (Zl, Zp); or a default-ignorable code point renderers may drop, such as a
-/// variation selector, filler or reserved code point.
+/// Whether `c` draws nothing or changes how the surrounding text reads, so a scene escapes it.
 ///
-/// By Unicode 18.0's tables, kept here so the bytes depend on no library's Unicode. A character a
-/// later Unicode adds stays bare until the arms below are updated, which changes the bytes of
-/// strings holding it.
+/// - A control (Cc).
+/// - A format character (Cf), such as a bidirectional control, joiner or tag.
+/// - A line or paragraph separator (Zl, Zp).
+/// - A default-ignorable code point renderers may drop, such as a variation selector, filler or
+///   reserved code point.
+///
+/// It follows Unicode 18.0's tables, kept here so the bytes depend on no library's Unicode. A
+/// character a later Unicode adds stays bare until the arms below are updated. That update changes
+/// the bytes of strings holding the character.
 fn hidden(c: char) -> bool {
     match c {
         // The C0 and C1 controls, and DEL.
@@ -744,7 +760,7 @@ fn hidden(c: char) -> bool {
     }
 }
 
-/// Writes `name`, raw if it's one of RON's words; refuses one that isn't an ASCII identifier.
+/// Writes `name`, raw if it's one of RON's words. Refuses a name that isn't an ASCII identifier.
 fn push_name(out: &mut String, name: &str) -> Result<()> {
     let mut bytes = name.bytes();
     let identifier = bytes
@@ -771,7 +787,7 @@ fn opaque_part() -> Error {
     )
 }
 
-/// `value` isn't of its type, as a hand-written description's might not be.
+/// `value` isn't of its type, which can happen with a hand-written description.
 fn mismatch(value: &Value) -> Error {
     Error::new(
         "reflect.wrong_kind",

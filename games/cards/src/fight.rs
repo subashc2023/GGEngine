@@ -6,7 +6,7 @@ use gg_engine::prelude::*;
 pub(crate) const PLAYER_HP: i32 = 30;
 pub(crate) const ENERGY: i32 = 3;
 pub(crate) const ENEMY_HP: i32 = 40;
-/// What the enemy's plain attack deals; its big hit deals twice that.
+/// The damage the enemy's plain attack deals. Its big hit deals twice that.
 pub(crate) const ENEMY_ATTACK: i32 = 5;
 /// The block the enemy's guard gives it until its next turn.
 pub(crate) const ENEMY_GUARD: i32 = 6;
@@ -22,7 +22,7 @@ pub(crate) enum Outcome {
     Lost,
 }
 
-/// What the enemy will do at the end of the turn, which the player sees to plan.
+/// What the enemy will do at the end of the turn. The player sees it, to plan.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 pub(crate) enum Intent {
     #[default]
@@ -72,7 +72,9 @@ pub(crate) enum Card {
 }
 
 impl Card {
-    /// Damage to the enemy: the one home of the card's numbers, which labels and effects read.
+    /// Damage to the enemy.
+    ///
+    /// This is the one home of the card's numbers. Labels and effects read it.
     pub(crate) fn damage(self) -> i32 {
         match self {
             Self::Strike => 6,
@@ -132,17 +134,17 @@ pub(crate) struct Fight {
     pub(crate) player_block: i32,
     pub(crate) energy: i32,
     pub(crate) enemy_hp: i32,
-    /// Health the enemy loses at the start of its turn; it then goes down by one.
+    /// Health the enemy loses at the start of its turn. It then goes down by one.
     pub(crate) enemy_poison: i32,
     /// Absorbs the player's damage until the enemy's next turn.
     pub(crate) enemy_block: i32,
     /// What the enemy does when the turn ends.
     pub(crate) intent: Intent,
-    /// Won or lost fights stay as they are, for the player to see, until a new one starts.
+    /// A won or lost fight stays as it is until a new one starts, for the player to see.
     pub(crate) outcome: Outcome,
     /// From 1 as a fight starts; 0 before it has.
     pub(crate) turn: u32,
-    /// What shuffles draw from, so a run is the same from its seed.
+    /// The stream shuffles draw from. It makes a run the same from its seed.
     pub(crate) rng: Rng,
     /// How the last fight ended, until the script logs it: 1 won, 2 lost, 0 none.
     pub(crate) result: i32,
@@ -162,8 +164,10 @@ const DECK: [(Card, usize); 4] = [
 ];
 
 impl Fight {
-    /// Starts a fight: the piles rebuilt (keeping their room), the numbers full, the first hand
-    /// drawn. The stream, wins and losses carry on.
+    /// Starts a fight.
+    ///
+    /// It rebuilds the piles and keeps their room, fills the numbers and draws the first hand. The
+    /// stream, wins and losses carry on.
     pub(crate) fn start(&mut self) {
         self.deck.clear();
         self.hand.clear();
@@ -210,8 +214,9 @@ impl Fight {
         }
     }
 
-    /// Plays the hand's card at `slot` if there's energy: it goes to the discard pile and takes
-    /// effect. Returns whether it was played.
+    /// Plays the hand's card at `slot` if there's energy, and returns whether it was played.
+    ///
+    /// A played card goes to the discard pile and takes effect.
     pub(crate) fn play(&mut self, slot: usize) -> bool {
         let Some(&card) = self.hand.get(slot) else {
             return false;
@@ -233,13 +238,15 @@ impl Fight {
         true
     }
 
-    /// Ends the turn: the hand is discarded, the enemy attacks (block first), a new turn begins.
+    /// Ends the turn.
+    ///
+    /// The hand is discarded, the enemy attacks (block first), and a new turn begins.
     pub(crate) fn end_turn(&mut self) {
         if self.outcome != Outcome::Fighting {
             return;
         }
         self.discard.append(&mut self.hand);
-        // The enemy's turn begins: poison first, and a dead enemy doesn't attack.
+        // The enemy's turn begins with poison. A dead enemy doesn't attack.
         self.enemy_hp -= self.enemy_poison;
         self.enemy_poison = (self.enemy_poison - 1).max(0);
         if self.enemy_hp > 0 {
@@ -254,8 +261,10 @@ impl Fight {
         }
     }
 
-    /// Ends the fight if either side is down: records the outcome, and its result for the script
-    /// to log. A new fight starts only with [`start`](Self::start).
+    /// Ends the fight if either side is down.
+    ///
+    /// It records the outcome, and the result for the script to log. A new fight starts only with
+    /// [`start`](Self::start).
     pub(crate) fn settle(&mut self) {
         if self.outcome != Outcome::Fighting {
             return;

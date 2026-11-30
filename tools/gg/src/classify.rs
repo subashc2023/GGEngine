@@ -1,4 +1,4 @@
-//! Telling an edit inside function bodies, which a patch carries, from one that needs a rebuild.
+//! Tells an edit a patch carries, inside function bodies, from one that needs a rebuild.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -14,38 +14,47 @@ use syn::{
 /// What an edit to a module is, as a patch sees it.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Edit {
-    /// Inside what a patch carries: function bodies, constants' values, `use`s, and functions
-    /// added, removed or re-signed. `consts` names the constants whose values differ, sorted: a
-    /// patch carries them only where [`uses`] says. Code only startup or `attach` reaches is
-    /// [`reach`](crate::reach)'s to judge.
+    /// The edit is inside what a patch carries.
+    ///
+    /// A patch carries function bodies, constants' values, `use`s, and functions added, removed or
+    /// re-signed. `consts` names the constants whose values differ, sorted. A patch carries those
+    /// constants only where [`uses`] says. [`reach`](crate::reach) judges code that only startup
+    /// or `attach` reaches.
     Bodies { consts: Vec<String> },
-    /// Only doc comments or items under `#[cfg(test)]` differ, which make no code the game's binary
-    /// holds: nothing to patch.
+    /// Only doc comments or items under `#[cfg(test)]` differ, so there is nothing to patch.
+    ///
+    /// Doc comments and test items make no code that the game's binary holds.
     Same,
-    /// The new text doesn't parse. A patch's build shows what rustc makes of it; if it builds,
-    /// rustc read what gg can't, so the game is rebuilt.
+    /// The new text doesn't parse.
+    ///
+    /// A patch's build shows what rustc makes of the text. If the patch builds, rustc read what gg
+    /// can't, so the game is rebuilt.
     Unreadable,
-    /// A patch can't carry it, for the reason.
+    /// A patch can't carry the edit, for the given reason.
     Rebuild(&'static str),
 }
 
-/// What the edit from `old`, a module's text as of the game's build, to `new` is.
+/// Classifies the edit from `old` to `new`.
 ///
-/// `Same` if the two differ only in doc comments (`///`, `//!`, `#[doc]`) and items under
-/// `#[cfg(test)]`. Else inside function bodies if the two are the same token for token, but for
-/// non-`const` function bodies (their declared items, and macros that may declare some, aside),
-/// constants' values, doc comments, `use`s and the functions [`free`] lets come and go, leaving out
-/// items under `#[cfg(test)]`.
+/// `old` is a module's text as of the game's build. The edit is `Same` if the two differ only in
+/// doc comments (`///`, `//!`, `#[doc]`) and items under `#[cfg(test)]`. Otherwise the edit is
+/// inside function bodies if the two are the same token for token, except for:
+/// - non-`const` function bodies, though the items they declare, and macros that may declare
+///   some, still count;
+/// - constants' values, doc comments and `use`s;
+/// - the functions [`free`] lets come and go.
+///
+/// Items under `#[cfg(test)]` are left out of the comparison.
 ///
 /// An edit inside code that runs as the game starts (`main`, a `Layer`'s `load` and `restored`)
-/// needs a rebuild: a patch would come after they ran. [`reach`](crate::reach) finds code only
-/// they reach, across modules, and code only `attach` reaches.
+/// needs a rebuild, because a patch would come after that code ran. [`reach`](crate::reach) finds
+/// code only that startup code reaches, across modules, and code only `attach` reaches.
 ///
-/// A patch carries a changed `use` where function bodies alone use the names it brings in, matched
-/// as words, as [`uses`] matches constants. A `pub use` or a glob's could change names gg can't
-/// see: they rebuild.
+/// A patch carries a changed `use` where only function bodies use the names it brings in. Names
+/// match as words, like [`uses`] matches constants. A `pub use` or a glob's `use` rebuilds,
+/// because it could change names gg can't see.
 ///
-/// Old text that doesn't parse can't be compared with: any edit to it rebuilds.
+/// Any edit to old text that doesn't parse rebuilds, because that text can't be compared with.
 pub(crate) fn classify(old: &str, new: &str) -> Edit {
     let Ok(old) = syn::parse_file(old) else {
         return Edit::Rebuild("an edit to a module gg can't read as it was built");
@@ -99,10 +108,12 @@ pub(crate) fn classify(old: &str, new: &str) -> Edit {
     Edit::Bodies { consts }
 }
 
-/// The names `use`s bring in that differ from `old` to `new`, each with index 0 as [`Find`] takes
-/// them; or why a patch can't carry the change.
+/// The names `use`s bring in that differ from `old` to `new`.
+///
+/// Each name comes with index 0, the form [`Find`] takes. Returns why a patch can't carry the
+/// change instead, if it can't.
 fn renamed(old: &[Binding], new: &[Binding]) -> Result<BTreeMap<String, usize>, &'static str> {
-    // Counted, as one of two alike, in different modules or bodies, may change alone.
+    // Counted because one of two alike, in different modules or bodies, may change by itself.
     let mut counts: BTreeMap<&Binding, isize> = BTreeMap::new();
     for binding in old {
         *counts.entry(binding).or_default() += 1;
@@ -126,8 +137,10 @@ fn renamed(old: &[Binding], new: &[Binding]) -> Result<BTreeMap<String, usize>, 
     Ok(names)
 }
 
-/// Whether code a patch doesn't carry uses any of `names`, which changed `use`s bring in: why a
-/// patch can't carry the change, if so.
+/// Checks whether code a patch doesn't carry uses any of `names`.
+///
+/// `names` are the names changed `use`s bring in. Returns why a patch can't carry the change, if
+/// such code uses one.
 fn named(mut file: File, names: BTreeMap<String, usize>) -> Result<(), &'static str> {
     untested(&mut file);
     Free(Vec::new()).visit_file_mut(&mut file);
@@ -166,21 +179,22 @@ pub(crate) const USED_DECLARING: &str =
 const USE_DECLARING: &str =
     "an edit to a `use` of a name a macro in a function body uses, which may declare items with it";
 
-/// Where an edit to the constants `edited`, by name, reaches in the game's `modules`, each its path
-/// and text.
+/// Finds where an edit to the constants `edited` reaches in the game's `modules`.
+///
+/// `edited` names the constants, and `modules` holds each module's path and text.
 ///
 /// rustc copies a constant's value into the code that uses it, so a patch of that code carries the
-/// edit. Constants whose values name an edited one are followed too, as are names a `use` gives
-/// one. A use anywhere else needs a rebuild:
-/// - in a type, as an array's length or a const generic argument: values the game holds keep the
-///   old layout, and components of the old type no longer match;
-/// - outside function bodies, as in a static, an enum's discriminant or a `const fn`: the build
-///   evaluated it into data or types a patch doesn't replace;
-/// - in code run as the game starts, as a patch comes after.
+/// edit. Constants whose values name an edited one are followed too, and so are the names a `use`
+/// gives one. A use anywhere else needs a rebuild:
+/// - in a type, such as an array's length or a const generic argument: values the game holds keep
+///   the old layout, and components of the old type no longer match;
+/// - outside function bodies, such as in a static, an enum's discriminant or a `const fn`: the
+///   build evaluated it into data or types a patch doesn't replace;
+/// - in code run as the game starts, because a patch comes after that code runs.
 ///
-/// Names match as words, in macros' tokens too, whatever they resolve to: a word that only shares a
-/// name rebuilds needlessly. Items under `#[cfg(test)]` aren't the game's. A text that doesn't
-/// parse could hide a use: it rebuilds.
+/// Names match as words, in macros' tokens too, regardless of what they resolve to. A word that
+/// only shares a name rebuilds needlessly. Items under `#[cfg(test)]` aren't the game's. A text
+/// that doesn't parse could hide a use, so it rebuilds.
 pub(crate) fn uses(modules: &[(&Path, &str)], edited: &[String]) -> Uses {
     PARSED.with_borrow_mut(|parsed| {
         let mut files: Vec<(PathBuf, String, Option<File>)> = (modules.iter())
@@ -204,22 +218,23 @@ pub(crate) fn uses(modules: &[(&Path, &str)], edited: &[String]) -> Uses {
 }
 
 thread_local! {
-    /// The modules [`uses`] read last, each by its path with the text read, as their trees but
-    /// for test code (`None`: it doesn't parse). An edit to a constant reads again only modules
-    /// whose text changed: reading the showcase's took about 30 of 36 ms in a debug build on an M3
-    /// Pro.
+    /// The modules [`uses`] read last, by path, each with the text read and its tree.
+    ///
+    /// A tree leaves out test code, and is `None` if the text doesn't parse. An edit to a constant
+    /// reads again only modules whose text changed. Reading the showcase's modules took about 30
+    /// of 36 ms in a debug build on an M3 Pro.
     static PARSED: RefCell<BTreeMap<PathBuf, (String, Option<File>)>> =
         const { RefCell::new(BTreeMap::new()) };
 }
 
-/// The tree of `text` but for test code, if it parses.
+/// The tree of `text` without test code, if `text` parses.
 fn tree(text: &str) -> Option<File> {
     let mut file = syn::parse_file(text).ok()?;
     untested(&mut file);
     Some(file)
 }
 
-/// [`uses`] in `files`, which neither [`Links`] nor [`Find`] changes.
+/// Runs [`uses`] in `files`. Neither [`Links`] nor [`Find`] changes `files`.
 fn uses_in(files: &mut [&mut File], edited: &[String]) -> Uses {
     let mut links = Links(Vec::new());
     for file in &mut *files {
@@ -257,12 +272,12 @@ fn uses_in(files: &mut [&mut File], edited: &[String]) -> Uses {
     }
 }
 
-/// Where edited constants are used, as [`uses`] tells.
+/// Where edited constants are used, found by [`uses`].
 #[derive(Debug, PartialEq)]
 pub(crate) enum Uses {
-    /// In function bodies alone, which a patch carries.
+    /// Only in function bodies, which a patch carries.
     Bodies,
-    /// Where a patch can't carry the edited constant, by index, for the reason.
+    /// Somewhere a patch can't carry the edited constant, given by index, for the given reason.
     Rebuild(usize, &'static str),
 }
 
@@ -326,7 +341,7 @@ pub(crate) fn tokens(tokens: &impl ToString) -> Vec<String> {
 enum Place {
     /// Outside function bodies.
     Item,
-    /// A constant's value: where the constant is used tells.
+    /// A constant's value. Where the constant is used decides.
     Value,
     /// A non-`const` function's body, which a patch carries.
     Body,
@@ -339,9 +354,9 @@ enum Place {
 /// What [`Find`] looks for the uses of.
 #[derive(Clone, Copy)]
 enum Kind {
-    /// Edited constants, whose uses in a type rebuild even in a body.
+    /// Edited constants. A use in a type rebuilds, even in a body.
     Const,
-    /// Names changed `use`s bring in, which a body may use anywhere.
+    /// Names changed `use`s bring in. A body may use them anywhere.
     Use,
 }
 
@@ -476,8 +491,8 @@ impl VisitMut for Find {
         }
     }
 
-    /// A macro in a body that may declare items, as `thread_local!`, uses a constant as an item
-    /// would.
+    /// A macro in a body that may declare items, like `thread_local!`, uses a constant like an
+    /// item would.
     fn visit_stmt_macro_mut(&mut self, stmt: &mut StmtMacro) {
         if self.place == Place::Body && may_declare(&stmt.mac) {
             self.within(Place::Declaring, |find| {
@@ -488,7 +503,7 @@ impl VisitMut for Find {
         }
     }
 
-    /// An attribute's arguments, as the names a derive takes.
+    /// An attribute's arguments, such as the names a derive takes.
     fn visit_meta_list_mut(&mut self, list: &mut MetaList) {
         visit_mut::visit_meta_list_mut(self, list);
         for word in tokens(&list.tokens) {
@@ -508,7 +523,7 @@ pub(crate) fn trait_name(item: &ItemImpl) -> Option<&Ident> {
     path.segments.last().map(|last| &last.ident)
 }
 
-/// The bodies [`bare`] keeps, beside those of `const fn`s.
+/// The bodies [`bare`] keeps in addition to those of `const fn`s.
 #[derive(Clone, Copy, PartialEq)]
 enum Keep {
     None,
@@ -516,9 +531,10 @@ enum Keep {
     Startup,
 }
 
-/// `file` without doc comments (`#[doc]` attributes), `#[cfg(test)]` items, `use`s, the functions
-/// [`free`] lets come and go, constants' values and non-`const` function bodies, but for the items
-/// declared in them and the bodies `keep` keeps.
+/// `file` without doc comments (`#[doc]` attributes), `#[cfg(test)]` items and `use`s.
+///
+/// It also lacks the functions [`free`] lets come and go, constants' values and non-`const`
+/// function bodies. It still has the items declared in those bodies, and the bodies `keep` keeps.
 fn bare(mut file: File, keep: Keep) -> Bared {
     untested(&mut file);
     let mut bare = Bare {
@@ -550,7 +566,7 @@ struct Bared {
 pub(crate) struct Binding {
     /// Whether it's more than private, so other modules may import through it.
     public: bool,
-    /// `None` for a glob's; `_` for a trait's brought in for its methods alone.
+    /// `None` for a glob's binding. `_` for a trait's, brought in only for its methods.
     pub(crate) name: Option<String>,
     /// What it names, as `std::time::Duration`; a glob's ends in `::`.
     pub(crate) path: String,
@@ -597,8 +613,10 @@ pub(crate) fn bindings(item: &ItemUse, into: &mut Vec<Binding>) {
     walk(&item.tree, root.to_owned(), public, into);
 }
 
-/// Takes `use`s out of a tree, collecting what they bring in, and the functions [`free`] lets come
-/// and go, with the inherent impls they leave empty.
+/// Takes `use`s out of a tree and collects what they bring in.
+///
+/// It also takes out the functions [`free`] lets come and go, and the inherent impls those
+/// functions leave empty.
 struct Free(Vec<Binding>);
 
 impl Free {
@@ -650,14 +668,17 @@ impl VisitMut for Free {
     }
 }
 
-/// Whether a patch may add, remove or re-sign the function, free or an inherent impl's. A patch
-/// recompiles all its callers in the game's crate. `HotFn`, the one way into patched code, calls
-/// only `Layer` methods, whose trait fixes them. Not if it's:
-/// - a `const fn`, which the build may evaluate into a type or a static;
-/// - `main`, or of another ABI, which code outside the crate calls;
-/// - given an attribute that may add code or change its symbol, as a macro's or `#[no_mangle]`;
-/// - declaring items, or holding a macro that may, as the running game may hold values of a type
-///   among them.
+/// Whether a patch may add, remove or re-sign the function, free or an inherent impl's.
+///
+/// A patch recompiles all the function's callers in the game's crate. `HotFn`, the one way into
+/// patched code, calls only `Layer` methods, and the `Layer` trait fixes those. A patch may not
+/// add, remove or re-sign the function if it's:
+/// - a `const fn`, because the build may evaluate it into a type or a static;
+/// - `main`, or of another ABI, because code outside the crate calls it;
+/// - given an attribute that may add code or change its symbol, such as a macro's or
+///   `#[no_mangle]`;
+/// - declaring items, or holding a macro that may, because the running game may hold values of a
+///   type among them.
 fn free(attrs: &[Attribute], sig: &Signature, block: &mut Block) -> bool {
     sig.constness.is_none()
         && sig.abi.is_none()
@@ -691,8 +712,8 @@ pub(crate) fn plain(attrs: &[Attribute]) -> bool {
     })
 }
 
-/// Whether `block` declares an item, however deep, or holds a macro that may ([`may_declare`]),
-/// but for test code.
+/// Whether `block` declares an item, however deep, or holds a macro that may ([`may_declare`]).
+/// Test code doesn't count.
 fn declares(block: &mut Block) -> bool {
     struct Declares(bool);
     impl VisitMut for Declares {
@@ -709,11 +730,15 @@ fn declares(block: &mut Block) -> bool {
     declares.0
 }
 
-/// Empties function bodies (free, methods, default methods) but for `const fn`s' (the build may
-/// evaluate them into a type or a static) and those `keep` keeps. Keeps items declared in a body,
-/// however deep: the running game may hold values of a type among them, and the macros there that
-/// may declare some, as `thread_local!` ([`may_declare`]). Drops doc comments. Takes out constants'
-/// values, which [`uses`] judges.
+/// Empties function bodies: free functions', methods' and default methods'.
+///
+/// - It keeps the bodies of `const fn`s, because the build may evaluate them into a type or a
+///   static. It also keeps the bodies `keep` keeps.
+/// - It keeps items declared in a body, however deep, because the running game may hold values of
+///   a type among them. It also keeps the macros there that may declare some, like
+///   `thread_local!` ([`may_declare`]).
+/// - It drops doc comments.
+/// - It takes out constants' values, which [`uses`] judges.
 struct Bare {
     keep: Keep,
     /// Whether the impl being visited is one of `Layer`.
@@ -797,8 +822,9 @@ impl VisitMut for Undocumented {
     }
 }
 
-/// Takes the items under `#[cfg(test)]` out of `file`, however deep in modules and impls (not in
-/// function bodies, which [`Items`] sees to).
+/// Takes the items under `#[cfg(test)]` out of `file`, however deep in modules and impls.
+///
+/// It skips function bodies, because [`Items`] sees to those.
 pub(crate) fn untested(file: &mut File) {
     Untested.visit_file_mut(file);
 }
@@ -865,9 +891,10 @@ fn tested_impl(item: &ImplItem) -> bool {
     }
 }
 
-/// Whether the module `name`, in the file whose text is `parent`, is declared apart from its
-/// `parent` and under `#[cfg(test)]`, as `#[cfg(test)] mod tests;`: its file isn't in the game's
-/// binary.
+/// Whether the module `name` is declared apart from `parent` and under `#[cfg(test)]`.
+///
+/// `parent` is the text of the file that declares the module, as in `#[cfg(test)] mod tests;`.
+/// Such a module's file isn't in the game's binary.
 pub(crate) fn declares_test(parent: &str, name: &str) -> bool {
     struct Find<'a>(&'a str, bool);
     impl VisitMut for Find<'_> {
@@ -885,7 +912,7 @@ pub(crate) fn declares_test(parent: &str, name: &str) -> bool {
     find.1
 }
 
-/// Empties `block` but for the items declared in it, however deep, in order.
+/// Empties `block` except the items declared in it, however deep, kept in order.
 fn keep_items(block: &mut Block) {
     let mut items = Items(Vec::new());
     items.visit_block_mut(block);
@@ -911,8 +938,10 @@ impl VisitMut for Items {
     }
 }
 
-/// The macros known to declare no item in statement position, by their path's last name: std's
-/// that print, format, assert or panic, tracing's and log's, and gg-core's `zone!`.
+/// The macros known to declare no item in statement position, by their path's last name.
+///
+/// They are std's macros that print, format, assert or panic, tracing's and log's, and gg-core's
+/// `zone!`.
 const DECLARE_NOTHING: [&str; 36] = [
     "assert",
     "assert_eq",
@@ -952,9 +981,11 @@ const DECLARE_NOTHING: [&str; 36] = [
     "ensure",
 ];
 
-/// Whether the macro `mac`, in statement position in a function body, may declare items, as
-/// `thread_local!` and `bitflags!` do: any but those [`DECLARE_NOTHING`] names. Code may hold
-/// values of such an item, or its state, which a patch would leave as the build made them.
+/// Whether the macro `mac`, in statement position in a function body, may declare items.
+///
+/// `thread_local!` and `bitflags!` do. Any macro may, except those [`DECLARE_NOTHING`] names. Code
+/// may hold values of such an item, or its state, and a patch would leave those as the build made
+/// them.
 fn may_declare(mac: &Macro) -> bool {
     let last = mac.path.segments.last();
     !last.is_some_and(|last| DECLARE_NOTHING.iter().any(|name| last.ident == name))
@@ -980,7 +1011,7 @@ mod tests {
     use super::*;
 
     /// A game's module: types, a static, a `const fn`, functions, a trait with a default method,
-    /// impls (one with methods named as a `Layer`'s are, one of `Layer`), and `main`.
+    /// impls (one with methods named like a `Layer`'s, one of `Layer`), and `main`.
     const MODULE: &str = r#"
 //! The game.
 
@@ -1057,13 +1088,13 @@ fn main() {
 }
 "#;
 
-    /// `MODULE` with `from` replaced by `to`, which it has once.
+    /// `MODULE` with `from` replaced by `to`. `MODULE` holds `from` once.
     fn edited(from: &str, to: &str) -> String {
         assert_eq!(MODULE.matches(from).count(), 1, "{from}");
         MODULE.replace(from, to)
     }
 
-    /// An edit inside function bodies, but for constants.
+    /// An edit inside function bodies, with no constants.
     fn bodies() -> Edit {
         Edit::Bodies { consts: Vec::new() }
     }
@@ -1114,7 +1145,7 @@ fn steer() -> f32 {
             consts: vec!["DRAG".into(), "SPEED".into()],
         };
         assert_eq!(classify(CONSTS, &both), named);
-        // A constant's type, name or visibility is outside function bodies; so is one added.
+        // A constant's type, name or visibility is outside function bodies, and so is an added one.
         for (from, to) in [
             ("SPEED: f32", "SPEED: f64"),
             ("const TURN", "const TURNING"),
@@ -1141,7 +1172,7 @@ fn steer() -> f32 {
     /// Modules using `SPEED`, edited, and `HALF`, which its value names.
     const USED: &str = "pub const SPEED: f32 = 2.0;\npub const HALF: f32 = SPEED / 2.0;\n";
 
-    /// A module [`uses`] read is read again as its text changes: one fixed reads.
+    /// A module [`uses`] read is read again when its text changes, so a module fixed since reads.
     #[test]
     fn a_module_fixed_since_its_last_read_reads() {
         let speed = ["SPEED".to_owned()];
@@ -1177,7 +1208,7 @@ fn steer() -> f32 {
             "fn lanes() -> usize {\n    let lanes = [0.0; SPEED as usize];\n    match 1.0 {\n        \
              SPEED => 1,\n        _ => (|| HALF as usize)(),\n    }\n}\n",
             "trait Turn {\n    fn turn(&self) -> f32 {\n        SPEED\n    }\n}\n",
-            // Not uses: a `use`, a doc comment and a word in a string. Uses a patch carries: in
+            // Not uses: a `use`, a doc comment and a word in a string. A patch carries the uses in
             // a `load` of an impl not of `Layer`, and in test code, which the game doesn't hold.
             "/// Twice SPEED.\nuse crate::consts::SPEED;\n\nfn speed() -> &'static str {\n    \
              \"HALF\"\n}\n",
@@ -1188,7 +1219,7 @@ fn steer() -> f32 {
         for module in patchable {
             assert_eq!(uses_of(&[USED, module], &speed), Uses::Bodies, "{module}");
         }
-        // A layer's `attach`, which [`reach`](crate::reach) tells of.
+        // A layer's `attach`, which [`reach`](crate::reach) reports.
         let attach = "impl Layer for Game {\n    fn attach(&mut self) {\n        spawn(HALF);\n    \
                       }\n}\n";
         let both = ["LANES".to_string(), "SPEED".to_string()];
@@ -1253,7 +1284,7 @@ fn steer() -> f32 {
     fn edits_inside_function_bodies_are_patchable() {
         for (from, to) in [
             // Bodies of: a method, a default method, a `Layer`'s `tick`, a function declared in a
-            // body, and another impl's method named as a `Layer`'s is.
+            // body, and another impl's method named like a `Layer`'s.
             ("ship.x += by * SPEED;", "ship.x -= by * SPEED * 2.0;"),
             (
                 "self.x = 0.0;",
@@ -1275,8 +1306,10 @@ fn steer() -> f32 {
         }
     }
 
-    /// An edit inside a `Layer`'s `attach` is patched, beside other edits too, as is one to another
-    /// impl's method of that name. [`reach`](crate::reach) tells of the first.
+    /// An edit inside a `Layer`'s `attach` is patched, even beside other edits.
+    ///
+    /// So is an edit to another impl's method of that name. [`reach`](crate::reach) reports the
+    /// edit inside `attach`.
     #[test]
     fn edits_inside_a_layers_attach_are_patched() {
         let attached = edited("Ship { x: 0.0 }", "Ship { x: 5.0 }");
@@ -1287,8 +1320,10 @@ fn steer() -> f32 {
         assert_eq!(other, bodies());
     }
 
+    /// An edit to test code is no change.
+    ///
     /// Items under `#[cfg(test)]`, a module of tests and a declaration of one apart aren't in the
-    /// game's binary: an edit to them, or adding or removing one, is no change.
+    /// game's binary. Editing, adding or removing one is no change.
     #[test]
     fn edits_to_test_code_are_no_change() {
         let tested = format!(
@@ -1346,11 +1381,11 @@ impl Ship {{
         let module = format!("{MODULE}\n#[cfg(test)]\nmod tests {{\n    fn one() {{}}\n}}\n");
         assert_eq!(classify(MODULE, &module), Edit::Same);
         assert_eq!(classify(&module, MODULE), Edit::Same);
-        // Beside an edit inside a function body, it's that edit alone.
+        // Beside an edit inside a function body, only that edit counts.
         let beside = tested.replace("assert_eq!(1, 1);", "assert_eq!(3, 3);");
         let beside = beside.replace("self.x += 1.0;", "self.x += 2.0;");
         assert_eq!(classify(&tested, &beside), bodies());
-        // Not under `#[cfg(test)]`, a module of that name is the game's.
+        // A module of that name not under `#[cfg(test)]` is the game's.
         let plain = MODULE.replace(
             "fn main()",
             "mod tests {\n    pub fn one() {}\n}\n\nfn main()",
@@ -1359,7 +1394,7 @@ impl Ship {{
         assert_eq!(classify(MODULE, &plain), outside);
     }
 
-    /// Doc comments make no code: an edit to them alone is no change.
+    /// An edit only to doc comments is no change, because doc comments make no code.
     #[test]
     fn edits_to_doc_comments_are_no_change() {
         let docs = MODULE.replace(
@@ -1487,18 +1522,18 @@ impl Ship {{
                 "use gg::App;\n\nfn main() {\n    App::new().run();\n}\n",
                 USED_AT_START,
             ),
-            // One other modules may import through, or a glob's, whose names gg can't tell.
+            // A `use` other modules may import through, or a glob's, whose names gg can't tell.
             ("pub use gg::Wait;\n", PUBLIC_USE),
             ("pub(crate) use gg::Wait;\n", PUBLIC_USE),
             ("use gg::*;\n", GLOB),
         ] {
             assert_eq!(changed(module), Edit::Rebuild(why), "{module}");
         }
-        // One of two alike, removed alone.
+        // Only one of two alike, removed.
         let twice = "use gg::Wait;\n\nstruct Ship(Wait);\n\nfn wait() {\n    use gg::Wait;\n}\n";
         let once = twice.replacen("use gg::Wait;\n", "", 1);
         assert_eq!(classify(twice, &once), Edit::Rebuild(USED_OUTSIDE));
-        // Function bodies alone, types in them and functions' signatures among them; `attach` too.
+        // Only function bodies, including types in them and functions' signatures; `attach` too.
         let aim =
             "use gg::Vec2;\n\nfn aim() -> Vec2 {\n    let at: Vec2 = Vec2::ZERO;\n    at\n}\n";
         assert_eq!(changed(aim), bodies());
@@ -1548,9 +1583,11 @@ impl Ship {{
         }
     }
 
-    /// A macro in a function body that may declare items, as `thread_local!`, `bitflags!` or a
-    /// game's own, is compared: an edit to it, or its coming, rebuilds. One known to declare
-    /// nothing, as tracing's `info!`, patches, and so does one under `#[cfg(test)]`.
+    /// An edit to a macro in a function body that may declare items rebuilds.
+    ///
+    /// Such macros include `thread_local!`, `bitflags!` and a game's own. They are compared, so
+    /// editing or adding one rebuilds. A macro known to declare nothing, like tracing's `info!`,
+    /// patches, and so does one under `#[cfg(test)]`.
     #[test]
     fn edits_to_a_macro_that_may_declare_items_in_a_body_need_a_rebuild() {
         let module = "fn steer(ship: &mut Ship) {\n    thread_local! {\n        static TURNS: u32 = \
@@ -1575,8 +1612,8 @@ impl Ship {{
         ] {
             assert_eq!(classify(module, &to), edit, "{to}");
         }
-        // An edit to a macro known to declare nothing, in a `const fn`'s body, which rebuilds as
-        // any edit there does.
+        // An edit to a macro known to declare nothing rebuilds in a `const fn`'s body, like any
+        // edit there.
         let lanes = "const fn lanes() -> u32 {\n    3\n}\n";
         let checked = "const fn lanes() -> u32 {\n    assert!(true);\n    3\n}\n";
         let outside = Edit::Rebuild("an edit outside function bodies");

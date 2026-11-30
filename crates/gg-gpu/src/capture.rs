@@ -1,12 +1,18 @@
-//! Frame captures through RenderDoc's in-application API, described by `renderdoc_app.h`,
-//! installed beside RenderDoc. RenderDoc's library exports it once it's in the process: injected
-//! into an app run through `renderdoccmd capture` or qrenderdoc, or loaded as RenderDoc's Vulkan
-//! layer as an instance is made, with `ENABLE_VULKAN_RENDERDOC_CAPTURE=1`. The engine only finds
-//! the library loaded, never loads it, and finds none where RenderDoc doesn't run, as on macOS.
+//! Frame captures through RenderDoc's in-application API.
 //!
-//! A capture shows every Vulkan object by its debug name, except the images of a torn-off
-//! window's swapchain that the frame doesn't render into: RenderDoc records only the captured
-//! window's images and those the frame uses, so these keep RenderDoc's names.
+//! `renderdoc_app.h`, installed beside RenderDoc, describes the API. RenderDoc's library exports
+//! the API once the library is in the process. The library gets there in one of two ways:
+//!
+//! - Injected into an app run through `renderdoccmd capture` or qrenderdoc.
+//! - Loaded as RenderDoc's Vulkan layer as an instance is made, with
+//!   `ENABLE_VULKAN_RENDERDOC_CAPTURE=1`.
+//!
+//! The engine only finds the library already loaded; it never loads it. It finds none where
+//! RenderDoc doesn't run, such as on macOS.
+//!
+//! A capture shows every Vulkan object by its debug name, with one exception: the images of a
+//! torn-off window's swapchain that the frame doesn't render into keep RenderDoc's names. RenderDoc
+//! records only the captured window's images and the images the frame uses.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::{offset_of, size_of};
@@ -20,15 +26,19 @@ use gg_core::{Error, Result};
 
 use crate::Device;
 
-/// The API version the engine asks for, 1.4.0: the first with `DiscardFrameCapture`, the newest
-/// function it calls. RenderDoc may give a later version, whose functions follow these.
+/// The API version the engine asks for: 1.4.0.
+///
+/// 1.4.0 is the first version with `DiscardFrameCapture`, the newest function the engine calls.
+/// RenderDoc may give a later version, whose functions follow these.
 const VERSION: c_int = 10400;
 
-/// A RenderDoc function the engine doesn't call; it keeps the table's layout.
+/// A RenderDoc function the engine doesn't call. It only keeps the table's layout.
 type Unused = Option<unsafe extern "C" fn()>;
 
-/// The table `RENDERDOC_GetAPI` gives, laid out as `renderdoc_app.h`'s `RENDERDOC_API_1_4_0`, up
-/// to the last function the engine calls.
+/// The table `RENDERDOC_GetAPI` gives.
+///
+/// It is laid out like `renderdoc_app.h`'s `RENDERDOC_API_1_4_0`, up to the last function the
+/// engine calls.
 #[repr(C)]
 struct Api {
     /// GetAPIVersion to GetCaptureFilePathTemplate.
@@ -55,8 +65,8 @@ type GetCapture = unsafe extern "C" fn(
 /// `EndFrameCapture` and `DiscardFrameCapture`, which return 1 for success.
 type EndCapture = unsafe extern "C" fn(device: *mut c_void, window: *mut c_void) -> u32;
 
-// Where `renderdoc_app.h` puts the functions the engine calls, in pointers. CI never calls
-// RenderDoc, so a layout slip shows here.
+// Checks the offsets, in pointers, where `renderdoc_app.h` puts the functions the engine calls.
+// CI never calls RenderDoc, so a layout slip shows here.
 const _: () = {
     const SLOT: usize = size_of::<*const c_void>();
     assert!(size_of::<Unused>() == SLOT);
@@ -77,17 +87,19 @@ pub(crate) struct RenderDoc {
     is_frame_capturing: unsafe extern "C" fn() -> u32,
     end_frame_capture: EndCapture,
     discard_frame_capture: EndCapture,
-    /// Whether one of the engine's captures is under way: two that overlap are undefined, even of
-    /// different devices.
+    /// Whether one of the engine's captures is under way. Two captures that overlap are undefined,
+    /// even of different devices.
     capturing: AtomicBool,
     /// Keeps the library, and so its functions, loaded.
     _library: libloading::Library,
 }
 
-/// RenderDoc, if its library is in the process. Looked up on the first call, which must come
-/// after an instance is made, as the loader may load it then.
+/// Returns RenderDoc, if its library is in the process.
+///
+/// RenderDoc is looked up on the first call. That call must come after an instance is made,
+/// because the loader may load the library then.
 pub(crate) fn renderdoc() -> Option<&'static RenderDoc> {
-    // Once a process, as `RENDERDOC_GetAPI` must be called on one thread at a time.
+    // Looked up once a process, because `RENDERDOC_GetAPI` must be called on one thread at a time.
     static RENDERDOC: OnceLock<Option<RenderDoc>> = OnceLock::new();
     RENDERDOC.get_or_init(RenderDoc::find).as_ref()
 }
@@ -110,8 +122,8 @@ impl RenderDoc {
             (found == 1 && !table.is_null()).then_some(table)?
         };
         // SAFETY: RenderDoc gave a table for version 1.4.0 or a later one, whose functions follow
-        // 1.4.0's, so it starts as `Api` is laid out, aligned for pointers; the functions are valid
-        // while `_library` keeps the library loaded.
+        // 1.4.0's. So the table starts like `Api` is laid out, aligned for pointers. The functions
+        // are valid while `_library` keeps the library loaded.
         let api = unsafe { table.cast::<Api>().read() };
         Some(Self {
             get_num_captures: api.get_num_captures?,
@@ -125,8 +137,10 @@ impl RenderDoc {
         })
     }
 
-    /// Starts capturing what `device` does, until the capture ends or drops. Fails with
-    /// `gpu.capture_busy` while another capture is under way: captures mustn't overlap.
+    /// Starts capturing what `device` does, until the capture ends or drops.
+    ///
+    /// Fails with `gpu.capture_busy` while another capture is under way, because captures mustn't
+    /// overlap.
     pub(crate) fn start<'a>(&'static self, device: &'a Device) -> Result<Capture<'a>> {
         let _zone = gg_core::zone!("start capture");
         let busy = || {
@@ -148,16 +162,16 @@ impl RenderDoc {
             before: 0,
             ended: true,
         };
-        // SAFETY: neither takes an argument. Captures that F12 or target control started count
-        // too.
+        // SAFETY: neither function takes an argument. Captures that F12 or target control started
+        // count too.
         unsafe {
             if (self.is_frame_capturing)() != 0 {
                 return Err(busy());
             }
             capture.before = (self.get_num_captures)();
         }
-        // SAFETY: the instance lives as long as `device`, which the capture borrows. A null window
-        // matches any of the instance's windows, or none, as headless runs have.
+        // SAFETY: the instance lives as long as `device`, and the capture borrows `device`. A null
+        // window matches any of the instance's windows, or none, like headless runs have.
         unsafe { (self.start_frame_capture)(capture.instance, ptr::null_mut()) };
         capture.ended = false;
         Ok(capture)
@@ -167,7 +181,7 @@ impl RenderDoc {
 /// RenderDoc's library, if it's loaded.
 #[cfg(target_os = "windows")]
 fn library() -> Option<libloading::Library> {
-    // Takes a reference, which keeps the library loaded while the handle lives.
+    // Takes a reference. The reference keeps the library loaded while the handle lives.
     libloading::os::windows::Library::open_already_loaded("renderdoc.dll")
         .ok()
         .map(Into::into)
@@ -178,10 +192,10 @@ fn library() -> Option<libloading::Library> {
 fn library() -> Option<libloading::Library> {
     use libloading::os::unix;
 
-    /// `dlfcn.h`'s, the same in glibc, musl and bionic; libloading doesn't export it.
+    /// The flag from `dlfcn.h`, the same in glibc, musl and bionic. libloading doesn't export it.
     const RTLD_NOLOAD: c_int = 4;
-    // SAFETY: RTLD_NOLOAD loads nothing, so no library's initializers run: it finds the library
-    // only if something loaded it, and takes a reference to it.
+    // SAFETY: RTLD_NOLOAD loads nothing, so no library's initializers run. It finds the library
+    // only if something loaded it, and takes a reference to the library.
     unsafe { unix::Library::open(Some("librenderdoc.so"), unix::RTLD_NOW | RTLD_NOLOAD) }
         .ok()
         .map(Into::into)
@@ -193,17 +207,19 @@ fn library() -> Option<libloading::Library> {
     None
 }
 
-/// What RenderDoc tells instances apart by: the address of the dispatch table at the start of the
-/// object a `VkInstance` points to (`RENDERDOC_DEVICEPOINTER_FROM_VKINSTANCE`).
+/// Returns what RenderDoc tells instances apart by (`RENDERDOC_DEVICEPOINTER_FROM_VKINSTANCE`).
+///
+/// It is the address of the dispatch table at the start of the object a `VkInstance` points to.
 fn dispatch_table(instance: vk::Instance) -> *mut c_void {
     let object = ptr::with_exposed_provenance::<*mut c_void>(instance.as_raw() as usize);
     // SAFETY: a VkInstance is a dispatchable handle: a pointer to an object whose first word is
-    // its dispatch table's address, as the loader's interface with layers requires.
+    // its dispatch table's address. The loader's interface with layers requires this.
     unsafe { object.read() }
 }
 
 /// A RenderDoc capture of what a device does, from [`Device::start_capture`] until it ends.
-/// Dropped without ending, it's discarded.
+///
+/// A capture dropped without ending is discarded.
 #[must_use = "a capture that isn't ended is discarded"]
 pub struct Capture<'a> {
     renderdoc: &'static RenderDoc,
@@ -211,19 +227,20 @@ pub struct Capture<'a> {
     instance: *mut c_void,
     /// How many captures RenderDoc had made when this one started.
     before: u32,
-    /// Whether it ended, or never started, so that dropping it discards nothing.
+    /// Whether the capture ended or never started. Dropping it then discards nothing.
     ended: bool,
 }
 
 impl Capture<'_> {
-    /// Ends the capture, which RenderDoc writes to a file, and returns the file's absolute path.
+    /// Ends the capture and returns the absolute path of the file RenderDoc writes it to.
+    ///
     /// Fails with `gpu.capture_failed` if RenderDoc made no capture.
     pub fn end(mut self) -> Result<PathBuf> {
         let _zone = gg_core::zone!("end capture");
         self.ended = true;
         let renderdoc = self.renderdoc;
-        // SAFETY: the capture is under way, of the instance it started with, which `device` keeps;
-        // the count takes nothing.
+        // SAFETY: the capture is under way, of the instance it started with, and `device` keeps
+        // that instance. The count takes nothing.
         let made = unsafe {
             (renderdoc.end_frame_capture)(self.instance, ptr::null_mut()) == 1
                 && (renderdoc.get_num_captures)() == self.before + 1
@@ -240,7 +257,7 @@ impl Capture<'_> {
         }
         // The path is written with no size limit, so its length comes first.
         let mut length = 0;
-        // SAFETY: given no buffer, GetCapture writes the path's length alone.
+        // SAFETY: given no buffer, GetCapture writes only the path's length.
         let found = unsafe {
             (renderdoc.get_capture)(
                 self.before,
@@ -265,8 +282,8 @@ impl Capture<'_> {
         }
         let path = CStr::from_bytes_until_nul(&path).map_err(|_| failed())?;
         let path = PathBuf::from(path.to_string_lossy().into_owned());
-        // As its template gives it, possibly relative to the app's working directory:
-        // renderdoccmd's `-d`, or the executable's directory without it.
+        // The path is as its template gives it, possibly relative to the app's working directory.
+        // That directory is renderdoccmd's `-d`, or the executable's directory without it.
         Ok(std::path::absolute(&path).unwrap_or(path))
     }
 }

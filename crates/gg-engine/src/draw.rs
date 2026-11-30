@@ -14,16 +14,18 @@ use crate::placed::Placed;
 use crate::transform::from_origin;
 use crate::{Entity, EntityId, Parent, Text, Tint, Transform, World};
 
-/// What drawing sorts and computes, kept between frames so it allocates nothing once grown. A
-/// frame that changes no entity's row and no z reuses the last frame's ID order.
+/// What drawing sorts and computes, kept between frames.
+///
+/// Keeping it means drawing allocates nothing once its buffers have grown. A frame that changes no
+/// entity's row and no z reuses the last frame's ID order.
 #[derive(Default)]
 pub(crate) struct Scratch {
     /// This frame's runs of rows at one z, back to front.
     segments: Vec<Segment>,
     /// The segments `items` were sorted from, compared with each frame's.
     last: Vec<Segment>,
-    /// Matrices from the frame's origin of root tables' rows that draw between ticks. Kept at its
-    /// longest so the job system's threads write into it.
+    /// The matrices of root tables' rows that draw between ticks, from the frame's origin. It keeps
+    /// its longest length, so the job system's threads write into it.
     blended: Vec<Mat4>,
     /// Where each table's rows start in `blended`, by table index, if they're there.
     blends: Vec<Option<usize>>,
@@ -33,8 +35,8 @@ pub(crate) struct Scratch {
     groups: Vec<Group>,
     /// The world and its version when `items` were sorted.
     sorted: Option<(u64, u64)>,
-    /// By table: its row count and the rows whose meshes blend, as of the change tick
-    /// `meshes_seen` has, of the world of its serial.
+    /// By table: its row count and the rows whose meshes blend. Both are as of the change tick in
+    /// `meshes_seen`, of the world whose serial `meshes_seen` holds.
     blending: Vec<(usize, Vec<u32>)>,
     meshes_seen: Option<(u64, u64)>,
     emitters: Emitters,
@@ -45,18 +47,18 @@ pub(crate) struct Scratch {
 struct Segment {
     /// As [`depth`] gives it.
     z: f64,
-    /// Order found: tables in creation order, then a table's sprites, circles, texts and meshes,
-    /// then its rows in order.
+    /// The order the segment was found in: tables in creation order, then a table's sprites,
+    /// circles, texts and meshes, then its rows in order.
     order: u32,
     kind: Kind,
     table: u32,
     rows: Range<u32>,
-    /// Whether its rows are children, which draw where placed. Roots draw by their transforms, or
-    /// between ticks by `blended` from where `blends` says.
+    /// Whether the segment's rows are children. Children draw where placed. Roots draw by their
+    /// transforms, or between ticks by `blended`, starting where `blends` says.
     children: bool,
 }
 
-/// Equal when z's are bit-equal, as `total_cmp` tells them apart, so a NaN equals itself.
+/// Compares z's by their bits, matching how `total_cmp` tells them apart. So a NaN equals itself.
 impl PartialEq for Segment {
     fn eq(&self, other: &Self) -> bool {
         self.z.to_bits() == other.z.to_bits()
@@ -68,7 +70,7 @@ impl PartialEq for Segment {
     }
 }
 
-/// What a row draws, in order at one z.
+/// What a row draws. The variants are in draw order at one z.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Sprite,
@@ -78,7 +80,8 @@ enum Kind {
     Particles,
 }
 
-/// A row drawn. Its entity's ID orders it among its z and kind, and is what it draws with.
+/// A row drawn. Its entity's ID orders it among the rows of its z and kind, and is the ID it draws
+/// with.
 struct Item {
     id: EntityId,
     segment: u32,
@@ -91,37 +94,42 @@ struct Group {
     items: Range<u32>,
 }
 
-/// Draws into `draws` every entity of `world` with a [`Transform`] and a [`Sprite`], [`Circle`],
-/// [`Text`], [`MeshDraw`] whose shader blends, or [`ParticleEmitter`], after the renderer's scene
-/// draw, which holds the depth-writing meshes, as [`OpaqueMeshes`] has them.
+/// Draws into `draws` every entity of `world` that has a [`Transform`] and something to draw.
 ///
-/// - Order: back to front by z as the latest tick left it, -0.0 and 0.0 one z. At one z: sprites,
-///   circles, text, meshes, then particles. Each z goes in entity ID order, so overlapping
-///   entities keep their stacking as others come and go.
+/// Something to draw is a [`Sprite`], [`Circle`], [`Text`], [`MeshDraw`] whose shader blends, or
+/// [`ParticleEmitter`]. These draw after the renderer's scene draw. The scene draw holds the
+/// depth-writing meshes, as [`OpaqueMeshes`] has them.
+///
+/// - Order: back to front by z as the latest tick left it. -0.0 and 0.0 are one z. At one z:
+///   sprites, circles, text, meshes, then particles. Each z goes in entity ID order, so
+///   overlapping entities keep their stacking as others come and go.
 /// - Particles come from `scratch`'s emitters, `alpha` of the way through the latest of `ticks`
-///   ticks, as [`Emitters::emit`] says.
-/// - Only a table's blending meshes are looked at, found again when its meshes or rows change.
+///   ticks. See [`Emitters::emit`].
+/// - Only a table's blending meshes are looked at. They are found again when the table's meshes or
+///   rows change.
 /// - `shaders` adds the circle and text shaders on first use. Text is laid out in its font of
-///   `fonts`, as [`Fonts::lay_out`] says.
-/// - Between ticks each draws `alpha` of the way from what `past` has it draw from to where the
-///   tick left it; at 1, where the tick left it.
-/// - Each draw's ID is its entity's, which picks read back.
+///   `fonts`. See [`Fonts::lay_out`].
+/// - Between ticks, each entity draws `alpha` of the way from what `past` has it draw from to where
+///   the tick left it. At 1, it draws where the tick left it.
+/// - Each draw's ID is its entity's ID. Picks read that ID back.
 /// - A sprite's, circle's or text's color, or a model mesh's base color, multiplies by its
-///   entity's [`Tint`]: a child's as `placed` has it, a root's its own. Particles take none.
+///   entity's [`Tint`]. A child's tint is as `placed` has it; a root's tint is its own. Particles
+///   take no tint.
 /// - A child draws where its ancestors carry it, as `placed` has it, ordered by where the tick
-///   left it. Roots, in tables without a [`Parent`], draw by their transforms; those drawing
-///   between ticks blend first, in table order, in runs of rows the job system's threads take.
-/// - Matrices are from `origin`, the frame's, in `f32`.
+///   left it. Roots are the rows of tables without a [`Parent`], and draw by their transforms.
+///   Roots drawing between ticks blend first, in table order, in runs of rows the job system's
+///   threads take.
+/// - Matrices are from `origin`, the frame's origin, in `f32`.
 ///
-/// It sorts runs of consecutive rows at one z every frame, so it's quick while a table's rows at
-/// one z stay together. Spawning at mixed z's, or despawning (which moves the table's last row
-/// into the gap), splits runs. At worst, with a z per sprite as sorting by y gives, it sorts every
-/// sprite every frame.
+/// Every frame it sorts runs of consecutive rows at one z. So it's quick while a table's rows at
+/// one z stay together. Spawning at mixed z's splits runs. Despawning splits runs too, because it
+/// moves the table's last row into the gap. At worst, with a z per sprite (as sorting by y gives),
+/// it sorts every sprite every frame.
 ///
 /// Each z's rows stay sorted by ID in `scratch` while no entity's row and no z changes. A frame
-/// that changes them re-sorts every row of a shared z, O(n log n), as the swarm's 100,000 at one z
-/// are; every frame then draws in that order, reading tables' rows out of order. A radix sort, or
-/// tables kept in ID order, waits for a game whose frames need the time.
+/// that changes them re-sorts every row of a shared z, O(n log n). The swarm's 100,000 sprites at
+/// one z are such a case. Every frame then draws in that order, reading tables' rows out of order.
+/// A radix sort, or tables kept in ID order, waits for a game whose frames need the time.
 ///
 /// [`OpaqueMeshes`]: crate::opaque::OpaqueMeshes
 #[expect(
@@ -190,8 +198,8 @@ impl Scratch {
                 continue;
             };
             let meshes = mesh.and_then(|id| rows.column::<MeshDraw>(id));
-            // The rows whose meshes blend, found again when its meshes change or its rows do (a
-            // row joining marks it; one leaving only shortens it).
+            // The rows whose meshes blend. They are found again when the table's meshes or rows
+            // change. A row joining marks the table; a row leaving only shortens it.
             let (had, blending_rows) = &mut blending[index];
             match (meshes, mesh) {
                 (Some(meshes), Some(id)) => {
@@ -221,7 +229,7 @@ impl Scratch {
             let len = transforms.len();
             let children = parent.is_some_and(|id| rows.has(id));
             let entities = rows.entities();
-            // Its rows' z's: a child's where it's placed, as the latest tick left it.
+            // Each row's z. A child's z is where it's placed, as the latest tick left it.
             let z = |row: usize| match children {
                 true => {
                     (placed
@@ -342,13 +350,13 @@ impl Scratch {
                 from_origin(place.expect("a drawn entity is placed").matrix, origin)
             }
         };
-        // A row's tint: a child's times its ancestors', as placed; a root's, its own. Read from
-        // the table's column, so a table without tints costs a multiply by white.
+        // A row's tint. A child's is its own times its ancestors', as placed. A root's is its own,
+        // read from the table's column, so a table without tints costs a multiply by white.
         let tinted = |tints: Option<&[Tint]>, drawn: Drawn<'_>, row: usize| match drawn {
             Drawn::Placed(entities) => placed.tint(world, entities[row]),
             Drawn::Transforms | Drawn::Blended(_) => tints.map_or(Vec4::ONE, |tints| tints[row].0),
         };
-        // Kept across groups, whose segments' indices differ.
+        // Kept across groups. Each group's segments have different indices.
         let mut sprites_at = [None; AT_HAND];
         let (mut circles_at, mut meshes_at) = ([None; AT_HAND], [None; AT_HAND]);
         let (mut texts_at, mut emitters_at) = ([None; AT_HAND], [None; AT_HAND]);
@@ -440,7 +448,7 @@ impl Scratch {
                         let (transforms, emitted, drawn) = found;
                         let row = item.row as usize;
                         let at = matrix(transforms, drawn, row);
-                        // Where the latest tick left it: its bursts are born there.
+                        // Where the latest tick left the emitter. Its bursts are born there.
                         let ticked = match drawn {
                             Drawn::Placed(entities) => {
                                 let place = placed.kept(world, entities[row]);
@@ -485,8 +493,8 @@ impl Columns {
     }
 }
 
-/// What a segment's rows draw by: transforms; roots' matrices blended between ticks, from the first
-/// row's on; or, for children, where placed.
+/// What a segment's rows draw by: transforms, roots' matrices blended between ticks (starting at
+/// the first row's), or where children are placed.
 #[derive(Clone, Copy)]
 enum Drawn<'a> {
     Transforms,
@@ -494,10 +502,13 @@ enum Drawn<'a> {
     Placed(&'a [Entity]),
 }
 
-/// Where entities draw this frame. Between ticks each is `alpha` of the way from what `past` has
-/// it draw from to where the latest tick left it, or as `past` has it draw instead
-/// ([`Past::instead`]). Children are where their ancestors carry them, as `placed` has them once
-/// it has placed the world and drawn the frame. Matrices are from `origin`, the frame's.
+/// Where entities draw this frame.
+///
+/// - Between ticks, each entity is `alpha` of the way from what `past` has it draw from to where
+///   the latest tick left it. Or it is as `past` has it draw instead ([`Past::instead`]).
+/// - Children are where their ancestors carry them, as `placed` has them once `placed` has placed
+///   the world and drawn the frame.
+/// - Matrices are from `origin`, the frame's origin.
 pub(crate) struct Poses<'a> {
     world: &'a World,
     past: &'a Past,
@@ -508,7 +519,7 @@ pub(crate) struct Poses<'a> {
 }
 
 impl<'a> Poses<'a> {
-    /// `None` for a world without transforms, of which nothing draws.
+    /// `None` for a world without transforms, because nothing in it draws.
     pub(crate) fn new(
         world: &'a World,
         past: &'a Past,
@@ -533,9 +544,11 @@ impl<'a> Poses<'a> {
             .flatten()
     }
 
-    /// The pose root row `row` of `table` draws as, given its `local` transform as the latest tick
-    /// left it: as the past has it draw instead, else on its way from what it draws from. `None`
-    /// where it draws as the tick left it.
+    /// The pose that root row `row` of `table` draws as.
+    ///
+    /// `local` is the row's transform as the latest tick left it. The pose is what the past has the
+    /// row draw instead, else a pose on its way from what it draws from. `None` where the row draws
+    /// as the tick left it.
     fn drawn(&self, table: usize, row: usize, local: &Transform) -> Option<Transform> {
         let instead = self.past.instead_of(table);
         if !instead.is_empty()
@@ -552,8 +565,8 @@ impl<'a> Poses<'a> {
         (self.placed.drawn(self.world, entity)).expect("a child is placed")
     }
 
-    /// Row `row` of `table`, which has transforms: its transform as the tick left it and as drawn
-    /// between ticks, and its parent if any.
+    /// Row `row` of `table`: its transform as the tick left it, its transform as drawn between
+    /// ticks, and its parent if any. The table has transforms.
     fn row(
         &self,
         table: usize,
@@ -568,8 +581,11 @@ impl<'a> Poses<'a> {
         (local, drawn, parents.map(|parents| &parents[row]))
     }
 
-    /// The matrix row `row` of `table`, which has transforms, draws by this frame, bit for bit as
-    /// [`draw_world`] draws it: its transform as drawn between ticks, carried by its ancestors.
+    /// The matrix that row `row` of `table` draws by this frame, bit for bit as [`draw_world`]
+    /// draws it.
+    ///
+    /// The table has transforms. The matrix is the row's transform as drawn between ticks,
+    /// carried by its ancestors.
     pub(crate) fn matrix(&self, table: usize, row: usize) -> Mat4 {
         let (local, drawn, parent) = self.row(table, row);
         match parent {
@@ -583,10 +599,11 @@ impl<'a> Poses<'a> {
         self.origin
     }
 
-    /// Where row `row` of `table`, which has transforms, draws this frame, for a viewpoint to see
-    /// from. Position is where a sprite of its transform draws, bit for bit. Rotation is its own
-    /// turned by each ancestor's in turn, scales aside, so a mirrored ancestor mirrors where it is
-    /// but not which way it faces.
+    /// Where row `row` of `table` draws this frame, for a viewpoint to see from.
+    ///
+    /// The table has transforms. Position is where a sprite of the row's transform draws, bit for
+    /// bit. Rotation is the row's own, turned by each ancestor's in turn, ignoring scales. So a
+    /// mirrored ancestor mirrors where the row is, but not which way it faces.
     pub(crate) fn pose(&self, table: usize, row: usize) -> (DVec3, Quat) {
         let (local, drawn, parent) = self.row(table, row);
         if parent.is_none() {
@@ -600,7 +617,8 @@ impl<'a> Poses<'a> {
 /// How many rows a job blends.
 const CHUNK: usize = 1024;
 
-/// Writes into `out` each row's matrix, `alpha` of the way from `from` to `to`, from `origin`.
+/// Writes into `out` each row's matrix from `origin`, `alpha` of the way from `from` to `to`.
+///
 /// Splits rows in two at a multiple of [`CHUNK`], for two jobs, until runs are a chunk or less.
 fn blend(out: &mut [Mat4], from: &[Transform], to: &[Transform], (alpha, origin): (f32, DVec3)) {
     let len = out.len();
@@ -659,9 +677,11 @@ fn cut(
     }
 }
 
-/// `z` as drawing orders by it: -0.0 as 0.0, one depth, every other z bit for bit, which
-/// `total_cmp` orders the same on every machine. Compared, not added to 0.0, which would leave a
-/// NaN's bits to the platform.
+/// Returns `z` as drawing orders by it.
+///
+/// -0.0 becomes 0.0, so both are one depth. Every other z stays bit for bit, and `total_cmp` orders
+/// those the same on every machine. It compares with 0.0 instead of adding 0.0, because adding
+/// would leave a NaN's bits to the platform.
 fn depth(z: f64) -> f64 {
     if z == 0.0 { 0.0 } else { z }
 }
@@ -698,14 +718,16 @@ fn sort(world: &World, segments: &[Segment], items: &mut Vec<Item>, groups: &mut
     }
 }
 
-/// How many segments' columns drawing keeps at hand, in the slot each index picks. A group's
-/// segments have consecutive indices, so a group of this many or fewer finds each one's columns
-/// once, though its rows interleave in ID order.
+/// How many segments' columns drawing keeps at hand. Each segment index picks a slot.
+///
+/// A group's segments have consecutive indices. So a group of this many segments or fewer finds
+/// each segment's columns once, even though its rows interleave in ID order.
 const AT_HAND: usize = 16;
 
-/// What `find` gives for segment `index`: what `at` keeps for it, else found and kept in its slot.
-// Called for each item drawn, so asked to be inlined: left to LLVM, whether it is turns on how
-// the crate splits into codegen units, and a frame of the swarm's 100,000 sprites shows the calls.
+/// The columns for segment `index`: those `at` keeps for it, else what `find` gives, kept in the
+/// index's slot.
+// Asked to be inlined because it's called for each item drawn. Left to LLVM, inlining depends on
+// how the crate splits into codegen units, and a frame of the swarm's 100,000 sprites shows the calls.
 #[inline]
 fn found<T: Copy>(
     at: &mut [Option<(u32, T)>; AT_HAND],
@@ -787,9 +809,11 @@ mod tests {
         Mesh(Entity, Transform, MeshDraw),
     }
 
-    /// Sprites and meshes at several z's across tables draw back to front; at one z, sprites under
-    /// meshes, each in ID order whatever the table. Two tables' rows alternate between two z's, so
-    /// dozens of runs share each: enough for an order by table or row to show.
+    /// Sprites and meshes at several z's across tables draw back to front.
+    ///
+    /// At one z, sprites draw under meshes, each in ID order at any table. Two tables' rows
+    /// alternate between two z's, so dozens of runs share each z. That is enough for an order by
+    /// table or row to show.
     #[test]
     fn the_world_draws_back_to_front_by_z() {
         let (triangle, flat) = flat_triangle();
@@ -929,12 +953,15 @@ mod tests {
         assert_eq!(drawn(&world, &mut Scratch::default()), want);
     }
 
-    /// Children draw where their ancestors carry them, back to front by world z: a child of a
-    /// drawless pivot, between two roots where its own z would put it under both; a grandchild
-    /// whose table predates its parent's; children with a sprite and mesh, two at one z after the
-    /// first in their table; and the child of an ancestor without a transform. Ancestors turn and
-    /// scale unevenly, which doesn't commute, so reversed multiplication shows. Drawing again in
-    /// the same scratch takes no more memory.
+    /// Children draw where their ancestors carry them, back to front by world z.
+    ///
+    /// - A child of a drawless pivot, between two roots where its own z would put it under both.
+    /// - A grandchild whose table predates its parent's.
+    /// - Children with a sprite and mesh, two at one z after the first in their table.
+    /// - The child of an ancestor without a transform.
+    ///
+    /// Ancestors turn and scale unevenly. Those don't commute, so reversed multiplication shows.
+    /// Drawing again in the same scratch takes no more memory.
     #[test]
     fn children_draw_where_their_ancestors_carry_them() {
         let (triangle, flat) = flat_triangle();
@@ -978,9 +1005,9 @@ mod tests {
             world.set_parent(child, Some(parent)).expect("no cycle");
         }
 
-        // Back to front: 0.3, 0.41, 0.43, 0.44, 0.445, 0.45 and 0.5 in the world, each child's
-        // matrix its parent's times its own, from the root down; at one z, sprites under meshes,
-        // each in ID order.
+        // Back to front: 0.3, 0.41, 0.43, 0.44, 0.445, 0.45 and 0.5 in the world. Each child's
+        // matrix is its parent's times its own, from the root down. At one z, sprites go under
+        // meshes, each in ID order.
         let id = |entity: Entity| world.id(entity).expect("alive");
         let [lowest, middle_id, grand, meshed, kid, highest] =
             [lowest, middle, grand, meshed, kid, highest].map(id);
@@ -1073,7 +1100,7 @@ mod tests {
     /// - Two entities trading tables.
     /// - A z set, which moves no row.
     /// - Two meshes made opaque, one set to another mesh, its z set, and it set to blend again.
-    /// - A spawn and a despawn alone.
+    /// - Only a spawn and a despawn.
     #[test]
     fn a_kept_scratch_draws_as_a_fresh_one_does() {
         let (triangle, flat) = flat_triangle();
@@ -1105,7 +1132,7 @@ mod tests {
         };
         let mut world = World::default();
         populate(&mut world);
-        // Each frame moves the world's change tick on, as the engine's do.
+        // Each frame moves the world's change tick on, like the engine's frames do.
         let step = |world: &mut World, kept: &mut Scratch, what: &str| {
             let mut draws = Draws::default();
             let shaders = &mut Shaders::default();
@@ -1143,7 +1170,7 @@ mod tests {
         world = World::default();
         let mut entities = populate(&mut world);
         step(&mut world, &mut kept, "the world replaced");
-        // Each round despawns one entity and spawns another into its table, keeping its length, so
+        // Each round despawns one entity and spawns another into its table, keeping its length. So
         // a stale scratch's order would draw other entities' rows.
         for round in 0..20 {
             let gone = entities.swap_remove(round * 7 % entities.len());
@@ -1177,9 +1204,9 @@ mod tests {
         step(&mut world, &mut kept, "a z set");
         z(&mut world, 0.5);
         step(&mut world, &mut kept, "the z set back");
-        // Two meshes made opaque, which draw first, by their meshes; one set to another mesh,
-        // swapping them without moving a row or changing a z; its z set, changing nothing; and set
-        // to blend again.
+        // Two meshes are made opaque, so they draw first, by their meshes. One is set to another
+        // mesh, swapping them without moving a row or changing a z. Its z is set, changing nothing.
+        // Then it is set to blend again.
         let opaque = flat_color(&mut Shaders::default(), Blend::Opaque);
         let mut meshes = Meshes::default();
         let others: [_; 3] = std::array::from_fn(|_| add_triangle(&mut meshes));
@@ -1217,8 +1244,8 @@ mod tests {
         step(&mut world, &mut kept, "a despawn");
     }
 
-    /// Opaque meshes are left to the renderer's scene, under a parent too; blending meshes and
-    /// sprites draw back to front after it.
+    /// Opaque meshes are left to the renderer's scene, under a parent too. Blending meshes and
+    /// sprites draw back to front after the scene.
     #[test]
     fn opaque_meshes_are_left_to_the_scene() {
         let (mut shaders, mut meshes) = (Shaders::default(), Meshes::default());
@@ -1285,8 +1312,8 @@ mod tests {
         assert_eq!(draws, expected);
     }
 
-    /// A blending model's draw takes its entity's tint times its ancestors', a root's its own; a
-    /// draw through another shader takes none.
+    /// A blending model's draw takes its entity's tint times its ancestors'. A root's draw takes
+    /// its own tint. A draw through another shader takes no tint.
     #[test]
     fn blending_model_draws_take_their_tints() {
         let mut shaders = Shaders::default();
@@ -1330,8 +1357,10 @@ mod tests {
         assert_eq!(draws, want);
     }
 
-    /// Sprites, circles and text multiply their colors by their entity's tint: a root's own, a
-    /// child's times its ancestors', a drawless pivot's too. An untinted sprite draws as it is.
+    /// Sprites, circles and text multiply their colors by their entity's tint.
+    ///
+    /// A root's tint is its own. A child's is its own times its ancestors', a drawless pivot's
+    /// included. An untinted sprite draws as it is.
     #[test]
     fn sprites_circles_and_text_take_their_tints() {
         let (red, half) = (Vec4::new(1.0, 0.0, 0.0, 1.0), Vec4::splat(0.5));
@@ -1404,8 +1433,9 @@ mod tests {
         assert_eq!(draws, want);
     }
 
-    /// Circles draw among the rest back to front by z; at one z over sprites, under blending
-    /// meshes, each in ID order with their entities' IDs. Children draw where ancestors carry them.
+    /// Circles draw among the rest back to front by z. At one z they draw over sprites and under
+    /// blending meshes, each in ID order with their entities' IDs. Children draw where ancestors
+    /// carry them.
     #[test]
     fn circles_draw_over_sprites_and_under_meshes() {
         let (triangle, flat) = flat_triangle();
@@ -1426,7 +1456,7 @@ mod tests {
         let child = world.spawn((at_x(4.0, 0.3), circle(4.0)));
         world.set_parent(child, Some(parent)).expect("no cycle");
 
-        // At 0.2, 0.3 and 0.5 in the world; at 0.5, the sprite, both circles by ID, then the mesh.
+        // At 0.2, 0.3 and 0.5 in the world. At 0.5: the sprite, both circles by ID, then the mesh.
         let id = |entity: Entity| world.id(entity).expect("alive");
         let mut pair = [(all, 2.0), (near, 3.0)].map(|(entity, x)| (id(entity), x));
         pair.sort_by_key(|&(id, _)| id);
@@ -1469,10 +1499,12 @@ mod tests {
         assert_eq!(draws, want);
     }
 
-    /// Text draws among the rest back to front by z; at one z over circles, under blending meshes.
+    /// Text draws among the rest back to front by z. At one z it draws over circles and under
+    /// blending meshes.
+    ///
     /// Its glyphs are its entity's draws, placed by its transform. Text naming no font uses the
-    /// engine's own, baked on first draw, its field waiting to go in the texture every context
-    /// keeps for it.
+    /// engine's own font, baked on first draw. That font's field waits to go in the texture every
+    /// context keeps for it.
     #[test]
     fn text_draws_over_circles_and_under_meshes() {
         let (triangle, flat) = flat_triangle();
@@ -1561,8 +1593,8 @@ mod tests {
         draws
     }
 
-    /// Roots blended in runs on the job system's threads draw bit for bit as each row's own blend,
-    /// on four threads and outside a pool: 5,000 movers, not a whole number of runs.
+    /// Roots blended in runs on the job system's threads draw bit for bit like each row's own blend.
+    /// This holds on four threads and outside a pool, for 5,000 movers, not a whole number of runs.
     #[test]
     fn blending_on_threads_draws_each_row_its_own_way() {
         let mut world = World::default();
@@ -1601,9 +1633,10 @@ mod tests {
         assert_eq!(bits(&four), bits(&want), "on four threads");
     }
 
-    /// A child of a drawless pivot turning a quarter turn a tick draws between ticks on its orbit
-    /// (pivot's blended transform, then its own), not on the chord between the ticks' places, as
-    /// blending world matrices would.
+    /// A child of a drawless pivot turning a quarter turn a tick draws between ticks on its orbit.
+    ///
+    /// The orbit is the pivot's blended transform, then the child's own. The child doesn't draw on
+    /// the chord between the ticks' places, as blending world matrices would.
     #[test]
     fn children_blend_their_locals_then_compose() {
         let mut world = World::default();
@@ -1633,11 +1666,14 @@ mod tests {
         assert_eq!(draws, want);
     }
 
-    /// Drawing between ticks keeps the latest tick's order. A sprite whose z passes another's draws
-    /// over it from the tick that passes it, though below on its way; so does a child, whose own
-    /// transform blends under its parent's. What didn't move draws bit for bit as the tick left
-    /// it, at z -0.0 too, where a lerp of equal ends would round or lose the zero's sign. A mesh
-    /// blends like a sprite, and a kept scratch draws as a fresh one.
+    /// Drawing between ticks keeps the latest tick's order.
+    ///
+    /// - A sprite whose z passes another's draws over it from the tick that passes it, though
+    ///   below on its way. A child does too, and its own transform blends under its parent's.
+    /// - What didn't move draws bit for bit as the tick left it, at z -0.0 too. There a lerp of
+    ///   equal ends would round or lose the zero's sign.
+    /// - A mesh blends like a sprite.
+    /// - A kept scratch draws as a fresh one.
     #[test]
     fn blending_keeps_the_order_the_ticks_sorted() {
         let (triangle, flat) = flat_triangle();
@@ -1645,8 +1681,8 @@ mod tests {
             color: Vec4::splat(n),
             ..Sprite::default()
         };
-        // Where glam's lerp of equal ends rounds at the fractions drawn, and a turn its
-        // normalizing changes.
+        // Places where glam's lerp of equal ends rounds at the fractions drawn, and a turn that
+        // glam's normalizing changes.
         let still = Transform {
             translation: DVec3::new(3.7, -1.9, 0.5),
             rotation: Quat::from_xyzw(0.0, 0.0, 0.006_849_946_5, 0.999_976_5),

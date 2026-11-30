@@ -21,7 +21,8 @@ crates/
   gg-relay/       the relay that sessions behind routers meet through
 apps/             sandbox (up to 100,000 sprites), editor, player (a package's scenes and scripts,
                   no game code), relay (the relay's executable)
-games/            shards (2D, networked), showcase (a scene per feature)
+games/            shards (2D, networked), showcase (a scene per feature), and six one-file genre
+                  demos: cards, fps, platformer, rts, topdown, tps
 tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages)
 docs/             PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the Luau API)
 ```
@@ -90,41 +91,52 @@ builds compile games' shaders with it as they run; builds without `dev` use the 
 
 ### Working on a running game
 
-Run the game under `cargo gg run`, in the background. It serves the tool API and patches in edits
-as they're saved: inside function bodies, functions added, removed or re-signed, `use`s, and
-constants only bodies use. Other edits to the game's crate (types, fields, components, modules,
-code only `load` or `restored` reach) restart it in place from a snapshot, in about a patch's time,
-if its app names its function (`App::hot`). Edits to code only `main` reaches or outside the
-game's crate rebuild and restart it from a snapshot, as do crashes and hangs. One
-reached only through the game's own trait objects or function pointers shows after `gg rebuild`. A
-layer's `attach` builds the world, and restarts skip it: an edit to code only it reaches shows
-after `gg rebuild --fresh`, which starts the game afresh. The game plays a copy of the world as
-edited: `gg set`, `gg apply`, the game's own Inspector and scene files' saves change both, so
-`gg scene save` writes them but not what play did, and `gg stop` then `gg play` start play over
-from them. `--play` on `gg set` or `gg apply` changes the copy alone, for a test's setup, such as a
-health of 0 to see an end screen.
-`cargo gg help run` has the details. `cargo gg mcp` serves the same commands over MCP.
-While the game runs, call `target/debug/gg`, which `cargo gg run` built, or the installed `gg`:
-`cargo gg` waits on the build's lock while `gg run` rebuilds the game or checks its tests.
+Run the game under `cargo gg run`, in the background. It serves the tool API and applies each edit
+as it's saved:
+
+| Edit | What happens |
+|---|---|
+| Inside function bodies; functions added, removed or re-signed; `use`s; constants only bodies use | Patched in |
+| Anything else in the game's crate: types, fields, components, modules, code only `load` or `restored` reach | Restarted in place from a snapshot, in about a patch's time, if the app names its function (`App::hot`) |
+| Code only `main` reaches, or anything outside the game's crate | Rebuilt and restarted from a snapshot, as after a crash or a hang |
+| Code reached only through the game's own trait objects or function pointers | Shows after `gg rebuild` |
+| Code only a layer's `attach` reaches | Shows after `gg rebuild --fresh`, which starts the game afresh: `attach` builds the world, and restarts skip it |
+
+The game plays a copy of the world as edited.
+
+- `gg set`, `gg apply`, the game's own Inspector and scene files' saves change both the copy and
+  the world as edited.
+- `gg scene save` writes those edits, not what play did.
+- `gg stop` then `gg play` starts play over from the world as edited.
+- `--play` on `gg set` or `gg apply` changes only the copy. Use it for a test's setup, such as a
+  health of 0 to see an end screen.
+
+While the game runs, call `target/debug/gg`, which `cargo gg run` built, or the installed `gg`.
+`cargo gg` would wait on the build's lock while `gg run` rebuilds the game or checks its tests.
+
+`cargo gg help run` has the details. `cargo gg mcp` serves the tool API's commands over MCP, but
+not those that start things: `run`, `check`, `ship`, `new` and `fetch` need a shell.
 
 ### Debugging and measuring
 
-- Each run writes a JSON log and logs its path as it starts; filter on `level`, `code` or `vuid`.
-  While it runs: `cargo gg logs --follow` and `cargo gg status`. `--help` covers `RUST_LOG`.
-- A run that doesn't end in an error logs `engine.perf`: frame times, where they went, and memory.
-  Compare release builds run headless for the same number of frames.
-- A game's debug overlays (`App::debug_overlays`): the key below Esc opens their bar, and
-  `cargo gg overlays --on colliders,velocities` turns them on. World overlays draw lines a capture
-  shows; stats and panels are UI, which it doesn't.
-- Live frame times: a game's FPS and Frame overlays, or the Performance panel; in the editor, the
-  game's first. A drawn title bar's gear limits the frame rate; the editor's, its own and the
+- **Logs.** Each run writes a JSON log and logs its path as it starts. Filter on `level`, `code` or
+  `vuid`. While it runs: `cargo gg logs --follow` and `cargo gg status`. `--help` covers `RUST_LOG`.
+- **A run's performance.** A run that doesn't end in an error logs `engine.perf`: frame times,
+  where they went, and memory. To compare builds, run release builds headless for the same number
+  of frames.
+- **Debug overlays** (`App::debug_overlays`). The key below Esc opens their bar, and
+  `cargo gg overlays --on colliders,velocities` turns them on. A capture shows world overlays,
+  which draw lines. It doesn't show stats and panels, which are UI.
+- **Live frame times.** A game's FPS and Frame overlays, or the Performance panel; in the editor,
+  the game's first.
+- **Frame caps.** `--max-fps N` or `--vsync` caps frames; at 2 to 10 fps you can watch frame by
+  frame. A drawn title bar's gear limits the frame rate. The editor's gear limits its own and the
   game's (the look's `max_fps`), and sets the game's render scale (the look's `render_scale`).
-  `--max-fps N` or `--vsync` caps frames; at 2 to 10 fps you can watch frame by frame.
-- How a frame is made: `cargo gg capture --show` and `cargo gg probe`. Tracy and RenderDoc:
+- **How a frame is made.** `cargo gg capture --show` and `cargo gg probe`. Tracy and RenderDoc:
   [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
-- The simulation: `--record`, `--replay`, `--dump` and `--sync-test`; a slow link, `--link`.
-- Sound: an agent can't hear it, but each sound or music started logs `Sound started` or
-  `Music started` at the debug level, headless runs' with `silent`.
+- **The simulation.** `--record`, `--replay`, `--dump` and `--sync-test`. For a slow link, `--link`.
+- **Sound.** An agent can't hear it. Each sound or music started logs `Sound started` or
+  `Music started` at the debug level, with `silent` in a headless run.
 
 ## Gates
 
@@ -140,27 +152,38 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-it
 cargo test --workspace
 ```
 
-GPU tests render offscreen against reference images, within a tolerance. They need a Vulkan 1.4
-driver and the Khronos validation layer. Without a GPU, lavapipe serves (Debian or Ubuntu:
-`mesa-vulkan-drivers` from Mesa 25.0, and `vulkan-validationlayers`). A test whose image differs
-says where it wrote its own. After an intended change, `GG_UPDATE_REFERENCES=1` rewrites the
-references: look at them before committing.
+GPU tests render offscreen and compare with reference images, within a tolerance.
 
-World hashes are references too: the sandbox's, the demo's and the showcase's crossing's, at each
-tick of a seeded run, checked on every platform. Changing their simulations, what the hash reads, or
-glam, libm, rapier or Luau changes them. `GG_UPDATE_REFERENCES=1 cargo test -p sandbox -p shards -p
-showcase` rewrites them and the demo's live recording's alone. gg-engine's `physics/` (five),
-`animation/` (three) and `navigation/` (one) hold more, edited by hand. A difference on some
-platforms alone is a bug. Some changes need a new live recording, as the demo's AGENTS.md says.
+- They need a Vulkan 1.4 driver and the Khronos validation layer. Without a GPU, use lavapipe
+  (Debian or Ubuntu: `mesa-vulkan-drivers` from Mesa 25.0, and `vulkan-validationlayers`).
+- A test whose image differs says where it wrote its own.
+- After an intended change, `GG_UPDATE_REFERENCES=1` rewrites the references. Look at them before
+  committing.
 
-CI ([ci.yml](.github/workflows/ci.yml)) runs the tests for every push of more than docs, on Windows
-and Linux (x86-64 and ARM64) and macOS (ARM64), and the plain clippy on Windows x86-64. The other
-gates, the GPU tests on lavapipe, headless runs of the apps and the demo's peers, the demo and
-player as they ship, the games `gg new` makes inside the workspace and out, and the layering and
-license checks run on Linux x86-64 alone; the other jobs set `GG_SKIP_GPU_TESTS`. lavapipe has no
-transfer queue: after changing uploads, run the GPU tests on a GPU with one, such as NVIDIA's.
-Minutes are billed, macOS at ten times Linux: push a branch to probe CI only for what another OS
-could break, and run [ship.yml](.github/workflows/ship.yml) only when asked.
+World hashes are references too, checked on every platform at each tick of a seeded run.
+
+- They cover the sandbox, the demo and the showcase's crossing.
+- They change with those simulations, with what the hash reads, and with glam, libm, rapier or
+  Luau.
+- `GG_UPDATE_REFERENCES=1 cargo test -p sandbox -p shards -p showcase` rewrites them. Of the demo's
+  live recording it rewrites only the hashes.
+- gg-engine's `physics/` (five), `animation/` (three) and `navigation/` (one) hold more, edited by
+  hand.
+- A difference on only some platforms is a bug.
+- Some changes need a new live recording: [Shards' AGENTS.md](games/shards/AGENTS.md) says which.
+
+CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more than docs.
+
+| Where | What runs |
+|---|---|
+| Windows and Linux (x86-64 and ARM64), macOS (ARM64) | The tests. Every job but Linux x86-64's sets `GG_SKIP_GPU_TESTS` |
+| Windows x86-64 | Also the plain clippy |
+| Linux x86-64 only | The other gates; the GPU tests on lavapipe; headless runs of the apps and the demo's peers; the demo and player as they ship; the games `gg new` makes inside the workspace and out; the layering and license checks |
+
+- lavapipe has no transfer queue. After changing uploads, run the GPU tests on a GPU with one, such
+  as NVIDIA's.
+- Minutes are billed, macOS at ten times Linux. Push a branch to probe CI only for what another OS
+  could break, and run [ship.yml](.github/workflows/ship.yml) only when asked.
 
 ## Rust
 
@@ -196,11 +219,13 @@ could break, and run [ship.yml](.github/workflows/ship.yml) only when asked.
 
 ## Workflow
 
-- Commit only when the user asks. A milestone's commit message says what was done, what was deferred
-  and how it was verified: git history is the work log.
+- Commit only when the user asks. Git history is the work log: a milestone's commit message says
+  what was done, what was deferred and how it was verified, as short bullets of results and
+  numbers, not the story of the session.
 - `docs/PLAN.md` holds the open work, deferred work and open questions. Read it before roadmap work,
   and update it in the same commit as the work it tracks. When a milestone is done, fold it into its
-  phase's line under Done, with the date, and move what was skipped to Deferred.
+  phase's line under Done, with the date, and move what was skipped to Deferred. A Done entry is one
+  or two lines naming what the engine gained: its details and numbers are the commit's.
 - A defect left in goes in `docs/DEFECTS.md`, by area: what it costs, the fix, and when the fix
   would be worth it.
 - Open questions are the user's to decide: bring a recommendation instead of settling one yourself.
@@ -220,10 +245,15 @@ could break, and run [ship.yml](.github/workflows/ship.yml) only when asked.
 - No session logs, ADR files or agent notes in the repo. A lesson that holds only on one machine
   goes in the agent's own memory.
 
-### Writing style, for docs and comments
+### Writing style, for docs, comments and commit messages
 
-- One idea per sentence, about 25 words at most, subject and verb first. Lists and tables for
-  enumerations.
+- Get to the point. A section, a bullet or a comment opens with its claim in one plain sentence,
+  and the details follow.
+- One idea per sentence, about 25 words at most, subject and verb first.
+- No narrative: say what is true, not how the work went. A bullet of more than three sentences
+  becomes a lead sentence and sub-bullets. Three or more items with attributes become a table.
+- Plain words in plain order: "except", "only" and "because", not "but for", "alone" and "as it
+  does". Repeat a noun instead of chaining "which".
 - Say only what code can't: intent, invariants, units and sentinels, external quirks, the why and
   the why not.
 - Link to a fact's home instead of re-explaining it.

@@ -1,24 +1,25 @@
-//! Scenes: entities and their components as canonical text, so saving the same entities gives the
-//! same bytes and changing a field changes only its lines. The engine writes the text; `ron` only
-//! reads it, through seeds driven by reflection's descriptions. Files are written whole or not at
-//! all.
+//! Scenes: entities and their components as canonical text.
+//!
+//! Saving the same entities gives the same bytes, and changing a field changes only its lines. The
+//! engine writes the text; `ron` only reads it, through seeds driven by reflection's descriptions.
+//! Files are written whole or not at all.
 //!
 //! A prefab is a scene of one subtree. An entity with a [`PrefabRoot`](crate::PrefabRoot) is a
-//! linked instance: a scene saves only what differs from its prefab, and the prefab's
-//! [template](Template) gives the rest on load. A placed prefab is a copy with IDs mixed from its
+//! linked instance. A scene saves only what differs from its prefab, and the prefab's
+//! [template](Template) gives the rest on load. A placed prefab is a copy, with IDs mixed from its
 //! own.
 //!
 //! The canonical form:
 //!
 //! - A scene is `(entities: {...})`: each entity under its ID, as a string, in the order of IDs.
-//! - An entity's components go by their types' names, in the order of the names; a component's
-//!   fields in its description's order, every field written. No type's name is written, so a
-//!   rename touches only its keys.
-//! - A struct or a variant with fields, and a list with elements, is a block, a part to a line. A
-//!   value of one part, `Some(v)` or a one-field tuple's `(v)`, wraps it, keeping its form. Leaves
-//!   are inline: floats as `float` writes them, strings as `quote` escapes them.
-//! - A child's `Parent` is its parent's ID; a root's isn't saved, nor an instance's entity's where
-//!   it's the one its prefab gives.
+//! - An entity's components go by their types' names, in the order of the names. A component's
+//!   fields go in its description's order, and every field is written. No type's name is written,
+//!   so a rename touches only its keys.
+//! - A struct or a variant with fields, and a list with elements, is a block, one part to a line.
+//!   A value of one part, `Some(v)` or a one-field tuple's `(v)`, wraps that part and keeps its
+//!   form. Leaves are inline: floats as `float` writes them, strings as `quote` escapes them.
+//! - A child's `Parent` is its parent's ID. A root's `Parent` isn't saved. Nor is the `Parent` of
+//!   an instance's entity where it's the one its prefab gives.
 //! - A texture, a model, a font or a prefab is saved by its name: its asset ID, or else its path.
 //! - What's opaque isn't saved: a load builds each component on
 //!   [`Component::base`](crate::Component::base).
@@ -28,7 +29,7 @@
 //!
 //! - A field left out takes its default.
 //! - An integer stands for a float: `scale: (2, 1, 1)`.
-//! - An asset goes by its path from the asset root, as `ModelRoot("models/rock.gltf")`, with or
+//! - An asset goes by its path from the asset root, like `ModelRoot("models/rock.gltf")`, with or
 //!   without an ID file. A save writes its ID.
 
 mod read;
@@ -58,11 +59,13 @@ pub(super) use template::{Expanding, Template};
 pub(crate) use write::Gone;
 pub(crate) use write::{float, quote};
 
-/// The most levels a scene's values nest: a component's value is the first; each value inside a
-/// struct, variant, option, list or array is one deeper.
+/// The most levels a scene's values nest.
+///
+/// A component's value is the first level. Each value inside a struct, variant, option, list or
+/// array is one level deeper.
 pub(crate) const MAX_DEPTH: u32 = 64;
 
-/// The hints of a component's value, which has no field's.
+/// The hints of a component's value, because a component's value has no field's hints.
 pub(super) static NO_HINTS: Meta = Meta {
     min: None,
     max: None,
@@ -72,12 +75,12 @@ pub(super) static NO_HINTS: Meta = Meta {
 
 /// Writes scene `text` (as [`World::save_scene`] gives) to the file at `path`, whole or not at all.
 ///
-/// It writes a temporary file beside it, flushed, then renames it over, so a crash or power loss
-/// leaves the last file whole. Through a link it writes the file the link names, keeping its
-/// permissions. It makes no directories.
+/// It writes and flushes a temporary file beside the file, then renames the temporary file over
+/// it. So a crash or power loss leaves the last file whole. Through a link it writes the file the
+/// link names, keeping its permissions. It makes no directories.
 ///
 /// Fails with `scene.file`, naming the path, if the file is read only or can't be written or
-/// replaced; it removes what it wrote beside it.
+/// replaced. It then removes what it wrote beside the file.
 pub fn write_scene(path: &Path, text: &str) -> Result<()> {
     let _zone = gg_core::zone!();
     crate::dirs::write_whole(path, text.as_bytes()).map_err(|e| {
@@ -115,29 +118,30 @@ impl World {
     ///   [`App::root`](crate::App::root) names it
     ///   ([`Context::add_texture`](crate::Context::add_texture)).
     /// - A root's [`Parent`] isn't saved, since its parent isn't.
-    /// - A reference to an entity that isn't alive, as a target despawned, is saved as `None` in
-    ///   an `Option` and left out of a list. Elsewhere, as in a bare field or an array, its
+    /// - A reference to an entity that isn't alive, such as a despawned target, is saved as `None`
+    ///   in an `Option` and left out of a list. Elsewhere, such as in a bare field or an array, its
     ///   component isn't saved, unless an instance's prefab gives that component.
     /// - A model's nodes aren't saved; its root's load respawns them ([`ModelRoot`]).
     /// - An instance whose prefab root is saved is saved as what differs from its prefab
-    ///   ([`PrefabRoot`](crate::PrefabRoot)): its root's `PrefabRoot`, `Transform` and other
-    ///   differences, and each entity the prefab gives where something differs, a named-field
-    ///   struct as its differing fields. Its prefab's entities go with it, like a model's nodes.
+    ///   ([`PrefabRoot`](crate::PrefabRoot)). That is its root's `PrefabRoot`, `Transform` and
+    ///   other differences, and each entity the prefab gives where something differs. A
+    ///   named-field struct is saved as its differing fields. Its prefab's entities go with it,
+    ///   like a model's nodes.
     ///
-    /// Each component is checked as [`World::set_field`] checks a value, and rebuilt as a load
+    /// Each component is checked like [`World::set_field`] checks a value, and rebuilt like a load
     /// builds it, so every saved scene loads.
     ///
     /// Fails with:
     ///
-    /// - `ecs.no_entity` for a root that isn't alive, or for a component an instance's prefab
-    ///   gives that refers to an entity that isn't, outside an `Option` or a list: the prefab's
-    ///   would load in its place.
+    /// - `ecs.no_entity` for a root that isn't alive. Also for a component an instance's prefab
+    ///   gives that refers to an entity that isn't alive, outside an `Option` or a list, because
+    ///   the prefab's component would load in its place.
     /// - `ecs.model_node` for a root that's a model's node; `scene.model_node` for an entity under
     ///   a node that isn't one.
     /// - `scene.prefab_missing` for an instance missing an entity or component its prefab gives,
-    ///   as code took away.
+    ///   because code took it away.
     /// - `scene.prefab_parent` for an entity an instance gives that code made a root or put under
-    ///   an unsaved one; a load would put it back under its prefab's parent.
+    ///   an unsaved one. A load would put it back under its prefab's parent.
     /// - The error of an instance's prefab's template failing to load.
     /// - `scene.outside` for a reference to an unsaved entity.
     /// - `reflect.opaque` for opaque state in a list or option, or in a variant or option a load
@@ -161,9 +165,10 @@ impl World {
         write::save(self, roots, true)
     }
 
-    /// Like [`save_scene`](Self::save_scene), but exactly `entities`, without descendants: one
-    /// whose parent isn't among them is written as a root, so a child the game made under one isn't
-    /// saved.
+    /// Like [`save_scene`](Self::save_scene), but exactly `entities`, without descendants.
+    ///
+    /// An entity whose parent isn't among them is written as a root. A child the game made under
+    /// one of them isn't saved.
     ///
     /// Fails like `save_scene`.
     #[cfg(feature = "dev")]
@@ -181,23 +186,24 @@ impl World {
         write::save(self, entities, false)
     }
 
-    /// `root` and its descendants as canonical prefab text. Linking `root` to it
-    /// ([`Operation::Link`](crate::ecs::Operation::Link)) makes `root` an instance that keeps its
-    /// entities as they are, under their IDs.
+    /// `root` and its descendants as canonical prefab text.
+    ///
+    /// Linking `root` to the text ([`Operation::Link`](crate::ecs::Operation::Link)) makes `root`
+    /// an instance that keeps its entities as they are, under their IDs.
     ///
     /// - Each of the prefab's own entities, `root` too, gets the local ID that the instance rooted
     ///   at `root` mixes to its ID ([`id::unlinked`]).
-    /// - Each inner instance's IDs are mixed again from its root's, as a prefab's text has them.
-    /// - Each is saved as [`save_scene`](Self::save_scene) saves it, but the root's `Transform`
-    ///   (the instance's own) is the identity, so the prefab sits at its root.
+    /// - Each inner instance's IDs are mixed again from its root's, like a prefab's text has them.
+    /// - Each entity is saved like [`save_scene`](Self::save_scene) saves it, except the root's
+    ///   `Transform` (the instance's own) is the identity, so the prefab sits at its root.
     ///
     /// Fails like `save_scene` (`scene.outside` for a reference outside the subtree), and with:
     ///
     /// - `ecs.prefab_entity` for a root an instance's prefab gives.
-    /// - `scene.prefab_variant` for an instance's root: a prefab whose root links another is
-    ///   refused.
-    /// - `ecs.bad_id` for the one ID no local ID mixes to, and for two entities that would get
-    ///   the same local ID, which only chance gives.
+    /// - `scene.prefab_variant` for an instance's root, because a prefab whose root links another
+    ///   is refused.
+    /// - `ecs.bad_id` for the one ID no local ID mixes to. Also for two entities that would get the
+    ///   same local ID, which only chance gives.
     /// - The error of linking `root` to the text ([`linkable`](Self::linkable)), so a save that
     ///   couldn't link writes nothing.
     #[cfg(feature = "dev")]
@@ -249,31 +255,35 @@ impl World {
         Ok(text)
     }
 
-    /// The entity IDs of scene `text` by syntax alone: what a text holds that no longer loads, as
-    /// after a rebuild removed a field it holds.
+    /// The entity IDs of scene `text`, read by syntax only.
     ///
-    /// Fails with `scene.syntax` for text that isn't a scene's RON, `ecs.bad_id` for a key that
+    /// It reads a text that no longer loads, such as after a rebuild removed a field the text
+    /// holds.
+    ///
+    /// Fails with `scene.syntax` for text that isn't a scene's RON, and `ecs.bad_id` for a key that
     /// isn't an ID.
     pub(crate) fn scene_ids(text: &str) -> Result<Vec<EntityId>> {
         let _zone = gg_core::zone!();
         read::ids(text)
     }
 
-    /// Spawns scene `text`'s entities under the IDs it gives and returns its roots in ID order:
-    /// all of them, or none if it's refused. Each parent's children are in ID order.
+    /// Spawns scene `text`'s entities under the IDs it gives and returns its roots in ID order.
+    ///
+    /// It spawns all of them, or none if it's refused. Each parent's children are in ID order.
     ///
     /// - Every component type named must be registered.
     /// - What's opaque, which scenes leave out, comes from
     ///   [`Component::base`](crate::Component::base).
     /// - A texture, model, font or prefab is found by name or file path among those loaded. This
     ///   loads none; `Context::load_scene_file` first loads those a scene names.
-    /// - A field not given, as in a scene saved before its type had it, takes its default.
-    /// - An entity with a [`PrefabRoot`](crate::PrefabRoot) is an instance: its prefab's entities
-    ///   spawn under it with IDs mixed from its own, and a field an instance's entity isn't given
-    ///   takes its prefab's.
+    /// - A field not given, such as in a scene saved before its type had it, takes its default.
+    /// - An entity with a [`PrefabRoot`](crate::PrefabRoot) is an instance. Its prefab's entities
+    ///   spawn under it with IDs mixed from its own. A field an instance's entity isn't given takes
+    ///   its prefab's.
     /// - An entity with a [`ModelRoot`] gets its model's nodes spawned under it.
-    /// - An exclusive field ([`Component::exclusive`](crate::Component::exclusive)) its entities
-    ///   hold true, as a primary [`Camera`](crate::Camera)'s, is made false on the world's others.
+    /// - An exclusive field ([`Component::exclusive`](crate::Component::exclusive)) that its
+    ///   entities hold true, such as a primary [`Camera`](crate::Camera)'s, is made false on the
+    ///   world's others.
     ///
     /// Fails, changing nothing, with an error that begins with the line and column where the text
     /// is refused:
@@ -288,18 +298,17 @@ impl World {
     /// - `ecs.parent_cycle` for entities that would be their own ancestors.
     /// - `asset.no_texture`, `asset.no_model`, `asset.no_font` or `asset.no_prefab` for a name or
     ///   path no texture, model, font or prefab loaded has.
-    /// - `scene.prefab_cycle` for a prefab that links itself, `scene.prefab_variant` for one whose
-    ///   root links another, and the error of a prefab's text that fails to load, naming the
-    ///   prefab.
+    /// - `scene.prefab_cycle` for a prefab that links itself. `scene.prefab_variant` for one whose
+    ///   root links another. The error of a prefab's text that fails to load, naming the prefab.
     /// - `scene.prefab_entity` for an instance's entity given a `PrefabRoot` of its own.
     /// - `scene.duplicate_id` also for an entity two instances' prefabs give.
-    /// - `reflect.read_only` for a `ModelNode`, which the world keeps.
+    /// - `reflect.read_only` for a `ModelNode`, because the world keeps it.
     /// - `scene.too_deep` for a value nested more than 64 levels.
     /// - [`World::set_field`]'s errors for a value it refuses, such as `reflect.no_field` for a
     ///   field the type hasn't, and `reflect.missing_field` for a missing field with no default.
     ///
-    /// Every error but `scene.syntax` names the entity it's about, and the component and the path
-    /// if it's about one.
+    /// Every error except `scene.syntax` names the entity it's about, and the component and the
+    /// path if it's about one.
     pub fn load_scene(&mut self, text: &str) -> Result<Vec<Entity>> {
         let _zone = gg_core::zone!();
         let entities = read::parse(self, text, false, &mut Expanding::default())?;
@@ -307,9 +316,10 @@ impl World {
         Ok(self.commit(entities, ids, None))
     }
 
-    /// Parses scene `text` as [`load_scene`](Self::load_scene) does, spawning nothing. Call it on
-    /// any thread, on a [scratch](Self::scratch) world with the types and assets of the world that
-    /// will [`commit_scene`](Self::commit_scene).
+    /// Parses scene `text` like [`load_scene`](Self::load_scene), spawning nothing.
+    ///
+    /// Call it on any thread, on a [scratch](Self::scratch) world with the types and assets of the
+    /// world that will [`commit_scene`](Self::commit_scene).
     ///
     /// Fails like `load_scene`, except for taken IDs, which `commit_scene` checks.
     pub(crate) fn parse_scene(&self, text: &str) -> Result<Parsed> {
@@ -318,10 +328,11 @@ impl World {
         Ok(Parsed { entities })
     }
 
-    /// Spawns `parsed` ([`parse_scene`](Self::parse_scene)'d in a world of this one's types and
-    /// assets) as [`load_scene`](Self::load_scene) would have, and returns its roots. Entities get
-    /// this world's handles and references between them are retargeted, so the world is as the
-    /// load would have left it.
+    /// Spawns `parsed` like [`load_scene`](Self::load_scene) would have, and returns its roots.
+    ///
+    /// `parsed` is [`parse_scene`](Self::parse_scene)'d in a world of this one's types and assets.
+    /// Entities get this world's handles and references between them are retargeted, so the world
+    /// is as the load would have left it.
     ///
     /// Fails, spawning nothing, with `ecs.id_taken` for an entity whose ID a living entity has.
     pub(crate) fn commit_scene(&mut self, parsed: Parsed) -> Result<Vec<Entity>> {
@@ -338,7 +349,7 @@ impl World {
             );
             return Err(Error::new("ecs.id_taken", message));
         }
-        // In the order the parse predicted the handles in, which `commit` spawns them in.
+        // In the order the parse predicted the handles in. `commit` spawns them in that order.
         let handles: HashMap<Entity, Entity> = {
             let mut slots = self.next_slots();
             let mut next = || slots.next().expect("there's always another slot");
@@ -361,10 +372,11 @@ impl World {
         Ok(self.commit(entities, ids, None))
     }
 
-    /// The textures, models, fonts and prefabs scene `text` names that none loaded has, each once,
-    /// in first-named order, then those the prefabs it names name in turn: what
-    /// [`load_scene`](Self::load_scene) would refuse it for, and `Context::load_scene_file` loads
-    /// first.
+    /// The textures, models, fonts and prefabs scene `text` names that no loaded one has.
+    ///
+    /// Each comes once, in first-named order, then those that the prefabs it names name in turn.
+    /// They are what [`load_scene`](Self::load_scene) would refuse it for, and what
+    /// `Context::load_scene_file` loads first.
     ///
     /// Fails like `load_scene` into the world without its entities, except for those.
     pub(crate) fn scene_assets(&self, text: &str) -> Result<Vec<Asset<String>>> {
@@ -372,11 +384,12 @@ impl World {
         read::assets(&self.emptied(), text)
     }
 
-    /// Replaces the world's entities with scene `text`'s, as [`load_scene`](Self::load_scene) would
-    /// into the [cleared](Self::clear) world, and returns its roots: all of them, or none if it's
-    /// refused, leaving the world as it was, serial included. The world's IDs are no bar, since its
-    /// entities go. It's then another world ([`clear`](Self::clear)) that keeps the
-    /// [`Resource`](crate::Resource)s.
+    /// Replaces the world's entities with scene `text`'s, and returns its roots.
+    ///
+    /// It works like [`load_scene`](Self::load_scene) into the [cleared](Self::clear) world. It
+    /// loads all of them, or none if it's refused, leaving the world as it was, serial included.
+    /// The world's IDs are no bar, because its entities go. The world is then another world
+    /// ([`clear`](Self::clear)) that keeps the [`Resource`](crate::Resource)s.
     ///
     /// Fails like `load_scene`, except for taken IDs.
     pub fn replace_scene(&mut self, text: &str) -> Result<Vec<Entity>> {
@@ -388,16 +401,18 @@ impl World {
         Ok(roots)
     }
 
-    /// Places the prefab `text`, a scene of one subtree, as an unlinked copy whose root is the last
-    /// of `parent`'s children, or a root itself, and returns the copy's root. Each of the copy's
-    /// IDs is mixed from the prefab's and another drawn for the copy, so that each copy's are its
-    /// own; an instance in it mixes its IDs from its root's copy's. References between the
-    /// prefab's entities are to the copy's. Exclusive fields the copy holds true are made false on
-    /// the world's others, as a load does.
+    /// Places the prefab `text`, a scene of one subtree, as an unlinked copy, and returns the
+    /// copy's root.
     ///
-    /// Fails as [`load_scene`](Self::load_scene) does, but for the IDs the world has, which the
-    /// copy doesn't keep; with `scene.prefab_roots` for a prefab of more than one root, or of none;
-    /// and with `ecs.no_entity` if `parent` isn't alive.
+    /// The copy's root is the last of `parent`'s children, or a root itself. Each of the copy's IDs
+    /// is mixed from the prefab's and another drawn for the copy, so that each copy's IDs are its
+    /// own. An instance in the copy mixes its IDs from its root's copy's. References between the
+    /// prefab's entities are to the copy's. Exclusive fields the copy holds true are made false on
+    /// the world's others, like a load does.
+    ///
+    /// Fails like [`load_scene`](Self::load_scene), except for the IDs the world has, because the
+    /// copy doesn't keep them. Also fails with `scene.prefab_roots` for a prefab of more than one
+    /// root, or of none, and with `ecs.no_entity` if `parent` isn't alive.
     pub fn place_prefab(&mut self, text: &str, parent: Option<Entity>) -> Result<Entity> {
         let _zone = gg_core::zone!();
         if let Some(parent) = parent {
@@ -425,10 +440,11 @@ impl World {
         Ok(roots[0])
     }
 
-    /// Spawns `entities`, which a parse checked, with `ids`, each under its parent and the roots
-    /// under `parent`, and returns the roots in the order of their IDs. Exclusive fields they hold
-    /// true are made false on the world's others. It can't fail: the parse checked everything and
-    /// predicted the handles.
+    /// Spawns `entities`, which a parse checked, with `ids`, and returns the roots in ID order.
+    ///
+    /// Each entity goes under its parent, and the roots go under `parent`. Exclusive fields they
+    /// hold true are made false on the world's others. It can't fail, because the parse checked
+    /// everything and predicted the handles.
     fn commit(
         &mut self,
         entities: Vec<Loaded>,
@@ -460,16 +476,17 @@ impl World {
                 }
                 (None, None) => roots.push((id, handle)),
             }
-            // In the order the parse first named them, which is the order it predicted their
+            // In the order the parse first named them. That is the order it predicted their
             // handles in.
             self.spawn_built(id, row, handle);
         }
-        // So that each parent's children are in the order of their IDs, whatever the text's.
+        // So that each parent's children are in the order of their IDs, at any order in the text.
         children.sort_unstable_by_key(|&(id, ..)| id);
         for (_, child, parent) in children {
             self.append(parent, child);
         }
-        // Each model's nodes, which the text leaves out, after its children, which it gave.
+        // Each model's nodes go after its children. The text leaves the nodes out and gave the
+        // children.
         for &handle in &handles {
             if self.get::<ModelRoot>(handle).is_some() {
                 self.fit_nodes(handle, None);
@@ -481,16 +498,20 @@ impl World {
     }
 }
 
-/// A scene's entities parsed apart from their world by [`World::parse_scene`], under the handles
-/// of the world that parsed them, for [`World::commit_scene`].
+/// A scene's entities that [`World::parse_scene`] parsed apart from their world, for
+/// [`World::commit_scene`].
+///
+/// The entities are under the handles of the world that parsed them.
 pub(crate) struct Parsed {
     entities: Vec<Loaded>,
 }
 
-/// The IDs of the copy of a prefab's `entities`, placed as `instance`, as
-/// [`place_prefab`](World::place_prefab) gives them: each of the prefab's own mixed from the copy's
-/// and its own, as [`id::placed`] mixes it; each an instance in it gives mixed from its root's
-/// copy's. `None` where one mixes to zero.
+/// The IDs of the copy of a prefab's `entities`, placed as `instance`.
+///
+/// They are as [`place_prefab`](World::place_prefab) gives them. Each of the prefab's own entities
+/// gets an ID mixed from the copy's and its own, like [`id::placed`] mixes it. Each entity that an
+/// instance in the prefab gives gets an ID mixed from its root's copy's. The result is `None` where
+/// one mixes to zero.
 fn copied_ids(entities: &[Loaded], instance: EntityId) -> Option<Vec<EntityId>> {
     fn id_of(
         entities: &[Loaded],
@@ -514,10 +535,11 @@ fn copied_ids(entities: &[Loaded], instance: EntityId) -> Option<Vec<EntityId>> 
         .collect()
 }
 
-/// The ID in a prefab of the entity at `at` among `entities`, a subtree's whose root's ID is
-/// `root`, as [`World::save_prefab`] gives it: the local ID that the instance whose root is `root`
-/// mixes to its ID, as [`id::unlinked`] finds it; for an instance's entity, mixed from its root's
-/// in the prefab. `None` where one would be 0.
+/// The ID in a prefab of the entity at `at` among `entities`, as [`World::save_prefab`] gives it.
+///
+/// `entities` is a subtree whose root's ID is `root`. The ID is the local ID that the instance
+/// whose root is `root` mixes to its ID, as [`id::unlinked`] finds it. An instance's entity's ID is
+/// mixed from its root's in the prefab. The result is `None` where one would be 0.
 #[cfg(feature = "dev")]
 fn local_id(entities: &[Loaded], root: EntityId, at: usize) -> Option<EntityId> {
     match entities[at].spawned {

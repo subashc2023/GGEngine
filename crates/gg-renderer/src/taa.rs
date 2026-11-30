@@ -1,12 +1,14 @@
-//! Temporal antialiasing (`shaders/taa.slang`): the view drawn off by a cycle of subpixel offsets,
-//! then, before tonemapping, resolved against the frames before, reprojected by motion and clipped
-//! to each pixel's neighborhood. A [`History`] holds three pairs of images, each frame writing one
-//! of a pair and reading the other:
+//! Temporal antialiasing (`shaders/taa.slang`).
+//!
+//! The view is drawn off by a cycle of subpixel offsets. Before tonemapping, the view is resolved
+//! against the frames before, reprojected by motion and clipped to each pixel's neighborhood. A
+//! [`History`] holds three pairs of images. Each frame writes one image of a pair and reads the
+//! other:
 //!
 //! - the resolved colors;
-//! - what each pixel's offsets drew, keeping a still pixel's history unclipped where only the
+//! - what each pixel's offsets drew, which keeps a still pixel's history unclipped where only the
 //!   offsets change it;
-//! - the flicker test's, keeping the luminance of a pixel that flickers as the view moves.
+//! - the flicker test's, which keeps the luminance of a pixel that flickers as the view moves.
 
 use std::sync::Arc;
 
@@ -23,27 +25,32 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/taa.spv"));
 const GROUP: u32 = 8;
 
 /// How the view is antialiased, as [`RenderData::antialiasing`](crate::RenderData::antialiasing)
-/// names it. The canvas, drawn after, isn't.
+/// names it. The canvas is drawn after and isn't antialiased.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Antialiasing {
-    /// The view drawn off by a cycle of 8 subpixel offsets, each pixel blended with its reprojected
-    /// history, clipped to its neighborhood. Edges average what's drawn across their pixels.
+    /// Draws the view off by a cycle of 8 subpixel offsets.
     ///
-    /// - A still pixel, each offset drawing it as a cycle before, goes unclipped, so what's thinner
-    ///   than a pixel averages rather than flickers.
-    /// - A pixel whose history the clip keeps rejecting as the view moves keeps its luminance,
-    ///   taking less of each frame.
+    /// Each pixel blends with its reprojected history, clipped to its neighborhood. Edges average
+    /// what's drawn across their pixels.
+    ///
+    /// - A still pixel goes unclipped, because each offset draws it as it did a cycle before. So
+    ///   what's thinner than a pixel averages rather than flickers.
+    /// - A pixel whose history the clip keeps rejecting as the view moves keeps its luminance. It
+    ///   takes less of each frame.
     /// - What comes and goes faster than every 20 frames shows its mean.
     ///
-    /// What's opaque draws its motion since the frame before: a world model's by its instance's
-    /// last transform, a game's shader's as it returns it, the rest the camera's alone.
+    /// What's opaque draws its motion since the frame before. A world model draws it by its
+    /// instance's last transform, and a game's shader draws it as the shader returns it. The rest
+    /// draw only the camera's motion.
     #[default]
     Taa,
     /// Each pixel shows what's drawn at its center.
     None,
-    /// SMAA 1x (`shaders/smaa.slang`): from this frame's colors alone, each pixel blended with its
-    /// neighbor across an edge by how much of it lies past the edge its line stands for. Sharper
-    /// than TAA, without ghosts, but what's thinner than a pixel still flickers.
+    /// SMAA 1x (`shaders/smaa.slang`), from only this frame's colors.
+    ///
+    /// Each pixel blends with its neighbor across an edge, by how much of the pixel lies past the
+    /// edge its line stands for. It is sharper than TAA and has no ghosts, but what's thinner than
+    /// a pixel still flickers.
     Smaa,
 }
 
@@ -52,8 +59,9 @@ impl Antialiasing {
     pub const ALL: [Self; 3] = [Self::Taa, Self::None, Self::Smaa];
 }
 
-/// How many Halton offsets the view cycles through: `OFFSETS` in `shaders/taa.slang`, whose two
-/// images of the offsets' draws hold four each.
+/// How many Halton offsets the view cycles through: `OFFSETS` in `shaders/taa.slang`.
+///
+/// The shader's two images of the offsets' draws hold four each.
 const OFFSETS: u64 = 8;
 
 /// Frame targets a [`History`] takes, from [`TaaPass::plan`]'s `first`.
@@ -70,15 +78,17 @@ fn halton(mut index: u64, base: u64) -> f32 {
     result
 }
 
-/// The `resolved`th resolving frame's offset in pixels, -0.5 to 0.5 each way: Halton bases 2 and 3
-/// from index 1, cycling through [`OFFSETS`].
+/// The `resolved`th resolving frame's offset in pixels, -0.5 to 0.5 each way.
+///
+/// It uses Halton bases 2 and 3 from index 1, cycling through [`OFFSETS`].
 fn offset(resolved: u64) -> Vec2 {
     let index = resolved % OFFSETS + 1;
     Vec2::new(halton(index, 2), halton(index, 3)) - 0.5
 }
 
-/// Moves clip space by `offset` in normalized coordinates at any depth: X and Y by the offset times
-/// W.
+/// Moves clip space by `offset` in normalized coordinates at any depth.
+///
+/// It moves X and Y by the offset times W.
 pub(crate) fn jitter(offset: Vec2) -> Mat4 {
     Mat4::from_cols(
         Vec4::X,
@@ -88,7 +98,8 @@ pub(crate) fn jitter(offset: Vec2) -> Mat4 {
     )
 }
 
-/// `offset`, in pixels of a view `size` pixels, in normalized coordinates, two units each way.
+/// Converts `offset`, in pixels of a view `size` pixels, to normalized coordinates, two units each
+/// way.
 pub(crate) fn normalized(offset: Vec2, size: [u32; 2]) -> Vec2 {
     let [width, height] = size.map(|side| side as f32);
     offset * 2.0 / Vec2::new(width, height)
@@ -126,8 +137,10 @@ struct ResolvePush {
     resolve: u64,
 }
 
-/// The last resolving frame: its unjittered world-to-clip matrix, its exposure, and how many frames
-/// in a row its resolve holds, its own included.
+/// The last resolving frame.
+///
+/// It holds the frame's unjittered world-to-clip matrix, its exposure, and how many frames in a row
+/// its resolve holds, its own included.
 #[derive(Clone, Copy)]
 struct Resolved {
     frame: u64,
@@ -137,17 +150,21 @@ struct Resolved {
     held: u32,
 }
 
-/// The resolve, the count of resolving frames (which the offsets follow), and the last one.
+/// The resolve, the count of resolving frames, and the last resolving frame.
+///
+/// The offsets follow the count.
 pub(crate) struct TaaPass {
     resolve: ComputePipeline,
     resolved: u64,
     last: Option<Resolved>,
 }
 
-/// The images the view resolves into and against, made again as its size changes, as the
-/// [module](self) says. Each frame writes the colors and flicker test's the frame before didn't,
-/// and the offsets' draws in place. Frames take all six as targets, apart from [`TaaPass`], while
-/// they record the resolve.
+/// The images the view resolves into and against.
+///
+/// They are made again as the view's size changes, as the [module](self) says. Each frame writes
+/// the colors and flicker test's images that the frame before didn't write. It writes the offsets'
+/// draws in place. Frames take all six as targets, apart from [`TaaPass`], while they record the
+/// resolve.
 #[derive(Default)]
 pub(crate) struct History {
     images: Option<[StorageImage; TARGETS]>,
@@ -174,16 +191,18 @@ impl History {
         Ok(())
     }
 
-    /// Its images as a frame's targets, at the indices [`TaaPass::plan`] gives them: none before
-    /// [`prepare`](Self::prepare).
+    /// Its images as a frame's targets, at the indices [`TaaPass::plan`] gives them. There are none
+    /// before [`prepare`](Self::prepare).
     pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {
         (self.images.iter_mut()).flat_map(|images| images.iter_mut().map(Target::Storage))
     }
 }
 
-/// A frame's resolve in its graph. `history` and `flicker`, the frame before's, are there if its
-/// resolve can be taken. `resolved` holds the view's resolved colors when written apart, for the
-/// canvas to draw over.
+/// A frame's resolve in its graph.
+///
+/// `history` and `flicker` are the frame before's. They are there if that frame's resolve can be
+/// taken. `resolved` holds the view's resolved colors when written apart, for the canvas to draw
+/// over.
 pub(crate) struct Plan {
     pass: PassId,
     size: [u32; 2],
@@ -203,7 +222,9 @@ impl Plan {
     }
 }
 
-/// How a frame drew its view: world to clip without and with its offset, the offset in normalized
+/// How a frame drew its view.
+///
+/// It holds world to clip without and with the frame's offset, the offset in normalized
 /// coordinates, and the exposure lit shading multiplied light by.
 #[derive(Clone, Copy)]
 pub(crate) struct Drawn {
@@ -215,7 +236,9 @@ pub(crate) struct Drawn {
 
 impl TaaPass {
     /// Moves what it keeps of the frame before into the space of a frame whose origin is `by`
-    /// further on: what was at `p` is at `p - by`, as
+    /// further on.
+    ///
+    /// What was at `p` is at `p - by`, as
     /// [`RenderData::origin`](crate::RenderData::origin) says.
     pub(crate) fn moved(&mut self, by: Vec3) {
         if let Some(last) = &mut self.last {
@@ -233,7 +256,7 @@ impl TaaPass {
     }
 
     /// The next resolving frame's offset in pixels, by [`offset`]. It counts resolving frames, not
-    /// frame numbers, so a run's offsets follow from what it antialiased alone.
+    /// frame numbers, so a run's offsets follow only from what it antialiased.
     pub(crate) fn offset(&self) -> Vec2 {
         offset(self.resolved)
     }
@@ -244,10 +267,11 @@ impl TaaPass {
     }
 
     /// Declares in `graph` the resolve of frame `frame`'s `drawn` colors, depth and motion, `size`
-    /// pixels. A [`History`]'s targets start at `first`, in pairs: colors, offsets' draws, flicker
-    /// test's.
+    /// pixels.
     ///
-    /// - Colors and flicker test: into the one the frame before didn't write, against the other if
+    /// A [`History`]'s targets start at `first`, in pairs: colors, offsets' draws, flicker test's.
+    ///
+    /// - Colors and flicker test: into the one the frame before didn't write. Against the other if
     ///   that frame resolved at this size.
     /// - Offsets' draws: in place.
     /// - If `apart`, into the view's resolved colors too, made in `graph`.
@@ -305,7 +329,7 @@ impl TaaPass {
         let mut pass = frame.compute(plan.pass);
         let last = self.last.filter(|_| plan.history.is_some());
         let previous = last.map_or(drawn.unjittered, |last| last.clip_from_world);
-        // The history at this frame's exposure, as an adapting one changes it.
+        // The history at this frame's exposure, because an adapting exposure changes it.
         let history_scale = last.map_or(1.0, |last| rescale(drawn.exposure, last.exposure));
         let held = last.map_or(0, |last| last.held);
         let [colors, depth, motion] = plan.drawn.map(|image| pass.sampled(image));
@@ -355,8 +379,8 @@ impl TaaPass {
 mod tests {
     use super::*;
 
-    /// The offsets are the first eight Halton numbers of bases 2 and 3, within half a pixel each
-    /// way, averaging to the pixel's center.
+    /// The offsets are the first eight Halton numbers of bases 2 and 3. They lie within half a
+    /// pixel each way and average to the pixel's center.
     #[test]
     fn offsets_cycle_through_eight_across_a_pixel() {
         let offsets: Vec<Vec2> = (0..8).map(offset).collect();

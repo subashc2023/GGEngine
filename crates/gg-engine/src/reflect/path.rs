@@ -1,5 +1,5 @@
 //! Paths, such as `rect[1].y`: where one leads in a type's description, and the part of a value it
-//! reaches, which `World::get_field` and `World::set_field` read and set.
+//! reaches. `World::get_field` and `World::set_field` read and set that part.
 
 use std::fmt;
 
@@ -8,7 +8,7 @@ use super::{
 };
 
 /// Where a path leads: the parts to take, outside in, the type reached, and the hints of the
-/// field it's in, whose bounds its components and elements inherit.
+/// field it's in. The type's components and elements inherit that field's bounds.
 #[derive(Debug)]
 pub(crate) struct Resolved {
     pub(crate) steps: Vec<u32>,
@@ -16,13 +16,14 @@ pub(crate) struct Resolved {
     pub(crate) meta: Meta,
 }
 
-/// Where `path` leads in a value of `root`: a field's name, then `.name` for a struct's field,
-/// `.x` to `.w` for a vector's component, `[i]` for an array's or list's element. An empty path is
-/// the whole value.
+/// Where `path` leads in a value of `root`.
 ///
-/// Fails with `reflect.bad_path` for a path it can't read, and `reflect.no_field` for a step to a
-/// part there isn't, saying what's there. Enums, options and quaternions are set whole, so a step
-/// into one fails. An index past a list's end only fails as the list is reached.
+/// A path is a field's name, then `.name` for a struct's field, `.x` to `.w` for a vector's
+/// component, and `[i]` for an array's or list's element. An empty path is the whole value.
+///
+/// Fails with `reflect.bad_path` for a path it can't read. Fails with `reflect.no_field` for a
+/// step to a part that doesn't exist, saying what's there. Enums, options and quaternions are set
+/// whole, so a step into one fails. An index past a list's end fails only as the list is reached.
 pub(crate) fn resolve(types: &Types, root: &Type, path: &str) -> Result<Resolved> {
     let mut to = Resolved {
         steps: Vec::new(),
@@ -95,7 +96,7 @@ impl fmt::Display for Step<'_> {
 }
 
 impl Resolved {
-    /// Takes `step`, `walked` along the path.
+    /// Takes `step`, with `walked` the path so far.
     fn take(&mut self, types: &Types, step: Step<'_>, walked: &str) -> Result<()> {
         let none = |what: String| Err(Error::new("reflect.no_field", what));
         let here = |types: &Types, ty: &Type| match walked {
@@ -181,7 +182,8 @@ pub(crate) fn reach_mut<'a>(
 ) -> Result<&'a mut dyn Reflect> {
     let mut at = root;
     for &step in steps {
-        // Asked first: the borrow checker keeps `at` borrowed where `part_mut` returns nothing.
+        // Asked first, because the borrow checker keeps `at` borrowed where `part_mut` returns
+        // nothing.
         if at.part(step).is_none() {
             return Err(past_end(at, step));
         }

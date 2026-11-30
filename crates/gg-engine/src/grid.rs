@@ -38,17 +38,21 @@ impl Plane {
     }
 }
 
-/// The world axes' colors, linear: X red, Y green, Z blue. Also the tools' handles and gizmo's.
+/// The world axes' colors, linear: X red, Y green, Z blue.
+///
+/// The tools' handles and gizmo use them too.
 pub const RED: Vec3 = Vec3::new(0.8, 0.1, 0.1);
 pub const GREEN: Vec3 = Vec3::new(0.1, 0.7, 0.1);
 pub const BLUE: Vec3 = Vec3::new(0.1, 0.3, 0.9);
 
-/// How near camera forward F must be to a plane's normal n, as 1 − |n·F|, to face it along an
-/// axis: within about a twelfth of a degree.
+/// How near camera forward F must be to a plane's normal n to face it along an axis.
+///
+/// It's measured as 1 − |n·F|, and is within about a twelfth of a degree.
 const ALONG_AXIS: f64 = 1e-6;
 
-/// How squarely the camera must see the plane, as |n·v| for a direction v, for any of it to show:
-/// where the shader's fade toward grazing angles reaches 0.
+/// How squarely the camera must see the plane for any of it to show, as |n·v| for a direction v.
+///
+/// It's where the shader's fade toward grazing angles reaches 0.
 const GRAZING: f64 = 0.002;
 
 /// The perspective quad's span in camera heights above the plane. Its nearest edges are 500
@@ -56,16 +60,19 @@ const GRAZING: f64 = 0.002;
 /// out before them.
 const ACROSS: f64 = 1000.0;
 
-/// The orthographic quad's span in last-frame view widths, so it covers the view in a frame that
-/// widens it (each frame of a splitter's drag may): the projection keeps its height whatever the
-/// view's size, and widens with it.
+/// The orthographic quad's span in last-frame view widths.
+///
+/// The span lets the quad cover the view in a frame that widens it, as each frame of a splitter's
+/// drag may. The projection keeps its height at any view size, and widens with the view.
 const SLACK: f64 = 2.0;
 
 /// The least spacing, in pixels, of the finest lines that show, as in the grid shader.
 const FINEST: f64 = 8.0;
 
-/// The plane a grid shows for `pick` as `camera` sees it: the plane an orthographic view along an
-/// axis faces (XY for Front and Back, XZ for Top and Bottom, YZ for Right and Left), else `pick`.
+/// The plane a grid shows for `pick` as `camera` sees it.
+///
+/// An orthographic view along an axis shows the plane it faces: XY for Front and Back, XZ for Top
+/// and Bottom, YZ for Right and Left. Any other view shows `pick`.
 pub fn shown(camera: &Viewpoint, pick: Plane) -> Plane {
     match camera.projection {
         Projection::Orthographic { .. } => facing(camera).unwrap_or(pick),
@@ -73,7 +80,7 @@ pub fn shown(camera: &Viewpoint, pick: Plane) -> Plane {
     }
 }
 
-/// Whether `camera`'s basis lines up with `view`'s pixels, as an axis view's does.
+/// Whether `camera`'s basis lines up with `view`'s pixels, like an axis view's.
 ///
 /// It faces along an axis and its right lies within a quarter of a pixel, across the view, of one
 /// of the facing plane's axes. A roll, or a yaw at the poles, fails it. A square orthographic
@@ -98,8 +105,10 @@ fn facing(camera: &Viewpoint) -> Option<Plane> {
     [Plane::XY, Plane::XZ, Plane::YZ].into_iter().find(along)
 }
 
-/// The grid's quad for `camera` seeing `plane` in `view`: the transform from the unit square to
-/// the world from `origin` (the frame's), and the shader's data.
+/// The grid's quad for `camera` seeing `plane` in `view`.
+///
+/// Gives the transform from the unit square to the world from `origin` (the frame's), and the
+/// shader's data.
 ///
 /// - Perspective: a square around the camera's foot, `ACROSS` times its height above the plane
 ///   across.
@@ -129,7 +138,7 @@ pub(crate) fn quad(
     let (center, edges, coarsest, lines) = match camera.projection {
         Projection::Perspective { fov, near } => {
             let above = normal.dot(eye);
-            // Beyond the near plane, so seen at |n·v| of at most height over `near`.
+            // The plane is seen beyond the near plane, so at |n·v| of at most height over `near`.
             if above.abs() < GRAZING * f64::from(near) {
                 return None;
             }
@@ -139,10 +148,10 @@ pub(crate) fn quad(
             // height on the axis, times the squared cosine of the angle off it.
             let tan = libm::tan(f64::from(fov) / 2.0);
             let least = 2.0 * tan / height / (1.0 + tan * tan * (1.0 + aspect * aspect));
-            // Four powers of ten coarser than the finest lines near the foot, where coordinates
-            // within half of it keep lines within a fortieth of a pixel. Lines that far apart
-            // crowd closer than the finest that show some hundred heights out and fade there,
-            // before the quad's edge.
+            // Four powers of ten coarser than the finest lines near the foot. Coordinates within
+            // half of it keep lines within a fortieth of a pixel. Lines that far apart crowd closer
+            // than the finest that show some hundred heights out, and fade there, before the quad's
+            // edge.
             let coarsest = level(above.abs() * least) + 4;
             let edges = [first * side, second * side];
             (
@@ -158,7 +167,7 @@ pub(crate) fn quad(
             if aim.abs() < GRAZING {
                 return None;
             }
-            // Along the view's axis onto the plane.
+            // Projects along the view's axis onto the plane.
             let onto = |v: DVec3| v - forward * (normal.dot(v) / aim);
             let half = f64::from(tall) / 2.0;
             let across = onto(rotation * DVec3::X * (half * aspect));
@@ -169,12 +178,13 @@ pub(crate) fn quad(
                 let pixel = DVec2::new(axis.dot(across) / width, axis.dot(up) / height);
                 pixel.length() * 2.0
             };
-            // A power of ten past the coarsest lines that show, so the shader's footprints,
-            // which round differently, can't pass it where they pick the next power up.
+            // A power of ten past the coarsest lines that show. The shader's footprints round
+            // differently, and the extra power keeps them from passing it where they pick the next
+            // power up.
             let coarsest = level(footprint(first).max(footprint(second))) + 3;
             // The GPU's `f32` matrices round by a few times the float precision at the camera's
-            // and quad's distances from the frame's origin: a larger margin keeps the view
-            // covered far from it.
+            // and quad's distances from the frame's origin. A larger margin keeps the view covered
+            // far from the origin.
             let from = (eye - origin).length() + (center - origin).length();
             let rounding = 16.0 * f64::from(f32::EPSILON) * from;
             let edges = [
@@ -193,8 +203,8 @@ pub(crate) fn quad(
     let center = (center - origin).as_vec3();
     let exact = origin + center.as_dvec3();
     let modulus = libm::pow(10.0, f64::from(coarsest));
-    // Within half the modulus of 0, which every spacing drawn divides, so lines stay where they'd
-    // be from the plane's origin.
+    // Reduced to within half the modulus of 0. Every spacing drawn divides the modulus, so lines
+    // stay where they'd be from the plane's origin.
     let reduce = |along: f64| (along - modulus * (along / modulus).round()) as f32;
     let grid = Grid {
         first: first_color,
@@ -215,7 +225,9 @@ pub(crate) fn quad(
 }
 
 /// The power of ten of the finest lines that show where a coordinate changes by `footprint` per
-/// pixel, as the shader picks it: the least with lines `FINEST` or more pixels apart.
+/// pixel.
+///
+/// The shader picks it the same way: the least power with lines `FINEST` or more pixels apart.
 fn level(footprint: f64) -> i32 {
     libm::log10(footprint * FINEST).ceil() as i32
 }
@@ -244,8 +256,10 @@ mod tests {
         degrees * PI / 180.0
     }
 
-    /// An editor orbit camera: turned by `yaw`, `pitch`, `roll` (degrees), `distance` back from
-    /// `pivot`, 60° bottom to top in perspective, or as tall at the pivot orthographically.
+    /// An editor orbit camera, turned by `yaw`, `pitch`, `roll` (degrees), `distance` back from
+    /// `pivot`.
+    ///
+    /// It spans 60° bottom to top in perspective, or as tall at the pivot orthographically.
     fn camera(
         pivot: Vec3,
         [yaw, pitch, roll]: [f32; 3],
@@ -285,7 +299,9 @@ mod tests {
     }
 
     /// The quad's corners in Vulkan's normalized device coordinates in [`VIEW`] made `wider`
-    /// times as wide, placed as the shader does: center and corner offsets go through the
+    /// times as wide.
+    ///
+    /// They're placed like the shader places them: center and corner offsets go through the
     /// camera's matrix apart.
     fn corners(camera: &Viewpoint, transform: Mat4, wider: f32) -> [Vec2; 4] {
         let clip = camera.view_projection(1600.0 * wider / 827.0);
@@ -312,12 +328,12 @@ mod tests {
             (camera(far, [20.0, 30.0, 0.0], 1.0, false), Plane::XY),
         ] {
             let (transform, _) = quad(&camera, VIEW, plane, DVec3::ZERO).expect("the plane shows");
-            // In the view, and in one twice as wide, as a frame may have widened it since.
+            // In the view, and in one twice as wide, because a frame may have widened it since.
             for wider in [1.0, 2.0] {
                 let corners = corners(&camera, transform, wider);
                 for (corner, at) in CORNERS.iter().zip(corners) {
-                    // On the view's edge or past it, or a tenth of a pixel short at most, for
-                    // rounding; Vulkan's Y points down.
+                    // On the view's edge or past it, or at most a tenth of a pixel short, for
+                    // rounding. Vulkan's Y points down.
                     let past = at * Vec2::new(corner.x.signum(), -corner.y.signum());
                     let short = Vec2::new(0.2 / (1600.0 * wider), 0.2 / 827.0);
                     assert!(
@@ -382,8 +398,8 @@ mod tests {
         };
         assert!(seen_at(0.0019).is_none());
         assert!(seen_at(0.0021).is_some());
-        // In perspective, by height: in the plane nothing shows; just over it the plane shows
-        // toward the view's bottom though the camera looks along it.
+        // In perspective, by height. In the plane nothing shows. Just over it, the plane shows
+        // toward the view's bottom, even though the camera looks along it.
         let mut level = camera(Vec3::ZERO, [10.0, 0.0, 0.0], 8.0, true);
         assert!(quad(&level, VIEW, Plane::XZ, DVec3::ZERO).is_none());
         // Twelve times the least height that shows past its near plane, 0.0008 away.
@@ -419,9 +435,9 @@ mod tests {
                 let offset = transform * Vec4::new(corner[0], corner[1], 0.0, 0.0);
                 let shader = center + Vec2::new(offset.x, offset.y);
                 let world = transform.w_axis.truncate().as_dvec3() + offset.truncate().as_dvec3();
-                // A pixel's least footprint there: orthographically, the view's height over its
-                // pixels; in perspective, the distance from the camera times the least pixel
-                // angle, about 0.00054 at the corners.
+                // A pixel's least footprint there. Orthographically, it's the view's height over
+                // its pixels. In perspective, it's the distance from the camera times the least
+                // pixel angle, about 0.00054 at the corners.
                 let pixel = match camera.projection {
                     Projection::Orthographic { height, .. } => f64::from(height) / 827.0,
                     Projection::Perspective { .. } => {
@@ -466,8 +482,8 @@ mod tests {
         let front = camera(Vec3::ZERO, [0.0; 3], 8.0, true);
         assert!(square(&front, VIEW));
         assert_eq!(lines(&front), Some(GridLines::Perspective));
-        // A roll under a quarter pixel across the width is square; a little more isn't, nor in
-        // a view as tall as that's wide.
+        // A roll under a quarter pixel across the width is square. A little more isn't, in this
+        // view or in a view as tall as this one is wide.
         let quarter = 0.25 / 1600.0 * 180.0 / PI;
         assert!(square(&ortho([0.0, 0.0, quarter * 0.9]), VIEW));
         assert!(!square(&ortho([0.0, 0.0, quarter * 1.1]), VIEW));

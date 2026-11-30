@@ -1,12 +1,14 @@
-//! A server's states ([the server](super::server) sends them): what each client sees of the world
-//! after a tick. A thread of the server's, `gg-net-states`, writes them from a copy of the world
-//! taken as the tick ends, so the main thread spends a copy a tick whatever the clients' number or
-//! the world's size. Each state holds what changed since its base (the state the client has said
-//! it has) and names the rest as kept; [`rebuild`] puts the base's text in its place. The client
-//! rebuilds each state's text whole, reads and checks it as a whole state, and keeps it for the
-//! next to be against, as the server does.
+//! A server's states: what each client sees of the world after a tick.
 //!
-//! A state's text is the world's, as `World::save_seen` writes it, but for these lines:
+//! The states are what [the server](super::server) sends. A thread of the server's,
+//! `gg-net-states`, writes them from a copy of the world taken as the tick ends. So the main
+//! thread spends one copy a tick, at any number of clients or size of world. Each state holds what
+//! changed since its base (the state the client has said it has) and names the rest as kept.
+//! [`rebuild`] puts the base's text in place of what is kept. The client rebuilds each state's
+//! text whole, then reads and checks it as a whole state. Like the server, the client keeps it for
+//! the next state to be against.
+//!
+//! A state's text is the world's, as `World::save_seen` writes it, except for these lines:
 //!
 //! ```text
 //! kept tables 3                in place of the next 3 tables, as the base has them
@@ -17,17 +19,17 @@
 //! A table is kept while all hold:
 //!
 //! - It's of the world the base is of, and the client's view hides the same entities of it.
-//! - It has as many rows as it had. A row taken out marks nothing, as the table's last row moves
-//!   into its place, but leaves one fewer.
-//! - By its marks, no row joined it and no column changed since the tick the base is after (the
-//!   server's world's change tick moves on after each tick).
+//! - It has as many rows as it had. A row taken out marks nothing, because the table's last row
+//!   moves into its place, but it leaves one row fewer.
+//! - By its marks, no row joined it and no column changed since the tick the base is after. The
+//!   server's world's change tick moves on after each tick.
 //!
 //! The `children` lines are kept while no table is new, none has another number of rows, and no
 //! row joined one and no `Parent` changed since. A resource is kept while its text is the base's.
 //!
-//! A kept row that names an entity taken out since names it by ID, where the server's text would
-//! say `Dead`, and reads as `Dead` reads, as no entity has the ID. One that comes back under its
-//! handle, as an undone delete puts it back, marks every table.
+//! A kept row may name an entity taken out since. It names the entity by ID, where the server's
+//! text would say `Dead`. It reads like `Dead`, because no entity has the ID. An entity that comes
+//! back under its handle, like one an undone delete puts back, marks every table.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -44,25 +46,30 @@ use crate::cells::{Cell, Seen};
 use crate::ecs::WorldHash;
 use crate::{Parent, World};
 
-/// The level zstd compresses states at: its quick default, as states go out each tick.
+/// The level zstd compresses states at: its quick default, because states go out each tick.
 const LEVEL: i32 = 3;
 
-/// A state's whole text, which the client and the server keep for the next state to be against,
-/// with what the server keeps beside it to tell which of its tables a later state keeps.
+/// A state's whole text, which the client and the server keep for the next state to be against.
+///
+/// The server keeps more beside the text, to tell which of its tables a later state keeps.
 pub(super) struct Base {
     pub(super) text: String,
-    /// The server's world it's of, and that world's change tick as the tick ended; and how many
-    /// rows each of its tables had.
+    /// The server's world the state is of, and that world's change tick as the tick ended.
+    ///
+    /// `rows` holds how many rows each of the world's tables had.
     of: Source,
     rows: Vec<usize>,
     /// The slots of the entities the client's view hid ([`Seen`]).
     hidden: Vec<bool>,
 }
 
-/// The server's world a copy is of, as the copy was taken: its serial, which another world,
-/// restored or replaced, hasn't; and its change tick, which the tables' copied marks count by.
-/// The copy's own change tick never falls, so it's past the world's once a layer puts a world of an
-/// earlier change tick in its place.
+/// The server's world a copy is of, as the copy was taken.
+///
+/// - `serial`: the world's serial. Another world, restored or replaced, has another serial.
+/// - `change_tick`: the world's change tick. The tables' copied marks count by it.
+///
+/// The copy's own change tick never falls. So the copy's change tick is past the world's once a
+/// layer puts a world of an earlier change tick in its place.
 #[derive(Clone, Copy)]
 struct Source {
     serial: u64,
@@ -83,19 +90,22 @@ pub(super) struct Wanted {
     /// The server's number for the client, and its player.
     pub(super) client: u64,
     pub(super) player: u8,
-    /// The cells it saw as its last state was written ([`World::seen_by`]).
+    /// The cells the client saw as its last state was written ([`World::seen_by`]).
     pub(super) had: BTreeSet<Cell>,
-    /// The latest state it has said it has, by tick, if the server still keeps it.
+    /// The latest state the client has said it has, by tick, if the server still keeps it.
     pub(super) base: Option<(u64, Arc<Base>)>,
-    /// The first tick of its inputs not applied, and how many ticks before the server ran it its
-    /// latest inputs came: both in its state's line.
+    /// The first tick of the client's inputs not applied, and how many ticks before the server ran
+    /// their tick its latest inputs came.
+    ///
+    /// Both go in the client's state's line.
     pub(super) next: u64,
     pub(super) lead: i64,
 }
 
 pub(super) struct Written {
-    /// The client and `next` and `lead` as [`Wanted`] had them; the tick of the base its state is
-    /// against.
+    /// The client, `next` and `lead`, as [`Wanted`] had them.
+    ///
+    /// `base` is the tick of the base the client's state is against.
     pub(super) client: u64,
     pub(super) base: Option<u64>,
     pub(super) next: u64,
@@ -103,12 +113,16 @@ pub(super) struct Written {
     /// The hash of what the client sees, and the cells it sees.
     pub(super) hash: WorldHash,
     pub(super) cells: BTreeSet<Cell>,
-    /// Shared by the clients that saw alike against the same base.
+    /// The state, shared by the clients that saw alike against the same base.
     pub(super) state: Arc<State>,
 }
 
-/// A state: its text zstd-compressed with its base as the dictionary, and its uncompressed size;
-/// its text whole; and how many tables it wrote, and kept.
+/// A state, compressed and whole.
+///
+/// - `bytes`: its text zstd-compressed with its base as the dictionary.
+/// - `size`: its uncompressed size.
+/// - `whole`: its text whole.
+/// - `tables`: how many tables it wrote, and how many it kept.
 pub(super) struct State {
     pub(super) bytes: Vec<u8>,
     pub(super) size: usize,
@@ -116,9 +130,10 @@ pub(super) struct State {
     pub(super) tables: [u64; 2],
 }
 
-/// The thread that writes the clients' states, `gg-net-states`. Holds the copy of the world while
-/// the thread is idle, for the next tick's world to be copied into, in its memory; the thread
-/// gives it back with the states.
+/// The thread that writes the clients' states, `gg-net-states`.
+///
+/// It holds the copy of the world while the thread is idle. The next tick's world is copied into
+/// the copy, reusing its memory. The thread gives the copy back with the states.
 pub(super) struct States {
     jobs: Sender<Job>,
     done: Receiver<Done>,
@@ -139,7 +154,7 @@ struct Done {
 }
 
 impl States {
-    /// Starts the thread, which ends once the `States` is dropped and it has finished its work.
+    /// Starts the thread. It ends once the `States` is dropped and it has finished its work.
     ///
     /// Fails with `net.start` if the thread can't start.
     pub(super) fn start() -> Result<Self> {
@@ -177,7 +192,8 @@ impl States {
         })
     }
 
-    /// Whether the thread is idle: [`take`](Self::take) has taken the states it was last given.
+    /// Whether the thread is idle, meaning [`take`](Self::take) has taken the states it was last
+    /// given.
     pub(super) fn idle(&self) -> bool {
         self.copy.is_some()
     }
@@ -200,13 +216,14 @@ impl States {
         (self.jobs.send(job)).expect("the states thread runs while it's given states to write");
     }
 
-    /// The states the thread was last given, with their tick, once written: waits for them until
-    /// `until`, or doesn't wait if it's `None`. `None` if they aren't written by then, or the
-    /// thread is idle.
+    /// Returns the states the thread was last given, with their tick, once written.
+    ///
+    /// It waits for them until `until`, or doesn't wait if `until` is `None`. Returns `None` if
+    /// they aren't written by then, or if the thread is idle.
     ///
     /// # Panics
     ///
-    /// If the thread has panicked, as writing a state would have panicked on the main thread.
+    /// If the thread has panicked, like writing a state would have panicked on the main thread.
     pub(super) fn take(&mut self, until: Option<Instant>) -> Option<(u64, Result<Vec<Written>>)> {
         if self.idle() {
             return None;
@@ -230,11 +247,13 @@ impl States {
 }
 
 /// Writes the state of each of `wanted` from `world`, a copy of the server's world `source` says.
-/// Each view of the world ([`World::seen_by`]) is hashed once; its head, resources and the tables
-/// and children its clients' states need are written once; each state is written once for the
-/// clients that see alike against the same base.
 ///
-/// Fails as [`World::save_seen`] does, and with `net.link` for a state that zstd can't compress or
+/// - Each view of the world ([`World::seen_by`]) is hashed once.
+/// - A view's head, its resources, and the tables and children its clients' states need are
+///   written once.
+/// - Each state is written once for the clients that see alike against the same base.
+///
+/// Fails like [`World::save_seen`], and with `net.link` for a state that zstd can't compress or
 /// whose text whole is past [`MAX_WORLD`] bytes.
 fn write(world: &World, source: Source, wanted: &[Wanted]) -> Result<Vec<Written>> {
     let _zone = gg_core::zone!();
@@ -276,8 +295,10 @@ fn write(world: &World, source: Source, wanted: &[Wanted]) -> Result<Vec<Written
     Ok(written)
 }
 
-/// A view of the world, shared by clients that see alike. Its hash, head and resources' texts are
-/// written as it's found; each table's text and its `children` lines once a state needs them.
+/// A view of the world, shared by clients that see alike.
+///
+/// Its hash, head and resources' texts are written as the view is found. Each table's text and the
+/// view's `children` lines are written once a state needs them.
 struct View {
     seen: Seen,
     hash: WorldHash,
@@ -291,7 +312,7 @@ struct View {
 impl View {
     /// What `seen` sees of `world`.
     ///
-    /// Fails as [`World::save_resources`] does.
+    /// Fails like [`World::save_resources`].
     fn of(world: &World, seen: Seen) -> Result<Self> {
         let mut head = String::new();
         world.save_head(&mut head, &seen.hidden);
@@ -308,7 +329,7 @@ impl View {
 
     /// The text of table `at` of `world`, as the view sees it.
     ///
-    /// Fails as [`World::save_table`] does.
+    /// Fails like [`World::save_table`].
     fn table(&mut self, world: &World, at: usize) -> Result<&str> {
         let text = &mut self.tables[at];
         if text.is_none() {
@@ -319,10 +340,12 @@ impl View {
         Ok(text.as_deref().expect("written"))
     }
 
-    /// The view's state of `world`, a copy of the world `source` says, against `base`, the latest
-    /// state its client has if the server keeps it; whole otherwise.
+    /// The view's state of `world`, a copy of the world `source` says.
     ///
-    /// Fails as [`table`](Self::table) does, and with `net.link` for a state that zstd can't
+    /// The state is against `base`, the latest state its client has, if the server keeps it.
+    /// Otherwise the state is whole.
+    ///
+    /// Fails like [`table`](Self::table), and with `net.link` for a state that zstd can't
     /// compress, or whose text whole is past [`MAX_WORLD`] bytes.
     fn state(&mut self, world: &World, source: Source, base: Option<&Base>) -> Result<State> {
         let line = "a string takes any text";
@@ -389,8 +412,8 @@ impl View {
         let bytes = compressed.map_err(|error| {
             Error::new("net.link", "can't compress a client's state").with_source(error)
         })?;
-        // Its own base holds what each `kept` line names, so only a text past `MAX_WORLD` fails,
-        // which no client would take.
+        // The state's own base holds what each `kept` line names. So only a text past `MAX_WORLD`
+        // fails, and no client would take such a text.
         let whole = rebuild(base.map_or("", |base| &base.text), &text).map_err(|why| {
             Error::new("net.link", format!("can't write a client's state: {why}"))
         })?;
@@ -408,7 +431,7 @@ impl View {
     }
 }
 
-/// The text of the resource `name` in `text`, a world's whole.
+/// The text of the resource `name` in `text`, a world's whole text.
 fn resource<'t>(text: &'t str, name: &str) -> Option<&'t str> {
     // Resource lines come last, after the tables' and the children's.
     let mut lines = text.lines().rev();
@@ -418,11 +441,16 @@ fn resource<'t>(text: &'t str, name: &str) -> Option<&'t str> {
     resources.find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
 }
 
-/// The whole text of the state `state` against `base`, its base's whole text (`""` for none): its
-/// lines, but each `kept` line is replaced by what it names of `base`.
+/// The whole text of the state `state` against `base`, its base's whole text (`""` for none).
 ///
-/// Fails, saying why, for a `kept tables` that names more tables than `base` holds after those
-/// before, a `kept resource` that names one `base` hasn't, and a text past [`MAX_WORLD`] bytes.
+/// The whole text is the state's lines, except each `kept` line is replaced by what it names of
+/// `base`.
+///
+/// Fails, saying why, for:
+///
+/// - a `kept tables` that names more tables than `base` holds after those before;
+/// - a `kept resource` that names a resource `base` hasn't;
+/// - a text past [`MAX_WORLD`] bytes.
 pub(super) fn rebuild(base: &str, state: &str) -> std::result::Result<String, String> {
     let sections = Sections::of(base);
     let mut out = String::with_capacity(base.len().max(state.len()));
@@ -465,8 +493,11 @@ pub(super) fn rebuild(base: &str, state: &str) -> std::result::Result<String, St
     Ok(out)
 }
 
-/// Where the parts of a world's whole text are, by byte: each table's (its `table` line, rows and
-/// their `opaque` lines), the `children` lines, and each resource's line by name.
+/// Where the parts of a world's whole text are, by byte.
+///
+/// - Each table's part: its `table` line, rows and their `opaque` lines.
+/// - The `children` lines.
+/// - Each resource's line, by name.
 struct Sections<'t> {
     tables: Vec<Range<usize>>,
     children: Range<usize>,
@@ -552,10 +583,12 @@ mod tests {
         text
     }
 
-    /// The state of player 0's client, which sees all of `world` (a server's after a tick), against
-    /// `base`, as the thread writes it; then moves the world's change tick on, as a server does.
-    /// Checked as a client reads it: rebuilt, it's the world's text whole and, loaded, hashes as
-    /// the state says. Returns its text and tables wrote and kept; `base` becomes the state.
+    /// Writes the state of player 0's client against `base`, like the thread writes it.
+    ///
+    /// The client sees all of `world`, a server's world after a tick. Then the world's change tick
+    /// moves on, like a server's does. The state is checked like a client reads it: rebuilt, it's
+    /// the world's text whole, and loaded, it hashes like the state says. Returns the state's text,
+    /// and the tables it wrote and kept. `base` becomes the state.
     fn next(world: &mut World, base: &mut Option<(u64, Arc<Base>)>) -> (String, [u64; 2]) {
         let wanted = [Wanted {
             client: 0,
@@ -598,9 +631,14 @@ mod tests {
         tables.count()
     }
 
-    /// A state holds the tables that changed since its base (by their marks) or whose rows are
-    /// fewer (the last taken out); the children, as a row joins or leaves or a parent changes; and
-    /// a resource whose text changed: the rest is kept. Rebuilt, it's the world's text whole.
+    /// A state holds what changed since its base, and keeps the rest.
+    ///
+    /// - The tables that changed since its base (by their marks), or whose rows are fewer (the
+    ///   last taken out).
+    /// - The children, as a row joins or leaves or a parent changes.
+    /// - A resource whose text changed.
+    ///
+    /// Rebuilt, the state is the world's text whole.
     #[test]
     fn a_state_holds_what_changed_since_its_base() {
         let mut world = World::seeded(1);
@@ -618,7 +656,7 @@ mod tests {
         assert!(!text.contains("kept"), "{text}");
         assert_eq!(written, [count, 0]);
 
-        // A transform moved, and the count: their table and resource alone.
+        // A transform moved, and the count changed: only their table and resource are written.
         world
             .get_mut::<Transform>(mover)
             .expect("alive")
@@ -629,27 +667,29 @@ mod tests {
         assert_eq!((tables(&text), written), (1, [1, count - 1]), "{text}");
         assert!(text.contains("kept children\n") && text.contains("resource Count 2\n"));
 
-        // The last row taken out, which marks nothing: its table, and the children.
+        // The last row is taken out, which marks nothing: its table and the children are written.
         world.despawn(last).expect("alive");
         let (text, written) = next(&mut world, &mut base);
         assert_eq!((tables(&text), written), (1, [1, count - 1]), "{text}");
         assert!(!text.contains("kept children") && text.contains("kept resource Count\n"));
 
-        // A child given another parent: its table, and the children.
+        // A child is given another parent: its table and the children are written.
         world.set_parent(child, Some(other)).expect("parented");
         let (text, _) = next(&mut world, &mut base);
         assert_eq!(tables(&text), 1, "{text}");
         assert!(!text.contains("kept children"), "{text}");
 
-        // Nothing: all kept.
+        // Nothing changed: all is kept.
         let (text, written) = next(&mut world, &mut base);
         assert_eq!((tables(&text), written), (0, [0, count]), "{text}");
         assert!(text.contains("kept children\n") && text.contains("kept resource Count\n"));
     }
 
-    /// An entity a delete took, which an undo puts back, is named again by the rows that named it
-    /// (`Dead` meanwhile), though nothing reached their columns: their tables are written, and the
-    /// client's world names it as the server's does.
+    /// An entity a delete took and an undo puts back has the rows naming it written.
+    ///
+    /// The rows that named the entity name it again (`Dead` meanwhile), though nothing reached
+    /// their columns. Their tables are written, and the client's world names the entity like the
+    /// server's does.
     #[test]
     fn an_entity_put_back_has_the_rows_naming_it_written() {
         use crate::reflect::tests::Everything;
@@ -665,7 +705,7 @@ mod tests {
         let mut log = Log::default();
         let id = world.id(target).expect("alive");
         (log.apply(&mut world, Operation::Delete { entity: id })).expect("deleted");
-        // Written while it's out, as its count changes too.
+        // The naming row is written while the target is out, because its count changes too.
         world.get_mut::<Everything>(naming).expect("alive").count += 1;
         let (text, _) = next(&mut world, &mut base);
         assert!(text.contains("Some(Dead)"), "{text}");
@@ -674,13 +714,14 @@ mod tests {
         assert!(text.contains(&format!("Some(Entity(\"{id}\"))")), "{text}");
     }
 
-    /// A world a layer puts in the server's world's place, with an earlier change tick, has what
-    /// changes in it written, not kept, though the thread's copy, whose change tick never falls, is
-    /// past it.
+    /// A world put in the server's world's place has what changes in it written, not kept.
+    ///
+    /// A layer puts the world in place, with an earlier change tick. The thread's copy is past that
+    /// change tick, because the copy's change tick never falls.
     #[test]
     fn a_world_put_in_place_has_what_changes_written() {
         let mut states = States::start().expect("started");
-        // As a server's tick ends: the state against `base`, rebuilt whole.
+        // Writes the state against `base` the way a server's tick ends, rebuilt whole.
         let mut state = |world: &mut World, base: Option<(u64, Arc<Base>)>| {
             let wanted = vec![Wanted {
                 client: 0,
@@ -715,8 +756,9 @@ mod tests {
         assert_eq!(next.text, whole(&world));
     }
 
-    /// A state against a base of another world (by serial) or whose view hid other entities keeps
-    /// no table, nor the children.
+    /// A state keeps no table, nor the children, against certain bases.
+    ///
+    /// Those are a base of another world (by serial), or a base whose view hid other entities.
     #[test]
     fn a_state_against_another_world_or_view_keeps_nothing() {
         let mut world = World::seeded(1);
@@ -774,8 +816,10 @@ resource Physics2D bodies
 resource Cells in
 ";
 
-    /// A state rebuilds against its base: each `kept` line replaced by what it names, the rest as
-    /// it is. `kept tables` past the base's tables, or a `kept resource` the base hasn't, fails.
+    /// A state rebuilds against its base.
+    ///
+    /// Each `kept` line is replaced by what it names, and the rest stays as it is. A `kept tables`
+    /// past the base's tables, or a `kept resource` the base hasn't, fails.
     #[test]
     fn a_state_rebuilds_against_its_base() {
         let state = "\
@@ -797,7 +841,7 @@ kept resource Cells
             .replace("Int(2), Int(3)]\nopaque 1 x", "Int(5), Int(3)]")
             .replace("bodies", "moved");
         assert_eq!(whole, expected);
-        // Whole, it's itself.
+        // A whole text rebuilds to itself.
         assert_eq!(rebuild("", BASE).as_deref(), Ok(BASE));
         assert_eq!(rebuild(BASE, BASE).as_deref(), Ok(BASE));
         for bad in [

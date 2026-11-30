@@ -1,5 +1,7 @@
-//! Which log's set each field holds, so an undo or redo refuses to put its values back over
-//! another author's later ones ([`Log`](super::Log)).
+//! Records which log last set each field.
+//!
+//! An undo or redo uses the record to refuse to put its values back over another author's later
+//! ones ([`Log`](super::Log)).
 
 use std::collections::HashMap;
 use std::mem;
@@ -9,8 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::{EntityId, World};
 use crate::reflect::{self, Ident};
 
-/// A new log's identity, unique in the process, which marks the fields its edits set. A log's
-/// copy (a SyncTest's) keeps it, so it marks as the log does.
+/// Returns a new log's identity, unique in the process.
+///
+/// The identity marks the fields the log's edits set. A log's copy (a SyncTest's) keeps the
+/// identity, so the copy marks fields like the log.
 pub(super) fn next_log() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -23,8 +27,9 @@ pub(super) struct Mark {
     pub(super) step: u64,
 }
 
-/// A field an edit sets: the field at `path` of `entity`'s `component`, all of it for an empty
-/// path. A reparent sets its entity's `Parent`.
+/// A field an edit sets: the field at `path` of `entity`'s `component`.
+///
+/// An empty path means all of the component. A reparent sets its entity's `Parent`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Field {
     pub(super) entity: EntityId,
@@ -42,11 +47,15 @@ pub(super) enum Reach<'a> {
     Entities(Vec<EntityId>),
 }
 
-/// The fields logs' edits set, each with the mark of the log whose set it holds, and the steps
-/// the logs took: each edit, amend, undo and redo is one. An entity's marks go once it's gone
-/// for good ([`World::forget_marks`]). A world's resource, so copies and rollback take it with
-/// the world; no hash, snapshot file or recording holds it. Copies share it until one writes, so
-/// a copy each tick (rollback's, a SyncTest's) allocates nothing.
+/// The fields logs' edits set, and the steps the logs took.
+///
+/// - Each field carries the mark of the log that last set it.
+/// - Each edit, amend, undo and redo is one step.
+/// - An entity's marks go once the entity is gone for good ([`World::forget_marks`]).
+/// - It is a world's resource, so copies and rollback take it with the world. No hash, snapshot
+///   file or recording holds it.
+/// - Copies share it until one writes, so a copy each tick (rollback's, a SyncTest's) allocates
+///   nothing.
 #[derive(Clone, Default)]
 pub(super) struct Authored(Arc<Record>);
 
@@ -55,19 +64,19 @@ struct Record {
     steps: u64,
     /// Each entity's marked fields: component, path and mark. Looked up, never iterated.
     fields: HashMap<EntityId, Vec<(Ident, String, Mark)>>,
-    /// The names logs gave, as refusals name them.
+    /// The names logs gave themselves. Refusals use these names.
     names: HashMap<u64, Arc<str>>,
 }
 
 impl World {
-    /// The logs' next step, which orders their edits, amends, undos and redos.
+    /// Returns the logs' next step. Steps order the logs' edits, amends, undos and redos.
     pub(super) fn author_step(&mut self) -> u64 {
         let record = self.record();
         record.steps += 1;
         record.steps
     }
 
-    /// Names log `log` as refusals name it, if it has no name yet.
+    /// Gives log `log` the name refusals use, if it has no name yet.
     pub(super) fn name_log(&mut self, log: u64, name: &Arc<str>) {
         let known = self.resource::<Authored>();
         if known.is_some_and(|authored| authored.0.names.contains_key(&log)) {
@@ -76,7 +85,9 @@ impl World {
         self.record().names.insert(log, name.clone());
     }
 
-    /// Marks `field` as set by `mark`'s log; returns the mark it had, which an undo puts back.
+    /// Marks `field` as set by `mark`'s log.
+    ///
+    /// Returns the mark the field had. An undo puts that mark back.
     pub(super) fn mark(&mut self, field: &Field, mark: Mark) -> Option<Mark> {
         let fields = self.record().fields.entry(field.entity).or_default();
         let had = fields
@@ -110,8 +121,10 @@ impl World {
         }
     }
 
-    /// Drops the marks of entity `id`'s fields once it's gone for good: no entity has its ID and
-    /// no log keeps it for an undo. Allocates only where it had some.
+    /// Drops the marks of entity `id`'s fields once the entity is gone for good.
+    ///
+    /// Gone for good means no entity has the ID and no log keeps the entity for an undo. Allocates
+    /// only where the entity had marks.
     pub(super) fn forget_marks(&mut self, id: EntityId) {
         if self.by_id.contains_key(&id) || self.kept.contains_key(&id) {
             return;
@@ -122,7 +135,7 @@ impl World {
         }
     }
 
-    /// Drops every field's marks, as no log's entries apply to the world any more.
+    /// Drops every field's marks, because no log's entries apply to the world any more.
     pub(super) fn forget_all_marks(&mut self) {
         let authored = self.resource::<Authored>();
         if authored.is_some_and(|authored| !authored.0.fields.is_empty()) {
@@ -130,8 +143,8 @@ impl World {
         }
     }
 
-    /// A field `reach` overlaps that a log other than `log` set after step `since`, if any, and
-    /// its mark.
+    /// Finds a field that `reach` overlaps and a log other than `log` set after step `since`.
+    /// Returns the field and its mark, if any.
     pub(super) fn set_since(&self, log: u64, since: u64, reach: &Reach) -> Option<(Field, Mark)> {
         let record = &self.resource::<Authored>()?.0;
         let find = |entity: EntityId, overlaps: &dyn Fn(&str, &str) -> bool| {
@@ -159,7 +172,7 @@ impl World {
         }
     }
 
-    /// How a refusal names log `log`: as it named itself, else as another author.
+    /// The name a refusal gives log `log`: the log's own name, else "another author".
     pub(super) fn log_name(&self, log: u64) -> &str {
         let authored = self.resource::<Authored>();
         let name = authored.and_then(|authored| authored.0.names.get(&log));
@@ -176,15 +189,16 @@ impl World {
 }
 
 impl Field {
-    /// The field as diagnostics name it: `` `Transform.translation` of 2b7e151628aed2a6 ``.
+    /// The field's name in diagnostics: `` `Transform.translation` of 2b7e151628aed2a6 ``.
     pub(super) fn named(&self) -> String {
         let field = reflect::join(&self.component, &self.path);
         format!("`{field}` of {}", self.entity)
     }
 }
 
-/// Whether one of paths `a` and `b` is the other or within it: `translation` and
-/// `translation.x`, or an empty path (all of a component) and any.
+/// Whether one of paths `a` and `b` equals or contains the other.
+///
+/// `translation` contains `translation.x`. An empty path (all of a component) contains any path.
 fn overlaps(a: &str, b: &str) -> bool {
     let within = |inner: &str, outer: &str| {
         inner

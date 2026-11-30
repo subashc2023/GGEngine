@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-/// The size of the largest type a list holds, in bytes: the most an object of the file takes.
+/// The size in bytes of the largest type a list holds: the most one object of the file takes.
 pub(super) const LARGEST: usize = {
     let sizes = [
         size_of::<Scene>(),
@@ -33,7 +33,7 @@ pub(super) const LARGEST: usize = {
     largest
 };
 
-/// The only field that a file of any glTF version is sure to have of the same type.
+/// The only field sure to have the same type in a file of any glTF version.
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct Versioned {
@@ -187,7 +187,7 @@ pub(super) struct Primitive {
     pub(super) attributes: BTreeMap<String, u32>,
     pub(super) indices: Option<u32>,
     pub(super) material: Option<u32>,
-    /// Triangles if it's `None`.
+    /// `None` means triangles.
     pub(super) mode: Option<u32>,
 }
 
@@ -205,7 +205,7 @@ pub(super) struct Accessor {
 }
 
 impl Accessor {
-    /// What its elements are, such as "of VEC3s of component type 5126", for errors.
+    /// Describes its elements for errors, such as "of VEC3s of component type 5126".
     pub(super) fn describe(&self) -> String {
         let normalized = if self.normalized { ", normalized" } else { "" };
         format!(

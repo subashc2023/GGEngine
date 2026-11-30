@@ -1,9 +1,13 @@
-//! The SyncTest (`--sync-test`) runs each tick again on a copy of the world taken as the tick
-//! started, with the commands the layers' ticks applied, then checks the copy against the world.
-//! Rollback needs that: it reruns ticks from a snapshot. A tick that depends on more than the
-//! world, its commands and what its layer set up (layer state kept between ticks, something a
-//! world copy doesn't hold) is named where the two part. The stack runs it at each tick, replayed
-//! ticks included. A tick's logs repeat on the second run.
+//! The SyncTest (`--sync-test`) runs each tick again on a copy of the world, then checks the copy
+//! against the world.
+//!
+//! The copy is taken as the tick started, and the rerun applies the commands the layers' ticks
+//! applied. Rollback needs ticks to rerun like that, because it reruns ticks from a snapshot.
+//!
+//! A tick may depend on more than the world, its commands and what its layer set up: layer state
+//! kept between ticks, something a world copy doesn't hold. Such a tick is named where the copy and
+//! the world part. The stack runs the SyncTest at each tick, replayed ticks included. A tick's logs
+//! repeat on the second run.
 
 use gg_core::{Error, Result};
 
@@ -15,12 +19,12 @@ use crate::{Tick, World};
 /// What a SyncTest keeps of a tick between its run and its rerun.
 #[derive(Default)]
 pub(crate) struct SyncTest {
-    /// The world as the tick started, in the previous copy's memory; the tick reruns on it.
+    /// The world as the tick started, in the previous copy's memory. The tick reruns on it.
     world: World,
     /// The commands each layer's tick applied, as values, with the layer's index from the bottom.
     commands: Vec<(usize, Value)>,
-    /// The first applied command its queue wouldn't queue again (one holding something opaque).
-    /// It stops the rerun.
+    /// The first applied command that its queue wouldn't queue again, such as one holding
+    /// something opaque. It stops the rerun.
     refused: Option<Error>,
     /// How many reruns left the copy as the world.
     matched: u64,
@@ -32,9 +36,10 @@ impl SyncTest {
         self.commands.clear();
     }
 
-    /// Keeps the commands `queue` (layer `layer` from the bottom, type `name`) holds as its tick
-    /// is about to apply them in `world`. The first its [`check`](Commands::check) rejects stops
-    /// the rerun ([`refused`](Self::refused)).
+    /// Keeps the commands that `queue` holds as its tick is about to apply them in `world`.
+    ///
+    /// `queue` is layer `layer` from the bottom, of type `name`. The first command that its
+    /// [`check`](Commands::check) rejects stops the rerun ([`refused`](Self::refused)).
     pub(crate) fn queued(&mut self, layer: usize, name: &str, queue: &dyn Commands, world: &World) {
         for i in 0..queue.len() {
             let value = queue.value(i);
@@ -53,8 +58,8 @@ impl SyncTest {
         }
     }
 
-    /// Fails with `sync_test.bad_command`, naming layer, command and why, if
-    /// [`queued`](Self::queued) met a command its queue wouldn't requeue.
+    /// Fails with `sync_test.bad_command` if [`queued`](Self::queued) met a command that its queue
+    /// wouldn't requeue. The error names the layer, the command and why.
     pub(crate) fn refused(&mut self) -> Result<()> {
         self.refused.take().map_or(Ok(()), Err)
     }
@@ -77,10 +82,11 @@ impl SyncTest {
         &mut self.world
     }
 
-    /// Checks by hash that `tick`, rerun on the copy, left it as it left `world`.
+    /// Checks by hash that `tick`, rerun on the copy, left the copy as it left `world`.
     ///
-    /// Fails with `sync_test.diverged` if not, naming the first differing entity and field
-    /// ([`World::difference`]) with each value, or saying their layouts part if they hold the same.
+    /// Fails with `sync_test.diverged` if not. The error names the first differing entity and
+    /// field ([`World::difference`]) with each value. If the two hold the same, it says their
+    /// layouts part.
     pub(crate) fn compare(&mut self, tick: Tick, world: &World) -> Result<()> {
         if world.hash() == self.world.hash() {
             self.matched += 1;
@@ -126,8 +132,8 @@ mod tests {
     #[derive(Reflect)]
     struct Push(Entity, f32);
 
-    /// Applies its pushes each tick, playing its sound on each entity pushed; depends on the world
-    /// and its commands alone.
+    /// Applies its pushes each tick, playing its sound on each entity pushed. It depends only on
+    /// the world and its commands.
     struct Pusher {
         pushes: Vec<Push>,
         sound: Sound,
@@ -154,7 +160,7 @@ mod tests {
         ticks: u32,
     }
 
-    /// Counts ticks in itself and writes the count into the world, so a rerun counts on from the
+    /// Counts ticks in itself and writes the count into the world. So a rerun counts on from the
     /// first run's count.
     #[derive(Default)]
     struct Counter {
@@ -188,9 +194,11 @@ mod tests {
         }
     }
 
-    /// Each tick reruns on a copy taken as it started, with its applied commands. The world takes
-    /// them once, keeps its serial and plays the tick's sounds; the copy keeps its requeued
-    /// sounds, which nothing plays. The run ends saying the copy matched the world.
+    /// Each tick reruns on a copy taken as it started, with its applied commands.
+    ///
+    /// The world takes the commands once, keeps its serial and plays the tick's sounds. The copy
+    /// keeps its requeued sounds, and nothing plays them. The run ends saying the copy matched the
+    /// world.
     #[test]
     fn each_tick_runs_again_on_a_copy_which_it_leaves_as_it_left_the_world() {
         let scratch = Scratch::new("sync-test-sounds");
@@ -236,9 +244,11 @@ mod tests {
         assert!(codes.contains(&"sync_test.matched".to_owned()), "{codes:?}");
     }
 
-    /// A layer keeping state between ticks, which the rerun finds as the first run left it, parts
-    /// the copy from the world: the rerun fails naming the first differing entity, field and both
-    /// values. In a run, that ends the run with the error, and the SyncTest too.
+    /// A layer keeping state between ticks parts the copy from the world.
+    ///
+    /// The rerun finds the layer's state as the first run left it. The rerun fails naming the first
+    /// differing entity, field and both values. In a run, that ends the run with the error, and
+    /// ends the SyncTest too.
     #[test]
     fn a_layer_keeping_state_between_ticks_parts_the_copy_from_the_world_at_its_field() {
         let mut cx = Context::seeded(0);
@@ -279,8 +289,10 @@ mod tests {
         );
     }
 
-    /// A command its queue wouldn't requeue (one holding something opaque) stops the rerun: it
-    /// applies to the world, and the rerun fails naming layer, command and why.
+    /// A command that its queue wouldn't requeue, such as one holding something opaque, stops the
+    /// rerun.
+    ///
+    /// The command applies to the world, and the rerun fails naming the layer, the command and why.
     #[test]
     fn a_command_its_queue_wouldnt_queue_again_keeps_the_tick_from_running_again() {
         let mut cx = Context::seeded(0);

@@ -1,5 +1,6 @@
-//! The editor of the project it's started in, as [`game`] describes, or else of the one its [`hub`]
-//! picks. It takes the flags every app shares, and [`RELEASE_GAME`].
+//! The editor of the project it starts in, or else of the project its [`hub`] picks.
+//!
+//! [`game`] describes the editor. It takes the flags every app shares, and [`RELEASE_GAME`].
 
 mod assets;
 mod camera;
@@ -20,7 +21,7 @@ use std::process::{Command, ExitCode};
 
 use gg_engine::App;
 
-/// The editor's own flag, as [`USAGE`] says. It changes only the game's build.
+/// The editor's own flag, described in [`USAGE`]. It changes only the game's build.
 const RELEASE_GAME: &str = "--release-game";
 
 /// What `--help` adds, after the flags every app shares.
@@ -41,15 +42,17 @@ fn main() -> ExitCode {
     status
 }
 
-/// Whether `args`, after the program's name, give [`RELEASE_GAME`], and the rest, in order, for the
-/// engine.
+/// Returns whether `args` give [`RELEASE_GAME`], and the other arguments, in order, for the engine.
+/// `args` start after the program's name.
 fn own_flags(args: impl IntoIterator<Item = OsString>) -> (bool, Vec<OsString>) {
     let (own, rest): (Vec<_>, Vec<_>) = args.into_iter().partition(|arg| arg == RELEASE_GAME);
     (!own.is_empty(), rest)
 }
 
-/// The editor of the project it's started in, if any. Its hub finds projects in the engine's
-/// workspace: where it runs, or where its executable is.
+/// The editor of the project it's started in, if any.
+///
+/// Its hub finds projects in the engine's workspace. The workspace is where the editor runs, or
+/// where its executable is.
 fn app(release_game: bool) -> App {
     let dir = std::env::current_dir().ok();
     let exe = std::env::current_exe().ok();
@@ -64,9 +67,11 @@ fn engine() -> &'static Path {
     (editor.ancestors().nth(2)).expect("the editor is at apps/editor in the engine")
 }
 
-/// Cargo running the [`engine`]'s gg by its manifest, in `dir`, whose cargo config and toolchain
-/// apply; gg's arguments follow. It is `cargo gg`, which no alias gives in a game's own workspace.
-/// Cargo is `CARGO`'s, which cargo sets for what it runs, else the `PATH`'s.
+/// A cargo command that runs the [`engine`]'s gg by its manifest, in `dir`.
+///
+/// `dir`'s cargo config and toolchain apply. gg's arguments follow. The command is `cargo gg`,
+/// which no alias gives in a game's own workspace. The cargo is the one `CARGO` names, else the
+/// one on the `PATH`. Cargo sets `CARGO` for what it runs.
 fn gg(dir: &Path) -> Command {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
@@ -112,8 +117,10 @@ mod tests {
         assert_eq!(gg.get_current_dir(), Some(dir.as_path()));
     }
 
-    /// A view offset from the window's top left, at [`SCALE`] pixels a point. The editor's starting
-    /// camera shows 10 units tall, the origin at its middle (500, 350), a unit 60 pixels across.
+    /// A view offset from the window's top left, at [`SCALE`] pixels per point.
+    ///
+    /// The editor's starting camera shows 10 units of height. The origin is at the view's middle
+    /// (500, 350), and a unit is 60 pixels across.
     pub(crate) const VIEW: Viewport = Viewport {
         origin: [100, 50],
         size: [800, 600],
@@ -134,8 +141,10 @@ mod tests {
         }
     }
 
-    /// A probe's answer at pixel `at` of an 800 by 600 view: a material's light as shown, of entity
-    /// Crate, with depth but no distance, as an orthographic view's.
+    /// A probe's answer at pixel `at` of an 800 by 600 view.
+    ///
+    /// It holds a material's light as shown, on entity Crate. It has depth but no distance, like an
+    /// orthographic view's answer.
     pub(crate) fn probe(at: [f64; 2]) -> gg_api::probe::Probe {
         gg_api::probe::Probe {
             at,

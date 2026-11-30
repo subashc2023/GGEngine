@@ -1,5 +1,7 @@
-//! A UI's `.ui` file, a tree of nodes in RON, which [`read`] reads and checks. Each refusal has a
-//! stable code and says where in the text it is. The format is [the module's](super).
+//! A UI's `.ui` file, a tree of nodes in RON, which [`read`] reads and checks.
+//!
+//! Each refusal has a stable code and says where in the text it is. The format is
+//! [the module's](super).
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -16,18 +18,22 @@ use super::{Document, Kind, Look, Named, Node, Size, Widget};
 use crate::Align;
 use crate::package::Files;
 
-/// A UI file's most bytes: it's read whole.
+/// A UI file's most bytes, because it's read whole.
 const MOST: u64 = 16 << 20;
 
 /// A node name's most bytes.
 const MOST_NAME: usize = 64;
 
-/// A UI's most nodes. A few bytes a node would otherwise take gigabytes as it's read and copied
-/// per UI, or make a row of fills long to share out.
+/// A UI's most nodes.
+///
+/// Without it, a file of a few bytes a node could take gigabytes as it's read and copied per UI.
+/// It could also make a row of fills long to share out.
 const MOST_NODES: usize = 10_000;
 
 /// The most canvas units a size, margin, padding, gap, radius, slice width or text size may be,
-/// and a fill's share. Far past any view's, so sums of thousands stay finite.
+/// and the most a fill's share may be.
+///
+/// It is far past any view's size, so sums of thousands stay finite.
 const MOST_UNITS: f32 = 1e6;
 
 /// A drop-down's most options, and a text field's most characters.
@@ -67,7 +73,7 @@ const fn look(color: [f32; 4], text: [f32; 4]) -> Look {
 /// Reads UI `name`'s file at `path` from `files` (the disk or the package) and [`parse`]s it.
 ///
 /// Fails with `engine.bad_ui` if the file can't be read, isn't a regular file, is over 16 MiB or
-/// isn't UTF-8; and as `parse` does. Every message names the UI and its file.
+/// isn't UTF-8. Also fails like `parse`. Every message names the UI and its file.
 pub(crate) fn read(name: &str, path: &Path, files: &Files) -> Result<Document> {
     let _zone = gg_core::zone!();
     let error = |why: String| {
@@ -87,8 +93,10 @@ pub(crate) fn read(name: &str, path: &Path, files: &Files) -> Result<Document> {
     })
 }
 
-/// State of a parse, which serde's derives can't carry: names taken, and the code of a node
-/// check's refusal (serde carries only its message). A parse stays on one thread.
+/// State of a parse that serde's derives can't carry.
+///
+/// It holds the names taken, and the code of a node check's refusal, because serde carries only
+/// the refusal's message. A parse stays on one thread.
 #[derive(Default)]
 struct Parsing {
     names: HashSet<Arc<str>>,
@@ -103,14 +111,15 @@ thread_local! {
 /// The UI `text` holds, in RON ([the format](super)).
 ///
 /// Fails at the line and column of the refusal with:
+///
 /// - `ui.syntax`: text that isn't RON of a UI, such as an unknown or mistyped field.
 /// - `ui.bad_name`: a name that isn't 1 to 64 ASCII letters, digits, `_` and `-`.
 /// - `ui.duplicate_name`: a name another node has.
 /// - `ui.bad_field`: a field its kind doesn't take (a text's children), an image without its
-///   texture or a drop-down without its options.
-/// - `ui.unnamed_button`: a button without a name, which its presses are told by.
-/// - `ui.unnamed_widget`: a slider, toggle, drop-down or text field without one, which its
-///   changes are told by.
+///   texture, or a drop-down without its options.
+/// - `ui.unnamed_button`: a button without a name. Its presses are told by its name.
+/// - `ui.unnamed_widget`: a slider, toggle, drop-down or text field without a name. Its changes
+///   are told by its name.
 /// - `ui.bad_value`, at the number: a size, margin, padding, gap, radius, slice width, text size,
 ///   fill share or slider step outside 0 to [`MOST_UNITS`]; a slider bound or value outside
 ///   -[`MOST_UNITS`] to it; a text size or fill share of 0; a slice over half a texture; a
@@ -153,7 +162,7 @@ pub(crate) fn parse(text: &str) -> Result<Document> {
     Ok(Document { nodes, focus })
 }
 
-/// Names asset `name`, by ID or path; it loads after the parse.
+/// Names asset `name`, by ID or path. The asset loads after the parse.
 fn named<T>(name: String) -> Option<Named<T>> {
     Some(Named {
         name: name.into(),
@@ -203,7 +212,7 @@ enum RawNode {
     List(Fields),
 }
 
-/// Every field a node may have; [`Kind::takes`] says which kinds take which.
+/// Every field a node may have. [`Kind::takes`] says which kinds take which.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Fields {
@@ -264,7 +273,9 @@ enum RawSize {
     Fill(Units),
 }
 
-/// Canvas units or a fill's share, 0 to [`MOST_UNITS`], checked as read so a refusal says where.
+/// Canvas units or a fill's share, 0 to [`MOST_UNITS`].
+///
+/// It is checked as read, so a refusal says where.
 #[derive(Clone, Copy)]
 struct Units(f32);
 
@@ -282,8 +293,9 @@ impl<'de> Deserialize<'de> for Units {
     }
 }
 
-/// A slider's bound or value, -[`MOST_UNITS`] to [`MOST_UNITS`], checked as read so a refusal says
-/// where.
+/// A slider's bound or value, -[`MOST_UNITS`] to [`MOST_UNITS`].
+///
+/// It is checked as read, so a refusal says where.
 #[derive(Clone, Copy)]
 struct Number(f32);
 
@@ -318,8 +330,10 @@ impl From<Side> for Align {
     }
 }
 
-/// A node's name, checked as read so a refusal says where: 1 to [`MOST_NAME`] ASCII letters,
-/// digits, `_` and `-` (plain for code and tools to write), unique within its UI.
+/// A node's name, checked as read so a refusal says where.
+///
+/// A name is 1 to [`MOST_NAME`] ASCII letters, digits, `_` and `-`, plain for code and tools to
+/// write. It is unique within its UI.
 struct NodeName(Arc<str>);
 
 impl<'de> Deserialize<'de> for NodeName {
@@ -415,8 +429,9 @@ impl Kind {
     }
 }
 
-/// The node of `kind` that `fields` give, with its children and defaults; or the code and message
-/// of its refusal, as [`parse`] says.
+/// The node of `kind` that `fields` give, with its children and defaults.
+///
+/// On a refusal, it returns the refusal's code and message, as [`parse`] says.
 fn build(kind: Kind, fields: Fields) -> std::result::Result<Built, (&'static str, String)> {
     let Fields {
         name,
@@ -499,7 +514,7 @@ fn build(kind: Kind, fields: Fields) -> std::result::Result<Built, (&'static str
     if kind == Kind::Image && texture.is_none() {
         return Err(("ui.bad_field", format!("{called} names no `texture`")));
     }
-    // A slider is as wide as a menu's buttons, as tall as its thumb.
+    // A slider is as wide as a menu's buttons and as tall as its thumb.
     let fit = match kind {
         Kind::Slider => [RawSize::Fixed(Units(400.0)), RawSize::Fixed(Units(48.0))],
         _ => [RawSize::Fit; 2],
@@ -563,7 +578,7 @@ fn build(kind: Kind, fields: Fields) -> std::result::Result<Built, (&'static str
     };
     let align = align.map_or(
         match kind {
-            // Text from the left; a list's children from the top.
+            // Text aligns from the left, and a list's children from the top.
             Kind::Toggle | Kind::Dropdown | Kind::Field => [Align::Start, Align::Center],
             Kind::List => [Align::Center, Align::Start],
             _ => [Align::Center; 2],
@@ -660,7 +675,7 @@ fn widget_looks(
     Ok(built)
 }
 
-/// The one look, of `color` and `texture`, of a node that's no button or widget.
+/// The one look, of `color` and `texture`, of a node that's neither a button nor a widget.
 fn plain_looks(
     called: &str,
     kind: Kind,
@@ -708,7 +723,7 @@ fn slider(
     })
 }
 
-/// A drop-down of `options`, `choice` chosen, `color` behind them when open.
+/// A drop-down of `options` with `choice` chosen, and `color` behind them when open.
 fn dropdown(
     called: &str,
     options: Option<Vec<String>>,

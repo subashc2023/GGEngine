@@ -13,8 +13,8 @@ fn dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// A context with the game's start scene loaded, its roots, and the layer, as the game's `load`
-/// makes them.
+/// A context with the game's start scene loaded, the scene's roots, and the layer.
+/// The game's `load` makes them this way.
 fn loaded() -> (Context, Game, Vec<Entity>) {
     let mut cx = Context::seeded(1).root(dir());
     let mut game = Game::new();
@@ -24,7 +24,7 @@ fn loaded() -> (Context, Game, Vec<Entity>) {
     (cx, game, roots)
 }
 
-/// Runs `ticks` ticks of the layer's.
+/// Runs `ticks` of the layer's ticks.
 fn run(cx: &mut Context, game: &mut Game, ticks: u64) {
     for number in 0..ticks {
         game.tick(cx.world_mut(), Tick { number });
@@ -49,8 +49,8 @@ fn the_scene_loads_and_saves_as_it_is() {
     assert_eq!(saved, text);
 }
 
-/// A dodge rolls the player along its walk at `roll_speed`, and another before `roll_cooldown` is
-/// up does nothing; once it's up, one rolls again.
+/// A dodge rolls the player along its walk at `roll_speed`.
+/// Another dodge before `roll_cooldown` is up does nothing. Once it's up, a dodge rolls again.
 #[test]
 fn a_dodge_rolls_and_waits_out_its_cooldown() {
     let (mut cx, mut game, _) = loaded();
@@ -74,7 +74,7 @@ fn a_dodge_rolls_and_waits_out_its_cooldown() {
         .expect("one")
         .velocity;
     assert!((velocity.x - rolling.roll_speed).abs() < 1e-4, "{velocity}");
-    // Past the roll, inside the cooldown: a dodge is dropped, not kept for later.
+    // Past the roll but inside the cooldown, a dodge is dropped, not kept for later.
     let ticks = |seconds: f32| (seconds / Tick::DT.as_secs_f32()).ceil() as u64;
     run(&mut cx, &mut game, ticks(rolling.roll_time));
     apply(cx.world_mut(), &Command::Dodge);
@@ -139,7 +139,7 @@ fn a_shot_removes_the_target_it_hits() {
     run(&mut cx, &mut game, 2);
     apply(cx.world_mut(), &Command::Fire);
     assert_eq!(targets(cx.world()), 5);
-    // Aimed at the red target, from where the camera is as the rig turns toward it.
+    // Aim at the red target from where the camera is, as the rig turns toward it.
     let (aimed, at) = {
         let world = cx.world();
         let (entity, at, _) = (world.query::<(Entity, &Transform, &Target)>())

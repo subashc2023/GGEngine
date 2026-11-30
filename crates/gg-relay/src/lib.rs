@@ -1,11 +1,13 @@
-//! The relay a session's runs meet through when routers keep them apart
-//! ([Networking](../../../ARCHITECTURE.md#networking)): both ends of its protocol, and the relay
-//! ([`serve`], [`run`]).
+//! The relay that a session's runs meet through when routers keep them apart.
+//!
+//! This crate holds both ends of the relay's protocol, and the relay itself ([`serve`], [`run`]).
+//! See [Networking](../../../ARCHITECTURE.md#networking).
 //!
 //! A relay pairs a host with each joiner that comes for its [`Room`]. It carries each pair's bytes
-//! and datagrams both ways, reading none: the runs seal them under keys of their own.
+//! and datagrams both ways. It reads none of them, because the runs seal them under keys of their
+//! own.
 //!
-//! Its lines, each ending `\n`, at most [`MAX_LINE`] bytes:
+//! The protocol's lines each end in `\n` and hold at most [`MAX_LINE`] bytes:
 //!
 //! ```text
 //! gg-relay 1 host <room>      a host or server registers its room (32 hex digits); answered
@@ -19,18 +21,20 @@
 //!                               bytes follow; the token (64 hex digits) binds this end's socket
 //! ```
 //!
-//! Its datagrams, on the same port over UDP:
+//! The protocol's datagrams go over UDP, on the same port:
 //!
 //! ```text
 //! gg-relay bind <token>       an end's socket, binding it to the token's end of a pair
 //! gg-relay bound <address>    the relay's answer: the bind's source address, as routers map it
 //! ```
 //!
-//! Any other datagram from a bound socket goes to the other end's. One starting `gg-relay ` is the
-//! relay's own, never forwarded; no sealed packet starts so, as its first byte is 0x80 or more.
+//! Any other datagram from a bound socket goes to the other end's socket. A datagram starting
+//! `gg-relay ` is the relay's own and is never forwarded. No sealed packet starts that way, because
+//! its first byte is 0x80 or more.
 //!
 //! A relay holds each end of a pair to its [`Limits`]' rates. It refuses a connection past the most
-//! it holds, in all or from one address, answering `refused <why>` before its first line comes.
+//! it holds, in all or from one address. It answers that connection `refused <why>` before the
+//! connection's first line comes.
 //!
 //! Both ends read lines a byte at a time, so that no byte after `paired` is lost in a buffer.
 
@@ -50,7 +54,7 @@ pub use relay::{Relay, serve};
 /// What logs call a pair's ends, by side.
 const ENDS: [&str; 2] = ["joiner", "host"];
 
-/// The version each connection's first line names; any change to the lines or datagrams bumps it.
+/// The version each connection's first line names. Any change to the lines or datagrams bumps it.
 const VERSION: &str = "gg-relay 1";
 
 /// What a relay's datagrams start with, and their two kinds.
@@ -58,18 +62,19 @@ const DATAGRAM: &[u8] = b"gg-relay ";
 const BIND: &[u8] = b"gg-relay bind ";
 const BOUND: &[u8] = b"gg-relay bound ";
 
-/// The most bytes a line may have, its `\n` included; the reader drops the connection past it.
+/// The most bytes a line may have, its `\n` included. The reader drops a connection past it.
 pub const MAX_LINE: usize = 256;
 
-/// How long a first line may take to reach a relay, and its answer to come back; a joiner's answer,
-/// [`TAKE`] more, as it waits for its host.
+/// How long a first line may take to reach a relay, and its answer to come back.
+///
+/// A joiner's answer may take [`TAKE`] more, because the joiner waits for its host.
 const ANSWER: Duration = Duration::from_secs(5);
 
 /// How long a relay waits for a host to take a joiner.
 const TAKE: Duration = Duration::from_secs(5);
 
-/// How long each side of a host's connection goes quiet before it says `k`, and unheard before it
-/// drops the other.
+/// How long each side of a host's connection stays quiet before it says `k`, and how long it hears
+/// nothing before it drops the other side.
 const KEEP: Duration = Duration::from_secs(1);
 const SILENT: Duration = Duration::from_secs(10);
 
@@ -77,7 +82,7 @@ const SILENT: Duration = Duration::from_secs(10);
 /// each second.
 const IDLE: Duration = Duration::from_secs(30);
 
-/// The most bytes a datagram may have, a path's MTU, past which the relay drops it.
+/// The most bytes a datagram may have: a path's MTU. The relay drops a longer datagram.
 const MAX_DATAGRAM: usize = 1500;
 
 /// A relay's defaults: where it listens, and the most connections, in all and from one address.
@@ -85,21 +90,24 @@ const LISTEN: &str = "0.0.0.0:7800";
 const MOST: usize = 4096;
 const PER_ADDRESS: usize = 16;
 
-/// What a relay holds and forwards at most, as `gg-relay`'s flags set them. The default sits well
-/// above what a game's session sends, so that only what isn't one meets it.
+/// The most a relay holds and forwards, as `gg-relay`'s flags set them.
+///
+/// The default sits well above what a game's session sends, so only traffic that isn't a game's
+/// session meets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Connections at once, past which it refuses them (`full`).
+    /// The most connections at once. The relay refuses more (`full`).
     pub most: usize,
-    /// Connections at once from one address, past which it refuses them; an IPv6 /64 is one
-    /// address. A session takes three: its host's room and the pair's two ends. A server takes one,
-    /// and two for each client.
+    /// The most connections at once from one address. The relay refuses more.
+    ///
+    /// An IPv6 /64 counts as one address. A session takes three: its host's room and the pair's
+    /// two ends. A server takes one, plus two for each client.
     pub per_address: usize,
-    /// Each end's bytes on its connection, past which the relay reads it more slowly. TCP holds
-    /// the sender meanwhile, so none are lost.
+    /// Each end's bytes on its connection. Past this rate, the relay reads the connection more
+    /// slowly. TCP holds the sender meanwhile, so no bytes are lost.
     pub stream: Rate,
-    /// Each end's datagrams, and their bytes, past which it drops them as a lossy link would;
-    /// sessions send them again.
+    /// Each end's datagrams, and their bytes. Past these rates, the relay drops datagrams like a
+    /// lossy link would. Sessions send them again.
     pub datagrams: Rate,
     pub datagram_bytes: Rate,
 }
@@ -113,9 +121,12 @@ pub struct Rate {
 }
 
 impl Default for Limits {
-    /// Four times the most datagrams a second, and three times their bytes, of a 3D session of two
-    /// skinned characters and a ball, a server's to each client. The stream's burst passes a
-    /// joiner's world at once; its rate is 30 times a session's stream after.
+    /// Limits sized from a 3D session of two skinned characters and a ball.
+    ///
+    /// - Datagrams: four times the most a second that session sends, a server's to each client.
+    /// - Datagram bytes: three times those datagrams' bytes.
+    /// - The stream's burst passes a joiner's world at once. Its rate is 30 times a session's
+    ///   stream after that.
     fn default() -> Self {
         Self {
             most: MOST,
@@ -136,8 +147,10 @@ impl Default for Limits {
     }
 }
 
-/// A session's room at a relay: 16 bytes, as 32 hex digits. Runs derive it from the session's code,
-/// so that only they find it; the relay and the path see it, but can't find the code from it.
+/// A session's room at a relay: 16 bytes, as 32 hex digits.
+///
+/// Runs derive it from the session's code, so that only they find it. The relay and the path see
+/// the room, but can't find the code from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Room(pub [u8; 16]);
 
@@ -164,12 +177,14 @@ impl FromStr for Room {
     }
 }
 
-/// A relay's secret that binds a socket to an end of a pair: 256 bits from the OS's secure
-/// generator, compared in constant time, and shown by `Debug` as none of it.
+/// A relay's secret that binds a socket to an end of a pair.
+///
+/// It's 256 bits from the OS's secure generator, compared in constant time. `Debug` shows none of
+/// it.
 #[derive(Clone, Copy, Eq)]
 pub struct Token([u8; 32]);
 
-/// A relay's secret, as a [`Token`] is, by which a host's new connection takes a joiner.
+/// A relay's secret, like a [`Token`]. A host's new connection takes a joiner by it.
 #[derive(Clone, Copy, Eq)]
 pub struct Ticket([u8; 32]);
 
@@ -177,7 +192,8 @@ pub struct Ticket([u8; 32]);
 macro_rules! secret {
     ($type:ident) => {
         impl $type {
-            /// A new one from the OS's secure generator. Fails if the OS gives no random numbers.
+            /// Makes a new one from the OS's secure generator. Fails if the OS gives no random
+            /// numbers.
             fn random() -> io::Result<Self> {
                 let mut bytes = [0; 32];
                 getrandom::fill(&mut bytes).map_err(|error| {
@@ -191,7 +207,7 @@ macro_rules! secret {
             }
         }
 
-        // By its bytes, as equality compares them.
+        // Hashes the bytes, because equality compares them.
         impl std::hash::Hash for $type {
             fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
                 self.0.hash(state);
@@ -228,7 +244,7 @@ fn write_hex(bytes: &[u8], f: &mut impl fmt::Write) -> fmt::Result {
     bytes.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
 }
 
-/// The `N` bytes `text` holds as hex of either case; `None` unless it's exactly that.
+/// Reads the `N` bytes `text` holds as hex of either case. `None` unless `text` is exactly that.
 fn read_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     if text.len() != 2 * N || !text.is_ascii() {
         return None;
@@ -244,7 +260,7 @@ fn read_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
 /// A host's or server's hold on its room at a relay.
 pub struct Hosting {
     stream: TcpStream,
-    /// A line partly read, as a read's timeout may cut one off.
+    /// A line partly read, because a read's timeout may cut a line off.
     partial: Vec<u8>,
     /// When something last came from the relay, and when this end last said `k`.
     heard: Instant,
@@ -254,8 +270,8 @@ pub struct Hosting {
 impl Hosting {
     /// Registers `room` at the relay at `relay`.
     ///
-    /// Fails with `ConnectionRefused`, saying why, if the relay refuses, as for a room held; or as
-    /// connecting, writing or reading the answer within 5 s does.
+    /// Fails with `ConnectionRefused`, saying why, if the relay refuses, such as for a room that's
+    /// held. Also fails if connecting, writing or reading the answer within 5 s fails.
     pub fn start(relay: SocketAddr, room: Room) -> io::Result<Self> {
         let mut stream = open(relay)?;
         write_line(&mut stream, &format!("{VERSION} host {room}"))?;
@@ -273,11 +289,12 @@ impl Hosting {
         }
     }
 
-    /// Waits up to a second for the next joiner or client, returning its ticket for [`take`], or
-    /// `None` so that the caller can stop between calls. Says `k` each second.
+    /// Waits up to a second for the next joiner or client, and returns its ticket for [`take`].
     ///
-    /// Fails once the relay, which says `k` each second, is silent for 10 s, closes, or sends an
-    /// unknown line; or as a write does.
+    /// Otherwise returns `None`, so that the caller can stop between calls. Says `k` each second.
+    ///
+    /// Fails once the relay is silent for 10 s, closes, or sends an unknown line. The relay says
+    /// `k` each second. Also fails if a write fails.
     pub fn joiner(&mut self) -> io::Result<Option<Ticket>> {
         let now = Instant::now();
         if now.saturating_duration_since(self.said) >= KEEP {
@@ -311,18 +328,21 @@ pub enum Joined {
     Unhosted,
 }
 
-/// An end of a pair at a relay: the connection, whose next bytes are the other end's, and the
-/// token for [`bind`].
+/// An end of a pair at a relay: the connection and the token for [`bind`].
+///
+/// The connection's next bytes are the other end's.
 pub struct Paired {
     pub stream: TcpStream,
     pub token: Token,
 }
 
-/// Comes for `room` at the relay at `relay`, as a joiner or a client, waiting the relay's 5 s for
-/// the host to take it.
+/// Comes for `room` at the relay at `relay`, as a joiner or a client.
 ///
-/// Fails with `ConnectionRefused`, saying why, if the relay refuses, as when the host doesn't take
-/// it or the relay is full; or as connecting, writing or reading the answer within 10 s does.
+/// It waits the relay's 5 s for the host to take it.
+///
+/// Fails with `ConnectionRefused`, saying why, if the relay refuses, such as when the host doesn't
+/// take it or the relay is full. Also fails if connecting, writing or reading the answer within
+/// 10 s fails.
 pub fn join(relay: SocketAddr, room: Room) -> io::Result<Joined> {
     let mut stream = open(relay)?;
     write_line(&mut stream, &format!("{VERSION} join {room}"))?;
@@ -333,11 +353,12 @@ pub fn join(relay: SocketAddr, room: Room) -> io::Result<Joined> {
     paired(stream, &line).map(Joined::Paired)
 }
 
-/// Takes the joiner or client that `ticket`, from [`Hosting::joiner`], names, on a new connection
-/// to the relay at `relay`.
+/// Takes the joiner or client that `ticket` names, on a new connection to the relay at `relay`.
 ///
-/// Fails with `ConnectionRefused`, saying why, if the relay refuses, as once the joiner has gone;
-/// or as connecting, writing or reading the answer within 5 s does.
+/// `ticket` comes from [`Hosting::joiner`].
+///
+/// Fails with `ConnectionRefused`, saying why, if the relay refuses, such as once the joiner has
+/// gone. Also fails if connecting, writing or reading the answer within 5 s fails.
 pub fn take(relay: SocketAddr, ticket: &Ticket) -> io::Result<Paired> {
     let mut stream = open(relay)?;
     write_line(&mut stream, &format!("{VERSION} take {ticket}"))?;
@@ -345,7 +366,7 @@ pub fn take(relay: SocketAddr, ticket: &Ticket) -> io::Result<Paired> {
     paired(stream, &line)
 }
 
-/// The end of a pair that the answer `line` on `stream` makes, its timeouts cleared.
+/// Makes the end of a pair from the answer `line` on `stream`, and clears the stream's timeouts.
 fn paired(stream: TcpStream, line: &str) -> io::Result<Paired> {
     let Some(token) = line.strip_prefix("paired ") else {
         return Err(refused(line));
@@ -356,16 +377,20 @@ fn paired(stream: TcpStream, line: &str) -> io::Result<Paired> {
     Ok(Paired { stream, token })
 }
 
-/// Writes into `datagram` a bind of its sender to the end of a pair `token` names. A link's socket
-/// sends it until [`bound`] reads an answer, and again now and then, as routers' mappings change.
+/// Writes into `datagram` a bind of its sender to the end of a pair that `token` names.
+///
+/// A link's socket sends the bind until [`bound`] reads an answer. It sends the bind again now and
+/// then, because routers' mappings change.
 pub fn bind(token: &Token, datagram: &mut Vec<u8>) {
     datagram.clear();
     datagram.extend_from_slice(BIND);
     datagram.extend_from_slice(token.to_string().as_bytes());
 }
 
-/// The address a relay's answer to a bind says it came from: the socket's, as routers map it.
-/// `None` if `datagram` isn't one.
+/// Reads the address that a relay's answer to a bind says the bind came from.
+///
+/// That's the socket's address, as routers map it. Returns `None` if `datagram` isn't such an
+/// answer.
 pub fn bound(datagram: &[u8]) -> Option<SocketAddr> {
     std::str::from_utf8(datagram.strip_prefix(BOUND)?)
         .ok()?
@@ -386,7 +411,7 @@ fn write_line(stream: &mut TcpStream, line: &str) -> io::Result<()> {
     stream.write_all(format!("{line}\n").as_bytes())
 }
 
-/// Reads a line within `within`, as [`read_line`] does, failing with `TimedOut` if none comes.
+/// Reads a line within `within`, like [`read_line`]. Fails with `TimedOut` if no line comes.
 fn answer(stream: &mut TcpStream, within: Duration) -> io::Result<String> {
     read_line(stream, &mut Vec::new(), Instant::now() + within)?.ok_or_else(|| {
         let why = format!("no line came within {} s", within.as_secs());
@@ -394,11 +419,13 @@ fn answer(stream: &mut TcpStream, within: Duration) -> io::Result<String> {
     })
 }
 
-/// Reads a line, without its break, onto `partial`, a byte at a time so that nothing past it is
-/// read. `None` once `deadline` passes, `partial` keeping what came.
+/// Reads a line, without its break, onto `partial`.
 ///
-/// Fails with `UnexpectedEof` once the connection closes, and `InvalidData` at a line of
-/// [`MAX_LINE`] bytes or more, or one that isn't UTF-8.
+/// It reads a byte at a time, so that nothing past the line is read. Returns `None` once `deadline`
+/// passes, and `partial` keeps what came.
+///
+/// Fails with `UnexpectedEof` once the connection closes. Fails with `InvalidData` at a line of
+/// [`MAX_LINE`] bytes or more, or at a line that isn't UTF-8.
 fn read_line(
     stream: &mut TcpStream,
     partial: &mut Vec<u8>,
@@ -437,7 +464,8 @@ fn read_line(
     }
 }
 
-/// The error for an answer `line` not asked for: the relay's refusal, with why, or an unknown line.
+/// The error for an unexpected answer `line`: the relay's refusal with its reason, or an unknown
+/// line.
 fn refused(line: &str) -> io::Error {
     match line.strip_prefix("refused ") {
         Some(why) => io::Error::new(
@@ -503,12 +531,14 @@ Exits 1 if it can't listen, and 2 on bad arguments.
 struct Options {
     listen: String,
     limits: Limits,
-    /// The JSON log's folder; `None` for `logs` beside the executable.
+    /// The JSON log's folder. `None` means `logs` beside the executable.
     logs: Option<PathBuf>,
 }
 
-/// Runs a relay as the `gg-relay` executable does, by `args`, those after its name. It logs to the
-/// console and a JSON log, and relays until the process ends.
+/// Runs a relay like the `gg-relay` executable does, by `args`.
+///
+/// `args` are the arguments after the executable's name. It logs to the console and a JSON log,
+/// and relays until the process ends.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let program = std::env::current_exe()
         .ok()
@@ -548,7 +578,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     }
 }
 
-/// Parses [`run`]'s arguments; `None` for `--help`.
+/// Parses [`run`]'s arguments. Returns `None` for `--help`.
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, String> {
     let mut options = Options {
         listen: LISTEN.to_owned(),

@@ -1,7 +1,8 @@
-//! `gg mcp`: the tool API served to MCP agents over stdio, as JSON-RPC 2.0 lines. Each tool is an
-//! API method, or `gg`'s `sessions`, and answers JSON text, a capture its PNG too if inlined. Each
-//! call connects afresh, so a restarted `gg run` is reached. Edits are authored as the client
-//! `initialize` names, else `mcp`.
+//! `gg mcp`: serves the tool API to MCP agents over stdio, as JSON-RPC 2.0 lines.
+//!
+//! Each tool is an API method, or `gg`'s `sessions`. Each tool answers JSON text, and a capture
+//! also answers its PNG if inlined. Each call connects afresh, so a restarted `gg run` is reached.
+//! Edits are authored as the client that `initialize` names, else as `mcp`.
 
 use std::fs;
 use std::io::{self, BufRead, Write as _};
@@ -14,8 +15,10 @@ use serde_json::{Map, Value, json};
 use crate::game::{self, Pick};
 use crate::{probe, runs};
 
-/// The MCP versions served, latest first: the client's if listed, else the latest. All agree on
-/// the three methods served; not 2025-03-26, whose servers take batches.
+/// The MCP versions served, latest first.
+///
+/// The server answers with the client's version if listed, else the latest. All three versions
+/// agree on the three methods served. 2025-03-26 isn't served, because its servers take batches.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 
 /// The last events `logs` gives without `from`.
@@ -116,7 +119,7 @@ pub(crate) fn serve(mut pick: Pick) -> Result<(), Failure> {
     Ok(())
 }
 
-/// None for a notification or a response.
+/// Answers `line`, or returns `None` for a notification or a response.
 fn answer(pick: &mut Pick, line: &str) -> Option<Value> {
     let message: Value = match serde_json::from_str(line) {
         Ok(message) => message,
@@ -129,12 +132,12 @@ fn answer(pick: &mut Pick, line: &str) -> Option<Value> {
         }
     };
     let Some(method) = message.get("method").and_then(Value::as_str) else {
-        // We make no requests, so a result or error is a stray response; else not a message.
+        // We make no requests, so a result or error is a stray response. Else it's not a message.
         let response = message.get("result").is_some() || message.get("error").is_some();
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         return (!response).then(|| rpc_error(id, -32600, "not a JSON-RPC request"));
     };
-    // No ID, as `notifications/initialized`: a notification, unanswered.
+    // No ID, as in `notifications/initialized`, means a notification, which gets no answer.
     let id = message.get("id")?.clone();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     let result = match method {
@@ -1034,7 +1037,7 @@ fn tools() -> Value {
     TOOLS.iter().map(tool).collect()
 }
 
-/// An entity, as the tool API takes one.
+/// The schema of an entity, in the form the tool API takes.
 fn entity() -> Value {
     json!({"type": "string",
            "description": "An entity's ID, 16 hex digits, or else the `Name` of the one entity \
@@ -1085,7 +1088,6 @@ fn numbers(count: usize, description: &str) -> Value {
     })
 }
 
-/// An object of one key, as gg-api writes an enum's variant with a value.
 /// Each gamepad button as `input` names it.
 const PAD_BUTTONS: [&str; 17] = [
     "south",
@@ -1117,6 +1119,7 @@ fn pad() -> Value {
     })
 }
 
+/// The schema of an object with one key. gg-api writes an enum's variant with a value that way.
 fn variant(name: &str, value: Value) -> Value {
     json!({
         "type": "object",
@@ -1146,7 +1149,7 @@ fn viewpoint() -> Value {
     })
 }
 
-/// Built from the API, so the list can't fall behind it.
+/// The passes' names, built from the API so the list can't fall behind it.
 fn passes() -> Vec<Value> {
     (gg_api::Pass::ALL.iter())
         .map(|pass| serde_json::to_value(pass).expect("a pass's name"))
@@ -1309,9 +1312,9 @@ fn input() -> Value {
     })
 }
 
-/// A tool's error is a result with `isError` set, as MCP has it.
+/// A tool's error is a result with `isError` set, as MCP specifies.
 ///
-/// Fails, as a protocol error, for an unknown tool or arguments that aren't an object.
+/// Fails with a protocol error for an unknown tool, or for arguments that aren't an object.
 fn call_tool(pick: &Pick, params: &Value) -> Result<Value, String> {
     let name = params
         .get("name")
@@ -1349,7 +1352,7 @@ enum Ran {
     Image(String, Vec<Vec<u8>>),
 }
 
-/// Fails with `gg.args` for an unknown tool, and as the call it makes fails.
+/// Fails with `gg.args` for an unknown tool. Otherwise fails like the call it makes.
 fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran, Failure> {
     let call = |method: &str, params: Value| {
         game::call(pick, method, params).map(|result| Ran::Json(result.get().to_owned()))
@@ -1365,7 +1368,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         | "entity" | "get" | "apply" | "save_prefab" | "undo" | "redo" | "edits" | "assets"
         | "debug" | "overlays" => call(name, Value::Object(arguments)),
         "look" | "frames" => {
-            // A name that isn't a variant's is an image's, as in `capture`.
+            // A name that isn't a variant's names an image, like in `capture`.
             if let Some(show) = arguments.get_mut("show")
                 && !show.is_null()
             {
@@ -1377,7 +1380,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             arguments.entry("path").or_insert_with(|| json!(""));
             let play = arguments.remove("play");
             let mut params = json!({"operations": [{"set": arguments}]});
-            // Left out unless true, as an older game's API refuses it.
+            // `play` is left out unless true, because an older game's API refuses it.
             if let Some(play @ Value::Bool(true)) = play {
                 params["play"] = play;
             }
@@ -1472,7 +1475,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                 }),
             };
             let params = match (number("from")?, number("run")?) {
-                // A cursor numbers one run's events; a restart starts again.
+                // A cursor numbers one run's events, and a restart starts the numbers again.
                 (Some(_), None) => {
                     let message = "takes `from` with the `run` of the answer it came from";
                     return Err(Failure::new("gg.args", message));
@@ -1502,8 +1505,10 @@ fn shows_of(given: &[Value]) -> Result<Vec<Value>, Failure> {
     given.iter().map(game::shown).collect()
 }
 
-/// The answers, naming each PNG's path so an agent's context needn't hold every capture: an array
-/// if `listed`, else the one's; with `inline`, each PNG too, in order.
+/// The answers, naming each PNG's path so an agent's context needn't hold every capture.
+///
+/// The answer is an array if `listed`, else the one capture's answer. With `inline`, each PNG
+/// follows too, in order.
 ///
 /// Fails with `gg.io` if a PNG it inlines can't be read.
 fn captured_as(taken: &[Box<RawValue>], listed: bool, inline: bool) -> Result<Ran, Failure> {
@@ -1610,8 +1615,8 @@ mod tests {
         assert_eq!(pngs, want);
     }
 
-    /// `capture`'s and `look`'s `show` take a name or an image's (spaces allowed); `capture`'s
-    /// also an array.
+    /// `capture`'s and `look`'s `show` take a name or an image's (spaces allowed). `capture`'s
+    /// `show` also takes an array.
     #[test]
     fn show_is_listed_for_capture_and_look_and_read_as_the_apis_shown() {
         use gg_api::Shown;
@@ -1732,7 +1737,7 @@ mod tests {
         assert_eq!(broken["error"]["code"], -32700);
     }
 
-    /// `save_prefab` is `save-prefab`.
+    /// Each tool is a command with help, with `-` for `_`: `save_prefab` is `save-prefab`.
     #[test]
     fn each_tool_is_a_command_with_help() {
         for tool in tools().as_array().expect("tools") {
@@ -1835,7 +1840,7 @@ mod tests {
         assert_eq!(fields["items"]["type"], "string");
         let events = &input["properties"]["events"];
         assert_eq!(events["type"], "array");
-        // A choice's kind: an object's one key, or a string's values.
+        // A choice's kind is an object's one key, or a string's values.
         let choices = events["items"]["anyOf"].as_array().expect("choices");
         let mut named: Vec<&str> = (choices.iter())
             .flat_map(|choice| match choice["enum"].as_array() {
@@ -1844,7 +1849,7 @@ mod tests {
             })
             .map(|name| name.as_str().expect("a kind"))
             .collect();
-        // One event of each kind; the match stays exhaustive as kinds are added.
+        // One event of each kind. The match stays exhaustive as kinds are added.
         let each = [
             InputEvent::Key {
                 key: "KeyW".to_owned(),
@@ -1920,8 +1925,8 @@ mod tests {
         }
     }
 
-    /// A tool failing before a game is reached answers `isError`; an unknown tool is a protocol
-    /// error.
+    /// A tool that fails before a game is reached answers `isError`. An unknown tool is a
+    /// protocol error.
     #[test]
     fn a_tool_that_fails_answers_an_error_result() {
         for arguments in [

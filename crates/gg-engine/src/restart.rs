@@ -1,13 +1,15 @@
 //! Restarts in place, for a patch whose types are laid out unlike the code the run runs
-//! ([`gg_api::Patch::restart`]). Between frames, the main loop ends the layers and drops all the
-//! run held with that code, applies the patch, builds the app again with the patch's code
-//! ([`App::hot`]), and restores the snapshot the tool API wrote. The process, its window and the
-//! API's connections stay. ARCHITECTURE.md's Hot reload keeps the world says why.
+//! ([`gg_api::Patch::restart`]).
+//!
+//! Between frames, the main loop ends the layers and drops all the run held with that code. It
+//! applies the patch, builds the app again with the patch's code ([`App::hot`]), and restores the
+//! snapshot the tool API wrote. The process, its window and the API's connections stay.
+//! ARCHITECTURE.md's Hot reload keeps the world says why.
 //!
 //! The rule it keeps is subsecond's: no value laid out by the code the run ran reaches the
-//! patch's. A type keeps its `TypeId` as its fields change, so nothing else would catch a breach.
-//! Hence the order: what the layers and the context hold drops before the patch applies, and the
-//! world crosses as the snapshot's text.
+//! patch's code. A type keeps its `TypeId` as its fields change, so nothing else would catch a
+//! breach. Hence the order: what the layers and the context hold drops before the patch applies,
+//! and the world crosses as the snapshot's text.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -32,7 +34,7 @@ pub(crate) struct Restart {
     pub(crate) table: JumpTable,
     /// The snapshot, written with the code the run ran.
     pub(crate) snapshot: PathBuf,
-    /// When the snapshot started, which the restored run's load (`engine.loaded`) is timed from.
+    /// When the snapshot started. The restored run's load (`engine.loaded`) is timed from it.
     pub(crate) started: Instant,
     pub(crate) snapshot_ms: u64,
 }
@@ -62,11 +64,13 @@ impl Stages {
 }
 
 impl Restart {
-    /// Ends the layers, top down, then drops them and all `cx` holds, with the code the run ran:
-    /// the world, cells, meshes, sound, UIs, loads under way, authors' logs and tools. `cx` is left
-    /// empty, for the restored run's context to replace. The main loop drops egui's state and the
-    /// renderer too. A lockstep peer's session stays, with its link, but for its world copies
-    /// ([`Stack::drop_layers`]); the restored layers learn of it again as they load.
+    /// Ends the layers, top down, then drops them and all `cx` holds, with the code the run ran.
+    ///
+    /// `cx` holds the world, cells, meshes, sound, UIs, loads under way, authors' logs and tools.
+    /// `cx` is left empty, for the restored run's context to replace. The main loop drops egui's
+    /// state and the renderer too. A lockstep peer's session stays, with its link, except its world
+    /// copies ([`Stack::drop_layers`]). The restored layers learn of the session again as they
+    /// load.
     pub(crate) fn tear_down(stack: &mut Stack, cx: &mut Context) {
         let _zone = gg_core::zone!();
         stack.tearing_down(cx);
@@ -75,11 +79,13 @@ impl Restart {
         *cx = Context::new(None);
     }
 
-    /// Applies the patch after `ticks` ticks, then builds the app again with its code and takes
-    /// its layers into `app` ([`App::take_layers`]). Returns the snapshot to restore, read, with
-    /// what each stage took, `teardown_ms` the teardown's.
+    /// Applies the patch after `ticks` ticks, then builds the app again with the patch's code.
+    ///
+    /// It takes the new app's layers into `app` ([`App::take_layers`]). Returns the snapshot to
+    /// restore, read, with what each stage took. `teardown_ms` is what the teardown took.
     ///
     /// Fails with `api.restart_failed`, the layers gone, if:
+    ///
     /// - the patch can't apply ([`patch::apply`]);
     /// - the app's function panics, or the app it builds differs ([`App::take_layers`]);
     /// - the snapshot can't be read.
@@ -93,8 +99,8 @@ impl Restart {
         let hot = app
             .hot
             .expect("a run restarts in place only if its app names its function");
-        // A function pointer: subsecond looks it up by the executable's own address of it, which
-        // every patch maps. gg-core's panic hook logs a panic.
+        // `hot` is a function pointer. subsecond looks it up by the executable's own address of
+        // it, which every patch maps. gg-core's panic hook logs a panic.
         let built = panic::catch_unwind(AssertUnwindSafe(|| HotFn::current(hot).call(())))
             .map_err(|_| {
                 let message = "the function that builds the app panicked, with the patch's code";
@@ -128,10 +134,11 @@ pub(crate) struct Restored {
     pub(crate) stages: Stages,
 }
 
-/// Ends the process after a restart in place failed with its layers gone, as nothing is left to
-/// run: logs `error`, as `api.restart_failed`, answers the `patch` with it, waiting for the answer
-/// to be written, and drops the API, which removes the session file. `gg run` then restarts the
-/// game from the snapshot.
+/// Ends the process after a restart in place failed with its layers gone.
+///
+/// Nothing is left to run. It logs `error` as `api.restart_failed` and answers the `patch` with it,
+/// waiting for the answer to be written. Then it drops the API, which removes the session file.
+/// `gg run` then restarts the game from the snapshot.
 pub(crate) fn fail(api: &mut Option<Api>, error: Error, ticks: u64) -> ! {
     let error = if error.code() == "api.restart_failed" {
         error

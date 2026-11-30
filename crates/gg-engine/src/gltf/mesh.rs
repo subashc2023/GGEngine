@@ -19,39 +19,47 @@ pub struct Primitive {
     /// The mesh's name or index, then the primitive's index: "Cesium_Milk_Truck/2".
     pub(crate) name: String,
     pub positions: Vec<[f32; 3]>,
-    /// As many as the positions: (0, 0) where the material samples no texture.
+    /// As many as the positions. (0, 0) where the material samples no texture.
     pub uvs: Vec<[f32; 2]>,
-    /// As many as the positions, linear RGBA: white without COLOR_0, alpha 1 for a VEC3.
+    /// As many as the positions, linear RGBA. White without COLOR_0, and alpha 1 for a VEC3.
     pub colors: Vec<[f32; 4]>,
-    /// As many as the positions, unit vectors: its NORMALs. Without them, each triangle's own
-    /// with its corners apart from its neighbors' (glTF's flat drawing); +Z (unread) for an unlit
-    /// material.
+    /// Its NORMALs: as many as the positions, unit vectors.
+    ///
+    /// Without NORMALs, each triangle gets its own, with its corners apart from its neighbors'
+    /// (glTF's flat drawing). An unlit material gets +Z, unread.
     pub normals: Vec<[f32; 3]>,
-    /// As many as the positions: its TANGENTs, W the bitangent's sign. Without them, for a lit
-    /// material with a normal map, MikkTSpace's (as glTF says), vertices apart where their
-    /// corners' tangents differ; otherwise (1, 0, 0, 1), unread.
+    /// Its TANGENTs: as many as the positions, W the bitangent's sign.
+    ///
+    /// Without TANGENTs, a lit material with a normal map gets MikkTSpace's, as glTF says.
+    /// Vertices are split where their corners' tangents differ. Otherwise each is (1, 0, 0, 1),
+    /// unread.
     pub tangents: Vec<[f32; 4]>,
-    /// With JOINTS_0 and WEIGHTS_0, as many as the positions: each vertex's four joints, of the
-    /// skin that moves it. Empty otherwise.
+    /// Each vertex's four joints, of the skin that moves it.
+    ///
+    /// As many as the positions with JOINTS_0 and WEIGHTS_0. Empty otherwise.
     pub joints: Vec<[u16; 4]>,
-    /// As many as `joints`: how much each moves its vertex.
+    /// How much each joint moves its vertex. As many as `joints`.
     pub weights: Vec<[f32; 4]>,
-    /// For a skinned node's primitive, the box (least, most corner) its vertices reach as the
-    /// skins' joints move them through the model's clips, with room to spare. Its mesh packs
-    /// within it and views cull by it.
+    /// For a skinned node's primitive, the box (least, most corner) its vertices reach.
+    ///
+    /// The box covers the skins' joints moving the vertices through the model's clips, with room
+    /// to spare. Its mesh packs within it and views cull by it.
     pub reach: Option<[Vec3; 2]>,
-    /// Three for each triangle; 0..count where the primitive has none.
+    /// Three for each triangle. 0..count where the primitive has none.
     pub indices: Vec<u32>,
-    /// Its mesh as the cooker made it: triangles optimized, with levels of detail and meshlets,
-    /// vertices packed. A run from a package reads it instead of the then-empty vertices and
-    /// indices above. None as read from glTF; a run packs it when it adds the primitive.
+    /// Its mesh as the cooker made it: triangles optimized, with levels of detail and meshlets.
+    ///
+    /// Its vertices are packed. A run from a package reads it instead of the vertices and indices
+    /// above, which are then empty. None as read from glTF. A run packs it when it adds the
+    /// primitive.
     pub mesh: Option<ModelMesh>,
     pub(crate) material: Material,
 }
 
 impl Primitive {
-    /// Whether its material blends: its triangles cover each other in draw order, which the cooker
-    /// keeps.
+    /// Whether its material blends.
+    ///
+    /// Its triangles cover each other in draw order, and the cooker keeps that order.
     pub fn blends(&self) -> bool {
         matches!(self.material.alpha, AlphaMode::Blend)
     }
@@ -77,16 +85,17 @@ impl Primitive {
         }
     }
 
-    /// Gives each triangle corners of its own, facing as it does (front counterclockwise): glTF's
-    /// flat drawing without normals. A triangle of no area faces +Z, covering nothing that shows.
-    /// Its tangents go; it has none before it has normals.
+    /// Gives each triangle corners of its own, facing like the triangle (front counterclockwise).
+    ///
+    /// This is glTF's flat drawing without normals. A triangle of no area faces +Z, covering
+    /// nothing that shows. Its tangents are dropped. It has none before it has normals.
     ///
     /// Fails, changing nothing, if `memory` lacks room for the new vertices beside the old.
     fn make_flat(&mut self, memory: &mut Memory) -> Result<()> {
         fn corners<T: Copy>(indices: &[u32], values: &[T]) -> Vec<T> {
             indices.iter().map(|&i| values[i as usize]).collect()
         }
-        // A vertex a corner, less its tangent, plus its index.
+        // One vertex per corner, less its tangent, plus its index.
         let corner = VERTEX - size_of::<[f32; 4]>() + size_of::<u32>() + self.skin_bytes();
         memory.hold(self.indices.len() * corner)?;
         let before = self.held();
@@ -116,24 +125,26 @@ impl Primitive {
         Ok(())
     }
 
-    /// Gives it MikkTSpace's tangents from its positions, normals and texture coordinates, as
-    /// glTF says for a normal-mapped primitive without them: a tangent per triangle corner, each
-    /// vertex split per distinct tangent of its corners, in the order the corners first reach
-    /// them. A corner MikkTSpace gives none (only in a triangle of no area) takes +X.
+    /// Gives it MikkTSpace's tangents from its positions, normals and texture coordinates.
+    ///
+    /// glTF says to do this for a normal-mapped primitive without tangents. Each triangle corner
+    /// gets a tangent. Each vertex is split per distinct tangent of its corners, in the order the
+    /// corners first reach them. A corner MikkTSpace gives none takes +X. That happens only in a
+    /// triangle of no area.
     ///
     /// Fails, changing nothing, if `memory` lacks room for the tangents and split vertices beside
     /// the old.
     fn make_tangents(&mut self, memory: &mut Memory) -> Result<()> {
         let count = self.indices.len();
         // Each corner's tangent from MikkTSpace and index, and its vertex and tangent if split
-        // (at most one a corner).
+        // (at most one per corner).
         let made = count * (size_of::<[f32; 4]>() + size_of::<u32>() + PLACED);
         memory.hold(made)?;
         let mut corners = Corners {
             primitive: self,
             tangents: vec![[1.0, 0.0, 0.0, 1.0]; count],
         };
-        // Its error has no values: it never fails.
+        // Its error type has no values, so it never fails.
         let _ = bevy_mikktspace::generate_tangents::<_, Libm>(&mut corners);
         let Corners { tangents, .. } = corners;
         let mut placed: BTreeMap<(u32, [u32; 4]), u32> = BTreeMap::new();
@@ -175,7 +186,7 @@ impl Primitive {
         }
         let before = self.held();
         *self = welded;
-        // Frees the old vertices and indices, MikkTSpace's tangents and the placed vertices; the
+        // Frees the old vertices and indices, MikkTSpace's tangents and the placed vertices. The
         // new indices stay.
         memory.release(before + made - count * size_of::<u32>());
         Ok(())
@@ -186,8 +197,10 @@ impl Primitive {
 const VERTEX: usize = size_of::<[f32; 3]>() * 2 + size_of::<[f32; 2]>() + size_of::<[f32; 4]>() * 2;
 
 /// The most bytes an entry of the `BTreeMap` placing [`Primitive::make_tangents`]' vertices takes,
-/// with its share of the nodes. std's nodes hold 5 to 11 entries (the root fewer) beside a header
-/// and an internal node's edges: at most about 2.5 times the entry, once a node's worth is held.
+/// with its share of the nodes.
+///
+/// std's nodes hold 5 to 11 entries (the root fewer), beside a header and an internal node's
+/// edges. That is at most about 2.5 times the entry, once a node's worth is held.
 const PLACED: usize = 3 * size_of::<((u32, [u32; 4]), u32)>();
 
 /// A primitive's triangles as MikkTSpace reads them, and the tangent it gives each corner.
@@ -226,15 +239,16 @@ impl Geometry<Libm> for Corners<'_> {
     fn set_tangent(&mut self, tangent: Option<TangentSpace>, face: usize, corner: usize) {
         if let Some(tangent) = tangent {
             // MikkTSpace's bitangent runs with V, down glTF's images, but normal maps' green runs
-            // up them: W flips, as three.js' `negateSign` and Blender's flipped V do.
+            // up them. So W flips, like three.js' `negateSign` and Blender's flipped V.
             let [x, y, z, w] = tangent.tangent_encoded();
             self.tangents[face * 3 + corner] = [x, y, z, -w];
         }
     }
 }
 
-/// MikkTSpace's square roots and arccosines, from libm like the engine's, so a model's tangents
-/// are the same on every platform, from its files or cooked.
+/// MikkTSpace's square roots and arccosines, from libm like the engine's.
+///
+/// libm makes a model's tangents the same on every platform, from its files or cooked.
 struct Libm;
 
 impl Ops for Libm {
@@ -268,8 +282,9 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         Ok(primitives)
     }
 
-    /// Reads primitive `index` of `mesh` (`mesh_index`): `None` without positions, which glTF
-    /// says not to draw.
+    /// Reads primitive `index` of `mesh` (`mesh_index`).
+    ///
+    /// Gives `None` without positions, because glTF says not to draw such a primitive.
     fn primitive(
         &mut self,
         mesh_index: u32,
@@ -307,7 +322,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             Some(material) => self.material(material)?,
             None => (Material::default(), None),
         };
-        // Own copies, counted before they're made: primitives sharing accessors or a mesh's name
+        // Own copies, counted before they're made. Primitives sharing accessors or a mesh's name
         // each have their own.
         self.attribute(&what, "POSITION", position, &[3], false)?;
         let positions = self.copied(position)?;
@@ -380,8 +395,8 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             }
             None => None,
         };
-        // Tangents not all finite (a tool can leave them where a triangle's texture coordinates
-        // have no area) are ignored: the primitive is drawn as without them.
+        // Tangents not all finite are ignored, and the primitive is drawn as without them. A tool
+        // can leave such tangents where a triangle's texture coordinates have no area.
         let tangents = match primitive.attributes.get("TANGENT") {
             Some(&accessor) => {
                 let (_, finite) = self.floats(&what, "TANGENT", accessor, &[4], false)?;
@@ -443,8 +458,8 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             mesh: None,
             material,
         };
-        // Tangents without normals are ignored (glTF): the primitive is drawn flat. An unlit
-        // material reads neither, so its vertices stay welded.
+        // Tangents without normals are ignored, per glTF, and the primitive is drawn flat. An
+        // unlit material reads neither, so its vertices stay welded.
         let tangents = match normals {
             Some(normals) => {
                 read.normals = normals;

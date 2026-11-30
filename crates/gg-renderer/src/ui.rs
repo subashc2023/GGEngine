@@ -27,8 +27,9 @@ pub struct Ui<'a> {
     pub pixels_per_point: f32,
 }
 
-/// The game's view, for the main window's UI to draw where it paints a [`ViewCallback`]: its pass,
-/// its image's index this frame, and its size.
+/// The game's view, for the main window's UI to draw where the UI paints a [`ViewCallback`].
+///
+/// It holds the view's pass, its image's index this frame, and its size.
 pub(crate) struct View<'a> {
     pub(crate) pass: &'a ViewPass,
     pub(crate) image: u32,
@@ -49,7 +50,7 @@ pub(crate) struct UiPass {
     /// One per target format.
     pipelines: Vec<(Format, Pipeline)>,
     textures: HashMap<TextureId, (Texture, Sampler)>,
-    /// Texture changes not yet applied, in order: egui sends each once.
+    /// Texture changes not yet applied, in order. egui sends each change once.
     to_set: Vec<(TextureId, ImageDelta)>,
     /// Textures to free once the changes before them are drawn.
     to_free: Vec<TextureId>,
@@ -124,8 +125,8 @@ impl UiPass {
                 }
                 // A whole image replaces the texture, whose size may change with it.
                 None => {
-                    // One that makes none still removes the old one, so what samples it draws
-                    // nothing.
+                    // An image that makes no texture still removes the old texture, so what
+                    // samples it draws nothing.
                     if !makes_texture(id, image.size, image.pixels.len()) {
                         self.textures.remove(&id);
                         continue;
@@ -135,10 +136,11 @@ impl UiPass {
                         &self.device,
                         size[0],
                         size[1],
-                        // egui's colors are sRGB-encoded; the shader decodes them after
+                        // egui's colors are sRGB-encoded. The shader decodes them after
                         // multiplying, as egui expects.
                         TextureFormat::Rgba8Unorm,
-                        // No mip levels: it's drawn at its size, and patches couldn't update them.
+                        // No mip levels: the texture is drawn at its size, and patches couldn't
+                        // update them.
                         false,
                         &name,
                     )?;
@@ -155,8 +157,10 @@ impl UiPass {
         Ok(())
     }
 
-    /// Draws egui's meshes at `ppp` physical pixels per point. `view` is given for the main
-    /// window's UI alone, while it has an area, where the UI paints a [`ViewCallback`].
+    /// Draws egui's meshes at `ppp` physical pixels per point.
+    ///
+    /// `view` is given only for the main window's UI, while it has an area. The view is drawn where
+    /// the UI paints a [`ViewCallback`].
     ///
     /// # Panics
     ///
@@ -203,7 +207,7 @@ impl UiPass {
                     if let Some(view) = &view
                         && callback.callback.is::<ViewCallback>()
                     {
-                        // From the callback's top left, rounded as the engine rounds the view's
+                        // From the callback's top left, rounded like the engine rounds the view's
                         // rect to size its image.
                         let viewport = Viewport {
                             size: view.size,
@@ -255,14 +259,16 @@ struct Push {
     vertices: u64,
     /// In points.
     screen_size: [f32; 2],
-    /// In the bindless set, as is `sampler`.
+    /// In the bindless set, like `sampler`.
     texture: u32,
     sampler: u32,
 }
 
-/// Whether a whole image of `size` pixels holding `pixels` makes egui's texture `id`. Not if:
+/// Whether a whole image of `size` pixels holding `pixels` makes egui's texture `id`.
 ///
-/// - it has no pixels, so shows nothing;
+/// It doesn't if:
+///
+/// - it has no pixels, so it shows nothing;
 /// - a side is past [`MAX_TEXTURE_SIZE`] (egui checks only in debug builds);
 /// - its pixels don't fill it, as a hand-built `ColorImage` can.
 ///
@@ -282,7 +288,7 @@ fn makes_texture(id: TextureId, size: [usize; 2], pixels: usize) -> bool {
         }
         return false;
     }
-    // Sides of at most `MAX_TEXTURE_SIZE`, whose product fits.
+    // Sides of at most `MAX_TEXTURE_SIZE` have a product that fits.
     if pixels != size[0] * size[1] {
         warn!(
             code = "renderer.bad_texture",
@@ -296,15 +302,16 @@ fn makes_texture(id: TextureId, size: [usize; 2], pixels: usize) -> bool {
     true
 }
 
-/// Whether `image`, a patch at `pos`, patches egui's texture `id` of `texture` pixels. Not if it
-/// reaches past the texture or its pixels don't fill it: egui checks only in debug builds, and this
-/// warns.
+/// Whether `image`, a patch at `pos`, patches egui's texture `id` of `texture` pixels.
+///
+/// It doesn't if it reaches past the texture or its pixels don't fill it. egui checks this only in
+/// debug builds, and this function warns.
 fn patches_texture(id: TextureId, pos: [usize; 2], image: &ColorImage, texture: [u32; 2]) -> bool {
     let size = image.size;
     let within = |axis: usize| {
         (pos[axis].checked_add(size[axis])).is_some_and(|end| end <= texture[axis] as usize)
     };
-    // A patch within its texture has sides of at most `MAX_TEXTURE_SIZE`, whose product fits.
+    // A patch within its texture has sides of at most `MAX_TEXTURE_SIZE`, so their product fits.
     let problem = if !within(0) || !within(1) {
         format!("reaches past its {}x{} pixels", texture[0], texture[1])
     } else if image.pixels.len() != size[0] * size[1] {
@@ -322,9 +329,10 @@ fn patches_texture(id: TextureId, pos: [usize; 2], image: &ColorImage, texture: 
     false
 }
 
-/// The sampler for egui's texture options. The engine's samplers filter alike both ways, so egui's
-/// minification filter (its presets match it) goes unused. So does its mipmap filter: its textures
-/// have no mipmaps.
+/// The sampler for egui's texture options.
+///
+/// The engine's samplers filter alike both ways, so egui's minification filter (its presets match
+/// it) goes unused. Its mipmap filter goes unused too, because its textures have no mipmaps.
 fn sampler(magnification: TextureFilter, wrap: TextureWrapMode) -> Sampler {
     use TextureFilter::{Linear, Nearest};
     use TextureWrapMode::{ClampToEdge, MirroredRepeat, Repeat};
@@ -343,8 +351,10 @@ mod tests {
     use super::*;
 
     /// An image without pixels, with a side past the largest texture, or whose pixels don't fill
-    /// it, makes no texture: egui passes these on in release builds, and `gg-gpu` would panic the
-    /// render thread. Every size between that its pixels fill does.
+    /// it, makes no texture.
+    ///
+    /// egui passes these on in release builds, and `gg-gpu` would panic the render thread. Every
+    /// size between that its pixels fill makes a texture.
     #[test]
     fn an_image_of_no_pixels_or_too_many_or_not_filled_by_its_pixels_makes_no_texture() {
         let id = TextureId::Managed(1);
@@ -367,9 +377,11 @@ mod tests {
         }
     }
 
-    /// A patch past its texture, or whose pixels don't fill it, patches nothing: egui passes these
-    /// on in release builds, and `gg-gpu`'s write would panic the render thread. Every patch inside
-    /// that its pixels fill does, including an empty one on the edge.
+    /// A patch past its texture, or whose pixels don't fill it, patches nothing.
+    ///
+    /// egui passes these on in release builds, and `gg-gpu`'s write would panic the render thread.
+    /// Every patch inside that its pixels fill patches the texture, including an empty one on the
+    /// edge.
     #[test]
     fn a_patch_past_its_texture_or_not_filled_by_its_pixels_patches_nothing() {
         let id = TextureId::Managed(1);

@@ -56,8 +56,8 @@ fn a_mesh_is_whole_triangles_of_its_own_vertices() {
     assert_eq!(add(&[2, 1, 0]).ok(), Some(2));
 }
 
-/// A mesh's sphere is its levels' at once, through replacements; one without a finite sphere, or
-/// removed, has none.
+/// A mesh's sphere is its levels' sphere at once, through replacements. A mesh without a finite
+/// sphere, or removed, has none.
 #[test]
 fn a_mesh_s_sphere_is_the_one_its_levels_hold() {
     let mut meshes = Meshes::default();
@@ -123,8 +123,8 @@ fn a_mesh_replaced_keeps_its_handle_and_the_place_of_triangles_waiting() {
     assert_eq!(waiting(&meshes), [(1, true, vec![2, 1, 0])]);
 }
 
-/// A removal, by handle or index, follows the changes before it, once however often; its handle
-/// isn't reused, and its replacement is checked, then dropped.
+/// A removal, by handle or index, follows the changes before it, and counts once however often it's
+/// asked. Its handle isn't reused, and its replacement is checked, then dropped.
 #[test]
 fn a_mesh_removed_stays_removed_in_order() {
     let mut meshes = Meshes::default();
@@ -159,9 +159,11 @@ fn another_meshes_mesh_cant_be_removed() {
     Meshes::default().remove(Mesh::<Vec2>::new(5));
 }
 
-/// An asset waits when its bytes, however large, would take usage past the budget while something
-/// else copies; with nothing copying, the oldest waiting goes ahead alone, so nothing waits forever
-/// on a GPU already past budget.
+/// An asset waits when its bytes, at any size, would take usage past the budget while something
+/// else copies.
+///
+/// With nothing copying, the oldest waiting asset goes ahead alone. So nothing waits forever on a
+/// GPU already past budget.
 #[test]
 fn an_asset_past_the_budget_waits_unless_nothing_else_is_copying() {
     assert!(!exceeds(10, 100, 90));
@@ -186,7 +188,7 @@ fn a_frame_copies_nothing_once_the_transfer_queue_falls_behind() {
     assert_eq!(budget_behind(7, 1 << 20), 0);
 }
 
-/// Buffers or an image that don't fit GPU memory leave their asset waiting, warned once; any other
+/// Buffers or an image that don't fit GPU memory leave their asset waiting, warned once. Any other
 /// failure ends the renderer.
 #[test]
 fn an_asset_that_doesnt_fit_waits_and_other_failures_propagate() {
@@ -360,8 +362,8 @@ fn a_mesh_has_one_level_of_all_its_indices_unless_added_with_more_and_again_once
         .replace("plain", plain, &TRIANGLE, &[0, 1, 2, 2, 1, 0])
         .expect("others");
     assert_eq!(adds(&meshes)[0].lods, whole(6));
-    // Replaced with levels, taken and checked as `add_lods` does; refused ones leave what waits as
-    // it was.
+    // Replaced with levels, taken and checked like `add_lods`. Refused ones leave what waits as it
+    // was.
     meshes
         .replace_lods("plain", plain, &TRIANGLE, &THREE, finer.clone())
         .expect("levels");
@@ -448,7 +450,7 @@ fn a_transform_scales_the_error_and_the_sphere_by_its_longest_axis() {
     // Doubled: the error spans 0.05 * 2 * 100 / (depth - 2) pixels.
     assert_eq!(level(Vec3::splat(2.0), 11.9), 0);
     assert_eq!(level(Vec3::splat(2.0), 12.1), 1);
-    // Three times as long on one axis alone: the same by 3 and (depth - 3), whichever axis.
+    // Three times as long on only one axis: the same by 3 and (depth - 3), on any axis.
     for scale in [
         Vec3::new(3.0, 1.0, 1.0),
         Vec3::new(1.0, 3.0, 2.0),
@@ -480,8 +482,8 @@ fn the_sphere_is_round_its_center_not_the_meshs_origin() {
     };
     assert_eq!(level(0.9), 0);
     assert_eq!(level(1.1), 1);
-    // Turned a half about Y, the center is 5 nearer than the origin instead, the nearest point 6:
-    // 0.05 * 100 / (depth - 6) is a pixel at 11.
+    // Turned a half about Y, the center is 5 nearer than the origin instead, and the nearest point
+    // 6 nearer. 0.05 * 100 / (depth - 6) is a pixel at 11.
     let turned = |depth: f32| {
         let at = Mat4::from_translation(Vec3::new(0.0, 0.0, -depth));
         view.level(&behind, &(at * Mat4::from_rotation_y(std::f32::consts::PI)))
@@ -518,8 +520,10 @@ fn orthographic_levels_do_not_depend_on_distance() {
     assert_eq!([level(1.0), level(0.4), level(3.0)], [1, 2, 0]);
 }
 
-/// A canvas clip, in view pixels from the bottom left, scissors those pixels from the top left,
-/// edges at the nearest pixel's, kept within the view; none outside it.
+/// A canvas clip, in view pixels from the bottom left, scissors those pixels from the top left.
+///
+/// Its edges sit at the nearest pixel's, kept within the view. A clip outside the view scissors
+/// none.
 #[test]
 fn a_clip_on_the_canvas_scissors_its_pixels() {
     let canvas = canvas_projection([400, 300]);

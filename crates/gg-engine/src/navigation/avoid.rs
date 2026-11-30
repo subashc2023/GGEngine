@@ -1,38 +1,46 @@
-//! Avoidance: an agent's velocity chosen among those that keep it clear of each neighbor for a
-//! while, by optimal reciprocal collision avoidance (van den Berg, Guy, Lin and Manocha,
-//! "Reciprocal n-Body Collision Avoidance", 2011). Each neighbor's velocity obstacle bounds a
-//! half-plane of velocities, the agent taking half of what each pair must change. A small linear
-//! program finds the velocity nearest the preferred one inside all of them, or, if none is, the
-//! one least deep in them.
+//! Avoidance: chooses an agent's velocity among those that keep it clear of each neighbor for a
+//! while.
 //!
-//! Ported from RVO2's `Agent.cpp` (`computeNewVelocity`, `linearProgram1` to `3`), for agents
-//! alone (the navmesh and physics keep them from walls), in plain `f32` arithmetic and square
-//! roots, which give the same bits on every platform.
+//! It uses optimal reciprocal collision avoidance (van den Berg, Guy, Lin and Manocha,
+//! "Reciprocal n-Body Collision Avoidance", 2011). Each neighbor's velocity obstacle bounds a
+//! half-plane of velocities. The agent takes half of what each pair must change. A small linear
+//! program finds the velocity nearest the preferred one inside all the half-planes. If no velocity
+//! is inside them all, it finds the one least deep in them.
+//!
+//! Ported from RVO2's `Agent.cpp` (`computeNewVelocity`, `linearProgram1` to `3`). It handles only
+//! agents, because the navmesh and physics keep them from walls. It uses plain `f32` arithmetic and
+//! square roots, which give the same bits on every platform.
 
 use gg_core::math::Vec2;
 
 use crate::Tick;
 
-/// How far ahead, in seconds, an agent keeps clear of its neighbors. Farther sees them sooner and
-/// turns earlier and more widely.
+/// How far ahead, in seconds, an agent keeps clear of its neighbors.
+///
+/// Farther sees neighbors sooner and turns earlier and more widely.
 pub(super) const TIME_HORIZON: f32 = 1.5;
 
-/// The most neighbors an agent steers round, the nearest, as RVO2's `maxNeighbors`. It bounds a
-/// tick's work per agent in a crowd, and avoidance's lines fit the room they first get.
+/// The most neighbors an agent steers round, the nearest, like RVO2's `maxNeighbors`.
+///
+/// It bounds a tick's work per agent in a crowd. Avoidance's lines fit the room they first get.
 pub(super) const MAX_NEIGHBORS: usize = 10;
 
 /// How near parallel two lines count as parallel, RVO2's `RVO_EPSILON`.
 const EPSILON: f32 = 0.000_01;
 
-/// How far to its right, as a share of it (about a degree), an agent among neighbors nudges its
-/// preferred velocity, so two heading straight at each other part instead of stopping face to
-/// face (ORCA's half-planes are perfectly symmetric). RVO2's examples perturb at random, which
-/// peers wouldn't agree on; one nudge for all keeps agents to the right of each other.
+/// How far an agent among neighbors nudges its preferred velocity to its right, as a share of it.
+///
+/// The share is about a degree. Two agents heading straight at each other then part instead of
+/// stopping face to face, because ORCA's half-planes are perfectly symmetric. RVO2's examples
+/// perturb at random, but peers wouldn't agree on that. One nudge for all keeps agents to the right
+/// of each other.
 const NUDGE: f32 = 0.02;
 
-/// An agent as avoidance sees it, across. As a neighbor, `side` is 1 or -1: which way along X the
-/// agent it's a neighbor of leaves it if they're in one place, by entity ID order, so two agents
-/// in one place part, each its own way.
+/// An agent as avoidance sees it, across.
+///
+/// For a neighbor, `side` is 1 or -1, by entity ID order. It says which way along X the other
+/// agent leaves this neighbor if they're in one place. So two agents in one place part, each its
+/// own way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Disc {
     pub(super) position: Vec2,
@@ -48,8 +56,9 @@ pub(super) struct Line {
     direction: Vec2,
 }
 
-/// What avoidance works in, kept between agents and ticks so it allocates nothing once it has
-/// room: each neighbor's line, and the lines the third program projects.
+/// What avoidance works in: each neighbor's line, and the lines the third program projects.
+///
+/// It's kept between agents and ticks, so avoidance allocates nothing once it has room.
 #[derive(Default)]
 pub(super) struct Lines {
     lines: Vec<Line>,
@@ -62,10 +71,12 @@ fn det(a: Vec2, b: Vec2) -> f32 {
 }
 
 impl Lines {
-    /// The velocity `agent` takes (RVO2's `computeNewVelocity`): at most `max_speed`, nearest
-    /// `preferred` (nudged to its right among neighbors), among those keeping it clear of each of
-    /// `neighbors` for [`TIME_HORIZON`], each taking half of what that needs; if none does, the
-    /// least deep in them. Not a number is none.
+    /// The velocity `agent` takes (RVO2's `computeNewVelocity`).
+    ///
+    /// It's at most `max_speed`, and nearest `preferred`, nudged to its right among neighbors. It's
+    /// among the velocities keeping the agent clear of each of `neighbors` for [`TIME_HORIZON`],
+    /// each agent taking half of what that needs. If no velocity does, it's the one least deep in
+    /// them. A velocity that isn't a number becomes none.
     pub(super) fn velocity(
         &mut self,
         agent: Disc,
@@ -115,8 +126,8 @@ impl Lines {
                     u = direction * relative_velocity.dot(direction) - relative_velocity;
                 }
             } else {
-                // Collision: projected on the cut-off circle of a tick, so they part within one.
-                // Where nothing tells which way, as agents in one place at rest, ID order does.
+                // Collision: projected on the cut-off circle of a tick, so they part within a tick.
+                // Where nothing tells which way, as for agents in one place at rest, ID order does.
                 let w = relative_velocity - relative_position * inverse_step;
                 let w_length = w.length();
                 let unit = if w_length > 0.0 {
@@ -132,7 +143,7 @@ impl Lines {
                 direction,
             });
         }
-        // Its right, across: its way crossed with up.
+        // The agent's right, across, is its way crossed with up.
         let optimum = if self.lines.is_empty() {
             preferred
         } else {
@@ -157,9 +168,10 @@ impl Lines {
     }
 }
 
-/// RVO2's `linearProgram1`: the point on `lines[line]`, bounded by the lines before it and the
-/// circle of `radius`, nearest `optimum` (farthest along it if `direction`), into `result`.
-/// Returns whether there is one.
+/// RVO2's `linearProgram1`: puts the point on `lines[line]` nearest `optimum` into `result`.
+///
+/// The point is bounded by the lines before it and the circle of `radius`. If `direction`, it's the
+/// point farthest along `optimum`. Returns whether there is one.
 fn program1(
     lines: &[Line],
     line: usize,
@@ -188,7 +200,7 @@ fn program1(
             continue;
         }
         let t = numerator / denominator;
-        // Compared, not `min`ed and `max`ed: std leaves their zeros' signs to the platform.
+        // Compared, not `min`ed and `max`ed, because std leaves their zeros' signs to the platform.
         if denominator >= 0.0 {
             if t < t_right {
                 t_right = t;
@@ -220,9 +232,11 @@ fn program1(
     true
 }
 
-/// RVO2's `linearProgram2`: the point within the circle of `radius` on the good side of `lines`,
-/// nearest `optimum` (farthest along it if `direction`), into `result`. Returns how many lines it
-/// satisfied before one it couldn't; all of them if every one.
+/// RVO2's `linearProgram2`: puts the point nearest `optimum` into `result`.
+///
+/// The point is within the circle of `radius`, on the good side of `lines`. If `direction`, it's
+/// the point farthest along `optimum`. Returns how many lines it satisfied before one it couldn't,
+/// or all of them if it satisfied every one.
 fn program2(
     lines: &[Line],
     radius: f32,
@@ -239,7 +253,7 @@ fn program2(
     };
     for (i, line) in lines.iter().enumerate() {
         if det(line.direction, line.point - *result) > 0.0 {
-            // Not on the side that keeps clear: the best on the line instead.
+            // Not on the side that keeps clear, so take the best point on the line instead.
             let before = *result;
             if !program1(lines, i, radius, optimum, direction, result) {
                 *result = before;
@@ -250,9 +264,10 @@ fn program2(
     lines.len()
 }
 
-/// RVO2's `linearProgram3`, for when the 2D program found no velocity on every line's side: from
-/// line `failed` on, the velocity within the circle of `radius` least deep past any line, into
-/// `result`, projecting the lines before each into `projected`.
+/// RVO2's `linearProgram3`, for when the 2D program found no velocity on every line's side.
+///
+/// From line `failed` on, it puts the velocity least deep past any line into `result`, within the
+/// circle of `radius`. It projects the lines before each line into `projected`.
 fn program3(
     lines: &[Line],
     projected: &mut Vec<Line>,
@@ -288,7 +303,7 @@ fn program3(
         let before = *result;
         let toward = Vec2::new(-line.direction.y, line.direction.x);
         if program2(projected, radius, toward, true, result) < projected.len() {
-            // Only rounding fails it: the result is within its bounds by what came before.
+            // Only rounding fails it, because what came before keeps the result within its bounds.
             *result = before;
         }
         distance = det(line.direction, line.point - *result);
@@ -300,7 +315,7 @@ mod tests {
     use super::*;
 
     /// Two agents heading straight at each other each step aside by half, stay clear while they
-    /// pass, and both get by; one alone keeps its preference.
+    /// pass, and both get by. An agent without neighbors keeps its preference.
     #[test]
     fn two_agents_head_on_pass_each_other_clear() {
         let dt = Tick::DT.as_secs_f32();

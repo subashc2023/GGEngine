@@ -1,7 +1,10 @@
-//! What `tools/cook` takes from the engine to write a game's package, so its output is what a run
-//! makes of each file: the package's [`Writer`], and fonts, shaders, textures, models and mip
-//! levels made, and cooked models read, as a run does; and [`in_order`], to make them on the job
-//! system's threads. Not for games.
+//! What `tools/cook` takes from the engine to write a game's package. Not for games.
+//!
+//! The cooker's output is what a run makes of each file. It takes:
+//!
+//! - the package's [`Writer`];
+//! - fonts, shaders, textures, models and mip levels made, and cooked models read, as a run does;
+//! - [`in_order`], to make them on the job system's threads.
 
 use std::path::Path;
 
@@ -25,7 +28,7 @@ pub fn bake_font(name: &str, path: &Path) -> Result<Vec<u8>> {
     Ok(crate::font::bake(name, path)?.bytes())
 }
 
-/// What a UI's node names; a run loads it with the UI.
+/// What a UI's node names. A run loads it with the UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiAsset {
     Font,
@@ -35,9 +38,10 @@ pub enum UiAsset {
 /// UI `name`'s file at `path`, read and checked as [`Context::add_ui`](crate::Context::add_ui)
 /// reads it.
 ///
-/// That is the file as is, and each font and texture its nodes name, once, as named: by asset ID (a
-/// model's image by model name and index, `5f3c9a1e07b2d846#0`) or by path from the asset root. The
-/// cooker finds them in the package as a run would, so it holds no UI a run refuses.
+/// That is the file as is, and each font and texture its nodes name, once each, as named. A name
+/// is an asset ID or a path from the asset root. A model's image is named by model name and index,
+/// like `5f3c9a1e07b2d846#0`. The cooker finds them in the package as a run would, so the package
+/// holds no UI a run refuses.
 ///
 /// Fails as `add_ui` does for a file that doesn't read or isn't a UI's.
 pub fn read_ui(name: &str, path: &Path) -> Result<ReadUi> {
@@ -69,13 +73,13 @@ pub struct ReadUi {
     pub named: Vec<(UiAsset, String)>,
 }
 
-/// Whether `name` is an asset's ID, 16 lowercase hex digits, as a run tells one from a path.
+/// Whether `name` is an asset's ID, 16 lowercase hex digits. It tells an ID from a path like a run.
 pub fn is_id(name: &str) -> bool {
     crate::assets::is_id(name)
 }
 
-/// The package entry name for `name`, a path from asset root `root`: parts joined by `/`, `.` and
-/// `..` resolved as written. `None` for an absolute path or one outside the root.
+/// The package entry name for `name`, a path from asset root `root`. Its parts are joined by `/`,
+/// with `.` and `..` resolved as written. `None` for an absolute path or one outside the root.
 pub fn within(root: &Path, name: &str) -> Option<String> {
     let path = Path::new(name);
     let prefixed = matches!(
@@ -92,17 +96,18 @@ pub fn within(root: &Path, name: &str) -> Option<String> {
 /// [`Context::add_shader`](crate::Context::add_shader) does, with the files it read: its own
 /// first, then its includes. Unlike a run, this skips the types' contract check.
 ///
-/// Fails as `add_shader` does, but for the contract.
+/// Fails as `add_shader` does, except for the contract.
 pub fn compile_shader(name: &str, path: &Path) -> Result<(Vec<u8>, Vec<std::path::PathBuf>)> {
     gg_renderer::compile_shader(name, path)
 }
 
 /// Texture `name`'s file at `path`, a PNG or JPEG, decoded to RGBA8 as
-/// [`Context::add_texture`](crate::Context::add_texture) does, pixels included, so a package
-/// holds no texture a run would warn of.
+/// [`Context::add_texture`](crate::Context::add_texture) does.
 ///
-/// Fails as `add_texture` does for an unreadable header, and with `engine.bad_texture` for
-/// pixels that don't decode (a run warns).
+/// Its pixels are decoded too, so a package holds no texture a run would warn of.
+///
+/// Fails as `add_texture` does for an unreadable header. Fails with `engine.bad_texture` for
+/// pixels that don't decode, where a run warns.
 pub fn read_image(name: &str, path: &Path) -> Result<Image> {
     let image = crate::image::load_image(name, path, &Files::default())?;
     crate::image::decode_texture(name, path, image)
@@ -120,11 +125,11 @@ pub fn read_model(name: &str, path: &Path) -> Result<Imported> {
     Ok(imported)
 }
 
-/// What image `image` of `model` holds, which decides its mips and compression as in a run.
+/// What image `image` of `model` holds. That decides its mips and compression, as in a run.
 ///
-/// It is either a data map (averaged levels), or colors (alpha-weighted if a masked or blended
-/// material samples them, keeping their share at the cutoff if all are masked at one; else plainly
-/// averaged).
+/// It is either a data map, with averaged levels, or colors. Colors are alpha-weighted if a masked
+/// or blended material samples them, else plainly averaged. If all are masked at one cutoff, the
+/// weighting keeps their share at that cutoff.
 pub fn texels(model: &Imported, image: usize) -> Texels {
     crate::model::texels(&model.primitives, image)
 }
@@ -139,8 +144,8 @@ pub fn pack(name: &str, primitive: &Primitive, levels: Vec<Lod>) -> Result<Model
 
 /// Image `image` of `model`'s RGBA8 then the rest of its mip chain, smallest last, as a run makes it.
 ///
-/// They're made as [`texels`] says, a surface map's roughness widened by its normal map's spread
-/// where it has one of a size that pairs.
+/// They're made as [`texels`] says. A surface map's roughness is widened by its normal map's
+/// spread, where it has a normal map of a size that pairs.
 ///
 /// # Panics
 ///
@@ -156,9 +161,10 @@ pub fn levels(model: &Imported, image: usize) -> Vec<u8> {
     pixels
 }
 
-/// `model` (named `name`) cooked as a run from a package reads it instead of its files:
-/// `images` (each one's KTX2, in order) replace `model`'s, and each primitive's mesh is as
-/// [`pack`] packed and the cooker cut it.
+/// `model` (named `name`) cooked, for a run from a package to read instead of its files.
+///
+/// `images` (each one's KTX2, in order) replace `model`'s. Each primitive's mesh is as [`pack`]
+/// packed it and the cooker cut it.
 ///
 /// Fails with `engine.bad_model`, as `add_model` does, for a mesh that doesn't hold together.
 ///
@@ -175,8 +181,8 @@ pub fn model_bytes(name: &str, model: &Imported, images: &[Vec<u8>]) -> Result<V
     Ok(crate::cooked::encode(model, images))
 }
 
-/// Model `name`'s cooked `bytes` read back as a run does (images decoded to BC7), to check what
-/// the cooker wrote.
+/// Model `name`'s cooked `bytes` read back as a run reads them (images decoded to BC7). This
+/// checks what the cooker wrote.
 ///
 /// Fails with `engine.bad_model` for bytes that aren't a cooked model or whose image doesn't
 /// decode.

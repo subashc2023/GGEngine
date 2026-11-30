@@ -1,6 +1,8 @@
-//! Authors' edits passing through a playing copy to the world as edited ([`Stack::play`]), so
-//! `stop` keeps them and a scene save writes them, while what the copy's ticks did goes. An edit
-//! of the copy alone (the API's `play`) passes nothing, nor does undoing or redoing it.
+//! Authors' edits that pass through a playing copy to the world as edited ([`Stack::play`]).
+//!
+//! Because they pass, `stop` keeps them and a scene save writes them, while what the copy's ticks
+//! did is dropped. An edit of only the copy (the API's `play`) passes nothing. Undoing or redoing
+//! such an edit passes nothing either.
 
 use gg_core::Result;
 use tracing::warn;
@@ -15,19 +17,24 @@ use crate::scene_files;
 /// An author's edit of a playing copy, as the copy's log was before it took it.
 pub(crate) struct Through {
     edit: Edit,
-    /// For an undo or redo, the operations of the edit the author's log in the copy would step;
-    /// for an append, those of its last edit, which the append adds to.
+    /// The operations of the edit the author's log in the copy would step, for an undo or redo.
+    ///
+    /// For an append, they are the operations of the log's last edit, the edit the append adds to.
     next: Option<Vec<Operation>>,
-    /// How many edits the author's log in the copy had done: the place there of the edit an
-    /// apply logs or a redo steps, and one past that of the edit an undo steps.
+    /// How many edits the author's log in the copy had done.
+    ///
+    /// It is the log's place for the edit an apply logs or a redo steps. It is one past the place
+    /// of the edit an undo steps.
     done: usize,
-    /// Whether the edit changes the copy alone.
+    /// Whether the edit changes only the copy.
     play: bool,
 }
 
 impl Through {
-    /// `None` while no copy plays, and for an edit no author makes. `play` marks an edit of the
-    /// copy alone.
+    /// Notes the copy's log before it takes `edit`.
+    ///
+    /// Returns `None` while no copy plays, and for an edit no author makes. `play` marks an edit of
+    /// only the copy.
     pub(crate) fn before(cx: &Context, edit: &Edit, play: bool) -> Option<Self> {
         cx.dev.edited.as_ref()?;
         let log = log_of(cx, edit.author());
@@ -45,19 +52,22 @@ impl Through {
         })
     }
 
-    /// Passes the edit through to the world as edited, as `done` says the copy took it, warning
-    /// `play.not_kept` where that world refuses it:
-    /// - an apply, append or amend the copy took, as its log applied it, with the IDs its creates
-    ///   and duplicates drew;
-    /// - an append the copy refused, which dropped the edit it added to, as an undo of that edit;
-    /// - an undo or redo, stepped by the copy or refused and dropped, where the world as edited
-    ///   would step the same edit the copy's log did. Their logs step alike only as far as edits
-    ///   passed alike: the copy's starts as a copy of the other's at `play`, and the world as
-    ///   edited may refuse what the copy took.
+    /// Passes the edit through to the world as edited, in the way `done` says the copy took it.
     ///
-    /// Nothing passes once the copy's ticks have changed scene, as the worlds' entities are then
-    /// different scenes'. Nothing passes for an edit of the copy alone, or for an undo or redo of
-    /// one, which the copy's log has at the place `Edited::played` keeps.
+    /// It warns `play.not_kept` where the world as edited refuses the edit. What passes:
+    ///
+    /// - An apply, append or amend the copy took passes as the copy's log applied it, with the IDs
+    ///   its creates and duplicates drew.
+    /// - An append the copy refused dropped the edit it added to. The append passes as an undo of
+    ///   that edit.
+    /// - An undo or redo, stepped by the copy or refused and dropped, passes where the world as
+    ///   edited would step the same edit the copy's log did. The two logs step alike only as far as
+    ///   edits passed alike. The copy's log starts as a copy of the other at `play`, and the world
+    ///   as edited may refuse what the copy took.
+    ///
+    /// Nothing passes once the copy's ticks have changed scene, because the two worlds' entities
+    /// then belong to different scenes. Nothing passes for an edit of only the copy, or for an undo
+    /// or redo of one. The copy's log has such an edit at the place `Edited::played` keeps.
     pub(crate) fn pass(self, cx: &mut Context, done: &Result<Done>) {
         let took = done.is_ok();
         let undo = matches!(self.edit, Edit::Undo { .. });
@@ -67,13 +77,13 @@ impl Through {
             (log.edits().len(), log.edits().len() + log.undone().len())
         });
         let edited = cx.dev.edited.as_mut().expect("a copy plays");
-        // Any edit but an amend ends its author's gesture in the copy, refused or not
-        // (`Authors::edit`), so it ends in the world as edited too, passed or not.
+        // Any edit except an amend ends its author's gesture in the copy, refused or not
+        // (`Authors::edit`). So the gesture ends in the world as edited too, passed or not.
         if !matches!(self.edit, Edit::Amend { .. }) {
             edited.authors.seal(author);
         }
-        // An entry's place in its log stays as it's undone and redone. A new entry takes the
-        // place of those undone, which it drops; a refused step may drop one.
+        // An entry keeps its place in its log as it's undone and redone. A new entry takes the
+        // place of the undone entries and drops them. A refused step may drop an entry.
         let played = &mut edited.played;
         let stepped = match self.edit {
             Edit::Undo { .. } => self.done.checked_sub(1),
@@ -124,15 +134,15 @@ impl Through {
                     None => Edit::Apply { author, operations },
                 }
             }
-            // Refused, it rolled back and dropped the edit it added to, unless that roll back was
-            // refused too and the copy's log kept it.
+            // A refused append rolled back and dropped the edit it added to. The exception is a
+            // roll back that was refused too, so the copy's log kept the edit.
             Edit::Append { author, .. } => {
                 let Some(base) = self.next else { return };
                 let kept = log_of(cx, &author).and_then(Log::undoable) == Some(&base[..]);
                 if kept || !steps(cx, &author, true, &base) {
                     return;
                 }
-                // Forced, as the copy rolled it back over any later set.
+                // Forced, because the copy rolled it back over any later set.
                 Edit::Undo {
                     author,
                     force: true,
@@ -140,8 +150,8 @@ impl Through {
             }
             amend @ Edit::Amend { .. } if took => amend,
             Edit::Undo { author, force } | Edit::Redo { author, force } => {
-                // Refused for a scene change or another author's later set, the copy's log keeps
-                // the edit; refused otherwise, it drops it.
+                // The copy's log keeps the edit if a scene change or another author's later set
+                // refused the step. It drops the edit if anything else refused it.
                 let kept = done.as_ref().is_err_and(|error| {
                     matches!(error.code(), "ops.scene_changed" | "ops.overwrites")
                 });
@@ -173,7 +183,7 @@ impl Through {
         let applied = |cx: &mut Context, edit| cx.apply_edit(edit);
         let refused = cx.in_edited(|cx| scene_files::client_edit(cx, edit, applied).err());
         if let Some(Some(error)) = refused {
-            // Entities code spawned as the copy played, such as a round's, are the copy's alone.
+            // Entities code spawned as the copy played, such as a round's, belong only to the copy.
             let why = if error.code() == "ecs.no_entity" {
                 ", as the entity is the playing copy's alone, such as one its code spawned"
             } else {

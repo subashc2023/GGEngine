@@ -2,8 +2,8 @@
 //! as.
 //!
 //! A set is queued in the world and applies once the tick has run (`World::set_ui`). What a UI
-//! shows is the run's, never the world's, so a script sets it and never reads it. A mod sets
-//! none: no grant reaches its game's UIs.
+//! shows is the run's, never the world's, so a script sets it and never reads it. A mod sets no
+//! UI, because no grant reaches its game's UIs.
 
 use std::sync::Arc;
 
@@ -65,8 +65,11 @@ fn set_disabled(_: &Lua, (ui, node, disabled): Args) -> mlua::Result<()> {
     })
 }
 
-/// `gg.ui.set_value(ui, node, value)`: what a widget holds. A number is a slider's, or a
-/// drop-down's choice from 0; a boolean a toggle's; a string a text field's.
+/// `gg.ui.set_value(ui, node, value)`: what a widget holds.
+///
+/// - A number is a slider's, or a drop-down's choice counted from 0.
+/// - A boolean is a toggle's.
+/// - A string is a text field's.
 fn set_value(_: &Lua, (ui, node, value): Args) -> mlua::Result<()> {
     shared(|shared| {
         let (ui, node) = names(shared, "set_value", &ui, &node)?;
@@ -88,9 +91,13 @@ fn set_value(_: &Lua, (ui, node, value): Args) -> mlua::Result<()> {
 /// The UI's and node's names, `ui` and `node`, that `gg.ui.<call>` sets, once it may.
 ///
 /// Fails with:
-/// - `script.loading`: called as a chunk runs, which runs again as a lockstep joiner loads it;
-/// - `mod.ungranted`: called by a mod;
-/// - `script.bad_argument`: a name that isn't a string; and as mlua does for one that isn't UTF-8.
+///
+/// - `script.loading`: called as a chunk runs, because a chunk runs again as a lockstep joiner
+///   loads it.
+/// - `mod.ungranted`: called by a mod.
+/// - `script.bad_argument`: a name that isn't a string.
+///
+/// Also fails as mlua does for a name that isn't UTF-8.
 fn names(
     shared: &Shared,
     call: &str,
@@ -120,8 +127,9 @@ fn names(
     Ok((named("UI", ui)?, named("node", node)?))
 }
 
-/// Queues the set of `text` of node `node` of UI `ui`: what it says, or for `typed`, a text
-/// field's value.
+/// Queues setting node `node` of UI `ui` to `text`.
+///
+/// `text` is what the node says, or a text field's value if `typed`.
 ///
 /// Fails as mlua does for text that isn't UTF-8.
 fn set(
@@ -141,7 +149,7 @@ fn set(
     Ok(())
 }
 
-/// The boolean `value` is, argument `what`.
+/// `value` as a boolean, for argument `what`.
 ///
 /// Fails with `script.bad_argument` for a value of another kind.
 fn boolean(what: &str, value: &Lua_) -> mlua::Result<bool> {
@@ -216,7 +224,7 @@ mod tests {
         assert_eq!(kept, [&["hud"][..], &nodes].concat());
     }
 
-    /// Arguments of other kinds are refused, as is a mod's set, whatever its grant.
+    /// Arguments of other kinds are refused. A mod's set is refused too, at any grant.
     #[test]
     fn sets_a_ui_can_t_take_are_refused() {
         let mut host = Host::new(None).expect("Luau starts");

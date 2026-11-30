@@ -1,9 +1,10 @@
 //! Where a panel first docks, for [`App::dock`](crate::App::dock). Builds without `dev` ignore it,
 //! so an app's `main` builds in both.
 
-/// Where a panel first docks, from [`App::dock`](crate::App::dock): beside the named panel, taking
-/// a share from 0 to 1 of its place, or among its tabs. Applies while that panel is docked in the
-/// main window.
+/// Where a panel first docks, from [`App::dock`](crate::App::dock).
+///
+/// It docks beside the named panel, taking a share from 0 to 1 of its place, or among its tabs. It
+/// applies while that panel is docked in the main window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Docked {
     /// Left of the named panel, taking this share of its width.

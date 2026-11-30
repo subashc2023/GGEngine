@@ -1,8 +1,12 @@
-//! The settings a game keeps as its engine has them, which `gg check` compares: the methods clippy
-//! refuses (clippy.toml, among them the float methods whose bits differ by platform) and the Rust
-//! release (rust-toolchain.toml, which `gg new` copies). The engine's are read from the checkout
-//! the game builds against, not gg's embedded copies, so a gg of another revision compares the
-//! right files. In the engine's workspace, a game's files are the engine's.
+//! The settings a game keeps the same as its engine's, which `gg check` compares.
+//!
+//! There are two. The methods clippy refuses are in clippy.toml; among them are the float methods
+//! whose bits differ by platform. The Rust release is in rust-toolchain.toml, which `gg new`
+//! copies.
+//!
+//! The engine's files are read from the checkout the game builds against, not from gg's embedded
+//! copies. That way a gg of another revision compares the right files. In the engine's workspace, a
+//! game's files are the engine's.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -10,20 +14,26 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::Document;
 
-/// A game's setting that isn't its engine's: what's amiss, and its file, or the directory searched
-/// if none was found.
+/// A game's setting that differs from its engine's.
+///
+/// It holds what's amiss and the setting's file, or the directory searched if no file was found.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Drift {
     pub(crate) message: String,
     pub(crate) path: PathBuf,
 }
 
-/// How a game's settings differ from the engine's at `engine`: the clippy.toml clippy finds from
-/// `clippy_from` up (`CLIPPY_CONF_DIR`, else the crate's directory) lacks a banned method, or the
-/// rust-toolchain.toml rustup finds from `toolchain_from` up (where cargo builds) pins another
-/// release. An unreadable or unparsable file, the engine's too, is a drift. Rustup's overrides
-/// (`RUSTUP_TOOLCHAIN`, `rustup override`) and older `rust-toolchain` file (`gg new` doesn't write
-/// it) aren't read.
+/// Returns how a game's settings differ from the engine's at `engine`.
+///
+/// A game drifts when:
+/// - the clippy.toml that clippy finds from `clippy_from` up lacks a banned method. `clippy_from`
+///   is `CLIPPY_CONF_DIR`, else the crate's directory.
+/// - the rust-toolchain.toml that rustup finds from `toolchain_from` up pins another release.
+///   `toolchain_from` is where cargo builds.
+/// - a file is unreadable or unparsable, the engine's too.
+///
+/// Rustup's overrides (`RUSTUP_TOOLCHAIN`, `rustup override`) aren't read. Neither is rustup's
+/// older `rust-toolchain` file, which `gg new` doesn't write.
 pub(crate) fn drifts(clippy_from: &Path, toolchain_from: &Path, engine: &Path) -> Vec<Drift> {
     [
         clippy(clippy_from, engine),
@@ -163,7 +173,8 @@ mod tests {
         game
     }
 
-    /// A game in the engine's workspace, and one with its bans (as tables, plus one) and release.
+    /// A game in the engine's workspace drifts in nothing, and so does one with the engine's bans
+    /// and release. The second game writes its bans as tables and adds one more.
     #[test]
     fn a_game_with_the_engines_settings_drifts_in_nothing() {
         let engine = engine("same");
@@ -185,8 +196,10 @@ mod tests {
         assert_eq!(found, [vec![], vec![]]);
     }
 
-    /// A game lacking a ban or pinning another release drifts, naming the file. `.clippy.toml`
-    /// is read before `clippy.toml`, as clippy does; both are found from below the game's.
+    /// A game lacking a ban or pinning another release drifts, and the drift names the file.
+    ///
+    /// `.clippy.toml` is read before `clippy.toml`, like clippy reads them. Both files are also
+    /// found from a directory below the game's.
     #[test]
     fn a_game_lacking_a_ban_or_pinning_another_release_drifts() {
         let engine = engine("apart");
@@ -231,7 +244,7 @@ mod tests {
         assert_eq!(from_below, found);
     }
 
-    /// A game without the files or with non-TOML ones, and an engine without its own, drift.
+    /// A game without the files or with non-TOML ones drifts. So does an engine without its own.
     #[test]
     fn missing_or_unreadable_settings_drift() {
         let engine = engine("missing");

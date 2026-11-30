@@ -1,4 +1,5 @@
-//! Patching a shader's SPIR-V: its sampled images decorated `NonUniform`, and zeros as its motion.
+//! Patches a shader's SPIR-V: decorates its sampled images `NonUniform`, and returns zeros as its
+//! motion.
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,19 +10,21 @@ use super::{
 };
 
 /// `spirv` with each sampled image made of a `NonUniform` image or sampler decorated `NonUniform`
-/// too. Vulkan requires the decoration on the operand reaching the resource, for a sample the
-/// sampled image (VUID-RuntimeSpirv-subgroupSize-10149). slangc before Slang 2026.11, the Vulkan
-/// SDK 1.4.335's among them, decorates only the image's and sampler's loads
+/// too.
+///
+/// Vulkan requires the decoration on the operand reaching the resource. For a sample, that operand
+/// is the sampled image (VUID-RuntimeSpirv-subgroupSize-10149). slangc before Slang 2026.11,
+/// including the Vulkan SDK 1.4.335's, decorates only the image's and sampler's loads
 /// (shader-slang/slang#10525). A driver reading the decoration where Vulkan puts it may then sample
-/// one instance's texture for a whole subgroup. This can go once the engine requires Slang 2026.11
-/// or later, such as the Vulkan SDK 1.4.363's. SPIR-V it can't read stays as it is, for Vulkan to
-/// refuse.
+/// one instance's texture for a whole subgroup. This function can go once the engine requires Slang
+/// 2026.11 or later, such as the Vulkan SDK 1.4.363's. SPIR-V it can't read stays as it is, for
+/// Vulkan to refuse.
 pub(in crate::shader) fn decorate_non_uniform(spirv: Vec<u8>) -> Vec<u8> {
     let Some(mut words) = words(&spirv) else {
         return spirv;
     };
-    // The IDs decorated NonUniform; where the first such decoration ends, where more go; and each
-    // sampled image, with its image and sampler.
+    // Gathers the IDs decorated NonUniform, where the first such decoration ends (where more go),
+    // and each sampled image with its image and sampler.
     let mut non_uniform = HashSet::new();
     let mut end = None;
     let mut sampled = Vec::new();
@@ -56,22 +59,23 @@ pub(in crate::shader) fn decorate_non_uniform(spirv: Vec<u8>) -> Vec<u8> {
 /// `spirv` with `fragment_main` returning zeros at location 2, the motion, if it returns nothing
 /// there.
 ///
-/// Pipelines of depth-writing shaders write the view's motion, that of what owns the depth. A
-/// fragment shader returning none would leave what drew behind it, and its pixels would take their
-/// history by that; zeros move them with the camera alone. Blending shaders' pipelines don't write
-/// it, but lavapipe may (`GraphicsDesc::format` in gg-gpu), blending the zeros as the color blends,
-/// which leaves it unchanged.
+/// Pipelines of depth-writing shaders write the view's motion: the motion of what owns the depth.
+/// A fragment shader returning no motion would leave the motion of what drew behind it. Its pixels
+/// would then take their history by that motion. Zeros move them only with the camera. Blending
+/// shaders' pipelines don't write the motion, but lavapipe may (`GraphicsDesc::format` in gg-gpu).
+/// lavapipe then blends the zeros as the color blends, which leaves the motion unchanged.
 ///
-/// The motion is a float4, as the contract has the color at location 0, and takes that output's
-/// pointer type. SPIR-V it can't read, or whose fragment shader already returns something at
-/// location 2, or nothing at location 0, stays as it is.
+/// The motion is a float4, like the contract has the color at location 0, and takes that output's
+/// pointer type. SPIR-V stays as it is if it can't be read, or if its fragment shader already
+/// returns something at location 2 or nothing at location 0.
 pub(in crate::shader) fn return_no_motion(spirv: Vec<u8>) -> Vec<u8> {
     let Some(words) = words(&spirv) else {
         return spirv;
     };
-    // The fragment shader's entry point: where it is, its function and interface; each decorated
-    // location, with where its decoration ends; each output's pointer type and each pointer's
-    // pointee; where the first function starts, and where the entry point's function returns.
+    // Gathers the fragment shader's entry point: where it is, its function and its interface. Also
+    // each decorated location with where its decoration ends, each output's pointer type, each
+    // pointer's pointee, where the first function starts, and where the entry point's function
+    // returns.
     let mut entry = None;
     let mut locations = HashMap::new();
     let (mut outputs, mut pointees) = (HashMap::new(), HashMap::new());
@@ -144,7 +148,7 @@ pub(in crate::shader) fn return_no_motion(spirv: Vec<u8>) -> Vec<u8> {
             patched.extend([(3 << 16) | OP_STORE, motion, zeros]);
         }
         if at == entry_at {
-            // Its interface lists every global variable it uses, the motion's among them.
+            // Its interface lists every global variable it uses, including the motion's.
             patched.push((((end - at + 1) as u32) << 16) | opcode);
             patched.extend_from_slice(operands);
             patched.push(motion);

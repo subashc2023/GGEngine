@@ -1,11 +1,12 @@
-//! Refuses a build whose C++ flags would let Luau, which mlua builds, fuse a script's
-//! multiplications into additions, as gg-api's `build::check_cxx_contract` says: the engine's
-//! `.cargo/config.toml` sets them, and a game's workspace sets them in its own.
+//! Refuses a build whose C++ flags would let Luau fuse a script's multiplications into additions.
+//!
+//! mlua builds Luau. The build is refused as gg-api's `build::check_cxx_contract` says. The
+//! engine's `.cargo/config.toml` sets the flags, and a game's workspace sets them in its own.
 
 use std::env;
 
 fn main() -> Result<(), gg_api::Failure> {
-    // It reads no file: without this, cargo would run it again as any of the package's changes.
+    // The script reads no file. Without this line, cargo reruns it on any change to the package.
     println!("cargo::rerun-if-changed=build.rs");
     let cargo = |name: &str| {
         env::var(name).map_err(|_| {

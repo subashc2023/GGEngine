@@ -1,7 +1,9 @@
-//! Models' meshes as the GPU holds them. Each vertex packs into 8- and 16-bit fields, 24 bytes
-//! where a [`ModelVertex`] takes 64, which the model shaders unpack. The cooker cuts a mesh's
-//! levels into meshlets of up to [`MAX_MESHLET_VERTICES`] vertices and [`MAX_MESHLET_TRIANGLES`]
-//! triangles, each with a bounding sphere and a normal cone that views cull it by.
+//! Models' meshes as the GPU holds them.
+//!
+//! Each vertex packs into 8- and 16-bit fields: 24 bytes, where a [`ModelVertex`] takes 64. The
+//! model shaders unpack them. The cooker cuts a mesh's levels into meshlets of up to
+//! [`MAX_MESHLET_VERTICES`] vertices and [`MAX_MESHLET_TRIANGLES`] triangles. Each meshlet has a
+//! bounding sphere and a normal cone, and views cull it by them.
 //!
 //! A mesh's buffer holds, in order, each part starting at a word:
 //!
@@ -9,10 +11,10 @@
 //! 2. Its vertices.
 //! 3. If it has meshlets: each one's [`GpuMeshlet`], their vertices' indices among the mesh's, and
 //!    their triangles' bytes.
-//! 4. Or, if it's skinned, which keeps it from being cut into meshlets: each vertex's
-//!    [`SkinVertex`].
+//! 4. Or, if it's skinned: each vertex's [`SkinVertex`]. Skinning keeps a mesh from being cut into
+//!    meshlets.
 //!
-//! Shaders reach every part through the buffer's address, as `shaders/model.slang` and
+//! Shaders reach every part through the buffer's address. See how `shaders/model.slang` and
 //! `shaders/skin.slang` read them.
 
 use bytemuck::NoUninit;
@@ -22,20 +24,23 @@ use gg_core::math::{BVec3, Vec2, Vec3, libm};
 use crate::mesh::{bad_mesh, check, check_lods};
 use crate::{Lod, Lods, ModelVertex};
 
-/// The most vertices a meshlet has: NVIDIA's recommended mesh shader output, and meshoptimizer's
-/// README's. `MAX_VERTICES` in `shaders/model.slang`.
+/// The most vertices a meshlet has.
+///
+/// It is NVIDIA's recommended mesh shader output, and meshoptimizer's README's. It is
+/// `MAX_VERTICES` in `shaders/model.slang`.
 pub const MAX_MESHLET_VERTICES: u32 = 64;
 
-/// The most triangles a meshlet has: 124, not NVIDIA's 126, as meshoptimizer takes a multiple of 4.
+/// The most triangles a meshlet has: 124, not NVIDIA's 126, because meshoptimizer takes a multiple
+/// of 4.
 ///
-/// It is `MAX_TRIANGLES` in `shaders/model.slang`, whose vertex path draws each meshlet as this
-/// many triangles, those past its own drawing nothing.
+/// It is `MAX_TRIANGLES` in `shaders/model.slang`. That shader's vertex path draws each meshlet as
+/// this many triangles. The triangles past the meshlet's own draw nothing.
 pub const MAX_MESHLET_TRIANGLES: u32 = 124;
 
 /// A model mesh's vertex as the GPU holds it.
 ///
-/// `PackedVertex` in `shaders/model.slang` unpacks it to a [`ModelVertex`]'s fields, as nearly as
-/// they're kept.
+/// `PackedVertex` in `shaders/model.slang` unpacks it to a [`ModelVertex`]'s fields, within the
+/// precision they're kept at.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, NoUninit)]
 pub struct PackedVertex {
@@ -43,39 +48,44 @@ pub struct PackedVertex {
     pub position: [u16; 3],
     /// Its bitangent's sign, its tangent's W: 1 or -1.
     pub sign: i16,
-    /// Its normal and tangent, each a unit vector folded onto an octahedron and unfolded onto a
-    /// square, its two coordinates signed 16-bit fractions of 1 (Cigolle et al., "A Survey of
-    /// Efficient Representations for Independent Unit Vectors", 2014): within a few thousandths of
-    /// a degree.
+    /// Its normal and tangent, each kept within a few thousandths of a degree.
+    ///
+    /// Each is a unit vector folded onto an octahedron and unfolded onto a square. Its two
+    /// coordinates are signed 16-bit fractions of 1 (Cigolle et al., "A Survey of Efficient
+    /// Representations for Independent Unit Vectors", 2014).
     pub normal: [i16; 2],
     pub tangent: [i16; 2],
     /// Its texture coordinates, as unsigned 16-bit fractions of its mesh's box of them
     /// ([`Packing`]).
     pub uv: [u16; 2],
-    /// Unsigned 8-bit fractions of 1: red, green and blue sRGB-encoded, which keeps dark colors
-    /// apart, and alpha linear.
+    /// Unsigned 8-bit fractions of 1: red, green and blue sRGB-encoded, and alpha linear.
+    ///
+    /// The sRGB encoding keeps dark colors apart.
     pub color: [u8; 4],
 }
 
 /// A skinned vertex's joints and weights, after its mesh's vertices in the buffer.
 ///
-/// It is `SkinVertex` in `shaders/skin.slang`. Each frame the renderer moves the vertex where its
-/// joints, as drawn then, carry it, each by its weight.
+/// It is `SkinVertex` in `shaders/skin.slang`. Each frame, the renderer moves the vertex to where
+/// its joints carry it, each joint as drawn that frame and by its weight.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, NoUninit)]
 pub struct SkinVertex {
     /// Indices into the joint matrices a frame gives its mesh
     /// ([`Draws::skin`](crate::Draws::skin)).
     pub joints: [u16; 4],
-    /// Unsigned 16-bit fractions of 1, adding up to 1 within their rounding. A vertex whose weights
-    /// add up to 0 stays where it is.
+    /// Unsigned 16-bit fractions of 1 that add up to 1 within their rounding.
+    ///
+    /// A vertex whose weights add up to 0 stays where it is.
     pub weights: [u16; 4],
 }
 
 impl SkinVertex {
-    /// A vertex moved by `joints` by `weights`, scaled to add up to 1, as glTF's nearly do, and
-    /// rounded to 16 bits each. Weights that aren't finite, or are below 0, count as 0, so a vertex
-    /// of weights adding up to 0 stays put.
+    /// A vertex moved by `joints` by `weights`.
+    ///
+    /// The weights are scaled to add up to 1, as glTF's nearly do, and each is rounded to 16 bits.
+    /// Weights that aren't finite, or are below 0, count as 0. So a vertex whose weights add up to
+    /// 0 stays put.
     pub fn new(joints: [u16; 4], weights: [f32; 4]) -> Self {
         let weights = weights.map(|weight| {
             if weight.is_finite() {
@@ -94,12 +104,12 @@ impl SkinVertex {
     }
 }
 
-/// How a mesh's [`PackedVertex`]es unpack: position is `offset + step * position`, texture
-/// coordinates `uv_offset + uv_scale * uv`.
+/// How a mesh's [`PackedVertex`]es unpack: position is `offset + step * position`, and texture
+/// coordinates are `uv_offset + uv_scale * uv`.
 ///
-/// `step` is the least power of two that spans the mesh's longest side in 65,534 steps, and
-/// `offset` a multiple of it. So meshes within a factor of two in size share one grid, and an edge
-/// two of them share keeps its ends together, where boxes fitted to each would round them apart.
+/// `step` is the least power of two that spans the mesh's longest side in 65,534 steps. `offset`
+/// is a multiple of it. So meshes within a factor of two in size share one grid. An edge that two
+/// of them share keeps its ends together. Boxes fitted to each mesh would round those ends apart.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
 pub struct Packing {
@@ -109,9 +119,11 @@ pub struct Packing {
     pub uv_scale: Vec2,
 }
 
-/// What a mesh's buffer starts with: `Header` in `shaders/model.slang`. Its [`Packing`], and where
-/// its meshlets' parts and its [`SkinVertex`]es start, in words from the buffer's start, 0 for
-/// none. Two vertices' room, so its vertices follow it in place.
+/// What a mesh's buffer starts with: `Header` in `shaders/model.slang`.
+///
+/// It holds the mesh's [`Packing`], and where its meshlets' parts and its [`SkinVertex`]es start.
+/// Those starts are in words from the buffer's start, 0 for none. It takes two vertices' room, so
+/// the vertices follow it in place.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
 struct Header {
@@ -149,30 +161,34 @@ pub(crate) struct MeshletBounds {
     triangles: u32,
 }
 
-/// Some of a mesh's triangles, of few vertices, which views cull and draw apart from the rest.
+/// Some of a mesh's triangles, of few vertices. Views cull and draw them apart from the rest.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Meshlet {
     /// Its first vertex in [`Meshlets::vertices`], and how many it has, 1 to
     /// [`MAX_MESHLET_VERTICES`].
     pub vertices: u32,
     pub vertex_count: u32,
-    /// Its first triangle in [`Meshlets::triangles`], three bytes each, each a corner's place among
-    /// its vertices, winding as the mesh's; and how many, 1 to [`MAX_MESHLET_TRIANGLES`].
+    /// Its first triangle in [`Meshlets::triangles`], and how many, 1 to [`MAX_MESHLET_TRIANGLES`].
+    ///
+    /// A triangle is three bytes, each a corner's place among the meshlet's vertices. Triangles
+    /// wind like the mesh's.
     pub triangles: u32,
     pub triangle_count: u32,
     /// The center of a sphere round its triangles, in the mesh's space, and its radius.
     pub center: Vec3,
     pub radius: f32,
-    /// The cone its triangles face within, as meshoptimizer's `meshopt_Bounds` gives it in bytes:
-    /// its axis's X, Y and Z, then its cutoff, each a signed fraction of 127, rounded so the cone
-    /// holds every triangle's normal. Where the way from the camera to the sphere's center, `d`,
-    /// has `dot(d, axis) >= cutoff * length(d) + radius`, the camera sees only backs. A cutoff of
-    /// 127 holds for no camera.
+    /// The cone its triangles face within, in bytes, as meshoptimizer's `meshopt_Bounds` gives it.
+    ///
+    /// The bytes are its axis's X, Y and Z, then its cutoff. Each is a signed fraction of 127,
+    /// rounded so the cone holds every triangle's normal. Let `d` be the way from the camera to the
+    /// sphere's center. Where `dot(d, axis) >= cutoff * length(d) + radius`, the camera sees only
+    /// backs. A cutoff of 127 holds for no camera.
     pub cone: [i8; 4],
 }
 
-/// A mesh's meshlets, each level cut into its own. None for a mesh drawn whole, as a development
-/// run draws a model's primitives.
+/// A mesh's meshlets, each level cut into its own.
+///
+/// A mesh drawn whole has none. A development run draws a model's primitives whole.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meshlets {
     pub meshlets: Vec<Meshlet>,
@@ -186,9 +202,9 @@ pub struct Meshlets {
 
 /// A model's mesh as the GPU draws it.
 ///
-/// It holds packed vertices, triangle indices, levels of detail among them with the sphere round
-/// its vertices, and meshlets if the cooker cut them; or, skinned, no meshlets and what moves each
-/// vertex.
+/// It holds packed vertices, triangle indices, and levels of detail among them with the sphere
+/// round its vertices. It also holds meshlets if the cooker cut them. A skinned mesh has no
+/// meshlets; it holds what moves each vertex instead.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelMesh {
     pub packing: Packing,
@@ -197,25 +213,28 @@ pub struct ModelMesh {
     pub indices: Vec<u32>,
     pub lods: Lods,
     pub meshlets: Meshlets,
-    /// For a skinned mesh, what moves each of `vertices`; its packing and sphere hold wherever its
-    /// clips take them ([`pack_skinned`](Self::pack_skinned)). Empty for the rest.
+    /// For a skinned mesh, what moves each of `vertices`. Empty for the rest.
+    ///
+    /// A skinned mesh's packing and sphere hold its vertices wherever its clips take them
+    /// ([`pack_skinned`](Self::pack_skinned)).
     pub skin: Vec<SkinVertex>,
 }
 
 impl ModelMesh {
-    /// Packs mesh `name`'s `vertices`, with `indices` and `levels` among them, or one level of all
-    /// of them if none is given. It gets the sphere round them as they unpack, which views cull it
-    /// by, and no meshlets, which the cooker cuts. Nothing else is checked: [`Meshes::add_model`]
-    /// checks it.
+    /// Packs mesh `name`'s `vertices`, with `indices` and `levels` among them.
+    ///
+    /// Without `levels`, it packs one level of all the indices. The mesh gets the sphere round its
+    /// vertices as they unpack, and views cull it by that sphere. It gets no meshlets: the cooker
+    /// cuts those. Nothing else is checked: [`Meshes::add_model`] checks it.
     ///
     /// A coordinate that isn't finite packs as its axis's least finite one. A normal or tangent
-    /// that isn't a finite vector of some length packs as +Z or +X: no mesh the engine reads has
+    /// that isn't a finite vector of some length packs as +Z or +X. No mesh the engine reads has
     /// them, and such a vertex draws nothing sensible either way. A tangent along its normal packs
-    /// square to it, as the model shaders' tangent space needs.
+    /// square to it, because the model shaders' tangent space needs that.
     ///
-    /// Fails with `renderer.bad_mesh` for vertices its grid can't reach within an f32, which would
-    /// unpack to coordinates that aren't finite: one at -f32::MAX beside one at 0, from an offset
-    /// of -2^128, or one at f32::MAX beside one at 0, at 2^128.
+    /// Fails with `renderer.bad_mesh` for vertices its grid can't reach within an f32. Those would
+    /// unpack to coordinates that aren't finite. Examples: one at -f32::MAX beside one at 0, from
+    /// an offset of -2^128; or one at f32::MAX beside one at 0, at 2^128.
     ///
     /// [`Meshes::add_model`]: crate::Meshes::add_model
     pub fn pack(
@@ -227,11 +246,13 @@ impl ModelMesh {
         Self::pack_within(name, vertices, indices, levels, None)
     }
 
-    /// Packs `vertices` as [`pack`](Self::pack) does, as a skinned mesh moved by `skin`. Its grid
-    /// and sphere hold `reach`, a box given by its least and greatest corners, as well as the
-    /// vertices, so vertices skinned within it pack too, and views cull it there.
+    /// Packs `vertices` like [`pack`](Self::pack), as a skinned mesh moved by `skin`.
     ///
-    /// Fails as `pack` does, for vertices or a box its grid can't reach.
+    /// Its grid and sphere hold the vertices and also `reach`, a box given by its least and
+    /// greatest corners. So vertices skinned within the box pack too, and views cull the mesh
+    /// there.
+    ///
+    /// Fails like `pack`, for vertices or a box its grid can't reach.
     ///
     /// # Panics
     ///
@@ -250,7 +271,7 @@ impl ModelMesh {
         Ok(mesh)
     }
 
-    /// [`pack`](Self::pack), the grid and sphere holding `reach` too, if given.
+    /// [`pack`](Self::pack), with the grid and sphere also holding `reach`, if given.
     fn pack_within(
         name: &str,
         vertices: &[ModelVertex],
@@ -314,8 +335,8 @@ impl ModelMesh {
             meshlets: Meshlets::default(),
             skin: Vec::new(),
         };
-        // Checked as they unpack, not by the grid alone, whose offset and step can be finite while
-        // a vertex unpacks past an f32.
+        // Checked as they unpack, not only by the grid. The grid's offset and step can be finite
+        // while a vertex unpacks past an f32.
         let positions = mesh.positions();
         if let Some(i) = positions.iter().position(|position| !position.is_finite()) {
             return Err(bad_mesh(
@@ -337,8 +358,9 @@ impl ModelMesh {
         Ok(mesh)
     }
 
-    /// The box round its vertices as they unpack, least and most corners, unless it's skinned
-    /// (its clips move them) or has none.
+    /// The box round its vertices as they unpack, as its least and most corners.
+    ///
+    /// None if it's skinned (its clips move the vertices) or has no vertices.
     pub fn unskinned_box(&self) -> Option<[Vec3; 2]> {
         let first = self
             .vertices
@@ -364,11 +386,16 @@ impl ModelMesh {
             .collect()
     }
 
-    /// Checks that mesh `name`'s parts hold together: indices of whole triangles of its vertices,
-    /// levels among them as [`Meshes::add_lods`](crate::Meshes::add_lods) checks them, a finite
-    /// packing with a step above 0, and meshlets, if any, a run per level, each of its own
-    /// vertices, within its sizes, among the mesh's vertices, with a finite sphere. Shaders read
-    /// what it says where it says, so a mesh that doesn't hold together could read past its buffer.
+    /// Checks that mesh `name`'s parts hold together.
+    ///
+    /// - Indices make whole triangles of its vertices.
+    /// - Levels lie among them, as [`Meshes::add_lods`](crate::Meshes::add_lods) checks them.
+    /// - The packing is finite, with a step above 0.
+    /// - Meshlets, if any, are a run per level. Each meshlet's corners are among its own vertices,
+    ///   it is within its sizes, its vertices are among the mesh's, and its sphere is finite.
+    ///
+    /// Shaders read what the mesh says where it says, so a mesh that doesn't hold together could
+    /// read past its buffer.
     ///
     /// Fails with `renderer.bad_mesh`, saying where.
     pub fn check(&self, name: &str) -> Result<()> {
@@ -523,7 +550,7 @@ impl ModelMesh {
         }
         bytes.extend_from_slice(bytemuck::cast_slice(vertices));
         bytes.extend_from_slice(triangles);
-        // Whole words, as shaders read them.
+        // Whole words, because shaders read words.
         bytes.resize(bytes.len().next_multiple_of(4), 0);
         bytes
     }
@@ -553,9 +580,11 @@ impl ModelMesh {
     }
 }
 
-/// The sphere round finite `positions` as they unpack: round their box's center, out to the
-/// farthest. In f64, so the farthest of positions near an f32's limits doesn't overflow. Its radius
-/// is at most `f32::MAX`, which every view keeps whole.
+/// The sphere round finite `positions` as they unpack.
+///
+/// It is centered on their box's center and reaches out to the farthest position. It is measured
+/// in f64, so the farthest of positions near an f32's limits doesn't overflow. Its radius is at
+/// most `f32::MAX`, which every view keeps whole.
 fn sphere(positions: &[Vec3]) -> (Vec3, f32) {
     let wide = |p: Vec3| p.to_array().map(f64::from);
     let mut box_ = [(f64::INFINITY, f64::NEG_INFINITY); 3];
@@ -567,7 +596,7 @@ fn sphere(positions: &[Vec3]) -> (Vec3, f32) {
     if positions.is_empty() {
         return (Vec3::ZERO, 0.0);
     }
-    // As an f32 holds it, as the radius is measured from it.
+    // As an f32 holds it, because the radius is measured from it.
     let center = Vec3::from_array(box_.map(|(low, high)| (low / 2.0 + high / 2.0) as f32));
     let farthest = (positions.iter()).fold(0.0, |farthest: f64, &p| {
         let apart = (wide(p).into_iter().zip(wide(center))).map(|(c, m)| (c - m) * (c - m));
@@ -597,8 +626,8 @@ fn bounds<const N: usize>(points: impl Iterator<Item = [f32; N]>) -> [(f32, f32)
 
 /// The grid of positions within `axes` ([`Packing`]): its offset and step.
 fn grid(axes: [(f32, f32); 3]) -> (Vec3, f32) {
-    // In f64, which holds the extent of any two finite f32s, and rounds alike on every platform, as
-    // no transcendental is taken.
+    // In f64, which holds the extent of any two finite f32s. It rounds alike on every platform,
+    // because no transcendental is taken.
     let extent = (axes.iter()).fold(0.0, |most: f64, &(low, high)| {
         most.max(f64::from(high) - f64::from(low))
     });
@@ -607,8 +636,10 @@ fn grid(axes: [(f32, f32); 3]) -> (Vec3, f32) {
     (Vec3::from_array(offset), step as f32)
 }
 
-/// The least power of two at least `x`, a finite number of 0 or more, and at least the least normal
-/// f32, so it's a step that packs. 1 for 0, a mesh of one point.
+/// The least power of two at least `x`, a finite number of 0 or more.
+///
+/// It is also at least the least normal f32, so it's a step that packs. It is 1 for 0, a mesh of
+/// one point.
 fn power_of_two_at_least(x: f64) -> f64 {
     if x == 0.0 {
         return 1.0;
@@ -626,8 +657,9 @@ fn uv_box(axes: [(f32, f32); 2]) -> (Vec2, Vec2) {
     (Vec2::new(axes[0].0, axes[1].0), Vec2::from_array(scale))
 }
 
-/// `value` as a 16-bit count of `step`s past `offset`, rounded to the nearest and clamped. 0 for a
-/// value that isn't finite, or a step of 0, as of an axis of one value.
+/// `value` as a 16-bit count of `step`s past `offset`, rounded to the nearest and clamped.
+///
+/// 0 for a value that isn't finite, or for a step of 0, like an axis of one value has.
 fn quantize(value: f32, offset: f32, step: f32) -> u16 {
     if !(value.is_finite() && step > 0.0) {
         return 0;
@@ -636,11 +668,16 @@ fn quantize(value: f32, offset: f32, step: f32) -> u16 {
     steps.round().clamp(0.0, 65_535.0) as u16
 }
 
-/// The unit normal and tangent a vertex packs: `normal`, or +Z if it isn't a finite vector of some
-/// length; and `tangent`, or +X if it isn't, or a vector square to the normal, within about a
-/// twentieth of a degree, if it's along it, as a tool can leave where texture coordinates have no
-/// area. The model shaders normalize the tangent's part square to the normal, which such a tangent,
-/// packed, would have none of. Packed, each is within a few thousandths of a degree.
+/// The unit normal and tangent a vertex packs.
+///
+/// - The normal is `normal`, or +Z if it isn't a finite vector of some length.
+/// - The tangent is `tangent`, or +X if it isn't a finite vector of some length.
+/// - A tangent along the normal, within about a twentieth of a degree, becomes a vector square to
+///   the normal. A tool can leave such tangents where texture coordinates have no area.
+///
+/// The model shaders normalize the tangent's part square to the normal. A tangent along the
+/// normal, packed, would have none of that part. Packed, each is within a few thousandths of a
+/// degree.
 fn normal_and_tangent(normal: Vec3, tangent: Vec3) -> (Vec3, Vec3) {
     let normal = normal.try_normalize().unwrap_or(Vec3::Z);
     let tangent = tangent.try_normalize().unwrap_or(Vec3::X);
@@ -697,7 +734,7 @@ mod tests {
         }
     }
 
-    /// The vector [`PackedVertex`]'s two coordinates unfold to, as `model.slang` does.
+    /// The vector [`PackedVertex`]'s two coordinates unfold to, like `model.slang` unfolds them.
     fn unfolded(packed: [i16; 2]) -> Vec3 {
         let [x, y] = packed.map(|c| f32::from(c) / 32_767.0);
         let mut v = Vec3::new(x, y, 1.0 - x.abs() - y.abs());
@@ -707,10 +744,11 @@ mod tests {
         v.normalize()
     }
 
-    /// Skinned weights add up to 1 within their rounding, whatever they added up to, and to 0 where
-    /// none is above 0 or one isn't finite. A skinned mesh's grid and sphere hold its reach as well
-    /// as its vertices, and its weights follow its vertices where its header says. It refuses
-    /// meshlets and a weight short.
+    /// Skinned weights add up to 1 within their rounding, at any total they had before.
+    ///
+    /// They add up to 0 where none is above 0 or one isn't finite. A skinned mesh's grid and sphere
+    /// hold its reach as well as its vertices. Its weights follow its vertices where its header
+    /// says. It refuses meshlets and a weight short.
     #[test]
     fn a_skinned_mesh_packs_within_its_reach_with_its_weights() {
         let weighed = SkinVertex::new([3, 1, 0, 0], [2.0, 2.0, 0.0, 0.0]);
@@ -762,8 +800,10 @@ mod tests {
         assert!(short.check("short").is_err(), "a skinned vertex short");
     }
 
-    /// Positions unpack within half a step, on a step that's a power of two, from an offset that's
-    /// a multiple of it, the longest side in 65,534 steps or fewer.
+    /// Positions unpack within half a step.
+    ///
+    /// The step is a power of two, the offset is a multiple of it, and the longest side spans
+    /// 65,534 steps or fewer.
     #[test]
     fn positions_unpack_within_half_a_step() {
         let points = [
@@ -793,7 +833,7 @@ mod tests {
         let want = [Vec3::new(-3.25, 0.1, 10.0), Vec3::new(7.0, 2.0, 10.25)];
         assert!((low - want[0]).abs().max_element() <= step / 2.0, "{low}");
         assert!((high - want[1]).abs().max_element() <= step / 2.0, "{high}");
-        // The sphere holds them as they unpack, which is what draws.
+        // The sphere holds them as they unpack, because that is what draws.
         let Lods { center, radius, .. } = mesh.lods;
         let apart = |p: &Vec3| p.as_dvec3().distance(center.as_dvec3());
         assert!(
@@ -831,9 +871,11 @@ mod tests {
         assert_eq!(left.positions()[..2], right.positions()[..2]);
     }
 
-    /// Normals and tangents unfold within a few thousandths of a degree, keeping the sign; colors
-    /// within an 8-bit step of their sRGB encoding; texture coordinates within a 16-bit step of
-    /// their box.
+    /// Attributes unpack nearly as they were.
+    ///
+    /// - Normals and tangents unfold within a few thousandths of a degree, keeping the sign.
+    /// - Colors unpack within an 8-bit step of their sRGB encoding.
+    /// - Texture coordinates unpack within a 16-bit step of their box.
     #[test]
     fn attributes_unpack_nearly_as_they_were() {
         let normals = [
@@ -878,9 +920,11 @@ mod tests {
         );
     }
 
-    /// A tangent nearly along its normal, either way, or +X standing in for one along a normal of
-    /// +X, packs square to the normal: unpacked, its part square to the normal, which the model
-    /// shaders normalize, is about as long as it is. One off its normal packs as it was.
+    /// A tangent nearly along its normal packs square to the normal.
+    ///
+    /// That holds either way along, and for +X standing in for a tangent along a normal of +X.
+    /// Unpacked, the tangent's part square to the normal is about as long as the tangent. The model
+    /// shaders normalize that part. A tangent off its normal packs as it was.
     #[test]
     fn tangents_along_their_normals_pack_square_to_them() {
         let unpacked = |normal: Vec3, tangent: Vec3| {
@@ -910,8 +954,8 @@ mod tests {
         assert!(t.dot(off) > 0.9999, "{off}: {t}");
     }
 
-    /// A buffer holds its header, its vertices after it, and its meshlets' parts where the header
-    /// says, each a run of words.
+    /// A buffer holds its header, then its vertices, then its meshlets' parts where the header
+    /// says. Each part is a run of words.
     #[test]
     fn a_buffer_holds_its_header_then_its_vertices_then_its_meshlets() {
         let vertices: Vec<_> = (0..3).map(|i| vertex(Vec3::splat(i as f32))).collect();
@@ -1031,8 +1075,10 @@ mod tests {
         assert!(mesh.check("odd").is_ok());
     }
 
-    /// Vertices farther apart than the grid reaches within an f32 are refused, not packed to unpack
-    /// where a coordinate isn't finite: from an offset of -2^128, or at 2^128 from an offset of 0.
+    /// Vertices farther apart than the grid reaches within an f32 are refused.
+    ///
+    /// Packed, they would unpack where a coordinate isn't finite: from an offset of -2^128, or at
+    /// 2^128 from an offset of 0.
     #[test]
     fn vertices_past_what_the_grid_reaches_are_refused() {
         for far in [-f32::MAX, f32::MAX] {

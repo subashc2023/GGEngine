@@ -1,17 +1,19 @@
 //! platformer, a game made with GGEngine: a side-scrolling platformer skeleton.
 //!
 //! The player runs with A and D, the arrows or a pad's left stick, and jumps with Space or a pad's
-//! south button. Held, the jump floats near its top; let go of early, it is cut short; one more
-//! press in the air jumps again (`Player` has the values). Rapier's 2D physics moves it, and the
-//! camera follows it along the level.
+//! south button. A held jump floats near its top. A jump let go of early is cut short. One more
+//! press in the air jumps again. `Player` has the values. Rapier's 2D physics moves the player, and
+//! the camera follows it along the level.
 //!
-//! The level is in `scenes/main.ron`: coins (`Coin`) count on the HUD (`ui/hud.ui`) and go as the
-//! player touches them; a platform with a `Mover` goes back and forth between two points and
-//! carries the player; spikes (`Spikes`) and falls send the player back to the last checkpoint
-//! (`Checkpoint`) it touched, or the start.
+//! The level is in `scenes/main.ron`:
+//!
+//! - Coins (`Coin`) count on the HUD (`ui/hud.ui`) and go as the player touches them.
+//! - A platform with a `Mover` goes back and forth between two points and carries the player.
+//! - Spikes (`Spikes`) and falls send the player back to the last checkpoint (`Checkpoint`) it
+//!   touched, or to the start.
 
-// A build without `dev`, as it ships, opens no console window on Windows: its JSON log still
-// records the run, and what it prints still reaches a process it's piped to, as a tool's or CI's.
+// A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
+// records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 use std::ops::ControlFlow;
@@ -28,8 +30,8 @@ fn main() -> ExitCode {
     gg_engine::run(app())
 }
 
-/// The game, with the engine's debug overlays: what `main` runs, what its recordings replay, and
-/// what a restart in place builds again (`App::hot`).
+/// The game, with the engine's debug overlays. `main` runs it, its recordings replay it, and a
+/// restart in place builds it again (`App::hot`).
 fn app() -> App {
     let app = App::new("platformer")
         .project(env!("CARGO_MANIFEST_DIR"))
@@ -38,11 +40,11 @@ fn app() -> App {
     app.layer(Game::new()).debug_overlays()
 }
 
-/// Ticks a jump press waits for the ground, so one just before landing still counts.
+/// Ticks a jump press waits for the ground, so a press just before landing still counts.
 const JUMP_BUFFER: u32 = 6;
-/// How far below a player's feet a platform's top may be for it to stand on it.
+/// How far below a player's feet a platform's top may be for the player to stand on it.
 const FOOT_SLACK: f64 = 0.05;
-/// Downward pull, units a second squared.
+/// Downward pull, in units a second squared.
 const GRAVITY: f32 = -25.0;
 
 /// What the keys steer: a body that runs and jumps.
@@ -53,14 +55,15 @@ struct Player {
     speed: f32,
     #[reflect(min = 0.0, default = 11.0)]
     jump_speed: f32,
-    /// Share of gravity that pulls while a held jump is near the top of its rise or fall: 1 is
-    /// all of it, so no float, and 0 hangs.
+    /// Share of gravity that pulls while a held jump is near the top of its rise or fall.
+    ///
+    /// 1 is all of gravity, so no float. 0 hangs.
     #[reflect(min = 0.0, max = 1.0, default = 0.5)]
     float_gravity: f32,
     /// Vertical speed, units a second, below which a held jump floats.
     #[reflect(min = 0.0, default = 2.5)]
     float_band: f32,
-    /// What a rising jump's speed is multiplied by when jump is let go, so a tap hops.
+    /// What a rising jump's speed is multiplied by when jump is let go. It makes a tap hop.
     #[reflect(min = 0.0, max = 1.0, default = 0.4)]
     cut: f32,
     /// Whether jump is down.
@@ -70,7 +73,7 @@ struct Player {
     air_jumps: u32,
     /// Jumps in the air it has left before it lands.
     air_jumps_left: u32,
-    /// As the last run set it, from -1 to 1.
+    /// The run the last run command set, from -1 to 1.
     run: f32,
     /// Ticks a jump press stays wanted.
     jump_buffer: u32,
@@ -82,7 +85,7 @@ struct Player {
     levels_done: u32,
     /// The coins it has collected.
     coins: u32,
-    /// Where a fall or spikes send it back to: the last checkpoint it touched, else `start`.
+    /// Where a fall or spikes send it back to: the last checkpoint it touched, or else `start`.
     checkpoint: Vec2,
 }
 
@@ -90,8 +93,8 @@ struct Player {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 struct Spikes;
 
-/// A sensor box that makes its own place the checkpoint of a player touching it: the player comes
-/// back to its middle.
+/// A sensor box that makes its own place the checkpoint of a player touching it.
+/// The player comes back to its middle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 struct Checkpoint;
 
@@ -100,16 +103,16 @@ struct Checkpoint;
 struct Mover {
     /// One end, in the world.
     a: Vec2,
-    /// The other.
+    /// The other end.
     b: Vec2,
     /// Units a second along the way.
     #[reflect(min = 0.0, default = 2.5)]
     speed: f32,
-    /// Whether it goes toward `b`; otherwise toward `a`.
+    /// Whether it goes toward `b`. Otherwise it goes toward `a`.
     to_b: bool,
 }
 
-/// A coin: a sensor box that goes, and counts for the player, when a player touches it.
+/// A coin: a sensor box. When a player touches it, the coin goes and counts for the player.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 struct Coin;
 
@@ -120,11 +123,11 @@ struct Goal;
 /// What the keys and pads do, applied at the next tick. Recordings keep them.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Runs every player along `run`, from -1 to 1, until the next.
+    /// Runs every player along `run`, from -1 to 1, until the next run command.
     Run { run: f32 },
     /// Asks every player to jump as soon as it stands.
     Jump,
-    /// Lets go of jump: a rising player's jump is cut short.
+    /// Lets go of jump. A rising player's jump is cut short.
     JumpReleased,
 }
 
@@ -141,7 +144,7 @@ struct Game {
     commands: Vec<Command>,
     /// The HUD, from `ui/hud.ui`.
     hud: Option<GameUi>,
-    /// Whether a failed HUD update was logged, so it is logged once.
+    /// Whether a failed HUD update was logged. It makes the failure log only once.
     hud_warned: bool,
 }
 
@@ -211,7 +214,7 @@ impl Layer for Game {
         }
     }
 
-    /// Lets go of what was held as the world was taken, as when `gg run` restarts the game.
+    /// Lets go of what was held when the world was taken, such as when `gg run` restarts the game.
     fn restored(&mut self, _: &mut Context) {
         self.commands.push(Command::Run { run: 0.0 });
         self.commands.push(Command::JumpReleased);
@@ -281,7 +284,7 @@ impl Layer for Game {
     }
 }
 
-/// The body `player` stands on: one it touches whose top is at its feet or below.
+/// The body `player` stands on: a body it touches whose top is at its feet or below.
 fn grounded(world: &World, player: Entity) -> Option<Entity> {
     let feet = |world: &World, entity| {
         let at = world.get::<Transform>(entity)?;
@@ -303,7 +306,7 @@ fn move_platforms(world: &mut World) {
         let here = Vec2::new(at.translation.x as f32, at.translation.y as f32);
         let delta = target - here;
         if delta.length() <= mover.speed * dt {
-            // The tick's step ends on the end exactly, so the next starts back from it.
+            // The tick's step ends exactly on the end, so the next step starts back from it.
             body.velocity = delta / dt;
             mover.to_b = !mover.to_b;
         } else {
@@ -312,11 +315,11 @@ fn move_platforms(world: &mut World) {
     }
 }
 
-/// Sets each player's velocity from its run and its wanted jump, before physics steps. A player
-/// on a body that moves goes with it.
+/// Sets each player's velocity from its run and its wanted jump, before physics steps.
+/// A player on a body that moves goes with the body.
 fn drive(world: &mut World) {
     move_platforms(world);
-    // Entities are listed first: `grounded` reads the world the body writes.
+    // Entities are listed first, because `grounded` reads the world the body writes.
     let mut players = [None; 4];
     let mut count = 0;
     for (_, entity) in world.query::<(&Player, Entity)>() {
@@ -325,7 +328,7 @@ fn drive(world: &mut World) {
             count += 1;
         }
     }
-    // What each stands on, and how fast along the level that goes.
+    // Whether each player stands, and how fast along the level its ground goes.
     let mut ground = [(false, 0.0); 4];
     for (ground, entity) in ground.iter_mut().zip(players) {
         let on = entity.and_then(|entity| grounded(world, entity));
@@ -340,7 +343,7 @@ fn drive(world: &mut World) {
             .zip(ground)
             .find_map(|(other, ground)| (*other == Some(entity)).then_some(ground))
             .unwrap_or_default();
-        // A press of this tick alone may jump in the air: an older one waits for the ground.
+        // Only a press of this tick may jump in the air. An older press waits for the ground.
         let fresh = player.jump_buffer == JUMP_BUFFER;
         let wanted = player.jump_buffer > 0;
         player.jump_buffer = player.jump_buffer.saturating_sub(1);
@@ -365,9 +368,13 @@ fn drive(world: &mut World) {
     }
 }
 
-/// Collects the coins players touch, makes checkpoints of those they reach, and respawns players
-/// that fell out of the level, touched spikes or touched the goal. As with the goal, what one
-/// player touches happens to every player.
+/// Handles what players touch, and players that fell out of the level.
+///
+/// - Collects the coins players touch.
+/// - Makes checkpoints of the checkpoints players reach.
+/// - Respawns players that fell out of the level, touched spikes or touched the goal.
+///
+/// Like the goal, what one player touches happens to every player.
 fn finish(world: &mut World) {
     let mut reached = false;
     let mut spiked = false;

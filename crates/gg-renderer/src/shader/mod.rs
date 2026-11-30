@@ -1,5 +1,7 @@
-//! Shaders: Slang compiled to SPIR-V by slangc, games' as they're added and the engine's as it
-//! builds. Each draws meshes of one vertex type in the game's view.
+//! Shaders: Slang compiled to SPIR-V by slangc.
+//!
+//! slangc compiles games' shaders as they're added, and the engine's as it builds. Each shader
+//! draws meshes of one vertex type in the game's view.
 
 mod spirv;
 
@@ -56,15 +58,16 @@ impl<V, P> Shader<V, P> {
     }
 }
 
-/// `spirv`, an engine shader the build compiled, its sampled images decorated per
-/// [`spirv::decorate_non_uniform`], for a pipeline made apart from [`Shaders`].
+/// Decorates the sampled images of `spirv`, an engine shader the build compiled, per
+/// [`spirv::decorate_non_uniform`]. It's for a pipeline made apart from [`Shaders`].
 pub(crate) fn non_uniform(spirv: &[u8]) -> Vec<u8> {
     spirv::decorate_non_uniform(spirv.to_vec())
 }
 
-/// Whether a shader blending as `blend` writes depth as well as testing it. An opaque one does, so
-/// what's behind it, drawn later, doesn't show. One that blends doesn't, so what's behind shows
-/// through it, as through its transparent margins.
+/// Whether a shader blending as `blend` writes depth as well as testing it.
+///
+/// An opaque shader does, so what's behind it, drawn later, doesn't show. A shader that blends
+/// doesn't, so what's behind shows through it, like through its transparent margins.
 pub(crate) fn writes_depth(blend: Blend) -> bool {
     blend == Blend::Opaque
 }
@@ -77,20 +80,20 @@ impl<V, P> fmt::Debug for Shader<V, P> {
 
 /// The shaders a renderer draws meshes with, the engine's sprite shader first.
 ///
-/// Each is compiled as it's added, and its SPIR-V kept until
-/// [`Uploads::take`](crate::Uploads::take) takes it, for a renderer to make its pipeline when it
-/// next renders. A game's shader compiled again replaces it the same way; removals go in order with
-/// them. A renderer draws with one `Shaders`' shaders only.
+/// Each shader is compiled as it's added. Its SPIR-V is kept until
+/// [`Uploads::take`](crate::Uploads::take) takes it, so a renderer can make its pipeline when it
+/// next renders. A game's shader compiled again replaces its SPIR-V the same way. Removals go in
+/// order with these changes. A renderer draws with only one `Shaders`' shaders.
 pub struct Shaders {
     /// Added, replaced or removed since last taken, in order.
     pub(crate) changes: Vec<Change>,
     /// How many were ever added.
     count: u32,
-    /// Never handed out again.
+    /// Removed indices, never handed out again.
     removed: HashSet<u32>,
     /// Handles of the engine's shaders added when first asked for, by [`LAZY`]'s slots.
     lazy: [Option<u32>; LAZY.len()],
-    /// Games' shaders in order added, less those removed.
+    /// Games' shaders in the order added, except those removed.
     sources: Vec<ShaderSource>,
 }
 
@@ -116,7 +119,8 @@ pub(crate) enum Change {
 
 pub(crate) struct Added {
     pub(crate) index: u32,
-    /// Compiled again in place of one a renderer has, rather than added after them.
+    /// Whether it was compiled again in place of a shader a renderer has, rather than added after
+    /// them.
     pub(crate) replacement: bool,
     pub(crate) name: String,
     pub(crate) spirv: Vec<u8>,
@@ -125,33 +129,35 @@ pub(crate) struct Added {
     /// In bytes.
     pub(crate) params_size: usize,
     pub(crate) blend: Blend,
-    /// Whether it writes IDs, as all but the engine's grid do: that's for seeing by, and leaves the
-    /// IDs under it.
+    /// Whether it writes IDs. Every shader does except the engine's grid, which is for seeing by
+    /// and leaves the IDs under it.
     pub(crate) ids: bool,
-    /// What draws its shadows when it writes depth and they're cut out as it is: a module of its
-    /// vertex shader and `shadow_main`, a fragment shader discarding where it does, as the engine's
-    /// masked model shader has. Other depth-writing shaders' shadows are whole triangles, drawn by
-    /// their vertex shaders alone.
+    /// The module that draws its shadows when it writes depth and its shadows are cut out like it.
+    ///
+    /// The module holds its vertex shader and `shadow_main`, a fragment shader that discards where
+    /// the shader does. The engine's masked model shader has one. Other depth-writing shaders'
+    /// shadows are whole triangles, drawn only by their vertex shaders.
     pub(crate) shadow: Option<Vec<u8>>,
-    /// What draws the meshlets a view keeps of a mesh: for the engine's opaque and masked model
-    /// shaders, which views draw meshlet meshes with.
+    /// What draws the meshlets a view keeps of a mesh. Only the engine's opaque and masked model
+    /// shaders have it, because views draw meshlet meshes with them.
     pub(crate) meshlets: Option<Box<Meshlets>>,
 }
 
-/// A model shader's meshlet modules, each of the entry points named:
+/// A model shader's meshlet modules. Each module holds the entry points named:
 ///
 /// - `vertices`: `meshlet_vertex_main` and `fragment_main`, through vertex shaders.
 /// - `vertices_shadow`: those and `shadow_main`, for shadows cut out ([`Added::shadow`]).
-/// - `mesh`: `mesh_main` alone. Its pipelines take the shader's own fragment shaders, as
+/// - `mesh`: only `mesh_main`. Its pipelines take the shader's own fragment shaders, like
 ///   [`GraphicsDesc::mesh`](gg_gpu::GraphicsDesc::mesh) says.
 /// - `visibility`: `meshlet_visibility_main` and `visibility_main`, into the visibility buffer
 ///   through vertex shaders.
-/// - `visibility_mesh`, `visibility_primitive`: `mesh_visibility_main` alone and
-///   `visibility_primitive_main` alone, into it through a mesh shader.
-/// - `normals`: `vertex_main` and `normal_main`, by indices, for the view's reflections where it
-///   draws other than into the visibility buffer. Mesh shader pipelines take its fragment shader
-///   too.
-/// - `vertices_normals`: `meshlet_vertex_main` and `normal_main`, the same through vertex shaders.
+/// - `visibility_mesh`, `visibility_primitive`: only `mesh_visibility_main` and only
+///   `visibility_primitive_main`, into the visibility buffer through a mesh shader.
+/// - `normals`: `vertex_main` and `normal_main`, by indices. It's for the view's reflections where
+///   the view draws other than into the visibility buffer. Mesh shader pipelines take its fragment
+///   shader too.
+/// - `vertices_normals`: `meshlet_vertex_main` and `normal_main`: the same as `normals`, through
+///   vertex shaders.
 pub(crate) struct Meshlets {
     pub(crate) vertices: Vec<u8>,
     pub(crate) vertices_shadow: Option<Vec<u8>>,
@@ -163,8 +169,8 @@ pub(crate) struct Meshlets {
     pub(crate) vertices_normals: Vec<u8>,
 }
 
-/// The sizes and names of a shader's vertex and parameter types, which the contract's check
-/// compares its structs with.
+/// The sizes and names of a shader's vertex and parameter types. The contract's check compares the
+/// shader's structs with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Types {
     vertex_size: usize,
@@ -193,22 +199,24 @@ impl Types {
 }
 
 impl Shaders {
-    /// How many it has handed out, the sprite shader and the engine's added ones among them: the
-    /// next one's index.
+    /// How many shaders it has handed out, counting the sprite shader and the engine's added ones.
+    /// It's the next shader's index.
     pub fn count(&self) -> u32 {
         self.count
     }
 
-    /// Compiles the Slang shader at `path`, drawing meshes of vertex type `V` with per-draw
-    /// parameters `P`, such as a color (`()` for none). `name` names it in errors and GPU captures.
-    /// `blend` ([`Blend`]) says how its color goes over what's drawn before it.
+    /// Compiles the Slang shader at `path`, which draws meshes of vertex type `V` with per-draw
+    /// parameters `P`.
+    ///
+    /// `P` holds parameters such as a color (`()` for none). `name` names the shader in errors and
+    /// GPU captures. `blend` ([`Blend`]) says how its color goes over what's drawn before it.
     ///
     /// Every shader tests the view's depth, drawing where it's as near as what's there or nearer. A
-    /// [`Blend::Opaque`] one writes depth too; one that blends doesn't, so what's behind shows
-    /// through. What an opaque one draws casts the shadow-casting light's shadows, of whole
-    /// triangles as its vertex shader places them. For those it's pushed the shadow map's
-    /// world-to-clip matrix and size in place of the view's, and frame data without the sky,
-    /// shadows, clusters, ambient occlusion or fog.
+    /// [`Blend::Opaque`] shader writes depth too. A shader that blends doesn't, so what's behind
+    /// shows through. What an opaque shader draws casts the shadow-casting light's shadows, of
+    /// whole triangles as its vertex shader places them. For those shadows, the shader is pushed
+    /// the shadow map's world-to-clip matrix and size in place of the view's. It's also pushed
+    /// frame data without the sky, shadows, clusters, ambient occlusion or fog.
     ///
     /// Vulkan checks nothing about a shader, so the engine checks the SPIR-V slangc writes against
     /// this contract:
@@ -225,11 +233,11 @@ impl Shaders {
     ///     interpolated by the vertex shader.
     ///
     ///   TAA ([`Antialiasing::Taa`](crate::Antialiasing::Taa)) takes each pixel's history by the
-    ///   motion of what's opaque there. A depth-writing shader returning none gets zeros returned
-    ///   for it, so what it draws moves with the camera alone. A blending shader's motion goes
-    ///   unused, as what's behind keeps its own. A blending shader should discard what's fully
-    ///   transparent, after sampling, as the engine's do: it changes no pixel, but its ID would
-    ///   hide what's behind from picks.
+    ///   motion of what's opaque there. A depth-writing shader returning no motion gets zeros
+    ///   returned for it, so what it draws moves only with the camera. A blending shader's motion
+    ///   goes unused, because what's behind keeps its own. A blending shader should discard what's
+    ///   fully transparent, after sampling, like the engine's do. Such a fragment changes no pixel,
+    ///   but its ID would hide what's behind from picks.
     /// - Each run of consecutive draws of one mesh with it is one instanced draw, an instance per
     ///   draw. Its push constants are `struct { float4x4 clip_from_world; V* vertices; float4x4*
     ///   transforms; uint2* ids; P* params; float2 view; Frame* frame; uint2* meshlets; uint draw;
@@ -244,28 +252,28 @@ impl Shaders {
     ///   - `view`: the view's size in pixels, across then down, for what's sized on screen.
     ///   - `frame`: the frame's data, below.
     ///   - `meshlets`, `draw`: the engine's model shaders' own, 0 for any other.
-    ///   - `previous`: how many transforms past each instance's its last frame's is, for the
-    ///     motion. Set for the world's opaque meshes in the game's view; 0 for the rest, which the
-    ///     engine knows none of (a layer's draws, made each frame), so they read their own and
-    ///     stand still.
+    ///   - `previous`: how many transforms past each instance's transform its last frame's
+    ///     transform is, for the motion. It's set for the world's opaque meshes in the game's view.
+    ///     It's 0 for the rest, which the engine knows none of (a layer's draws, made each frame),
+    ///     so they read their own transform and stand still.
     ///
-    ///   A shader without parameters leaves out `params`, and so the fields after it. A shader may
-    ///   end the struct after the last field it reads; one reading none has none.
+    ///   A shader without parameters leaves out `params` and so the fields after it. A shader may
+    ///   end the struct after the last field it reads. A shader reading no field has no struct.
     ///
     ///   The frame's data is `struct Frame { float3 camera; float time; float exposure; uint
     ///   light_count; Light* lights; Material* materials; float4 eye; uint sky; uint irradiance;
     ///   uint specular; uint specular_levels; uint brdf; float sky_luminance; Shadows shadows;
     ///   Clusters clusters; uint ambient_occlusion; uint show; Fog fog; Aerial aerial; Reflected
-    ///   reflections; }`, or a struct of as many of its first fields: the engine adds fields at its
-    ///   end. `shaders/mesh.slang` declares it and its structs, and says what each field holds and
-    ///   when it's 0. Beyond that:
+    ///   reflections; }`. A shader may instead declare a struct of only its first fields, because
+    ///   the engine adds fields at its end. `shaders/mesh.slang` declares it and its structs, and
+    ///   says what each field holds and when it's 0. Beyond that:
     ///   - `lights` are [`RenderData`](crate::RenderData)'s: those lighting everywhere (directional
     ///     lights and those without a range) first, then the rest, each in given order.
     ///   - `ambient_occlusion` is the view's [`AmbientOcclusion`](crate::AmbientOcclusion). Opaque
     ///     fragments load it at `SV_Position`'s XY and darken the sky's light by it. It's 0 in
-    ///     every pass but the view's own, the canvas's among them.
+    ///     every pass except the view's own, including the canvas's pass.
     ///   - `fog`: the view fogs what opaque shaders draw, in its own pass after them. A blending
-    ///     shader fogs itself if it likes, as `shaders/fog.slang` does, or draws unfogged.
+    ///     shader fogs itself if it likes, like `shaders/fog.slang` does, or draws unfogged.
     ///   - `aerial`'s `luminance` is 0 in the canvas's pass too.
     ///   - `reflections` are the view's [`Reflections`](crate::Reflections), which opaque fragments
     ///     sample at their pixel in place of the sky's specular light.
@@ -273,37 +281,38 @@ impl Shaders {
     ///   no vertex attributes, and not `SV_VertexID` or `SV_InstanceID`, which need a feature the
     ///   engine doesn't enable. A fragment shader reading its instance's parameters gets the
     ///   instance from the vertex shader, `nointerpolation`. It writes nothing through the
-    ///   addresses, which needs features not enabled either.
+    ///   addresses, because writing needs features the engine doesn't enable either.
     /// - It may sample:
     ///   - the bindless set's `[[vk::binding(0, 0)]] Texture2D textures[]` by a
     ///     [`Texture`](crate::Texture) in its parameters, a `uint`, with `[[vk::binding(1, 0)]]
     ///     SamplerState samplers[]` by a [`Sampler`](crate::Sampler)'s index, a `uint` too, each
-    ///     through `NonUniformResourceIndex`, as one draw's instances can differ;
+    ///     through `NonUniformResourceIndex`, because one draw's instances can differ;
     ///   - the cubes the frame's data names, through `[[vk::binding(0, 0)]] TextureCube cubes[]`,
     ///     the same binding;
-    ///   - the shadow maps the frame's data names, by comparison alone (`SampleCmp`), through
+    ///   - the shadow maps the frame's data names, only by comparison (`SampleCmp`), through
     ///     `[[vk::binding(1, 0)]] SamplerComparisonState comparisons[]`, the samplers' binding, at
-    ///     [`COMPARISON_SAMPLER`](gg_gpu::COMPARISON_SAMPLER). That samples nothing else, as other
-    ///     textures hold no depth.
+    ///     [`COMPARISON_SAMPLER`](gg_gpu::COMPARISON_SAMPLER). That sampler samples nothing else,
+    ///     because other textures hold no depth.
     ///
     ///   It uses no other resources, and nothing else needing a feature the engine doesn't enable,
     ///   such as `double`, `half`, 64-bit integers or wave operations.
     /// - Its `V` and `P` structs have their fields in order, of 32-bit scalars, vectors and
-    ///   matrices: Slang lays out what a pointer points at as `#[repr(C)]` does, without padding.
-    ///   `P` is whole 4-byte words even for a shader reading no parameters, as each draw's
-    ///   parameters follow the last's, which other shaders read by words. glam's `Vec2`, `Vec3`,
+    ///   matrices. Slang lays out what a pointer points at like `#[repr(C)]` does, without padding.
+    ///   `P` is whole 4-byte words even for a shader reading no parameters, because each draw's
+    ///   parameters follow the last's, and other shaders read them by words. glam's `Vec2`, `Vec3`,
     ///   `Vec4`, `Quat`, `Mat3` and `Mat4` are `float2`, `float3`, `float4`, `float4`, `float3x3`
-    ///   and `float4x4`; not `Vec3A` or `Mat3A`, whose columns take 16 bytes to `float3`'s 12. The
-    ///   engine builds glam without SIMD, so each is 4-byte aligned, as Slang's are.
+    ///   and `float4x4`. `Vec3A` and `Mat3A` aren't, because their columns take 16 bytes to
+    ///   `float3`'s 12. The engine builds glam without SIMD, so each is 4-byte aligned, like
+    ///   Slang's are.
     ///
-    /// The check sees each struct's size and that its fields are 32 bits, not what they are: fields
-    /// of the right total size in another order or kind, such as a `uint` read as a float, draw
-    /// garbage silently. It tells push constants apart by place and type alone, so parameters of
-    /// one `uint2`, declared where `ids` goes or swapped with it, read the IDs as their own. Nor
-    /// does it see a matrix's layout, or whether an index that can differ across a draw goes
-    /// through `NonUniformResourceIndex`.
+    /// The check sees each struct's size and that its fields are 32 bits, not what they are.
+    /// Fields of the right total size in another order or kind, such as a `uint` read as a float,
+    /// silently draw garbage. The check tells push constants apart only by place and type. So
+    /// parameters of one `uint2`, declared where `ids` goes or swapped with it, read the IDs as
+    /// their own. The check doesn't see a matrix's layout either, or whether an index that can
+    /// differ across a draw goes through `NonUniformResourceIndex`.
     ///
-    /// slangc writes the SPIR-V, and the list of files the shader read (its own and its includes),
+    /// slangc writes the SPIR-V and the list of files the shader read (its own and its includes)
     /// to a directory of its own in the OS's temporary directory. [`ShaderSource`] keeps the list
     /// and the compile's start time, for hot reload.
     ///
@@ -337,8 +346,10 @@ impl Shaders {
     }
 
     /// Adds a game's shader `name` from `spirv`, which [`compile_shader`] compiled from `path` into
-    /// a package (`tools/cook`). It's checked against the contract as [`add`](Self::add) checks,
-    /// but lists no files, so it isn't compiled again as they change.
+    /// a package (`tools/cook`).
+    ///
+    /// It's checked against the contract like [`add`](Self::add) checks. It lists no files, so it
+    /// isn't compiled again as they change.
     ///
     /// # Errors
     ///
@@ -366,9 +377,10 @@ impl Shaders {
         Ok(Shader::new(index, writes_depth(blend)))
     }
 
-    /// The shader [`add`](Self::add) gave for a file whose path `same` accepts, drawing `V` with
-    /// `P` and blending as `blend` says, if any. Types match by name and size, as a snapshot's
-    /// asset lines name a draw's.
+    /// The shader [`add`](Self::add) gave for a file whose path `same` accepts, if any.
+    ///
+    /// The shader draws `V` with `P` and blends as `blend` says. Types match by name and size,
+    /// because a snapshot's asset lines name a draw's types that way.
     pub fn find<V: NoUninit, P: NoUninit>(
         &self,
         blend: Blend,
@@ -386,15 +398,17 @@ impl Shaders {
         &self.sources
     }
 
-    /// Puts `compiled` in place of its source shader, keeping its handle. A renderer makes the
-    /// pipeline anew when it next renders, drawing with the old one until then, or warns and keeps
-    /// the old one if it can't. It replaces any of that shader's SPIR-V still waiting for a
-    /// renderer. A removed shader stays removed: one compiled again from its source is dropped.
+    /// Puts `compiled` in place of its source shader, keeping its handle.
+    ///
+    /// A renderer makes the pipeline anew when it next renders, and draws with the old one until
+    /// then. If it can't make the pipeline, it warns and keeps the old one. `compiled` replaces any
+    /// of that shader's SPIR-V still waiting for a renderer. A removed shader stays removed: a
+    /// shader compiled again from its source is dropped.
     ///
     /// # Panics
     ///
     /// - `compiled` wasn't compiled from one of these shaders. Another `Shaders`' handles can stand
-    ///   for shaders of other types, which would read meshes as laid out as theirs.
+    ///   for shaders of other types. Those shaders would read meshes as laid out like their types.
     pub fn replace(&mut self, compiled: Compiled) {
         let Compiled { source, spirv, .. } = compiled;
         if self.removed.contains(&source.index) {
@@ -427,11 +441,13 @@ impl Shaders {
         }));
     }
 
-    /// Removes `shader`. Its pipeline goes once the GPU is done with the frames using it, and its
-    /// draws draw nothing from the frame that takes the removal on. A game's shader leaves
+    /// Removes `shader`.
+    ///
+    /// Its pipeline goes once the GPU is done with the frames using it. Its draws draw nothing
+    /// from the frame that takes the removal on. A game's shader leaves
     /// [`sources`](Self::sources), so it isn't compiled again. Its handle is never given out again,
-    /// so a stale one, in a world or a snapshot, never draws with another shader. Removing it again
-    /// does nothing.
+    /// so a stale handle, in a world or a snapshot, never draws with another shader. Removing it
+    /// again does nothing.
     ///
     /// # Panics
     ///
@@ -448,10 +464,11 @@ impl Shaders {
         }
     }
 
-    /// Takes shader `name`'s `spirv`, drawing meshes of `types`, made [`prepared`]; `shadow`
-    /// ([`Added::shadow`]) and `meshlets`, their sampled images decorated per
-    /// [`spirv::decorate_non_uniform`]; `blend`; and `ids` ([`Added::ids`]). Gives its handle's
-    /// index.
+    /// Takes shader `name` and gives its handle's index.
+    ///
+    /// `spirv` draws meshes of `types` and is made [`prepared`]. `shadow` ([`Added::shadow`]) and
+    /// `meshlets` get their sampled images decorated per [`spirv::decorate_non_uniform`]. It also
+    /// takes `blend` and `ids` ([`Added::ids`]).
     #[expect(
         clippy::too_many_arguments,
         reason = "each says what one of the shaders is"
@@ -497,9 +514,10 @@ impl Shaders {
         index
     }
 
-    /// The engine's model shader for materials covering what's behind as `alpha` says. It's added
-    /// like a game's when first asked for: a renderer without models makes no pipeline for it, and
-    /// games' handles come where they would have.
+    /// The engine's model shader for materials covering what's behind as `alpha` says.
+    ///
+    /// It's added like a game's shader, when first asked for. So a renderer without models makes no
+    /// pipeline for it, and games' handles come where they would have.
     pub(crate) fn model(&mut self, alpha: AlphaMode) -> Shader<PackedVertex, model::Params> {
         let (slot, spirv, blend) = match alpha {
             AlphaMode::Opaque => (0, model::OPAQUE_SPIRV, Blend::Opaque),
@@ -540,10 +558,11 @@ impl Shaders {
         self.lazy[..3].contains(&Some(index))
     }
 
-    /// Adds the engine's model shader for each alpha mode not yet asked for, as
-    /// [`MeshDraw::with_material`](crate::MeshDraw::with_material) does on first use. Then a
-    /// material made later, as by a model read again, adds none, which would shift the indices of
-    /// what's added after it.
+    /// Adds the engine's model shader for each alpha mode not yet asked for.
+    ///
+    /// [`MeshDraw::with_material`](crate::MeshDraw::with_material) does the same on first use.
+    /// After this, a material made later, such as by a model read again, adds no shader. Adding one
+    /// would shift the indices of what's added after it.
     pub fn add_model_shaders(&mut self) {
         let modes = [
             AlphaMode::Opaque,
@@ -575,9 +594,11 @@ impl Shaders {
         self.lazy(6, text::SPIRV, None, None, Blend::Alpha, true)
     }
 
-    /// The engine's shaders added so far when first asked for, each with its name and index, in
-    /// the order added. Each added later takes the next index, shifting those of games' shaders
-    /// added after it: a restored run adds them again in place ([`add_engine`](Self::add_engine)).
+    /// The engine's shaders added so far when first asked for, each with its name and index.
+    ///
+    /// They come in the order added. Each one added later takes the next index, shifting the
+    /// indices of games' shaders added after it. So a restored run adds them again in place
+    /// ([`add_engine`](Self::add_engine)).
     pub fn engine(&self) -> impl Iterator<Item = (&'static str, u32)> + use<> {
         let mut added: [_; LAZY.len()] =
             std::array::from_fn(|slot| self.lazy[slot].map(|index| (index, LAZY[slot])));
@@ -586,8 +607,11 @@ impl Shaders {
         added.map(|(index, name)| (name, index))
     }
 
-    /// Adds the engine's shader `name` (as [`engine`](Self::engine) names it) as a draw first
-    /// asking for it would, unless it's added already. Gives its index; `None` for no such name.
+    /// Adds the engine's shader `name` (as [`engine`](Self::engine) names it), unless it's added
+    /// already.
+    ///
+    /// It adds the shader like a draw first asking for it would. Gives its index, or `None` for no
+    /// such name.
     pub fn add_engine(&mut self, name: &str) -> Option<u32> {
         let shader = match LAZY.iter().position(|&lazy| lazy == name)? {
             0 => self.model(AlphaMode::Opaque).index,
@@ -601,9 +625,10 @@ impl Shaders {
         Some(shader)
     }
 
-    /// The engine's shader in `lazy`'s `slot`, added when first asked for, then the same. `shadow`
-    /// draws its shadows cut out and `meshlets` its meshlets, if it has them; `ids` is as
-    /// [`Added::ids`] says.
+    /// The engine's shader in `lazy`'s `slot`, added when first asked for and the same after.
+    ///
+    /// `shadow` draws its shadows cut out and `meshlets` draws its meshlets, if it has them. `ids`
+    /// is as [`Added::ids`] says.
     fn lazy<V, P>(
         &mut self,
         slot: usize,
@@ -650,8 +675,9 @@ impl Default for Shaders {
     }
 }
 
-/// A game's shader as [`Shaders::add`] added it. [`ShaderSource::compile`] compiles it again, as
-/// hot reload does when its files change.
+/// A game's shader as [`Shaders::add`] added it.
+///
+/// [`ShaderSource::compile`] compiles it again. Hot reload calls it when the shader's files change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShaderSource {
     index: u32,
@@ -679,16 +705,18 @@ impl ShaderSource {
         &self.files
     }
 
-    /// When the compile adding it began: its files may have changed since.
+    /// When the compile adding it began. Its files may have changed since.
     pub fn compiled_at(&self) -> SystemTime {
         self.compiled_at
     }
 
-    /// Compiles it again and checks it against the contract for its types, as [`Shaders::add`] did,
-    /// on the calling thread: slangc takes about a tenth of a second. Its [`Compiled`] lists the
-    /// files read this time.
+    /// Compiles it again and checks it against the contract for its types, like [`Shaders::add`]
+    /// did.
     ///
-    /// Fails as `Shaders::add` does.
+    /// It runs on the calling thread, and slangc takes about a tenth of a second. Its [`Compiled`]
+    /// lists the files read this time.
+    ///
+    /// Fails like `Shaders::add` does.
     pub fn compile(&self) -> Result<Compiled> {
         let (spirv, files) = compile(Path::new(SLANGC), &self.name, &self.path)?;
         check(&self.name, &self.path, &spirv, &self.types)?;
@@ -700,9 +728,10 @@ impl ShaderSource {
     }
 }
 
-/// `spirv` as a renderer makes pipelines from it: its sampled images decorated per
-/// [`spirv::decorate_non_uniform`], and a fragment shader returning no motion made to return zeros,
-/// per [`spirv::return_no_motion`].
+/// Prepares `spirv` for a renderer to make pipelines from.
+///
+/// Its sampled images are decorated per [`spirv::decorate_non_uniform`]. A fragment shader
+/// returning no motion is made to return zeros, per [`spirv::return_no_motion`].
 fn prepared(spirv: Vec<u8>) -> Vec<u8> {
     spirv::return_no_motion(spirv::decorate_non_uniform(spirv))
 }
@@ -744,11 +773,11 @@ fn check(name: &str, path: &Path, spirv: &[u8], types: &Types) -> Result<()> {
 
 /// Compiles a game's shader `name` at `path` to SPIR-V with the build's slangc, unchecked.
 ///
-/// It acts as [`Shaders::add`] does, but the check needs its types. For `tools/cook`: a run adds
-/// the package's SPIR-V through [`Shaders::add_compiled`], which checks it. Gives the files read
-/// too, its own first, then its includes.
+/// It acts like [`Shaders::add`] does, except it doesn't check, because the check needs its types.
+/// It's for `tools/cook`: a run adds the package's SPIR-V through [`Shaders::add_compiled`], which
+/// checks it. Gives the files read too: its own first, then its includes.
 ///
-/// Fails as `Shaders::add` does, but for the contract.
+/// Fails like `Shaders::add` does, except for the contract.
 pub fn compile_shader(name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathBuf>)> {
     compile(Path::new(SLANGC), name, path)
 }
@@ -775,19 +804,19 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
     command
         .arg(path)
         .args(["-target", "spirv", "-fvk-use-entrypoint-name"])
-        // Unoptimized: slangc's optimizer turns a struct read through an address, as `*push.frame`
-        // is, into reads of the fields used (2026.20 always, the Vulkan SDK's 2025.23.2 where few
-        // are). AMD's driver (25.10.30.02) compiles those as reads through the wrong address,
-        // losing the device. Unoptimized, slangc reads the struct whole, which AMD compiles right.
-        // Drop it once AMD's driver does.
+        // Unoptimized, because of an AMD driver bug. slangc's optimizer turns a struct read through
+        // an address, like `*push.frame`, into reads of the fields used (2026.20 always, the Vulkan
+        // SDK's 2025.23.2 where few are). AMD's driver (25.10.30.02) compiles those as reads
+        // through the wrong address, losing the device. Unoptimized, slangc reads the whole struct,
+        // which AMD compiles right. Drop it once AMD's driver does.
         .arg("-O0")
-        // As glam lays matrices out. slangc's default too, but only for legacy reasons, per Slang's
-        // docs: elsewhere the default is row-major.
+        // Like glam lays matrices out. It's slangc's default too, but per Slang's docs only for
+        // legacy reasons: elsewhere the default is row-major.
         .arg("-matrix-layout-column-major")
         // A function marked for one stage but compiled as the other.
         .args(["-warnings-as-errors", "38006"])
-        // Parameters sharing a binding, as the bindless set's 2D textures and cubes do. Vulkan
-        // allows it, each slot read as what it holds.
+        // Parameters sharing a binding, like the bindless set's 2D textures and cubes do. Vulkan
+        // allows it, and reads each slot as what it holds.
         .args(["-warnings-disable", "39001"])
         .args(["-entry", "vertex_main", "-stage", "vertex"])
         .args(["-entry", "fragment_main", "-stage", "fragment"])
@@ -859,10 +888,11 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
     Ok((spirv, files))
 }
 
-/// Where slangc writes a compile's SPIR-V and file list: a directory of its own in the OS's
-/// temporary directory, removed on drop. That's shared on Unix, so the name is random and only the
-/// user can write in it: no one else can have made it, or planted anything slangc would write
-/// through or this would read.
+/// Where slangc writes a compile's SPIR-V and file list.
+///
+/// It's a directory of its own in the OS's temporary directory, removed on drop. The temporary
+/// directory is shared on Unix, so the name is random and only the user can write in it. So no one
+/// else can have made it, or planted anything slangc would write through or this would read.
 struct Written {
     dir: PathBuf,
     spirv: PathBuf,
@@ -895,11 +925,16 @@ impl Drop for Written {
     }
 }
 
-/// The files `depfile` (slangc's) lists as its output's sources, each once, in order. `None` if a
-/// name isn't a path here, as non-UTF-8 isn't outside Unix. It's a Makefile rule, `target:
-/// prerequisites`: a backslash escapes a colon, a space, a `#` or a backslash, `$$` is `$`, and a
-/// backslash ending a line continues the rule. Names are bytes, as on Unix, which slangc writes as
-/// given.
+/// The files `depfile` (slangc's) lists as its output's sources, each once, in order.
+///
+/// `None` if a name isn't a path here, because non-UTF-8 isn't a path outside Unix. The depfile is
+/// a Makefile rule, `target: prerequisites`:
+///
+/// - A backslash escapes a colon, a space, a `#` or a backslash.
+/// - `$$` is `$`.
+/// - A backslash ending a line continues the rule.
+///
+/// Names are bytes, as on Unix, which slangc writes as given.
 fn depfile_files(depfile: &[u8]) -> Option<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut word = Vec::new();
@@ -954,7 +989,8 @@ fn end_word(word: &mut Vec<u8>, targets_done: bool, files: &mut Vec<PathBuf>) ->
     Some(())
 }
 
-/// `bytes` as a path: any bytes on Unix, UTF-8 elsewhere, as slangc writes names on Windows.
+/// `bytes` as a path: any bytes on Unix, UTF-8 elsewhere, because slangc writes names on Windows as
+/// UTF-8.
 #[cfg(unix)]
 fn path(bytes: Vec<u8>) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
@@ -1040,8 +1076,8 @@ mod tests {
         added.unwrap_or_else(|error| panic!("{file}: {error:#}"));
     }
 
-    /// Why shader `file`, drawing `V` with `P`, is refused for breaking the contract, taking no
-    /// handle.
+    /// Why shader `file`, drawing `V` with `P`, is refused for breaking the contract. The refused
+    /// shader takes no handle.
     fn refusal<V: NoUninit, P: NoUninit>(file: &str) -> String {
         let mut shaders = Shaders::default();
         let path = fixture(file);
@@ -1082,8 +1118,8 @@ mod tests {
         assert_eq!(shaders.sources().len(), 7);
     }
 
-    /// A shader returning no motion returns zeros there, whether it writes depth or blends; one
-    /// returning its own keeps it. Each keeps to the contract.
+    /// A shader returning no motion returns zeros there, whether it writes depth or blends. A
+    /// shader returning its own motion keeps it. Each keeps to the contract.
     #[test]
     fn shaders_return_motion() {
         let mut shaders = Shaders::default();
@@ -1128,8 +1164,8 @@ mod tests {
     }
 
     /// The engine's shaders drawing into the game's view without writing depth still return
-    /// something at the motion's location: their pipelines don't write it, but lavapipe may, as
-    /// `GraphicsDesc::format` in gg-gpu says.
+    /// something at the motion's location. Their pipelines don't write it, but lavapipe may: see
+    /// `GraphicsDesc::format` in gg-gpu.
     #[test]
     fn the_engines_shaders_that_draw_into_the_view_return_motion() {
         let shaders: [(&str, &[u8]); 3] = [
@@ -1169,7 +1205,7 @@ mod tests {
             refusal::<Vertex, ()>("flat_color.slang"),
             &["it reads parameters through params, but it's added without them"],
         );
-        // Unread parameters of part of a word, which would put every later draw's off their words.
+        // Unread parameters of part of a word. They would put every later draw's off their words.
         says(
             refusal::<[f32; 7], [u16; 3]>("vertex_color.slang"),
             &["its type of parameters, [u16; 3], takes 6 bytes, not a whole number of 4-byte"],
@@ -1193,7 +1229,7 @@ mod tests {
             refusal::<Vertex, Color>("float_ids.slang"),
             &["its push constants' ids isn't the address of uint2s"],
         );
-        // 8-byte parameters where the IDs go, and IDs where the parameters go, which would pass for
+        // 8-byte parameters where the IDs go, and IDs where the parameters go. These would pass for
         // each other.
         says(
             refusal::<Vertex, [u32; 2]>("ids_after_params.slang"),
@@ -1262,8 +1298,8 @@ mod tests {
         let level = fixture("level.slang");
         (shaders.add::<[f32; 5], [u32; 3]>("level", &level, Blend::Alpha)).expect("a shader");
         // The sprite shader, three model shaders and two games'. Each samples a texture by an
-        // instance's index; the model shaders sample the sky's light too, by the frame's indices,
-        // uniform across a draw.
+        // instance's index. The model shaders sample the sky's light too, by the frame's indices,
+        // which are uniform across a draw.
         assert_eq!(shaders.changes.len(), 6);
         let non_uniform = |name: &str, spirv: &[u8]| {
             let sampled = spirv::sampled_images(spirv);
@@ -1281,8 +1317,8 @@ mod tests {
         non_uniform("visibility shading", &shading);
     }
 
-    /// The model shaders load the frame's data whole, unoptimized (`compile` says why): reaching in
-    /// for its lights' or materials' address alone makes a pointer to a pointer in buffer memory.
+    /// The model shaders load the whole frame's data, unoptimized (`compile` says why). Reaching in
+    /// for only its lights' or materials' address makes a pointer to a pointer in buffer memory.
     #[test]
     fn the_model_shaders_load_the_frame_whole() {
         let shaders = [
@@ -1305,8 +1341,8 @@ mod tests {
     }
 
     /// The cull, gather and depth pyramid shaders take every address from push constants (they say
-    /// why), none from buffer memory. The model shaders' frame holds some, which the check would
-    /// find.
+    /// why), none from buffer memory. The model shaders' frame holds some, so the check would find
+    /// them.
     #[test]
     fn the_cull_shader_holds_no_addresses_in_buffers() {
         let culling = [
@@ -1359,8 +1395,8 @@ mod tests {
         assert!(exist, "{compiled:?}");
         assert_eq!(compiled.source(), source);
 
-        // Before a renderer takes the first, the second takes its place; after, it's queued, and
-        // the next takes its place in turn.
+        // Before a renderer takes the first compile, the second takes its place. After, the second
+        // is queued, and the next takes its place in turn.
         let first_spirv = adds(&shaders)[1].spirv.clone();
         let source = source.clone();
         shaders.replace(compiled);
@@ -1382,8 +1418,8 @@ mod tests {
             "in place of the one a renderer has"
         );
 
-        // Removed, it leaves the sources, so it isn't compiled again, and one already compiled from
-        // its source is dropped. Removing it again does nothing.
+        // A removed shader leaves the sources, so it isn't compiled again. A shader already
+        // compiled from its source is dropped. Removing it again does nothing.
         shaders.changes.clear();
         let compiled = source.compile().expect("the shader compiles again");
         shaders.remove(shader);
@@ -1399,7 +1435,7 @@ mod tests {
         fs::write(&include, "struct Vertex {").expect("the include broken");
         let error = source.compile().expect_err("the include doesn't compile");
         assert_eq!(error.code(), "renderer.bad_shader");
-        // The packed vertex, the first struct with a color, a word wider than its type.
+        // Makes the packed vertex, the first struct with a color, a word wider than its type.
         fs::write(&include, &text).expect("the include as it was");
         let shading = dir.0.join("shading.slang");
         let shading_text = fs::read_to_string(&shading).expect("the include's include");
@@ -1426,7 +1462,7 @@ mod tests {
     #[test]
     fn depfiles_list_the_files_their_rules_name() {
         let files = |depfile: &[u8]| depfile_files(depfile).expect("names that are paths");
-        // As slangc writes them on Windows: a drive's colon and every backslash escaped.
+        // Like slangc writes them on Windows: a drive's colon and every backslash escaped.
         let windows = br"C\:\\Temp\\out.spv: C\:\\dev\\a\ dir\\main.slang C\:\\dev\\shared.slang";
         assert_eq!(
             files(windows),
@@ -1441,8 +1477,8 @@ mod tests {
         let rules = b"a.spv: one.slang\nb.spv: two.slang\nstray\n";
         assert_eq!(files(rules), ["one.slang", "two.slang"].map(PathBuf::from));
         assert!(files(b"").is_empty());
-        // Names in UTF-8, as slangc writes them on Windows, and one that isn't: on Unix, a name
-        // like any other.
+        // Names in UTF-8, like slangc writes them on Windows, and one that isn't UTF-8. On Unix,
+        // that one is a name like any other.
         let japanese = files("out.spv: 日本.slang".as_bytes());
         assert_eq!(japanese, [PathBuf::from("日本.slang")]);
         let latin1 = b"out.spv: caf\xe9.slang\n";

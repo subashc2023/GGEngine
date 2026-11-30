@@ -28,8 +28,8 @@ const ANCHORED: [([Align; 2], &str); 8] = [
 /// The HUD's button: its middle and its half size, from the canvas's middle.
 const BUTTON: (Vec2, Vec2) = (Vec2::new(0.0, -40.0), Vec2::new(190.0, 56.0));
 
-/// Draws the menu's UI as `menu` has it, writing its texts through `text`. A node the UI's file no
-/// longer names goes unset: the file says what shows.
+/// Draws the menu's UI as `menu` has it, writing its texts through `text`.
+/// A node the UI's file no longer names goes unset, because the file says what shows.
 pub(crate) fn drive_menu(cx: &mut Context, ui: GameUi, menu: &Menu, text: &mut String) {
     let seconds = (Tick::DT * menu.ticks).as_secs();
     let clock = format_args!("{:02}:{:02}", seconds / 60, seconds % 60);
@@ -56,8 +56,8 @@ pub(crate) fn drive_menu(cx: &mut Context, ui: GameUi, menu: &Menu, text: &mut S
     ui.draw(cx);
 }
 
-/// Draws the widgets' UI, its last line `text` as [`write_changed`] wrote it. A node the UI's file
-/// no longer names goes unset, as the menu's do.
+/// Draws the widgets' UI, with `text` as its last line, as [`write_changed`] wrote it.
+/// A node the UI's file no longer names goes unset, like the menu's nodes.
 pub(crate) fn drive_widgets(cx: &mut Context, ui: GameUi, text: &str) {
     let _ = ui.set_text(cx, "changed", text);
     if let Ok(UiValue::Number(volume)) = ui.value(cx, "volume") {

@@ -1,10 +1,14 @@
-//! Where the world's entities are: each one's matrix to world space (its transform's, then its
-//! ancestors' in turn), its rotation, and its tint (its own [`Tint`] times its ancestors'). They're
-//! kept from frame to frame as the latest tick left them, and placed again only where a transform,
-//! tint or parent changed, with what it carries. A root carrying nothing, outside tables whose
-//! places are held elsewhere, isn't kept: drawing reads its transform and tint, and
-//! [`Placed::kept`] finds its place from it. Also where entities on their way between ticks draw
-//! this frame, which follows only what the latest tick moved.
+//! Where the world's entities are: each one's matrix to world space, its rotation, and its tint.
+//!
+//! The matrix is its transform's, then its ancestors' in turn. The tint is its own [`Tint`] times
+//! its ancestors'. They're kept from frame to frame as the latest tick left them. They're placed
+//! again only where a transform, tint or parent changed, with what it carries.
+//!
+//! A root carrying nothing isn't kept, except in tables whose places are held elsewhere. Drawing
+//! reads its transform and tint, and [`Placed::kept`] finds its place from it.
+//!
+//! The module also finds where entities on their way between ticks draw this frame. That follows
+//! only what the latest tick moved.
 
 use std::mem;
 
@@ -14,22 +18,23 @@ use crate::ecs::ComponentId;
 use crate::interpolation::{self, Past};
 use crate::{Entity, Parent, Tint, Transform, World};
 
-/// Where the world's entities are, by slot. Kept from frame to frame: it allocates nothing once
-/// grown.
+/// Where the world's entities are, by slot. It's kept from frame to frame and allocates nothing
+/// once grown.
 #[derive(Default)]
 pub(crate) struct Placed {
-    /// The world placed: its serial and the change tick it had then, after which it places again.
-    /// `None` before the first placing.
+    /// The world placed: its serial and the change tick it had then. The next placing places what
+    /// changed after that tick. `None` before the first placing.
     seen: Option<(u64, u64)>,
     /// By slot: the entity placed there, [`Entity::DEAD`] for none.
     entities: Vec<Entity>,
     /// By slot: where its entity is as the latest tick left it. `None` is the origin, unturned, at
-    /// its own size: a root without a transform, and what it carries without one.
+    /// its own size. That's the place of a root without a transform, and of what it carries
+    /// without one.
     kept: Vec<Option<Place>>,
     /// By slot: its entity's tint as the latest tick left it, for one placed in `kept`.
     tints: Vec<Vec4>,
-    /// By slot: whether its entity was last placed as a root carrying nothing, whose place isn't
-    /// in `kept` but its transform's.
+    /// By slot: whether its entity was last placed as a root carrying nothing. Such a root's place
+    /// isn't in `kept`: it's its transform's.
     own: Vec<bool>,
     /// By slot: the last pass that found its entity changed, and the last that placed it or drew
     /// it on its way.
@@ -42,19 +47,20 @@ pub(crate) struct Placed {
     pass: u32,
     list: Vec<Entity>,
     changed: Vec<Entity>,
-    /// By slot: where its entity draws on its way between ticks, in the pass `drawing` numbers, if
-    /// one has drawn since the latest placing; 0 if none has.
+    /// By slot: where its entity draws on its way between ticks, in the pass `drawing` numbers.
+    /// `drawing` is 0 if no drawing has run since the latest placing.
     drawn: Vec<Option<Place>>,
     drawing: u32,
     moving: Vec<Entity>,
     stack: Vec<(Entity, Option<Place>, Vec4)>,
 }
 
-/// Where an entity is: its matrix to the world's space, in `f64` (its transform's, then each
-/// ancestor's in turn; an ancestor without a transform carries its children as if at the origin,
-/// unturned, at its own size), and its rotation, its own turned by each ancestor's, scales aside.
-/// So a mirrored ancestor mirrors where it is but not which way it faces, as a viewpoint and a
-/// light face.
+/// Where an entity is: its matrix to the world's space, in `f64`, and its rotation.
+///
+/// The matrix is its transform's, then each ancestor's in turn. An ancestor without a transform
+/// carries its children as if at the origin, unturned, at its own size. The rotation is its own
+/// turned by each ancestor's, scales aside. So a mirrored ancestor mirrors where it is but not
+/// which way it faces, like a viewpoint and a light face.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Place {
     pub(crate) matrix: DAffine3,
@@ -67,10 +73,11 @@ impl Place {
         rotation: Quat::IDENTITY,
     };
 
-    /// Where an entity with transform `local`, if any, is under a parent at `parent`: parent's
-    /// matrix times its own, likewise rotation, from the root down, so a parent's place is found
-    /// once for all its children. Nothing is multiplied for what's at the origin, which keeps
-    /// each value as the transform has it.
+    /// Where an entity with transform `local`, if any, is under a parent at `parent`.
+    ///
+    /// The place is the parent's matrix times its own, and likewise for rotation, from the root
+    /// down. So a parent's place is found once for all its children. Nothing is multiplied for
+    /// what's at the origin, which keeps each value as the transform has it.
     fn under(parent: Option<Place>, local: Option<&Transform>) -> Option<Place> {
         let own = local.map(|local| Place {
             matrix: local.matrix(),
@@ -85,7 +92,7 @@ impl Place {
         }
     }
 
-    /// Its position, where a sprite of its matrix draws, and its rotation, normalized: each product
+    /// Its position, where a sprite of its matrix draws, and its rotation, normalized. Each product
     /// of unit quaternions rounds a little off a unit.
     pub(crate) fn pose(&self) -> (DVec3, Quat) {
         (self.matrix.translation, self.rotation.normalize())
@@ -93,12 +100,14 @@ impl Place {
 }
 
 impl Placed {
-    /// Places `world`'s entities that changed since last placed, or all in another world: each
-    /// whose transform, tint or parent changed or that joined a table (as spawning, or giving or
-    /// taking a transform, tint or parent, does), and what each carries, from the topmost changed.
-    /// A root carrying nothing, in a table without component `held`, is left to its transform: not
-    /// placed, nor among [`changed`](Self::changed) (see [`kept`](Self::kept)). Cost follows what
-    /// changed and what it carries, apart from a look over each table's marks.
+    /// Places `world`'s entities that changed since last placed, or all of them in another world.
+    ///
+    /// It places each entity whose transform, tint or parent changed or that joined a table, and
+    /// what each carries, from the topmost changed. Spawning, or giving or taking a transform, tint
+    /// or parent, joins a table. A root carrying nothing, in a table without component `held`, is
+    /// left to its transform. It isn't placed, nor among [`changed`](Self::changed) (see
+    /// [`kept`](Self::kept)). Cost follows what changed and what it carries, apart from a look
+    /// over each table's marks.
     pub(crate) fn place(&mut self, world: &World, held: Option<ComponentId>) {
         let _zone = gg_core::zone!();
         let since = match self.seen {
@@ -141,9 +150,10 @@ impl Placed {
         self.list = list;
     }
 
-    /// Adds `entity`, which changed, to `list` to place; or, if `own` (its table's roots draw by
-    /// their transforms) and it carries nothing, only notes it in its slot: its place is its
-    /// transform's.
+    /// Adds `entity`, which changed, to `list` to place.
+    ///
+    /// If `own` (its table's roots draw by their transforms) and it carries nothing, it only notes
+    /// `entity` in its slot instead. Its place is its transform's.
     fn add(&mut self, world: &World, own: bool, entity: Entity, list: &mut Vec<Entity>) {
         let carries = || {
             let mut children = world.children(entity).expect("a row's entity is alive");
@@ -158,13 +168,14 @@ impl Placed {
         self.own[slot] = true;
     }
 
-    /// Finds where entities on their way between ticks draw this frame, with what they carry:
-    /// each whose transform changed since change tick `started` and that `past` has draw `alpha`
-    /// of the way on from somewhere, or draw as it says instead. Roots carrying nothing, which
-    /// drawing blends itself, are left out, except in tables with component `held`, whose places
-    /// are held elsewhere, as the renderer's scene holds a mesh's. At `alpha` 1, all but what
-    /// `past` has draw instead is left out. Called once a frame, after the placing that follows
-    /// its ticks.
+    /// Finds where entities on their way between ticks draw this frame, with what they carry.
+    ///
+    /// An entity is on its way if its transform changed since change tick `started` and `past`
+    /// has it draw `alpha` of the way on from somewhere. It's also on its way if `past` has it draw
+    /// as `past` says instead. Roots carrying nothing are left out, because drawing blends them
+    /// itself. The exception is tables with component `held`, whose places are held elsewhere,
+    /// like the renderer's scene holds a mesh's. At `alpha` 1, all but what `past` has draw
+    /// instead is left out. Called once a frame, after the placing that follows its ticks.
     pub(crate) fn draw(
         &mut self,
         world: &World,
@@ -188,7 +199,8 @@ impl Placed {
                 let entities = table.entities();
                 let child = parent.is_some_and(|id| table.has(id));
                 let all = child || held.is_some_and(|id| table.has(id));
-                // What a root carries draws as the root does; one carrying nothing blends alone.
+                // What a root carries draws like the root does. A root carrying nothing blends by
+                // itself.
                 let counts =
                     |entity: Entity| all || world.children(entity).expect("alive").next().is_some();
                 let instead = past.instead_of(index).iter();
@@ -208,9 +220,10 @@ impl Placed {
         self.list = list;
     }
 
-    /// Places each of `list` and what it carries, from the topmost in its lineage down, so each is
-    /// placed once, under its parent's kept place; or draws them so, with `drawn`, as
-    /// [`draw`](Self::draw) says.
+    /// Places each of `list` and what it carries, from the topmost in its lineage down.
+    ///
+    /// Each is placed once, under its parent's kept place. With `drawn`, it draws them that way
+    /// instead, as [`draw`](Self::draw) says.
     fn walk_from_tops(&mut self, world: &World, list: &[Entity], drawn: Option<(&Past, f32, u64)>) {
         let pass = self.pass;
         for &entity in list {
@@ -235,8 +248,8 @@ impl Placed {
         }
     }
 
-    /// Places `top`, under its parent's place and tint `under`, and what it carries, as the latest
-    /// tick left them; or draws them, with `drawn`, as [`draw`](Self::draw) says.
+    /// Places `top` and what it carries as the latest tick left them, under its parent's place and
+    /// tint `under`. With `drawn`, it draws them instead, as [`draw`](Self::draw) says.
     fn walk(
         &mut self,
         world: &World,
@@ -299,7 +312,8 @@ impl Placed {
         self.kept(world, entity)
     }
 
-    /// The place of `entity`, placed in its slot, as `kept` holds them: `None` is the origin.
+    /// The place of `entity`, placed in its slot, the way `kept` holds places: `None` is the
+    /// origin.
     fn place_of(&self, world: &World, entity: Entity) -> Option<Place> {
         let slot = entity.slot();
         match self.own[slot] {
@@ -309,7 +323,7 @@ impl Placed {
     }
 
     /// `entity`'s tint, if placed: its own [`Tint`] times its ancestors', as the latest tick left
-    /// them; white for none.
+    /// them. White for none.
     pub(crate) fn tint(&self, world: &World, entity: Entity) -> Vec4 {
         let slot = entity.slot();
         match self.entities.get(slot) == Some(&entity) {
@@ -363,7 +377,8 @@ impl Placed {
             self.placed.resize(slots, 0);
             self.again.resize(slots, 0);
         }
-        // Numbered from 1: 0 is none. After 2^32 passes, from 1 again, none counting.
+        // Numbered from 1, because 0 is none. After 2^32 passes, numbering starts from 1 again, and
+        // no earlier pass counts.
         self.pass = self.pass.checked_add(1).unwrap_or_else(|| {
             self.found.fill(0);
             self.placed.fill(0);
@@ -375,9 +390,10 @@ impl Placed {
     }
 }
 
-/// The transform the row (table index, row) with transform `local` draws as: what `past` has it
-/// draw instead; else, if it changed since change tick `started`, `alpha` of the way on from what
-/// `past` has it draw from; else `local`.
+/// The transform the row (table index, row) with transform `local` draws as.
+///
+/// It's what `past` has it draw instead. Else, if it changed since change tick `started`, it's
+/// `alpha` of the way on from what `past` has it draw from. Else it's `local`.
 fn drawn_as(
     world: &World,
     past: &Past,
@@ -405,8 +421,8 @@ fn drawn_as(
 
 #[cfg(test)]
 impl Placed {
-    /// `world` placed and drawn `alpha` of the way on from `past`, every transform taken as
-    /// changed since the latest tick started: for tests, which draw a world once.
+    /// `world` placed and drawn `alpha` of the way on from `past`, for tests, which draw a world
+    /// once. Every transform is taken as changed since the latest tick started.
     pub(crate) fn of(world: &World, past: &Past, alpha: f32) -> Self {
         let mut placed = Self::default();
         placed.place(world, None);
@@ -433,9 +449,11 @@ mod tests {
         format!("{place:?}")
     }
 
-    /// Places `world` with `kept`, as each frame does, checks each live one of `entities` against
-    /// a fresh placing, place and tint bit for bit, advances the world's change tick as a frame's
-    /// drawing does, and returns the entities placed again, sorted.
+    /// Places `world` with `kept`, like each frame does, and returns the entities placed again,
+    /// sorted.
+    ///
+    /// It checks each live one of `entities` against a fresh placing, place and tint bit for bit.
+    /// It advances the world's change tick like a frame's drawing does.
     fn place(world: &mut World, kept: &mut Placed, entities: &[Entity]) -> Vec<Entity> {
         kept.place(world, None);
         let fresh = Placed::of(world, &Past::default(), 1.0);
@@ -464,10 +482,10 @@ mod tests {
         entities.to_vec()
     }
 
-    /// A placing kept between frames places each entity as a fresh one and `World::pose` do, bit
-    /// for bit, as transforms and parents change and entities come, go, gain and lose transforms.
-    /// It places again, and lists, only what changed and what it carries, or all of another world;
-    /// roots carrying nothing it leaves to their transforms, unlisted.
+    /// A placing kept between frames places each entity bit for bit like a fresh one and
+    /// `World::pose`. This holds as transforms and parents change and entities come, go, gain and
+    /// lose transforms. It places again, and lists, only what changed and what it carries, or all
+    /// of another world. It leaves roots carrying nothing to their transforms, unlisted.
     #[test]
     fn a_kept_placing_places_as_a_fresh_one_does() {
         let mut world = World::default();
@@ -495,7 +513,7 @@ mod tests {
         assert_eq!(place(&mut world, &mut kept, &all), sorted([a, b, c, d]));
         world.insert(bare, at(0.0, -3.0)).expect("alive");
         assert_eq!(place(&mut world, &mut kept, &all), []);
-        // A root without a parent leaves no mark but joining another table.
+        // A root without a parent leaves no mark except joining another table.
         world.remove::<Transform>(root).expect("alive");
         assert_eq!(
             place(&mut world, &mut kept, &all),
@@ -512,8 +530,9 @@ mod tests {
         let all = [root, bare, f];
         assert_eq!(place(&mut world, &mut kept, &all), []);
 
-        // `f`, a root carrying nothing in `a`'s old slot, is left unplaced: where its transform
-        // now puts it, as a skin asks of a joint, and under where it now is for a child it gains.
+        // `f` is a root carrying nothing in `a`'s old slot, so it's left unplaced. It's where its
+        // transform now puts it, like a skin asks of a joint. A child it gains goes under where it
+        // now is.
         let moved = |world: &mut World, entity, x| {
             (world.get_mut::<Transform>(entity))
                 .expect("it has one")
@@ -534,8 +553,8 @@ mod tests {
         assert_eq!(place(&mut world, &mut kept, &all), sorted([f, g]));
     }
 
-    /// A kept placing tints as a fresh one does, each entity its own tint times its ancestors', as
-    /// tints come, change and go. It places again, and lists, what a changed tint tints.
+    /// A kept placing tints like a fresh one as tints come, change and go. Each entity gets its own
+    /// tint times its ancestors'. It places again, and lists, what a changed tint tints.
     #[test]
     fn a_kept_placing_tints_as_a_fresh_one_does() {
         let mut world = World::default();
@@ -575,9 +594,10 @@ mod tests {
         assert_eq!(tint(&kept, &world, lone), Vec4::ONE);
     }
 
-    /// Between ticks, what the latest tick moved draws on its way, with what it carries (each
-    /// child its parent's drawn place times its own); the rest, and everything at alpha 1, where
-    /// the tick left it.
+    /// Between ticks, what the latest tick moved draws on its way, with what it carries.
+    ///
+    /// Each child draws at its parent's drawn place times its own. The rest, and everything at
+    /// alpha 1, draw where the tick left them.
     #[test]
     fn what_the_tick_moved_draws_on_its_way_and_carries_what_it_carries() {
         let mut world = World::default();
@@ -630,9 +650,9 @@ mod tests {
         assert_eq!(placed.drawn(&world, kid), placed.kept(&world, kid));
     }
 
-    /// 1,000 km from the world's origin, a parent moving 1 mm a tick draws on its way, and its
-    /// child 1 mm from it draws 1 mm from it, as drawing draws them: in `f32` from a nearby
-    /// origin. Placed in `f32` from the world's origin they'd be 6 cm steps.
+    /// 1,000 km from the world's origin, a parent moving 1 mm a tick draws on its way. Its child
+    /// 1 mm from it draws 1 mm from it. Both draw the way drawing draws them: in `f32` from a
+    /// nearby origin. Placed in `f32` from the world's origin, they'd move in 6 cm steps.
     #[test]
     fn far_from_the_origin_what_moves_draws_on_its_way_to_the_millimeter() {
         let mut world = World::default();

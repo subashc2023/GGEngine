@@ -15,46 +15,49 @@ use crate::{Component, Entity, EntityId, ModelRoot, Reflect, Tick, World, reflec
 /// A state machine driving a model root's [`Animator`], before the animator steps in
 /// [`step_animation`](super::step_animation).
 ///
-/// Parameters (set by code, scripts and tools) and transitions on them move between states, each a
-/// clip or clips blended along a parameter. Each tick the transitions from the current state and
-/// from any state are checked in order and the first that holds fires, the animator cross-fading
-/// as [`World::play`] does. Then the state's plays take its motion's weights and every other play
-/// eases to 0 and leaves, so a lone clip plays exactly once its fade is done.
+/// Parameters and transitions on them move between states. Code, scripts and tools set the
+/// parameters. Each state is a clip, or clips blended along a parameter. Each tick, the transitions
+/// from the current state and from any state are checked in order. The first that holds fires, and
+/// the animator cross-fades like [`World::play`]. Then the state's plays take its motion's weights.
+/// Every other play eases to 0 and leaves, so a lone clip plays exactly once its fade is done.
 ///
-/// The state and its seconds are fields here and the plays' times the animator's, so a snapshot,
-/// replay or joining peer continues exactly. An entity without a [`ModelRoot`] steps none; one
-/// without an animator is given one.
+/// The state and its seconds are fields here, and the plays' times are the animator's. So a
+/// snapshot, replay or joining peer continues exactly. An entity without a [`ModelRoot`] steps no
+/// machine. An entity without an animator is given one.
 ///
-/// Entering a state, each play of its clips the animator holds eases to its weight from where it
-/// is, keeping its time, unless the state plays once: that starts each clip afresh (from its end if
-/// backward) and held plays ease out with the rest. A clip the animator lacks joins from its start
-/// at weight 0, or at its weight for a fade of 0.
+/// On entering a state, each play of its clips the animator holds eases to its weight from where
+/// it is, keeping its time. A state that plays once differs: it starts each clip afresh (from its
+/// end if backward), and held plays ease out with the rest. A clip the animator lacks joins from
+/// its start at weight 0, or at its weight for a fade of 0.
 ///
-/// A blend's clips keep in step at the same fraction of their lengths: the heaviest held clip's
-/// (the first in blend order among equals). Each plays at the speed that brings it round in the
-/// blend's length, their lengths weighted as the blend weights them over the clips its model has
-/// of some length. A missing clip or one of no length (a still pose) speeds up no other. So a walk
-/// and a run blend into a jog whose feet agree.
+/// A blend's clips keep in step at the same fraction of their lengths. The fraction is the heaviest
+/// held clip's (the first in blend order among equals). Each clip plays at the speed that brings it
+/// round in the blend's length. The blend's length is the clips' lengths weighted as the blend
+/// weights them, over the clips its model has of some length. A missing clip or one of no length (a still
+/// pose) speeds up no other. So a walk and a run blend into a jog whose feet agree.
 ///
-/// Names it lacks are warned of once per world, by name:
-/// - a state (`animation.no_state`): named as its own state, it leaves for the first; no
-///   transition to it fires;
-/// - a parameter (`animation.no_param`): its conditions don't hold and a blend along it blends as
+/// Names the machine lacks are warned of once per world, by name:
+///
+/// - a state (`animation.no_state`): a machine in a missing state leaves for the first state, and
+///   no transition to a missing state fires;
+/// - a parameter (`animation.no_param`): its conditions don't hold, and a blend along it blends as
 ///   at 0;
 /// - a test or blend on a parameter of another kind (`animation.wrong_param`): likewise;
 /// - a clip its model lacks (`animation.no_clip`): left out.
 #[derive(Clone, Debug, Default, PartialEq, Component)]
 pub struct AnimationStates {
     /// The values transitions test and blends blend along, by name. Code sets them with
-    /// [`World::set_param`], scripts with `gg.set_param`, tools through these fields.
+    /// [`World::set_param`], scripts with `gg.set_param`, and tools through these fields.
     pub params: Vec<AnimationParam>,
     /// The states, by name.
     pub states: Vec<AnimationState>,
     /// The transitions, in the order checked.
     pub transitions: Vec<StateTransition>,
-    /// The current state's name. Empty, as a scene starts it, it enters the first at its first
-    /// tick; set to another (by a tool, say), it cuts to that state's clips at the next tick, its
-    /// time continuing from what it's given.
+    /// The current state's name.
+    ///
+    /// A scene starts it empty, and the machine enters the first state at its first tick. Set to
+    /// another state, such as by a tool, the machine cuts to that state's clips at the next tick.
+    /// The state's time continues from what it's given.
     pub state: String,
     /// Seconds in the current state, which an exit time measures.
     pub time: f32,
@@ -65,15 +68,15 @@ pub struct AnimationStates {
 pub struct AnimationParam {
     /// The name conditions, blends and setters use.
     pub name: String,
-    /// Its value; a value set to it keeps its kind.
+    /// Its value. A value set to it keeps its kind.
     pub value: ParamValue,
 }
 
 /// The value of an [`AnimationParam`], and its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub enum ParamValue {
-    /// A number, such as a speed: a blend blends along it, a condition tests it above or below a
-    /// value.
+    /// A number, such as a speed. A blend blends along it, and a condition tests it above or below
+    /// a value.
     Float(f32),
     /// A flag that stays as set.
     Bool(bool),
@@ -126,8 +129,8 @@ pub enum StateMotion {
     /// One clip, by its name among its model's.
     Clip(String),
     /// Clips blended along the float parameter `param`, each at its point. The two points nearest
-    /// the value, either side, weigh by nearness; at a point, or past every point, the nearest
-    /// clip plays alone.
+    /// the value, either side, weigh by nearness. At a point, or past every point, only the
+    /// nearest clip plays.
     Blend {
         param: String,
         points: Vec<BlendPoint>,
@@ -147,18 +150,19 @@ pub struct BlendPoint {
 /// conditions hold.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct StateTransition {
-    /// The state it leaves, by name. `None`: any but the one it enters.
+    /// The state it leaves, by name. `None` means any state except the one it enters.
     pub from: Option<String>,
     /// The state it enters, by name.
     pub to: String,
     /// All must hold for it to fire. With none, it fires as soon as its exit time allows. Firing
     /// consumes each trigger tested as set.
     pub conditions: Vec<ParamCondition>,
-    /// How much of its motion the state it leaves must have played first: seconds in the state
-    /// times the size of its speed, over the clip's length or the blend's (weighted as
-    /// [`AnimationStates`] says). Past 1 is more than a loop's round.
+    /// How much of its motion the state it leaves must have played first.
+    ///
+    /// It's seconds in the state times the size of its speed, over the clip's length or the
+    /// blend's length (weighted as [`AnimationStates`] says). Past 1 is more than a loop's round.
     pub exit_time: Option<f32>,
-    /// Seconds the animator takes to cross-fade from the state it leaves, as [`World::play`] does.
+    /// Seconds the animator takes to cross-fade from the state it leaves, like [`World::play`].
     /// At 0 it cuts.
     #[reflect(min = 0.0)]
     pub fade: f32,
@@ -205,9 +209,10 @@ impl AnimationStates {
             .map(|param| param.value)
     }
 
-    /// Sets parameter `name` to `value`, keeping its kind: a float takes a number, a bool or
-    /// trigger takes a bool. A trigger set stays set until a transition firing on it consumes it,
-    /// or it's set back.
+    /// Sets parameter `name` to `value`, keeping its kind.
+    ///
+    /// A float takes a number, and a bool or trigger takes a bool. A trigger set stays set until a
+    /// transition firing on it consumes it, or until it's set back.
     ///
     /// # Errors
     ///
@@ -253,9 +258,10 @@ impl AnimationStates {
         self.states.iter().position(|state| state.name == name)
     }
 
-    /// Steps `dt` seconds over the animator's `plays` of a model with `clips`: fires the first
-    /// transition that holds, then sets the plays for the state, as [`AnimationStates`] says.
-    /// Missing names go to `warnings`.
+    /// Steps `dt` seconds over the animator's `plays` of a model with `clips`.
+    ///
+    /// It fires the first transition that holds, then sets the plays for the state, as
+    /// [`AnimationStates`] says. Missing names go to `warnings`.
     fn step(&mut self, clips: &[Clip], plays: &mut Vec<Play>, dt: f32, warnings: &mut Warnings) {
         if self.states.is_empty() {
             return;
@@ -288,8 +294,8 @@ impl AnimationStates {
         self.time += dt;
     }
 
-    /// The first transition that holds in state `at`, its triggers consumed: the state it enters
-    /// and its fade's seconds.
+    /// The first transition that holds in state `at`, as the state it enters and its fade's
+    /// seconds. The transition's triggers are consumed.
     fn fired(
         &mut self,
         at: usize,
@@ -350,7 +356,7 @@ impl AnimationStates {
     }
 
     /// Whether `condition` holds. A missing parameter, or one of another kind than the test's, is
-    /// warned of and the condition doesn't hold.
+    /// warned of, and then the condition doesn't hold.
     fn holds(&self, condition: &ParamCondition, warnings: &mut Warnings) -> bool {
         let name = &condition.param;
         let Some(value) = self.param(name) else {
@@ -381,8 +387,8 @@ impl AnimationStates {
         }
     }
 
-    /// The float parameter `param` a blend blends along. A missing one or one of another kind
-    /// counts as 0, warned of if `warnings` is given.
+    /// The float parameter `param` a blend blends along. A missing parameter, or one of another
+    /// kind, counts as 0. It's warned of if `warnings` is given.
     fn along(&self, param: &str, warnings: Option<&mut Warnings>) -> f32 {
         let held = match self.param(param) {
             Some(ParamValue::Float(x)) => return x,
@@ -410,8 +416,8 @@ impl AnimationStates {
         0.0
     }
 
-    /// How much of state `at`'s motion has played, as an exit time measures it: infinite for a
-    /// motion of no length.
+    /// How much of state `at`'s motion has played, as an exit time measures it. It's infinite for
+    /// a motion of no length.
     fn played(&self, at: usize, clips: &[Clip]) -> f32 {
         let state = &self.states[at];
         let length = match &state.motion {
@@ -428,14 +434,17 @@ impl AnimationStates {
         }
     }
 
-    /// Sets `plays` for state `at`, entered this tick with a fade of `entered` seconds, if at all.
-    /// Each play of the state's clips takes its motion's weight, the state's speed and playback, a
-    /// blend's step, and a fade that's done once the state's time passes it; every other play goes
-    /// to weight 0.
+    /// Sets `plays` for state `at`. `entered` is the fade's seconds if the state was entered this
+    /// tick.
+    ///
+    /// Each play of the state's clips takes its motion's weight, the state's speed and playback,
+    /// and a blend's step. It also takes a fade that's done once the state's time passes it. Every
+    /// other play goes to weight 0.
     ///
     /// A tick that enters no state and brings back no blend clip that left at weight 0 allocates
-    /// nothing. Otherwise it allocates each added clip's name and the plays' room beyond what they
-    /// held, except where an added play replaces one leaving this tick (as a cut leaves each).
+    /// nothing. Otherwise it allocates each added clip's name, and the plays' room beyond what they
+    /// held. It doesn't allocate where an added play replaces one leaving this tick, as a cut
+    /// leaves each play.
     fn drive(
         &self,
         at: usize,
@@ -483,8 +492,8 @@ impl AnimationStates {
                 }
             }
         }
-        // Where a blend's clips are, as a fraction of their lengths: the heaviest held one's (the
-        // first in blend order among equals), or a clip's start.
+        // Where a blend's clips are, as a fraction of their lengths. It's the heaviest held clip's
+        // fraction (the first in blend order among equals), or a clip's start.
         let mut heaviest: Option<(f32, f32)> = None;
         if blended && !fresh {
             for i in 0..count {
@@ -550,9 +559,11 @@ impl AnimationStates {
     }
 }
 
-/// The points `x` falls between, and how far it is from the first to the second, 0 to 1: the
-/// nearest at or below and the nearest at or above (the first, at the same point). At a point, or
-/// past every point, the nearest alone, at 0. A NaN value or points give the first point alone.
+/// The points `x` falls between, and how far `x` is from the first to the second, 0 to 1.
+///
+/// The points are the nearest at or below and the nearest at or above (the first, at the same
+/// point). At a point, or past every point, it's the nearest point alone, at 0. A NaN value or NaN
+/// points give the first point alone.
 fn between(points: &[BlendPoint], x: f32) -> Option<(usize, usize, f32)> {
     let (mut below, mut above): (Option<usize>, Option<usize>) = (None, None);
     for (i, point) in points.iter().enumerate() {
@@ -582,10 +593,11 @@ fn weight(between: Option<(usize, usize, f32)>, i: usize) -> f32 {
     }
 }
 
-/// The length of a blend of `points` whose value falls [`between`] them, in a model with `clips`:
-/// the lengths of its clips of some length, weighted as the blend weights them over those clips'
-/// weights alone, so a missing clip or one of no length has no share and speeds up no other. 0 if
-/// no weighted clip has a length.
+/// The length of a blend of `points` whose value falls [`between`] them, in a model with `clips`.
+///
+/// It's the lengths of the blend's clips of some length, weighted as the blend weights them, over
+/// only those clips' weights. So a missing clip, or one of no length, has no share and speeds up
+/// no other. It's 0 if no weighted clip has a length.
 fn blend_length(
     points: &[BlendPoint],
     between: Option<(usize, usize, f32)>,
@@ -608,16 +620,17 @@ fn last_of(plays: &[Play], name: &str) -> Option<usize> {
     plays.iter().rposition(|play| play.clip == name)
 }
 
-/// Whether `play` leaves its animator at this tick's step as its fields stand: its target is 0
-/// and it has no weight or no fade.
+/// Whether `play` leaves its animator at this tick's step, as its fields stand. It leaves if its
+/// target is 0 and it has no weight or no fade.
 fn leaves(play: &Play) -> bool {
     let kept = play.target > 0.0 || (play.fade > 0.0 && play.weight > 0.0);
     !kept
 }
 
-/// Adds `play`, as a play of clip `name`, after `plays`, reusing the name's allocation of a play
-/// that leaves this tick, if any. That play is at weight 0 and can't show, so sampling is as if
-/// the new one were added after them all.
+/// Adds `play`, as a play of clip `name`, after `plays`.
+///
+/// It reuses the name's allocation of a play that leaves this tick, if any. That play is at weight
+/// 0 and can't show, so sampling goes as if the new play were added after them all.
 fn add(plays: &mut Vec<Play>, name: &str, play: Play) {
     let leaving = plays.iter().position(leaves);
     let mut clip = leaving.map_or_else(String::new, |at| plays.remove(at).clip);
@@ -626,16 +639,18 @@ fn add(plays: &mut Vec<Play>, name: &str, play: Play) {
     plays.push(Play { clip, ..play });
 }
 
-/// Warns of a machine's missing names, once per world: the world (which keeps what it warned of)
-/// and the machine's entity.
+/// Warns of a machine's missing names, once per world. It holds the world, which keeps what it
+/// warned of, and the machine's entity.
 struct Warnings<'w> {
     world: &'w mut World,
     id: EntityId,
 }
 
-/// What a world's machines have been warned of, by entity ID, code and name, so each warns once
-/// rather than every tick. As few as a world's machines' mistakes, searched in turn. Snapshots
-/// copy it, so a restored world warns as the original would.
+/// What a world's machines have been warned of, by entity ID, code and name.
+///
+/// Each warning goes out once rather than every tick. The entries are as few as a world's
+/// machines' mistakes, so they are searched in turn. Snapshots copy it, so a restored world warns
+/// like the original would.
 #[derive(Clone, Debug, Default)]
 struct Warned(Vec<(EntityId, &'static str, String)>);
 
@@ -683,7 +698,7 @@ pub(super) fn step(world: &mut World) {
         {
             continue;
         }
-        // Taken out while it steps, then put back, as the animator's plays are.
+        // The machine is taken out while it steps, then put back, like the animator's plays.
         let machine = world.get_mut::<AnimationStates>(root);
         let mut machine = mem::take(machine.expect("listed with one"));
         let Animator(plays) = world.get_mut::<Animator>(root).expect("given one");
@@ -698,9 +713,11 @@ pub(super) fn step(world: &mut World) {
 }
 
 impl World {
-    /// Sets parameter `name` of `entity`'s [`AnimationStates`] to `value`, as
-    /// [`AnimationStates::set_param`] does: `world.set_param(fox, "speed", 2.5)` for a float,
-    /// `world.set_param(fox, "pounce", true)` for a bool or trigger.
+    /// Sets parameter `name` of `entity`'s [`AnimationStates`] to `value`, like
+    /// [`AnimationStates::set_param`].
+    ///
+    /// `world.set_param(fox, "speed", 2.5)` sets a float, and
+    /// `world.set_param(fox, "pounce", true)` sets a bool or trigger.
     ///
     /// # Errors
     ///
@@ -860,8 +877,8 @@ mod tests {
         }
     }
 
-    /// A transition fires at the first tick after entry that finds all conditions hold, on each
-    /// kind of test, and not while one doesn't.
+    /// A transition fires at the first tick after entry that finds all its conditions hold, for
+    /// each kind of test. It doesn't fire while one condition doesn't hold.
     #[test]
     fn a_transition_fires_once_its_conditions_all_hold() {
         let cases = [
@@ -901,9 +918,10 @@ mod tests {
         }
     }
 
-    /// A trigger fires a transition testing it once and is consumed, so the next tick stays. One
-    /// set in the state a from-any transition enters waits until that state is left, as such a
-    /// transition skips the state it enters. Tools set it through its fields.
+    /// A trigger fires a transition testing it once and is consumed, so the next tick stays.
+    ///
+    /// A trigger set in the state a from-any transition enters waits until that state is left,
+    /// because such a transition skips the state it enters. Tools set a trigger through its fields.
     #[test]
     fn a_trigger_fires_once_and_is_consumed() {
         let (mut cx, root) = driven(moving());
@@ -933,7 +951,7 @@ mod tests {
             ("Swing", 12.0 / 64.0)
         );
         assert_eq!(machine.param("go"), Some(Trigger(true)), "waiting");
-        // Swing's one-second clip is played at its 64th tick; then the waiting trigger.
+        // Swing's one-second clip is played at its 64th tick. Then the waiting trigger fires.
         run(world, 52);
         assert_eq!(machine_of(world, root).state, "Swing");
         run(world, 1);
@@ -944,8 +962,8 @@ mod tests {
         assert_eq!(machine.param("go"), Some(Trigger(false)));
     }
 
-    /// An exit time waits until the state has played that share of its motion, at its speed; the
-    /// transition cross-fades as `World::play` does, the entered state then playing alone.
+    /// An exit time waits until the state has played that share of its motion, at its speed. The
+    /// transition cross-fades like `World::play`, and then the entered state plays alone.
     #[test]
     fn an_exit_time_waits_for_its_share_and_a_fade_cross_fades() {
         let lift = AnimationState {
@@ -978,7 +996,7 @@ mod tests {
     }
 
     /// A blend weights the two clips its parameter falls between by nearness, at speeds that keep
-    /// them at the same fraction of their lengths. Past the last point only that clip plays; a
+    /// them at the same fraction of their lengths. Past the last point only that clip plays. A
     /// clip that comes back joins where the others are.
     #[test]
     fn a_blend_weights_its_nearest_clips_and_keeps_them_in_step() {
@@ -1022,8 +1040,9 @@ mod tests {
         in_step(world);
     }
 
-    /// A blend clip its model lacks, or of no length (a still pose), has no share of the blend's
-    /// length: the other plays at its own speed, and an exit time measures its length.
+    /// A blend clip its model lacks, or one of no length (a still pose), has no share of the
+    /// blend's length. The other clip plays at its own speed, and an exit time measures the other
+    /// clip's length.
     #[test]
     fn a_blend_s_length_leaves_out_clips_without_one() {
         for still in ["Pose", "Tango"] {
@@ -1059,8 +1078,8 @@ mod tests {
         }
     }
 
-    /// A state played once backward starts its clip at the end and plays to the first pose,
-    /// reached as its exit time (at the size of its speed) comes.
+    /// A state played once backward starts its clip at the end and plays to the first pose. It
+    /// reaches the first pose as its exit time (at the size of its speed) comes.
     #[test]
     fn a_one_shot_played_backward_goes_from_its_end_to_its_start() {
         let back = AnimationState {
@@ -1087,8 +1106,11 @@ mod tests {
         assert_eq!(machine_of(world, root).state, "Rest");
     }
 
-    /// A blend entered while the animator holds its clips at different phases (as a fading-out
-    /// one drifts) takes the heaviest's phase: it goes on where it was, the others brought to it.
+    /// A blend entered while the animator holds its clips at different phases takes the heaviest
+    /// clip's phase.
+    ///
+    /// Phases differ as a fading-out clip drifts. The heaviest clip goes on where it was, and the
+    /// others are brought to it.
     #[test]
     fn a_blend_takes_its_phase_from_its_heaviest_held_clip() {
         let machine = AnimationStates {
@@ -1117,9 +1139,12 @@ mod tests {
     }
 
     /// A missing state, parameter or clip, and a test of a parameter of another kind, are each
-    /// warned of once however many ticks find them. A current state it lacks leaves for the first,
-    /// and a transition to one never fires. Code that sets a missing parameter, one of another
-    /// kind, or one of an entity without a machine, is refused.
+    /// warned of once.
+    ///
+    /// The warning comes once at any number of ticks that find the name. A machine in a current
+    /// state it lacks leaves for the first state, and a transition to a missing state never fires.
+    /// Code is refused when it sets a missing parameter, one of another kind, or one of an entity
+    /// without a machine.
     #[test]
     fn what_it_names_and_hasnt_is_warned_of_once() {
         let logged = crate::testing::logged();
@@ -1177,8 +1202,8 @@ mod tests {
         );
     }
 
-    /// A world restored from a snapshot taken mid-cross-fade goes on as the original did, tick for
-    /// tick: same state, time, fade and parameters.
+    /// A world restored from a snapshot taken mid-cross-fade goes on like the original did, tick
+    /// for tick, with the same state, time, fade and parameters.
     #[test]
     fn a_state_machine_restored_from_a_snapshot_goes_on_exactly() {
         let (mut cx, root) = driven(moving());
@@ -1248,15 +1273,16 @@ mod tests {
         }
     }
 
-    /// The world's hash after eight seconds of four skinned Khronos Foxes, each a little behind
-    /// the one before, driven from standing to a run and back (blend clips in step, a look at a
-    /// trigger from the move): a reference CI checks on every platform, as lockstep peers and
-    /// replays need. A difference on some platforms only is a determinism bug, not a value to
-    /// change.
+    /// The world's hash after eight seconds of four skinned Khronos Foxes.
+    ///
+    /// Each fox is a little behind the one before. Each is driven from standing to a run and back,
+    /// with blend clips in step and a look at a trigger from the move. The hash is a reference CI
+    /// checks on every platform, because lockstep peers and replays need it. A difference on only
+    /// some platforms is a determinism bug, not a value to change.
     #[test]
     fn state_machines_hash_as_their_reference_says() {
         let logged = crate::testing::logged();
-        // The Fox's files without its ID file, under their own root: the hash reads the model's
+        // The Fox's files without its ID file, under their own root. The hash reads the model's
         // name, then its path from the root, with `dev` and without, wherever the checkout is.
         let scratch = crate::dirs::tests::Scratch::new("states-hash");
         std::fs::create_dir_all(&scratch.0).expect("a directory");

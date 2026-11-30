@@ -14,16 +14,17 @@ use crate::assets::{self, Catalog, Prints};
 use crate::hot_reload::HotReload;
 
 impl Context {
-    /// Scans the assets under the app's root ([`assets::scan`]) for the worlds to share. Missing ID
-    /// files are written if `writes`, else warned of.
+    /// Scans the assets under the app's root ([`assets::scan`]) for the worlds to share.
     ///
-    /// For a test's context with a root, and the tool API in a run no thread watches. A context
-    /// without a root, or reading a package (whose IDs its assets have), scans nothing. A texture
-    /// takes its database ID as it's added, so later scans rename none.
+    /// Missing ID files are written if `writes`, else warned of. Callers are a test's context with
+    /// a root, and the tool API in a run that no thread watches. A context without a root scans
+    /// nothing. A context reading a package scans nothing, because the package's assets have their
+    /// IDs. A texture takes its database ID as it's added, so later scans rename no texture.
     ///
-    /// Each scan walks the root, reads every ID file and clones the catalog on the main thread:
-    /// O(files + assets), about 70 ms for 1,000 assets on Windows. ID files just copied in take a
-    /// few milliseconds each on first read. Each ID file written is flushed, about 6 ms each.
+    /// Each scan walks the root, reads every ID file and clones the catalog on the main thread.
+    /// That costs O(files + assets), about 70 ms for 1,000 assets on Windows. ID files just copied
+    /// in take a few milliseconds each on first read. Each ID file written is flushed, about 6 ms
+    /// each.
     #[cfg(feature = "dev")]
     pub(crate) fn scan_assets(&mut self, writes: bool) {
         self.scan_with(&mut Prints::default(), writes);
@@ -32,7 +33,7 @@ impl Context {
     /// Like [`scan_assets`](Self::scan_assets), pairing renames by `prints`.
     #[cfg(feature = "dev")]
     fn scan_with(&mut self, prints: &mut Prints, writes: bool) {
-        // A run from a package reads its files there alone, and its assets' IDs.
+        // A run from a package reads its files and its assets' IDs only from the package.
         let Some(root) = self.root.as_deref().filter(|_| !self.reads_package()) else {
             return;
         };
@@ -42,8 +43,10 @@ impl Context {
         }
     }
 
-    /// Has the worlds share `catalog`, a scan's database, and the reload thread follow each
-    /// texture, model, font and prefab whose file moved since ([`HotReload::follow`]).
+    /// Has the worlds share `catalog`, a scan's database.
+    ///
+    /// The reload thread then follows each texture, model, font and prefab whose file moved since
+    /// ([`HotReload::follow`]).
     #[cfg(feature = "dev")]
     fn set_catalog(&mut self, catalog: Catalog) {
         self.add_assets(|assets| assets.set_catalog(catalog));
@@ -60,19 +63,19 @@ impl Context {
         }
     }
 
-    /// As a run starts, before the layers load:
+    /// Starts the asset threads and scans the assets, as a run starts, before the layers load:
     ///
-    /// 1. If a tool API `serves` the run, starts `hot_reload`'s thread, which reloads the layers'
-    ///    shaders, textures, models, fonts, prefabs, sounds and music as their files change. Warns
-    ///    if it can't.
+    /// 1. If a tool API `serves` the run, starts `hot_reload`'s thread. The thread reloads the
+    ///    layers' shaders, textures, models, fonts, prefabs, sounds and music as their files
+    ///    change. Warns if it can't start.
     /// 2. Scans the assets ([`scan_assets`](Self::scan_assets)). ID files left behind by renames
     ///    since the last run move beside their assets, by the cache's prints
     ///    ([`assets::scanned`]).
     /// 3. If the API serves the run, starts `asset_watch`'s thread, which keeps the database from
-    ///    then on. If it can't, warns, and the API's `assets` scans on the main thread.
+    ///    then on. If it can't start, warns, and the API's `assets` scans on the main thread.
     ///
-    /// A context without a root scans nothing, nor does a run reading its package, which reloads
-    /// nothing.
+    /// A context without a root scans nothing. A run reading its package scans nothing and
+    /// reloads nothing.
     #[cfg(feature = "dev")]
     pub(crate) fn start_assets(&mut self, serves: bool, writes: bool) {
         if self.reads_package() {
@@ -109,8 +112,9 @@ impl Context {
         }
     }
 
-    /// As a frame starts, before the tool API's requests: takes the watching thread's database, if
-    /// changed, for the worlds to share.
+    /// Takes the watching thread's database, if changed, for the worlds to share.
+    ///
+    /// Runs as a frame starts, before the tool API's requests.
     #[cfg(feature = "dev")]
     pub(crate) fn take_assets(&mut self) {
         let catalog = self.dev.asset_watch.as_mut().and_then(AssetWatch::take);
@@ -125,9 +129,10 @@ impl Context {
         self.dev.asset_watch.is_some()
     }
 
-    /// Asks the watching thread to look now, for the tool API's `assets`. Returns the look's
-    /// number, which [`assets_answered`](Self::assets_answered) reaches once taken; `None` if no
-    /// thread watches.
+    /// Asks the watching thread to look now, for the tool API's `assets`.
+    ///
+    /// Returns the look's number, or `None` if no thread watches.
+    /// [`assets_answered`](Self::assets_answered) reaches that number once the look is taken.
     #[cfg(feature = "dev")]
     pub(crate) fn ask_assets(&self) -> Option<u64> {
         self.dev.asset_watch.as_ref().map(AssetWatch::ask)
@@ -149,20 +154,24 @@ impl Context {
     }
 
     /// Binds the `kind` asset just written at `path`, with ID `id`, into the database
-    /// ([`Catalog::bind`]), and asks the watching thread to look so its copy does too.
+    /// ([`Catalog::bind`]).
+    ///
+    /// Also asks the watching thread to look, so the thread's copy binds the asset too.
     #[cfg(feature = "dev")]
     pub(crate) fn bind_asset(&mut self, path: Arc<str>, kind: AssetKind, id: AssetId) {
         self.add_assets(|assets| assets.bind(path, kind, id));
         self.ask_assets();
     }
 
-    /// Adds the prefab of `text`, just written to a new file at `path` (from the asset root, `/`
-    /// separated), named `name`: its asset ID, else its path. Like
-    /// [`add_prefab`](Self::add_prefab), it's watched. It's always a new prefab: one loaded from a
-    /// file there before and deleted since is named by neither `path` nor the file.
+    /// Adds the prefab of `text`, just written to a new file at `path`.
+    ///
+    /// `path` is from the asset root, `/` separated. `name` is the prefab's asset ID, else its
+    /// path. The prefab is watched, like [`add_prefab`](Self::add_prefab). It's always a new
+    /// prefab: a prefab loaded from a file there before and deleted since is named by neither
+    /// `path` nor the file.
     #[cfg(feature = "dev")]
     pub(crate) fn add_saved_prefab(&mut self, path: &str, name: &str, text: String) -> Prefab {
-        // The file holds the text now, as a read begun now would give it.
+        // The file holds the text now: a read begun now would give the text.
         let read_at = SystemTime::now();
         let file = match &self.root {
             Some(root) => root.join(path),
@@ -182,10 +191,11 @@ impl Context {
         prefab
     }
 
-    /// Whether a layer added the file at `path` from the root, by any form of its path, as a
-    /// texture, sprite sheet or model, and hasn't removed it. Also true if a texture or model its
-    /// asset ID names is loaded, such as one loaded before a rename. Resolving the file takes about
-    /// 0.1 ms on Windows.
+    /// Whether a layer added the file at `path` from the root and hasn't removed it.
+    ///
+    /// The layer may have added it by any form of its path, as a texture, sprite sheet or model.
+    /// Also true if a texture or model that the file's asset ID names is loaded, such as one
+    /// loaded before a rename. Resolving the file takes about 0.1 ms on Windows.
     #[cfg(feature = "dev")]
     pub(crate) fn has_added(&self, path: &str) -> bool {
         let file = (self.root.as_deref()).and_then(|root| assets::file_of(&root.join(path)));

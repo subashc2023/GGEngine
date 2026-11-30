@@ -17,35 +17,39 @@ use crate::look::Part;
 
 use super::{Action, CLIENT, Closing, Game, Level};
 
-/// How long the connection to the game waits to connect. It waits for each answer as long as it
-/// takes: a script stopped in the game holds answers while it's debugged, and `gg run` ends a game
-/// that hangs, which closes the connection.
+/// How long the connection to the game waits to connect.
+///
+/// It waits for each answer as long as the answer takes. A script stopped in the game holds
+/// answers while it's debugged. `gg run` ends a game that hangs, and that closes the connection.
 const CONNECT: Duration = Duration::from_secs(10);
 
 /// How long each `logs` that follows the game's events waits for them to come, in milliseconds.
 const FOLLOWING_MS: u64 = 1_000;
 
-/// How long the connection that follows the game's events waits for each answer: well past
+/// How long the connection that follows the game's events waits for each answer, well past
 /// [`FOLLOWING_MS`].
 const FOLLOWING: Duration = Duration::from_secs(30);
 
 /// How long the editor, as it ends, waits for `gg run` to end the game and itself.
 pub(super) const ENDING: Duration = Duration::from_secs(15);
 
-/// How often the editor asks the game how it runs, `status`, which another client may change: the
-/// title bar lags such a change by as much.
+/// How often the editor asks the game how it runs (`status`).
+///
+/// Another client may change the status, and the title bar lags such a change by up to this long.
 pub(super) const STATUS_EVERY: Duration = Duration::from_millis(250);
 
-/// A line `gg run` printed: on stdout, its events; on stderr, its errors and what the game and the
-/// build print.
+/// A line `gg run` printed.
+///
+/// Stdout carries its events. Stderr carries its errors and what the game and the build print.
 pub(super) enum Line {
     Out(String),
     Err(String),
 }
 
-/// How the run goes, as the title bar says. For `Running` it says how the game runs instead, as
-/// [`Game::label`] has it. A build says where it has come to once `gg run` does, as [`progress`]
-/// puts it.
+/// How the run goes, as the title bar says it.
+///
+/// For `Running`, the title bar says how the game runs instead, in the words of [`Game::label`].
+/// A build says where it has come to once `gg run` says so, in the words of [`progress`].
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum RunState {
     Building(Option<String>),
@@ -58,9 +62,11 @@ pub(super) enum RunState {
 }
 
 impl Game {
-    /// Starts gg with [`gg_run`]'s arguments in the project's directory, once, with threads that
-    /// read what it prints, saying why if it can't. Does nothing outside a project. While the
-    /// earlier run in the same directory goes on ending, it waits, each update starting it again.
+    /// Starts gg once in the project's directory, with [`gg_run`]'s arguments.
+    ///
+    /// Threads read what gg prints. If gg can't start, it says why. Does nothing outside a
+    /// project. While the earlier run in the same directory is still ending, it waits, and each
+    /// update tries to start it again.
     pub(super) fn start(&mut self) {
         let Some(dir) = &self.dir else {
             return;
@@ -99,8 +105,10 @@ impl Game {
         self.run = Some((child, stdin));
     }
 
-    /// Takes what `gg run` printed since: its events, which say how the run goes and connect the
-    /// editor to each game that serves; its errors; the rest; and its end.
+    /// Takes what `gg run` printed since the last call: its events, its errors, the rest, and its
+    /// end.
+    ///
+    /// The events say how the run goes and connect the editor to each game that serves.
     pub(super) fn take_lines(&mut self) {
         while let Ok(line) = self.lines.try_recv() {
             match line {
@@ -143,7 +151,7 @@ impl Game {
         }
     }
 
-    /// Takes event `event` of `gg run`'s, logging it.
+    /// Takes and logs `gg run`'s event `event`.
     fn take_event(&mut self, event: &Value) {
         let name = event["event"].as_str().unwrap_or_default();
         let level = match name {
@@ -178,7 +186,7 @@ impl Game {
             "started" => self.run_state = RunState::Starting,
             "serving" => self.serve(event),
             "rebuilding" => self.run_state = RunState::Rebuilding(None),
-            // The game before goes on, if one runs.
+            // The previous game goes on, if one runs.
             "rebuild_failed" if self.talker.is_some() => self.run_state = RunState::Running,
             "rebuild_failed" => self.run_state = RunState::Waiting,
             "rebuilt" => self.run_state = RunState::Starting,
@@ -196,11 +204,13 @@ impl Game {
         }
     }
 
-    /// Lets go of the connection to the game, which has gone, and of what the next game to serve
-    /// answers anew: the input it didn't get, the picks it didn't answer (a drop's among them), its
-    /// look, how it ran, and the Inspector's world. The File menu's request goes unanswered, with
-    /// what was to follow it and a prompt for New or Open. A close being checked or prompted for
-    /// goes by the last status, as [`close`](Self::close) says of one while no game serves.
+    /// Lets go of the connection to the game, which has gone.
+    ///
+    /// It also lets go of what the next game to serve answers anew: the input the game didn't get,
+    /// the picks it didn't answer (a drop's among them), its look, how it ran, and the Inspector's
+    /// world. The File menu's request goes unanswered, with what was to follow it and a prompt for
+    /// New or Open. A close being checked or prompted for goes by the last status. See
+    /// [`close`](Self::close) for the same rule while no game serves.
     pub(super) fn disconnect(&mut self) {
         self.request = None;
         self.then = None;
@@ -229,7 +239,7 @@ impl Game {
         self.polled = None;
     }
 
-    /// Connects to the game `serving`, `gg run`'s event, says serves, in place of the one before.
+    /// Connects to the game that `gg run`'s event `serving` says serves, replacing the game before.
     fn serve(&mut self, serving: &Value) {
         let session = serving["session"].as_str().map(Path::new).and_then(|file| {
             let text = std::fs::read(file).ok()?;
@@ -247,8 +257,8 @@ impl Game {
         self.debugger.serve(session.clone());
         self.talker = Some(Talker::connect(session));
         self.served = true;
-        // The last game's memory; this one makes its own. The view shows the last frame until
-        // this one's first.
+        // The last game's memory goes, because this game makes its own. The view shows the last
+        // frame until this game's first.
         self.reader = None;
         self.asked = None;
         self.refused = false;
@@ -256,14 +266,14 @@ impl Game {
         self.run_state = RunState::Running;
     }
 
-    /// Takes the game's answers since:
+    /// Takes the game's answers since the last call.
     ///
-    /// - `view` puts the memory it asked for in place of the last.
-    /// - `status`, `play`, `stop`, `pause`, `resume`, `step` and `scene` say how it runs, as
-    ///   [`take_status`](Self::take_status) takes it. A `scene` goes on as
-    ///   [`scene_done`](Self::scene_done) says, and a status asked after a close settles it.
-    /// - `look` is taken for what the editor takes of it.
-    /// - Errors are logged, a `scene`'s as [`scene_refused`](Self::scene_refused) says.
+    /// - `view` puts the memory it asked for in place of the last memory.
+    /// - `status`, `play`, `stop`, `pause`, `resume`, `step` and `scene` say how the game runs.
+    ///   [`take_status`](Self::take_status) takes them. A `scene` then goes on as
+    ///   [`scene_done`](Self::scene_done) says. A status asked after a close settles the close.
+    /// - The editor takes what it uses of `look`.
+    /// - Errors are logged. A `scene`'s error goes as [`scene_refused`](Self::scene_refused) says.
     pub(super) fn take_answers(&mut self) {
         let Some(talker) = &self.talker else {
             return;
@@ -342,7 +352,7 @@ impl Game {
                         let Failure { code, message } = &failure;
                         self.view.toolbar.images_refused = Some(format!("[{code}] {message}"));
                     }
-                    // The File menu goes on from these; they're no refusals to show.
+                    // The File menu goes on from these codes, so they aren't refusals to show.
                     let goes_on =
                         matches!(failure.code.as_str(), "scene.unsaved" | "scene.untitled");
                     let level = if scene.is_some() && goes_on {
@@ -363,26 +373,29 @@ impl Game {
                     }
                 }
             }
-            // The answer to the status asked after a close, asked one at a time: what it says, or,
-            // failed, what the last said.
+            // The answer to the status asked after a close settles the close. Such statuses are
+            // asked one at a time. The close goes by what the answer says or, if it failed, by
+            // what the last status said.
             if method == "status" && self.closing == Closing::Checking(true) {
                 self.settle_close();
             }
         }
     }
 
-    /// Takes `status`, how the game runs as it answered: whether it's paused or stopped, its open
-    /// scene's file, and whether it has unsaved edits.
+    /// Takes `status`, the game's answer on how it runs.
     ///
-    /// As it stops (at the editor's Stop, another client's `stop`, or a File menu New or Open that
-    /// stopped a copy playing):
+    /// The status says whether the game is paused or stopped, its open scene's file, and whether
+    /// it has unsaved edits.
     ///
-    /// - The unsent input meant for it goes, but its letting go.
-    /// - The view turns to the editor's camera, if it was through the game's, whose viewpoint goes
-    ///   to the game with the grid, as the user's turn would. A New or Open turns it back to the
-    ///   game's, as [`scene_done`](Self::scene_done) says.
-    /// - Neither happens while a Play or Simulate clicked since waits for its answer; the input
-    ///   then goes to the copy it plays.
+    /// As the game stops (at the editor's Stop, another client's `stop`, or a File menu New or
+    /// Open that stopped a copy playing):
+    ///
+    /// - The unsent input meant for the game goes, except its letting go.
+    /// - If the view was through the game's camera, it turns to the editor's camera. The editor
+    ///   camera's viewpoint goes to the game with the grid, like the user's turn would. A New or
+    ///   Open turns the view back to the game's camera, as [`scene_done`](Self::scene_done) says.
+    /// - Neither happens while a Play or Simulate clicked since waits for its answer. The input
+    ///   then goes to the copy that Play or Simulate plays.
     fn take_status(&mut self, status: &Status) {
         self.paused = status.paused;
         self.scene.clone_from(&status.scene);
@@ -405,15 +418,17 @@ impl Game {
     }
 }
 
-/// What the editor gives gg to run its game: `run`, optimized if `release`, embedded, starting
-/// stopped.
+/// The arguments the editor gives gg to run its game.
+///
+/// They say `run`, optimized if `release`, embedded, and starting stopped.
 pub(super) fn gg_run(release: bool) -> Vec<&'static str> {
     let optimized: &[&str] = if release { &["--release"] } else { &[] };
     [&["run"], optimized, &["--embedded", "--", "--stopped"]].concat()
 }
 
-/// Reads `from` a line at a time on its own thread until it ends, sending each to `send` as `line`
-/// makes it.
+/// Reads `from` a line at a time on its own thread, until `from` ends.
+///
+/// Each line goes to `send`, wrapped by `line`.
 fn read_lines(from: impl Read + Send + 'static, send: Sender<Line>, line: fn(String) -> Line) {
     thread::spawn(move || {
         for text in BufReader::new(from).lines() {
@@ -427,8 +442,9 @@ fn read_lines(from: impl Read + Send + 'static, send: Sender<Line>, line: fn(Str
     });
 }
 
-/// The fields of an event of the game's JSON log not shown among its other fields: where and when
-/// it was logged, and those shown before them.
+/// The fields of an event of the game's JSON log that aren't shown among its other fields.
+///
+/// They are where and when the event was logged, and the fields shown before the other fields.
 pub(super) const PLACES: [&str; 9] = [
     "timestamp",
     "level",
@@ -441,9 +457,10 @@ pub(super) const PLACES: [&str; 9] = [
     "threadName",
 ];
 
-/// What `gg run`'s `building` event says the build has come to, for the title bar: while
-/// compiling, the crates dx counts compiled, as `212 of 530 crates`; else its stage, as
-/// `linking`.
+/// What `gg run`'s `building` event says the build has come to, for the title bar.
+///
+/// While compiling, it is the crates dx counts compiled, such as `212 of 530 crates`. Otherwise it
+/// is the build's stage, such as `linking`.
 fn progress(event: &Value) -> String {
     match (event["compiled"].as_u64(), event["crates"].as_u64()) {
         (Some(compiled), Some(crates)) => format!("{compiled} of {crates} crates"),
@@ -454,9 +471,11 @@ fn progress(event: &Value) -> String {
     }
 }
 
-/// Follows the log of the game `session` names on a connection of its own, as the editor, sending
-/// `send` each `logs`'s events as it comes, from the oldest the game keeps, until the game ends or
-/// the editor lets go (`send`'s receiver dropping). Each `logs` sends, events or none.
+/// Follows the log of the game `session` names, on a connection of its own, as the editor.
+///
+/// It sends `send` each `logs`'s events as they come, from the oldest event the game keeps. Each
+/// `logs` sends, with events or none. It goes on until the game ends or the editor lets go
+/// (`send`'s receiver dropping).
 fn follow(session: &Session, send: &Sender<Vec<Value>>) {
     let connected = Client::connect(session, CLIENT, CONNECT)
         .and_then(|mut client| client.set_timeout(Some(FOLLOWING)).map(|()| client));
@@ -474,10 +493,11 @@ fn follow(session: &Session, send: &Sender<Vec<Value>>) {
     }
 }
 
-/// Asks the game `session` names, on a connection of its own, as the editor, for the entity its
-/// view shows at each pixel `asks` gives, in turn, within the model of the entity given, if any,
-/// as [`gg_api::Pick::within`] says. Sends `send` each answer with its ticket, or why there's
-/// none, until the editor lets go (`asks`' sender dropping).
+/// Asks the game `session` names for the entity its view shows at each pixel `asks` gives, in turn.
+///
+/// It asks on a connection of its own, as the editor. If an entity is given, the pick looks within
+/// that entity's model, as [`gg_api::Pick::within`] says. It sends `send` each answer with its
+/// ticket, or why there's none. It goes on until the editor lets go (`asks`' sender dropping).
 fn pick(
     session: &Session,
     asks: Receiver<(u64, [f64; 2], Option<EntityId>)>,
@@ -497,10 +517,12 @@ fn pick(
     }
 }
 
-/// Asks the game `session` names, on a connection of its own, as the editor, what shading took and
-/// made at each pixel of its view `asks` gives, in turn, as `gg probe` does, the view as the look
-/// shows it. Sends `send` each answer with its ticket, or why there's none, until the editor lets
-/// go (`asks`' sender dropping).
+/// Asks the game `session` names what shading took and made at each pixel of its view `asks`
+/// gives, in turn, like `gg probe` does.
+///
+/// It asks on a connection of its own, as the editor. The view is the one
+/// the look shows. It sends `send` each answer with its ticket, or why there's none. It goes on
+/// until the editor lets go (`asks`' sender dropping).
 fn probe(
     session: &Session,
     asks: Receiver<(u64, [f64; 2])>,
@@ -521,14 +543,15 @@ fn probe(
     }
 }
 
-/// Connections to the game, each on its own thread so no frame waits for an answer:
+/// Connections to the game, each on its own thread so no frame waits for an answer.
 ///
-/// - Requests go in order; answers come back in order.
-/// - One follows the game's log, as [`follow`] does; events come back as they're read, each
-///   read's together.
-/// - Picks go to one, as [`pick`] does; each waits for a frame to read it, and answers come back
-///   in order with their tickets.
-/// - Probes go to one, as [`probe`] does, likewise; each waits for a frame for each capture.
+/// - Requests go in order, and answers come back in order.
+/// - One connection follows the game's log, like [`follow`]. Events come back as they're read,
+///   each read's events together.
+/// - Picks go to one connection, like [`pick`]. Each pick waits for a frame to read it. Answers
+///   come back in order with their tickets.
+/// - Probes go to one connection, like [`probe`], in the same way. Each probe waits for a frame
+///   for each capture.
 pub(super) struct Talker {
     pub(super) asks: Sender<(String, Value)>,
     pub(super) answers: Receiver<(String, Result<Value, Failure>)>,
@@ -540,7 +563,9 @@ pub(super) struct Talker {
 }
 
 impl Talker {
-    /// Connects to the game `session` names, as the editor, the author of the edits it applies.
+    /// Connects to the game `session` names, as the editor.
+    ///
+    /// The editor is the author of the edits the game applies.
     fn connect(session: Session) -> Self {
         let (asks, asked) = mpsc::channel::<(String, Value)>();
         let (answer, answers) = mpsc::channel();
@@ -585,19 +610,22 @@ impl Talker {
         }
     }
 
-    /// Sends request `method` with `params`, whose answer comes back in `answers`.
+    /// Sends request `method` with `params`. The answer comes back in `answers`.
     pub(super) fn ask(&self, method: &str, params: Value) {
         let _ = self.asks.send((method.to_owned(), params));
     }
 
-    /// Asks for the entity the game's view shows at `at`, in its pixels from its top left, within
-    /// the model of `within`; the answer comes back in `picked` with `ticket`.
+    /// Asks for the entity the game's view shows at `at`, within the model of `within`.
+    ///
+    /// `at` is in the view's pixels from its top left. The answer comes back in `picked` with
+    /// `ticket`.
     pub(super) fn pick(&self, ticket: u64, at: [f64; 2], within: Option<EntityId>) {
         let _ = self.picks.send((ticket, at, within));
     }
 
-    /// Asks what shading took and made at `at`, in the view's pixels from its top left, whose
-    /// answer comes back in `probed` with `ticket`.
+    /// Asks what shading took and made at `at`, in the view's pixels from its top left.
+    ///
+    /// The answer comes back in `probed` with `ticket`.
     pub(super) fn probe(&self, ticket: u64, at: [f64; 2]) {
         let _ = self.probes.send((ticket, at));
     }

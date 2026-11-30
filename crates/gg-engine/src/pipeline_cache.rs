@@ -1,8 +1,10 @@
-//! The pipeline cache's file, in the OS's per-user cache directory. Windowed and embedded runs
-//! (the editor's game restarts at each change `gg run` can't patch in) load it at start and save
-//! it at end, so earlier pipelines are rebuilt in a fraction of the time where the driver keeps
-//! no cache. Other headless runs and replays, as most tests, keep none, so startup times compare
-//! across runs. One file per app: a run on another GPU starts empty and saves its own.
+//! The pipeline cache's file, in the OS's per-user cache directory.
+//!
+//! Windowed and embedded runs (the editor's game restarts at each change `gg run` can't patch in)
+//! load it at start and save it at end. So where the driver keeps no cache, earlier pipelines are
+//! rebuilt in a fraction of the time. Other headless runs and replays, like most tests, keep no
+//! cache, so startup times compare across runs. There's one file per app: a run on another GPU
+//! starts empty and saves its own.
 
 use std::ffi::OsString;
 use std::io;
@@ -14,8 +16,8 @@ use tracing::{debug, warn};
 
 use crate::dirs::{self, Kind};
 
-/// The most a cache file may hold; it's read whole before the renderer checks it. Far above the
-/// size where the cache, which keeps every pipeline, would need pruning.
+/// The most a cache file may hold, because it's read whole before the renderer checks it. The
+/// limit is far above the size where the cache, which keeps every pipeline, would need pruning.
 const MAX_FILE: u64 = 1 << 30;
 
 /// App `app`'s cache file, in [`dirs::dir`]'s cache directory. `os` is [`std::env::consts::OS`];
@@ -24,9 +26,10 @@ pub(crate) fn path(app: &str, os: &str, var: impl Fn(&str) -> Option<OsString>) 
     Some(dirs::dir(app, Kind::Cache, os, var)?.join("pipelines.bin"))
 }
 
-/// The file's bytes, which the renderer checks before any driver sees them. Empty if there's no
-/// file yet; empty with an `engine.pipeline_cache` warning if it can't be read, isn't a regular
-/// file or exceeds [`MAX_FILE`].
+/// The file's bytes, which the renderer checks before any driver sees them.
+///
+/// Empty if there's no file yet. Empty with an `engine.pipeline_cache` warning if the file can't
+/// be read, isn't a regular file or exceeds [`MAX_FILE`].
 pub(crate) fn load(path: &Path) -> Vec<u8> {
     let _zone = gg_core::zone!();
     // One byte past the limit, so a longer file shows.
@@ -46,7 +49,7 @@ pub(crate) fn load(path: &Path) -> Vec<u8> {
 }
 
 /// Saves `renderer`'s pipeline cache to `path` with [`dirs::write`], so a crash mid-write leaves
-/// the last file whole. A failure warns; a renderer without a cache saves nothing.
+/// the last file whole. A failure warns. A renderer without a cache saves nothing.
 pub(crate) fn save(path: &Path, renderer: &Renderer) {
     let _zone = gg_core::zone!();
     let saved = renderer.pipeline_cache().and_then(|data| {

@@ -1,11 +1,13 @@
-//! The sky: an equirectangular image of the world around, shown behind it and lighting it. Compute
-//! passes prefilter it in the first frame that shows an image or a turn of it:
+//! The sky: an equirectangular image of the world around, shown behind it and lighting it.
+//!
+//! Compute passes prefilter it in the first frame that shows an image or a turn of it:
+//!
 //! - into a cube, each level averaging the one before;
 //! - from that, Lambert's diffuse light, and GGX's specular at each step of roughness;
 //! - once, the split sum's table.
 //!
-//! Its sun lights once, as [`Sky`] says. The [`atmosphere`]'s sky is prefiltered alike, from a cube
-//! its sky table makes without the sun's disk.
+//! Its sun lights once, as [`Sky`] says. The [`atmosphere`]'s sky is prefiltered the same way, from
+//! a cube its sky table makes without the sun's disk.
 
 use std::sync::Arc;
 
@@ -24,17 +26,19 @@ use crate::{Light, LightKind, Texture, Viewpoint, taa};
 static PREFILTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prefilter.spv"));
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sky.spv"));
 
-/// The cube's most and fewest texels a side. It takes a quarter of the sky's width, to the next
-/// power of two: about the image's texels across, round its middle. The view draws the sky from its
-/// image, so the cube is for prefiltering alone, and capped at 512 (about 17 MB).
+/// The cube's most and fewest texels a side.
+///
+/// The cube takes a quarter of the sky's width, rounded up to a power of two: about the image's
+/// texels across, round its middle. The view draws the sky from its image, so the cube is only for
+/// prefiltering, and capped at 512 (about 17 MB).
 const MOST_CUBE: u32 = 512;
 const LEAST_CUBE: u32 = 8;
 
 /// The cube's most levels: its full chain at [`MOST_CUBE`].
 const CUBE_LEVELS: u32 = MOST_CUBE.ilog2() + 1;
 
-/// The specular light's most texels a side at its first level, roughness 0: the cube's, up to this.
-/// Its last level, roughness 1, has this many, or the first's if fewer.
+/// The specular light's most texels a side at its first level, roughness 0. The first level has the
+/// cube's, up to this. Its last level, roughness 1, has `LEAST_SPECULAR`, or the first's if fewer.
 const MOST_SPECULAR: u32 = 256;
 const LEAST_SPECULAR: u32 = 8;
 
@@ -66,8 +70,8 @@ pub(crate) struct Found {
 }
 
 impl Found {
-    /// The directional light it lights by under a sky whose texel of 1 stands for `luminance`,
-    /// casting shadows `shadow_distance` ahead, if given.
+    /// The directional light it lights by under a sky whose texel of 1 stands for `luminance`. The
+    /// light casts shadows `shadow_distance` ahead, if given.
     pub(crate) fn light(&self, luminance: f32, shadow_distance: Option<f32>) -> Light {
         Light {
             kind: LightKind::Directional,
@@ -79,7 +83,7 @@ impl Found {
         }
     }
 
-    /// It as `source` shows it: an image sky turned by its rotation.
+    /// The sun as `source` shows it: turned by an image sky's rotation.
     fn turned(self, source: &Source) -> Found {
         let Source::Image { sky, .. } = source else {
             return self;
@@ -89,8 +93,10 @@ impl Found {
     }
 }
 
-/// A readback of an image sky's sun, `Sun` in `shaders/prefilter.slang`: `Some(None)` for a sky
-/// without one, or one of no light or not finite; `None` for no readback.
+/// A readback of an image sky's sun, `Sun` in `shaders/prefilter.slang`.
+///
+/// `Some(None)` for a sky without a sun, or a sun of no light or not finite. `None` for no
+/// readback.
 fn found(read: &[u8]) -> Option<Option<Found>> {
     let (words, _) = read.as_chunks::<4>();
     let words: &[[u8; 4]; 12] = words.first_chunk()?;
@@ -105,9 +111,11 @@ fn found(read: &[u8]) -> Option<Option<Found>> {
     )
 }
 
-/// Logs an image sky's sun as read back, under a sky whose texel of 1 stands for `luminance`: its
-/// illuminance and how high it is, or that it has none. Warns of the directional lights among
-/// `lights` it lights in place of, by the brightest's angle from it and illuminance.
+/// Logs an image sky's sun as read back, under a sky whose texel of 1 stands for `luminance`.
+///
+/// It logs the sun's illuminance and how high it is, or that the sky has none. It warns of the
+/// directional lights among `lights` the sun lights in place of, by the brightest's angle from the
+/// sun and its illuminance.
 pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[Light]) {
     let lux = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     let Some(sun) = sun else {
@@ -151,31 +159,35 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[Light]) {
 
 /// The sky a frame shows, as [`RenderData::sky`](crate::RenderData::sky) gives it.
 ///
-/// Its sun lights once, as a light: its brightest texel, if at least 100 times the median of the sky
-/// 6° to 12° round it, and within 4° of that, what's past the median. The sky's light leaves it
-/// out. It lights in place of the frame's directional lights, casting shadows as far as the
-/// brightest of them would, from the fourth frame showing the image; until then they light. A sky
-/// without a sun, as an overcast one, lights by all of itself.
+/// Its sun lights once, as a light. The sun is its brightest texel, if at least 100 times the
+/// median of the sky 6° to 12° round it, plus what's past the median within 4° of that texel. The
+/// sky's light leaves the sun out. The sun lights in place of the frame's directional lights,
+/// casting shadows as far as the brightest of them would. It does so from the fourth frame showing
+/// the image, and until then the directional lights light. A sky without a sun, such as an
+/// overcast one, lights by all of itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sky {
-    /// Its equirectangular image of the world around: the center column toward +X, a quarter across
-    /// toward -Z, three quarters toward +Z, the top row straight up, as Khronos's glTF Sample
-    /// Renderer and three.js map one. A color texture, of high dynamic range if
-    /// [`Texels::Hdr`](crate::Texels::Hdr) or [`Texels::Bc6h`](crate::Texels::Bc6h). The view shows
-    /// and lights by it as its slot shows it, not while it shows a stand-in.
+    /// Its equirectangular image of the world around.
+    ///
+    /// The center column is toward +X, a quarter across toward -Z, three quarters toward +Z, and
+    /// the top row straight up. Khronos's glTF Sample Renderer and three.js map one the same way.
+    /// It's a color texture, of high dynamic range if [`Texels::Hdr`](crate::Texels::Hdr) or
+    /// [`Texels::Bc6h`](crate::Texels::Bc6h). The view shows and lights by it as its slot shows it,
+    /// not while the slot shows a stand-in.
     pub texture: Texture,
-    /// The luminance in cd/m² a texel of 1 stands for: the image's colors are multiplied by it
-    /// before exposure, as lit shading multiplies light in lux and candela.
+    /// The luminance in cd/m² a texel of 1 stands for. The image's colors are multiplied by it
+    /// before exposure, like lit shading multiplies light in lux and candela.
     pub luminance: f32,
     /// How far the image is turned about +Y, in radians, counterclockwise seen from above (+X
-    /// toward -Z), its sun with it. A turn prefilters it again, searching its sun again too.
+    /// toward -Z). Its sun turns with it. A turn prefilters it again, and searches for its sun
+    /// again too.
     pub rotation: f32,
 }
 
 /// What a frame prefilters the sky's light from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Source {
-    /// An image sky, its texture shown for the `shown`th time, `size` texels across and down.
+    /// An image sky, with its texture shown for the `shown`th time, `size` texels across and down.
     Image {
         sky: Sky,
         size: [u32; 2],
@@ -198,8 +210,8 @@ impl Source {
         }
     }
 
-    /// An image sky's texture and how many times its slot has changed image: what its sun is found
-    /// from, however it's turned. `None` for the atmosphere.
+    /// An image sky's texture and how many times its slot has changed image. Its sun is found from
+    /// these, at any turn. `None` for the atmosphere.
     fn showing(&self) -> Option<(u32, u64)> {
         match self {
             Source::Image { sky, shown, .. } => Some((sky.texture.index, *shown)),
@@ -207,8 +219,8 @@ impl Source {
         }
     }
 
-    /// The sky texture the view shows: an image sky's, or 0 for the atmosphere, which the view
-    /// draws otherwise.
+    /// The sky texture the view shows: an image sky's, or 0 for the atmosphere, because the view
+    /// draws the atmosphere otherwise.
     fn texture(&self) -> u32 {
         match self {
             Source::Image { sky, .. } => sky.texture.index,
@@ -230,7 +242,7 @@ pub(crate) struct SkyData {
     pub(crate) specular_levels: u32,
     /// The split sum table's slot.
     pub(crate) brdf: u32,
-    /// As [`Sky::luminance`].
+    /// Like [`Sky::luminance`].
     pub(crate) luminance: f32,
 }
 
@@ -287,8 +299,8 @@ impl SkyPass {
                     mesh: None,
                     fragment: Some(c"fragment_main"),
                     format: Format::HDR.with_ids().with_motion().with_depth(),
-                    // Drawn first, at depth 0, which the cleared depth passes, writing no depth or
-                    // motion.
+                    // Drawn first, at depth 0, which the cleared depth passes. It writes no depth
+                    // or motion.
                     blend: Blend::Opaque,
                     depth_write: false,
                     ids_write: true,
@@ -299,8 +311,8 @@ impl SkyPass {
         })
     }
 
-    /// Records `plan`'s passes that find an image sky's sun, read it back, and turn the sky into the
-    /// cube's first level, the next of `frame`'s graph.
+    /// Records `plan`'s passes that find an image sky's sun, read it back, and turn the sky into
+    /// the cube's first level. They're the next passes of `frame`'s graph.
     ///
     /// # Errors
     ///
@@ -348,8 +360,8 @@ impl SkyPass {
         Ok(())
     }
 
-    /// Records `plan`'s passes after the cube's first level, the next of `frame`'s graph:
-    /// prefiltering the cube into the plan's light images.
+    /// Records `plan`'s passes after the cube's first level, which prefilter the cube into the
+    /// plan's light images. They're the next passes of `frame`'s graph.
     pub(crate) fn prefilter(&self, frame: &mut Frame<'_>, plan: &Plan) {
         let groups = |side: u32, layers: u32| [side.div_ceil(GROUP), side.div_ceil(GROUP), layers];
         let [cube, specular, irradiance, table] = plan.images;
@@ -428,9 +440,11 @@ impl SkyPass {
         }
     }
 
-    /// Draws `sky` behind everything the pass draws after it, over the whole target, its colors
-    /// times its luminance and `exposure`'s light scale. It's seen from `viewpoint` at `aspect`
-    /// (width over height), offset by antialiasing's `jitter` in normalized coordinates.
+    /// Draws `sky` behind everything the pass draws after it, over the whole target.
+    ///
+    /// Its colors are multiplied by its luminance and `exposure`'s light scale. It's seen from
+    /// `viewpoint` at `aspect` (width over height), offset by antialiasing's `jitter` in normalized
+    /// coordinates.
     ///
     /// # Panics
     ///
@@ -475,8 +489,8 @@ pub(crate) struct Plan {
     /// readback.
     sun: Option<(BufferId, PassId, PassId)>,
     to_cube: PassId,
-    /// A pass per level after the cube's first, as many as it has, so a frame that prefilters
-    /// again, as the atmosphere's sun turns, allocates nothing.
+    /// A pass per level after the cube's first, as many as the cube has. So a frame that
+    /// prefilters again, as the atmosphere's sun turns, allocates nothing.
     levels: [Option<PassId>; CUBE_LEVELS as usize - 1],
     /// The light from all around.
     light: PassId,
@@ -493,7 +507,7 @@ impl Plan {
     }
 
     /// The sky's part of the frame's data for a frame that prefilters as planned. `sampled` gives
-    /// the light's sampled indices; a texel of 1 stands for `luminance`.
+    /// the light's sampled indices. A texel of 1 stands for `luminance`.
     pub(crate) fn data(&self, sampled: impl Fn(ImageId) -> u32, luminance: f32) -> SkyData {
         let [specular, irradiance, table] = self.sampled();
         SkyData {
@@ -512,8 +526,10 @@ impl Plan {
     }
 }
 
-/// The sky's prefiltered light, in storage images that prefiltering frames write as targets and
-/// later frames sample: the cube, the light from all around, and the split sum's table, made once.
+/// The sky's prefiltered light, in storage images.
+///
+/// Prefiltering frames write the images as targets, and later frames sample them. They're the cube,
+/// the light from all around, and the split sum's table, made once.
 #[derive(Default)]
 pub(crate) struct SkyLight {
     cube: Option<StorageImage>,
@@ -521,7 +537,7 @@ pub(crate) struct SkyLight {
     irradiance: Option<StorageImage>,
     table: Option<StorageImage>,
     tabled: bool,
-    /// What the light was prefiltered from, once a frame has.
+    /// What the light was prefiltered from, once a frame has prefiltered it.
     from: Option<Source>,
 }
 
@@ -531,8 +547,8 @@ impl SkyLight {
         (self.from.as_ref()).is_some_and(|held| source.held_by(held))
     }
 
-    /// The sky's part of the frame's data for a frame that doesn't prefilter `source`, a texel of 1
-    /// standing for `luminance`. `None` unless the light holds `source` and is left to sample.
+    /// The sky's part of the frame's data for a frame that doesn't prefilter `source`. A texel of 1
+    /// stands for `luminance`. `None` unless the light holds `source` and is left to sample.
     pub(crate) fn data(&self, source: &Source, luminance: f32) -> Option<SkyData> {
         if !self.holds(source) {
             return None;
@@ -548,10 +564,12 @@ impl SkyLight {
         })
     }
 
-    /// Makes what a frame needs to prefilter `source`, and adds the passes to `graph`: first, for
-    /// an image sky, the pass finding its sun into a buffer the cube's first level reads, and its
-    /// readback. Their images are the frame's targets from `first` on, in [`SkyLight::targets`]'
-    /// order:
+    /// Makes what a frame needs to prefilter `source`, and adds the passes to `graph`.
+    ///
+    /// For an image sky, the first pass finds its sun into a buffer the cube's first level reads,
+    /// and its readback comes next. The passes' images are the frame's targets from `first` on, in
+    /// [`SkyLight::targets`]' order:
+    ///
     /// - the cube, sized as [`MOST_CUBE`] says, or [`atmosphere::CUBE`] for the atmosphere, with
     ///   its full chain of levels. Its first level's pass samples `sampled`, if given: the
     ///   atmosphere's sky table;
@@ -659,9 +677,10 @@ impl SkyLight {
         .map(Target::Storage)
     }
 
-    /// Notes that a frame has prefiltered by `plan`. An image sky's cube is dropped, retiring once
-    /// the GPU is done; the atmosphere's, a megabyte, is kept for frames that prefilter again as
-    /// its sun turns.
+    /// Notes that a frame has prefiltered by `plan`.
+    ///
+    /// An image sky's cube is dropped, and retires once the GPU is done. The atmosphere's cube, a
+    /// megabyte, is kept for frames that prefilter again as its sun turns.
     pub(crate) fn prefiltered(&mut self, plan: &Plan) {
         self.from = Some(plan.source);
         self.tabled |= plan.table.is_some();
@@ -671,8 +690,10 @@ impl SkyLight {
     }
 }
 
-/// An image sky's sun, as frames that prefilter it find it and read it back two frames later. Apart
-/// from [`SkyLight`], whose images a frame holds as targets while the readback comes.
+/// An image sky's sun, as frames that prefilter the sky find it and read it back two frames later.
+///
+/// It's kept apart from [`SkyLight`], because a frame holds that struct's images as targets while
+/// the readback comes.
 #[derive(Default)]
 pub(crate) struct SkySun {
     /// The frame that last found an image sky's sun, and that sky, until its readback comes.
@@ -682,8 +703,9 @@ pub(crate) struct SkySun {
 }
 
 impl SkySun {
-    /// The sun of `source`, an image sky, turned as it is, once its readback has come and if it
-    /// has one. A turn relights at once by the sun held, while the search again reads back.
+    /// The sun of `source`, an image sky, turned as the sky is, once its readback has come and if
+    /// it has one. A turn relights at once by the sun held, while the search runs again and reads
+    /// back.
     pub(crate) fn of(&self, source: &Source) -> Option<Found> {
         let (held, sun) = self.found.as_ref()?;
         let shown = source.showing().is_some() && source.showing() == held.showing();
@@ -697,9 +719,11 @@ impl SkySun {
         }
     }
 
-    /// Takes the sun the frame two before `frame` found and read back, turned as that sky was, if
-    /// it did and that showing of its image hadn't found it already: `Some(None)` for a sky without
-    /// one. A sky turned searches again, finding the same.
+    /// Takes the sun the frame two before `frame` found and read back, turned as that sky was.
+    ///
+    /// It gives the sun only if that frame did find and read it back, and that showing of its image
+    /// hadn't found it already. `Some(None)` for a sky without a sun. A turned sky searches again,
+    /// and finds the same sun.
     pub(crate) fn read(&mut self, frame: &Frame<'_>) -> Option<Option<Found>> {
         let (number, source) = self.finding?;
         let (read, bytes) = frame.buffer_read(SUN);
@@ -719,7 +743,7 @@ impl SkySun {
 mod tests {
     use super::*;
 
-    /// As `sun_main` writes it: a found sun's way, made a unit vector, and color; none if not
+    /// As `sun_main` writes it: a found sun's way, made a unit vector, and its color. None if not
     /// found, of no light, or of no way.
     #[test]
     fn a_found_sun_reads_back_as_its_way_and_color() {

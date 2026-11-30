@@ -1,23 +1,31 @@
-//! Where a game's functions run from, as names reach them from what the engine calls: as the
-//! game's process starts (`main`), as the game starts (the function that builds its app, which
-//! `App::hot` names, and a layer's `load` and `restored`), as a layer's `attach` builds the world,
-//! or as the game runs. A patch reaches code only as the game runs, through a layer's methods,
-//! which the engine calls through subsecond's `HotFn`. So `gg run` restarts the game in place for
-//! an edit to code only the game's start reaches, rebuilds for one to code only `main` reaches, and
-//! tells of one to code only `attach` reaches.
+//! Where a game's functions run from, found by following names from what the engine calls.
 //!
-//! Calls are followed by name, as rustc's resolution isn't at hand:
+//! A function runs from one or more of these:
+//! - as the game's process starts (`main`);
+//! - as the game starts: the function that builds its app, which `App::hot` names, and a layer's
+//!   `load` and `restored`;
+//! - as a layer's `attach` builds the world;
+//! - as the game runs.
+//!
+//! A patch reaches code only as the game runs, through a layer's methods. The engine calls those
+//! methods through subsecond's `HotFn`. So `gg run` handles an edit by what reaches the code:
+//! - code only the game's start reaches: it restarts the game in place;
+//! - code only `main` reaches: it rebuilds;
+//! - code only `attach` reaches: it tells of the edit.
+//!
+//! Calls are followed by name, because rustc's resolution isn't at hand:
 //! - `step` names a free function, through a `use`'s rename too;
 //! - `Game::new`, and `Self::new` in `Game`'s impls, name the method;
 //! - `ship::sail` names any free `sail`, and `x.fire()` every method `fire`;
-//! - a macro's arguments are read as expressions; otherwise each word of its tokens, as of an
-//!   attribute's, names every function of that name.
+//! - a macro's arguments are read as expressions. Otherwise each word of its tokens names every
+//!   function of that name, like each word of an attribute's tokens.
 //!
-//! Every mention counts, as a function taken as a value may be called later. A name outside
-//! function bodies, as in a static, reaches code as the game runs. So does a trait impl's method
-//! but `Layer`'s, as code calls them without naming them (`+`, `{}`, `for`). Code nothing names is
-//! taken to run as the game runs too: a trait object, a function pointer or the engine may call it.
-//! A name that matches too much leaves code reached as the game runs, which a patch carries.
+//! Every mention counts, because a function taken as a value may be called later. A name outside
+//! function bodies, for example in a static, reaches code as the game runs. So does a trait impl's
+//! method, except `Layer`'s, because code calls those methods without naming them (`+`, `{}`,
+//! `for`). Code nothing names is taken to run as the game runs too: a trait object, a function
+//! pointer or the engine may call it. A name that matches too much leaves code reached as the game
+//! runs, and a patch carries that code.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -34,30 +42,32 @@ use syn::{
 
 use crate::classify::{self, Binding};
 
-/// Runs as the game starts, which a restart in place runs again: the function that builds the app,
-/// as `App::hot` names it, and a layer's `load` and `restored`.
+/// Runs as the game starts: the function that builds the app, which `App::hot` names, and a
+/// layer's `load` and `restored`. A restart in place runs these again.
 const STARTUP: u8 = 1;
-/// Runs as a layer's `attach` builds the world, which only a start afresh does.
+/// Runs as a layer's `attach` builds the world. Only a start afresh builds it.
 const ATTACH: u8 = 2;
-/// Runs as the game runs, where a patch reaches.
+/// Runs as the game runs. A patch reaches this code.
 const RUNTIME: u8 = 4;
-/// Runs as the game's process starts, which only a new process runs: `main`.
+/// Runs as the game's process starts: `main`. Only a new process runs it.
 const MAIN: u8 = 8;
 
 /// A function, by its module and name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Code {
     pub(crate) module: PathBuf,
-    /// As a path in its module names it: `step`, `Game::new`, `<Game as Layer>::attach`. Functions
-    /// of one name in a module, as two declared in bodies, are one.
+    /// The name a path in its module uses: `step`, `Game::new`, `<Game as Layer>::attach`.
+    /// Functions of one name in a module are one, for example two declared in bodies.
     pub(crate) name: String,
 }
 
 /// What a function holds, as a hash, and what reaches it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Print {
-    /// Of its text but for doc comments, of the values of the constants it names, however deep,
-    /// and of what its module's `use`s bring in under the names it holds.
+    /// A hash of:
+    /// - its text, except doc comments;
+    /// - the values of the constants it names, at any depth;
+    /// - what its module's `use`s bring in under the names it holds.
     hash: u64,
     /// Which of [`MAIN`], [`STARTUP`], [`ATTACH`] and [`RUNTIME`] reach it.
     from: u8,
@@ -68,9 +78,11 @@ struct Print {
 pub(crate) struct Prints(BTreeMap<Code, Print>);
 
 impl Prints {
-    /// The first function only startup reaches whose print differs from `built`'s: one an edit
-    /// changed that a patch would come too late for. With it, whether only `main` reaches it,
-    /// which a restart in place doesn't run again: those come first.
+    /// The first function only startup reaches whose print differs from `built`'s.
+    ///
+    /// Such a function is one an edit changed, and a patch would come too late for it. With it
+    /// comes whether only `main` reaches it. A restart in place doesn't run `main` again, so
+    /// functions only `main` reaches come first.
     pub(crate) fn started<'a>(&'a self, built: &'a Prints) -> Option<(&'a Code, bool)> {
         let main = |code: &&Code| self.0[*code].from & STARTUP == 0;
         let mut started = self.differ(STARTUP | MAIN, built);
@@ -85,8 +97,11 @@ impl Prints {
         )
     }
 
-    /// The functions only `attach` reaches, or it and startup, whose prints differ from `world`'s,
-    /// the build's that built the world, and from `told`'s, which they then join.
+    /// The functions only `attach` reaches, or only `attach` and startup, whose prints differ both
+    /// from `world`'s and from `told`'s.
+    ///
+    /// `world` holds the prints of the build that built the world. The functions returned then
+    /// join `told`.
     pub(crate) fn attached(&self, world: &Prints, told: &mut BTreeMap<Code, u64>) -> Vec<Code> {
         let new: Vec<Code> = (self.differ(ATTACH, world))
             .filter(|code| told.get(*code) != Some(&self.0[*code].hash))
@@ -98,8 +113,8 @@ impl Prints {
         new
     }
 
-    /// The layer types, each by its module and its name as an impl of `Layer` names it, which
-    /// `built` has none of: types an edit added, renamed or moved.
+    /// The layer types `built` has none of: types an edit added, renamed or moved. Each is given by
+    /// its module and by its name as an impl of `Layer` names it.
     pub(crate) fn new_layers(&self, built: &Prints) -> Vec<(PathBuf, String)> {
         let layers = |prints: &Prints| -> BTreeSet<(PathBuf, String)> {
             let layers = prints.0.keys().filter_map(|code| {
@@ -115,8 +130,8 @@ impl Prints {
             .collect()
     }
 
-    /// The functions `from` reaches, but nothing as the game runs, whose prints differ from
-    /// `other`'s.
+    /// The functions that `from` reaches and nothing reaches as the game runs, whose prints differ
+    /// from `other`'s.
     fn differ<'a>(&'a self, from: u8, other: &'a Prints) -> impl Iterator<Item = &'a Code> {
         self.0.iter().filter_map(move |(code, print)| {
             let differs = print.from & from != 0
@@ -127,8 +142,10 @@ impl Prints {
     }
 }
 
-/// The prints of the functions of a game's `modules`, each its path and text: the modules of its
-/// binary, but for its test code. `None` if a text doesn't parse, as it could hide a call.
+/// The prints of the functions of a game's `modules`.
+///
+/// Each module is its path and text. The modules are those of its binary, except its test code.
+/// Returns `None` if a text doesn't parse, because it could hide a call.
 pub(crate) fn prints(modules: &[(&Path, &str)]) -> Option<Prints> {
     let read: Option<Vec<Arc<Module>>> = (modules.iter())
         .map(|&(path, text)| read(path, text))
@@ -136,12 +153,13 @@ pub(crate) fn prints(modules: &[(&Path, &str)]) -> Option<Prints> {
     Some(prints_of(&read?))
 }
 
-/// The modules as last read, each by its path: `gg run` looks at the modules at each save, and
-/// reads again only those whose text changed. Reading the showcase's five took 29 of a look's
-/// 53 ms in a debug build on an M3 Pro.
+/// The modules as last read, each by its path.
+///
+/// `gg run` looks at the modules at each save, and reads again only those whose text changed.
+/// Reading the showcase's five modules took 29 of a look's 53 ms in a debug build on an M3 Pro.
 static READ: Mutex<BTreeMap<PathBuf, Kept>> = Mutex::new(BTreeMap::new());
 
-/// A module as read: its text, and what it holds, `None` if it doesn't parse.
+/// A module as read: its text, and what it holds. What it holds is `None` if it doesn't parse.
 struct Kept {
     text: String,
     module: Option<Arc<Module>>,
@@ -168,13 +186,14 @@ fn read(path: &Path, text: &str) -> Option<Arc<Module>> {
 #[derive(Default)]
 struct Module {
     defs: Vec<Def>,
-    /// The names mentioned outside function bodies, as in a static: they run as the game runs.
+    /// The names mentioned outside function bodies, for example in a static. They run as the game
+    /// runs.
     elsewhere: Vec<Name>,
     /// Each constant's name, the hash of its value and the words its value holds.
     consts: Vec<(String, u64, Vec<String>)>,
     /// What its `use`s bring in, under each name.
     uses: HashMap<String, Vec<String>>,
-    /// The functions named as the app's own, `.hot(app)`, which a restart in place calls.
+    /// The functions named as the app's own, `.hot(app)`. A restart in place calls them.
     hot: Vec<String>,
 }
 
@@ -182,21 +201,22 @@ struct Module {
 struct Def {
     code: Code,
     callee: Callee,
-    /// What reaches it, whatever names it: its role, if the engine calls it, or [`RUNTIME`] if
-    /// code may call it unnamed.
+    /// What reaches it, regardless of what names it: its role if the engine calls it, or
+    /// [`RUNTIME`] if code may call it unnamed.
     from: u8,
-    /// Of its text.
+    /// A hash of its text.
     hash: u64,
     /// The names its body mentions.
     names: Vec<Name>,
-    /// The words it holds, its macros' and literals' too: what may name a constant or a `use`.
+    /// The words it holds, its macros' and literals' included. These may name a constant or a
+    /// `use`.
     words: BTreeSet<String>,
 }
 
 /// How calls name a function.
 enum Callee {
     Free(String),
-    /// A method, of the type by its last name if gg can tell it.
+    /// A method, with its type's last name if gg can tell it.
     Method(Option<String>, String),
 }
 
@@ -229,7 +249,7 @@ struct Collect {
 }
 
 impl Collect {
-    /// What module `path`, of text `text`, holds, but for its test code; `None` if it doesn't
+    /// What module `path`, of text `text`, holds, except its test code. `None` if it doesn't
     /// parse.
     fn read(path: &Path, text: &str) -> Option<Module> {
         let mut file = syn::parse_file(text).ok()?;
@@ -260,7 +280,7 @@ impl Collect {
         Some(collect.read)
     }
 
-    /// Visits a function's body, as `visit` does, collecting what it names.
+    /// Visits a function's body with `visit`, collecting what it names.
     fn def(
         &mut self,
         name: String,
@@ -330,7 +350,7 @@ fn prints_of(modules: &[Arc<Module>]) -> Prints {
     for (&(module, def), from) in defs.iter().zip(from) {
         let mut hasher = DefaultHasher::new();
         def.hash.hash(&mut hasher);
-        // The constants it names, and those their values name, however deep.
+        // The constants it names, and those their values name, at any depth.
         let mut named = BTreeSet::new();
         let mut words: Vec<&str> = def.words.iter().map(String::as_str).collect();
         while let Some(word) = words.pop() {
@@ -363,7 +383,7 @@ fn prints_of(modules: &[Arc<Module>]) -> Prints {
     Prints(prints)
 }
 
-/// What reaches each of `defs`, `modules`' functions.
+/// What reaches each of `defs`, the functions of `modules`.
 fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
     let mut free: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut methods: HashMap<&str, Vec<(Option<&str>, usize)>> = HashMap::new();
@@ -415,7 +435,7 @@ fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
         from[at] |= RUNTIME;
     }
     spread(&calls, &mut from);
-    // What nothing reaches, a trait object, a function pointer or the engine may call.
+    // A trait object, a function pointer or the engine may call what nothing reaches.
     for from in &mut from {
         if *from == 0 {
             *from = RUNTIME;
@@ -604,9 +624,11 @@ impl VisitMut for Collect {
     }
 }
 
-/// Whether code outside the game may call the function by its symbol, or a macro's attribute add
-/// callers: of another ABI, or given an attribute that does more than document, configure, hint or
-/// lint.
+/// Whether code outside the game may call the function by its symbol, or a macro's attribute may
+/// add callers.
+///
+/// This holds for a function of another ABI, or one given an attribute that does more than
+/// document, configure, hint or lint.
 fn unnamed(attrs: &[Attribute], sig: &Signature) -> bool {
     sig.abi.is_some() || !classify::plain(attrs)
 }
@@ -650,8 +672,8 @@ fn hash_of(value: &impl Hash) -> u64 {
 mod tests {
     use super::*;
 
-    /// A game's main module: `main` reaching `Game::new` through `app`, a layer, functions only
-    /// `attach` or the running game reaches, one both do, and one nothing names.
+    /// A game's main module. It holds `main` reaching `Game::new` through `app`, a layer, functions
+    /// only `attach` or the running game reaches, one both reach, and one nothing names.
     const GAME: &str = r#"
 mod ship;
 
@@ -757,10 +779,11 @@ fn describe(text: String, lanes: u32) {}
         prints(&modules).expect("prints")
     }
 
-    /// A module is read again only as its text changes, giving what reading it afresh does.
+    /// A module is read again only when its text changes. Each read gives what reading it afresh
+    /// gives.
     #[test]
     fn a_module_is_read_again_only_as_its_text_changes() {
-        // A path of this test's alone: the modules read are shared across tests.
+        // A path only this test uses, because the modules read are shared across tests.
         let path = Path::new("src/read_again.rs");
         let afresh = |text: &str| prints_of(&[Arc::new(Collect::read(path, text).expect("read"))]);
         let kept = || (READ.lock().expect("read")[path].module.clone()).expect("parsed");
@@ -775,7 +798,7 @@ fn describe(text: String, lanes: u32) {}
         assert_eq!(prints(&[(path, calling)]), Some(afresh(calling)));
     }
 
-    /// `GAME` with `from` replaced by `to`, which it has once.
+    /// `GAME` with `from` replaced by `to`. `GAME` has `from` once.
     fn edited(from: &str, to: &str) -> Prints {
         assert_eq!(GAME.matches(from).count(), 1, "{from}");
         game(&GAME.replace(from, to))
@@ -793,9 +816,9 @@ fn describe(text: String, lanes: u32) {}
         let prints = game(GAME);
         let from = |module: &str, name: &str| prints.0[&code(module, name)].from;
         for (name, reached) in [
-            // `main`, what it names however deep: by path, by `Self::`, as a value and in a macro
-            // read as expressions. The app's function `hot` names, which a restart in place runs
-            // again, and what it names. `load`.
+            // `main`, and what it names at any depth: by path, by `Self::`, as a value and in a
+            // macro read as expressions. The app's function that `hot` names, and what it names; a
+            // restart in place runs them again. `load`.
             ("main", MAIN),
             ("app", MAIN | STARTUP),
             ("Game::new", MAIN | STARTUP),
@@ -808,14 +831,14 @@ fn describe(text: String, lanes: u32) {}
             ("walls", ATTACH),
             ("both", ATTACH | RUNTIME),
             // A layer's other methods, and what they name: by method, in a macro read as
-            // expressions, as a word in one that isn't.
+            // expressions, and as a word in a macro that isn't.
             ("<Game as Layer>::tick", RUNTIME),
             ("Game::fire", RUNTIME),
             ("steer", RUNTIME),
             ("helper", RUNTIME),
             ("wave", MAIN | RUNTIME),
-            // Another trait's method, which may be called unnamed, and what it names; a static's
-            // value; what nothing names.
+            // Another trait's method, which may be called unnamed, and what it names. A static's
+            // value. What nothing names.
             ("<Game as Default>::default", RUNTIME),
             ("Game::bind", MAIN | STARTUP | RUNTIME),
             ("spawned", MAIN | STARTUP | RUNTIME),
@@ -823,7 +846,7 @@ fn describe(text: String, lanes: u32) {}
         ] {
             assert_eq!(from("src/main.rs", name), reached, "{name}");
         }
-        // Another module's, by its module's path and through a `use`'s rename.
+        // Another module's functions, named by its module's path and through a `use`'s rename.
         assert_eq!(from("src/ship.rs", "chart"), MAIN);
         assert_eq!(from("src/ship.rs", "sail"), RUNTIME);
         // Without `hot`, only a new process builds the app.
@@ -853,7 +876,7 @@ fn describe(text: String, lanes: u32) {}
             let found = Some((name.to_owned(), false));
             assert_eq!(started(edited(from, to)), found, "{from}");
         }
-        // What only `main` reaches, which a restart in place doesn't run again, comes first.
+        // What only `main` reaches comes first. A restart in place doesn't run it again.
         let main = Some(("main".to_owned(), true));
         assert_eq!(started(edited("    wave();\n", "")), main);
         let both = GAME
@@ -902,7 +925,7 @@ fn describe(text: String, lanes: u32) {}
         assert_eq!(towers.attached(&world, &mut told), Vec::new(), "told once");
         let gates = edited("cx.spawn(Wall);", "cx.spawn(Gate);");
         assert_eq!(gates.attached(&world, &mut told), walls, "edited again");
-        // As the world was built, or reached as the game runs too: nothing to tell.
+        // Nothing to tell for code as the world was built, or code the running game reaches too.
         assert_eq!(world.attached(&world, &mut told), Vec::new());
         let both = edited("fn both() {}", "fn both() {\n    log();\n}");
         assert_eq!(both.attached(&world, &mut told), Vec::new());

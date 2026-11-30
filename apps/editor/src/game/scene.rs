@@ -18,27 +18,32 @@ use gg_engine::inspector::InspectorLink;
 #[cfg(doc)]
 use gg_engine::{Event, Layer};
 
-/// A File menu `scene` request, and whether it's sent: once the Inspector has nothing waiting for
-/// the game, as [`InspectorLink::idle`] says, so the game has its edits first.
+/// A File menu `scene` request, and whether it's sent.
+///
+/// It's sent once the Inspector has nothing waiting for the game, as [`InspectorLink::idle`] says,
+/// so the game has its edits first.
 pub(super) struct Request {
     pub(super) scene: Scene,
     pub(super) sent: bool,
 }
 
-/// What asks whether to save unsaved edits first: New and Open, which the game refuses while it
-/// has some unless they're to be discarded, and a close of the editor.
+/// What asks whether to save unsaved edits first.
+///
+/// It's New, Open or a close of the editor. The game refuses New and Open while it has unsaved
+/// edits, unless they're to be discarded.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Action {
     New,
-    /// Opens the scene at this path, as the dialog picked it, which a prompt keeps so the dialog
-    /// doesn't show again.
+    /// Opens the scene at this path, as the dialog picked it.
+    ///
+    /// A prompt keeps the path so the dialog doesn't show again.
     Open(PathBuf),
     Close,
 }
 
 impl Action {
-    /// The `scene` request that does it, discarding the unsaved edits if `discard`: none for a
-    /// close.
+    /// The `scene` request that does the action, discarding the unsaved edits if `discard`. A close
+    /// has none.
     fn scene(&self, discard: bool) -> Option<Scene> {
         let (action, path) = match self {
             Self::New => (SceneAction::New, None),
@@ -59,18 +64,19 @@ impl Action {
 pub(super) enum Closing {
     /// None asked for, or the last cancelled.
     No,
-    /// Vetoed until the answer to a status asked after it says whether the scene has unsaved
-    /// edits: `true` once that's asked.
+    /// Vetoed until the answer to a status asked after the close says whether the scene has
+    /// unsaved edits. `true` once that status is asked.
     Checking(bool),
     /// Vetoed until the prompt is answered or the save its Save chose is done.
     Prompting,
-    /// Granted: the UI asks the main window to close, and the close that makes goes ahead.
+    /// Granted. The UI asks the main window to close, and the resulting close goes ahead.
     Granted,
 }
 
 impl Game {
-    /// What the title bar says of the open scene once a game has served: its file's name, or
-    /// Untitled, then a `*` while it has unsaved edits.
+    /// What the title bar says of the open scene once a game has served.
+    ///
+    /// It's the scene file's name, or Untitled, then a `*` while the scene has unsaved edits.
     pub(super) fn scene_label(&self) -> Option<String> {
         let name = self.scene_name().unwrap_or("Untitled");
         let mark = if self.unsaved { "*" } else { "" };
@@ -83,23 +89,26 @@ impl Game {
         scene.rsplit('/').next()
     }
 
-    /// Whether the File menu's scene items, their shortcuts and the Scenes panel do anything: while
-    /// a game serves (which needs a project), the hub doesn't show, and no prompt, request of
-    /// theirs or close waits.
+    /// Whether the File menu's scene items, their shortcuts and the Scenes panel do anything.
+    ///
+    /// They do while a game serves (which needs a project), the hub doesn't show, and no prompt,
+    /// request of theirs or close waits.
     pub(super) fn files(&self) -> bool {
         let waits = self.prompt.is_some() || self.request.is_some() || self.due.is_some();
         self.talker.is_some() && !waits && self.closing == Closing::No && !self.hub_shows()
     }
 
-    /// Does what the File menu's `item` does, from [`Layer::ui`], as the menu, a shortcut or a
-    /// refusal chooses it.
+    /// Does what the File menu's `item` does, from [`Layer::ui`].
     ///
-    /// - Open and Save As show the OS's dialog, which blocks the frame until it closes, then do as
-    ///   [`open`](Self::open) and [`save_as`](Self::save_as) do with the file it picked.
+    /// The menu, a shortcut or a refusal chooses `item`.
+    ///
+    /// - Open and Save As show the OS's dialog, which blocks the frame until it closes. They then
+    ///   do what [`open`](Self::open) and [`save_as`](Self::save_as) do with the picked file.
     /// - New prompts or asks the game, as [`act`](Self::act) says.
-    /// - Save has the game save the open scene to its file, or, without one, does as Save As does.
+    /// - Save has the game save the open scene to its file. Without a file, Save does what Save As
+    ///   does.
     ///
-    /// A Save As cancelled cancels what was to follow it.
+    /// A cancelled Save As cancels what was to follow it.
     pub(super) fn choose(&mut self, cx: &mut Context, item: Item) {
         match item {
             Item::New => self.act(Action::New),
@@ -117,9 +126,11 @@ impl Game {
     }
 
     /// Shows the dialog that picks a scene to open, or, if `save`, a file to save the open scene
-    /// as, and returns its absolute path, as the game takes it. It shows scenes, in the open
-    /// scene's folder or, without its file, the project's first scene folder, and suggests the
-    /// file's name to save as.
+    /// as.
+    ///
+    /// Returns the picked file's absolute path, the form the game takes. The dialog shows scenes,
+    /// in the open scene's folder or, if the scene has no file, the project's first scene folder.
+    /// It suggests the file's name to save as.
     fn pick(&self, cx: &mut Context, save: bool) -> Option<PathBuf> {
         let folders = self.folders.as_ref()?;
         let file = (self.scene.as_deref()).map(|scene| under(&folders.root, scene));
@@ -143,11 +154,12 @@ impl Game {
         self.act(Action::Open(path));
     }
 
-    /// Has the game save the open scene to `picked`, the file Save As's dialog picked, with `.ron`
-    /// added unless it ends in it, in any case, as the XDG portal's dialog may leave it. A file
-    /// there at the name with `.ron` added is one the dialog didn't ask about replacing, so it
-    /// isn't replaced: the editor says so, `editor.scene_exists`, and what was to follow the save
-    /// is cancelled.
+    /// Has the game save the open scene to `picked`, the file Save As's dialog picked.
+    ///
+    /// `.ron` is added unless `picked` ends in it, in any letter case, because the XDG portal's
+    /// dialog may leave it off. The dialog didn't ask about replacing a file at the name with
+    /// `.ron` added, so such a file isn't replaced. The editor then says so
+    /// (`editor.scene_exists`), and what was to follow the save is cancelled.
     pub(super) fn save_as(&mut self, mut picked: PathBuf) {
         let extension = picked.extension();
         if !extension.is_some_and(|extension| extension.eq_ignore_ascii_case("ron")) {
@@ -175,8 +187,9 @@ impl Game {
         });
     }
 
-    /// Has the game save the open scene to its file, or, without one as the last status said,
-    /// has the next UI choose Save As.
+    /// Has the game save the open scene to its file.
+    ///
+    /// If the last status said the scene has no file, the next UI chooses Save As instead.
     fn save(&mut self) {
         if self.scene.is_none() {
             self.due = Some(Item::SaveAs);
@@ -189,8 +202,10 @@ impl Game {
         });
     }
 
-    /// Does `action`, a New or Open: prompts first if the last status said the scene has unsaved
-    /// edits; otherwise asks the game, which refuses if it has some by then.
+    /// Does `action`, a New or Open.
+    ///
+    /// It prompts first if the last status said the scene has unsaved edits. Otherwise it asks the
+    /// game, which refuses if the scene has unsaved edits by then.
     pub(super) fn act(&mut self, action: Action) {
         if self.unsaved {
             self.prompt = Some(action);
@@ -204,12 +219,12 @@ impl Game {
         self.request = Some(Request { scene, sent: false });
     }
 
-    /// Does what `choice` answers the prompt with, for what it asks about.
+    /// Acts on `choice`, the answer to the prompt, for the action the prompt asks about.
     ///
-    /// - Save saves the open scene, or saves it as, then does the action once the game has saved:
-    ///   a New or Open again, or a close going ahead. It does nothing while no game serves.
-    /// - Don't Save does the action, discarding the unsaved edits, as a close going ahead does.
-    /// - Cancel does nothing; a close, or a switch to another project, goes back to none.
+    /// - Save saves the open scene, or saves it as. Once the game has saved, Save does the action:
+    ///   a New or Open again, or a close going ahead. Save does nothing while no game serves.
+    /// - Don't Save does the action and discards the unsaved edits, like a close going ahead does.
+    /// - Cancel does nothing. A close, or a switch to another project, goes back to none.
     pub(super) fn answer(&mut self, choice: Choice) {
         let Some(action) = self.prompt.take() else {
             return;
@@ -229,7 +244,7 @@ impl Game {
         }
     }
 
-    /// Cancels what was to follow a save that won't be made: a close going back to none.
+    /// Cancels what was to follow a save that won't be made. A close goes back to none.
     fn cancel_then(&mut self) {
         if self.then.take() == Some(Action::Close) {
             self.cancel_close();
@@ -242,13 +257,14 @@ impl Game {
         self.switching = None;
     }
 
-    /// Goes on from the File menu's request, `scene`, that the game did.
+    /// Goes on from the File menu's request `scene`, which the game did.
     ///
-    /// - From a New or Open, the view goes through the game's camera, as the editor starts, until
-    ///   the editor's adopts where it sees from, so it frames the scene the game has now, not the
-    ///   last. The grid goes too, as the user's turn would. Not while a Play or Simulate clicked
-    ///   since waits for its answer, which turned the view itself.
-    /// - From a save, it goes on to what was to follow it.
+    /// - After a New or Open, the view goes through the game's camera, like when the editor
+    ///   starts. It stays there until the editor's camera adopts where the game's camera sees
+    ///   from. That way the view frames the scene the game has now, not the last. The grid goes
+    ///   too, like the user's turn would. None of this happens while a Play or Simulate clicked
+    ///   since waits for its answer, because that answer turned the view itself.
+    /// - After a save, it goes on to what was to follow the save.
     pub(super) fn scene_done(&mut self, scene: &Scene) {
         if scene.action != SceneAction::Save {
             let toolbar = &mut self.view.toolbar;
@@ -268,12 +284,12 @@ impl Game {
         }
     }
 
-    /// Goes on from the File menu's request, `scene`, that the game refused with `failure`.
+    /// Goes on from the File menu's request `scene`, which the game refused with `failure`.
     ///
-    /// - A New or Open refused for unsaved edits the last status didn't know of prompts, except
-    ///   while a close goes on.
+    /// - A New or Open refused for unsaved edits that the last status didn't know of prompts. It
+    ///   doesn't prompt while a close goes on.
     /// - A Save refused for an untitled scene has the next UI choose Save As. While a close goes
-    ///   on, only the logged refusal remains, unless it's the close prompt's own Save.
+    ///   on, only the logged refusal remains, unless the Save is the close prompt's own.
     /// - Any other refusal cancels what was to follow and shows in a message.
     pub(super) fn scene_refused(&mut self, scene: Scene, failure: Failure) {
         let action = match (scene.action, scene.path) {
@@ -281,7 +297,8 @@ impl Game {
             (SceneAction::Open, Some(path)) => Action::Open(path),
             (SceneAction::Save, path) => {
                 if failure.code == "scene.untitled" && path.is_none() {
-                    // A close clears what was to follow, so a Save followed by one is its prompt's.
+                    // A close clears what was to follow, so a Save followed by a close is the
+                    // close prompt's Save.
                     if self.closing == Closing::No || self.then == Some(Action::Close) {
                         self.due = Some(Item::SaveAs);
                     }
@@ -349,18 +366,22 @@ impl Game {
         (title, text)
     }
 
-    /// Whether a close of the editor, by Quit or the window's close button, goes ahead, as
-    /// [`Event::CloseRequested`] asks.
+    /// Whether a close of the editor, by Quit or the window's close button, goes ahead.
     ///
-    /// - At once outside a project, before any game has served, and once it's granted.
-    /// - Otherwise it's vetoed, `Break`, while the editor checks whether the open scene has unsaved
-    ///   edits, asking the game for a status once the Inspector has nothing waiting for it. It's
-    ///   granted if none, prompted for if some; a prompt for a New or Open gives way to it.
+    /// [`Event::CloseRequested`] asks this.
+    ///
+    /// - The close goes ahead at once outside a project, before any game has served, and once
+    ///   it's granted.
+    /// - Otherwise it's vetoed (`Break`) while the editor checks whether the open scene has unsaved
+    ///   edits. The editor asks the game for a status once the Inspector has nothing waiting for
+    ///   the game. The close is granted if there are none, and prompted for if there are some. A
+    ///   prompt for a New or Open gives way to the close's prompt.
     /// - While no game serves after one has (`gg run` restarts it, waits for a rebuild, or the game
-    ///   crashed), only the last status answers: granted if it said none, otherwise prompted for
-    ///   without Save, which no game would do. A close being checked or prompted for as the game
-    ///   goes goes the same way.
-    /// - A close while the window is minimized waits until it's restored: no frames run meanwhile.
+    ///   crashed), only the last status answers. The close is granted if that status said there
+    ///   are none. Otherwise it's prompted for without Save, because no game would save. A close
+    ///   being checked or prompted for as the game goes is settled the same way.
+    /// - A close while the window is minimized waits until the window is restored, because no
+    ///   frames run meanwhile.
     /// - A switch to another project goes the same way, as [`switch_to`](Self::switch_to) says.
     pub(super) fn close(&mut self) -> ControlFlow<()> {
         match self.closing {
@@ -396,8 +417,9 @@ impl Game {
     }
 }
 
-/// `path`, relative with `/` between its parts, as manifests and the API name files, joined to
-/// `dir` a part at a time, so its separators are the OS's.
+/// Joins `path` to `dir` a part at a time, so its separators are the OS's.
+///
+/// `path` is relative, with `/` between its parts, the way manifests and the API name files.
 fn under(dir: &Path, path: &str) -> PathBuf {
     path.split('/')
         .fold(dir.to_owned(), |under, part| under.join(part))

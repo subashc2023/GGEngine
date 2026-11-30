@@ -1,12 +1,14 @@
 // Ported from dioxus-cli 0.7.2 (https://github.com/DioxusLabs/dioxus, packages/cli):
-// src/build/patch.rs, src/build/request.rs and src/cli/link.rs, the macOS path alone.
+// src/build/patch.rs, src/build/request.rs and src/cli/link.rs, only the macOS path.
 // Copyright (c) Jonathan Kelley, the crate's author as its Cargo.toml names him; the crate ships no
 // LICENSE file. Licensed under the MIT license or the Apache License, Version 2.0, at your option.
 
-//! `gg run`'s patches built in process on macOS, as `dx tools hotpatch` builds them, without its
-//! fixed cost of about 0.35 s a patch: rustc compiles the game's crate as the build recorded it,
-//! with gg as its linker ([`link`]), and gg links the patch and makes dx's jump table. After a
-//! restart in place, the table also maps that restart's patch's functions by name ([`Restart`]).
+//! Builds `gg run`'s patches in process on macOS, like `dx tools hotpatch` builds them.
+//!
+//! Building in process avoids dx's fixed cost of about 0.35 s a patch. rustc compiles the game's
+//! crate as the build recorded it, with gg as its linker ([`link`]). gg then links the patch and
+//! makes dx's jump table. After a restart in place, the table also maps the functions of that
+//! restart's patch by name ([`Restart`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -33,8 +35,9 @@ const LINK_ARGS: &str = "GG_PATCH_LINK_ARGS";
 /// symbol table prefixes C names with `_`.
 const MAIN: &str = "_main";
 
-/// An executable's symbol table, by name, as a patch's stub and jump table need it; dx's
-/// `HotpatchModuleCache`.
+/// An executable's symbol table, by name, in the form a patch's stub and jump table need.
+///
+/// It is dx's `HotpatchModuleCache`.
 pub(crate) struct Symbols {
     architecture: Architecture,
     table: HashMap<String, Symbol>,
@@ -63,7 +66,7 @@ impl Symbols {
             .map_err(|error| format!("can't read the symbols of {}: {error}", exe.display()))
     }
 
-    /// A later symbol of a name replaces an earlier one, as in dx's cache.
+    /// A later symbol of a name replaces an earlier one, like in dx's cache.
     fn parse(bytes: &[u8]) -> object::Result<Self> {
         let file = object::File::parse(bytes)?;
         let mut table = HashMap::new();
@@ -92,23 +95,27 @@ impl Symbols {
     }
 }
 
-/// The patch library of the last restart in place, as the process loaded it. The layers that
-/// restart built call `HotFn` with its functions' addresses, which the executable lacks for a
-/// layer type the restart added. So each later patch maps them too, by name ([`jump_table`]).
+/// The patch library of the last restart in place, as the process loaded it.
+///
+/// The layers that restart built call `HotFn` with the library's function addresses. The
+/// executable lacks those functions for a layer type the restart added. So each later patch maps
+/// the library's functions too, by name ([`jump_table`]).
 #[derive(Clone)]
 pub(crate) struct Restart {
     lib: PathBuf,
     /// How far the process loaded `lib` from its link's addresses, modulo 2^64
     /// (`gg_api::Restarted::loaded`).
     loaded: u64,
-    /// `lib`'s functions by name, at their link's addresses: read by the first patch that needs
-    /// them, then kept.
+    /// `lib`'s functions by name, at their link's addresses.
+    ///
+    /// The first patch that needs them reads them, and they are kept after that.
     functions: Arc<OnceLock<Result<HashMap<String, u64>, String>>>,
 }
 
 impl Restart {
-    /// The restart whose patch is `lib`, which the process loaded `loaded` from its link's
-    /// addresses.
+    /// The restart whose patch is `lib`.
+    ///
+    /// The process loaded `lib` `loaded` from its link's addresses.
     pub(crate) fn new(lib: PathBuf, loaded: u64) -> Self {
         Self {
             lib,
@@ -117,7 +124,7 @@ impl Restart {
         }
     }
 
-    /// Where the process loaded the patch, as it said.
+    /// Where the process said it loaded the patch.
     #[cfg(test)]
     pub(crate) fn loaded(&self) -> u64 {
         self.loaded
@@ -148,7 +155,7 @@ fn functions(bytes: &[u8]) -> object::Result<HashMap<String, u64>> {
 
 /// Why a patch didn't build.
 pub(crate) enum Failed {
-    /// rustc failed, with its errors, plain, each once.
+    /// rustc failed. Holds rustc's errors as plain text, each once.
     Rustc(ExitStatus, Vec<String>),
     /// Anything else, as a message.
     Other(String),
@@ -162,8 +169,10 @@ impl From<String> for Failed {
 
 /// What a patch builds from: a build and where its pieces go.
 pub(crate) struct Build<'a> {
-    /// dx's `BuildsFinished` client record, as JSON. It holds the build's environment, which may
-    /// hold secrets: given to rustc and the linker alone, never in a message.
+    /// dx's `BuildsFinished` client record, as JSON.
+    ///
+    /// The record holds the build's environment, and the environment may hold secrets. So the
+    /// record is given only to rustc and the linker, and never put in a message.
     pub(crate) client: &'a str,
     pub(crate) exe: &'a Path,
     pub(crate) symbols: &'a Symbols,
@@ -171,12 +180,14 @@ pub(crate) struct Build<'a> {
     pub(crate) restart: Option<&'a Restart>,
     /// The workspace's root, where cargo ran rustc.
     pub(crate) root: &'a Path,
-    /// Where rustc's link arguments are written: a file gg alone writes and reads.
+    /// Where rustc's link arguments are written: a file that only gg writes and reads.
     pub(crate) link_args: &'a Path,
 }
 
 /// Builds a patch of the game's crate as it is now, for a process whose `main` is at
-/// `aslr_reference`; returns dx's jump table as JSON, which `subsecond::apply_patch` takes.
+/// `aslr_reference`.
+///
+/// Returns dx's jump table as JSON, the form `subsecond::apply_patch` takes.
 ///
 /// # Errors
 ///
@@ -202,8 +213,9 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
         .map_err(|error| format!("can't find gg's own executable, rustc's linker: {error}"))?;
     let _ = fs::remove_file(build.link_args);
 
-    // As dx runs it: cargo's environment alone, its arguments, gg as the linker. cargo ran rustc
-    // by its path, as here, which skips rustup's proxy.
+    // Runs rustc like dx does: with only cargo's environment, the recorded arguments, and gg as
+    // the linker. cargo ran rustc by its path, like here. Running rustc by path skips rustup's
+    // proxy.
     let mut command = Command::new(rustc);
     command
         .args(args)
@@ -232,8 +244,8 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
         .map(PathBuf::from)
         .collect();
     objects.sort();
-    // dx's bundle, where dx puts a patch too: a dylib written beside cargo's executable takes
-    // macOS about 0.15 s more to load.
+    // The patch goes in dx's bundle, where dx puts a patch too. A dylib written beside cargo's
+    // executable takes macOS about 0.15 s more to load.
     let bundle = Path::new(client["path"].as_str().unwrap_or_default());
     let dir = match build.exe.parent() {
         _ if bundle.is_dir() => bundle.join("Contents").join("MacOS"),
@@ -245,7 +257,7 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
     fs::write(&stub_file, stub)
         .map_err(|error| format!("can't write {}: {error}", stub_file.display()))?;
     objects.push(stub_file);
-    // Libraries the game ships beside it, from the bundle, not the target directory.
+    // Libraries the game ships beside itself, taken from the bundle, not the target directory.
     let frameworks = bundle.join("Contents").join("Frameworks");
     let dylibs = (strings(&client["link_args"]).into_iter())
         .filter(|arg| arg.ends_with(".dylib") || arg.ends_with(".so"))
@@ -267,9 +279,10 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("can't run cc, the patch's linker: {error}"));
-    // rustc's output, which gg wrote as its linker; and the objects, which the next patch's rustc
-    // writes again, with the bitcode `-Csave-temps` writes beside each, which dx leaves to pile up.
-    // dx found that a load of a later patch fails while rustc's output stays.
+    // Removes rustc's output, which gg wrote as its linker. dx found that a load of a later patch
+    // fails while rustc's output stays. Also removes the objects and the bitcode `-Csave-temps`
+    // writes beside each object, which dx leaves to pile up. The next patch's rustc writes the
+    // objects again.
     if let Some(at) = linked.iter().position(|arg| arg == "-o")
         && let Some(out) = linked.get(at + 1)
     {
@@ -307,8 +320,10 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// rustc's errors on `stderr`, plain, each once, but its summary: JSON diagnostics, as cargo's
-/// arguments ask for, and text from a line starting `error` on, as an internal compiler error's.
+/// rustc's errors on `stderr`, as plain text, each once, except its summary.
+///
+/// The errors are JSON diagnostics, because cargo's arguments ask for them. They also include the
+/// text from a line starting `error` on, like an internal compiler error's.
 fn errors(stderr: impl Read) -> Vec<String> {
     let mut errors = Vec::new();
     let mut text: Option<String> = None;
@@ -364,14 +379,19 @@ fn undefined(objects: &[PathBuf]) -> Result<Vec<String>, String> {
         }
     }
     let mut undefined: Vec<String> = undefined.difference(&defined).cloned().collect();
-    // dx's order is a hash set's; sorted, two builds of a patch lay out alike.
+    // dx's order is a hash set's. Sorted, two builds of a patch lay out alike.
     undefined.sort();
     Ok(undefined)
 }
 
-/// An object file defining each of `undefined` that the executable defines, at its address in a
-/// process whose `main` is at `aslr_reference`: dx's `create_undefined_symbol_stub`. A function is
-/// a jump to it; a thread-local, its initializer's address; anything else, an absolute symbol.
+/// An object file defining each of `undefined` that the executable defines.
+///
+/// Each symbol is at its address in a process whose `main` is at `aslr_reference`. This is dx's
+/// `create_undefined_symbol_stub`.
+///
+/// - A function is a jump to its address.
+/// - A thread-local is its initializer's address.
+/// - Anything else is an absolute symbol.
 ///
 /// # Errors
 ///
@@ -434,8 +454,8 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
                     flags: SymbolFlags::None,
                 });
             }
-            // Rust's thread-local accessors read the initializer's address: one already run
-            // isn't run again, and one a patch adds is.
+            // Rust's thread-local accessors read the initializer's address. An initializer
+            // already run isn't run again, and one a patch adds is run.
             SymbolKind::Tls => {
                 let tls = obj.section_id(StandardSection::Tls);
                 let size = if symbol.size == 0 { 8 } else { symbol.size };
@@ -480,9 +500,11 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
         .map_err(|error| format!("can't write the patch's stub: {error}"))
 }
 
-/// The arguments of the patch's link that come from rustc's link of the executable, `linked`:
-/// dx's `thin_link_args` for the Darwin flavor. The patch is a dylib; frameworks, libraries,
-/// search paths and the target carry over; the archives don't, as the executable defines them.
+/// The arguments of the patch's link that come from rustc's link of the executable, `linked`.
+///
+/// This is dx's `thin_link_args` for the Darwin flavor. The patch is a dylib. Frameworks,
+/// libraries, search paths and the target carry over. The archives don't, because the executable
+/// defines them.
 fn thin_link_args(linked: &[String]) -> Vec<String> {
     let mut args = vec!["-Wl,-dylib".to_owned()];
     for (at, arg) in linked.iter().enumerate() {
@@ -507,13 +529,16 @@ fn thin_link_args(linked: &[String]) -> Vec<String> {
     args
 }
 
-/// Patch `bytes`'s jump table, at path `lib`, for a process whose `main` is at `aslr_reference`:
-/// each of the executable's addresses to the patch's of the same name, as dx's
-/// `create_native_jump_table` makes it.
+/// The jump table of patch `bytes`, at path `lib`, for a process whose `main` is at
+/// `aslr_reference`.
 ///
-/// With `restart`, the last restart in place's functions by name and how far the process loaded
-/// its patch, it maps where the process has those too. subsecond adds the executable's slide to
-/// every key, so they go in less it. A key the executable gives stays.
+/// The table maps each of the executable's addresses to the patch's address of the same name, like
+/// dx's `create_native_jump_table` makes it.
+///
+/// `restart` holds the last restart in place's functions by name, and how far the process loaded
+/// that restart's patch. With `restart`, the table also maps where the process has those
+/// functions. subsecond adds the executable's slide to every key, so those keys go in less the
+/// slide. A key the executable gives stays.
 ///
 /// # Errors
 ///
@@ -563,9 +588,11 @@ fn jump_table(
     }))
 }
 
-/// As rustc's linker for a patch, when [`LINK_ARGS`] names a file: writes the arguments there, one
-/// a line, and an empty object file where the executable goes, for rustc's steps after a link.
-/// gg links the patch itself, from the arguments. `None` if gg isn't run so.
+/// Acts as rustc's linker for a patch, when [`LINK_ARGS`] names a file.
+///
+/// Writes the arguments to that file, one a line. Writes an empty object file where the
+/// executable goes, for rustc's steps after a link. gg links the patch itself, from the
+/// arguments. `None` if gg isn't run as that linker.
 pub(crate) fn link() -> Option<ExitCode> {
     let file = std::env::var_os(LINK_ARGS)?;
     let args = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned());
@@ -583,7 +610,7 @@ fn linked(file: &Path, args: Vec<String>) -> io::Result<()> {
     fs::write(file, args.join("\n"))?;
     let out = output(&args)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no `-o` among them"))?;
-    // Mach-O for the host, as rustc expects of a link on macOS.
+    // Mach-O for the host, because rustc expects that of a link on macOS.
     let architecture = if cfg!(target_arch = "x86_64") {
         Architecture::X86_64
     } else {
@@ -603,9 +630,10 @@ fn output(args: &[String]) -> Option<&Path> {
     args.get(at + 1).map(Path::new)
 }
 
-/// `args` with each `@file` replaced by the arguments it holds, one a line, as rustc writes them
-/// when a command line is too long: a backslash escapes the character after it. A file that can't
-/// be read stays as it is.
+/// `args` with each `@file` replaced by the arguments it holds, one a line.
+///
+/// rustc writes such a file when a command line is too long. In the file, a backslash escapes the
+/// character after it. A file that can't be read stays as it is.
 fn expand(args: Vec<String>) -> Vec<String> {
     let mut expanded = Vec::with_capacity(args.len());
     for arg in args {
@@ -708,7 +736,7 @@ mod tests {
         assert!(Symbols::parse(b"not an object file").is_err());
     }
 
-    /// Symbols as an executable at 0x1_0000_0000 has them.
+    /// Symbols like an executable at 0x1_0000_0000 has them.
     fn symbols() -> Symbols {
         let symbol = |address, kind, undefined, size| Symbol {
             address,
@@ -908,7 +936,8 @@ mod tests {
         assert!(jump_table(&written, lib, &no_main, None, 0).is_err());
     }
 
-    /// A library defining `_main`, `_grow` and `_hatch` in code from `base` on, `_POLLEN` in data.
+    /// A library defining `_main`, `_grow` and `_hatch` in code from `base` on, and `_POLLEN` in
+    /// data.
     fn library(base: u64) -> Vec<u8> {
         let mut obj = macho();
         let text = obj.section_id(StandardSection::Text);
@@ -924,9 +953,11 @@ mod tests {
         obj.write().expect("written")
     }
 
-    /// After a restart in place, a patch maps the restart's functions by name, `_hatch` (a layer's
-    /// the executable lacks) too, at where the process has them less the executable's slide. Its
-    /// data doesn't map, and the executable's keys stay.
+    /// After a restart in place, a patch maps the restart's functions by name.
+    ///
+    /// They include `_hatch`, a layer's function the executable lacks. Each key is where the
+    /// process has the function, less the executable's slide. The restart's data doesn't map, and
+    /// the executable's keys stay.
     #[test]
     fn a_patch_maps_the_last_restarts_functions_by_name() {
         let restarted = functions(&library(0x40)).expect("read");

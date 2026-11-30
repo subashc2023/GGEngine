@@ -1,10 +1,10 @@
 //! Reflection's values as the tool API writes and reads them (gg-api's docs).
 //!
-//! JSON is written by hand so a struct's fields keep their order: entities by ID, textures by
-//! name, ID or else path. It's read by the type of the field it goes in, a texture by name or file
-//! path. A game uses its world's entities and textures; a client, as the editor's Inspector is,
-//! uses another process's ([`Remote`]). Reflection's type descriptions go to and come back from
-//! gg-api's, as `types` answers them.
+//! JSON is written by hand so a struct's fields keep their order. Entities are written by ID, and
+//! textures by name, ID or else path. JSON is read by the type of the field it goes in, and a
+//! texture by name or file path. A game uses its world's entities and textures. A client, such as
+//! the editor's Inspector, uses another process's ([`Remote`]). Reflection's type descriptions go
+//! to gg-api's and come back from them, as `types` answers them.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -17,7 +17,7 @@ use crate::ecs::MAX_DEPTH;
 use crate::reflect::{self, Bound, Field, Ident, Meta, Shape, Show, Type, Types, Value, Variant};
 use crate::{Entity, EntityId, Font, Model, Prefab, Texture, World};
 
-/// Finds the entities and assets JSON names, by ID or name, and names them back: a game's
+/// Finds the entities and assets JSON names, by ID or name, and names them back. It's a game's
 /// [`World`] or a client's [`Remote`].
 pub(crate) trait Names {
     /// The types values are read by.
@@ -118,10 +118,11 @@ impl Names for World {
     }
 }
 
-/// Another process's values as its API's client keeps them, by the types it described. An entity
-/// is its ID as a [`Value::String`], or [`Entity::DEAD`] for JSON's `null`; an asset is its name as
-/// a [`Value::String`]. Written back, they're the JSON they were read from, which the game reads
-/// by its own world.
+/// Another process's values as its API's client keeps them, by the types it described.
+///
+/// An entity is its ID as a [`Value::String`], or [`Entity::DEAD`] for JSON's `null`. An asset is
+/// its name as a [`Value::String`]. Written back, the values are the JSON they were read from. The
+/// game reads that JSON by its own world.
 pub(crate) struct Remote<'a>(pub(crate) &'a Types);
 
 impl Names for Remote<'_> {
@@ -170,8 +171,8 @@ impl Names for Remote<'_> {
     }
 }
 
-/// Writes `value` as JSON. Entities are IDs and textures names, as `names` has them; `null` for a
-/// dead entity or an unnamed texture.
+/// Writes `value` as JSON. Entities are IDs and textures are names, as `names` has them. A dead
+/// entity or an unnamed texture is `null`.
 pub(crate) fn write(out: &mut String, value: &Value, names: &dyn Names) {
     match value {
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -233,22 +234,23 @@ pub(crate) fn write(out: &mut String, value: &Value, names: &dyn Names) {
 /// The value `json` gives a field of type `ty` (gg-api's docs).
 ///
 /// Entities are IDs that `names` finds alive, or `null` for a dead one. Textures, models, fonts and
-/// prefabs are names or file paths. A struct or variant missing a field takes its default, or is
-/// opaque if it is. A whole number is an `Int` for a signed field, a `UInt` for an unsigned one if
-/// it fits.
+/// prefabs are names or file paths. A field missing from a struct or variant takes its default, or
+/// is opaque if the field is opaque. A whole number is an `Int` for a signed field, and a `UInt`
+/// for an unsigned one if it fits.
 ///
 /// Fails, saying where in the value, with:
+///
 /// - `reflect.wrong_kind` for JSON of another kind than the type's.
 /// - `reflect.no_variant` or `reflect.no_field` for a variant or field the type hasn't.
-/// - `ecs.bad_id` for an ID that isn't one, `ecs.no_entity` for one with no living entity.
-/// - `api.no_texture`, `api.no_model`, `api.no_font` or `api.no_prefab` for a name or path none
-///   has.
+/// - `ecs.bad_id` for an ID that isn't one, and `ecs.no_entity` for an ID with no living entity.
+/// - `api.no_texture`, `api.no_model`, `api.no_font` or `api.no_prefab` for a name or path no
+///   asset has.
 /// - `api.too_deep` for a value nested deeper than a scene's may be.
 pub(crate) fn read(json: &JsonValue, ty: &Type, names: &dyn Names) -> Result<Value> {
     read_at(json, ty, names, 1)
 }
 
-/// [`read`] for a value `depth` levels deep, a component's being the first.
+/// [`read`] for a value `depth` levels deep. A component's value is the first level.
 fn read_at(json: &JsonValue, ty: &Type, names: &dyn Names, depth: u32) -> Result<Value> {
     if depth > MAX_DEPTH {
         let message =
@@ -288,7 +290,7 @@ fn read_at(json: &JsonValue, ty: &Type, names: &dyn Names, depth: u32) -> Result
             _ => return Err(wrong("a boolean")),
         },
         &Type::Int { signed, .. } => match json {
-            // The other kind for a number outside this one's; reflection refuses it.
+            // A number outside this kind reads as the other kind, and reflection refuses it.
             JsonValue::Number(n) => match (signed, n.as_i64(), n.as_u64()) {
                 (true, Some(n), _) | (false, Some(n), None) => Value::Int(n),
                 (_, _, Some(n)) => Value::UInt(n),
@@ -309,7 +311,7 @@ fn read_at(json: &JsonValue, ty: &Type, names: &dyn Names, depth: u32) -> Result
         Type::Quat => Value::Quat(Quat::from_slice(&floats(4)?)),
         Type::Entity => match json {
             JsonValue::String(text) => names.entity(text.parse()?)?,
-            // As a dead reference writes.
+            // Like a dead reference writes.
             JsonValue::Null => Value::Entity(Entity::DEAD),
             _ => return Err(wrong("an entity's ID, a string, or null for none alive")),
         },
@@ -393,7 +395,7 @@ fn read_at(json: &JsonValue, ty: &Type, names: &dyn Names, depth: u32) -> Result
     })
 }
 
-/// Fails with `reflect.wrong_kind`: `expected`, but `json` is another kind.
+/// The `reflect.wrong_kind` error for `json` of another kind than `expected`.
 fn wrong_kind(expected: &str, json: &JsonValue) -> Error {
     let found = match json {
         JsonValue::Null => "null",
@@ -409,7 +411,7 @@ fn wrong_kind(expected: &str, json: &JsonValue) -> Error {
     )
 }
 
-/// The one field of a newtype, a tuple struct or variant of one field, which also takes the
+/// The one field of a newtype: a tuple struct or variant of one field. A newtype also takes the
 /// field's value bare: `"Name": "Hero"` for `{"0": "Hero"}`.
 fn newtype(fields: &[Field]) -> Option<&Field> {
     match fields {
@@ -418,8 +420,8 @@ fn newtype(fields: &[Field]) -> Option<&Field> {
     }
 }
 
-/// Whether `given` is an object of `fields`, not a newtype's value bare: always but for a newtype,
-/// whose value is an object unless it's empty or has the key `0`.
+/// Whether `given` is an object of `fields`, not a newtype's value bare. It always is, except for a
+/// newtype. A newtype's `given` is its value bare, unless `given` is empty or has the key `0`.
 fn whole(given: &Map<String, JsonValue>, fields: &[Field]) -> bool {
     newtype(fields).is_none() || given.is_empty() || given.contains_key("0")
 }
@@ -440,8 +442,10 @@ fn list(items: &[JsonValue], ty: &Type, names: &dyn Names, depth: u32) -> Result
     items.collect()
 }
 
-/// The fields `fields` describes, of a struct or variant a level above them, each from `given`'s
-/// key of its name, else its default, else opaque if it is.
+/// The fields `fields` describes, of a struct or variant a level above them.
+///
+/// Each field comes from `given`'s key of its name, else from its default, else it's opaque if the
+/// field is opaque.
 ///
 /// Fails with `reflect.no_field` for a key that isn't a field's.
 fn object_fields(
@@ -525,7 +529,7 @@ pub(crate) fn float64s(out: &mut String, xs: &[f64]) {
     out.push(']');
 }
 
-/// Writes `x` as the shortest number that reads back to its bits, a string if it isn't finite.
+/// Writes `x` as the shortest number that reads back to its bits, or a string if it isn't finite.
 pub(crate) fn float64(out: &mut String, x: f64) {
     if x.is_finite() {
         let text = serde_json::to_string(&x).expect("a finite float is a number");
@@ -660,9 +664,11 @@ fn api_bound(bound: Bound) -> gg_api::Bound {
     }
 }
 
-/// The types another process's `types` described, by which a client reads, draws and writes its
-/// values ([`Remote`]), and its component types in registration order, each with the value an add
-/// without one gives it, or why there's none.
+/// What another process's `types` described.
+///
+/// `types` are the types by which a client reads, draws and writes the process's values
+/// ([`Remote`]). `components` are the process's component types in registration order. Each has
+/// the value an add without one gives it, or why there's none.
 pub(crate) struct Described {
     pub(crate) types: Types,
     pub(crate) components: Vec<(String, std::result::Result<Value, String>)>,
@@ -875,7 +881,7 @@ mod tests {
         assert_eq!(parsed["at"][2].as_f64().map(|x| x as f32), Some(1e-7));
     }
 
-    /// A far position writes as the shortest JSON that reads back to its `f64` bits; `f32` would
+    /// A far position writes as the shortest JSON that reads back to its `f64` bits. `f32` would
     /// round 1,000,000.1 to 1,000,000.125.
     #[test]
     fn a_far_position_keeps_its_f64s_through_json() {
@@ -894,7 +900,7 @@ mod tests {
     }
 
     /// A component's JSON reads back by its type to a value that sets it as it was. Missing fields
-    /// take defaults; JSON of the wrong kind is refused where it is.
+    /// take defaults. JSON of the wrong kind is refused, and the error says where it is.
     #[test]
     fn values_read_from_json_by_their_types() {
         let mut world = World::seeded(2);
@@ -915,7 +921,7 @@ mod tests {
             .set_field(holder, "Everything", "", &read)
             .expect("set");
         assert_eq!(world.dump(), before, "set as it was");
-        // Missing: a field's default; an opaque field's own.
+        // A missing field takes its default, and a missing opaque field its own.
         let some = read_json(&world, &ty, r#"{"count": 3, "form": {"Circle": {}}}"#).expect("read");
         let Value::Struct(fields) = &some else {
             panic!("{some:?}");
@@ -1005,7 +1011,7 @@ mod tests {
         let root = Type::Named(world.types().find("PrefabRoot").expect("registered"));
         let error = read_json(&world, &root, r#"{"0": "prefabs/none.prefab"}"#).expect_err("none");
         assert_eq!(error.code(), "api.no_prefab", "{error}");
-        // A newtype's one field, bare or as an object; another struct takes an object alone.
+        // A newtype's one field reads bare or as an object. Another struct takes only an object.
         world.register::<crate::Name>().expect("registered");
         let name = Type::Named(world.types().find("Name").expect("registered"));
         let hero = Value::Struct(vec![(Ident::from("0"), Value::String("Hero".into()))]);
@@ -1018,7 +1024,7 @@ mod tests {
         assert_eq!(error.code(), "reflect.wrong_kind", "{error}");
         let error = read_json(&world, &sprite, "7").expect_err("not a newtype");
         assert_eq!(error.code(), "reflect.wrong_kind", "{error}");
-        // A variant of one field likewise: an object bare is the field's value's fields.
+        // A variant of one field reads likewise. A bare object holds the field's value's fields.
         world.register::<crate::Environment>().expect("registered");
         let sky = Type::Named(world.types().find("Sky").expect("registered"));
         let bare = read_json(&world, &sky, r#"{"Atmosphere": {"mie": 0.5}}"#).expect("bare");
@@ -1035,7 +1041,7 @@ mod tests {
         let error = read_json(&world, &sky, typo).expect_err("no such field");
         assert_eq!(error.code(), "reflect.no_field", "{error}");
         assert!(!error.to_string().contains("are `0`"), "{error}");
-        // A variant of named fields takes an object alone, and says what it got.
+        // A variant of named fields takes only an object, and the error says what it got.
         let error = read_json(&world, &ty, r#"{"form": {"Box": 7}}"#).expect_err("a number");
         assert!(error.to_string().contains("got a number"), "{error}");
         let circle = read_json(&world, &ty, r#"{"form": {"Circle": 7}}"#).expect("bare");
@@ -1043,8 +1049,8 @@ mod tests {
         assert_eq!(circle, whole);
     }
 
-    /// A whole number reads as an `Int` for a signed field, a `UInt` for an unsigned one, except
-    /// outside its kind, which a set then refuses.
+    /// A whole number reads as an `Int` for a signed field and a `UInt` for an unsigned one. A
+    /// number outside the field's kind reads as the other kind, and a set then refuses it.
     #[test]
     fn whole_numbers_read_by_their_fields_sign() {
         let types = Types::default();

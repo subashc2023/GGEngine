@@ -1,7 +1,10 @@
-//! A model primitive's triangles, optimized for drawing with meshoptimizer: identical vertices
-//! merged, triangles and vertices ordered for the GPU's caches, and coarser levels of detail over
-//! the same vertices, which a draw picks by its size on screen. Once packed, each level is cut
-//! into meshlets, which views cull and draw apart.
+//! A model primitive's triangles, optimized for drawing with meshoptimizer.
+//!
+//! - Identical vertices are merged.
+//! - Triangles and vertices are ordered for the GPU's caches.
+//! - Coarser levels of detail share the same vertices. A draw picks a level by its size on screen.
+//!
+//! Once packed, each level is cut into meshlets, which views cull and draw apart.
 
 use std::ops::Range;
 
@@ -14,24 +17,27 @@ use meshopt::{
     remap_vertex_buffer, simplify_decoder, typed_to_bytes,
 };
 
-/// The most levels a chain holds, level 0 among them. Each halves the triangles, so the coarsest
-/// has a 128th of level 0's: a million triangles to some eight thousand. Past that, an instance's
-/// fixed cost outweighs its triangles, and each further level is one more for the renderer to sort
-/// instances into.
+/// The most levels a chain holds, level 0 among them.
+///
+/// Each level halves the triangles, so the coarsest has a 128th of level 0's: a million triangles
+/// to some eight thousand. Past that, an instance's fixed cost outweighs its triangles. Each
+/// further level is also one more for the renderer to sort instances into.
 const MAX_LEVELS: usize = 8;
 
-/// The fewest triangles a level is simplified toward, and the most the last level can have. GPUs
-/// shade vertices in warps or waves of 32 or 64. A level of 32 triangles has some 16 to 32
-/// vertices, and one with fewer draws no faster.
+/// The fewest triangles a level is simplified toward, and the most the last level can have.
+///
+/// GPUs shade vertices in warps or waves of 32 or 64. A level of 32 triangles has some 16 to 32
+/// vertices, and a level with fewer draws no faster.
 const MIN_TRIANGLES: usize = 32;
 
-/// The share of the level before that a coarser level must shed, or the chain ends before it. The
-/// simplifier stops short where topology forbids, as when every vertex is a seam. A level keeping
-/// nine tenths draws almost as slowly, for another level's index memory.
+/// The share of the level before that a coarser level must shed, or the chain ends before it.
+///
+/// The simplifier stops short where topology forbids, as when every vertex is a seam. A level
+/// keeping nine tenths draws almost as slowly, and costs another level's index memory.
 const MIN_SHED: f32 = 0.1;
 
-/// How much of the vertex cache's hits the overdraw optimizer may cost level 0: 1.05 is up to 5%,
-/// meshoptimizer.h's example.
+/// How much of the vertex cache's hits the overdraw optimizer may cost level 0.
+/// 1.05 is up to 5%, meshoptimizer.h's example.
 const OVERDRAW_THRESHOLD: f32 = 1.05;
 
 /// A level of detail: a range of a primitive's indices, whole triangles, and how far their surface
@@ -42,16 +48,17 @@ pub(crate) struct Lod {
     pub(crate) start: u32,
     /// Three indices a triangle.
     pub(crate) count: u32,
-    /// How far its surface may stray from level 0's, in the mesh's own units, as the simplifier
-    /// measures it. 0 for level 0, and no less than the level before's: it sums each step's error
-    /// from level 0, as each level strays from the one before.
+    /// How far its surface may stray from level 0's, in the mesh's own units.
+    ///
+    /// The simplifier measures it. It's 0 for level 0, and no less than the level before's. It sums
+    /// each step's error from level 0, because each level strays from the one before.
     pub(crate) error: f32,
 }
 
 impl Lod {
     /// The level of the `count` indices from `start`.
     ///
-    /// Panics if they pass what 32 bits count, which no primitive the engine reads does.
+    /// Panics if they pass what 32 bits count. No primitive the engine reads does.
     fn new(start: usize, count: usize, error: f32) -> Self {
         let bits =
             |n: usize| u32::try_from(n).expect("a primitive's indices are counted in 32 bits");
@@ -97,13 +104,13 @@ impl Vertices<'_> {
 
 /// Optimizes a primitive's triangles in place, and returns its levels of detail, finest first.
 ///
-/// - Vertices identical in every attribute, joints and weights too, merge; those no triangle uses
-///   go.
+/// - Vertices identical in every attribute, joints and weights too, merge. Vertices no triangle
+///   uses go.
 /// - Level 0 has the input's triangles and windings, in the order and from the corners the vertex
 ///   cache and overdraw optimizers choose.
 /// - Each coarser level is the one before simplified toward half its triangles, then ordered for
 ///   the vertex cache. The simplifier moves no vertex and keeps attribute seams: edges where
-///   vertices of one position differ in another attribute, as hard edges' normals do.
+///   vertices of one position differ in another attribute, like hard edges' normals.
 /// - The chain ends at [`MAX_LEVELS`], or before a level that would shed less than [`MIN_SHED`].
 ///   No level is simplified toward fewer than [`MIN_TRIANGLES`], though the simplifier may land a
 ///   few short.
@@ -112,12 +119,12 @@ impl Vertices<'_> {
 /// vertices. Those are in order of first use from the coarsest level to the finest, so a coarser
 /// level reads a shorter range of them. Level 0 uses every vertex.
 ///
-/// `keep_order` is for a primitive whose material blends, whose triangles cover each other in draw
-/// order. No level is then ordered for the vertex cache or overdraw: level 0 keeps the input's
-/// order, and coarser levels the simplifier's.
+/// `keep_order` is for a primitive whose material blends, so its triangles cover each other in
+/// draw order. No level is then ordered for the vertex cache or overdraw. Level 0 keeps the input's
+/// order, and coarser levels keep the simplifier's.
 ///
 /// Panics if the vertex arrays differ in length, or `indices` aren't whole triangles within them,
-/// which the glTF reader rules out; and if all levels' indices pass what 32 bits count.
+/// which the glTF reader rules out. Also panics if all levels' indices pass what 32 bits count.
 pub(crate) fn optimize(
     mut vertices: Vertices<'_>,
     indices: &mut Vec<u32>,
@@ -125,8 +132,8 @@ pub(crate) fn optimize(
 ) -> Vec<Lod> {
     let len = vertices.positions.len();
     let skinned = !vertices.joints.is_empty();
-    // meshoptimizer's release build has no assertions, and reads past the vertices for an index
-    // that is.
+    // meshoptimizer's release build has no assertions. It reads past the vertices for an index
+    // that is past them.
     assert!(
         [
             vertices.uvs.len(),
@@ -161,7 +168,7 @@ pub(crate) fn optimize(
 
     if !keep_order {
         optimize_vertex_cache_in_place(indices, count);
-        // After the vertex cache, whose output it takes.
+        // This runs after the vertex cache optimizer, because it takes that optimizer's output.
         optimize_overdraw_in_place_decoder(indices, vertices.positions, OVERDRAW_THRESHOLD);
     }
 
@@ -172,13 +179,13 @@ pub(crate) fn optimize(
         if triangles <= MIN_TRIANGLES {
             break;
         }
-        // From the level before, which the README says is faster than from level 0 and keeps
-        // attributes better; the errors add up. Sparse, which it suggests for deep chains, makes
-        // relative errors relative to the level's extents, hence the absolute ones it advises. With
-        // no error limit, the target is likelier, and the returned error is what a draw picks the
-        // level by, as the README has it. Not Prune, which it recommends for a whole mesh: with no
-        // error limit, it removes parts that topology holds, all of a mesh stuck above the target.
-        // Without it, a mesh stuck in part sheds the rest.
+        // Simplify from the level before, not level 0. The README says that is faster and keeps
+        // attributes better; the errors add up. The README suggests Sparse for deep chains. Sparse
+        // makes relative errors relative to the level's extents, hence the absolute errors the
+        // README advises. With no error limit, the target is likelier, and the returned error is
+        // what a draw picks the level by (see the README). Not Prune, which the README recommends
+        // for a whole mesh. With no error limit, Prune removes parts that topology holds: all of a
+        // mesh stuck above the target. Without Prune, a mesh stuck in part sheds the rest.
         let mut step = 0.0;
         let mut level = simplify_decoder(
             &indices[finer.range()],
@@ -190,8 +197,8 @@ pub(crate) fn optimize(
         );
         let error = finer.error + step;
         let shed = triangles.saturating_sub(level.len() / 3) as f32;
-        // No draw's size on screen is within an error that isn't finite, as of opposite
-        // infinities. A run takes no level of no triangles.
+        // No draw's size on screen is within an error that isn't finite, such as one from opposite
+        // infinities. A run takes no level that has no triangles.
         if shed < MIN_SHED * triangles as f32 || !error.is_finite() || level.is_empty() {
             break;
         }
@@ -203,30 +210,34 @@ pub(crate) fn optimize(
         indices.extend(level);
     }
 
-    // Levels sharing vertices: the README orders each for the vertex cache alone, then runs one
-    // vertex fetch pass over all their indices from the coarsest on, so a coarser level's vertices
+    // Levels share vertices. The README orders each level only for the vertex cache, then runs one
+    // vertex fetch pass over all their indices from the coarsest on. So a coarser level's vertices
     // are a short range at the start. GPUs that transform only a sequential range of vertices need
-    // that, and on any, a distant instance's draw reads less memory.
+    // that, and on any GPU, a distant instance's draw reads less memory.
     let mut by_use = Vec::with_capacity(indices.len());
     for lod in lods.iter().rev() {
         by_use.extend_from_slice(&indices[lod.range()]);
     }
     let remap = optimize_vertex_fetch_remap(&by_use, count);
-    // meshopt cuts the table to the vertices used, which are all of them, as level 0 uses each.
+    // meshopt cuts the table to the vertices used. That's all of them, because level 0 uses each.
     assert_eq!(remap.len(), count, "level 0 uses every vertex");
     *indices = remap_index_buffer(Some(indices.as_slice()), count, &remap);
     vertices.remap(count, &remap);
     lods
 }
 
-/// How much the meshlet builder weighs facing a meshlet's triangles one way, narrowing the cones
-/// views cull by, against filling meshlets: the README's suggestion for cone culling.
+/// How much the meshlet builder weighs facing a meshlet's triangles one way against filling it.
+///
+/// Facing them one way narrows the cones views cull by. The value is the README's suggestion for
+/// cone culling.
 const CONE_WEIGHT: f32 = 0.25;
 
 /// Cuts each of `mesh`'s levels into meshlets, as [`ModelMesh`]'s holds them, in the levels'
-/// order. A meshlet has at most [`MAX_MESHLET_VERTICES`] vertices and [`MAX_MESHLET_TRIANGLES`]
-/// triangles, the sphere round its vertices as they unpack (where they draw), and the cone its
-/// triangles face within. Each triangle is in one meshlet of its level.
+/// order.
+///
+/// A meshlet has at most [`MAX_MESHLET_VERTICES`] vertices and [`MAX_MESHLET_TRIANGLES`]
+/// triangles. It has the sphere round its vertices as they unpack (where they draw), and the cone
+/// its triangles face within. Each triangle is in one meshlet of its level.
 pub(crate) fn cut(mesh: &mut ModelMesh) {
     let positions: Vec<[f32; 3]> = (mesh.positions().iter())
         .map(|position| position.to_array())
@@ -260,7 +271,7 @@ pub(crate) fn cut(mesh: &mut ModelMesh) {
             });
         }
         meshlets.vertices.extend_from_slice(&built.vertices);
-        // Each meshlet's triangles start at a word, the builder's padding kept.
+        // Each meshlet's triangles start at a word, because the builder's padding is kept.
         meshlets.triangles.extend_from_slice(&built.triangles);
         let count = meshlets.meshlets.len() as u32 - first;
         meshlets.levels.push([first, count]);
@@ -341,8 +352,8 @@ mod tests {
             key
         }
 
-        /// The triangles of `indices`, each as its vertices' keys from the least, keeping winding,
-        /// sorted: a set of triangles, whatever order they and their corners come in.
+        /// The triangles of `indices`, sorted: a set of triangles, whatever order they and their
+        /// corners come in. Each triangle is its vertices' keys from the least, keeping winding.
         fn triangles(&self, indices: &[u32]) -> Vec<[Key; 3]> {
             let mut triangles: Vec<[Key; 3]> = (indices.as_chunks::<3>().0.iter())
                 .map(|corners| {
@@ -380,8 +391,8 @@ mod tests {
         Mesh::facing(positions, uvs, colors, indices)
     }
 
-    /// A cube of six faces of `n` by `n` quads, face `f`'s UVs `f` to `f + 0.5` across, so its
-    /// edges are seams.
+    /// A cube of six faces of `n` by `n` quads.
+    /// Face `f`'s UVs run from `f` to `f + 0.5` across, so its edges are seams.
     fn cube(n: u32) -> Mesh {
         let (mut positions, mut uvs, mut colors, mut indices) = (vec![], vec![], vec![], vec![]);
         for face in 0..6u32 {
@@ -438,8 +449,8 @@ mod tests {
         mesh
     }
 
-    /// A grid whose quads each tilt their normals their own way, as hard edges do: vertices of one
-    /// position and different normals stay apart, a seam no level collapses across.
+    /// A grid whose quads each tilt their normals their own way, like hard edges.
+    /// Vertices of one position and different normals stay apart, a seam no level collapses across.
     #[test]
     fn hard_edges_keep_their_normals_apart() {
         let input = grid(16);
@@ -483,10 +494,13 @@ mod tests {
         }
     }
 
-    /// Checks what holds of any output: arrays of one length; levels' indices one after another to
-    /// the end, whole triangles within the vertices; level 0 using every vertex, and each level a
-    /// range of them from 0, the order of first use from the coarsest; and errors finite, 0 for
-    /// level 0, and not falling.
+    /// Checks what holds of any output.
+    ///
+    /// - The arrays are of one length.
+    /// - Levels' indices run one after another to the end, whole triangles within the vertices.
+    /// - Level 0 uses every vertex. Each level uses a range of the vertices from 0, in the order of
+    ///   first use from the coarsest.
+    /// - Errors are finite, 0 for level 0, and not falling.
     fn check(name: &str, mesh: &Mesh, lods: &[Lod]) {
         let vertices = mesh.positions.len();
         let others = [
@@ -545,8 +559,9 @@ mod tests {
         assert_eq!(mesh.triangles(&mesh.indices[lods[0].range()]), input);
     }
 
-    /// A small grid's chain ends at the floor, before the cap: its last level is the first at or
-    /// under the floor, simplified toward it rather than past it, and lands within a tenth.
+    /// A small grid's chain ends at the floor, before the cap.
+    /// Its last level is the first at or under the floor. That level is simplified toward the floor
+    /// rather than past it, and lands within a tenth.
     #[test]
     fn a_small_mesh_stops_at_the_floor() {
         for n in [8, 5] {
@@ -616,8 +631,8 @@ mod tests {
         assert_eq!(mesh.triangles(&mesh.indices), input);
     }
 
-    /// A primitive that blends keeps level 0's triangles in order, each from its first corner, as
-    /// they cover each other in that order. It still gets coarser levels.
+    /// A primitive that blends keeps level 0's triangles in order, each from its first corner.
+    /// The triangles cover each other in that order. The primitive still gets coarser levels.
     #[test]
     fn a_primitive_that_blends_keeps_its_triangles_order() {
         let input = grid(16);
@@ -630,7 +645,7 @@ mod tests {
         let finest = &mesh.indices[lods[0].range()];
         assert_eq!(keys(&mesh, finest), keys(&input, &input.indices));
         assert!(lods.len() > 1, "{lods:?}");
-        // Ordered for the GPU's caches, its order changes.
+        // A mesh ordered for the GPU's caches changes its order.
         let mut ordered = input.clone();
         let lods = ordered.optimize();
         let finest = &ordered.indices[lods[0].range()];
@@ -660,8 +675,9 @@ mod tests {
         assert_eq!(mesh.triangles(&mesh.indices), input);
     }
 
-    /// A cube's edges are seams: faces' vertices at one position stay apart, their UVs differing,
-    /// and no level of a finer cube has a triangle across faces.
+    /// A cube's edges are seams.
+    /// Faces' vertices at one position stay apart, because their UVs differ. No level of a finer
+    /// cube has a triangle across faces.
     #[test]
     fn a_cube_keeps_its_seams() {
         let mut mesh = cube(1);
@@ -688,7 +704,7 @@ mod tests {
         }
     }
 
-    /// A mesh of seams alone, as a faceted one, can't be simplified: it has one level.
+    /// A mesh of only seams, such as a faceted one, can't be simplified: it has one level.
     #[test]
     fn a_mesh_that_cant_be_simplified_has_one_level() {
         let mut mesh = unwelded(&grid(16), |_| false);
@@ -697,7 +713,7 @@ mod tests {
         assert_eq!(lods.len(), 1, "{lods:?}");
     }
 
-    /// A mesh stuck in part, as a half-faceted grid, still gets levels of the rest.
+    /// A mesh stuck in part, such as a half-faceted grid, still gets levels of the rest.
     #[test]
     fn a_mesh_stuck_in_part_still_gets_levels() {
         let mut mesh = unwelded(&grid(32), |corner| corner[0] < 0.5);
@@ -760,8 +776,8 @@ mod tests {
         [0, 1, 2].map(|i| corners[(least + i) % 3])
     }
 
-    /// Each level's meshlets hold its triangles once each, winding as they did, within a meshlet's
-    /// limits and its sphere; and the mesh holds together.
+    /// Each level's meshlets hold its triangles once each, and the mesh holds together.
+    /// The triangles wind as they did, within a meshlet's limits and its sphere.
     #[test]
     fn each_levels_meshlets_hold_its_triangles() {
         for (name, input) in [("grid", grid(48)), ("cube", cube(12))] {
@@ -803,8 +819,8 @@ mod tests {
         }
     }
 
-    /// Where a meshlet's cone, as culling tests it, says a camera sees only backs, it does: no
-    /// triangle faces a camera on the cone's axis, behind its sphere, at any distance.
+    /// Where a meshlet's cone, as culling tests it, says a camera sees only backs, the camera does.
+    /// No triangle faces a camera on the cone's axis, behind its sphere, at any distance.
     #[test]
     fn a_meshlets_cone_hides_only_triangles_facing_away() {
         let mesh = cut_mesh(cube(12));
@@ -814,7 +830,8 @@ mod tests {
         for meshlet in &meshlets.meshlets {
             let [x, y, z, cutoff] = meshlet.cone.map(|c| f32::from(c) / 127.0);
             let axis = Vec3::new(x, y, z);
-            // A cone of no axis, of a meshlet facing every way, hides it from no camera.
+            // A cone with no axis belongs to a meshlet facing every way. It hides that meshlet
+            // from no camera.
             let Some(way) = axis.try_normalize() else {
                 continue;
             };

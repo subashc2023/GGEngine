@@ -1,9 +1,9 @@
 //! A project's fetch list, `fetch.ron` beside its manifest.
 //!
-//! It names the files its game uses that its repository doesn't hold, as models whose licenses keep
-//! them out. `gg fetch` fetches each from a folder at a URL pinned to what it holds, as a
-//! repository's at a commit, checks its SHA-256, and puts it in a project folder the repository
-//! ignores.
+//! It names the files its game uses that its repository doesn't hold, such as models whose licenses
+//! keep them out. `gg fetch` fetches each file from a folder at a URL pinned to what it holds, like
+//! a repository's folder at a commit. It checks the file's SHA-256, and puts the file in a project
+//! folder the repository ignores.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -15,8 +15,9 @@ use crate::Failure;
 use crate::asset::{AssetId, AssetKind};
 use crate::project::{is_relative, under};
 
-/// A project's fetch list: [`Source`]s, each fetched from one folder into one, its files in path
-/// order.
+/// A project's fetch list: [`Source`]s, each fetched from one folder into one project folder.
+///
+/// Each source's files are in path order.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct Fetch(pub Vec<Source>);
@@ -25,18 +26,21 @@ pub struct Fetch(pub Vec<Source>);
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
-    /// The folder's `https://` URL, without a `/` at its end, pinned to what it holds, as a
-    /// repository's files are at a commit, so that its files never change.
+    /// The folder's `https://` URL, without a `/` at its end, pinned to what it holds.
+    ///
+    /// It's pinned like a repository's files at a commit, so its files never change.
     pub from: String,
-    /// The project folder they go into, from the list's directory, `/` between parts, which the
-    /// repository should ignore.
+    /// The project folder the files go into, from the list's directory, `/` between parts.
+    ///
+    /// The repository should ignore this folder.
     pub into: String,
-    /// Each file's path from `from` and `into` alike, `/` between parts, and its SHA-256 in
-    /// lowercase hex.
+    /// Each file's path, the same from `from` and from `into`, `/` between parts, and its SHA-256
+    /// in lowercase hex.
     pub files: BTreeMap<String, String>,
-    /// The asset ID of each asset of `files` a scene names by ID, by its path in `files`. `gg
-    /// fetch` writes it in the asset's ID file, so that every checkout gives it the ID the scene
-    /// names. None by default.
+    /// The asset ID of each asset of `files` that a scene names by ID, by its path in `files`.
+    ///
+    /// `gg fetch` writes the ID in the asset's ID file, so every checkout gives the asset the ID
+    /// the scene names. None by default.
     #[serde(default)]
     pub ids: BTreeMap<String, String>,
 }
@@ -47,7 +51,7 @@ pub struct File<'a> {
     pub url: String,
     /// Its path from the list's directory, `/` between parts.
     pub path: String,
-    /// In lowercase hex.
+    /// Its SHA-256 in lowercase hex.
     pub sha256: &'a str,
     /// The asset ID the list gives it, if any.
     pub id: Option<AssetId>,
@@ -64,10 +68,11 @@ impl Fetch {
     /// The list's file name.
     pub const FILE: &str = "fetch.ron";
 
-    /// Reads a list's text, and checks it as [`check`](Self::check) does.
+    /// Reads a list's text, and checks it like [`check`](Self::check).
     ///
-    /// Fails with `fetch.bad`, starting with the line and column where ron stopped, for text that
-    /// isn't a fetch list's, as one with an unknown field or missing one; and as `check` does.
+    /// Fails with `fetch.bad` for text that isn't a fetch list's, such as text with an unknown
+    /// field or a missing one. The message starts with the line and column where ron stopped. Also
+    /// fails as `check` fails.
     pub fn parse(text: &str) -> Result<Self, Failure> {
         let fetch: Self = ron::from_str(text).map_err(|error| {
             let at = error.span.end;
@@ -78,10 +83,10 @@ impl Fetch {
         Ok(fetch)
     }
 
-    /// Reads the list in directory `dir`, as [`parse`](Self::parse) does.
+    /// Reads the list in directory `dir`, like [`parse`](Self::parse).
     ///
-    /// Fails with `fetch.read` if the file can't be read, naming its path, and as `parse` does,
-    /// the path starting its message.
+    /// Fails with `fetch.read`, naming the file's path, if the file can't be read. Also fails as
+    /// `parse` fails, with the path starting the message.
     pub fn read(dir: &Path) -> Result<Self, Failure> {
         let path = dir.join(Self::FILE);
         let text = fs::read_to_string(&path).map_err(|error| {
@@ -96,13 +101,14 @@ impl Fetch {
 
     /// Checks the list:
     ///
-    /// - each source's `from`, an `https://` URL of printable ASCII, without spaces, `"`, `\` or a
+    /// - each source's `from`: an `https://` URL of printable ASCII, without spaces, `"`, `\` or a
     ///   `/` at its end;
-    /// - its `into` and its files' paths relative, their parts named, neither `.` nor `..`, `/`
-    ///   between them, without `\`, `:` or a control character, so that they stay inside the
-    ///   project's directory on every OS;
-    /// - each file's SHA-256, 64 lowercase hex digits; no path into the project twice;
-    /// - each of `ids`, an [`AssetId`] of an asset of `files`, no two the same.
+    /// - its `into` and its files' paths: relative, their parts named, neither `.` nor `..`, `/`
+    ///   between them, without `\`, `:` or a control character, so they stay inside the project's
+    ///   directory on every OS;
+    /// - each file's SHA-256: 64 lowercase hex digits;
+    /// - no path into the project twice;
+    /// - each of `ids`: an [`AssetId`] of an asset of `files`, no two the same.
     ///
     /// Fails with `fetch.bad`, naming what's wrong.
     pub fn check(&self) -> Result<(), Failure> {
@@ -164,7 +170,7 @@ impl Fetch {
         Ok(())
     }
 
-    /// The files the list names, source by source, each's in path order.
+    /// The files the list names, source by source, each source's files in path order.
     pub fn files(&self) -> impl Iterator<Item = File<'_>> {
         self.0.iter().flat_map(|source| {
             (source.files.iter()).map(|(name, sha256)| File {
@@ -236,7 +242,7 @@ mod tests {
             (good.0, "/x", good.2, good.3, "into"),
             (good.0, "C:/x", good.2, good.3, "into"),
             (good.0, good.1, "a/../z.bin", good.3, "z.bin"),
-            // `..\..\x.bat` and `models\..\..\x`, which Windows reads as paths outside it.
+            // `..\..\x.bat` and `models\..\..\x`, which Windows reads as paths outside the project.
             (good.0, good.1, r"..\\..\\x.bat", good.3, "x.bat"),
             (good.0, r"models\\..\\..\\x", good.2, good.3, "into"),
             (good.0, good.1, good.2, &HASH[1..], "SHA-256"),
@@ -258,7 +264,8 @@ mod tests {
             Fetch::parse(&unknown).map_err(|f| f.code),
             Err("fetch.bad".to_owned())
         );
-        // IDs that aren't, of what isn't an asset or isn't fetched, and one given twice.
+        // Text that isn't an ID, IDs of what isn't an asset or isn't fetched, and an ID given
+        // twice.
         let model = list(good.0, good.1, "m.gltf", HASH);
         let id = |name: &str, id: &str| format!("            \"{name}\": \"{id}\",\n");
         let other = list(good.0, "models/y", "n.gltf", HASH);

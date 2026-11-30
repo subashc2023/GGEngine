@@ -1,9 +1,11 @@
-//! Keeps the asset database current as the asset root changes, in development runs that serve the
-//! tool API. The `gg-assets` thread scans the root every [`LOOK`], or at once when the API's
-//! `assets` asks, and takes findings that hold across two scans into the database as a run's start
-//! does ([`assets::scanned`]). A run that writes ID files also writes missing ones and moves a
-//! rename's orphaned one beside its asset, matching by the assets' prints, which the thread caches
-//! for the next run's start. The main thread takes the database it sends as a frame starts.
+//! Keeps the asset database current as the asset root changes.
+//!
+//! It runs in development runs that serve the tool API. The `gg-assets` thread scans the root every
+//! [`LOOK`], or at once when the API's `assets` asks. It takes findings that hold across two scans
+//! into the database, like a run's start does ([`assets::scanned`]). A run that writes ID files
+//! also writes missing ones. It moves a rename's orphaned ID file beside its asset, matching by the
+//! assets' prints. The thread caches the prints for the next run's start. The main thread takes the
+//! database the thread sends as a frame starts.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,37 +19,41 @@ use gg_core::{Error, Result};
 
 use crate::assets::{self, Catalog, Prints};
 
-/// How long the thread waits between scans while nothing changes; a rename is taken within about
-/// this plus [`SETTLE`].
+/// How long the thread waits between scans while nothing changes.
 ///
-/// A scan walks the whole root and reads every ID file: about 70 ms for 1,000 assets on Windows.
-/// A ceiling of tens of thousands of files, which OS change notifications would lift.
+/// A rename is taken within about this plus [`SETTLE`]. A scan walks the whole root and reads every
+/// ID file: about 70 ms for 1,000 assets on Windows. That sets a ceiling of tens of thousands of
+/// files. OS change notifications would lift the ceiling.
 const LOOK: Duration = Duration::from_secs(1);
 
-/// How long after a scan that found a change the next looks, so a copy or a rename's two steps
-/// settle first.
+/// The wait before the next scan, after a scan that found a change.
+///
+/// It lets a copy or a rename's two steps settle first.
 const SETTLE: Duration = Duration::from_millis(100);
 
 /// How many scans in a row a change waits to hold before it's taken anyway.
 const MOST_SETTLING: u32 = 10;
 
-/// How long the run's end waits for a scan under way, so it doesn't end mid-write of an ID file
-/// (which would leave the first-written file beside it).
+/// How long the run's end waits for a scan under way.
+///
+/// The wait keeps the run from ending mid-write of an ID file. That would leave the first-written
+/// file beside it.
 const STOP: Duration = Duration::from_secs(1);
 
 /// The thread, from the main thread's side. Dropping it ends the thread.
 pub(crate) struct AssetWatch {
-    /// How many looks the main thread has asked for; a scan reads it as it begins.
+    /// How many looks the main thread has asked for. A scan reads it as the scan begins.
     asked: Arc<AtomicU64>,
-    /// Wakes the thread for a look; `None` once dropping.
+    /// Wakes the thread for a look. `None` once dropping.
     wake: Option<Sender<()>>,
     looked: Receiver<Looked>,
-    /// The looks, up to this one, the thread has answered.
+    /// The thread has answered the looks up to this one.
     answered: u64,
 }
 
-/// What a look sends: the looks asked before its scan began, which it answers, and the database if
-/// it changed.
+/// What a look sends: the looks asked before its scan began, and the database if it changed.
+///
+/// The look answers those looks.
 struct Looked {
     asked: u64,
     catalog: Option<Catalog>,
@@ -93,18 +99,20 @@ impl AssetWatch {
         })
     }
 
-    /// Asks the thread to look now. Returns the look's number; [`answered`](Self::answered)
-    /// reaches it once a scan begun after it has held.
+    /// Asks the thread to look now, and returns the look's number.
+    ///
+    /// [`answered`](Self::answered) reaches that number once a scan begun after the ask has held.
     pub(crate) fn ask(&self) -> u64 {
         let look = self.asked.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(wake) = &self.wake {
-            // The thread runs until this side drops or it panics (the log has that).
+            // The thread runs until this side drops or the thread panics. The log records a panic.
             let _ = wake.send(());
         }
         look
     }
 
-    /// The looks answered, as [`take`](Self::take) last found; all once the thread has ended.
+    /// The looks answered, as [`take`](Self::take) last found. All count as answered once the
+    /// thread has ended.
     pub(crate) fn answered(&self) -> u64 {
         self.answered
     }
@@ -133,7 +141,7 @@ impl Drop for AssetWatch {
     fn drop(&mut self) {
         drop(self.wake.take());
         let until = Instant::now() + STOP;
-        // Until the thread ends, letting go of its side.
+        // Waits until the thread ends and lets go of its side.
         while (self.looked)
             .recv_timeout(until.saturating_duration_since(Instant::now()))
             .is_ok()
@@ -150,9 +158,11 @@ struct Watched {
     cache: Option<PathBuf>,
 }
 
-/// The thread: scans `watched`'s root every [`LOOK`] or when woken, until the main thread's side
-/// drops. It takes findings once they hold ([`settled`]) and sends `back` the database when it
-/// changes or looks were `asked` for since the last send, before reading prints ([`printed`]).
+/// The thread's body: scans `watched`'s root every [`LOOK`] or when woken.
+///
+/// It runs until the main thread's side drops. It takes findings once they hold ([`settled`]). It
+/// sends `back` the database when the database changes, or when looks were `asked` for since the
+/// last send. It sends before reading prints ([`printed`]).
 fn watch(watched: &mut Watched, asked: &AtomicU64, woken: &Receiver<()>, back: &Sender<Looked>) {
     // The last scan, and how many in a row found a change.
     let mut last: Option<Scan> = None;
@@ -197,8 +207,9 @@ fn watch(watched: &mut Watched, asked: &AtomicU64, woken: &Receiver<()>, back: &
     }
 }
 
-/// Takes `found`, held from the scan before, into `watched`'s database ([`assets::scanned`]).
-/// Returns the database if it changed.
+/// Takes `found` into `watched`'s database ([`assets::scanned`]).
+///
+/// `found` has held since the scan before. Returns the database if it changed.
 fn settled(watched: &mut Watched, found: &Scan) -> Option<Catalog> {
     let _zone = gg_core::zone!();
     let next = assets::scanned(&watched.catalog, found, &mut watched.prints, watched.writes);
@@ -208,8 +219,10 @@ fn settled(watched: &mut Watched, found: &Scan) -> Option<Catalog> {
     next
 }
 
-/// In a run that writes ID files (only those pair renames), updates `found`'s prints
-/// ([`Prints::update`]; a clone's first run reads all) and caches them if changed.
+/// Updates `found`'s prints ([`Prints::update`]) and caches them if changed.
+///
+/// It does so only in a run that writes ID files, because only those runs pair renames. A clone's
+/// first run reads all prints.
 fn printed(watched: &mut Watched, found: &Scan) {
     let _zone = gg_core::zone!();
     let Watched {
@@ -251,9 +264,10 @@ mod tests {
         }
     }
 
-    /// The thread takes a new asset (writing its ID file) and a rename that left its ID file
-    /// behind (moving it) by the next look, caches the prints, and ends at once between scans when
-    /// its side drops.
+    /// The thread takes a new asset and a rename by the next look.
+    ///
+    /// It writes the new asset's ID file and moves the ID file a rename left behind. It caches the
+    /// prints. It ends at once between scans when its side drops.
     #[test]
     fn the_watcher_takes_what_changed_by_the_look_asked_for_after_it() {
         let scratch = Scratch::new("asset-watch");

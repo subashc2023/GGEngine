@@ -1,15 +1,16 @@
 //! cards, a game made with GGEngine: one turn-based card fight.
 //!
-//! Its start scene holds the fight. The UI is `ui/fight.ui`; click a card to play it, End Turn to
-//! let the enemy attack. Card effects are `fight.rs`'s; `scripts/effects.luau` logs each result.
+//! Its start scene holds the fight. The UI is `ui/fight.ui`. Click a card to play it, and End Turn
+//! to let the enemy attack. Card effects are in `fight.rs`, and `scripts/effects.luau` logs each
+//! result.
 //!
 //! The enemy shows what it will do next turn and varies it: an attack, a big hit or a guard. A
 //! Poison card poisons it. A hovered card you can pay for lifts, and the enemy's panel shakes when
-//! hit: both are UI offsets, which move what draws without moving the layout. A won or lost fight
-//! covers the hand and End Turn with its screen, whose Play Again button starts a fresh fight.
+//! hit. Both are UI offsets: a UI offset moves what draws without moving the layout. A won or lost
+//! fight covers the hand and End Turn with its screen. Its Play Again button starts a fresh fight.
 
-// A build without `dev`, as it ships, opens no console window on Windows: its JSON log still
-// records the run, and what it prints still reaches a process it's piped to, as a tool's or CI's.
+// A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
+// records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 mod fight;
@@ -27,8 +28,8 @@ fn main() -> ExitCode {
     gg_engine::run(app())
 }
 
-/// The game, with the engine's debug overlays: what `main` runs, what its recordings replay, and
-/// what a restart in place builds again (`App::hot`).
+/// The game, with the engine's debug overlays. `main` runs it, its recordings replay it, and a
+/// restart in place builds it again (`App::hot`).
 fn app() -> App {
     let app = App::new("cards")
         .project(env!("CARGO_MANIFEST_DIR"))
@@ -52,15 +53,15 @@ enum Command {
 /// The card buttons' names, by hand slot.
 const CARDS: [&str; HAND] = ["card0", "card1", "card2", "card3", "card4", "card5"];
 
-/// The invisible buttons that keep each slot's place under the cursor while its card is lifted
-/// off it, so the lift doesn't let go of the card.
+/// The invisible buttons that keep each slot's place under the cursor while its card is lifted.
+/// They stop the lift from letting go of the card.
 const SLOTS: [&str; HAND] = ["slot0", "slot1", "slot2", "slot3", "slot4", "slot5"];
 
 /// How far a hovered card lifts, in canvas units.
 const LIFT: f32 = 36.0;
 
-/// How long the enemy shakes when hit, how long each side's turn of it lasts, in seconds, and how
-/// far it first swings, in canvas units.
+/// The enemy's shake when hit: how long it lasts and how long each side's turn of it lasts, in
+/// seconds, then how far it first swings, in canvas units.
 const SHAKE: f32 = 0.35;
 const SHAKE_STEP: f32 = 0.05;
 const SWAY: f32 = 20.0;
@@ -141,7 +142,7 @@ impl Game {
 impl Layer for Game {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        // First: the script names the type.
+        // Registered first, because the script names the type.
         cx.world_mut().register::<Fight>()?;
         self.scripts.load(cx, root.join("scripts/effects.luau"))?;
         self.ui = Some(cx.add_ui("fight", root.join("ui/fight.ui"))?);
@@ -175,7 +176,7 @@ impl Layer for Game {
                 }
             }
         }
-        // Each tick, so a fight ended by an edit ends as one played out does.
+        // Settled each tick, so a fight ended by an edit ends like one played out.
         if let Some(fight) = world.query_mut::<&mut Fight>().next() {
             fight.settle();
         }
@@ -264,7 +265,8 @@ impl Layer for Game {
         self.was_over = over;
         for (slot, name) in CARDS.iter().enumerate() {
             let card = fight.hand[slot];
-            // A card the player can't pay for stays down; one under a result screen isn't hovered.
+            // A card the player can't pay for stays down. A card under a result screen isn't
+            // hovered.
             let affordable = card.is_some_and(|card| card.cost() <= fight.energy);
             let over_it = hovered
                 .as_deref()

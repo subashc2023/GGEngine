@@ -1,6 +1,8 @@
-//! The SPIR-V slangc writes: checking a shader against [`Shaders::add`](super::Shaders::add)'s
-//! contract, which Vulkan doesn't check, and decorating its sampled images `NonUniform` as Vulkan
-//! requires. Both read instructions as the SPIR-V specification lays them out: a word of length and
+//! Reads and patches the SPIR-V slangc writes.
+//!
+//! It checks a shader against [`Shaders::add`](super::Shaders::add)'s contract, because Vulkan
+//! doesn't check it. It decorates the shader's sampled images `NonUniform`, because Vulkan requires
+//! it. Both read instructions as the SPIR-V specification lays them out: a word of length and
 //! opcode, then operands.
 
 use std::collections::HashMap;
@@ -16,8 +18,10 @@ pub(super) use patch::{decorate_non_uniform, return_no_motion};
 /// SPIR-V's magic number, opening a module.
 const MAGIC: u32 = 0x0723_0203;
 
-/// The most a module's bound (one past its every ID) may be: SPIR-V's universal limit, which
-/// spirv-val holds modules to. It keeps the IDs [`return_no_motion`] adds within a word.
+/// The most a module's bound (one past its every ID) may be.
+///
+/// It's SPIR-V's universal limit, and spirv-val holds modules to it. It keeps the IDs
+/// [`return_no_motion`] adds within a word.
 const MOST_BOUND: u32 = 4_194_303;
 
 // The opcodes read.
@@ -52,14 +56,15 @@ const OP_RETURN: u32 = 253;
 const OP_ATOMIC_STORE: u32 = 228;
 const OP_ATOMIC_FLAG_CLEAR: u32 = 319;
 
-/// The instructions making a value of a type, a pointer among them, which the check follows to see
-/// what a store writes through: `OpUndef`, `OpFunctionParameter`, `OpFunctionCall`, `OpLoad`, the
-/// access chains, `OpCompositeExtract`, `OpCopyObject`, `OpConvertUToPtr`, `OpBitcast`, `OpSelect`
-/// and `OpPhi`.
+/// The instructions that make a value of a type, including a pointer.
+///
+/// The check follows them to see what a store writes through. They're `OpUndef`,
+/// `OpFunctionParameter`, `OpFunctionCall`, `OpLoad`, the access chains, `OpCompositeExtract`,
+/// `OpCopyObject`, `OpConvertUToPtr`, `OpBitcast`, `OpSelect` and `OpPhi`.
 const MAKES_VALUES: [u32; 14] = [1, 55, 57, 61, 65, 66, 67, 70, 81, 83, 120, 124, 169, 245];
 
-/// Whether `opcode` is an atomic operation other than `OpAtomicStore` and `OpAtomicFlagClear`,
-/// whose pointer follows their result's type and ID.
+/// Whether `opcode` is an atomic operation other than `OpAtomicStore` and `OpAtomicFlagClear`.
+/// Such an operation's pointer follows its result's type and ID.
 fn is_atomic(opcode: u32) -> bool {
     matches!(opcode, 227 | 229..=242 | 318 | 5614 | 5615 | 6035)
 }
@@ -149,7 +154,7 @@ struct Image {
 }
 
 impl Image {
-    /// A sampled 2D image or cube, as the bindless set's textures are.
+    /// A sampled 2D image or cube, like the bindless set's textures.
     fn is_texture(&self) -> bool {
         matches!(self.dim, DIM_2D | DIM_CUBE)
             && (self.arrayed, self.multisampled, self.usage) == (false, false, 1)
@@ -159,7 +164,7 @@ impl Image {
 struct EntryPoint {
     model: u32,
     name: String,
-    /// The global variables it uses, inputs and outputs among them.
+    /// The global variables it uses, including inputs and outputs.
     interface: Vec<u32>,
 }
 
@@ -303,8 +308,8 @@ impl Module {
             .copied()
     }
 
-    /// `id`'s name in the shader's source: a struct's as slangc named it, without the layout slangc
-    /// adds.
+    /// `id`'s name in the shader's source. A struct's name is as slangc named it, without the
+    /// layout slangc adds.
     fn name(&self, id: u32) -> String {
         let Some(name) = self.names.get(&id) else {
             return format!("%{id}");
@@ -316,9 +321,11 @@ impl Module {
         name.to_owned()
     }
 
-    /// An entry point input's or output's name in the source: a parameter, or a field of the struct
-    /// it returns, as slangc names its variables (`entryPointParam_fragment_main.color`). `None`
-    /// for what an entry point returns whole.
+    /// An entry point input's or output's name in the source.
+    ///
+    /// The name is a parameter's, or a field's of the struct the entry point returns. slangc names
+    /// its variables like `entryPointParam_fragment_main.color`. `None` for what an entry point
+    /// returns whole.
     fn interface_name(&self, id: u32) -> Option<String> {
         let name = self.names.get(&id)?;
         match name.rsplit_once('.') {
@@ -366,7 +373,7 @@ impl Module {
     }
 }
 
-/// `spirv` as words, if it's whole words opening as a SPIR-V module does, its bound within
+/// `spirv` as words, if it's whole words opening like a SPIR-V module does, with its bound within
 /// [`MOST_BOUND`].
 fn words(spirv: &[u8]) -> Option<Vec<u32>> {
     let (words, []) = spirv.as_chunks::<4>() else {
@@ -377,14 +384,16 @@ fn words(spirv: &[u8]) -> Option<Vec<u32>> {
 }
 
 /// The instructions of a module's `words` after its header: each one's position, opcode and
-/// operands. Then `None` and no more where one can't be read, as one of no words or one running
-/// past the end.
+/// operands.
+///
+/// Where an instruction can't be read, it gives `None` and then no more. Examples are an
+/// instruction of no words and one running past the end.
 fn instructions(words: &[u32]) -> impl Iterator<Item = Option<(usize, u32, &[u32])>> {
     let mut next = Some(5);
     std::iter::from_fn(move || {
         let at = next.filter(|&at| at < words.len())?;
         let length = (words[at] >> 16) as usize;
-        // None for one of no words too, whose operands would end before they start.
+        // None for an instruction of no words too: its operands would end before they start.
         let operands = words.get(at + 1..at + length);
         next = operands.map(|_| at + length);
         Some(operands.map(|operands| (at, words[at] & 0xffff, operands)))
@@ -418,8 +427,8 @@ pub(super) fn fragment_locations(spirv: &[u8]) -> Vec<u32> {
     locations
 }
 
-/// The IDs of `spirv`'s sampled images, each with whether it's decorated NonUniform, and whether
-/// its image or sampler is.
+/// The IDs of `spirv`'s sampled images. Each comes with whether it's decorated NonUniform, and
+/// whether its image or sampler is.
 #[cfg(test)]
 pub(super) fn sampled_images(spirv: &[u8]) -> Vec<(u32, bool, bool)> {
     let words = words(spirv).expect("SPIR-V");
@@ -440,8 +449,8 @@ pub(super) fn sampled_images(spirv: &[u8]) -> Vec<(u32, bool, bool)> {
     sampled.into_iter().map(decorated).collect()
 }
 
-/// How many of `spirv`'s pointer types point into buffer memory at a pointer: what a shader makes
-/// reaching into a buffer for a pointer it holds, rather than loading the whole.
+/// How many of `spirv`'s pointer types point into buffer memory at a pointer. A shader makes one
+/// when it reaches into a buffer for a pointer the buffer holds, rather than loading the whole.
 #[cfg(test)]
 pub(super) fn buffer_pointers_to_pointers(spirv: &[u8]) -> usize {
     let words = words(spirv).expect("SPIR-V");
@@ -518,7 +527,7 @@ mod tests {
         };
         let decorate = |id| [(3 << 16) | OP_DECORATE, id, NON_UNIFORM];
         let sample = |id, image, sampler| [(5 << 16) | OP_SAMPLED_IMAGE, 1, id, image, sampler];
-        // Image 10 and sampler 21 are non-uniform, image 11 and sampler 20 aren't; sampled image
+        // Image 10 and sampler 21 are non-uniform. Image 11 and sampler 20 aren't. Sampled image
         // 33 is decorated already.
         let samples = [
             sample(30, 10, 20),
@@ -581,10 +590,12 @@ mod tests {
         }
     }
 
-    /// Types holding themselves, laying out more fields than the check reads, or with fields past
-    /// 32-bit offsets, as invalid SPIR-V can declare, break the contract rather than exhausting the
-    /// check's stack, time or memory. As a shader's parameters, and as the arrays of a resource it
-    /// binds.
+    /// Types without end break the contract rather than exhausting the check's stack, time or
+    /// memory.
+    ///
+    /// These are types holding themselves, laying out more fields than the check reads, or with
+    /// fields past 32-bit offsets. Invalid SPIR-V can declare them. They're tested as a shader's
+    /// parameters, and as the arrays of a resource it binds.
     #[test]
     fn types_without_end_break_the_contract_rather_than_hanging() {
         let types = Types::of::<[f32; 3], [f32; 4]>();
@@ -600,8 +611,9 @@ mod tests {
                 .flat_map(|word| word.to_le_bytes())
                 .collect::<Vec<u8>>()
         };
-        // Push constants, struct 12, whose fifth member (the parameters' place) is the address of
-        // type 10, which `types` declare; besides a float, 1, and a uint constant, 3, of `length`.
+        // The push constants are struct 12. Its fifth member (the parameters' place) is the address
+        // of type 10, which `types_` declare. Besides these are a float, 1, and a uint constant, 3,
+        // of `length`.
         let params = offset_of!(Push, params) as u32;
         let breaches_of = |length: u32, types_: &[Vec<u32>]| {
             let mut instructions = vec![

@@ -4,9 +4,11 @@ use super::*;
 use crate::image::tests::ktx2;
 use gg_renderer::ModelVertex;
 
-/// A model of two parts: a spot light, and under it a part drawing a primitive of two levels with a
-/// masked material that samples two images, colors and a normal map. Also the KTX2 of those
-/// images, each a block 4 texels square, BC7 of sRGB and BC5.
+/// Builds a model of two parts and the KTX2 of its images.
+///
+/// The first part is a spot light. Under it, a part draws a primitive of two levels with a masked
+/// material. The material samples two images: colors and a normal map. Each image's KTX2 is a block
+/// 4 texels square, BC7 of sRGB and BC5.
 fn model() -> (Imported, Vec<Vec<u8>>) {
     let colors = ktx2(ktx2::Format::BC7_SRGB_BLOCK, [4, 4], &[vec![7; 16]], true);
     let normals = ktx2(ktx2::Format::BC5_UNORM_BLOCK, [4, 4], &[vec![9; 16]], true);
@@ -123,7 +125,7 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
             skin: Some(0),
         },
     ];
-    // And the same again, of specular and glossiness, which no part draws.
+    // The same primitive again, of specular and glossiness. No part draws it.
     let mut glossy = primitive.clone();
     glossy.name = "square/1".to_owned();
     glossy.material.workflow = Workflow::SpecularGlossiness {
@@ -172,14 +174,14 @@ fn a_cooked_model_reads_back_as_it_was_written() {
     let bytes = encode(&imported, &images);
     let read = decode("m", Path::new("m.glb"), &bytes).expect("a cooked model");
     assert_eq!(read, imported);
-    // Its normal map as BC7 of values, as the cooker keeps a DDS image's blocks.
+    // Its normal map as BC7 of values: the cooker keeps a DDS image's blocks.
     let bc7 = ktx2(ktx2::Format::BC7_UNORM_BLOCK, [4, 4], &[vec![9; 16]], true);
     let mut kept = imported.clone();
     kept.images[1] = crate::image::read_ktx2(bc7.clone()).expect("a texture");
     let bytes = encode(&kept, &[images[0].clone(), bc7]);
     let read = decode("m", Path::new("m.glb"), &bytes).expect("a BC7 normal map");
     assert_eq!(read, kept);
-    // Its floats' bits, which the world hash reads through its nodes.
+    // Its floats' bits. The world hash reads them through the model's nodes.
     let rotation = read.parts[0]
         .transform
         .rotation
@@ -217,7 +219,7 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
         "a part drawing what it hasn't",
         edited(&|imported| imported.parts[1].primitive = Some(2)),
     ));
-    // What glTF's reader refuses too, which reaches the world as a node's.
+    // Cases glTF's reader refuses too. What they edit reaches the world as a node's.
     cases.push((
         "a part turned by a rotation that isn't a unit",
         edited(&|imported| {
@@ -307,8 +309,8 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
         edited(&mesh(|mesh| mesh.meshlets.meshlets[1].triangle_count = 2)),
     ));
     cases.push(("a step of 0", edited(&mesh(|mesh| mesh.packing.step = 0.0))));
-    // The skinned part's mesh skinned, without meshlets (skinning leaves none): moved by the
-    // skin's two joints it reads; by a third it's refused, as glTF's would be.
+    // The skinned part's mesh, skinned and without meshlets (skinning leaves none). Moved by the
+    // skin's two joints, it reads. Moved by a third, it's refused, like glTF's reader would do.
     let skinned = |joint| {
         move |imported: &mut Imported| {
             let mesh = imported.primitives[0].mesh.as_mut().expect("a mesh");
@@ -358,7 +360,7 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
         .enumerate()
         .map(|(i, byte)| {
             // The light's kind is the byte after the first part's name, transform and three
-            // indices, past the ignored's count and string and the parts' count.
+            // indices. Those come after the ignored's count and string and the parts' count.
             let at = 4 + 4 + "1 camera".len() + 4 + 4 + "lamp".len() + 40 + 12;
             if i == at { 9 } else { byte }
         })

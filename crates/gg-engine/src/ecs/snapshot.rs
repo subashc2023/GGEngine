@@ -1,11 +1,15 @@
-//! Snapshots: the world copied whole. The tool API's `play` runs a copy and `stop` returns to
-//! the original; rollback ([`rewind`](World::rewind)) and SyncTest restore one. A snapshot taken
-//! into a kept copy reuses that copy's memory, allocating as [`World`] says.
+//! Snapshots, which copy the whole world.
+//!
+//! The tool API's `play` runs a copy, and `stop` returns to the original. Rollback
+//! ([`rewind`](World::rewind)) and SyncTest restore a snapshot. A snapshot taken into a kept copy
+//! reuses that copy's memory. It allocates as [`World`] describes.
 
 use super::{World, next_serial};
 
 impl Clone for World {
-    /// A snapshot of all of the world ([`World`]): another world, with its own serial.
+    /// Takes a snapshot of the whole world ([`World`]).
+    ///
+    /// The snapshot is another world, with its own serial.
     fn clone(&self) -> Self {
         let _zone = gg_core::zone!();
         let World {
@@ -35,7 +39,7 @@ impl Clone for World {
             entity_ids: entity_ids.clone(),
             resets: resets.clone(),
             reset_count: *reset_count,
-            // With its buckets, and so its room.
+            // Cloned with its buckets, so it keeps its room.
             by_id: by_id.clone(),
             id_room: *id_room,
             kept: kept.clone(),
@@ -53,8 +57,9 @@ impl Clone for World {
         }
     }
 
-    /// Makes the world a copy of `source` in its own memory: a restore, or a snapshot into a kept
-    /// one. It's another world after.
+    /// Makes the world a copy of `source` in its own memory.
+    ///
+    /// This is a restore, or a snapshot into a kept one. Afterwards the world is another world.
     fn clone_from(&mut self, source: &Self) {
         let _zone = gg_core::zone!();
         let World {
@@ -85,8 +90,8 @@ impl Clone for World {
             self.by_signature.clear();
         }
         self.components.mods_loaded = components.mods_loaded;
-        // The map of tables by types is `source`'s already if the tables' types match in order;
-        // copying it would allocate each key.
+        // If the tables' types match in order, the map of tables by types already equals
+        // `source`'s. Copying the map would allocate each key.
         let ours = self.tables.iter().map(|table| table.components());
         let shaped = ours.eq(tables.iter().map(|table| table.components()));
         // Cuts away tables made since, and copies each table into its place's memory.
@@ -99,13 +104,13 @@ impl Clone for World {
         self.entity_ids.clone_from(entity_ids);
         self.resets.clone_from(resets);
         self.reset_count = *reset_count;
-        // With `source`'s buckets, and so its room.
+        // Copied with `source`'s buckets, so it gets `source`'s room.
         self.by_id.clone_from(by_id);
         self.id_room = *id_room;
         self.kept.clone_from(kept);
         self.stream = *stream;
         self.version = *version;
-        // Only grows, so a tick drawing saw is never one the world marks again.
+        // The change tick only grows, so the world never marks again a tick that drawing saw.
         self.change_tick = self.change_tick.max(*change_tick);
         self.resources.clone_from(resources);
         self.assets.clone_from(assets);
@@ -114,13 +119,16 @@ impl Clone for World {
 }
 
 impl World {
-    /// Takes the world back to `snapshot`, taken since a log last changed it (rollback's rerun
-    /// point). Like [`clone_from`](Clone::clone_from), but:
-    /// - the serial stays, so its logs still undo through it;
-    /// - the version moves past both worlds', so what's kept by version (drawing's order) is
-    ///   found again;
-    /// - every row of every column is marked changed at a tick past both worlds', so what's kept
-    ///   by ticks (drawing's copies) refreshes.
+    /// Takes the world back to `snapshot`, rollback's rerun point.
+    ///
+    /// `snapshot` was taken since a log last changed the world. This works like
+    /// [`clone_from`](Clone::clone_from), except:
+    ///
+    /// - The serial stays, so the world's logs still undo through it.
+    /// - The version moves past both worlds' versions, so what's kept by version (drawing's order)
+    ///   is found again.
+    /// - Every row of every column is marked changed at a tick past both worlds' ticks, so what's
+    ///   kept by ticks (drawing's copies) refreshes.
     pub(crate) fn rewind(&mut self, snapshot: &World) {
         let (serial, version) = (self.serial, self.version.max(snapshot.version));
         self.clone_from(snapshot);
@@ -147,7 +155,7 @@ mod tests {
     use crate::reflect::tests::{Everything, everything, same_snapshots, snapshot};
     use crate::{Entity, Parent, Sprite, Transform};
 
-    /// A type no entity has until a snapshot is taken, so a table of it is made since.
+    /// A type no entity has until a snapshot is taken, so its table is made after the snapshot.
     #[derive(Clone, Copy, crate::Component)]
     struct Marked;
 
@@ -155,9 +163,11 @@ mod tests {
     #[derive(Clone, Copy, crate::Component)]
     struct Late;
 
-    /// Panics unless `world` equals `twin` except serial and scratch: slots (free ones in order),
-    /// tables and rows, IDs, values, opaque parts, hierarchy, interpolation resets, IDs kept for
-    /// vacant slots, the ID stream, and component types.
+    /// Panics unless `world` equals `twin` in everything except serial and scratch.
+    ///
+    /// It compares slots (free ones in order), tables and rows, IDs, values, opaque parts,
+    /// hierarchy, interpolation resets, IDs kept for vacant slots, the ID stream, and component
+    /// types.
     fn assert_same(world: &World, twin: &World, case: &str) {
         for world in [world, twin] {
             check_ids(world);
@@ -238,9 +248,11 @@ mod tests {
         result.err().map(|error| error.code().to_owned())
     }
 
-    /// A random step in `world`: mostly an operation through `log`; sometimes an undo, redo,
-    /// spawn, despawn (frees slots to the free list's top), or a root saved and reloaded or
-    /// placed as a prefab. Equal worlds and `rng`s step and are refused alike.
+    /// Takes a random step in `world`.
+    ///
+    /// The step is mostly an operation through `log`. Sometimes it is an undo, a redo, a spawn, a
+    /// despawn (frees slots to the free list's top), or a root saved and reloaded or placed as a
+    /// prefab. Equal worlds and `rng`s step alike and are refused alike.
     fn wander(world: &mut World, log: &mut Log, rng: &mut Rng, step: usize) -> Option<String> {
         let living: Vec<Entity> = world.entities(None).expect("every entity").collect();
         match rng.below(16) {
@@ -302,10 +314,12 @@ mod tests {
         }
     }
 
-    /// Two worlds take the same random steps. Each round, one snapshots and then goes on alone
-    /// (edits, loads, prefabs, a log cleared, a table made, and every other round a type
-    /// registered) before restoring. It then equals the other field by field, refuses its log's
-    /// entries, and steps like the other after.
+    /// Two worlds take the same random steps, and one of them snapshots and restores each round.
+    ///
+    /// Each round, the one world snapshots, goes on alone, then restores. Going on alone means
+    /// edits, loads, prefabs, a log cleared, a table made, and every other round a type
+    /// registered. After the restore, the world equals the other field by field, refuses its
+    /// log's entries, and then steps like the other.
     #[test]
     fn a_restored_snapshot_matches_the_world_it_was_taken_from() {
         let mut worlds = Twins {
@@ -319,7 +333,7 @@ mod tests {
             worlds.step(&mut rng, step);
         }
         worlds.both(|world| world.register::<Marked>().expect("registered"));
-        // Interpolation resets, so the snapshots' copies of them show.
+        // Adds interpolation resets, so the snapshots' copies of them show.
         worlds.both(|world| {
             let some: Vec<Entity> = world.query::<Entity>().step_by(3).collect();
             for entity in some {
@@ -328,13 +342,13 @@ mod tests {
         });
         assert_same(&worlds.x, &worlds.twin, "in step");
         let mut snap = worlds.x.clone();
-        // Slots the snapshots kept and log entries the restored world refused: the rounds must
-        // have some.
+        // The rounds must have some slots the snapshots kept and some log entries the restored
+        // world refused.
         let (mut kept, mut refused) = (0, 0);
         for round in 0..4 {
             let step = 1000 * (round + 1);
             match round {
-                // Taken into a kept snapshot, over one that held a smaller world, and a larger.
+                // Taken into a kept snapshot: over one that held a smaller world, then a larger.
                 2 => {
                     worlds.both(|world| {
                         for _ in 0..40 {
@@ -392,7 +406,7 @@ mod tests {
             let serials = [worlds.twin.serial, snap.serial];
             assert!(!serials.contains(&worlds.x.serial), "{case}");
             assert_eq!(vacated(&worlds.x), vacated(&worlds.twin), "{case}");
-            // The restored world's log is another world's: refused whole.
+            // The restored world's log belongs to another world, so it is refused whole.
             let x = &mut worlds.x;
             while worlds.x_log.undoable().is_some() {
                 let error = worlds.x_log.undo(x).expect_err("another world's");
@@ -406,8 +420,8 @@ mod tests {
             }
             worlds.x_log.clear(x);
             assert_same(&worlds.x, &worlds.twin, &format!("{case}, its log refused"));
-            // The twin's log is dropped uncleared, so the slots it keeps stay vacant, as the
-            // restored world's do for good.
+            // The twin's log is dropped uncleared, so the slots it keeps stay vacant. The
+            // restored world's kept slots stay vacant for good too.
             worlds.x_log = Log::default();
             worlds.twin_log = Log::default();
             for at in 100..200 {
@@ -425,9 +439,11 @@ mod tests {
         );
     }
 
-    /// A world rewound to its snapshot after steps outside any log (as ticks do) holds the
-    /// snapshot's content, keeps its serial, and has a version past both's. Its log undoes and
-    /// redoes through it as the twin's, which never went on, does through the twin.
+    /// A world rewound to its snapshot holds the snapshot's content and keeps its serial.
+    ///
+    /// The world takes steps outside any log, like ticks do, before the rewind. After it, the
+    /// world's version is past both worlds' versions. Its log undoes and redoes through it like
+    /// the twin's log does through the twin. The twin never went on.
     #[test]
     fn a_world_rewound_is_the_same_world_which_its_log_undoes_as_before() {
         let mut worlds = Twins {
@@ -480,7 +496,9 @@ mod tests {
         assert!(undone > 0, "the log held edits to undo");
     }
 
-    /// Same types registered in another order, so its ids name others; its own tables and slots.
+    /// A world of the same types registered in another order, so its ids name other types.
+    ///
+    /// It has its own tables and slots.
     fn reversed() -> World {
         let mut world = World::seeded(7);
         let registered = [
@@ -492,7 +510,7 @@ mod tests {
         registered
             .into_iter()
             .for_each(|done| done.expect("registered"));
-        // Its first table has the ids of the fixture's first: other types.
+        // Its first table has the ids of the fixture's first table, but they name other types.
         for count in 0..20 {
             world.spawn(Sealed(count));
         }
@@ -500,8 +518,10 @@ mod tests {
         world
     }
 
-    /// The fixture's types in its order, so ids match, but tables made in another order: some
-    /// tables' types differ from the fixture's in their places.
+    /// A world of the fixture's types in the fixture's order, so ids match.
+    ///
+    /// Its tables are made in another order, so some tables' types differ from the fixture's in
+    /// their places.
     fn reordered() -> World {
         let mut world = World::seeded(9);
         let registered = [
@@ -519,9 +539,12 @@ mod tests {
         world
     }
 
-    /// Restoring a snapshot over a world of other types, or snapshotting such a world into a kept
-    /// one, yields the source's world, which then steps like it. So does a world of the same
-    /// types with tables made in another order (another branch from the snapshot).
+    /// A snapshot works across worlds of other types.
+    ///
+    /// Restoring a snapshot over a world of other types yields the source's world. So does
+    /// snapshotting such a world into a kept one. The result then steps like the source. The same
+    /// holds for a world of the same types with tables made in another order (another branch
+    /// from the snapshot).
     #[test]
     fn a_snapshot_restores_into_a_world_of_other_types() {
         let x = fixture().world;
@@ -571,7 +594,9 @@ mod tests {
         assert_same(&over, &empty, "a step after the restore without tables");
     }
 
-    /// `world`'s buffers' addresses and sizes: unchanged by a same-shape snapshot or restore.
+    /// Returns `world`'s buffers' addresses and sizes.
+    ///
+    /// A same-shape snapshot or restore leaves them unchanged.
     fn held(world: &World) -> Vec<(usize, usize)> {
         let mut held = vec![
             (world.meta.as_ptr().addr(), world.meta.capacity()),
@@ -591,7 +616,7 @@ mod tests {
                 held.push((column.as_ptr().addr(), column.len()));
             }
         }
-        // In the map's own order, which a copy keeping the map keeps.
+        // In the map's own order. A copy that keeps the map keeps this order.
         let keys = world.by_signature.keys();
         held.extend(keys.map(|key| (key.as_ptr().addr(), key.len())));
         held

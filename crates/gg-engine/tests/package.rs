@@ -1,8 +1,10 @@
-//! An app that runs from a game's package, as the reference player does, ends as its run starts
-//! without one, in any build, with status 1 and `engine.no_package` last in its log, before any
-//! renderer, so it needs no GPU.
+//! An app that runs from a game's package ends as its run starts when it has no package.
 //!
-//! It runs in a process of its own, since a process starts the log once.
+//! The reference player runs from a package too. The app ends in any build, with status 1 and
+//! `engine.no_package` last in its log. It ends before any renderer starts, so the test needs no
+//! GPU.
+//!
+//! It runs in a process of its own, because a process starts the log once.
 
 use std::fs;
 use std::process::ExitCode;

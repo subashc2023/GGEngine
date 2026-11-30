@@ -2,9 +2,9 @@
 //! [`World::contacts`](crate::World::contacts) and
 //! [`World::contact_events`](crate::World::contact_events).
 //!
-//! The lists keep those methods' order, 2D's then 3D's, each by entity ID, so every peer and replay
-//! reads them alike. A mod's scripts need `read` of the whole world: contacts tell where other
-//! entities are.
+//! The lists keep those methods' order: 2D's then 3D's, each by entity ID. So every peer and replay
+//! reads them alike. A mod's scripts need `read` of the whole world, because contacts tell where
+//! other entities are.
 
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
@@ -43,7 +43,7 @@ fn contact_events(lua: &Lua, entity: LightUserData) -> mlua::Result<Table> {
 /// Calls back with each contact, and `started` for an event's.
 type Each<'a> = dyn FnMut(Contact, Option<bool>) -> mlua::Result<()> + 'a;
 
-/// An array of a table for each contact of `entity`'s that `list` gives, in its order.
+/// An array of a table for each contact of `entity`'s that `list` gives, in `list`'s order.
 fn listed(
     lua: &Lua,
     entity: LightUserData,
@@ -115,9 +115,10 @@ end
 return Zone
 "#;
 
-    /// A script makes its collider a sensor through its field and reads contacts and events at the
-    /// ticks after the steps that made them: a box falling through enters, is inside awhile, leaves
-    /// (an overlap, not a push), and lands on the floor below.
+    /// A script makes its collider a sensor through its field and reads contacts and events.
+    ///
+    /// It reads them at the ticks after the steps that made them. A box falling through enters, is
+    /// inside awhile, leaves, and lands on the floor below. The sensor is an overlap, not a push.
     #[test]
     fn a_script_reads_what_enters_and_leaves_its_sensor() {
         let dir = Scratch::new("luau-contacts");

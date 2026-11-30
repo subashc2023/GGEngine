@@ -1,32 +1,39 @@
 //! A scene changed from a game's code as it plays: menu to level, level to level, or a level
-//! again from its start. A layer's tick asks through [`World::change_scene`]; the engine swaps in
-//! the scene's entities as that tick returns (`Context::change_asked_scene`), so the change is
-//! the simulation's own, made alike in a replay, on every lockstep peer and in a tick run again.
-//! What the run keeps beside the world (the watched scene file, the open scene) follows once the
-//! tick is final (`Context::confirm_scene`), so a tick rollback takes back none of it.
+//! again from its start.
+//!
+//! A layer's tick asks through [`World::change_scene`]. The engine swaps in the scene's entities
+//! as that tick returns (`Context::change_asked_scene`). So the change is the simulation's own,
+//! made alike in a replay, on every lockstep peer and in a tick run again. What the run keeps
+//! beside the world (the watched scene file, the open scene) follows once the tick is final
+//! (`Context::confirm_scene`). So a tick rollback takes back none of it.
 
 use gg_core::{Error, Result};
 
 use crate::ecs::Saved;
 use crate::{Entity, World};
 
-/// The scene a layer's tick asked for, by path from the asset root. A resource holding none
-/// between ticks, so no snapshot holds one; no hash, recording or scene reads it.
+/// The scene a layer's tick asked for, by path from the asset root.
+///
+/// It's a resource that holds none between ticks, so no snapshot holds one. No hash, recording or
+/// scene reads it.
 #[derive(Clone, Default)]
 pub(crate) struct Asked(Option<String>);
 
 /// The scene the world's entities came from, as the last change put it in, and how many changes
-/// have. A resource, so rollback takes it back with the world, and a saved one, so a snapshot,
-/// lockstep joiner and client have it; no hash, recording or scene reads it.
+/// there have been.
+///
+/// It's a resource, so rollback takes it back with the world. It's a saved resource, so a
+/// snapshot, lockstep joiner and client have it. No hash, recording or scene reads it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SceneIn {
     pub(crate) changes: u64,
     pub(crate) path: String,
 }
 
-/// The scene changes refused, and the last: code, scene and message, which a run logs once the
-/// tick is final. A resource, so rollback takes it back with the world; no hash, recording, scene
-/// or snapshot reads it.
+/// The scene changes refused, and the last one's code, scene and message.
+///
+/// A run logs the last one once the tick is final. It's a resource, so rollback takes it back with
+/// the world. No hash, recording, scene or snapshot reads it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Refused {
     pub(crate) count: u64,
@@ -36,7 +43,7 @@ pub(crate) struct Refused {
 impl Saved for SceneIn {
     const NAME: &'static str = "scene";
 
-    /// Its changes, a space, its path.
+    /// Saves its changes, a space, then its path.
     fn save(&self, _: &World) -> Result<String> {
         Ok(format!("{} {}", self.changes, self.path))
     }
@@ -57,44 +64,54 @@ impl Saved for SceneIn {
 }
 
 impl World {
-    /// Asks for the scene file `scene` (its `/`-separated path from the asset root, as
-    /// `scenes/level2.ron`) to replace every entity once the asking layer's tick returns, before
-    /// the next layer's tick. A menu starts a level, a level goes on to the next, or restarts by
-    /// naming itself.
+    /// Asks for the scene file `scene` to replace every entity once the asking layer's tick
+    /// returns.
     ///
-    /// Each layer's tick changes the scene at most once, to the last it asked for; a layer above
-    /// may ask again in the same tick. Asked outside a tick (a layer's `update`, `event` or
-    /// `attach`), it's dropped with warning `scene.not_in_tick`: queue a command for the tick.
+    /// `scene` is the file's `/`-separated path from the asset root, as `scenes/level2.ron`. The
+    /// change comes before the next layer's tick. A menu starts a level, a level goes on to the
+    /// next, or a level restarts by naming itself.
     ///
-    /// The engine reads the file once a run (with the project's scenes folders' files as the run
-    /// starts) from the package if the run has one, else the disk, and keeps the text, so a tick
-    /// run again, a replay and each lockstep peer read the same. A development build takes a save
-    /// of the file as an edit, at the tick a lockstep session's peers apply it. It loads each
-    /// texture, model, font and prefab the scene names that no layer added, as
-    /// `Context::load_scene_file` does. A texture or font that can't load is stood in
-    /// (`asset.stand_in`); a model or prefab that can't refuses the change. A server's session,
-    /// server and clients alike, loads none and refuses a scene naming an asset no layer loaded
-    /// (`net.no_scene_change`). A later snapshot holds the scene's entities and loaded assets.
+    /// Each layer's tick changes the scene at most once, to the last scene it asked for. A layer
+    /// above may ask again in the same tick. A scene asked outside a tick (a layer's `update`,
+    /// `event` or `attach`) is dropped with warning `scene.not_in_tick`. Queue a command for the
+    /// tick instead.
+    ///
+    /// The engine reads the file once a run and keeps the text, so a tick run again, a replay and
+    /// each lockstep peer read the same. It reads the project's scenes folders' files as the run
+    /// starts. It reads from the package if the run has one, else from the disk. A development
+    /// build takes a save of the file as an edit, at the tick a lockstep session's peers apply it.
+    ///
+    /// The engine loads each texture, model, font and prefab the scene names that no layer added,
+    /// like `Context::load_scene_file` does. A texture or font that can't load is stood in
+    /// (`asset.stand_in`). A model or prefab that can't load refuses the change. A server's
+    /// session, server and clients alike, loads none. It refuses a scene naming an asset no layer
+    /// loaded (`net.no_scene_change`). A later snapshot holds the scene's entities and loaded
+    /// assets.
     ///
     /// What changes:
+    ///
     /// - Every entity goes, the game's own too, as a despawn takes it, so no earlier handle names
-    ///   one. The scene's spawn under the IDs it gives them. A layer keeping handles finds them
-    ///   again at its next tick, as by a query.
+    ///   one. The scene's entities spawn under the IDs it gives them. A layer keeping handles finds
+    ///   them again at its next tick, as by a query.
     /// - [Resources](crate::Resource) stay, carrying state between scenes. What the world keeps of
     ///   its [cells](crate::Cells) goes with its entities.
     /// - The world stays the world, by its [serial](Self::serial).
     /// - Authors' edits applied before (the tool API's clients', the Inspector's) stay in their
-    ///   logs, but undoing or redoing one is refused (`ops.scene_changed`): the scene may have put
-    ///   another entity under an ID it names, as a restarted level does. The entry stays, with the
-    ///   slots it keeps, so no peer frees one another doesn't. Later edits undo as ever.
-    /// - Once the tick is final (at once in a run alone) the run logs `scene.replaced`; in a
+    ///   logs. Undoing or redoing one is refused (`ops.scene_changed`), because the scene may have
+    ///   put another entity under an ID the edit names, as a restarted level does. The entry
+    ///   stays, with the slots it keeps, so no peer frees a slot another peer doesn't. Later edits
+    ///   undo as usual.
+    /// - Once the tick is final (at once in a run alone), the run logs `scene.replaced`. In a
     ///   development build the scene's file becomes the watched scene file and the project's open
     ///   scene.
     ///
-    /// A scene that isn't found or doesn't load changes nothing: once the tick is final, the
-    /// engine logs the error and the world stays as it was. Codes: `scene.not_found` naming it,
-    /// `scene.bad_path` for a name that isn't a path inside the asset root, `scene.case` for a
-    /// name that isn't the file's exactly, or the scene's own, as `reflect.unknown_type`.
+    /// A scene that isn't found or doesn't load changes nothing. Once the tick is final, the
+    /// engine logs the error and the world stays as it was. The codes:
+    ///
+    /// - `scene.not_found`, naming the scene.
+    /// - `scene.bad_path` for a name that isn't a path inside the asset root.
+    /// - `scene.case` for a name that isn't the file's exactly.
+    /// - The scene's own, as `reflect.unknown_type`.
     pub fn change_scene(&mut self, scene: &str) {
         match self.resource_mut::<Asked>() {
             Some(Asked(asked)) => *asked = Some(scene.to_owned()),
@@ -112,10 +129,11 @@ impl World {
         asked.and_then(|Asked(asked)| asked.as_deref())
     }
 
-    /// The scene the world's entities came from, by path from the asset root, as the last
-    /// [`change_scene`](Self::change_scene) put it in; `None` before the first, as for a scene
-    /// layers loaded as they attached. Snapshot restores, lockstep joiners and server clients
-    /// have what the world they took has.
+    /// The scene the world's entities came from, by path from the asset root.
+    ///
+    /// The last [`change_scene`](Self::change_scene) put it in. `None` before the first change,
+    /// as for a scene layers loaded as they attached. Snapshot restores, lockstep joiners and
+    /// server clients have the scene of the world they took.
     pub fn scene(&self) -> Option<&str> {
         self.resource::<SceneIn>().map(|scene| scene.path.as_str())
     }
@@ -152,12 +170,14 @@ impl World {
     }
 
     /// Puts the entities of scene `text`, from scene file `path`, in place of every entity of the
-    /// world, as [`change_scene`](Self::change_scene) says, and returns the scene's roots. The
-    /// world's entities are despawned, roots first with what's under them, in query order; what
-    /// the world keeps of its cells is emptied with them, as [`Cells`](crate::Cells) says; the
-    /// scene loads as [`load_scene`](Self::load_scene) loads it. All or, if refused, none.
+    /// world, and returns the scene's roots.
     ///
-    /// Fails, changing nothing, as `load_scene` does into the world without its entities.
+    /// [`change_scene`](Self::change_scene) describes the change. The world's entities are
+    /// despawned, roots first with what's under them, in query order. What the world keeps of its
+    /// cells is emptied with them, as [`Cells`](crate::Cells) says. The scene loads as
+    /// [`load_scene`](Self::load_scene) loads it. All of it happens or, if refused, none.
+    ///
+    /// Fails, changing nothing, when `load_scene` would fail into the world without its entities.
     pub(crate) fn change_entities(&mut self, path: &str, text: &str) -> Result<Vec<Entity>> {
         let _zone = gg_core::zone!();
         self.scene_loads(text)?;

@@ -1,12 +1,18 @@
-//! Debug overlays: what a development build shows over a game's view as the key below Esc's bar,
-//! `--overlays` and the tool API's `overlays` turn each on.
+//! Debug overlays: what a development build shows over a game's view.
 //!
-//! [`DebugOverlays`] is the layer an app adds ([`App::debug_overlays`]). It shows the bar, the
-//! Stats menu's numbers in corners of the view, and the Inspect menu's panels, the Inspector's
-//! through an [`Inspector`] it holds. The World menu's lines draw with the world, as colliders'
-//! outlines do, so a capture shows them; the Render menu's choices go with the look's. Which are
-//! on is the context's [`State`], kept between runs beside the dock's layout. A build without
-//! `dev` has `none.rs` in its place.
+//! Each overlay is turned on by the bar the key below Esc opens, by `--overlays` or by the tool
+//! API's `overlays`.
+//!
+//! [`DebugOverlays`] is the layer an app adds ([`App::debug_overlays`]). It shows:
+//!
+//! - the bar;
+//! - the Stats menu's numbers in corners of the view;
+//! - the Inspect menu's panels. The Inspector panel shows through an [`Inspector`] the layer holds.
+//!
+//! The World menu's lines draw with the world, like colliders' outlines, so a capture shows them.
+//! The Render menu's choices go with the look's. The context's [`State`] says which overlays are
+//! on, and it is kept between runs beside the dock's layout. A build without `dev` has `none.rs`
+//! instead.
 //!
 //! [`App::debug_overlays`]: crate::App::debug_overlays
 
@@ -32,46 +38,50 @@ use crate::{Context, Event, Inspector, Key, Layer, MouseButton, PerfPanel, Pick,
 const PICKED: Vec4 = Vec4::new(1.0, 0.55, 0.1, 1.0);
 const PICKED_WIDTH: f32 = 2.0;
 
-/// Where the Inspect menu's panels first float in the window, and how far from there in points:
-/// Entities and the Inspector down the right below the bar, Performance at the bottom.
+/// Where the Inspect menu's panels first float in the window, and their offset from there, in
+/// points.
+///
+/// Entities and the Inspector go down the right below the bar, and Performance at the bottom.
 const PANELS: [(&str, Align2, [f32; 2]); 3] = [
     ("Entities", Align2::RIGHT_TOP, [-12.0, 48.0]),
     ("Inspector", Align2::RIGHT_TOP, [-12.0, 300.0]),
     ("Performance", Align2::CENTER_BOTTOM, [0.0, -12.0]),
 ];
 
-/// A development build's debug overlays over a game's view, which an app adds as its top overlay
-/// ([`App::debug_overlays`](crate::App::debug_overlays)).
+/// A development build's debug overlays over a game's view.
+///
+/// An app adds it as its top overlay ([`App::debug_overlays`](crate::App::debug_overlays)).
 ///
 /// - The key below Esc opens and closes a bar of menus: Stats, Inspect, World, Render and Game,
-///   each a list of overlays to turn on and off, then All off. The key doesn't reach the layers
-///   below, and does nothing while a text field has the keys.
-/// - While the bar is open it has the mouse: the window lets a grabbed cursor go, and the mouse's
+///   then All off. Each menu is a list of overlays to turn on and off. The key doesn't reach the
+///   layers below, and does nothing while a text field has the keys.
+/// - While the bar is open, it has the mouse. The window lets a grabbed cursor go, and the mouse's
 ///   motion doesn't reach the layers below.
-/// - Stats: numbers at the view's top left, below the bar while it shows, and the log's at its
+/// - Stats: numbers at the view's top left, below the bar while it shows, and the log at its
 ///   bottom left. Clicks pass through them.
-/// - Inspect: the Performance, Entities and Inspector panels, floating over the view: Entities and
-///   the Inspector down its right, Performance at its bottom, until moved. With the bar open and
-///   Entities or Inspector on, a left click in the view picks what's drawn there for the Inspector
-///   (Ctrl, Cmd on macOS, adds or removes it), which outlines it. The click doesn't reach the
-///   layers below.
-/// - World: lines and labels drawn with the world, which `gg capture` shows.
+/// - Inspect: the Performance, Entities and Inspector panels, floating over the view. Until moved,
+///   Entities and the Inspector go down its right, and Performance at its bottom. With the bar open
+///   and Entities or Inspector on, a left click in the view picks what's drawn there for the
+///   Inspector, and the Inspector outlines it. Ctrl (Cmd on macOS) adds or removes it instead. The
+///   click doesn't reach the layers below.
+/// - World: lines and labels drawn with the world. `gg capture` shows them.
 /// - Render: a part of shading in place of the view's light, and passes to leave out.
-/// - Game: the game's own, which [`Context::debug_overlay`] names as it asks whether each is on.
+/// - Game: the game's own overlays. [`Context::debug_overlay`] names each as it asks whether it is
+///   on.
 ///
-/// Which are on is kept for the app's next runs, unless `--overlays` names them. The tool API's
-/// `overlays` reads and sets them. A build without `dev` has a layer that does nothing.
+/// Which overlays are on is kept for the app's next runs, unless `--overlays` names them. The tool
+/// API's `overlays` reads and sets them. A build without `dev` has a layer that does nothing.
 #[derive(Default)]
 pub struct DebugOverlays {
     inspector: Inspector,
-    /// A click's pick, until its answer comes, and whether it adds or removes rather than picks.
+    /// A click's pick until its answer comes, and whether it adds or removes instead of picking.
     picking: Option<(Pick, bool)>,
     stats: stats::Stats,
 }
 
 impl DebugOverlays {
-    /// Whether a click in the view picks for the Inspector: with the bar open and Entities or
-    /// Inspector on.
+    /// Whether a click in the view picks for the Inspector. It does while the bar is open and
+    /// Entities or Inspector is on.
     fn picks(cx: &Context) -> bool {
         let state = &cx.dev.overlays;
         state.bar && (state.on(Overlay::Entities) || state.on(Overlay::Inspector))
@@ -154,7 +164,7 @@ impl Layer for DebugOverlays {
             false => 0.0,
         };
         self.stats.show(cx, ui.egui(), top);
-        // Apart from each other and the stats at the top left.
+        // The panels start apart from each other and from the stats at the top left.
         for (panel, align, offset) in PANELS {
             ui.float_new(panel, align, offset.into());
         }

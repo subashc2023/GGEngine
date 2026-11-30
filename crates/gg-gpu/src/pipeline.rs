@@ -1,5 +1,6 @@
-//! Pipelines, made from SPIR-V with the bindless set's layout: graphics pipelines, for dynamic
-//! rendering, and compute pipelines.
+//! Graphics pipelines, for dynamic rendering, and compute pipelines.
+//!
+//! Both are made from SPIR-V with the bindless set's layout.
 
 use std::ffi::CStr;
 use std::io::Cursor;
@@ -14,15 +15,16 @@ use crate::device::Retired;
 use crate::frame::graph::ImageKind;
 use crate::{Device, vk_error, vk_failed};
 
-/// The pixel formats of what a pass renders into, which pipelines are made for.
+/// The pixel formats of what a pass renders into. Pipelines are made for them.
 ///
-/// It holds its color target's, its IDs' and motion's beside it if it has them, and its depth's if
-/// it has it, as a [`Graph`]'s passes declare them; or its depth's alone.
+/// It holds the pass's color target's format, the IDs' and motion's formats if the pass has them,
+/// and the depth's if it has depth, as a [`Graph`]'s passes declare them. A pass of only depth
+/// holds only the depth's.
 ///
 /// [`Graph`]: crate::Graph
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
-    /// `UNDEFINED` for a pass of depth alone.
+    /// `UNDEFINED` for a pass of only depth.
     pub(crate) color: vk::Format,
     /// `UNDEFINED` for a pass without IDs.
     pub(crate) ids: vk::Format,
@@ -40,14 +42,15 @@ impl Format {
     /// [`Graph::hdr`]: crate::Graph::hdr
     pub const HDR: Self = Self::new(ImageKind::Hdr.format());
 
-    /// The format of a visibility buffer ([`Graph::visibility`]), two 32-bit unsigned integers a
-    /// pixel, without IDs or depth. A pipeline into one writes them at location 0 and blends only
-    /// as [`Blend::Opaque`], as integers don't blend.
+    /// The format of a visibility buffer ([`Graph::visibility`]), without IDs or depth.
+    ///
+    /// It is two 32-bit unsigned integers a pixel. A pipeline into one writes them at location 0.
+    /// It blends only as [`Blend::Opaque`], because integers don't blend.
     ///
     /// [`Graph::visibility`]: crate::Graph::visibility
     pub const VISIBILITY: Self = Self::new(ImageKind::Visibility.format());
 
-    /// The format of a pass drawing depth alone, as into a shadow map ([`Graph::depth`]).
+    /// The format of a pass drawing only depth, as into a shadow map ([`Graph::depth`]).
     ///
     /// [`Graph::depth`]: crate::Graph::depth
     pub const DEPTH: Self = Self::new(vk::Format::UNDEFINED).with_depth();
@@ -71,8 +74,9 @@ impl Format {
     }
 
     /// This format with motion's ([`RenderPass::motion`](crate::RenderPass::motion)), a third
-    /// color target, which a pipeline that writes depth writes at location 2, as 16-bit floats in
-    /// RGBA.
+    /// color target.
+    ///
+    /// A pipeline that writes depth writes motion at location 2, as 16-bit floats in RGBA.
     pub const fn with_motion(self) -> Self {
         Self {
             motion: ImageKind::Motion.format(),
@@ -110,8 +114,8 @@ impl Format {
 pub enum Blend {
     /// The output replaces it.
     Opaque,
-    /// The output goes over it by its alpha, which its color isn't multiplied by: straight alpha,
-    /// as images store it.
+    /// The output goes over it by its alpha, and its color isn't multiplied by its alpha. This is
+    /// straight alpha, as images store it.
     Alpha,
     /// The output, its color already multiplied by its alpha, goes over it.
     PremultipliedAlpha,
@@ -145,15 +149,17 @@ impl Blend {
 
 /// Which of a mesh's triangles draw, by how their corners wind on screen.
 ///
-/// Vulkan measures in framebuffer coordinates, whose Y points down, and flips the area's sign, so
-/// its counterclockwise is as seen; the renderer's cameras show the world upright. Whichever draw,
-/// a fragment shader's front face, `SV_IsFrontFace`, is a triangle that winds counterclockwise.
+/// Vulkan measures winding in framebuffer coordinates, whose Y points down, and flips the area's
+/// sign. So Vulkan's counterclockwise is counterclockwise as seen. The renderer's cameras show the
+/// world upright. At any setting, a fragment shader's front face, `SV_IsFrontFace`, is a triangle
+/// that winds counterclockwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Faces {
     /// All of them: what a pass starts drawing.
     Both,
-    /// Triangles winding counterclockwise: the fronts of a mesh whose fronts wind so seen from in
-    /// front, as glTF's do, drawn with a transform that doesn't mirror it.
+    /// Triangles winding counterclockwise. These are the fronts of a mesh whose fronts wind
+    /// counterclockwise seen from in front, as glTF's do, drawn with a transform that doesn't
+    /// mirror it.
     CounterClockwise,
     /// Triangles winding clockwise: such a mesh's fronts drawn with a mirroring transform.
     Clockwise,
@@ -172,59 +178,72 @@ impl Faces {
 
 /// What a graphics pipeline is made from.
 ///
-/// It draws triangle lists; its viewport, scissor and [`Faces`] are set as it draws, a pass
-/// starting with both. Where its targets have depth, it tests it, drawing only where it's as near
-/// as what was drawn there or nearer: depth runs from 1 at the near plane to 0 far away, as the
-/// renderer's cameras project it.
+/// It draws triangle lists. Its viewport, scissor and [`Faces`] are set as it draws, and a pass
+/// starts with both faces. Where its targets have depth, it tests depth: it draws only where it's
+/// as near as what was drawn there, or nearer. Depth runs from 1 at the near plane to 0 far away,
+/// as the renderer's cameras project it.
 pub struct GraphicsDesc<'a> {
     /// The debug name.
     pub name: &'a str,
-    /// A SPIR-V module holding its entry points, but a mesh shader's, which slangc compiled. It's
-    /// trusted to be valid and keep to the pipeline layout: read only the push constants set
-    /// before a draw, use only the device's enabled features, and bind nothing but the bindless
-    /// set's textures and samplers. Vulkan checks none of it; validation does in debug builds.
+    /// A SPIR-V module that slangc compiled, holding the entry points except a mesh shader's.
+    ///
+    /// It's trusted to be valid and to keep to the pipeline layout. It must read only the push
+    /// constants set before a draw, use only the device's enabled features, and bind nothing except
+    /// the bindless set's textures and samplers. Vulkan checks none of this. Validation does, in
+    /// debug builds.
     pub spirv: &'a [u8],
     pub vertex: &'a CStr,
-    /// A mesh shader's module, holding `vertex` alone, in place of a vertex shader; only a device
-    /// that draws through mesh shaders takes it ([`Device::mesh_shaders`]). The pipeline draws
-    /// through [`Pass::draw_mesh_tasks_indirect`](crate::Pass::draw_mesh_tasks_indirect). Trusted
-    /// as `spirv` is. A module of its own, as validation before Vulkan SDK 1.4.328's, as Debian
-    /// 13's, refuses a mesh shader beside a fragment shader in one module: it checked the mesh
-    /// shader's outputs against every entry point of the module (SPIRV-Tools #6313).
-    pub mesh: Option<&'a [u8]>,
-    /// `None` for a pipeline that draws depth alone, all of each triangle, as a shadow map's
-    /// opaque casters are drawn.
-    pub fragment: Option<&'a CStr>,
-    /// The formats of the targets it draws into. Where they have IDs, its fragment shader writes
-    /// them at location 1, as two 32-bit unsigned integers, replacing what's there wherever it
-    /// draws, however its color blends, if [`ids_write`](Self::ids_write). Where they have
-    /// motion, a pipeline that writes depth writes it at location 2, a float4 replacing what's
-    /// there, as the motion belongs to what owns the depth; one that doesn't leaves it as it was.
+    /// A mesh shader's module, used in place of a vertex shader.
     ///
-    /// lavapipe, once a command buffer has bound a pipeline without color targets, writes every
-    /// target of the pipelines it binds after as it writes the color target, by its blending and
-    /// write mask (Mesa's `lvp_execute.c` clears `independent_blend_enable` then, and only a new
-    /// command buffer sets it again, through Mesa 25.3 at least). So there, a fragment shader that
-    /// returns nothing at a location its targets have, even one the pipeline doesn't write, leaves
-    /// undefined values in that target, differing from run to run; zeros returned there leave a
-    /// target that blends as it was.
+    /// It holds only `vertex`. Only a device that draws through mesh shaders takes it
+    /// ([`Device::mesh_shaders`]). The pipeline draws through
+    /// [`Pass::draw_mesh_tasks_indirect`](crate::Pass::draw_mesh_tasks_indirect). It is trusted
+    /// like `spirv` is. It is a module of its own, because validation before Vulkan SDK 1.4.328
+    /// (Debian 13's, for one) refuses a mesh shader beside a fragment shader in one module. That
+    /// validation checked the mesh shader's outputs against every entry point of the module
+    /// (SPIRV-Tools #6313).
+    pub mesh: Option<&'a [u8]>,
+    /// `None` for a pipeline that draws only depth, all of each triangle. A shadow map's opaque
+    /// casters are drawn that way.
+    pub fragment: Option<&'a CStr>,
+    /// The formats of the targets it draws into.
+    ///
+    /// - Where they have IDs, and if [`ids_write`](Self::ids_write), its fragment shader writes
+    ///   them at location 1, as two 32-bit unsigned integers. They replace what's there wherever
+    ///   it draws, at any color blend.
+    /// - Where they have motion, a pipeline that writes depth writes motion at location 2, a
+    ///   float4 replacing what's there, because the motion belongs to what owns the depth. A
+    ///   pipeline that doesn't write depth leaves motion as it was.
+    ///
+    /// lavapipe has a quirk once a command buffer has bound a pipeline without color targets.
+    /// Every pipeline it binds after writes every target as it writes the color target, by its
+    /// blending and write mask. Mesa's `lvp_execute.c` clears `independent_blend_enable` then, and
+    /// only a new command buffer sets it again, through Mesa 25.3 at least. So on lavapipe, a
+    /// fragment shader that returns nothing at a location its targets have leaves undefined values
+    /// in that target, differing from run to run. That holds even for a location the pipeline
+    /// doesn't write. Zeros returned there leave a target that blends as it was.
     pub format: Format,
     pub blend: Blend,
     /// Whether it writes its depth where it draws, for later draws to test against. Only a
     /// pipeline whose targets have depth can.
     pub depth_write: bool,
-    /// Whether it writes its IDs where it draws. Only a pipeline whose targets have IDs can. One
-    /// that doesn't leaves the IDs under what it draws, as a draw for seeing by does, such as the
-    /// engine's grid, so a pick there finds what's under it.
+    /// Whether it writes its IDs where it draws. Only a pipeline whose targets have IDs can.
+    ///
+    /// A pipeline that doesn't leaves the IDs under what it draws, so a pick there finds what's
+    /// under it. A draw only for seeing by does this, such as the engine's grid.
     pub ids_write: bool,
-    /// Slope-scaled depth bias: how far each fragment's depth goes back from the near plane, in
-    /// multiples of the most its triangle's depth changes across a pixel. It keeps a shadow map's
-    /// depths behind surfaces sloping away from the light, so a surface doesn't shadow itself. 0
-    /// for none. Depth runs from 1 at the near plane, so going back lowers it: Vulkan's slope
-    /// factor is this negated.
+    /// Slope-scaled depth bias. 0 for none.
+    ///
+    /// It is how far each fragment's depth goes back from the near plane, in multiples of the most
+    /// its triangle's depth changes across a pixel. It keeps a shadow map's depths behind surfaces
+    /// sloping away from the light, so a surface doesn't shadow itself. Depth runs from 1 at the
+    /// near plane, so going back lowers it. So Vulkan's slope factor is this value negated.
     pub depth_bias: f32,
-    /// Whether depth nearer than the near plane or farther than the far is clamped to it, not
-    /// clipped: a shadow map's casters between the light and its near plane still cast shadows.
+    /// Whether depth nearer than the near plane or farther than the far plane is clamped to that
+    /// plane, not clipped.
+    ///
+    /// Clamping lets a shadow map's casters between the light and its near plane still cast
+    /// shadows.
     pub depth_clamp: bool,
 }
 
@@ -238,9 +257,10 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Makes a pipeline from `desc`, through the device's pipeline cache if it has one. Fails
-    /// with `gpu.bad_shader` if `desc.spirv` isn't SPIR-V, and `gpu.vulkan` or `gpu.out_of_memory`
-    /// if Vulkan can't make it.
+    /// Makes a pipeline from `desc`, through the device's pipeline cache if it has one.
+    ///
+    /// Fails with `gpu.bad_shader` if `desc.spirv` isn't SPIR-V, and with `gpu.vulkan` or
+    /// `gpu.out_of_memory` if Vulkan can't make the pipeline.
     ///
     /// # Panics
     ///
@@ -252,8 +272,8 @@ impl Pipeline {
     /// - Its geometry is a mesh shader and the device draws through none.
     pub fn graphics(device: &Arc<Device>, desc: &GraphicsDesc<'_>) -> Result<Self> {
         let depth = desc.format.has_depth();
-        // Locations below follow the color's: without it, IDs would be at location 0, but shaders
-        // write them at 1. No pass draws IDs without color.
+        // The locations below follow the color's. Without color, IDs would be at location 0, but
+        // shaders write them at 1. No pass draws IDs without color.
         assert!(
             desc.format.has_color() || !desc.format.has_ids(),
             "a pipeline draws IDs only beside a color target, its first"
@@ -330,14 +350,14 @@ impl Pipeline {
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
         let attachment = desc.blend.attachment();
         // Integers don't blend (VUID-VkGraphicsPipelineCreateInfo-renderPass-06062), so the IDs'
-        // state differs from a blended color's: independent blending.
+        // state differs from a blended color's. That takes independent blending.
         let ids =
             vk::PipelineColorBlendAttachmentState::default().color_write_mask(if desc.ids_write {
                 vk::ColorComponentFlags::R | vk::ColorComponentFlags::G
             } else {
                 vk::ColorComponentFlags::empty()
             });
-        // Written where depth is, unblended, and left alone by a pipeline that writes none.
+        // Motion is written where depth is, unblended. A pipeline that writes no depth leaves it.
         let motion = vk::PipelineColorBlendAttachmentState::default().color_write_mask(
             if desc.depth_write {
                 vk::ColorComponentFlags::RGBA
@@ -346,13 +366,14 @@ impl Pipeline {
             },
         );
         let attachments = [attachment, ids, motion];
-        // The color target's, then the IDs', then the motion's, of those it has.
+        // The color target's state, then the IDs', then the motion's, of the targets it has.
         let first = usize::from(!desc.format.has_color());
         let targets =
             1 + usize::from(desc.format.has_ids()) + usize::from(desc.format.has_motion());
         let color_blend = vk::PipelineColorBlendStateCreateInfo::default()
             .attachments(&attachments[first..targets]);
-        // Or equal, so later draws at one depth go over earlier ones, as 2D games stack at one z.
+        // Equal depth passes too, so later draws at one depth go over earlier ones: 2D games stack
+        // at one z.
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(depth)
             .depth_write_enable(desc.depth_write)
@@ -385,11 +406,11 @@ impl Pipeline {
             .push_next(&mut rendering)
             .push_next(&mut feedback_info);
         // SAFETY: the modules, the layout and the pipeline cache, if any, are live, and the infos
-        // outlive the call; the modules can go once the pipeline is made. The modules are trusted
+        // outlive the call. The modules can go once the pipeline is made. The modules are trusted
         // to have their entry points and keep to the layout, as `GraphicsDesc::spirv` says. The
-        // device has depth clamp, which `Candidate::new` checked, and mesh shaders, for a mesh
-        // shader's pipeline, as asserted; Vulkan ignores the vertex input and input assembly of a
-        // pipeline with a mesh shader.
+        // device has depth clamp, which `Candidate::new` checked. For a mesh shader's pipeline, the
+        // device has mesh shaders, as asserted. Vulkan ignores the vertex input and input assembly
+        // of a pipeline with a mesh shader.
         let made = unsafe {
             let cache = device.raw_pipeline_cache();
             let made = raw_device.create_graphics_pipelines(cache, &[info], None);
@@ -453,10 +474,11 @@ pub struct ComputePipeline {
 }
 
 impl ComputePipeline {
-    /// Makes a pipeline `name` of the entry point `entry` of `spirv`, a SPIR-V module slangc
-    /// compiled, through the device's pipeline cache if it has one. The module is trusted as
-    /// [`GraphicsDesc::spirv`] says, and to write only the bindless set's storage images. Fails
-    /// as [`Pipeline::graphics`] does.
+    /// Makes a pipeline `name` of the entry point `entry` of `spirv`.
+    ///
+    /// `spirv` is a SPIR-V module slangc compiled. The pipeline is made through the device's
+    /// pipeline cache if it has one. The module is trusted as [`GraphicsDesc::spirv`] says, and
+    /// also to write only the bindless set's storage images. Fails like [`Pipeline::graphics`].
     pub fn new(device: &Arc<Device>, name: &str, spirv: &[u8], entry: &CStr) -> Result<Self> {
         let module = shader_module(device, name, spirv)?;
         let stage = vk::PipelineShaderStageCreateInfo::default()
@@ -471,7 +493,7 @@ impl ComputePipeline {
             .layout(device.bindless().pipeline_layout())
             .push_next(&mut feedback_info);
         let raw_device = device.raw();
-        // SAFETY: as for a graphics pipeline's, but for the one entry point.
+        // SAFETY: as for a graphics pipeline's, except for the one entry point.
         let made = unsafe {
             let cache = device.raw_pipeline_cache();
             let made = raw_device.create_compute_pipelines(cache, &[info], None);
