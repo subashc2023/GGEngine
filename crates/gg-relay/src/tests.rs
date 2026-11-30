@@ -177,21 +177,22 @@ fn a_relay_refuses_tickets_it_didn_t_give_joiners_left_waiting_and_connections_p
     let error = take(at, &ticket).err().expect("refused");
     assert!(refusal(&error).contains("no joiner waits"), "{error}");
 
-    // With the host's one connection and two more held, the next connection is one past the most.
-    let held = [open(at).expect("open"), open(at).expect("open")];
+    // Only the host's connection is left once the relay has seen the takes' and the joiner's close.
+    // Before then, a connection opened here could itself be refused as full.
     let start = Instant::now();
-    loop {
-        // Repeats until the relay has seen the takes' and the joiner's connections close.
-        let error = take(at, &Ticket([1; 32])).err().expect("refused");
-        if refusal(&error).contains("full") {
-            break;
-        }
+    while relay.holds()[0] != 1 {
         assert!(
-            start.elapsed() < Duration::from_secs(4),
-            "never full: {error}"
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            relay.holds()
         );
         thread::sleep(Duration::from_millis(10));
     }
+    // With the host's one connection and two more held, the next connection is one past the most.
+    // The relay accepts connections in the order they come, so it takes both held ones first.
+    let held = [open(at).expect("open"), open(at).expect("open")];
+    let error = take(at, &Ticket([1; 32])).err().expect("refused");
+    assert!(refusal(&error).contains("full"), "{error}");
     drop((held, hosting));
     relay.stop();
 }
