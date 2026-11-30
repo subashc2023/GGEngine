@@ -36,6 +36,7 @@ mod contacts;
 #[cfg(feature = "dev")]
 mod debugger;
 mod entities;
+mod events;
 mod fields;
 mod finding;
 // Only this module may use unsafe code. It holds Luau's interrupt and debugger hooks, which mlua
@@ -85,12 +86,15 @@ const BUDGET: u32 = 1_000_000;
 ///
 /// - `removed`, for each component its script came to that has left an entity since, in the order
 ///   they left. The world keeps what left as it left, with its fields and its entity's place.
+/// - `heard`, for each event sent in the tick before to an entity with the component, in the
+///   order they were sent ([`World::send`]). `added` runs first if the script hasn't come to the
+///   entity before.
 /// - Then, for each entity with the component in query order: `added` if the script hasn't come to
 ///   it before, then `tick`.
 ///
-/// The world keeps which entities each script came to, and what left, as saved resources. So
-/// snapshots, rollback and lockstep joiners keep them, and a replay runs the hooks where the run
-/// did. The VM stays on the thread that made it, and that thread runs the passes.
+/// The world keeps which entities each script came to, what left, and the events sent, as saved
+/// resources. So snapshots, rollback and lockstep joiners keep them, and a replay runs the hooks
+/// where the run did. The VM stays on the thread that made it, and that thread runs the passes.
 ///
 /// In a development build, a saved file reloads between ticks. The reload goes through an edit
 /// that a recording keeps and a replay applies at the same point. Both peers of a lockstep session
@@ -486,6 +490,7 @@ struct Loaded {
     tick: Option<Function>,
     added: Option<Function>,
     removed: Option<Function>,
+    heard: Option<Function>,
     /// The component's table, which `gg.declare` returned: its fields' handles by name.
     table: Table,
     /// Its [`Chunk`]'s function, which a development build's debugger keeps instead.
@@ -529,6 +534,7 @@ struct Chunk {
     tick: Option<Function>,
     added: Option<Function>,
     removed: Option<Function>,
+    heard: Option<Function>,
     table: Table,
     function: Function,
 }

@@ -325,6 +325,8 @@ the details.
     does. Adding the component attaches the script. Its `added` and `removed` run as it comes to an
     entity and after the component leaves; the world keeps what they await, so rollback and
     joiners run them alike.
+  - Rust code and scripts send events to entities (`World::send`, `gg.send`). Scripts' `heard`
+    hears each in the tick after, so the order scripts run in doesn't change what they hear.
   - A game loads a folder of scripts, so a script added there loads as it's saved, without Rust.
   - Scripts reach Rust components through reflection, without hand-written bindings.
   - What scripts can use is in [docs/LUAU.md](docs/LUAU.md). Their rules are on

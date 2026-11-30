@@ -245,7 +245,7 @@ pub(super) fn argument(what: &str, expected: &str, got: &Lua_) -> mlua::Error {
 /// The entity that argument `what`, `value`, is, like [`target`] reads it.
 ///
 /// Fails with `script.bad_argument` for a value that isn't light userdata, and like `target` does.
-fn entity_arg(what: &str, value: Lua_) -> mlua::Result<Entity> {
+pub(super) fn entity_arg(what: &str, value: Lua_) -> mlua::Result<Entity> {
     match value {
         Lua_::LightUserData(data) => target(data),
         other => Err(argument(what, "an entity", &other)),

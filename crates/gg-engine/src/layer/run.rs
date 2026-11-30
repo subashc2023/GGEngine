@@ -239,6 +239,7 @@ impl Context {
             world.register_saved::<crate::heard::Acting>()?;
             world.register_saved::<crate::ecs::Gone>()?;
             world.register_saved::<crate::ecs::Started>()?;
+            world.register_saved::<crate::ecs::Events>()?;
             world.register_saved::<CellState>()
         });
         registered.expect("the engine's components describe themselves");

@@ -24,7 +24,7 @@ use super::fields::{
 };
 use super::{
     BUDGET, Chunk, Declaring, Field, Held, Host, Loaded, Loading, SHARED, Shared, action, contacts,
-    entities, finding, hooks, random, ui,
+    entities, events, finding, hooks, random, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -196,6 +196,7 @@ impl Host {
         gg.raw_set("set_param", lua.create_function(set_param)?)?;
         gg.raw_set("play_sound", lua.create_function(play_sound)?)?;
         contacts::install(&lua, &gg)?;
+        events::install(&lua, &gg)?;
         entities::register(&lua, &gg)?;
         finding::install(&lua, &gg)?;
         ui::install(&lua, &gg)?;
@@ -260,6 +261,7 @@ impl Host {
                 tick: chunk.tick,
                 added: chunk.added,
                 removed: chunk.removed,
+                heard: chunk.heard,
                 table: chunk.table,
                 #[cfg(not(feature = "dev"))]
                 chunk: chunk.function,
@@ -339,6 +341,7 @@ impl Host {
                     tick,
                     added,
                     removed,
+                    heard,
                     table,
                     failed,
                     ..
@@ -358,6 +361,35 @@ impl Host {
                         failing(shared, path, failed, entity, ran);
                     }
                 }
+                // The events sent the tick before, read by place: those sent now go to the next.
+                if let Some(heard) = heard {
+                    let mut at = 0;
+                    loop {
+                        let event = {
+                            let world = shared.world.borrow();
+                            let Some((entity, name, event)) = world.heard_event(at) else {
+                                break;
+                            };
+                            at += 1;
+                            if !world.has(entity, id) || entities::fresh(shared, entity, id) {
+                                continue;
+                            }
+                            let name = lua.create_string(name);
+                            let event =
+                                name.and_then(|name| Ok((name, events::table_of(lua, event)?)));
+                            (entity, event)
+                        };
+                        let (entity, event) = event;
+                        if !start(shared, path, added.as_ref(), failed, entity, id) {
+                            continue;
+                        }
+                        calling(shared);
+                        let ran = event.and_then(|(name, event)| {
+                            heard.call::<()>((handle(entity.to_bits()), name, event))
+                        });
+                        failing(shared, path, failed, entity, ran);
+                    }
+                }
                 shared.world.borrow().list_with(id, &mut list);
                 for &entity in &list {
                     // Skips an entity gone or stripped of the component since the list was made, or
@@ -366,15 +398,8 @@ impl Host {
                     {
                         continue;
                     }
-                    if shared.world.borrow_mut().start(entity, id)
-                        && let Some(added) = added
-                    {
-                        calling(shared);
-                        let ran = added.call::<()>(handle(entity.to_bits()));
-                        failing(shared, path, failed, entity, ran);
-                        if !shared.world.borrow().has(entity, id) {
-                            continue;
-                        }
+                    if !start(shared, path, added.as_ref(), failed, entity, id) {
+                        continue;
                     }
                     if let Some(tick) = tick {
                         calling(shared);
@@ -415,6 +440,7 @@ impl Host {
         loaded.tick = chunk.tick;
         loaded.added = chunk.added;
         loaded.removed = chunk.removed;
+        loaded.heard = chunk.heard;
         loaded.table = chunk.table;
         #[cfg(not(feature = "dev"))]
         {
@@ -540,7 +566,8 @@ impl Host {
             )),
             Err(error) => Err(bad(path, &error)),
         };
-        let (tick, added, removed) = (hook("tick")?, hook("added")?, hook("removed")?);
+        let (tick, added) = (hook("tick")?, hook("added")?);
+        let (removed, heard) = (hook("removed")?, hook("heard")?);
         settle(&self.lua, path, &env, &table)?;
         if changed {
             let held = self.shared.held.as_ref();
@@ -554,6 +581,7 @@ impl Host {
             tick,
             added,
             removed,
+            heard,
             table,
             function,
         })
@@ -600,6 +628,27 @@ impl Host {
         }
         self.resolved = Some((world.serial(), world.types_revision()));
     }
+}
+
+/// Starts `entity`'s component `id` for its script, running `added` if the script hasn't come to
+/// it before. Returns whether the entity still has the component.
+fn start(
+    shared: &Shared,
+    path: &str,
+    added: Option<&Function>,
+    failed: &mut bool,
+    entity: Entity,
+    id: ComponentId,
+) -> bool {
+    if shared.world.borrow_mut().start(entity, id)
+        && let Some(added) = added
+    {
+        calling(shared);
+        let ran = added.call::<()>(handle(entity.to_bits()));
+        failing(shared, path, failed, entity, ran);
+        return shared.world.borrow().has(entity, id);
+    }
+    true
 }
 
 /// Readies a call into a script for `entity`: a game's call gets its own budget.

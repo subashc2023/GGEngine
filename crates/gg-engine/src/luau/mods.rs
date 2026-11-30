@@ -498,11 +498,11 @@ mod tests {
             let held = host.shared.held.as_ref().expect("a mod's");
             (held.unprinted.get(), host.lua.used_memory())
         };
-        // A reference value. A Luau or mlua change may move it (object sizes, a VM's startup), a
-        // platform never.
+        // A reference value. A Luau or mlua change may move it (object sizes, a VM's startup), and
+        // so may a function added to `gg`, as its table grows; a platform never.
         assert_eq!(
             held(&mods).1,
-            509_288,
+            525_648,
             "the memory the mod's VM holds as it has loaded"
         );
         let counts = |cx: &Context| {

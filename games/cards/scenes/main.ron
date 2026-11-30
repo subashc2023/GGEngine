@@ -33,7 +33,6 @@
                 rng: (
                     state: 20260101,
                 ),
-                result: 0,
                 wins: 0,
                 losses: 0,
                 deck: [],

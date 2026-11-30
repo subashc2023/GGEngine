@@ -1,8 +1,8 @@
 //! cards, a game made with GGEngine: one turn-based card fight.
 //!
 //! Its start scene holds the fight. The UI is `ui/fight.ui`. Click a card to play it, and End Turn
-//! to let the enemy attack. Card effects are in `fight.rs`, and `scripts/effects.luau` logs each
-//! result.
+//! to let the enemy attack. Card effects are in `fight.rs`. As a fight ends, the game sends its
+//! entity `FightEnded`, which `scripts/effects.luau` hears and logs.
 //!
 //! The enemy shows what it will do next turn and varies it: an attack, a big hit or a guard. A
 //! Poison card poisons it. A hovered card you can pay for lifts, and the enemy's panel shakes when
@@ -23,6 +23,12 @@ use gg_engine::prelude::*;
 use gg_engine::{GameUi, UiEvent};
 
 use fight::{Card, Fight, HAND, Intent, Outcome};
+
+/// The event a fight's entity is sent as the fight ends, which the script logs.
+#[derive(Reflect)]
+struct FightEnded {
+    won: bool,
+}
 
 fn main() -> ExitCode {
     gg_engine::run(app())
@@ -177,8 +183,16 @@ impl Layer for Game {
             }
         }
         // Settled each tick, so a fight ended by an edit ends like one played out.
-        if let Some(fight) = world.query_mut::<&mut Fight>().next() {
-            fight.settle();
+        let ended = world.query_mut::<(Entity, &mut Fight)>().next();
+        if let Some((entity, fight)) = ended
+            && fight.settle()
+        {
+            let ended = FightEnded {
+                won: fight.outcome == Outcome::Won,
+            };
+            world
+                .send(entity, "FightEnded", &ended)
+                .expect("the fight's entity is alive");
         }
         self.scripts.run(world);
     }

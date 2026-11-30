@@ -61,7 +61,7 @@ impl std::fmt::Display for Intent {
     }
 }
 
-/// A kind of card. Its effect is `scripts/effects.luau`'s, indexed by its place here.
+/// A kind of card.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 pub(crate) enum Card {
     #[default]
@@ -146,8 +146,6 @@ pub(crate) struct Fight {
     pub(crate) turn: u32,
     /// The stream shuffles draw from. It makes a run the same from its seed.
     pub(crate) rng: Rng,
-    /// How the last fight ended, until the script logs it: 1 won, 2 lost, 0 none.
-    pub(crate) result: i32,
     pub(crate) wins: u32,
     pub(crate) losses: u32,
     pub(crate) deck: Vec<Card>,
@@ -261,23 +259,21 @@ impl Fight {
         }
     }
 
-    /// Ends the fight if either side is down.
+    /// Ends the fight if either side is down, and returns whether it ended now.
     ///
-    /// It records the outcome, and the result for the script to log. A new fight starts only with
-    /// [`start`](Self::start).
-    pub(crate) fn settle(&mut self) {
+    /// It records the outcome. A new fight starts only with [`start`](Self::start).
+    pub(crate) fn settle(&mut self) -> bool {
         if self.outcome != Outcome::Fighting {
-            return;
+            return false;
         }
         if self.enemy_hp <= 0 {
             self.wins += 1;
             self.outcome = Outcome::Won;
-            self.result = 1;
         } else if self.player_hp <= 0 {
             self.losses += 1;
             self.outcome = Outcome::Lost;
-            self.result = 2;
         }
+        self.outcome != Outcome::Fighting
     }
 }
 
@@ -398,10 +394,9 @@ mod tests {
     fn a_lost_fight_waits_for_a_new_one() {
         let mut fight = started();
         fight.player_hp = 0;
-        fight.settle();
-        assert_eq!((fight.losses, fight.result), (1, 2));
-        assert_eq!(fight.outcome, Outcome::Lost);
-        fight.settle();
+        assert!(fight.settle());
+        assert_eq!((fight.losses, fight.outcome), (1, Outcome::Lost));
+        assert!(!fight.settle(), "a lost fight ends once");
         assert_eq!(fight.losses, 1, "a lost fight counts once");
         assert!(!fight.play(0), "no card plays after the fight");
         let turn = fight.turn;
@@ -418,10 +413,7 @@ mod tests {
     fn a_won_fight_counts_a_win() {
         let mut fight = started();
         fight.enemy_hp = 0;
-        fight.settle();
-        assert_eq!(
-            (fight.wins, fight.result, fight.outcome),
-            (1, 1, Outcome::Won)
-        );
+        assert!(fight.settle());
+        assert_eq!((fight.wins, fight.outcome), (1, Outcome::Won));
     }
 }

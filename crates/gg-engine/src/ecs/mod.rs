@@ -15,6 +15,7 @@ mod authored;
 mod by_name;
 mod declared;
 mod diff;
+mod events;
 mod file;
 mod gone;
 mod hash;
@@ -47,6 +48,7 @@ pub(crate) use declared::{Declared, Kind, Slot};
 pub use diff::Difference;
 #[cfg(feature = "dev")]
 pub(crate) use diff::SceneEdit;
+pub(crate) use events::Events;
 pub(crate) use gone::{Gone, Started};
 pub use hash::{Digest, WorldHash};
 pub(crate) use hash::{bytes_digest, text_digest};
@@ -689,6 +691,7 @@ impl World {
     /// no ID drawn before is drawn again. The world becomes another (see
     /// [`serial`](Self::serial)) and refuses what undoes an earlier operation. So clear any
     /// [`Log`] of it too. Scripts' `removed` doesn't run for what went, as for a scene changed.
+    /// Events sent go too.
     pub fn clear(&mut self) {
         let _zone = gg_core::zone!();
         let mut emptied = self.emptied();
@@ -696,6 +699,7 @@ impl World {
         *self = emptied;
         self.forget_all_marks();
         self.forget_hooked();
+        self.forget_events();
     }
 
     /// Like [`clear`](Self::clear), but keeps the entities.

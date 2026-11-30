@@ -49,9 +49,9 @@ Lifecycle, in order:
    - `gg.component` finds only types already registered. So a game registers its Rust component
      types before it loads a script that names them, else `script.bad`.
    - The chunk runs again where its changes are already made. So these fail in it with
-     `script.loading`, refusing the script: `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`,
-     `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.ui`'s calls, `math.random` and
-     field writes.
+     `script.loading`, refusing the script: `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`,
+     `gg.remove`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.ui`'s calls,
+     `math.random` and field writes.
    - Once the chunk has run, every table it keeps is frozen, globals included.
    - A chunk that keeps a coroutine or a buffer is refused (`script.state`).
    - Keep state in components' fields.
@@ -63,12 +63,14 @@ Lifecycle, in order:
    | `tick(entity, dt)` | Once per entity with the component each tick. `dt` is the fixed step, 1/64 s. |
    | `added(entity)` | Once per entity, as the script first comes to it, just before that entity's first `tick`. |
    | `removed(entity, last)` | Once per entity the script came to, after the component leaves it, at the script's next pass. |
+   | `heard(entity, name, event)` | Once per event sent to an entity with the component, in the tick after the send ([Events](#events)). |
 
    - A script's pass runs each tick, before physics; the layer's tick chooses where. Scripts run in
      their components' name order.
    - A pass runs `removed` first, for each component that left since the last pass, in the order
-     they left. Then it comes to each entity with the component, ordered as a query lists them:
-     `added` if it hasn't before, then `tick`.
+     they left. Then `heard`, for each event in the order sent, with `added` first if the script
+     hasn't come to its entity. Then it comes to each entity with the component, ordered as a query
+     lists them: `added` if it hasn't before, then `tick`.
    - Each pass runs over the entities listed as it starts. It skips any entity despawned or without
      the component by its turn.
    - An entity a script spawns or gives a component gets that component's `added` and `tick` from
@@ -126,7 +128,7 @@ entity by its `Name` (`gg.find`).
 | Call | Returns | Does |
 | :- | :- | :- |
 | `gg.component(name)` | table | Returns a read-only table of type `name`'s field handles, by field name (`Shard.angle`). A tuple struct's fields are named `0`, `1` and so on (`Tint["0"]`). Fields of kinds scripts can't reach are nil. Call it once, in the chunk. An unknown name fails without a code, naming the types. In a mod, a type the mod may neither read nor write fails with `mod.ungranted`. |
-| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type: each entity with one gets this component, at its defaults, before the tick. Returns the table of its handles (`Spin`), which the script assigns its hooks to. `script.bad` for a default of another kind, a field named `tick`, `added` or `removed`, a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
+| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type: each entity with one gets this component, at its defaults, before the tick. Returns the table of its handles (`Spin`), which the script assigns its hooks to. `script.bad` for a default of another kind, a field named `tick`, `added`, `removed` or `heard`, a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
 | `gg.entity` | | Not a function: the entity-valued "none". Use it as a field's default, or as a cast's `exclude` for none. `gg.alive` says it's dead. `gg.despawn` refuses it (`ecs.no_entity`). |
 
 `entity[handle]` reads that field of that entity, and `entity[handle] = value` writes it. A write
@@ -198,6 +200,34 @@ local function nearest(from)
         if d < best then found, best = enemy, d end
     end
     return found
+end
+```
+
+## Events
+
+An event is a name and values sent to an entity. In the next tick, each script whose component the
+entity has then hears it with its `heard` hook. Rust code sends one with `World::send`.
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.send(entity, name, event?)` | | Sends `entity` the event `name`. `event` is a table of fields: booleans, numbers, vectors, strings and entities. Another kind is `script.bad_argument`, and a despawned entity is `ecs.no_entity`. |
+
+- Each event is heard once, in the tick after it's sent, in the order sent. That holds for
+  scripts' sends and Rust's alike, so the order scripts run in doesn't change what they hear. One
+  sent between ticks is heard in the next tick.
+- An entity despawned, or without the component by the script's pass, doesn't hear it.
+- In `heard(entity, name, event)`, `event` is a new table each call. A Rust event's struct fields
+  are its keys. Numbers are numbers, vectors and quaternions vectors, an option its value or nil,
+  a list an array, and an enum's variant its name. Rust's `World::send` of a value that isn't a
+  struct puts it under `value`.
+- The world keeps the events sent, so snapshots, rollback and lockstep joiners keep them.
+
+```lua
+-- Rust sent it: world.send(fight, "FightEnded", &FightEnded { won: true })
+function Effects.heard(entity, name, event)
+    if name == "FightEnded" then
+        print(if event.won then "Fight won" else "Fight lost")
+    end
 end
 ```
 
@@ -492,6 +522,7 @@ What a mod's scripts need:
 | `gg.add`, `gg.remove` of `T` | `write:T` |
 | `gg.spawn` | `write` of some type, and of each type it gives; with no components, under a `parent`, or of a `prefab`, `write` of the whole world |
 | `gg.despawn` | `write` of the whole world |
+| `gg.send` | `write` of the whole world, because the game's scripts hear it |
 | `gg.cast_ray`, `gg.cast_sphere`, `gg.cast_box`, `gg.cast_capsule`, `gg.find_path`, `gg.contacts`, `gg.contact_events` | `read` of the whole world |
 | `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
 | `gg.find` | `read:Name` |
@@ -527,7 +558,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.renamed` | a reload declares another component name |
 | `script.unknown` | a reload of a path no layer loaded, nor a folder holding it |
 | `script.loading` | in a chunk, a call that changes the world (field writes included), plays a sound, sets or hears a UI, reads an action or draws a random number |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.play_sound`, `gg.ui`'s or `gg.action`'s calls; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.play_sound`, `gg.ui`'s or `gg.action`'s calls; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn` |
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |

@@ -13,6 +13,7 @@ use super::*;
 use crate::Component;
 use crate::dirs::tests::Scratch;
 use crate::edits::{Done, Edit};
+use crate::reflect::Reflect;
 
 /// A Rust component that scripts reach, with a field of each kind they do.
 #[derive(Clone, Component)]
@@ -1549,8 +1550,10 @@ end
 return Life
 "#;
 
-/// Runs `between`, as a layer's code would, then `host`'s scripts.
+/// Begins a tick, as the layer stack does, then runs `between`, as a layer's code would, then
+/// `host`'s scripts.
 fn tick_with(cx: &mut Context, host: &mut Scripts, between: impl FnOnce(&mut World)) {
+    cx.world_mut().hear(&mut Vec::new());
     between(cx.world_mut());
     host.run(cx.world_mut());
 }
@@ -1703,7 +1706,165 @@ fn a_hook_that_isn_t_a_function_or_a_field_named_as_one_is_refused() {
             "hook-field",
             "return gg.declare(\"Hooked\", { removed = 1 })",
         ),
+        ("hook-heard", "return gg.declare(\"Hooked\", { heard = 1 })"),
     ] {
         assert_eq!(refused(name, text).code(), "script.bad", "{name}");
     }
+}
+
+/// Counts on the tally what it hears: `Paid` adds up its `amount` and keeps its `at` and `flag`.
+/// `Echo` sends `Paid` to its `back`. `told` is 10 from `added`, plus one for each `Paid` heard.
+const EAR: &str = r#"
+local Tally = gg.component("Tally")
+local Ear = gg.declare("Ear", { told = 0 })
+
+local function tally()
+    return gg.each("Tally")[1]
+end
+
+function Ear.added(entity)
+    local tally = tally()
+    tally[Tally.starts] = tally[Tally.starts] + 1
+    entity[Ear.told] = 10
+end
+
+function Ear.heard(entity, name, event)
+    if name == "Paid" then
+        local tally = tally()
+        tally[Tally.ends] = tally[Tally.ends] + 1
+        tally[Tally.worth] = tally[Tally.worth] + event.amount
+        tally[Tally.at] = event.at
+        tally[Tally.alive] = event.flag
+        entity[Ear.told] = entity[Ear.told] + 1
+    elseif name == "Echo" then
+        gg.send(event.back, "Paid", { amount = 100, at = vector.create(1, 2, 3), flag = false })
+    end
+end
+
+return Ear
+"#;
+
+#[derive(Reflect)]
+struct Paid {
+    amount: f64,
+    at: Vec3,
+    flag: bool,
+}
+
+#[derive(Reflect)]
+struct Echo {
+    back: Entity,
+}
+
+fn told(world: &World, entity: Entity) -> Value {
+    world.get_field(entity, "Ear", "told").expect("an ear")
+}
+
+#[test]
+fn an_event_sent_to_an_entity_is_heard_once_by_its_scripts_in_the_next_tick() {
+    let dir = Scratch::new("luau-events");
+    let scripts = [("scripts/tally.luau", TALLY), ("scripts/ear.luau", EAR)];
+    let (mut cx, mut host) = loaded(&dir, &scripts);
+    let world = cx.world_mut();
+    let ledger = world.spawn(());
+    world.add_default(ledger, "Tally").expect("added");
+    let ear = world.spawn(());
+    world.add_default(ear, "Ear").expect("added");
+    let deaf = world.spawn(());
+    tick_with(&mut cx, &mut host, |_| {});
+    assert_eq!(tallied(cx.world()), [1.0, 0.0, 0.0]);
+
+    let paid = Paid {
+        amount: 5.0,
+        at: Vec3::new(4.0, 5.0, 6.0),
+        flag: true,
+    };
+    tick_with(&mut cx, &mut host, |world| {
+        world.send(ear, "Paid", &paid).expect("alive");
+        world.send(deaf, "Paid", &paid).expect("alive");
+    });
+    assert_eq!(tallied(cx.world()), [1.0, 0.0, 0.0], "not in the tick sent");
+    tick_with(&mut cx, &mut host, |_| {});
+    let world = cx.world();
+    assert_eq!(tallied(world), [1.0, 1.0, 5.0], "once, by the ear only");
+    let at = world.get_field(ledger, "Tally", "at").expect("a tally");
+    assert_eq!(at, Value::Vec3(Vec3::new(4.0, 5.0, 6.0)));
+    assert_eq!(told(world, ear), Value::F64(11.0));
+    tick_with(&mut cx, &mut host, |_| {});
+    assert_eq!(tallied(cx.world()), [1.0, 1.0, 5.0], "heard in one tick");
+
+    // A script's send is heard in the tick after it too.
+    tick_with(&mut cx, &mut host, |world| {
+        world.send(ear, "Echo", &Echo { back: ear }).expect("alive");
+    });
+    tick_with(&mut cx, &mut host, |_| {});
+    assert_eq!(tallied(cx.world()), [1.0, 1.0, 5.0]);
+    tick_with(&mut cx, &mut host, |_| {});
+    let world = cx.world();
+    assert_eq!(tallied(world), [1.0, 2.0, 105.0]);
+    let alive = world.get_field(ledger, "Tally", "alive").expect("a tally");
+    assert_eq!(alive, Value::Bool(false));
+
+    // Sent between ticks to an entity its script hasn't come to: `added` runs first.
+    let world = cx.world_mut();
+    let new = world.spawn(());
+    world.add_default(new, "Ear").expect("added");
+    world.send(new, "Paid", &paid).expect("alive");
+    tick_with(&mut cx, &mut host, |_| {});
+    assert_eq!(told(cx.world(), new), Value::F64(11.0), "added, then heard");
+    assert_eq!(tallied(cx.world()), [2.0, 3.0, 110.0]);
+
+    // Sent to an entity that loses the component, or is despawned, before the pass: unheard.
+    tick_with(&mut cx, &mut host, |world| {
+        world.send(new, "Paid", &paid).expect("alive");
+        world.send(ear, "Paid", &paid).expect("alive");
+    });
+    tick_with(&mut cx, &mut host, |world| {
+        world.remove_named(new, "Ear").expect("had it");
+        world.despawn(ear).expect("alive");
+    });
+    assert_eq!(tallied(cx.world()), [2.0, 3.0, 110.0]);
+    let error = cx.world_mut().send(ear, "Paid", &paid).expect_err("dead");
+    assert_eq!(error.code(), "ecs.no_entity");
+}
+
+#[test]
+fn events_waiting_to_be_heard_are_kept_by_copies_and_saves() {
+    let dir = Scratch::new("luau-events-saved");
+    let scripts = [("scripts/tally.luau", TALLY), ("scripts/ear.luau", EAR)];
+    let (mut cx, mut host) = loaded(&dir, &scripts);
+    let world = cx.world_mut();
+    world
+        .register_saved::<crate::ecs::Events>()
+        .expect("registered");
+    let ledger = world.spawn(());
+    world.add_default(ledger, "Tally").expect("added");
+    let ear = world.spawn(());
+    world.add_default(ear, "Ear").expect("added");
+    tick_with(&mut cx, &mut host, |world| {
+        let paid = Paid {
+            amount: 7.0,
+            at: Vec3::new(1.0, 1.0, 1.0),
+            flag: false,
+        };
+        world.send(ear, "Paid", &paid).expect("alive");
+    });
+    let mut text = String::new();
+    cx.world().save_whole(&mut text).expect("saved");
+    let mut copy = cx.world().clone();
+    let mut loaded = cx.world().clone();
+    loaded
+        .load_whole(text.lines().enumerate(), true)
+        .expect("loads");
+    for world in [cx.world_mut(), &mut copy, &mut loaded] {
+        world.hear(&mut Vec::new());
+        host.run(world);
+        assert_eq!(tallied(world), [1.0, 1.0, 7.0], "heard once");
+    }
+}
+
+#[test]
+fn a_chunk_that_sends_an_event_is_refused() {
+    let text = "gg.send(gg.entity, \"Paid\")\nreturn gg.declare(\"Sender\", {})";
+    assert_eq!(refused("send-chunk", text).code(), "script.loading");
 }
