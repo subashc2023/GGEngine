@@ -2105,3 +2105,54 @@ fn a_module_a_saved_script_requires_loads_with_it() {
     host.run(cx.world_mut());
     assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 106);
 }
+
+/// A restored run loads a script whose module's file fails as its snapshot held them, warning
+/// why. Its watch then reads the files, so a fixed module reloads the script.
+#[cfg(feature = "dev")]
+#[test]
+fn a_restore_loads_a_script_that_fails_as_its_snapshot_held_it() {
+    let dir = Scratch::new("luau-module-restore");
+    fs::create_dir_all(dir.0.join("scripts/lib")).expect("a directory");
+    let scripts = dir.0.join("scripts");
+    fs::write(scripts.join("tuning.luau"), tuning(3)).expect("written");
+    fs::write(scripts.join("lib/add.luau"), ADD).expect("written");
+    let (cx, _host) = loaded(&dir, &[("scripts/tuned.luau", TUNED)]);
+    let applied = cx.hosts.applied();
+    fs::write(scripts.join("tuning.luau"), "error(\"broken\")\n").expect("written");
+
+    // Without a snapshot's texts, the load fails.
+    let (mut cx, _) = loaded(&dir, &[]);
+    let failed = Scripts::new()
+        .expect("Luau starts")
+        .load(&mut cx, scripts.join("tuned.luau"));
+    assert_eq!(failed.map_err(|error| error.code()), Err("script.bad"));
+
+    let (mut cx, _) = loaded(&dir, &[]);
+    let logged = crate::testing::logged();
+    cx.hosts.keep(&applied);
+    let mut host = Scripts::new().expect("Luau starts");
+    host.load(&mut cx, scripts.join("tuned.luau"))
+        .expect("loaded as the snapshot held it");
+    cx.hosts.keep(&[]);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.iter().any(|code| code == "script.bad"), "{codes:?}");
+    let mover = cx.world_mut().spawn(Mover::new());
+    cx.world_mut().add_default(mover, "Tuned").expect("added");
+    host.run(cx.world_mut());
+    assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 3);
+
+    let mut stack = crate::layer::Stack::default();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    look(&mut cx, &mut stack);
+    host.run(cx.world_mut());
+    assert_eq!(
+        cx.world().get::<Mover>(mover).expect("a mover").steps,
+        6,
+        "the broken file refused"
+    );
+    fs::write(scripts.join("tuning.luau"), tuning(100)).expect("written");
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    look(&mut cx, &mut stack);
+    host.run(cx.world_mut());
+    assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 106);
+}

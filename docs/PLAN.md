@@ -71,7 +71,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **A game grown from files alone**: a survival game grown by five requests under `gg run` with no
   Rust edit; `gg wait` lists UIs and sounds added, sounds reloaded and actions bound (2026-12-01)
 - **Script modules**: scripts share code through `require`, and a module's save reloads the
-  scripts that require it (2026-12-01)
+  scripts that require it; a restart loads a script whose file fails as its snapshot held it
+  (2026-12-01)
 
 ## Open
 

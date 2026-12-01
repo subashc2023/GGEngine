@@ -39,12 +39,14 @@ struct File {
 
 impl Files {
     /// Watches the script at `path`, named `name`, whose text is `text`.
-    pub(crate) fn watch(&mut self, name: String, path: &Path, text: String) {
+    ///
+    /// A text a restore's snapshot `held` in place of the file's has the next look read the file.
+    pub(crate) fn watch(&mut self, name: String, path: &Path, text: String, held: bool) {
         self.files.retain(|file| file.name != name);
         self.files.push(File {
             name,
             path: path.to_owned(),
-            stamp: stamp(path),
+            stamp: if held { None } else { stamp(path) },
             text,
             missing: false,
         });

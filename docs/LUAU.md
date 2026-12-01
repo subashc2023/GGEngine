@@ -104,6 +104,10 @@ Lifecycle, in order:
      - a dropped field goes;
      - a field whose kind changed takes its default and warns `script.field_reset`.
    - A failed reload leaves the script as it was.
+   - A restart from a snapshot loads each script from its file. If the file, or a module it
+     requires, fails, the script and its modules load as the snapshot held them, with a warning
+     of the failure's code. The game then reads the files again, so a fixed file reloads as it
+     would on save.
    - A script added to a loaded folder loads the same way, between ticks. One that fails loads at
      its next save. A script taken out runs on until the game starts again.
    - So a changed default reaches only components made after the reload. A number to tune as the

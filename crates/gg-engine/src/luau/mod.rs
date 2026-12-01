@@ -4,7 +4,7 @@
 //! ([`Scripts`]). Mods are scripts a player installs ([`Mods`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 #[cfg(feature = "dev")]
 use std::ffi::c_int;
 use std::path::Path;
@@ -118,6 +118,11 @@ const BUDGET: u32 = 1_000_000;
 /// - Each VM runs a module once until its text, or a module it requires, changes. The chunk is
 ///   refused like a script's, and what it returns freezes as the chunk's globals do.
 /// - A lockstep joiner, or a restart in place, takes the modules before the scripts.
+///
+/// A restored run, such as a restart, loads its scripts and modules from their files. If a file's
+/// text fails, or a module it requires fails, the script and its modules load as the snapshot
+/// held them, warning with the failure's code. A development build then offers each file whose text
+/// differs, as a save. So a fixed file reloads, and a broken one warns again and is refused.
 ///
 /// A script keeps state in its components, because no snapshot, reload or joining peer keeps a
 /// chunk's locals. Once the chunk has run, every table it keeps is frozen, globals included.
@@ -287,6 +292,9 @@ pub(crate) struct Hosts {
     hosts: Vec<Weak<RefCell<Host>>>,
     /// The modules' texts, which every host here shares.
     store: modules::Store,
+    /// As a run restores, its snapshot's scripts and modules (path, text), for a file whose text
+    /// fails to load. Empty otherwise.
+    kept: BTreeMap<String, String>,
     #[cfg(feature = "dev")]
     debugger: Option<Arc<Debugger>>,
 }
@@ -624,25 +632,61 @@ impl Scripts {
 
     /// Loads the file at `path` as [`load`](Self::load) does, or as a module if it's in a folder
     /// (`folder`) and declares no component. Returns `None` for a module.
+    ///
+    /// As a run restores, a file that fails loads again from its snapshot's texts ([`Scripts`]).
     fn load_any(&mut self, cx: &mut Context, path: &Path, folder: bool) -> Result<Option<String>> {
         let name = crate::assets::name_of(cx.root.as_deref(), path).to_string();
-        let text = read(cx, path).map_err(|error| {
-            Error::new(
-                "script.unreadable",
-                format!("can't read {}: {error}", path.display()),
-            )
-        })?;
         cx.hosts.add(&self.host);
-        preload(cx, &name, path, &text)?;
+        let failed = match self.load_from(cx, &name, path, folder, false) {
+            Ok(loaded) => return Ok(loaded),
+            Err(failed) => failed,
+        };
+        if cx.hosts.kept.is_empty() {
+            return Err(failed);
+        }
+        let Ok(loaded) = self.load_from(cx, &name, path, folder, true) else {
+            return Err(failed);
+        };
+        warn!(
+            code = failed.code(),
+            script = name,
+            "{failed:#}; the script and its modules load as the snapshot held them"
+        );
+        Ok(loaded)
+    }
+
+    /// Loads the file at `path`, named `name`, as [`load_any`](Self::load_any) does: from its
+    /// file, or from the restore's snapshot (`kept`) where it holds the file or a module.
+    fn load_from(
+        &mut self,
+        cx: &mut Context,
+        name: &str,
+        path: &Path,
+        folder: bool,
+        kept: bool,
+    ) -> Result<Option<String>> {
+        let held = kept.then(|| cx.hosts.kept.get(name).cloned()).flatten();
+        let text = match held.clone() {
+            Some(text) => text,
+            None => read(cx, path).map_err(|error| {
+                Error::new(
+                    "script.unreadable",
+                    format!("can't read {}: {error}", path.display()),
+                )
+            })?,
+        };
+        preload(cx, name, path, &text, kept)?;
         let mut host = self.host.borrow_mut();
         let loaded = match folder {
-            true => host.load_any(cx.world_mut(), &name, text.clone())?,
-            false => Some(host.load(cx.world_mut(), &name, text.clone())?),
+            true => host.load_any(cx.world_mut(), name, text.clone())?,
+            false => Some(host.load(cx.world_mut(), name, text.clone())?),
         };
         drop(host);
         #[cfg(feature = "dev")]
         if !cx.reads_package() {
-            cx.dev.scripts.watch(name, path, text);
+            cx.dev
+                .scripts
+                .watch(name.to_owned(), path, text, held.is_some());
         }
         Ok(loaded)
     }
@@ -861,6 +905,12 @@ impl Hosts {
         Ok(())
     }
 
+    /// Keeps a restore's snapshot's scripts and modules (path, text) while its layers load, for a
+    /// file whose text fails ([`Scripts`]). Empty `applied` ends it.
+    pub(crate) fn keep(&mut self, applied: &[(String, String)]) {
+        self.kept = applied.iter().cloned().collect();
+    }
+
     /// Has the types the scripts declare in a restored or brought-back `world` hold their fields as
     /// the scripts declare them now ([`Scripts`]).
     pub(crate) fn migrate(&self, world: &mut World) {
@@ -911,24 +961,31 @@ fn read(cx: &Context, path: &Path) -> io::Result<String> {
 /// A path that doesn't [`resolve`](modules::resolve) is left for `require` to refuse.
 ///
 /// Fails with `script.no_module` if a module can't be read.
-fn preload(cx: &mut Context, name: &str, path: &Path, text: &str) -> Result<()> {
+fn preload(cx: &mut Context, name: &str, path: &Path, text: &str, kept: bool) -> Result<()> {
     for (spec, module) in modules::required(name, text) {
-        if cx.hosts.store.borrow().contains_key(&module) {
+        let held = kept.then(|| cx.hosts.kept.get(&module).cloned()).flatten();
+        let stored = cx.hosts.store.borrow().get(&module).cloned();
+        if stored.is_some() && (held.is_none() || held == stored) {
             continue;
         }
         let at = modules::path_of(path, &spec);
-        let text = read(cx, &at).map_err(|error| {
-            let what = format!(
-                "{name} requires `{spec}`, but {} can't be read: {error}",
-                at.display()
-            );
-            Error::new("script.no_module", what)
-        })?;
+        #[cfg(feature = "dev")]
+        let from_kept = held.is_some();
+        let text = match held {
+            Some(text) => text,
+            None => read(cx, &at).map_err(|error| {
+                let what = format!(
+                    "{name} requires `{spec}`, but {} can't be read: {error}",
+                    at.display()
+                );
+                Error::new("script.no_module", what)
+            })?,
+        };
         (cx.hosts.store.borrow_mut()).insert(module.clone(), text.clone());
-        preload(cx, &module, &at, &text)?;
+        preload(cx, &module, &at, &text, kept)?;
         #[cfg(feature = "dev")]
         if !cx.reads_package() {
-            cx.dev.scripts.watch(module, &at, text);
+            cx.dev.scripts.watch(module, &at, text, from_kept);
         }
     }
     Ok(())

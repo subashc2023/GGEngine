@@ -774,7 +774,11 @@ impl Stack {
     ) -> Result<(u64, bool)> {
         let _zone = gg_core::zone!();
         self.tell_session(cx);
-        self.load(cx)?;
+        // A script whose file fails loads as the snapshot held it.
+        cx.hosts.keep(&snapshot.scripts);
+        let loaded = self.load(cx);
+        cx.hosts.keep(&[]);
+        loaded?;
         cx.attached = true;
         // A joiner's textures go by its host's names, and its scripts and mods are its host's.
         // Its snapshot keeps them so, whatever its own files hold. So a restart in place, which
