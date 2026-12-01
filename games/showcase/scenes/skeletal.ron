@@ -4,6 +4,7 @@
             AnimationPlayer: ([
                 (
                     clip: "Walk",
+                    delay: 0.0,
                     time: 0.0,
                     speed: 1.0,
                     playback: Loop,
@@ -13,6 +14,7 @@
                 ),
                 (
                     clip: "Run",
+                    delay: 0.0,
                     time: 0.0,
                     speed: 0.611511,
                     playback: Loop,
@@ -33,6 +35,7 @@
             AnimationPlayer: ([
                 (
                     clip: "Survey",
+                    delay: 0.0,
                     time: 0.0,
                     speed: 1.0,
                     playback: Loop,
@@ -131,6 +134,7 @@
             AnimationPlayer: ([
                 (
                     clip: "Survey",
+                    delay: 0.0,
                     time: 0.0,
                     speed: 1.0,
                     playback: Loop,
@@ -157,6 +161,7 @@
             AnimationPlayer: ([
                 (
                     clip: "Run",
+                    delay: 0.0,
                     time: 0.0,
                     speed: 1.0,
                     playback: Loop,
@@ -267,6 +272,7 @@
             AnimationPlayer: ([
                 (
                     clip: "Walk",
+                    delay: 0.0,
                     time: 0.0,
                     speed: 1.0,
                     playback: Loop,

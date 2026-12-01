@@ -15,7 +15,7 @@ use crate::{Component, Entity, Reflect, Tick, World};
 /// Fields of its entity's components, each eased from one value to another by a [`Tween`].
 ///
 /// [`step_animation`](super::step_animation) steps them in list order. Each tween sets its field
-/// as its elapsed time says, unless the field already holds that value. So a tween at rest leaves
+/// as its time says, unless the field already holds that value. So a tween at rest leaves
 /// the component's rows unmarked. A tween played once leaves the list at its end, with its field
 /// at its end.
 ///
@@ -55,12 +55,12 @@ pub struct Tween {
     /// Plays once (leaving the list at its end), loops, or goes back and forth.
     pub playback: Playback,
     /// Seconds still to wait before it starts. Each tick takes from it until 0, and the field is
-    /// left as it is meanwhile. The tick that ends the wait gives `elapsed` what it has left over.
+    /// left as it is meanwhile. The tick that ends the wait gives `time` what it has left over.
     #[reflect(min = 0.0)]
     pub delay: f32,
     /// Seconds played since the delay. Each tick advances it, and looping wraps it within a round.
     #[reflect(min = 0.0)]
-    pub elapsed: f32,
+    pub time: f32,
 }
 
 impl Tween {
@@ -85,12 +85,12 @@ impl Tween {
             ease: Ease::InOut,
             playback: Playback::Once,
             delay: 0.0,
-            elapsed: 0.0,
+            time: 0.0,
         }
     }
 
-    /// How far along the tween is at its elapsed time, from 0 to 1 by its playback, and whether it
-    /// has ended. It wraps its elapsed time within a round as it loops. Only a tween played once
+    /// How far along the tween is at its time, from 0 to 1 by its playback, and whether it
+    /// has ended. It wraps its time within a round as it loops. Only a tween played once
     /// ends.
     fn progress(&mut self) -> (f32, bool) {
         let duration = self.duration;
@@ -99,41 +99,33 @@ impl Tween {
             return (1.0, once);
         }
         match self.playback {
-            Playback::Once if self.elapsed >= duration => (1.0, true),
-            Playback::Once => (self.elapsed / duration, false),
+            Playback::Once if self.time >= duration => (1.0, true),
+            Playback::Once => (self.time / duration, false),
             Playback::Loop => {
-                if self.elapsed >= duration {
-                    self.elapsed %= duration;
+                if self.time >= duration {
+                    self.time %= duration;
                 }
-                (self.elapsed / duration, false)
+                (self.time / duration, false)
             }
             Playback::PingPong => {
                 let round = 2.0 * duration;
-                if self.elapsed >= round {
-                    self.elapsed %= round;
+                if self.time >= round {
+                    self.time %= round;
                 }
-                let at = self.elapsed / duration;
+                let at = self.time / duration;
                 (if at > 1.0 { 2.0 - at } else { at }, false)
             }
         }
     }
 
-    /// Takes `dt` seconds from its delay, then advances its elapsed time by the rest, and sets
-    /// `entity`'s field. Returns whether it has ended.
-    ///
-    /// `-delay` is the tick's time past the wait, exactly, because negating a float doesn't
-    /// round.
+    /// Takes `dt` seconds from its delay, then advances its time by the rest, and sets `entity`'s
+    /// field. Returns whether it has ended.
     fn step(&mut self, world: &mut World, entity: Entity, dt: f32) -> Result<bool> {
+        let past = super::waited(&mut self.delay, dt);
         if self.delay > 0.0 {
-            self.delay -= dt;
-            if self.delay > 0.0 {
-                return Ok(false);
-            }
-            self.elapsed -= self.delay;
-            self.delay = 0.0;
-        } else {
-            self.elapsed += dt;
+            return Ok(false);
         }
+        self.time += past;
         let (at, ended) = self.progress();
         let target = Target::find(world, &self.component, &self.field)?;
         let eased = self.curve.eased(self.ease, at);
@@ -673,11 +665,7 @@ mod tests {
         run(&mut world, 64 * 10);
         let tweens = &world.get::<Tweens>(entity).expect("tweens").0;
         assert_eq!(tweens.len(), 2, "the rotation's ended");
-        assert!(
-            tweens
-                .iter()
-                .all(|tween| (0.0..1.0).contains(&tween.elapsed))
-        );
+        assert!(tweens.iter().all(|tween| (0.0..1.0).contains(&tween.time)));
         assert_eq!(
             transform(&world, entity).rotation,
             turn,

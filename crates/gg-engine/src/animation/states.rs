@@ -545,6 +545,7 @@ impl AnimationStates {
                     let fade = entered.unwrap_or(0.0);
                     let play = Play {
                         clip: String::new(),
+                        delay: 0.0,
                         time,
                         speed,
                         playback: state.playback,
@@ -1336,6 +1337,6 @@ mod tests {
             .collect();
         assert_eq!(states, ["Idle"; 4], "each stands again");
         let content = world.hash().content;
-        assert_eq!(content, 0x3c46_1f43_cf88_a7f5, "{content:#018x}");
+        assert_eq!(content, 0x0e66_869f_ef2a_7322, "{content:#018x}");
     }
 }

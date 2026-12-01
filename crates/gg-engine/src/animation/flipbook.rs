@@ -34,8 +34,13 @@ pub struct Flipbook {
     pub rate: f32,
     /// Plays once and stays on the last cell, loops, or goes back and forth.
     pub playback: Playback,
+    /// Seconds still to wait on the first cell before it plays. Each tick takes from it until 0,
+    /// and the tick that ends the wait plays what it has left over.
+    #[reflect(min = 0.0)]
+    pub delay: f32,
     /// Seconds played. Each tick advances it. Looping wraps it within a round, and playing once
-    /// stops it at the end. A negative time waits that long on the first cell.
+    /// stops it at the end.
+    #[reflect(min = 0.0)]
     pub time: f32,
 }
 
@@ -48,6 +53,7 @@ impl Default for Flipbook {
             frames: 1,
             rate: 12.0,
             playback: Playback::Once,
+            delay: 0.0,
             time: 0.0,
         }
     }
@@ -95,12 +101,14 @@ impl Flipbook {
         ]
     }
 
-    /// Advances [`time`](Self::time) by `dt` seconds.
+    /// Takes `dt` seconds from its [`delay`](Self::delay), then advances its
+    /// [`time`](Self::time) by the rest.
     fn advance(&mut self, dt: f32) {
+        let played = super::waited(&mut self.delay, dt);
         if !self.rate.is_finite() || self.rate <= 0.0 {
             return;
         }
-        self.time += dt;
+        self.time += played;
         let frames = self.frames.max(1) as f32;
         match self.playback {
             Playback::Once => {
@@ -196,9 +204,9 @@ mod tests {
     }
 
     /// A loop's time stays within a round, so a long run plays like its start. Played once, the
-    /// time stays at its end. A negative time shows the first cell until its time comes.
+    /// time stays at its end. A delay shows the first cell until it ends.
     #[test]
-    fn a_flipbook_s_time_stays_within_its_round_and_waits_while_negative() {
+    fn a_flipbook_s_time_stays_within_its_round_and_waits_out_its_delay() {
         let looped = Flipbook {
             columns: 8,
             frames: 8,
@@ -223,7 +231,7 @@ mod tests {
         }
         assert_eq!(time(&world), 1.0);
         let waiting = Flipbook {
-            time: -0.5,
+            delay: 0.5,
             first: 3,
             ..looped
         };

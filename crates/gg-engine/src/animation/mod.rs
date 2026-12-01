@@ -57,6 +57,23 @@ pub fn step_animation(world: &mut World) {
     player::step(world);
 }
 
+/// Takes `dt` seconds from `delay`, and returns those of `dt` past it: all of `dt` without a delay,
+/// and 0 while the delay lasts.
+///
+/// `-delay` is the time past the wait, exactly, because negating a float doesn't round.
+fn waited(delay: &mut f32, dt: f32) -> f32 {
+    if *delay <= 0.0 {
+        return dt;
+    }
+    *delay -= dt;
+    if *delay > 0.0 {
+        return 0.0;
+    }
+    let past = -*delay;
+    *delay = 0.0;
+    past
+}
+
 #[cfg(test)]
 mod tests {
     use gg_core::math::{Quat, Vec3};
@@ -94,7 +111,8 @@ mod tests {
                     frames: 5 + j as u32,
                     rate: 7.0 + i as f32,
                     playback,
-                    time: -0.1 * j as f32,
+                    delay: 0.1 * j as f32,
+                    time: 0.0,
                 };
                 let entity = world.spawn((Transform::IDENTITY, Sprite::default(), flipbook));
                 let to = Vec3::new(1.0, 2.0, 3.0);
@@ -122,6 +140,6 @@ mod tests {
         let codes: Vec<String> = logged.codes.try_iter().collect();
         assert!(codes.is_empty(), "every tween set its field: {codes:?}");
         let content = world.hash().content;
-        assert_eq!(content, 0x8c28_3b8f_54b5_69d6, "{content:#018x}");
+        assert_eq!(content, 0x5041_4ede_69d6_cf4c, "{content:#018x}");
     }
 }

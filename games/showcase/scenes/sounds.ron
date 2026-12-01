@@ -64,7 +64,7 @@
                     ease: InOut,
                     playback: PingPong,
                     delay: 0.0,
-                    elapsed: 0.0,
+                    time: 0.0,
                 ),
             ]),
         ),

@@ -27,9 +27,13 @@ pub struct Play {
     /// The clip's name among its model's clips. It's the glTF animation's name, or for an
     /// animation without one, its index as text, such as `"0"`.
     pub clip: String,
-    /// Seconds played. Each tick advances it by `speed`. Looping wraps it within a round, and
-    /// playing once stops it at the end. A negative time, playing forward, waits that long at the
-    /// start.
+    /// Seconds still to wait at the start before it plays. Each tick takes from it until 0, and
+    /// the tick that ends the wait plays what it has left over. The weight eases meanwhile.
+    #[reflect(min = 0.0)]
+    pub delay: f32,
+    /// Seconds played, into the clip. Each tick advances it by `speed`. Looping wraps it within a
+    /// round, and playing once stops it at either end.
+    #[reflect(min = 0.0)]
     pub time: f32,
     /// Playback rate: 1 as the clip goes, 2 twice as fast, backward below 0.
     #[reflect(default = 1.0)]
@@ -55,6 +59,7 @@ impl Play {
     pub fn new(clip: &str) -> Self {
         Self {
             clip: clip.to_owned(),
+            delay: 0.0,
             time: 0.0,
             speed: 1.0,
             playback: Playback::Loop,
@@ -64,17 +69,18 @@ impl Play {
         }
     }
 
-    /// Advances its time by `dt` seconds through a clip of `duration`, and its weight toward its
-    /// target.
+    /// Takes `dt` seconds from its delay, then advances its time by the rest through a clip of
+    /// `duration`. Eases its weight toward its target by all of `dt`.
     fn advance(&mut self, duration: f32, dt: f32) {
+        let played = super::waited(&mut self.delay, dt);
         if self.speed.is_finite() {
-            self.time += self.speed * dt;
+            self.time += self.speed * played;
         }
         if duration.is_nan() || duration <= 0.0 {
-            self.time = self.time.min(0.0);
+            self.time = 0.0;
         } else {
             match self.playback {
-                Playback::Once => self.time = self.time.min(duration),
+                Playback::Once => self.time = self.time.clamp(0.0, duration),
                 Playback::Loop if self.time >= duration || self.speed < 0.0 => {
                     self.time = self.time.rem_euclid(duration);
                 }
@@ -104,8 +110,8 @@ impl Play {
         };
     }
 
-    /// The play's place in a clip of `duration` seconds. It's the start while waiting, and it
-    /// counts back from the end on a ping-pong's way back.
+    /// The play's place in a clip of `duration` seconds. It counts back from the end on a
+    /// ping-pong's way back.
     fn clip_time(&self, duration: f32) -> f32 {
         let time = self.time.max(0.0);
         match self.playback {
@@ -589,7 +595,7 @@ pub(crate) mod tests {
                 let play = Play {
                     playback,
                     speed: 0.6 + 0.35 * j as f32,
-                    time: -0.05 * i as f32,
+                    delay: 0.05 * i as f32,
                     ..Play::new(clip)
                 };
                 let swing = Play {
@@ -616,6 +622,6 @@ pub(crate) mod tests {
         let codes: Vec<String> = logged.codes.try_iter().collect();
         assert!(codes.is_empty(), "every clip played: {codes:?}");
         let content = world.hash().content;
-        assert_eq!(content, 0x3f1c_a575_2252_1eb3, "{content:#018x}");
+        assert_eq!(content, 0x0ca1_6d02_542c_4065, "{content:#018x}");
     }
 }
