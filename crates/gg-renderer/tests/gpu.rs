@@ -135,6 +135,7 @@ fn main() -> ExitCode {
         the_traced_reflection_is_unblurred,
         reflection_rays_tell_why_a_ray_misses,
         views_show_parts_of_shading_and_images_in_place_of_light,
+        a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials,
         the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect,
         a_small_smooth_balls_highlight_holds_as_it_moves_within_a_pixel,
         a_masked_textures_coverage_holds_as_it_shrinks,
@@ -10633,6 +10634,174 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
         for name in names {
             assert!(named(&lit, name).is_none(), "{antialiasing:?}: {lit:?}");
         }
+    }
+    shut_down(renderer);
+}
+
+/// A part of shading shows what models draw: sprites, circles and glyphs as an unlit material
+/// does, and no particles. The canvas shows its light, because it's the game's UI.
+///
+/// Before a lit square stand a sprite, a circle, a glyph and an emitter's additive particles,
+/// which brighten the square in its light. In its base color the three show their colors, and the
+/// square shows through the particles. In its normal the three are black, and the square's normal
+/// shows through the particles. A sprite on the canvas shows its color in both.
+fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
+    const SIDE: u32 = 16;
+    const WIDTH: u32 = 4 * SIDE;
+    const HEIGHT: u32 = 2 * SIDE;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // A unit is a side, 16 pixels.
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 5.0),
+        projection: Projection::Orthographic {
+            height: 2.0,
+            near: 0.5,
+            far: 10.0,
+        },
+        ..Viewpoint::default()
+    };
+    stores.lights = vec![Light {
+        kind: LightKind::Directional,
+        position: Vec3::ZERO,
+        direction: Vec3::new(0.0, -1.0, -1.0).normalize(),
+        color: Vec3::splat(1.0),
+        range: None,
+        shadow_distance: None,
+    }];
+    let square = model_square(&mut stores.meshes);
+    let lit = Material {
+        color: Vec4::new(0.5, 0.25, 1.0, 1.0),
+        workflow: metallic(0.25, 0.75),
+        ..Material::default()
+    };
+    let lit = stores.materials.add(&lit);
+    let model = MeshDraw::with_material(square, lit, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(Mat4::from_scale(Vec3::new(8.0, 4.0, 1.0)), &model, 1);
+    // Every texel inside a glyph's edges, so a glyph fills its quad.
+    let field = stores
+        .textures
+        .add("field", [4, 4], vec![255; 64], Texels::Data);
+    let field = field.expect("a field");
+    // A unit across, in the top row, from the left.
+    let placed = |i: u32| Mat4::from_translation(Vec3::new(i as f32 - 1.5, 0.5, 1.0));
+    let colors = [
+        Vec4::new(0.9, 0.2, 0.1, 1.0),
+        Vec4::new(0.2, 0.8, 0.3, 1.0),
+        Vec4::new(0.3, 0.4, 0.9, 1.0),
+    ];
+    let sprite = Sprite {
+        color: colors[0],
+        ..Sprite::default()
+    };
+    draws.push_sprite(placed(0), sprite);
+    let circle = Circle {
+        color: colors[1],
+        thickness: 1.0,
+        fade: 0.0,
+    };
+    draws.push_circle(&mut stores.shaders, placed(1), circle);
+    let glyph = Glyph {
+        color: colors[2],
+        field,
+        rect: [Vec2::ZERO, Vec2::ONE],
+        range: 4.0,
+    };
+    draws.extend_glyphs(&mut stores.shaders, std::iter::once((placed(2), glyph, 0)));
+    let at = placed(3);
+    let emission = Emission {
+        shape: ParticleShape::Point,
+        speed: [0.0; 2],
+        lifetime: [10.0; 2],
+        spin: [0.0; 2],
+        acceleration: Vec3::ZERO,
+        drag: 0.0,
+        size: [1.0; 2],
+        color: [Vec4::new(1.0, 0.1, 0.1, 0.5); 2],
+        texture: Some(Texture::WHITE),
+        cells: [1, 1],
+        additive: true,
+    };
+    let births = Births {
+        first: 0,
+        count: 1,
+        time: 0.0,
+        every: 1.0,
+        from: at,
+        to: at,
+        along: 0.0,
+        step: 1.0 / 16.0,
+    };
+    draws.push_particles(Particles {
+        id: 9,
+        fresh: false,
+        most: 64,
+        now: 16.0,
+        tick: 1.0 / 64.0,
+        births,
+        bursts: Bursts::none(at),
+        emission,
+    });
+    // In pixels from the view's bottom left: the bottom left side.
+    let mut canvas = Draws::default();
+    let hud = Vec4::new(0.9, 0.8, 0.2, 1.0);
+    let corner = Mat4::from_translation(Vec3::new(8.0, 8.0, 0.0))
+        * Mat4::from_scale(Vec3::new(16.0, 16.0, 1.0));
+    canvas.push_sprite(
+        corner,
+        Sprite {
+            color: hud,
+            ..Sprite::default()
+        },
+    );
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let mut frame = |show| {
+        let data = RenderData {
+            show,
+            canvas: &canvas,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        frame_pixels(&mut renderer)
+    };
+    // The top row's middles, left to right, then the square below them and the canvas's sprite.
+    let top = |frame: &[u8], i: u32| pixel_at(frame, WIDTH, [i * SIDE + SIDE / 2, SIDE / 2]);
+    let below = |frame: &[u8]| pixel_at(frame, WIDTH, [3 * SIDE + SIDE / 2, SIDE + SIDE / 2]);
+    let hud_at = |frame: &[u8]| pixel_at(frame, WIDTH, [SIDE / 2, SIDE + SIDE / 2]);
+    let rgb = |color: Vec4| [color.x, color.y, color.z].map(encoded);
+    let near = |got: [u8; 4], [r, g, b]: [u8; 3]| close(got, [r, g, b, 255]);
+    let light = frame(None);
+    assert_ne!(
+        top(&light, 3),
+        below(&light),
+        "the particles brighten the square in its light"
+    );
+    let square_color = rgb(Vec4::new(0.5, 0.25, 1.0, 1.0));
+    let up = [128, 128, 255];
+    for (channel, unlit, square) in [
+        (Channel::BaseColor, colors.map(rgb), square_color),
+        (Channel::Normal, [[0; 3]; 3], up),
+    ] {
+        let shown = frame(Some(Show::Shading(channel)));
+        for (i, expected) in (0..).zip(unlit) {
+            let got = top(&shown, i);
+            assert!(
+                near(got, expected),
+                "{channel:?} shows draw {i} as {got:?}, not {expected:?}"
+            );
+        }
+        let (got, under) = (top(&shown, 3), below(&shown));
+        assert!(
+            near(got, square) && near(under, square),
+            "{channel:?} shows the square as {under:?}, and through the particles as {got:?}"
+        );
+        let got = hud_at(&shown);
+        assert!(
+            near(got, rgb(hud)),
+            "{channel:?} shows the canvas's sprite as {got:?}"
+        );
     }
     shut_down(renderer);
 }

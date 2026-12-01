@@ -1571,9 +1571,10 @@ impl Pass {
 /// It shows as drawn, without antialiasing's offset or the metered exposure.
 ///
 /// - A part of shading shows nothing after it: no antialiasing, fog, depth of field, motion blur,
-///   bloom, grade, lens or sky, and black behind what's drawn. What draws without lit shading,
-///   such as sprites, text and particles, draws as usual. An unlit material shows its base color,
-///   and black for the rest, because it doesn't read the rest.
+///   bloom, grade, lens or sky, and black behind what's drawn. An unlit material shows its base
+///   color, and black for the rest, because it doesn't read the rest. So do sprites, circles and
+///   text. Particles don't draw, because they aren't surfaces. Lines, grids and the canvas draw as
+///   usual.
 /// - An image takes the whole view on its own. It comes from a frame drawn like the game's except
 ///   for antialiasing, so every pass's images except antialiasing's are there, as `images` lists
 ///   them.

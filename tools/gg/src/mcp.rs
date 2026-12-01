@@ -38,7 +38,8 @@ behind a surface no back face bounds, gray nothing opaque, yellow its own surfac
 back, navy past its reach, blue off the view, white out of steps), `diffuse_light` and \
 `specular_light` (the light it diffuses and reflects, of all three), each light exposed and \
 tonemapped as the view's. An \
-unlit material shows its base color, and black for the rest. Or `path_traced`: the light as \
+unlit material, a sprite, a circle or text shows its base color, and black for the rest; \
+particles don't show. Or `path_traced`: the light as \
 1,024 paths a pixel traced through its models find it, a reference for the rest, black without \
 ray queries; a capture waits up to 25 s for them. Or \
 an image the frame makes, by debug name: any other string, as `view depth`, or `{\"image\": name}` \

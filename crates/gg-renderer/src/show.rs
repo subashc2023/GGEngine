@@ -89,7 +89,10 @@ pub(crate) fn list(images: &mut Vec<FrameImage>, graph: &Graph, unlisted: Range<
 /// - Light, exposed, without the haze, which the tonemapper maps.
 ///
 /// An unlit material shows its base color, and black for the rest, because it doesn't read them.
-/// Shading.slang's `SHOW_` constants number the channels, like `Channel::index` does.
+/// So do sprites, circles and glyphs. Particles don't draw, as `shading` says. Lines, grids and
+/// the canvas draw their light.
+///
+/// mesh.slang's `SHOW_` constants number the channels, like `Channel::index` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
     /// Its texture's, vertices' and factor's. A specular-glossiness material's diffuse color.
@@ -139,7 +142,7 @@ pub enum Channel {
 }
 
 impl Channel {
-    /// Its number in shading.slang's `SHOW_` constants, which the frame's data carries. Numbers
+    /// Its number in mesh.slang's `SHOW_` constants, which the frame's data carries. Numbers
     /// start from 1, because 0 is the view's light.
     pub(crate) fn index(self) -> u32 {
         self as u32
@@ -189,6 +192,15 @@ pub(crate) fn showing(data: RenderData<'_>) -> RenderData<'_> {
             ..data
         },
     }
+}
+
+/// Whether `show` is a part of shading, which shows only what models draw.
+///
+/// The view draws no sky and no particles in it, because neither is a surface with a material.
+/// Particles are still born, so they show as they would once the view shows its light again.
+/// Sprites, circles and glyphs show as an unlit material does.
+pub(crate) fn shading(show: Option<Show<'_>>) -> bool {
+    matches!(show, Some(Show::Shading(_)))
 }
 
 /// What the pass pushes: `Push` in `shaders/show.slang`, field for field.

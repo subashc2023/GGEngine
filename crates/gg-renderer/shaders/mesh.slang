@@ -1,6 +1,7 @@
 // What the engine's mesh shaders share, included by sprite.slang, circle.slang, line.slang,
-// shading.slang and clusters.slang: the bindless set, the quad's corners, the frame's data, the
-// push constants and what fragments return. Each struct matches its Rust one field for field:
+// shading.slang and clusters.slang: the bindless set, the quad's corners, the frame's data, what
+// the view shows in place of its light, the push constants and what fragments return. Each struct
+// matches its Rust one field for field:
 // - `Corner`: `Corner` in src/sprite.rs.
 // - `Light`: `GpuLight` in src/light.rs.
 // - `Material`: `Entry` in src/model.rs.
@@ -212,13 +213,41 @@ struct Frame {
     // The view's ambient occlusion, bindless, of the view's size: in red, the share of ambient
     // light reaching each pixel, loaded at the fragment's pixel. 0 for none, which reads as 1.
     uint ambient_occlusion;
-    // What the view shows in place of its light, numbered by shading.slang's `SHOW_` constants. 0,
+    // What the view shows in place of its light, numbered by the `SHOW_` constants below. 0,
     // `SHOW_LIGHT`, is its light, as games' shaders take it.
     uint show;
     Fog fog;
     Aerial aerial;
     Reflected reflections;
 };
+
+// What the view shows in place of its light, `Frame::show`, numbered as `Channel` in src/show.rs:
+// 0 its light; below `SHOW_DIRECT_LIGHT`, an input of shading (shading.slang's `surface_shown`);
+// from there, a part of its light; past `SHOW_SPECULAR_LIGHT`, what its `reflection` returns, as
+// it says.
+static const uint SHOW_LIGHT = 0;
+static const uint SHOW_BASE_COLOR = 1;
+static const uint SHOW_NORMAL = 2;
+static const uint SHOW_SURFACE_NORMAL = 3;
+static const uint SHOW_METALLIC = 4;
+static const uint SHOW_ROUGHNESS = 5;
+static const uint SHOW_OCCLUSION = 6;
+static const uint SHOW_EMISSION = 7;
+static const uint SHOW_SPECULAR_COLOR = 8;
+static const uint SHOW_DIRECT_LIGHT = 9;
+static const uint SHOW_SKY_LIGHT = 10;
+static const uint SHOW_REFLECTION = 11;
+static const uint SHOW_DIFFUSE_LIGHT = 12;
+static const uint SHOW_SPECULAR_LIGHT = 13;
+static const uint SHOW_TRACED_REFLECTION = 14;
+static const uint SHOW_REFLECTION_RAYS = 15;
+
+// What a color drawn unlit, as a sprite's, a circle's or a glyph's, shows where the view shows
+// `show`: itself as its light or its base color, and black for the rest, which it doesn't have, as
+// an unlit material shows. Its alpha still covers what's behind.
+float4 unlit_shown(uint show, float4 color) {
+    return show == SHOW_LIGHT || show == SHOW_BASE_COLOR ? color : float4(0.0, 0.0, 0.0, color.a);
+}
 
 // What the engine pushes for each instanced draw of a mesh of vertices `V`, whose instances take
 // parameters `P`.

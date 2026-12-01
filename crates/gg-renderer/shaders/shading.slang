@@ -748,26 +748,6 @@ float3 shading_normal(Material material, float3 interpolated, float4 tangent, bo
     return normal;
 }
 
-// What the view shows in place of its light, `Frame::show`, numbered as `Channel` in src/show.rs:
-// 0 its light; below `SHOW_DIRECT_LIGHT`, an input of shading (`surface_shown`); from there, a
-// part of its light; past `SHOW_SPECULAR_LIGHT`, what `reflection` returns, as it says.
-static const uint SHOW_LIGHT = 0;
-static const uint SHOW_BASE_COLOR = 1;
-static const uint SHOW_NORMAL = 2;
-static const uint SHOW_SURFACE_NORMAL = 3;
-static const uint SHOW_METALLIC = 4;
-static const uint SHOW_ROUGHNESS = 5;
-static const uint SHOW_OCCLUSION = 6;
-static const uint SHOW_EMISSION = 7;
-static const uint SHOW_SPECULAR_COLOR = 8;
-static const uint SHOW_DIRECT_LIGHT = 9;
-static const uint SHOW_SKY_LIGHT = 10;
-static const uint SHOW_REFLECTION = 11;
-static const uint SHOW_DIFFUSE_LIGHT = 12;
-static const uint SHOW_SPECULAR_LIGHT = 13;
-static const uint SHOW_TRACED_REFLECTION = 14;
-static const uint SHOW_REFLECTION_RAYS = 15;
-
 // What `material` reflects head-on, of base color `base` where its surface map holds `surface`: a
 // specular-glossiness material's specular color, or 0.04 mixed with `base` by how metallic it is.
 float3 specular_color(Material material, float3 base, float4 surface) {

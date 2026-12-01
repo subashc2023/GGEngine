@@ -901,7 +901,7 @@ fn plan_view(
     let skin_plan = skinning.plan(graph, data.draws, meshes);
     let skin = skin_plan.as_ref();
     let particle_plan = particles.plan(graph, data.draws);
-    let born = particle_plan.as_ref();
+    let born = (particle_plan.as_ref()).filter(|_| !show::shading(data.show));
     let aspect = data.viewport.aspect();
     // Shadows are cast from the lights as they shine, an image sky's sun among them. Under a risen
     // atmosphere they're cast from the lights before dimming instead. So the atmosphere's sun casts
@@ -1308,7 +1308,8 @@ impl Recorder<'_> {
         // Facing the view, along its right and its up.
         let facing = data.viewpoint.rotation;
         let (right, up) = (facing * Vec3::X, facing * Vec3::Y);
-        let born = emitted.map(|emitted| self.particles.draws(emitted, right, up));
+        let born = (emitted.filter(|_| !show::shading(data.show)))
+            .map(|emitted| self.particles.draws(emitted, right, up));
         let born = born.as_ref();
         // Every pass's instances, copied once, culled for the view and the cascades.
         let uploaded = MeshPass::upload_draws(frame, data.draws)?;
@@ -1618,7 +1619,7 @@ impl Recorder<'_> {
         // Draws the atmosphere's sky or the image sky behind everything, in place of the clear
         // color, unless the view shows a part of shading.
         let aspect = data.viewport.aspect();
-        let draws_sky = !matches!(data.show, Some(Show::Shading(_)));
+        let draws_sky = !show::shading(data.show);
         if draws_sky && let (Some(seen), Some(tables), Some(air)) = (&atmosphere, &tables, air) {
             let made = self
                 .atmosphere
@@ -1711,11 +1712,13 @@ impl Recorder<'_> {
         }
         // The canvas draws over the view's last pass, or in its own pass over what the view shows,
         // after what follows. It has no ambient occlusion or reflections, because those are of the
-        // view's own depth. It has no fog or haze, because it's in the view's own space.
+        // view's own depth. It has no fog or haze, because it's in the view's own space. It shows
+        // its light whatever the view shows, like the tools' overlays, because it's the game's UI.
         let canvas_data = if frame_data.ambient_occlusion == 0
             && view.fog.is_none()
             && frame_data.aerial == AerialData::default()
             && frame_data.reflections == ReflectionData::default()
+            && frame_data.show == 0
         {
             shared
         } else {
@@ -1724,6 +1727,7 @@ impl Recorder<'_> {
                 fog: FogData::default(),
                 aerial: AerialData::default(),
                 reflections: ReflectionData::default(),
+                show: 0,
                 ..frame_data
             };
             pass.upload(bytemuck::bytes_of(&unoccluded))?.address()
