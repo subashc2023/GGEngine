@@ -203,6 +203,14 @@ pub(super) fn declare(
             loading.refused = Some(error);
             Err(mlua::Error::runtime(message))
         };
+        if let Some(module) = loading.modules.last().cloned() {
+            loading.declares = true;
+            let what = format!(
+                "{module} declares `{name}`, but it's a module, which declares no component: a \
+                 script declares one"
+            );
+            return refuse(loading, "script.bad", what);
+        }
         if let Some(declaring) = &loading.declared {
             let declared = &declaring.component;
             let what = format!("it declares `{name}`, but `{declared}` already: a script is one");

@@ -24,7 +24,7 @@ use super::fields::{
 };
 use super::{
     BUDGET, Chunk, Declaring, Field, Held, Host, Loaded, Loading, SHARED, Shared, action, contacts,
-    entities, events, finding, hooks, random, ui,
+    entities, events, finding, hooks, modules, random, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -59,7 +59,7 @@ impl Host {
     /// Fails with `script.vm` if Luau can't start, such as for want of memory.
     pub(super) fn new(held: Option<(Held, usize)>) -> Result<Self> {
         let vm = |error: mlua::Error| Error::new("script.vm", format!("Luau can't start: {error}"));
-        let lua = Self::vm().map_err(vm)?;
+        let lua = Self::vm(held.is_none()).map_err(vm)?;
         let (held, limit) = held.unzip();
         if let Some(limit) = limit {
             lua.set_memory_limit(limit).map_err(vm)?;
@@ -76,6 +76,8 @@ impl Host {
                 animating: Cell::new(None),
                 unanimated_warned: Cell::new(false),
                 fresh: RefCell::new(HashSet::new()),
+                store: RefCell::default(),
+                modules: RefCell::new(Vec::new()),
                 #[cfg(feature = "dev")]
                 hooked: debugger::Hooked::new(lua.clone()),
             },
@@ -91,7 +93,8 @@ impl Host {
         Ok(host)
     }
 
-    pub(super) fn vm() -> mlua::Result<Lua> {
+    /// The VM's globals, with `require` for a game's VM (`modules`).
+    pub(super) fn vm(modules: bool) -> mlua::Result<Lua> {
         let libs = StdLib::COROUTINE
             | StdLib::TABLE
             | StdLib::STRING
@@ -205,6 +208,9 @@ impl Host {
         action::install(&lua, &gg)?;
         gg.set_readonly(true);
         globals.raw_set("gg", gg)?;
+        if modules {
+            modules::install(&lua)?;
+        }
         lua.sandbox(true)?;
         hooks::install(&lua)?;
         // Collected only at set points ([`collect`](Self::collect)), because Luau's own pacing uses
@@ -238,11 +244,40 @@ impl Host {
     /// Loads the script `text` at `name`, a path from the project's root. Returns the component
     /// type name it declares; see [`Scripts::load`].
     pub(super) fn load(&mut self, world: &mut World, name: &str, text: String) -> Result<String> {
+        let loaded = self.load_any(world, name, text.clone())?;
+        loaded.ok_or_else(|| {
+            // Taken back out, because a script loaded by its own path is a script.
+            self.shared.store.borrow().borrow_mut().remove(name);
+            no_component(name)
+        })
+    }
+
+    /// Loads `text` at `name` as a script, or as a module if its chunk declares no component.
+    ///
+    /// Returns the component type name a script declares, or `None` for a module, which then
+    /// stays in the store.
+    pub(super) fn load_any(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        text: String,
+    ) -> Result<Option<String>> {
         let chunk = self.run_chunk(world, name, &text, None);
         self.resolve(world);
         // A set point, so that a weak table the chunk keeps holds the same everywhere.
         self.collect(true);
-        let chunk = chunk?;
+        let Some(chunk) = chunk? else {
+            self.shared
+                .store
+                .borrow()
+                .borrow_mut()
+                .insert(name.to_owned(), text);
+            let checked = self.check_module(world, name, false);
+            if checked.is_err() {
+                self.shared.store.borrow().borrow_mut().remove(name);
+            }
+            return checked.map(|()| None);
+        };
         #[cfg(feature = "dev")]
         self.shared.hooked.loaded(name, chunk.function);
         self.scripts.retain(|loaded| loaded.path != name);
@@ -267,10 +302,65 @@ impl Host {
                 table: chunk.table,
                 #[cfg(not(feature = "dev"))]
                 chunk: chunk.function,
+                requires: chunk.requires,
                 failed: false,
             },
         );
-        Ok(component)
+        Ok(Some(component))
+    }
+
+    /// Runs the module at `path`, from the store, alone to check it loads; see [`modules::check`].
+    pub(super) fn check_module(
+        &mut self,
+        world: &mut World,
+        path: &str,
+        unknown: bool,
+    ) -> Result<()> {
+        let (lua, shared) = (&self.lua, &self.shared);
+        let checked = lent(shared, world, || modules::check(lua, shared, path, unknown));
+        self.resolve(world);
+        self.collect(true);
+        checked
+    }
+
+    /// Forgets each module this VM ran that is `path`'s or requires it, so they run again.
+    pub(super) fn forget(&self, path: &str) {
+        let mut modules = self.shared.modules.borrow_mut();
+        modules.retain(|module| module.path != path && !module.requires.iter().any(|m| m == path));
+    }
+
+    /// Whether a script here requires the module at `path`, directly or not.
+    pub(super) fn requires(&self, path: &str) -> bool {
+        let mut scripts = self.scripts.iter();
+        scripts.any(|loaded| loaded.requires.iter().any(|module| module == path))
+    }
+
+    /// Loads again each script that requires the module at `path`, directly or not, in their
+    /// components' order. Returns how many there are.
+    ///
+    /// A script that fails warns why, and runs as it did.
+    pub(super) fn reload_requiring(&mut self, world: &mut World, path: &str) -> usize {
+        let mut requiring = 0;
+        for at in 0..self.scripts.len() {
+            if !self.scripts[at]
+                .requires
+                .iter()
+                .any(|module| module == path)
+            {
+                continue;
+            }
+            requiring += 1;
+            let (script, text) = (self.scripts[at].path.clone(), self.scripts[at].text.clone());
+            if let Err(error) = self.reload_at(world, at, text) {
+                warn!(
+                    code = error.code(),
+                    script,
+                    module = path,
+                    "{error:#}; the script runs as it did"
+                );
+            }
+        }
+        requiring
     }
 
     /// The script loaded at `path`, if there's one.
@@ -289,9 +379,13 @@ impl Host {
     }
 
     /// Loads `text`, a script just added at `path` inside one of its folders, between ticks.
+    ///
+    /// A text that declares no component is a module.
     pub(super) fn add(&mut self, world: &mut World, path: &str, text: String) -> Result<()> {
-        let component = self.load(world, path, text)?;
-        info!(script = path, component, "Script added");
+        match self.load_any(world, path, text)? {
+            Some(component) => info!(script = path, component, "Script added"),
+            None => info!(script = path, "Module added"),
+        }
         Ok(())
     }
 
@@ -447,12 +541,19 @@ impl Host {
         if self.scripts[at].text == text {
             return Ok(());
         }
+        self.reload_at(world, at, text)
+    }
+
+    /// Reloads the script `at` with `text`, changed or not, as [`reload`](Self::reload) does.
+    fn reload_at(&mut self, world: &mut World, at: usize, text: String) -> Result<()> {
+        let path = self.scripts[at].path.clone();
+        let path = &*path;
         let declared = self.scripts[at].component.clone();
         let chunk = self.run_chunk(world, path, &text, Some(&declared));
         // Handles found again, as the chunk ran, and the fields as they are now.
         self.resolve(world);
         self.collect(true);
-        let chunk = chunk?;
+        let chunk = chunk?.ok_or_else(|| no_component(path))?;
         #[cfg(feature = "dev")]
         self.shared.hooked.loaded(path, chunk.function);
         let loaded = &mut self.scripts[at];
@@ -470,6 +571,7 @@ impl Host {
         {
             loaded.chunk = chunk.function;
         }
+        loaded.requires = chunk.requires;
         loaded.failed = false;
         info!(script = path, "Script reloaded");
         Ok(())
@@ -508,23 +610,19 @@ impl Host {
     /// Runs the chunk of the script `text` at `path`.
     ///
     /// The chunk may declare its component in `world`, or declare it again with other fields. On a
-    /// reload, `before` is the component it declared before.
+    /// reload, `before` is the component it declared before. Returns `None` for a chunk that ran
+    /// and declared no component, as a module's.
     fn run_chunk(
         &mut self,
         world: &mut World,
         path: &str,
         text: &str,
         before: Option<&str>,
-    ) -> Result<Chunk> {
+    ) -> Result<Option<Chunk>> {
         let _zone = gg_core::zone!();
         let bytecode = compiled(path, text)?;
-        let env = self.environment().map_err(|error| bad(path, &error))?;
-        *self.shared.loading.borrow_mut() = Some(Loading {
-            path: path.to_owned(),
-            before: before.map(str::to_owned),
-            declared: None,
-            refused: None,
-        });
+        let env = environment(&self.lua).map_err(|error| bad(path, &error))?;
+        *self.shared.loading.borrow_mut() = Some(Loading::new(path, before));
         let (lua, shared) = (&self.lua, &self.shared);
         let ran = lent(shared, world, || {
             // Only the engine's compiler's bytecode, from the text, is accepted.
@@ -554,11 +652,11 @@ impl Host {
             on,
         }) = loading.declared
         else {
-            return Err(Error::new(
-                "script.bad",
-                format!("{path} declares no component, which a script does with `gg.declare`"),
-            ));
+            return Ok(None);
         };
+        let mut requires = loading.required;
+        requires.sort();
+        requires.dedup();
         let taken = (self.scripts.iter())
             .find(|loaded| loaded.component == component && loaded.path != path);
         if let Some(other) = taken {
@@ -592,12 +690,16 @@ impl Host {
         };
         let (tick, added) = (hook("tick")?, hook("added")?);
         let (removed, heard) = (hook("removed")?, hook("heard")?);
-        settle(&self.lua, path, &env, &table)?;
+        settle(
+            &self.lua,
+            path,
+            [Lua_::Table(env), Lua_::Table(table.clone())],
+        )?;
         if changed {
             let held = self.shared.held.as_ref();
             redeclare(world, held, path, id, &component, fields.clone(), true)?;
         }
-        Ok(Chunk {
+        Ok(Some(Chunk {
             component,
             fields,
             id,
@@ -608,21 +710,8 @@ impl Host {
             heard,
             table,
             function,
-        })
-    }
-
-    /// A script's own globals, falling back to the VM's, like Luau's sandbox gives each thread.
-    ///
-    /// The table is safe-env, so the compiler's imports and builtins go fast. The VM's read-only
-    /// globals keep that true.
-    fn environment(&self) -> mlua::Result<Table> {
-        let env = self.lua.create_table()?;
-        let meta = self.lua.create_table()?;
-        meta.raw_set("__index", self.lua.globals())?;
-        meta.set_readonly(true);
-        env.set_metatable(Some(meta))?;
-        env.set_safeenv(true);
-        Ok(env)
+            requires,
+        }))
     }
 
     /// Finds again by name in `world` the component types the handles and scripts name, and the
@@ -652,6 +741,21 @@ impl Host {
         }
         self.resolved = Some((world.serial(), world.types_revision()));
     }
+}
+
+/// A script's or module's own globals, falling back to the VM's, like Luau's sandbox gives each
+/// thread.
+///
+/// The table is safe-env, so the compiler's imports and builtins go fast. The VM's read-only
+/// globals keep that true.
+pub(super) fn environment(lua: &Lua) -> mlua::Result<Table> {
+    let env = lua.create_table()?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__index", lua.globals())?;
+    meta.set_readonly(true);
+    env.set_metatable(Some(meta))?;
+    env.set_safeenv(true);
+    Ok(env)
 }
 
 /// Starts `entity`'s component `id` for its script, running `added` if the script hasn't come to
@@ -741,14 +845,14 @@ fn last(
     Ok(last)
 }
 
-/// Freezes what a script's chunk keeps once it has run; see [`Scripts`].
+/// Freezes what a script's or module's chunk keeps once it has run; see [`Scripts`].
 ///
-/// It freezes every table reachable from `env` (the script's globals) and `component` (its
-/// component's table), those two included. Tables are reached through keys, values, metatables
-/// and function upvalues.
+/// It freezes every table reachable from `kept`, those included: a script's globals and its
+/// component's table, or a module's globals and what its chunk returned. Tables are reached
+/// through keys, values, metatables and function upvalues.
 ///
 /// Fails with `script.state` if they reach a coroutine or a buffer.
-fn settle(lua: &Lua, path: &str, env: &Table, component: &Table) -> Result<()> {
+pub(super) fn settle<const N: usize>(lua: &Lua, path: &str, kept: [Lua_; N]) -> Result<()> {
     let state = |kept: &str| {
         Error::new(
             "script.state",
@@ -759,7 +863,7 @@ fn settle(lua: &Lua, path: &str, env: &Table, component: &Table) -> Result<()> {
         )
     };
     let mut seen = HashSet::new();
-    let mut left = vec![Lua_::Table(env.clone()), Lua_::Table(component.clone())];
+    let mut left = Vec::from(kept);
     while let Some(value) = left.pop() {
         match value {
             Lua_::Table(table) => {
@@ -809,6 +913,17 @@ pub(super) fn lent<R>(shared: &Shared, world: &mut World, f: impl FnOnce() -> R)
 /// The `script.bad` error for the script at `path` failing with the error Luau gives.
 pub(super) fn bad(path: &str, error: &mlua::Error) -> Error {
     Error::new("script.bad", format!("{path}: {error}"))
+}
+
+/// The `script.bad` error for the script at `path` declaring no component.
+fn no_component(path: &str) -> Error {
+    Error::new(
+        "script.bad",
+        format!(
+            "{path} declares no component, which a script does with `gg.declare`; a module, which \
+             declares none, loads as a script requires it, or from a folder of scripts"
+        ),
+    )
 }
 
 /// The `script.bad` error for the script at `path` not returning the component it declared.

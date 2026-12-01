@@ -371,6 +371,9 @@ game's doesn't yet.
 - UI files and sounds load and reload as they're saved too, once added to `ui/` or `sounds/`.
 - The same holds for a prefab, in any run after the one that saved it, even a prefab a script
   spawns by path.
+- Scripts share numbers and functions through modules: a file in `scripts/` that returns a table
+  and declares no component, which a script loads by `require("./tuning")`. Saving a module
+  reloads the scripts that require it.
 - A script's component can ride on a Rust one (`gg.declare`'s `on`).
 - A new action, key or button is an edit to `actions.ron`, which binds again as it's saved.
   Scripts read actions by name (`gg.action`). Rust acts only on `Steer`, by its name.

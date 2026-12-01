@@ -16,7 +16,7 @@ use std::{io, ptr};
 use gg_api::StopReason;
 use gg_core::{Error, Result};
 use mlua::{Function, Lua, LuaString, Table};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::ecs::{ComponentId, Kind};
 use crate::grant::{Capability, Grant};
@@ -45,6 +45,7 @@ mod finding;
 mod hooks;
 mod host;
 mod mods;
+mod modules;
 mod random;
 #[cfg(test)]
 mod reference;
@@ -105,6 +106,18 @@ const BUDGET: u32 = 1_000_000;
 /// components an undo puts back migrate the same way. A changed default reaches only components
 /// added after the reload. An undo doesn't take a reload back. Saving the file as it was does, and
 /// dropped fields return at their defaults.
+///
+/// A game's scripts share code through modules, which `require` returns (docs/LUAU.md). A module
+/// is a file whose chunk declares no component.
+///
+/// - A script's load reads the modules it requires by a string literal, and those they require,
+///   where it reads the script. Each is read once, into a store the context's hosts share.
+/// - The store changes only through loads and edits. A module's save is the edit a script's is,
+///   by the module's path. It reloads each script that requires the module, directly or not,
+///   once the module has run alone. So recordings and lockstep peers reload alike.
+/// - Each VM runs a module once until its text, or a module it requires, changes. The chunk is
+///   refused like a script's, and what it returns freezes as the chunk's globals do.
+/// - A lockstep joiner, or a restart in place, takes the modules before the scripts.
 ///
 /// A script keeps state in its components, because no snapshot, reload or joining peer keeps a
 /// chunk's locals. Once the chunk has run, every table it keeps is frozen, globals included.
@@ -272,6 +285,8 @@ impl Held {
 #[derive(Default)]
 pub(crate) struct Hosts {
     hosts: Vec<Weak<RefCell<Host>>>,
+    /// The modules' texts, which every host here shares.
+    store: modules::Store,
     #[cfg(feature = "dev")]
     debugger: Option<Arc<Debugger>>,
 }
@@ -312,6 +327,10 @@ struct Shared {
     /// so its order counts for nothing. It's cleared in place, so it allocates only as it outgrows
     /// its past.
     fresh: RefCell<HashSet<(Entity, Option<ComponentId>)>>,
+    /// The modules' texts, shared with the context's other hosts once [`Hosts`] keeps this one.
+    store: RefCell<modules::Store>,
+    /// The modules this VM has run.
+    modules: RefCell<Vec<modules::Module>>,
     #[cfg(feature = "dev")]
     hooked: debugger::Hooked,
 }
@@ -503,6 +522,8 @@ struct Loaded {
     /// Its [`Chunk`]'s function, which a development build's debugger keeps instead.
     #[cfg(not(feature = "dev"))]
     chunk: Function,
+    /// The modules it reached through `require` as it last loaded, directly or not.
+    requires: Vec<String>,
     /// Whether it has failed since it last loaded. A failure warns only once.
     failed: bool,
 }
@@ -514,6 +535,27 @@ struct Loading {
     declared: Option<Declaring>,
     /// Why a function it called refused it.
     refused: Option<Error>,
+    /// The modules whose chunks are running, each requiring the next. A module declares no
+    /// component.
+    modules: Vec<String>,
+    /// The modules it reached through `require`, directly or not, in the order they finished.
+    required: Vec<String>,
+    /// Whether a module's chunk called `gg.declare`, as only a script's does.
+    declares: bool,
+}
+
+impl Loading {
+    fn new(path: &str, before: Option<&str>) -> Self {
+        Self {
+            path: path.to_owned(),
+            before: before.map(str::to_owned),
+            declared: None,
+            refused: None,
+            modules: Vec::new(),
+            required: Vec::new(),
+            declares: false,
+        }
+    }
 }
 
 /// The component type a loading script declared.
@@ -544,6 +586,7 @@ struct Chunk {
     heard: Option<Function>,
     table: Table,
     function: Function,
+    requires: Vec<String>,
 }
 
 impl Scripts {
@@ -570,39 +613,47 @@ impl Scripts {
     /// - `script.pow`, `script.header`: refused as [`Scripts`] says.
     /// - `script.bad`: it doesn't compile, fails as its chunk runs (as by naming a type not yet
     ///   registered), or returns other than the component `gg.declare` returned.
+    /// - `script.no_module`: a module it requires can't be read, or isn't there.
+    /// - `script.module_cycle`: modules it requires require each other.
     /// - `reflect.name_taken`: another has the component type.
     /// - Any error of declaring the type.
     pub fn load(&mut self, cx: &mut Context, path: impl AsRef<Path>) -> Result<String> {
-        let path = path.as_ref();
+        let loaded = self.load_any(cx, path.as_ref(), false)?;
+        Ok(loaded.expect("a script loaded by its path declares a component"))
+    }
+
+    /// Loads the file at `path` as [`load`](Self::load) does, or as a module if it's in a folder
+    /// (`folder`) and declares no component. Returns `None` for a module.
+    fn load_any(&mut self, cx: &mut Context, path: &Path, folder: bool) -> Result<Option<String>> {
         let name = crate::assets::name_of(cx.root.as_deref(), path).to_string();
-        let read = cx.files.read(path, u64::MAX).and_then(|bytes| {
-            String::from_utf8(bytes).map_err(|_| io::Error::other("it isn't UTF-8"))
-        });
-        let text = read.map_err(|error| {
+        let text = read(cx, path).map_err(|error| {
             Error::new(
                 "script.unreadable",
                 format!("can't read {}: {error}", path.display()),
             )
         })?;
-        let loaded = self
-            .host
-            .borrow_mut()
-            .load(cx.world_mut(), &name, text.clone());
-        let component = loaded?;
         cx.hosts.add(&self.host);
+        preload(cx, &name, path, &text)?;
+        let mut host = self.host.borrow_mut();
+        let loaded = match folder {
+            true => host.load_any(cx.world_mut(), &name, text.clone())?,
+            false => Some(host.load(cx.world_mut(), &name, text.clone())?),
+        };
+        drop(host);
         #[cfg(feature = "dev")]
         if !cx.reads_package() {
             cx.dev.scripts.watch(name, path, text);
         }
-        Ok(component)
+        Ok(loaded)
     }
 
     /// Loads every script in `folder` and the folders inside it, and returns the component type
     /// names they declare.
     ///
     /// A script is a file whose extension is `luau`, in any case. They load in the order of their
-    /// paths' bytes, `/` between parts, on every OS. Each loads like [`load`](Self::load). A folder
-    /// not there holds no scripts.
+    /// paths' bytes, `/` between parts, on every OS. Each loads like [`load`](Self::load). A file
+    /// whose chunk declares no component is a module ([`Scripts`]), whether a script requires it
+    /// or not. A folder not there holds no scripts.
     ///
     /// In a development build, a script added to the folder later loads between ticks, through the
     /// same edit as a reload ([`Scripts`]). So recordings and lockstep peers take it too. This
@@ -635,7 +686,12 @@ impl Scripts {
         })?;
         let mut components = Vec::with_capacity(scripts.len());
         for path in scripts {
-            components.push(self.load(cx, path)?);
+            // A module a script before it required.
+            let name = crate::assets::name_of(cx.root.as_deref(), &path);
+            if cx.hosts.store.borrow().contains_key(&*name) {
+                continue;
+            }
+            components.extend(self.load_any(cx, &path, true)?);
         }
         #[cfg(feature = "dev")]
         if !cx.reads_package() {
@@ -662,6 +718,7 @@ impl Hosts {
             .any(|kept| ptr::eq(kept.as_ptr(), Rc::as_ptr(host)))
         {
             self.hosts.push(Rc::downgrade(host));
+            *host.borrow().shared.store.borrow_mut() = self.store.clone();
         }
         #[cfg(feature = "dev")]
         if let Some(debugger) = &self.debugger {
@@ -705,41 +762,103 @@ impl Hosts {
         false
     }
 
-    /// Reloads the script at `path` with `text` in `world`, between ticks, as an edit asks.
+    /// Reloads the script or module at `path` with `text` in `world`, between ticks, as an edit
+    /// asks.
     ///
-    /// The host that loaded the script reloads it. If none did, the host that loaded a folder
-    /// holding `path` loads it as a script added there. The script runs from the next tick, and
-    /// fields change as [`Scripts`] says. Logs `Script reloaded` or `Script added`, or why it's
-    /// refused. A refused script runs as it did.
+    /// - A script: the host that loaded it reloads it. It runs from the next tick, and fields
+    ///   change as [`Scripts`] says. Logs `Script reloaded`.
+    /// - A module: each script that requires it reloads, in every host ([`reload_module`]).
+    /// - Neither: the host that loaded a folder holding `path` adds it there, as a script or a
+    ///   module. Outside such folders, it's added as a module ([`add_module`]).
+    ///
+    /// Logs why it's refused. A refused script or module runs as it did.
     ///
     /// # Errors
     ///
-    /// - `script.unknown`: no layer loaded a script at `path`, nor a folder holding it.
+    /// - `script.unknown`: no layer loaded a script at `path`, nor a folder holding it, and it
+    ///   declares a component.
     /// - `script.renamed`: it declares another component.
-    /// - Any other failure of a script's load.
+    /// - Any other failure of a script's or module's load.
+    ///
+    /// [`reload_module`]: Self::reload_module
+    /// [`add_module`]: Self::add_module
     pub(crate) fn reload(&self, world: &mut World, path: &str, text: String) -> Result<()> {
         let host = self
             .hosts()
             .find(|host| host.borrow().loaded(path).is_some());
+        let module = self.store.borrow().contains_key(path);
         let folder = || self.hosts().find(|host| host.borrow().holds(path));
         let reloaded = match host {
             Some(host) => host.borrow_mut().reload(world, path, text),
+            None if module => self.reload_module(world, path, text),
             None => match folder() {
                 Some(host) => host.borrow_mut().add(world, path, text),
-                None => Err(Error::new(
-                    "script.unknown",
-                    format!("no layer loaded a script at {path}, nor a folder holding it"),
-                )),
+                None => self.add_module(world, path, text),
             },
         };
         if let Err(error) = &reloaded {
-            warn!(
-                code = error.code(),
-                script = path,
-                "{error:#}; the script runs as it did"
-            );
+            let then = match module {
+                true => "the module, and the scripts that require it, run as they did",
+                false => "the script runs as it did",
+            };
+            warn!(code = error.code(), script = path, "{error:#}; {then}");
         }
         reloaded
+    }
+
+    /// Changes the module at `path` to `text`, and reloads each script that requires it.
+    ///
+    /// The module runs alone first, in a host whose scripts require it if any. If it fails, nothing
+    /// changes. A script that fails to reload with it warns why, and runs as it did. Logs `Module
+    /// reloaded`, with the count of `scripts` reloaded.
+    fn reload_module(&self, world: &mut World, path: &str, text: String) -> Result<()> {
+        let before = self
+            .store
+            .borrow_mut()
+            .insert(path.to_owned(), text.clone());
+        if before.as_deref() == Some(&*text) {
+            return Ok(());
+        }
+        for host in self.hosts() {
+            host.borrow().forget(path);
+        }
+        let requiring = self.hosts().find(|host| host.borrow().requires(path));
+        if let Some(host) = requiring.or_else(|| self.hosts().next())
+            && let Err(error) = host.borrow_mut().check_module(world, path, false)
+        {
+            let mut store = self.store.borrow_mut();
+            match before {
+                Some(before) => store.insert(path.to_owned(), before),
+                None => store.remove(path),
+            };
+            return Err(error);
+        }
+        let mut scripts = 0;
+        for host in self.hosts() {
+            scripts += host.borrow_mut().reload_requiring(world, path);
+        }
+        info!(script = path, scripts, "Module reloaded");
+        Ok(())
+    }
+
+    /// Adds `text` as the module at `path`, outside the folders of scripts, once it runs alone.
+    ///
+    /// Logs `Module added`. Fails with `script.unknown` if it declares a component, or if no host
+    /// is here to run it.
+    fn add_module(&self, world: &mut World, path: &str, text: String) -> Result<()> {
+        let unknown = || {
+            let what = format!("no layer loaded a script at {path}, nor a folder holding it");
+            Error::new("script.unknown", what)
+        };
+        let host = self.hosts().next().ok_or_else(unknown)?;
+        self.store.borrow_mut().insert(path.to_owned(), text);
+        let checked = host.borrow_mut().check_module(world, path, true);
+        if checked.is_err() {
+            self.store.borrow_mut().remove(path);
+        }
+        checked?;
+        info!(script = path, "Module added");
+        Ok(())
     }
 
     /// Has the types the scripts declare in a restored or brought-back `world` hold their fields as
@@ -752,8 +871,14 @@ impl Hosts {
 
     /// Each script loaded: its path and its text as last applied. A lockstep host sends them with
     /// its world to its joiner.
+    ///
+    /// The modules come first, in the order of their paths, so the scripts find them.
     pub(crate) fn applied(&self) -> Vec<(String, String)> {
-        let mut applied = Vec::new();
+        let store = self.store.borrow();
+        let modules = store
+            .iter()
+            .map(|(path, text)| (path.clone(), text.clone()));
+        let mut applied: Vec<(String, String)> = modules.collect();
         for host in self.hosts() {
             let host = host.borrow();
             let scripts = host.scripts.iter();
@@ -771,6 +896,42 @@ impl Hosts {
             let _ = self.reload(world, path, text.clone());
         }
     }
+}
+
+/// The text of the file at `path`, which is UTF-8.
+fn read(cx: &Context, path: &Path) -> io::Result<String> {
+    let bytes = cx.files.read(path, u64::MAX)?;
+    String::from_utf8(bytes).map_err(|_| io::Error::other("it isn't UTF-8"))
+}
+
+/// Puts each module that the text `text`, of the file at `path` named `name`, requires by a string
+/// literal into `cx`'s store, unless it's there, and those they require.
+///
+/// They're read where `cx` reads files. A development build watches each, as it watches scripts.
+/// A path that doesn't [`resolve`](modules::resolve) is left for `require` to refuse.
+///
+/// Fails with `script.no_module` if a module can't be read.
+fn preload(cx: &mut Context, name: &str, path: &Path, text: &str) -> Result<()> {
+    for (spec, module) in modules::required(name, text) {
+        if cx.hosts.store.borrow().contains_key(&module) {
+            continue;
+        }
+        let at = modules::path_of(path, &spec);
+        let text = read(cx, &at).map_err(|error| {
+            let what = format!(
+                "{name} requires `{spec}`, but {} can't be read: {error}",
+                at.display()
+            );
+            Error::new("script.no_module", what)
+        })?;
+        (cx.hosts.store.borrow_mut()).insert(module.clone(), text.clone());
+        preload(cx, &module, &at, &text)?;
+        #[cfg(feature = "dev")]
+        if !cx.reads_package() {
+            cx.dev.scripts.watch(module, &at, text);
+        }
+    }
+    Ok(())
 }
 
 /// Whether the file at `path` is a script: its extension is `luau`, in any case.

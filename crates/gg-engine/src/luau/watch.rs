@@ -3,9 +3,9 @@
 //! The watch reloads a script as it's saved, through an edit, like scene files. It loads a script
 //! added to a folder whose scripts load through the same edit.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+use std::{fs, mem};
 
 use tracing::warn;
 
@@ -33,6 +33,8 @@ struct File {
     stamp: Option<(SystemTime, u64)>,
     /// Its text as last read.
     text: String,
+    /// Whether it's a module a script requires that wasn't there as it was last looked for.
+    missing: bool,
 }
 
 impl Files {
@@ -44,6 +46,7 @@ impl Files {
             path: path.to_owned(),
             stamp: stamp(path),
             text,
+            missing: false,
         });
     }
 
@@ -82,7 +85,7 @@ impl Files {
 /// The scripts go in the order [`Scripts::load_folder`](super::Scripts::load_folder) loads them.
 /// Returns whether every folder and new script could be read. A script that couldn't is found again
 /// by a later look.
-fn added(files: &mut Files, saves: &mut Vec<(String, String)>) -> bool {
+fn added(files: &mut Files, saves: &mut Vec<(String, String)>, appeared: &mut Vec<String>) -> bool {
     let mut read_all = true;
     for (folder, at) in &files.folders {
         let Ok(found) = crate::assets::files_in(at, super::is_script) else {
@@ -107,12 +110,14 @@ fn added(files: &mut Files, saves: &mut Vec<(String, String)>) -> bool {
                 read_all = false;
                 continue;
             };
+            appeared.push(name.clone());
             let compiles = super::compiles(&name, &text);
             files.files.push(File {
                 name: name.clone(),
                 path,
                 stamp,
                 text: text.clone(),
+                missing: false,
             });
             if let Err(error) = compiles {
                 warn!(
@@ -126,6 +131,78 @@ fn added(files: &mut Files, saves: &mut Vec<(String, String)>) -> bool {
         }
     }
     read_all
+}
+
+/// Puts before each of `saves` (a path and text) the modules it requires that aren't watched
+/// yet, and those they require, read from the disk. Watches each.
+///
+/// A module that can't be read is watched as missing, so it's offered as it's saved. One that
+/// doesn't [`compile`](super::compiles) warns, and is offered once it's saved and compiles.
+fn with_modules(files: &mut Files, saves: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut ordered = Vec::with_capacity(saves.len());
+    for (name, text) in saves {
+        let path = files.files.iter().find(|file| file.name == name);
+        if let Some(path) = path.map(|file| file.path.clone()) {
+            modules(files, &name, &path, &text, &mut ordered);
+        }
+        ordered.push((name, text));
+    }
+    ordered
+}
+
+/// Adds to `ordered` the modules the text `text`, of the file named `name` at `path`, requires
+/// that aren't watched yet, as [`with_modules`] says.
+fn modules(
+    files: &mut Files,
+    name: &str,
+    path: &Path,
+    text: &str,
+    ordered: &mut Vec<(String, String)>,
+) {
+    for (spec, module) in super::modules::required(name, text) {
+        if files.files.iter().any(|file| file.name == module) {
+            continue;
+        }
+        let at = super::modules::path_of(path, &spec);
+        let stamp = stamp(&at);
+        let read = fs::read_to_string(&at);
+        let missing = read.is_err();
+        let text = read.unwrap_or_default();
+        files.files.push(File {
+            name: module.clone(),
+            path: at.clone(),
+            stamp: stamp.filter(|_| !missing),
+            text: text.clone(),
+            missing,
+        });
+        if missing {
+            continue;
+        }
+        if let Err(error) = super::compiles(&module, &text) {
+            warn!(
+                code = error.code(),
+                script = module,
+                "{error:#}; the module loads once it's saved and compiles"
+            );
+            continue;
+        }
+        modules(files, &module, &at, &text, ordered);
+        ordered.push((module, text));
+    }
+}
+
+/// Puts after `saves` each watched file not among them whose text requires one of `appeared`, the
+/// files just found. A script saved before the module it requires was there loads so.
+fn requiring(files: &Files, saves: &mut Vec<(String, String)>, appeared: &[String]) {
+    for file in &files.files {
+        if file.missing || saves.iter().any(|(name, _)| *name == file.name) {
+            continue;
+        }
+        let required = super::modules::required(&file.name, &file.text);
+        if required.iter().any(|(_, module)| appeared.contains(module)) {
+            saves.push((file.name.clone(), file.text.clone()));
+        }
+    }
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -153,6 +230,7 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
     let started = SystemTime::now();
     let mut read_all = true;
     let mut saves = Vec::new();
+    let mut appeared = Vec::new();
     for file in &mut files.files {
         let stamp = stamp(&file.path);
         if stamp.is_none() || stamp == file.stamp {
@@ -165,6 +243,9 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
             continue;
         };
         file.stamp = stamp;
+        if mem::take(&mut file.missing) {
+            appeared.push(file.name.clone());
+        }
         if text == file.text {
             continue;
         }
@@ -173,13 +254,15 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
             warn!(
                 code = error.code(),
                 script = file.name,
-                "{error:#}; the script runs as it did"
+                "{error:#}; the game keeps the text it last loaded"
             );
             continue;
         }
         saves.push((file.name.clone(), text));
     }
-    read_all &= added(files, &mut saves);
+    read_all &= added(files, &mut saves, &mut appeared);
+    let mut saves = with_modules(files, saves);
+    requiring(files, &mut saves, &appeared);
     if read_all {
         files.looked_at = Some(started);
     }

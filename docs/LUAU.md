@@ -45,7 +45,8 @@ Lifecycle, in order:
 2. **Chunk.** The file's top level runs at load, at each reload, and when a lockstep joiner or a
    run restored from a snapshot loads it.
    - It must call `gg.declare` once and return the result, else `script.bad`.
-   - It may read, and call `gg.component`, `gg.declare` and `gg.quat`.
+   - It may read, and call `gg.component`, `gg.declare`, `gg.quat` and `require`
+     ([Modules](#modules)).
    - `gg.component` finds only types already registered. So a game registers its Rust component
      types before it loads a script that names them, else `script.bad`.
    - The chunk runs again where its changes are already made. So these fail in it with
@@ -106,7 +107,44 @@ Lifecycle, in order:
    - A script added to a loaded folder loads the same way, between ticks. One that fails loads at
      its next save. A script taken out runs on until the game starts again.
    - So a changed default reaches only components made after the reload. A number to tune as the
-     game runs goes in a local of the chunk, which every entity's tick reads.
+     game runs goes in a local of the chunk, which every entity's tick reads, or in a module that
+     scripts share.
+
+## Modules
+
+A module is a `.luau` file whose chunk returns what scripts share, such as numbers to tune or
+functions, and declares no component. `require` returns it.
+
+```lua
+-- scripts/tuning.luau
+return {
+    speed = 4,
+    near = function(a, b) return vector.magnitude(a - b) < 2 end,
+}
+```
+
+```lua
+-- scripts/critter.luau
+local Tuning = require("./tuning")
+local Critter = gg.declare("Critter", { speed = Tuning.speed })
+```
+
+- **Paths.** `require` takes a string literal: a path from the requiring file's folder, starting
+  `./` or `../`. `.luau` may be left off. A module not there is `script.no_module`.
+- **Where modules load from.** A script loads the modules it requires, and those they require,
+  before its chunk runs. A folder of scripts may hold modules too: `Scripts::load_folder` loads a
+  file that declares no component as a module.
+- **The chunk.** A module's chunk runs like a script's, with the same refusals, once a VM until its
+  text changes.
+  - Calling `gg.declare` is `script.bad`.
+  - What it returns, and its globals, freeze once it has run.
+  - Modules that require each other are `script.module_cycle`.
+  - `require` runs only in a chunk: a hook that calls it fails.
+- **Reload** (development builds, on save, between ticks). Each script that requires the module,
+  directly or through other modules, reloads with it from the next tick.
+  - The module runs alone first. If it fails, the module and its scripts run as they did.
+  - A script saved before a module it requires is there loads once the module is saved.
+- Mods go without `require`.
 
 ## Types
 
@@ -452,8 +490,9 @@ return Walk
 ## The sandbox
 
 A VM has the base library, `coroutine`, `table`, `string`, `utf8`, `bit32`, `math`, `buffer` and
-`vector`. Gone: `os`, `io`, `debug`, `require`, `loadstring`, `getfenv`, `setfenv`, `newproxy`,
-`collectgarbage`, `gcinfo`, `math.randomseed` and `vector.angle`. `math.random` draws from the
+`vector`. A game's VM has `require` for [modules](#modules); a mod's goes without. Gone: `os`,
+`io`, `debug`, `loadstring`, `getfenv`, `setfenv`, `newproxy`, `collectgarbage`, `gcinfo`,
+`math.randomseed` and `vector.angle`. `math.random` draws from the
 world's stream ([Math](#math)). Globals and libraries are read-only. A script's own globals freeze
 once its chunk has run.
 
@@ -559,11 +598,13 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.unreadable` | a script file or a folder of scripts can't be read, or a script isn't a regular file or isn't UTF-8 |
 | `script.pow` | the text uses `^` |
 | `script.header` | the text sets `--!optimize` or `--!native` |
-| `script.bad` | it doesn't compile, fails as its chunk runs, declares none or two components, returns other than its component, or has a bad hook or field |
+| `script.bad` | it doesn't compile, fails as its chunk runs, declares none or two components, returns other than its component, or has a bad hook or field; a module declares a component |
 | `script.state` | a function assigns a local of the chunk, or the chunk keeps a coroutine or a buffer |
 | `script.vm` | Luau can't start, or its bytecode can't be read |
 | `script.renamed` | a reload declares another component name |
-| `script.unknown` | a reload of a path no layer loaded, nor a folder holding it |
+| `script.unknown` | a save of a script at a path no layer loaded, nor a folder holding it |
+| `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
+| `script.module_cycle` | modules require each other |
 | `script.loading` | in a chunk, a call that changes the world (field writes included), plays a sound, sets or hears a UI, reads an action or draws a random number |
 | `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.play_sound`, `gg.ui`'s or `gg.action`'s calls; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn` |

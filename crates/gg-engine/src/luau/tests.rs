@@ -166,7 +166,7 @@ fn scripts_go_without_what_would_run_otherwise_on_another_platform_or_in_another
     let dir = Scratch::new("luau-sandbox");
     let script = "return gg.declare(\"Gone\", {\n\
             stripped = os == nil and debug == nil and collectgarbage == nil and gcinfo == nil\n\
-                and getfenv == nil and setfenv == nil and loadstring == nil and require == nil\n\
+                and getfenv == nil and setfenv == nil and loadstring == nil and require ~= nil\n\
                 and newproxy == nil,\n\
             random = math.random ~= nil and math.randomseed == nil and vector.angle == nil,\n\
             sin = math.sin(1.2345),\n\
@@ -1469,7 +1469,7 @@ impl mlua::UserData for Shown {
 /// `__tostring`, else its `__type`.
 #[test]
 fn userdata_is_written_by_its_tostring_or_its_type() {
-    let lua = Host::vm().expect("Luau starts");
+    let lua = Host::vm(true).expect("Luau starts");
     let tostring: Function = lua.globals().get("tostring").expect("tostring");
     let string: Table = lua.globals().get("string").expect("string");
     let format: Function = string.get("format").expect("format");
@@ -1489,7 +1489,7 @@ fn userdata_is_written_by_its_tostring_or_its_type() {
 /// long it was. A shorter one prints whole.
 #[test]
 fn a_printed_line_is_cut_at_a_few_kilobytes() {
-    let lua = Host::vm().expect("Luau starts");
+    let lua = Host::vm(true).expect("Luau starts");
     let tostring: Function = lua.globals().get("tostring").expect("tostring");
     let printed = |values: &[Lua_]| printed(&lua, &tostring, values).expect("printed");
     let long = lua.create_string("é".repeat(PRINTED)).expect("a string");
@@ -1897,4 +1897,211 @@ fn events_waiting_to_be_heard_are_kept_by_copies_and_saves() {
 fn a_chunk_that_sends_an_event_is_refused() {
     let text = "gg.send(gg.entity, \"Paid\")\nreturn gg.declare(\"Sender\", {})";
     assert_eq!(refused("send-chunk", text).code(), "script.loading");
+}
+
+/// Steps a mover by the module `scripts/tuning.luau`'s `by`, through `require`.
+const TUNED: &str = "local Tuning = require(\"./tuning\")\n\
+        local Mover = gg.component(\"Mover\")\n\
+        local Tuned = gg.declare(\"Tuned\", {})\n\
+        function Tuned.tick(entity, dt)\n\
+            entity[Mover.steps] = Tuning.step(entity[Mover.steps])\n\
+        end\n\
+        return Tuned\n";
+
+/// A module whose `step` adds `by`, through a module of its own.
+fn tuning(by: u32) -> String {
+    format!(
+        "local Add = require(\"./lib/add\")\n\
+             return {{ by = {by}, step = function(steps) return Add.add(steps, {by}) end }}\n"
+    )
+}
+
+const ADD: &str = "return { add = function(a, b) return a + b end }\n";
+
+/// Applies `text` at `path`, as a save does.
+fn save(cx: &mut Context, path: &str, text: impl Into<String>) -> Result<Done> {
+    cx.apply_edit(Edit::Script {
+        path: path.to_owned(),
+        text: text.into(),
+    })
+}
+
+/// A script loads the modules it requires, and those they require, from beside it. A module's
+/// save reloads the scripts that require it, directly or not, from the next tick.
+///
+/// A module that fails changes nothing, and neither does one that declares a component.
+#[test]
+fn scripts_share_modules_and_a_module_s_save_reloads_those_that_require_it() {
+    let dir = Scratch::new("luau-modules");
+    fs::create_dir_all(dir.0.join("scripts/lib")).expect("a directory");
+    fs::write(dir.0.join("scripts/tuning.luau"), tuning(1)).expect("written");
+    fs::write(dir.0.join("scripts/lib/add.luau"), ADD).expect("written");
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/tuned.luau", TUNED)]);
+    let mover = cx.world_mut().spawn(Mover::new());
+    cx.world_mut().add_default(mover, "Tuned").expect("added");
+    let steps = |cx: &Context| cx.world().get::<Mover>(mover).expect("a mover").steps;
+    host.run(cx.world_mut());
+    assert_eq!(steps(&cx), 1);
+
+    save(&mut cx, "scripts/tuning.luau", tuning(10)).expect("reloaded");
+    host.run(cx.world_mut());
+    assert_eq!(steps(&cx), 11);
+    let add = ADD.replace("a + b", "a + b * 100");
+    save(&mut cx, "scripts/lib/add.luau", add).expect("reloaded");
+    host.run(cx.world_mut());
+    assert_eq!(steps(&cx), 1011);
+
+    let refused = |result: Result<Done>| result.expect_err("refused").code().to_owned();
+    assert_eq!(
+        refused(save(&mut cx, "scripts/tuning.luau", "return {")),
+        "script.bad"
+    );
+    let declares = "return gg.declare(\"Tuning\", {})\n";
+    assert_eq!(
+        refused(save(&mut cx, "scripts/tuning.luau", declares)),
+        "script.bad"
+    );
+    let assigns = "local n = 0\nreturn { step = function(s) n = n + 1 return s end }\n";
+    assert_eq!(
+        refused(save(&mut cx, "scripts/tuning.luau", assigns)),
+        "script.state"
+    );
+    let spawns = "gg.spawn()\nreturn {}\n";
+    assert_eq!(
+        refused(save(&mut cx, "scripts/tuning.luau", spawns)),
+        "script.loading"
+    );
+    host.run(cx.world_mut());
+    assert_eq!(steps(&cx), 2011, "it runs as it did");
+
+    // A module's table is frozen, because a chunk's state is.
+    let writes = TUNED.replace(
+        "entity[Mover.steps] = Tuning.step(entity[Mover.steps])",
+        "Tuning.by = 0",
+    );
+    save(&mut cx, "scripts/tuned.luau", writes).expect("reloaded");
+    host.run(cx.world_mut());
+    assert_eq!(steps(&cx), 2011, "the tick failed");
+
+    let applied = cx.hosts.applied();
+    let paths: Vec<&str> = applied.iter().map(|(path, _)| path.as_str()).collect();
+    let modules = ["scripts/lib/add.luau", "scripts/tuning.luau"];
+    assert_eq!(paths, [modules[0], modules[1], "scripts/tuned.luau"]);
+}
+
+/// `require` takes a path from the requiring file's folder. A module not there, one required
+/// outside a chunk, and modules requiring each other are refused.
+#[test]
+fn a_module_not_there_or_in_a_cycle_is_refused() {
+    let missing = "local M = require(\"./none\")\nreturn gg.declare(\"Missing\", {})\n";
+    assert_eq!(
+        refused("module-missing", missing).code(),
+        "script.no_module"
+    );
+    let bare = "local M = require(\"none\")\nreturn gg.declare(\"Bare\", {})\n";
+    assert_eq!(refused("module-bare", bare).code(), "script.no_module");
+
+    let dir = Scratch::new("luau-module-cycle");
+    fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
+    fs::write(dir.0.join("scripts/a.luau"), "return require(\"./b\")\n").expect("written");
+    fs::write(dir.0.join("scripts/b.luau"), "return require(\"./a\")\n").expect("written");
+    let cycle = "local A = require(\"./a\")\nreturn gg.declare(\"Cycle\", {})\n";
+    let mut cx = Context::seeded(1).root(&dir.0);
+    let path = dir.0.join("scripts/cycle.luau");
+    fs::write(&path, cycle).expect("written");
+    let mut host = Scripts::new().expect("Luau starts");
+    let error = host.load(&mut cx, &path).expect_err("refused");
+    assert_eq!(error.code(), "script.module_cycle", "{error}");
+    let chain = "scripts/a.luau requires scripts/b.luau requires scripts/a.luau";
+    assert!(error.to_string().contains(chain), "{error}");
+
+    let late = "local T = gg.declare(\"Late\", {})\n\
+            function T.tick(entity) require(\"./a\") end\n\
+            return T\n";
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/late.luau", late)]);
+    let entity = cx.world_mut().spawn(());
+    cx.world_mut().add_default(entity, "Late").expect("added");
+    host.run(cx.world_mut());
+}
+
+/// A folder's module loads whether a script before or after it requires it, or none does. An
+/// edit adds a module to a folder, or outside any. A module never declares a component.
+#[test]
+fn a_folder_s_modules_load_beside_its_scripts_and_one_added_loads_through_an_edit() {
+    let dir = Scratch::new("luau-folder-modules");
+    let (mut cx, _) = loaded(&dir, &[]);
+    let scripts = dir.0.join("scripts");
+    fs::create_dir_all(scripts.join("lib")).expect("a directory");
+    // `aaa.luau` is a module that sorts first and none requires; `tuned.luau` sorts before
+    // `tuning.luau`, which it requires.
+    fs::write(scripts.join("aaa.luau"), "return { unused = true }\n").expect("written");
+    fs::write(scripts.join("tuned.luau"), TUNED).expect("written");
+    fs::write(scripts.join("tuning.luau"), tuning(2)).expect("written");
+    fs::write(scripts.join("lib/add.luau"), ADD).expect("written");
+    let mut host = Scripts::new().expect("Luau starts");
+    let declared = host.load_folder(&mut cx, &scripts).expect("loaded");
+    assert_eq!(declared, ["Tuned"]);
+    let mover = cx.world_mut().spawn(Mover::new());
+    cx.world_mut().add_default(mover, "Tuned").expect("added");
+    host.run(cx.world_mut());
+    assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 2);
+
+    save(&mut cx, "scripts/more.luau", "return { more = 1 }\n").expect("added in the folder");
+    save(&mut cx, "shared/more.luau", "return { more = 1 }\n").expect("added outside");
+    let declares = stepper(1, "by = 1");
+    let unknown = save(&mut cx, "shared/step.luau", declares).expect_err("a script outside");
+    assert_eq!(unknown.code(), "script.unknown");
+    let uses = TUNED.replace("./tuning", "../shared/more");
+    let uses = uses.replace("Tuning.step(entity[Mover.steps])", "Tuning.more");
+    save(&mut cx, "scripts/tuned.luau", uses).expect("reloaded");
+    host.run(cx.world_mut());
+    assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 1);
+}
+
+/// A development build's watch loads a module a saved script newly requires, before the script.
+/// A script saved before its module is there loads once the module is saved.
+#[cfg(feature = "dev")]
+#[test]
+fn a_module_a_saved_script_requires_loads_with_it() {
+    let dir = Scratch::new("luau-module-watch");
+    let (mut cx, _) = loaded(&dir, &[]);
+    let scripts = dir.0.join("scripts");
+    fs::create_dir_all(scripts.join("lib")).expect("a directory");
+    fs::write(
+        scripts.join("tuned.luau"),
+        stepper(1, "by = 1").replace("Step", "Tuned"),
+    )
+    .expect("written");
+    let mut host = Scripts::new().expect("Luau starts");
+    host.load(&mut cx, scripts.join("tuned.luau"))
+        .expect("loaded");
+    let mover = cx.world_mut().spawn(Mover::new());
+    cx.world_mut().add_default(mover, "Tuned").expect("added");
+    let mut stack = crate::layer::Stack::default();
+    let mut look = |cx: &mut Context| {
+        // Past the look's least time apart, and the stamp's resolution.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        look(cx, &mut stack);
+    };
+
+    fs::write(scripts.join("tuning.luau"), tuning(3)).expect("written");
+    fs::write(scripts.join("lib/add.luau"), ADD).expect("written");
+    fs::write(scripts.join("tuned.luau"), TUNED).expect("written");
+    look(&mut cx);
+    host.run(cx.world_mut());
+    assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 3);
+
+    let later = TUNED.replace("./tuning", "./later");
+    fs::write(scripts.join("tuned.luau"), later).expect("written");
+    look(&mut cx);
+    host.run(cx.world_mut());
+    assert_eq!(
+        cx.world().get::<Mover>(mover).expect("a mover").steps,
+        6,
+        "runs as it did"
+    );
+    fs::write(scripts.join("later.luau"), tuning(100)).expect("written");
+    look(&mut cx);
+    host.run(cx.world_mut());
+    assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 106);
 }
