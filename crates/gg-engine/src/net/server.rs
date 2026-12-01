@@ -15,14 +15,16 @@
 //! A client's stream is lines like [a lockstep session's](super), except for these:
 //!
 //! ```text
-//! hello\tgg-server 5\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
+//! hello\tgg-server 6\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
 //!                                                    the client: its app, engine, build, layers
 //!                                                      and the port its packets come from
 //! refused <why>                                      the server, refusing it, before it closes
-//! world 1234 1 50124                                 the server's world at tick 1234, as a
-//! gg-snapshot 2                                        snapshot file's text, with the client's
-//! ...                                                  player and the port the server's packets
-//! end                                                  come from
+//! world 1234 1 50124 159034                          the server's world at tick 1234, with the
+//! KLUv/WBGbB0...                                       client's player, the port the server's
+//! ...                                                  packets come from, and the bytes of its
+//! end                                                  snapshot file's text; the text packed
+//!                                                      ([`pack_world`](super::pack_world)), to
+//!                                                      `end`
 //! joined 1234                                        the client, once it has restored it
 //! ```
 //!
@@ -52,8 +54,12 @@
 //!     and the bytes of its text
 //! ```
 //!
+//! A server holds at most [`MAX_CLIENT_HELD`] bytes of a client's inputs for ticks it hasn't
+//! applied. Past that, it warns `net.flooded` and drops the client.
+//!
 //! A server's ticks allocate, for their states.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::mem;
@@ -67,8 +73,8 @@ use tracing::{info, warn};
 
 use super::states::{Base, States, Wanted, Written};
 use super::{
-    AHEAD, Accepted, Clock, Code, Link, MAX_LINE, MAX_PACKET_TEXT, Merged, Queued, Turn, engine,
-    listen, port_of, read_batches, tick_of,
+    AHEAD, Accepted, Clock, Code, Link, MAX_PACKET_TEXT, Merged, Queued, Turn, engine, input_bytes,
+    listen, pack_world, port_of, read_batches, tick_of,
 };
 use crate::World;
 use crate::args::{Conditions, Listen};
@@ -79,7 +85,14 @@ use crate::recording::text;
 /// The hello's first part: the protocol and its version.
 ///
 /// A client's must match it. A change to the lines or the packets takes it to the next version.
-pub(super) const PROTOCOL: &str = "gg-server 5";
+pub(super) const PROTOCOL: &str = "gg-server 6";
+
+/// The most bytes of a client's inputs a server holds for ticks it hasn't applied: 1 MiB.
+///
+/// That is 16 KiB of commands for each tick up to [`AHEAD`] on, far past what a client's player
+/// sends. Inputs count as [`input_bytes`] counts them, with a tick's lines on the stream as they
+/// come.
+pub(super) const MAX_CLIENT_HELD: usize = 1 << 20;
 
 /// How many of the latest ticks the server keeps the world's text after: half a second.
 ///
@@ -135,10 +148,13 @@ struct Remote {
     owed: bool,
     /// The client's inputs that came whole, by tick, from `next`, the first tick not applied.
     ///
-    /// `stream` holds the lines so far of a tick's inputs that come on the stream.
+    /// `stream` holds the lines so far of a tick's inputs that come on the stream. `held` is the
+    /// bytes `inputs` hold ([`input_bytes`]). With `stream`'s, they're at most
+    /// [`MAX_CLIENT_HELD`].
     inputs: BTreeMap<u64, Vec<(usize, String)>>,
     next: u64,
     stream: String,
+    held: usize,
     /// The latest tick of the client's inputs that came, and how many ticks before the server ran
     /// that tick they came.
     newest: Option<u64>,
@@ -233,6 +249,7 @@ impl Server {
                     inputs: BTreeMap::new(),
                     next,
                     stream: String::new(),
+                    held: 0,
                     newest: None,
                     lead: 0,
                     have: None,
@@ -258,9 +275,11 @@ impl Server {
                 lost = lost.and_then(|()| client.read(line, ours, next));
             }
             for packet in &packets {
-                if lost.is_ok() && client.link.joined && client.read_packet(packet, next).is_none()
-                {
-                    lost = Err(Some("the client sent a packet that isn't one".to_owned()));
+                if lost.is_ok() && client.link.joined {
+                    lost = match client.read_packet(packet, next) {
+                        Some(()) => client.flooded(client.held + client.stream.len()),
+                        None => Err(Some("the client sent a packet that isn't one".to_owned())),
+                    };
                 }
             }
             if let (Ok(()), Some(why)) = (&lost, gone) {
@@ -304,9 +323,10 @@ impl Server {
     /// Sends each client owed its world what `write` gives of `world`; runs between ticks.
     ///
     /// `next` is the next tick to run. `write` gives a snapshot file's text of what the client sees
-    /// ([`World::seen_by`]). The client also gets its player and where the server's packets come
-    /// from. The client's inputs are then needed from `next` on. A client whose world `write`
-    /// doesn't give stays owed it.
+    /// ([`World::seen_by`]), which goes packed ([`pack_world`]). The client also gets its player,
+    /// where the server's packets come from, and the text's bytes. The client's inputs are then
+    /// needed from `next` on. A client whose world `write` doesn't give, or that can't be packed,
+    /// stays owed it.
     pub(crate) fn send_world(
         &mut self,
         world: &World,
@@ -321,18 +341,28 @@ impl Server {
             let Some(text) = write(Some(&seen)) else {
                 continue;
             };
+            let packed = match pack_world(&text) {
+                Ok(packed) => packed,
+                Err(error) => {
+                    warn!(
+                        code = "net.link",
+                        player, "Can't pack the world for a client: {error}"
+                    );
+                    continue;
+                }
+            };
             client.owed = false;
             client.link.joined = false;
             client.inputs.clear();
             client.stream.clear();
+            client.held = 0;
             client.texts.clear();
             client.cells = seen.cells.cells_in;
             (client.next, client.newest, client.lead, client.have) = (next, None, 0, None);
-            let port = client.link.port();
-            match client
-                .link
-                .send(format!("world {next} {player} {port}\n{text}"))
-            {
+            let (port, size) = (client.link.port(), text.len());
+            match client.link.send(format!(
+                "world {next} {player} {port} {size}\n{packed}end\n"
+            )) {
                 Ok(()) => {
                     info!(player, tick = next, "Sent a client the world");
                     self.served[0] += 1;
@@ -383,6 +413,8 @@ impl Server {
             while client.next <= tick
                 && let Some(commands) = client.inputs.remove(&client.next)
             {
+                let bytes = commands.iter().map(|(_, command)| input_bytes(command));
+                client.held -= bytes.sum::<usize>();
                 let player = client.player;
                 merged.commands.extend(Queued::of(commands, player, true));
                 if client.next < tick {
@@ -576,8 +608,9 @@ impl Remote {
     /// The line is the client's hello, a line saying it joined, or a line of a tick's inputs. A
     /// hello's protocol, app, engine, build and layers must be `ours`.
     ///
-    /// Fails with `None` for a hello refused, and logs the refusal. Fails with why for any other
-    /// line, for a tick's lines past [`MAX_LINE`] bytes together, and for inputs past [`AHEAD`].
+    /// Fails with `None` for a hello refused, and for inputs past [`MAX_CLIENT_HELD`] bytes held
+    /// ([`flooded`](Self::flooded)), and logs each. Fails with why for any other line, and for
+    /// inputs past [`AHEAD`].
     fn read(
         &mut self,
         line: &str,
@@ -610,23 +643,27 @@ impl Remote {
             }
             // A tick's inputs too large for a packet come on the stream instead.
             "c" | "t" if self.link.joined => {
-                if self.stream.len() + line.len() >= MAX_LINE {
-                    return Err(Some(format!(
-                        "the client sent a tick's inputs of more than {MAX_LINE} bytes"
-                    )));
-                }
+                self.flooded(self.held + self.stream.len() + input_bytes(line))?;
                 self.stream.push_str(line);
                 self.stream.push('\n');
                 if kind == "t" {
                     let stream = mem::take(&mut self.stream);
                     let (inputs, applied) = (&mut self.inputs, self.next);
-                    let mut near = true;
+                    let (mut near, mut bytes) = (true, 0);
                     let read = read_batches(stream.lines(), |tick, commands| {
                         near &= tick < next + AHEAD;
-                        if tick >= applied && near {
-                            inputs.entry(tick).or_insert(commands);
+                        if tick >= applied
+                            && near
+                            && let Entry::Vacant(entry) = inputs.entry(tick)
+                        {
+                            bytes += commands
+                                .iter()
+                                .map(|(_, text)| input_bytes(text))
+                                .sum::<usize>();
+                            entry.insert(commands);
                         }
                     });
+                    self.held += bytes;
                     if read.is_none() || !near {
                         return Err(Some(format!(
                             "the client sent inputs that aren't, or for a tick too far on: \
@@ -662,10 +699,13 @@ impl Remote {
         if first > self.next {
             self.next = first;
             self.inputs = self.inputs.split_off(&first);
+            let commands = self.inputs.values().flatten();
+            self.held = commands.map(|(_, command)| input_bytes(command)).sum();
         }
         let Self {
             inputs,
             next: applied,
+            held: holds,
             newest,
             lead,
             ..
@@ -676,13 +716,39 @@ impl Remote {
             if tick < *applied || !near {
                 return;
             }
-            inputs.entry(tick).or_insert(commands);
+            if let Entry::Vacant(entry) = inputs.entry(tick) {
+                *holds += commands
+                    .iter()
+                    .map(|(_, text)| input_bytes(text))
+                    .sum::<usize>();
+                entry.insert(commands);
+            }
             if newest.is_none_or(|newest| tick > newest) {
                 *newest = Some(tick);
                 *lead = tick as i64 - next as i64;
             }
         })?;
         near.then_some(())
+    }
+
+    /// Fails with `None` if the client's inputs, held for ticks not applied, come to `holds`
+    /// bytes, past [`MAX_CLIENT_HELD`]. Warns `net.flooded` then.
+    ///
+    /// A client with the session's code could otherwise make the server hold what it likes, for
+    /// ticks up to [`AHEAD`] on.
+    fn flooded(&self, holds: usize) -> std::result::Result<(), Option<String>> {
+        if holds <= MAX_CLIENT_HELD {
+            return Ok(());
+        }
+        warn!(
+            code = "net.flooded",
+            player = self.player,
+            held = holds,
+            most = MAX_CLIENT_HELD,
+            "Dropping a client: it sent {holds} bytes of inputs for ticks the server hasn't \
+             applied, past the most it holds, {MAX_CLIENT_HELD}"
+        );
+        Err(None)
     }
 }
 
@@ -810,10 +876,13 @@ mod tests {
 
     /// A client's inputs stay within a second of ticks past the server's next tick.
     ///
-    /// A tick's stream lines also stay within a line's bytes. A client is lost at inputs past
-    /// those limits: ticks however far on, a tick's lines without end, or a tick no run reaches.
+    /// The inputs held stay within [`MAX_CLIENT_HELD`] bytes, a tick's stream lines among them. A
+    /// client is lost at inputs past those limits: ticks however far on, a tick's lines without
+    /// end, inputs past the bytes held, or a tick no run reaches. A flood is warned of as
+    /// `net.flooded`.
     #[test]
-    fn a_client_s_inputs_are_kept_to_a_second_and_a_line() {
+    fn a_client_s_inputs_are_kept_to_a_second_and_their_bytes() {
+        let logged = crate::testing::logged();
         let _real_time = crate::testing::real_time();
         let [_other, (stream, keys)] = secure::linked();
         let mut link = Link::new(stream, keys, true, None, Clock::default()).expect("a link");
@@ -827,6 +896,7 @@ mod tests {
             inputs: BTreeMap::new(),
             next: 10,
             stream: String::new(),
+            held: 0,
             newest: None,
             lead: 0,
             have: None,
@@ -853,9 +923,36 @@ mod tests {
         assert!(client.read("t 11", ours, next).is_ok());
         assert!(client.read("t 74", ours, next).is_err());
         client.stream.clear();
-        let half = format!("c 12 0 String(\"{}\")", "x".repeat(MAX_LINE / 2));
+        let half = format!("c 12 0 String(\"{}\")", "x".repeat(MAX_CLIENT_HELD / 2));
         assert!(client.read(&half, ours, next).is_ok());
-        assert!(client.read(&half, ours, next).is_err());
+        assert_eq!(client.read(&half, ours, next), Err(None));
+        assert!(logged.codes.try_iter().any(|code| code == "net.flooded"));
+
+        // Whole ticks' inputs count until they apply.
+        client.stream.clear();
+        let third = format!("c 13 0 String(\"{}\")", "x".repeat(MAX_CLIENT_HELD / 3));
+        for line in [third.as_str(), "t 13"] {
+            assert!(client.read(line, ours, next).is_ok());
+        }
+        assert!(client.held > MAX_CLIENT_HELD / 3, "{}", client.held);
+        let more = third.replace("c 13", "c 14");
+        for line in [more.as_str(), "t 14"] {
+            assert!(client.read(line, ours, next).is_ok());
+        }
+        assert_eq!(
+            client.read(&more.replace("c 14", "c 15"), ours, next),
+            Err(None)
+        );
+        let commands = |client: &Remote| client.inputs.values().flatten().count();
+        assert_eq!(commands(&client), 2);
+        // In packets too: those whole as the packet came are counted, and the flood is found
+        // after.
+        let mut flooded = client;
+        flooded.held = MAX_CLIENT_HELD;
+        let packet = packet("i - 10\nc 20 0 String(\"x\")\nt 20\n");
+        assert!(flooded.read_packet(&packet, next).is_some());
+        let holds = flooded.held + flooded.stream.len();
+        assert_eq!(flooded.flooded(holds), Err(None));
     }
 
     /// The server counts a client's inputs that apply after their tick, and the most ticks after.
@@ -879,6 +976,7 @@ mod tests {
             inputs: inputs.collect(),
             next: 10,
             stream: String::new(),
+            held: 0,
             newest: None,
             lead: 0,
             have: None,

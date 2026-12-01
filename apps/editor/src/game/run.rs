@@ -35,7 +35,8 @@ pub(super) const ENDING: Duration = Duration::from_secs(15);
 
 /// How often the editor asks the game how it runs (`status`).
 ///
-/// Another client may change the status, and the title bar lags such a change by up to this long.
+/// Another client may change the open scene, and the title bar lags such a change by up to this
+/// long. The view's frames carry whether the game plays, so that lags only by a frame.
 pub(super) const STATUS_EVERY: Duration = Duration::from_millis(250);
 
 /// A line `gg run` printed.
@@ -237,6 +238,7 @@ impl Game {
         self.playing = 0;
         self.statusing = false;
         self.polled = None;
+        self.run_at = 0;
         self.listing = Listing::default();
     }
 
@@ -389,8 +391,31 @@ impl Game {
 
     /// Takes `status`, the game's answer on how it runs.
     ///
-    /// The status says whether the game is paused or stopped, its open scene's file, and whether
-    /// it has unsaved edits.
+    /// The status says its open scene's file, whether it has unsaved edits, and whether the game is
+    /// paused or stopped. The last two are taken as [`take_run`](Self::take_run) says, unless a
+    /// frame of the view said how the game runs as of later.
+    fn take_status(&mut self, status: &Status) {
+        self.scene.clone_from(&status.scene);
+        self.unsaved = status.unsaved;
+        self.streams = status.cells.is_some();
+        if !self.streams {
+            self.cells = None;
+        }
+        let run = gg_api::view::Run {
+            frame: status.frames,
+            paused: status.paused,
+            stopped: status.stopped,
+        };
+        self.take_run(run, false);
+    }
+
+    /// Takes how the game runs, as of `run.frame`'s requests, or as of the frame's end if
+    /// `frame_end`.
+    ///
+    /// A status answered in a frame says how the game runs as of the request. The view's frame says
+    /// how the game runs as of the end of that frame's requests. So the editor keeps
+    /// [`run_at`](Game::run_at), and takes only what comes no earlier than what it took last. A
+    /// frame published after a status, but handed off before it, says what's past.
     ///
     /// As the game stops (at the editor's Stop, another client's `stop`, or a File menu New or
     /// Open that stopped a copy playing):
@@ -401,15 +426,20 @@ impl Game {
     ///   Open turns the view back to the game's camera, as [`scene_done`](Self::scene_done) says.
     /// - Neither happens while a Play or Simulate clicked since waits for its answer. The input
     ///   then goes to the copy that Play or Simulate plays.
-    fn take_status(&mut self, status: &Status) {
-        self.paused = status.paused;
-        self.scene.clone_from(&status.scene);
-        self.unsaved = status.unsaved;
-        self.streams = status.cells.is_some();
-        if !self.streams {
-            self.cells = None;
+    pub(super) fn take_run(&mut self, run: gg_api::view::Run, frame_end: bool) {
+        let at = run
+            .frame
+            .saturating_mul(2)
+            .saturating_add(u64::from(frame_end));
+        if at < self.run_at {
+            return;
         }
-        if status.stopped && !self.stopped && self.playing == 0 {
+        self.run_at = at;
+        let gg_api::view::Run {
+            paused, stopped, ..
+        } = run;
+        self.paused = paused;
+        if stopped && !self.stopped && self.playing == 0 {
             self.drop_unsent();
             let toolbar = &mut self.view.toolbar;
             if toolbar.world_camera() {
@@ -419,7 +449,7 @@ impl Game {
                 self.viewport_sync.follow(Part::Grid);
             }
         }
-        self.stopped = status.stopped;
+        self.stopped = stopped;
     }
 }
 

@@ -6,18 +6,21 @@ use std::ffi::{CStr, CString};
 use std::fmt;
 use std::mem::ManuallyDrop;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use ash::prelude::VkResult;
 use ash::{ext, khr, vk};
 use gg_core::{Error, Result};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::bindless::Bindless;
 use crate::capture::{self, Capture, RenderDoc};
 use crate::pipeline_cache::{self, Identity, Refusal};
-use crate::vma::{Allocation, Allocator};
-use crate::{Instance, Surface, Version, vk_error, vk_failed};
+use crate::vma::{Allocation, Allocator, Memory};
+use crate::wait::{self, Waited, Watch};
+use crate::{COLOR_RANGE, Instance, Surface, Version, vk_error, vk_failed};
 use candidate::{Candidate, pick};
 
 /// A resource dropped while frames, or copies on the transfer queue, that may use it could still
@@ -167,7 +170,12 @@ pub struct Device {
     allocator: ManuallyDrop<Allocator>,
     /// Destroyed by hand, before the device is.
     bindless: Bindless,
+    /// The image texture slots show while no texture holds them, with its view and memory: a
+    /// texel of transparent black. Destroyed by hand, after the bindless sets.
+    stand_in: Option<(vk::Image, vk::ImageView, Allocation)>,
     retirement: Mutex<Retirement>,
+    /// Set once a wait for the GPU's work passed its deadline ([`Device::hung`]).
+    hung: AtomicBool,
     debug_utils: Option<ext::debug_utils::Device>,
     swapchain_fn: Option<khr::swapchain::Device>,
     graphics: Queue,
@@ -193,9 +201,9 @@ pub struct Device {
     /// a queue that writes none.
     timestamp_bits: u32,
     compute_timestamp_bits: u32,
-    /// Reads the GPU's clock at once, for Tracy's timelines. Present with gg-core's `tracy`
-    /// feature, on a device whose driver can do it.
-    calibrated: Option<khr::calibrated_timestamps::Device>,
+    /// Reads the GPU's clock at once, for Tracy's timelines: `vkGetCalibratedTimestampsKHR`, or
+    /// its EXT twin. Present with gg-core's `tracy` feature, on a device whose driver can do it.
+    calibrated: Option<vk::PFN_vkGetCalibratedTimestampsKHR>,
     /// Which memory heaps are the GPU's own, by their indices' bits.
     device_local_heaps: u32,
     /// RenderDoc, for a device it can capture: a device its layer is active on.
@@ -210,15 +218,32 @@ pub struct Device {
 /// A device queue. Vulkan lets one thread at a time use a queue, hence the lock.
 struct Queue {
     family: u32,
-    raw: Mutex<vk::Queue>,
+    raw: Mutex<Submitted>,
+    /// A timeline that each submission to the queue signals after its work.
+    ///
+    /// Its signal follows all the queue's work before it, so waiting for the queue to idle is a
+    /// semaphore wait, which has a timeout. `vkQueueWaitIdle` and `vkDeviceWaitIdle` have none.
+    /// Null until [`Device::new`] makes it, and destroyed by hand.
+    idle: vk::Semaphore,
+}
+
+/// A queue, and the value its last submission signals on the queue's idle timeline.
+struct Submitted {
+    raw: vk::Queue,
+    value: u64,
 }
 
 impl Queue {
-    fn lock(&self) -> MutexGuard<'_, vk::Queue> {
-        // A panic while the lock was held leaves the queue handle itself intact.
+    fn lock(&self) -> MutexGuard<'_, Submitted> {
+        // A panic while the lock was held leaves the handle and value intact: the value changes
+        // only after a submission signals it.
         self.raw.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+/// The most submissions [`Device::submit_to`] makes in one call with the idle timeline's signal.
+/// More go in calls of their own before it.
+const MOST_SUBMITS: usize = 16;
 
 impl Device {
     /// Opens the best GPU that supports Vulkan 1.4 and, given a surface, can present to it.
@@ -304,10 +329,10 @@ impl Device {
                     .queue_priorities(&priorities)
             })
             .collect();
-        let calibrated = chosen.calibrated && gg_core::profile::ENABLED;
+        let calibrated = chosen.calibrated.filter(|_| gg_core::profile::ENABLED);
         let mut extensions = Vec::new();
-        if calibrated {
-            extensions.push(vk::KHR_CALIBRATED_TIMESTAMPS_NAME.as_ptr());
+        if let Some(calibrated) = calibrated {
+            extensions.push(calibrated.as_ptr());
         }
         if surface.is_some() {
             extensions.push(vk::KHR_SWAPCHAIN_NAME.as_ptr());
@@ -449,10 +474,14 @@ impl Device {
         };
         let queue = |family| Queue {
             family,
-            // SAFETY: the device was created with one queue in each of its families.
-            raw: Mutex::new(unsafe { raw.get_device_queue(family, 0) }),
+            raw: Mutex::new(Submitted {
+                // SAFETY: the device was created with one queue in each of its families.
+                raw: unsafe { raw.get_device_queue(family, 0) },
+                value: 0,
+            }),
+            idle: vk::Semaphore::null(),
         };
-        let device = Self {
+        let mut device = Self {
             graphics: queue(graphics),
             transfer: transfer.map(queue),
             compute: compute.map(queue),
@@ -463,8 +492,15 @@ impl Device {
             copy_granularity,
             timestamp_bits: chosen.timestamp_bits,
             compute_timestamp_bits: chosen.compute_timestamp_bits,
-            calibrated: calibrated
-                .then(|| khr::calibrated_timestamps::Device::new(instance.raw(), &raw)),
+            calibrated: calibrated.map(|name| {
+                if name == vk::KHR_CALIBRATED_TIMESTAMPS_NAME {
+                    let functions = khr::calibrated_timestamps::Device::new(instance.raw(), &raw);
+                    functions.fp().get_calibrated_timestamps_khr
+                } else {
+                    let functions = ext::calibrated_timestamps::Device::new(instance.raw(), &raw);
+                    functions.fp().get_calibrated_timestamps_ext
+                }
+            }),
             device_local_heaps,
             renderdoc,
             mesh_shader_fn: mesh_shaders
@@ -486,22 +522,27 @@ impl Device {
             pipeline_cache: OnceLock::new(),
             allocator: ManuallyDrop::new(allocator),
             bindless,
+            stand_in: None,
             retirement: Mutex::default(),
+            hung: AtomicBool::new(false),
             raw,
         };
         // SAFETY: the device, its queues and the bindless set are live. The set is the device's.
         unsafe {
             device.set_name(device.raw.handle(), &device.name);
-            device.set_name(*device.graphics.lock(), "graphics queue");
+            device.set_name(device.graphics.lock().raw, "graphics queue");
             if let Some(transfer) = &device.transfer {
-                device.set_name(*transfer.lock(), "transfer queue");
+                device.set_name(transfer.lock().raw, "transfer queue");
             }
             if let Some(compute) = &device.compute {
-                device.set_name(*compute.lock(), "compute queue");
+                device.set_name(compute.lock().raw, "compute queue");
             }
             device.bindless.set_names(&device);
         }
         instance.name_through(&device);
+        // On failure, the device's drop destroys what was made.
+        device.make_idle_timelines()?;
+        device.place_stand_in()?;
         info!(
             name = chosen.name,
             kind = chosen.kind(),
@@ -754,18 +795,155 @@ impl Device {
         &self.limits
     }
 
-    /// Waits until the GPU has finished all the work submitted to it.
+    /// Waits until the GPU has finished all the work submitted to it, presents aside.
+    ///
+    /// It waits as [`Watch::WORK`] says: past the deadline, it fails with `gpu.hang`.
     pub(crate) fn wait_idle(&self) -> Result<()> {
-        // Vulkan requires that nothing uses a queue while the device waits. The locks are always
-        // taken in this order.
-        let _graphics = self.graphics.lock();
-        let _transfer = self.transfer.as_ref().map(Queue::lock);
-        let _compute = self.compute.as_ref().map(Queue::lock);
-        // SAFETY: the device is live, and its queues' locks are held.
-        unsafe { self.raw.device_wait_idle() }.map_err(vk_failed(
-            "vkDeviceWaitIdle",
-            format_args!("device {:?}", self.name),
-        ))
+        let (mut semaphores, mut values) = ([vk::Semaphore::null(); 3], [0; 3]);
+        let mut count = 0;
+        let queues = [
+            Some(&self.graphics),
+            self.transfer.as_ref(),
+            self.compute.as_ref(),
+        ];
+        // A device whose making failed may lack the timelines, and then submitted nothing.
+        let made = |queue: &&Queue| queue.idle != vk::Semaphore::null();
+        for queue in queues.into_iter().flatten().filter(made) {
+            semaphores[count] = queue.idle;
+            values[count] = queue.lock().value;
+            count += 1;
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let subject = format_args!("device {:?}'s queues to idle", self.name);
+        self.wait_semaphores(&semaphores[..count], &values[..count], subject)
+    }
+
+    /// Waits until each of `semaphores`, timelines, reaches its value of `values`.
+    ///
+    /// It waits as [`Watch::WORK`] says. `subject` names what's waited for, in messages.
+    pub(crate) fn wait_semaphores(
+        &self,
+        semaphores: &[vk::Semaphore],
+        values: &[u64],
+        subject: impl fmt::Display,
+    ) -> Result<()> {
+        let info = vk::SemaphoreWaitInfo::default()
+            .semaphores(semaphores)
+            .values(values);
+        self.wait(Watch::WORK, "vkWaitSemaphores", subject, |timeout| {
+            // SAFETY: the semaphores are live timelines of the device.
+            wait::timed_out(unsafe { self.raw.wait_semaphores(&info, timeout) })
+        })
+    }
+
+    /// Waits through `wait` in slices, as `watch` says, for the Vulkan call `call`.
+    ///
+    /// `wait` is as [`wait::sliced`] takes it. A wait still waiting after a slice warns
+    /// `gpu.slow_wait`. Past the deadline it fails with `gpu.hang` and marks the device hung
+    /// ([`Device::hung`]). A wait for the GPU's work on a hung device fails at once.
+    pub(crate) fn wait(
+        &self,
+        watch: Watch,
+        call: &str,
+        subject: impl fmt::Display,
+        wait: impl FnMut(u64) -> std::result::Result<bool, vk::Result>,
+    ) -> Result<()> {
+        if watch.fails() && self.hung() {
+            return Err(Error::new(
+                "gpu.hang",
+                format!(
+                    "{call} for {subject} wasn't tried, because device {:?} hung before",
+                    self.name
+                ),
+            ));
+        }
+        let slow = |waited: Duration| {
+            warn!(
+                code = "gpu.slow_wait",
+                gpu = self.name,
+                waited_s = waited.as_secs_f32(),
+                "{call} has waited {:.1} s for {subject}",
+                waited.as_secs_f32()
+            );
+        };
+        match wait::sliced(watch, wait, slow) {
+            Waited::Done => Ok(()),
+            Waited::Failed(result) => Err(vk_error(call, &subject, result)),
+            Waited::Hung(waited) => {
+                self.hung.store(true, Ordering::Relaxed);
+                Err(Error::new(
+                    "gpu.hang",
+                    format!(
+                        "{call} waited {} s for {subject}, past the deadline: device {:?} hung \
+                         without a watchdog to lose it, so what it may still use is leaked",
+                        waited.as_secs(),
+                        self.name
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// Waits as `watch` says for a timeline signal that never comes, for tests of hangs.
+    pub(crate) fn miss_a_signal(&self, watch: Watch) -> Result<()> {
+        let mut timeline = vk::SemaphoreTypeCreateInfo::default()
+            .semaphore_type(vk::SemaphoreType::TIMELINE)
+            .initial_value(0);
+        let info = vk::SemaphoreCreateInfo::default().push_next(&mut timeline);
+        // SAFETY: the device is live.
+        let missed = unsafe { self.raw.create_semaphore(&info, None) }
+            .map_err(vk_failed("vkCreateSemaphore", "\"missed signal\""))?;
+        // SAFETY: the semaphore is live.
+        unsafe { self.set_name(missed, "missed signal") };
+        let semaphores = [missed];
+        let wait_info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&[1]);
+        let waited = self.wait(watch, "vkWaitSemaphores", "\"missed signal\"", |timeout| {
+            // SAFETY: the semaphore is a live timeline.
+            wait::timed_out(unsafe { self.raw.wait_semaphores(&wait_info, timeout) })
+        });
+        // SAFETY: nothing waits on the semaphore any more, and no queue signals it.
+        unsafe { self.raw.destroy_semaphore(missed, None) };
+        waited
+    }
+
+    /// Whether a wait for the GPU's work passed its deadline. Drops then leak what the GPU may
+    /// still use, and waits for its work fail at once.
+    pub(crate) fn hung(&self) -> bool {
+        self.hung.load(Ordering::Relaxed)
+    }
+
+    /// Makes each queue's idle timeline.
+    fn make_idle_timelines(&mut self) -> Result<()> {
+        let queues = [
+            (Some(&mut self.graphics), "graphics queue idle"),
+            (self.transfer.as_mut(), "transfer queue idle"),
+            (self.compute.as_mut(), "compute queue idle"),
+        ];
+        for (queue, name) in queues {
+            let Some(queue) = queue else { continue };
+            let mut timeline = vk::SemaphoreTypeCreateInfo::default()
+                .semaphore_type(vk::SemaphoreType::TIMELINE)
+                .initial_value(0);
+            let info = vk::SemaphoreCreateInfo::default().push_next(&mut timeline);
+            // SAFETY: the device is live.
+            queue.idle = unsafe { self.raw.create_semaphore(&info, None) }
+                .map_err(vk_failed("vkCreateSemaphore", format_args!("{name:?}")))?;
+            if let Some(debug_utils) = &self.debug_utils
+                && let Ok(name) = CString::new(name)
+            {
+                let info = vk::DebugUtilsObjectNameInfoEXT::default()
+                    .object_handle(queue.idle)
+                    .object_name(&name);
+                // SAFETY: the semaphore is live. A name is a debugging aid, so a failure is
+                // ignored.
+                let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn physical(&self) -> vk::PhysicalDevice {
@@ -884,13 +1062,13 @@ impl Device {
                 Retired::Texture(image, view, allocation, slot) => {
                     self.raw.destroy_image_view(view, None);
                     self.allocator.destroy_image(image, allocation);
-                    self.bindless.remove(slot);
+                    self.bindless.remove(&self.raw, slot);
                 }
                 Retired::Alias(image, view, slot) => {
                     self.raw.destroy_image_view(view, None);
                     self.raw.destroy_image(image, None);
                     if let Some(slot) = slot {
-                        self.bindless.remove(slot);
+                        self.bindless.remove(&self.raw, slot);
                     }
                 }
                 Retired::StorageView(view, slot) => {
@@ -898,13 +1076,104 @@ impl Device {
                     self.bindless.remove_storage(slot);
                 }
                 Retired::Memory(allocation) => self.allocator.free_memory(allocation),
-                Retired::Slot(slot) => self.bindless.remove(slot),
+                Retired::Slot(slot) => self.bindless.remove(&self.raw, slot),
                 Retired::Pipeline(pipeline) => self.raw.destroy_pipeline(pipeline, None),
                 Retired::AccelerationStructure(structure) => self
                     .acceleration_structure_fn()
                     .destroy_acceleration_structure(structure, None),
             }
         }
+    }
+
+    /// Makes the bindless stand-in, clears it to transparent black and puts it in every texture
+    /// slot. It runs once, before any frame.
+    fn place_stand_in(&mut self) -> Result<()> {
+        let name = "bindless stand-in";
+        let info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(vk::Format::R8G8B8A8_UNORM)
+            .extent(vk::Extent3D {
+                width: 1,
+                height: 1,
+                depth: 1,
+            })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST);
+        let (image, allocation) = self.allocator.create_image(&info, Memory::Gpu, name)?;
+        self.stand_in = Some((image, vk::ImageView::null(), allocation));
+        // SAFETY: the image is live.
+        unsafe { self.set_name(image, name) };
+        let view_info = vk::ImageViewCreateInfo::default()
+            .image(image)
+            .view_type(vk::ImageViewType::TYPE_2D)
+            .format(vk::Format::R8G8B8A8_UNORM)
+            .subresource_range(COLOR_RANGE);
+        // SAFETY: the image is live and bound to memory.
+        let view = unsafe { self.raw.create_image_view(&view_info, None) }
+            .map_err(vk_failed("vkCreateImageView", format_args!("{name:?}")))?;
+        if let Some((_, stand_in, _)) = &mut self.stand_in {
+            *stand_in = view;
+        }
+        // SAFETY: the view is live.
+        unsafe { self.set_name(view, name) };
+        let barrier = |from, to, src: (_, _), dst: (_, _)| {
+            vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(src.0)
+                .src_access_mask(src.1)
+                .dst_stage_mask(dst.0)
+                .dst_access_mask(dst.1)
+                .old_layout(from)
+                .new_layout(to)
+                .image(image)
+                .subresource_range(COLOR_RANGE)
+        };
+        let none = (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
+        let cleared = (
+            vk::PipelineStageFlags2::CLEAR,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        );
+        let to_clear = [barrier(
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            none,
+            cleared,
+        )];
+        // Only the graphics queue's passes sample images, and they come later in its submission
+        // order.
+        let sampled = (
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
+        );
+        let to_sample = [barrier(
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            cleared,
+            sampled,
+        )];
+        // SAFETY: the commands move the live image to the layouts they use it in, in turn.
+        unsafe {
+            self.run_once(name, |commands| {
+                let raw = &self.raw;
+                let dependency = vk::DependencyInfo::default().image_memory_barriers(&to_clear);
+                raw.cmd_pipeline_barrier2(commands, &dependency);
+                raw.cmd_clear_color_image(
+                    commands,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &vk::ClearColorValue::default(),
+                    &[COLOR_RANGE],
+                );
+                let dependency = vk::DependencyInfo::default().image_memory_barriers(&to_sample);
+                raw.cmd_pipeline_barrier2(commands, &dependency);
+            })?;
+        }
+        // SAFETY: no frame has been submitted. The view is of a 2D sampled image in the
+        // shader-read-only layout, and the device destroys it after the sets.
+        unsafe { self.bindless.place_stand_in(&self.raw, view) };
+        Ok(())
     }
 
     pub(crate) fn bindless(&self) -> &Bindless {
@@ -942,26 +1211,19 @@ impl Device {
     }
 
     /// What the GPU's clock reads now, in timestamp ticks, read at once through
-    /// `VK_KHR_calibrated_timestamps`.
+    /// `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps`.
     ///
     /// `None` for a device whose driver can't read it so, or without gg-core's `tracy` feature.
     /// Only that feature reads it so. Allocates nothing.
     pub(crate) fn read_clock(&self) -> Option<u64> {
-        let calibrated = self.calibrated.as_ref()?;
+        let calibrated = self.calibrated?;
         let info = vk::CalibratedTimestampInfoKHR::default().time_domain(vk::TimeDomainKHR::DEVICE);
         let (mut timestamp, mut deviation) = (0, 0);
         // SAFETY: the device is live with the extension enabled. Choosing the device checked that
         // its driver calibrates the device's own time domain. The pointers are to one info and
         // one timestamp, as the count says. ash's wrapper would allocate.
-        let read = unsafe {
-            (calibrated.fp().get_calibrated_timestamps_khr)(
-                self.raw.handle(),
-                1,
-                &info,
-                &mut timestamp,
-                &mut deviation,
-            )
-        };
+        let read =
+            unsafe { calibrated(self.raw.handle(), 1, &info, &mut timestamp, &mut deviation) };
         (read == vk::Result::SUCCESS).then_some(timestamp)
     }
 
@@ -985,12 +1247,9 @@ impl Device {
         submits: &[vk::SubmitInfo2<'_>],
         work: impl fmt::Display,
     ) -> Result<()> {
-        let queue = self.graphics.lock();
-        // SAFETY: the caller guarantees the submissions; the lock is held.
-        unsafe { self.raw.queue_submit2(*queue, submits, vk::Fence::null()) }.map_err(vk_failed(
-            "vkQueueSubmit2",
-            format_args!("{work} on device {:?}'s graphics queue", self.name),
-        ))
+        let work = format_args!("{work} on device {:?}'s graphics queue", self.name);
+        // SAFETY: the caller guarantees the submissions.
+        unsafe { self.submit_to(&self.graphics, submits, work) }.map(drop)
     }
 
     /// Submits work to the compute queue. Its errors call the work `work`.
@@ -1008,14 +1267,10 @@ impl Device {
         work: impl fmt::Display,
     ) -> Result<()> {
         let compute = self.compute.as_ref();
-        let queue = compute
-            .expect("only a device with a compute queue submits to one")
-            .lock();
-        // SAFETY: the caller guarantees the submissions; the lock is held.
-        unsafe { self.raw.queue_submit2(*queue, submits, vk::Fence::null()) }.map_err(vk_failed(
-            "vkQueueSubmit2",
-            format_args!("{work} on device {:?}'s compute queue", self.name),
-        ))
+        let queue = compute.expect("only a device with a compute queue submits to one");
+        let work = format_args!("{work} on device {:?}'s compute queue", self.name);
+        // SAFETY: the caller guarantees the submissions.
+        unsafe { self.submit_to(queue, submits, work) }.map(drop)
     }
 
     /// Submits work to the transfer queue. Its errors call the work `work`.
@@ -1033,14 +1288,64 @@ impl Device {
         work: impl fmt::Display,
     ) -> Result<()> {
         let transfer = self.transfer.as_ref();
-        let queue = transfer
-            .expect("only a device that uploads through a transfer queue submits to one")
-            .lock();
-        // SAFETY: the caller guarantees the submissions; the lock is held.
-        unsafe { self.raw.queue_submit2(*queue, submits, vk::Fence::null()) }.map_err(vk_failed(
-            "vkQueueSubmit2",
-            format_args!("{work} on device {:?}'s transfer queue", self.name),
-        ))
+        let queue =
+            transfer.expect("only a device that uploads through a transfer queue submits to one");
+        let work = format_args!("{work} on device {:?}'s transfer queue", self.name);
+        // SAFETY: the caller guarantees the submissions.
+        unsafe { self.submit_to(queue, submits, work) }.map(drop)
+    }
+
+    /// Submits `submits` to `queue`, then a signal of the queue's idle timeline after them.
+    /// Returns the value signaled. Its errors call the work `work`.
+    ///
+    /// After a failed submission, the signal is still submitted, if the queue takes it. So a wait
+    /// for the queue to idle covers what was submitted before the failure. It allocates nothing.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Device::submit`].
+    unsafe fn submit_to(
+        &self,
+        queue: &Queue,
+        submits: &[vk::SubmitInfo2<'_>],
+        work: impl fmt::Display,
+    ) -> Result<u64> {
+        let mut submitted = queue.lock();
+        let value = submitted.value + 1;
+        let signal = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(queue.idle)
+            .value(value)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let idle = vk::SubmitInfo2::default().signal_semaphore_infos(&signal);
+        // The signal goes in the same call as the last submissions, so the call is one.
+        let (first, last) = submits.split_at(submits.len().saturating_sub(MOST_SUBMITS - 1));
+        let mut batch = [vk::SubmitInfo2::default(); MOST_SUBMITS];
+        batch[..last.len()].copy_from_slice(last);
+        batch[last.len()] = idle;
+        let raw = submitted.raw;
+        // SAFETY: the caller guarantees the submissions. The signal waits for nothing, and its
+        // timeline's values rise by one a submission. The lock is held.
+        let sent = unsafe {
+            if first.is_empty() {
+                Ok(())
+            } else {
+                self.raw.queue_submit2(raw, first, vk::Fence::null())
+            }
+            .and_then(|()| (self.raw).queue_submit2(raw, &batch[..=last.len()], vk::Fence::null()))
+        };
+        match sent {
+            Ok(()) => {
+                submitted.value = value;
+                Ok(value)
+            }
+            Err(e) => {
+                // SAFETY: as above.
+                if unsafe { self.raw.queue_submit2(raw, &[idle], vk::Fence::null()) }.is_ok() {
+                    submitted.value = value;
+                }
+                Err(vk_error("vkQueueSubmit2", work, e))
+            }
+        }
     }
 
     /// Presents through the graphics queue. Each swapchain checked that it can present to that
@@ -1055,7 +1360,7 @@ impl Device {
             .expect("only a device opened for a surface presents");
         let queue = self.graphics.lock();
         // SAFETY: the caller guarantees the info; the lock is held.
-        unsafe { swapchain_fn.queue_present(*queue, info) }
+        unsafe { swapchain_fn.queue_present(queue.raw, info) }
     }
 
     /// Records commands with `record`, runs them on the graphics queue and waits for them to
@@ -1109,21 +1414,20 @@ impl Device {
                 let command_infos =
                     [vk::CommandBufferSubmitInfo::default().command_buffer(commands)];
                 let submit = vk::SubmitInfo2::default().command_buffer_infos(&command_infos);
-                let queue = self.graphics.lock();
                 let submitted = format_args!(
                     "{commands_named} on device {:?}'s graphics queue",
                     self.name
                 );
-                self.raw
-                    .queue_submit2(*queue, &[submit], vk::Fence::null())
-                    .map_err(vk_failed("vkQueueSubmit2", submitted))?;
-                self.raw
-                    .queue_wait_idle(*queue)
-                    .map_err(vk_failed("vkQueueWaitIdle", submitted))
+                let value = self.submit_to(&self.graphics, &[submit], submitted)?;
+                let idle = [self.graphics.idle];
+                self.wait_semaphores(&idle, &[value], submitted)
             }
         })();
-        // SAFETY: the queue is idle, or the work never started, so the pool is unused.
-        unsafe { self.raw.destroy_command_pool(pool, None) };
+        // A hung GPU may still run the commands, so their pool is leaked.
+        if !self.hung() {
+            // SAFETY: the commands have run, or never started, so the pool is unused.
+            unsafe { self.raw.destroy_command_pool(pool, None) };
+        }
         ran
     }
 
@@ -1200,12 +1504,29 @@ impl Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
+        // Waiting first lets the GPU finish. A device that hung may still use anything made from
+        // it, so all of it is leaked, the instance included: destroying the instance before the
+        // device breaks Vulkan's rules.
+        let waited = self.wait_idle();
+        if self.hung() {
+            error!(
+                code = "gpu.hang_leaked",
+                gpu = self.name,
+                "Device {:?} hung, so it and its instance are left undestroyed",
+                self.name
+            );
+            std::mem::forget(self.instance.clone());
+            return;
+        }
+        if let Err(error) = waited {
+            debug!(code = error.code(), "{error:#}");
+        }
         // SAFETY: everything made from the device holds an Arc to it. So only the device, its
-        // allocator, its pipeline cache, its bindless set and retired resources are left. Waiting
-        // first lets the GPU finish. The set and the allocator go before the device they were
-        // made for. Pipelines don't need the cache they were made through.
+        // allocator, its pipeline cache, its bindless set, the queues' idle timelines and retired
+        // resources are left. The wait let the GPU finish, unless the device was lost. The set
+        // and the allocator go before the device they were made for. Pipelines don't need the
+        // cache they were made through.
         unsafe {
-            let _ = self.raw.device_wait_idle();
             let retired = std::mem::take(&mut self.lock_retirement().resources);
             for (_, _, resource) in retired {
                 self.destroy(resource);
@@ -1214,7 +1535,19 @@ impl Drop for Device {
                 self.raw.destroy_pipeline_cache(cache, None);
             }
             self.bindless.destroy(&self.raw);
+            if let Some((image, view, allocation)) = self.stand_in.take() {
+                self.raw.destroy_image_view(view, None);
+                self.allocator.destroy_image(image, allocation);
+            }
             ManuallyDrop::drop(&mut self.allocator);
+            let queues = [
+                Some(&self.graphics),
+                self.transfer.as_ref(),
+                self.compute.as_ref(),
+            ];
+            for queue in queues.into_iter().flatten() {
+                self.raw.destroy_semaphore(queue.idle, None);
+            }
             self.raw.destroy_device(None);
         }
     }

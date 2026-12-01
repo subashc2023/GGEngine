@@ -791,7 +791,7 @@ its ID, name, parent, children and components' values, and where they apply:
   axes round the same, closer round a long wall or a scaled sprite;
 - `touching`, the entities its colliders touched at the last step of physics, each by ID and name
   with whether a sensor's, and those a character hit as it moved or stands on.
-  A body whose transform was set since, as by `set`, is tested where it is now;
+  A body whose transform or colliders were set since, as by `set`, is tested as they are now;
 - `instance`, for an instance's entity, its root or one its prefab gives: what differs from its
   prefab, each component's fields, and the components it adds.
 ",

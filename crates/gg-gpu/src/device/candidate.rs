@@ -38,9 +38,10 @@ pub(super) struct Candidate {
     /// (`timestampValidBits`); 0 for none.
     pub(super) timestamp_bits: u32,
     pub(super) compute_timestamp_bits: u32,
-    /// Whether the driver reads the GPU's clock without a submission
-    /// (`VK_KHR_calibrated_timestamps`, in the device's own time domain).
-    pub(super) calibrated: bool,
+    /// The extension through which the driver reads the GPU's clock without a submission, in
+    /// the device's own time domain: `VK_KHR_calibrated_timestamps`, else
+    /// `VK_EXT_calibrated_timestamps`. `None` for neither.
+    pub(super) calibrated: Option<&'static CStr>,
     pub(super) host_copy: HostCopy,
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
     /// Whether the driver reports each heap's budget (`VK_EXT_memory_budget`).
@@ -236,8 +237,7 @@ impl Candidate {
             transfer_granularity: granularity(transfer),
             timestamp_bits: bits(graphics),
             compute_timestamp_bits: bits(compute),
-            calibrated: has_extension(&extensions, vk::KHR_CALIBRATED_TIMESTAMPS_NAME)
-                && reads_clock(instance, physical),
+            calibrated: calibration(instance, physical, &extensions),
             host_copy,
             memory,
             memory_budget: has_extension(&extensions, vk::EXT_MEMORY_BUDGET_NAME),
@@ -482,15 +482,35 @@ fn compute_family(families: &[vk::QueueFamilyProperties], transfer: Option<u32>)
         .map(|(_, index)| index)
 }
 
-/// Whether the driver reads its clock in the device's own time domain through
-/// `VK_KHR_calibrated_timestamps`. The device lists that extension.
-fn reads_clock(instance: &Instance, physical: vk::PhysicalDevice) -> bool {
-    let functions =
-        ash::khr::calibrated_timestamps::Instance::new(instance.entry(), instance.raw());
-    // SAFETY: the physical device came from this instance and lists the extension. So the
-    // extension's physical-device functions may be called for it.
-    let domains = unsafe { functions.get_physical_device_calibrateable_time_domains(physical) };
-    domains.is_ok_and(|domains| domains.contains(&vk::TimeDomainKHR::DEVICE))
+/// The extension through which the driver reads its clock in the device's own time domain:
+/// `VK_KHR_calibrated_timestamps` if the device lists it, else `VK_EXT_calibrated_timestamps`.
+///
+/// The two extensions' functions are the same. `None` if the device lists neither, or its driver
+/// can't read the device's time domain.
+fn calibration(
+    instance: &Instance,
+    physical: vk::PhysicalDevice,
+    extensions: &[vk::ExtensionProperties],
+) -> Option<&'static CStr> {
+    let (entry, raw) = (instance.entry(), instance.raw());
+    let domains = if has_extension(extensions, vk::KHR_CALIBRATED_TIMESTAMPS_NAME) {
+        let functions = ash::khr::calibrated_timestamps::Instance::new(entry, raw);
+        // SAFETY: the physical device came from this instance and lists the extension. So the
+        // extension's physical-device functions may be called for it.
+        let domains = unsafe { functions.get_physical_device_calibrateable_time_domains(physical) };
+        (vk::KHR_CALIBRATED_TIMESTAMPS_NAME, domains)
+    } else if has_extension(extensions, vk::EXT_CALIBRATED_TIMESTAMPS_NAME) {
+        let functions = ash::ext::calibrated_timestamps::Instance::new(entry, raw);
+        // SAFETY: as above, for this extension.
+        let domains = unsafe { functions.get_physical_device_calibrateable_time_domains(physical) };
+        (vk::EXT_CALIBRATED_TIMESTAMPS_NAME, domains)
+    } else {
+        return None;
+    };
+    let (name, domains) = domains;
+    domains
+        .is_ok_and(|domains| domains.contains(&vk::TimeDomainKHR::DEVICE))
+        .then_some(name)
 }
 
 /// Whether the device can write the engine's textures from the CPU, and at what cost.
@@ -638,7 +658,7 @@ mod tests {
             transfer_granularity: vk::Extent3D::default(),
             timestamp_bits: 64,
             compute_timestamp_bits: 0,
-            calibrated: false,
+            calibrated: None,
             host_copy: HostCopy::Unsupported,
             memory: vk::PhysicalDeviceMemoryProperties::default(),
             memory_budget: false,

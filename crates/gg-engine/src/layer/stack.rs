@@ -410,6 +410,10 @@ impl Stack {
                         seen,
                     };
                     let text = crate::snapshot::write(&of, &Run::Playing, app, names, next);
+                    // Assets renamed since they loaded go by their files' paths now, which the
+                    // other run's disk may name without ID files.
+                    #[cfg(feature = "dev")]
+                    let text = text.map(|text| crate::snapshot::follow_text(text, cx.catalog()));
                     let unsent = |error: Error| {
                         error!(
                             code = error.code(),
@@ -747,7 +751,7 @@ impl Stack {
         }
         cx.attached = true;
         if let Some(recorder) = &mut self.recorder {
-            recorder.attached(&cx.world, &cx.mods.applied());
+            recorder.attached(&cx.world, &cx.mods.applied(), &cx.refused);
         }
         Ok(())
     }

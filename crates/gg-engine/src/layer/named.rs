@@ -315,15 +315,16 @@ impl Context {
     ///
     /// Fails, loading nothing, like [`World::load_scene`] except for those.
     pub(crate) fn load_scene_assets(&mut self, text: &str) -> Result<Vec<String>> {
-        self.load_scene_assets_as(text, self.follows)
+        self.load_scene_assets_as(text, self.follows, &[])
     }
 
     /// Like [`load_scene_assets`](Self::load_scene_assets), standing in if `stand_in` is set, in
-    /// any run.
+    /// any run. It loads none of the assets named in `refused`, which stay missing.
     pub(super) fn load_scene_assets_as(
         &mut self,
         text: &str,
         stand_in: bool,
+        refused: &[Arc<str>],
     ) -> Result<Vec<String>> {
         // `ping` reports the load, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
@@ -332,7 +333,9 @@ impl Context {
         // Loop while a prefab loads, because its text may name more. Each pass loads at least one.
         loop {
             let names = self.world.scene_assets(text)?;
-            self.load_named(names.iter().map(Asset::as_deref), stand_in);
+            let loaded = (names.iter().map(Asset::as_deref))
+                .filter(|asset| !refused.iter().any(|name| **name == *asset.name()));
+            self.load_named(loaded, stand_in);
             let prefab = |asset: &Asset<String>| matches!(asset, Asset::Prefab(_));
             let more = names
                 .iter()

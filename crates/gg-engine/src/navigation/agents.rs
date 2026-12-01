@@ -1,7 +1,8 @@
 //! Agents at the ticks.
 //!
 //! Each agent plans its path when its destination or the navmesh changes, heads for the next
-//! corner, and steers round neighbors. Its velocity goes to what moves it.
+//! corner, and steers round neighbors. Its velocity goes to what moves it. An agent no path reaches
+//! searches again only once it stands on another polygon.
 
 use gg_core::math::{Vec2, Vec3};
 use tracing::{debug, warn};
@@ -42,12 +43,27 @@ struct Mover {
 ///
 /// - the agents by ID;
 /// - an agent's neighbors as (distance squared, ID, place among the agents);
-/// - avoidance's lines.
+/// - avoidance's lines;
+/// - the agents no path reached at the last tick, by ID, and those this tick, by ID.
 #[derive(Default)]
 pub(super) struct Crowd {
     movers: Vec<Mover>,
     near: Vec<(f32, EntityId, u32)>,
     lines: Lines,
+    unreached: Vec<Unreached>,
+    still_unreached: Vec<Unreached>,
+}
+
+/// An agent no path reached: its ID, its [`NavAgent::planned`], and the polygon it searched from.
+///
+/// Whether a path joins two polygons depends only on the navmesh. So while the agent's plan and
+/// polygon stay as they were, a search would fail again, and the agent skips it. Skipping changes
+/// nothing a tick does, so a copy of the world, which starts without these, steps alike.
+#[derive(Clone, Copy)]
+struct Unreached {
+    id: EntityId,
+    planned: u64,
+    from: u32,
 }
 
 /// `value` as a speed or radius: 0 if negative or not a number.
@@ -87,8 +103,11 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         movers,
         near,
         lines,
+        unreached,
+        still_unreached,
     } = crowd;
     movers.clear();
+    still_unreached.clear();
     children.retain(|&child| {
         world.get::<NavAgent>(child).is_some() && matches!(world.parent(child), Ok(Some(_)))
     });
@@ -138,8 +157,10 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
     for mover in movers.iter_mut() {
         let agent = world.get_mut::<NavAgent>(mover.entity);
         let agent = agent.expect("found with one this tick");
-        mover.preferred = head(agent, mover, mesh, search, *fingerprint);
+        let unreached = (unreached.as_slice(), &mut *still_unreached);
+        mover.preferred = head(agent, mover, mesh, (search, unreached), *fingerprint);
     }
+    std::mem::swap(unreached, still_unreached);
 
     let apart = mesh.map_or(FLOOR_APART, |mesh| mesh.height);
     // Room for every agent, so it grows only as agents come.
@@ -193,10 +214,13 @@ pub(super) const CORNERS: usize = 16;
 
 /// Plans `agent`'s path from where `mover` is, and gives its preferred velocity.
 ///
-/// It plans if the agent's destination or the navmesh (`fingerprint`) changed. It also plans each
-/// tick while the agent has a destination but no path, at the cost of a search a tick. Such an
-/// agent started off the navmesh, falling or knocked off. It plans on from where it is as it heads
-/// for the last of [`CORNERS`] corners short of its destination.
+/// It plans if the agent's destination or the navmesh (`fingerprint`) changed. It also plans while
+/// the agent has a destination but no path. Such an agent started off the navmesh (falling or
+/// knocked off), or no path reaches its destination. Off the navmesh, it plans each tick, which
+/// costs little. With no path, it plans again only once it stands on another polygon. `unreached`
+/// holds the agents no path reached at the last tick, by ID, and takes those of this tick in turn.
+/// It plans on from where it is as it heads for the last of [`CORNERS`] corners short of its
+/// destination.
 ///
 /// It moves the agent past each corner from which the next corner is in sight on its floor. It
 /// also moves it past each corner within reach while it stands on the corner's floor. Reach is its
@@ -214,7 +238,7 @@ fn head(
     agent: &mut NavAgent,
     mover: &Mover,
     mesh: Option<&NavMesh>,
-    search: &mut Search,
+    (search, (unreached, still_unreached)): (&mut Search, (&[Unreached], &mut Vec<Unreached>)),
     fingerprint: u64,
 ) -> Vec2 {
     let planned = agent.destination.map_or(0, |to| plan_key(fingerprint, to));
@@ -222,13 +246,33 @@ fn head(
     if planned != agent.planned || unplanned {
         let afresh = planned != agent.planned;
         agent.planned = planned;
-        let found = plan(agent, mover.position, mesh, search);
+        let id = mover.id;
+        // The polygon it stands on, which a search would start from.
+        let from = mesh
+            .and_then(|mesh| mesh.nearest(mover.position, mesh.height))
+            .map(|(polygon, _)| polygon);
+        let was = (unreached.binary_search_by_key(&id, |it| it.id).ok())
+            .map(|at| unreached[at])
+            .filter(|was| !afresh && was.planned == planned && Some(was.from) == from);
+        let found = match was {
+            // Left as the search would leave it.
+            Some(_) => {
+                agent.corner = 0;
+                agent.corners.clear();
+                Some(false)
+            }
+            None => plan(agent, mover.position, mesh, search),
+        };
+        if let (Some(false), Some(from)) = (found, from) {
+            // Agents come by ID, so these stay in ID order.
+            still_unreached.push(Unreached { id, planned, from });
+        }
         if let (Some(false), true, Some(to)) = (found, afresh, agent.destination) {
-            let id = mover.id;
             debug!(
                 code = "navigation.no_path",
                 entity = %id,
-                "Entity {id}'s NavAgent finds no path to {to}: it stands, searching again each tick"
+                "Entity {id}'s NavAgent finds no path to {to}: it stands, searching again once \
+                 the navmesh changes or it stands on another polygon"
             );
         }
     }

@@ -238,7 +238,7 @@ pub(crate) fn run_headless(
             if take_back(&mut render, &mut cx, tessellated)?.is_some() {
                 frames += 1;
             }
-            api::frame_back(&mut api, &mut render, &cx, stepper.ticks);
+            api::frame_back(&mut api, &mut render, &cx, &stepper);
             let mut view = view;
             if embedded {
                 if let Some(asked) = api::asked(&render)

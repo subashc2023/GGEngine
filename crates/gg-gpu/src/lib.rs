@@ -29,6 +29,7 @@ mod surface;
 mod swapchain;
 mod texture;
 mod vma;
+mod wait;
 
 use std::fmt;
 

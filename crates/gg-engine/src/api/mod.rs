@@ -12,6 +12,8 @@ pub(crate) mod json;
 mod server;
 
 use std::path::Path;
+#[cfg(feature = "dev")]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
@@ -320,19 +322,19 @@ pub(crate) fn frames_paused(api: &mut Option<Api>, cx: &mut Context) {
 /// Runs with the renderer back from a frame ([`Api::frame_back`]).
 ///
 /// It takes the view the renderer read back, and answers the picks whose answers came back. The
-/// next frame shows the world after `ticks` ticks. It has that frame read its view back if
-/// captures wait or a client has the view published.
+/// next frame shows the world after `stepper`'s ticks, as `stepper` runs. It has that frame read
+/// its view back if captures wait or a client has the view published.
 pub(crate) fn frame_back<R: Render>(
     api: &mut Option<Api>,
     render: &mut RenderThread<R>,
     cx: &Context,
-    ticks: u64,
+    stepper: &Stepper,
 ) {
     #[cfg(feature = "dev")]
     if let Some(api) = api {
-        api.frame_back(render.frame_mut(), cx, ticks);
+        api.frame_back(render.frame_mut(), cx, stepper);
     }
-    let _ = (api, render, cx, ticks);
+    let _ = (api, render, cx, stepper);
 }
 
 /// The size the view's client asks frames to be while it's published, if it fits in the client's
@@ -508,4 +510,40 @@ impl Drop for Waited {
     fn drop(&mut self) {
         WAITING.store(self.0, Ordering::Relaxed);
     }
+}
+
+/// How many scripts wait at a stop, on any thread. A stop holds its thread's frames.
+#[cfg(feature = "dev")]
+static STOPS: AtomicU32 = AtomicU32::new(0);
+
+/// Says a script waits at a stop until the result drops.
+///
+/// `ping` reads the debugger itself. Only [`frames_held`] reads this, for links' threads.
+#[cfg(feature = "dev")]
+pub(crate) fn script_stopped() -> Stopped {
+    STOPS.fetch_add(1, Ordering::Relaxed);
+    Stopped(())
+}
+
+/// [`script_stopped`]'s guard.
+#[cfg(feature = "dev")]
+pub(crate) struct Stopped(());
+
+#[cfg(feature = "dev")]
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        STOPS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Whether frames have stopped for what isn't a hang, as `ping` tells one from the other.
+///
+/// That is the user ([`Waiting`]), or in a development build a script waiting at a stop or a load.
+/// A session's links say the run is there while its frames count on or this holds (`net`'s link).
+pub(crate) fn frames_held() -> bool {
+    #[cfg(feature = "dev")]
+    let held = STOPS.load(Ordering::Relaxed) > 0 || loads();
+    #[cfg(not(feature = "dev"))]
+    let held = false;
+    WAITING.load(Ordering::Relaxed) != 0 || held
 }

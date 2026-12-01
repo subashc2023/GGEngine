@@ -127,8 +127,10 @@ impl Play {
 /// machines have run a tick. It's a [`Resource`](crate::Resource) that
 /// [`step_animation`](super::step_animation) keeps.
 ///
-/// - Each machine needs names for twice the clips of its largest state: those of the state it's in,
-///   and of one it fades from. Names and machines' plays together are kept to that many.
+/// - Each machine needs names for twice the clips of its largest state (those of the state it's in,
+///   and of one it fades from), or for the most plays one machine has held, whichever is more. So
+///   a machine fading through three states at once allocates only the first time any does.
+/// - Names and machines' plays together are kept to that many.
 /// - A machine's plays that leave give their names back. Other plays' names are dropped.
 /// - Spares are made as long as the machines' longest clip name, so any name fits.
 ///
@@ -139,6 +141,8 @@ pub(super) struct SpareNames {
     /// The names the machines need, and their longest clip name's bytes, as last stepped.
     need: usize,
     longest: usize,
+    /// The most plays one machine has held once it stepped. It never shrinks.
+    most: usize,
 }
 
 impl Clone for SpareNames {
@@ -150,9 +154,14 @@ impl Clone for SpareNames {
 }
 
 impl SpareNames {
-    /// Counts a machine that needs `names`, whose longest clip name is `longest` bytes.
-    pub(super) fn need(&mut self, names: usize, longest: usize) {
-        self.need += names;
+    /// Counts a machine whose largest state has `clips` clips, whose longest clip name is `longest`
+    /// bytes, and that holds `held` plays once it stepped.
+    ///
+    /// The plays held then are the most names it has in use at once in the tick, because plays
+    /// that leave give theirs back only after.
+    pub(super) fn need(&mut self, clips: usize, longest: usize, held: usize) {
+        self.most = self.most.max(held);
+        self.need += (2 * clips).max(self.most);
         self.longest = self.longest.max(longest);
     }
 

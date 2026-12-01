@@ -3,8 +3,8 @@
 //! It follows Sébastien Hillaire's "A Scalable and Production Ready Sky and Atmosphere Rendering
 //! Technique" (EGSR 2020) and his reference implementation
 //! (github.com/sebh/UnrealEngineSkyAtmosphere, MIT licensed, Copyright (c) 2020 Epic Games, Inc.),
-//! as `shaders/atmosphere.slang` says. Each frame that shows the atmosphere makes its tables on the
-//! GPU. The tables give:
+//! as `shaders/atmosphere.slang` says. Frames that show the atmosphere make its tables on the GPU,
+//! each only as its inputs change ([`Tables`]). The tables give:
 //!
 //! - the sky behind the world, with the sun's disk;
 //! - the haze between the viewer and what's lit;
@@ -21,7 +21,7 @@ use gg_core::math::{Mat4, Vec2, Vec3, libm};
 use gg_core::{Result, label};
 use gg_gpu::{
     Blend, ComputePipeline, Device, Format, Frame, Graph, GraphicsDesc, ImageId, Pass, PassId,
-    Pipeline,
+    Pipeline, StorageImage, Target,
 };
 
 use crate::{Light, LightKind, Viewpoint, sky, taa};
@@ -495,11 +495,147 @@ pub(crate) struct Drawn {
     pub(crate) disk: f32,
 }
 
-/// The atmosphere's tables and their passes in a frame's graph. The graph owns the tables.
-pub(crate) struct Plan {
+impl AtmosphereData {
+    /// What each table is made from, of this data: see [`Tables`].
+    ///
+    /// They are the air's tables' (transmittance and multiple scattering), the sky view's and the
+    /// aerial perspective's. Each holds the fields its table reads, and zeros for the rest.
+    fn inputs(&self) -> [Self; 3] {
+        let sky = Self {
+            ways_from_clip: Mat4::ZERO,
+            sun_cosine: 0.0,
+            ..*self
+        };
+        let air = Self {
+            sun: Vec3::ZERO,
+            height: 0.0,
+            tint: Vec3::ZERO,
+            ..sky
+        };
+        [air, sky, *self]
+    }
+}
+
+/// The atmosphere's tables, kept from frame to frame in storage images.
+///
+/// A frame remakes a table only as what it's made from changes, like the sky's light is
+/// prefiltered only as it changes. The inputs are compared bit for bit:
+///
+/// - Transmittance and multiple scattering are made from the air: the atmosphere alone.
+/// - The sky view is made from them, the sun and the viewer's height.
+/// - The aerial perspective is made from those and the way the view looks, so it's made each
+///   frame the camera turns.
+///
+/// A table is noted as made only once its frame was submitted. So a failed frame's tables are made
+/// again.
+#[derive(Default)]
+pub(crate) struct Tables {
     /// Transmittance, multiple scattering, sky view and aerial perspective.
+    images: Option<[StorageImage; 4]>,
+    /// What the air's tables, the sky view and the aerial perspective were made from, as
+    /// [`AtmosphereData::inputs`] gives it. `None` until a submitted frame made them.
+    made: [Option<AtmosphereData>; 3],
+}
+
+impl Tables {
+    /// Makes the images if there are none, and adds the passes that make the tables `data`
+    /// changes to `graph`.
+    ///
+    /// The tables are the frame's targets from `first` on, in [`Tables::targets`]' order. The
+    /// passes are compute passes on the graphics queue, because they write images. Transmittance
+    /// comes first, because the rest read it. Then come multiple scattering, then sky view and
+    /// aerial perspective.
+    pub(crate) fn plan(
+        &mut self,
+        device: &Arc<Device>,
+        graph: &mut Graph,
+        first: usize,
+        data: AtmosphereData,
+    ) -> Result<Plan> {
+        if self.images.is_none() {
+            let image = |size, name| StorageImage::new(device, size, 1, false, name);
+            self.images = Some([
+                image(TRANSMITTANCE, "atmosphere transmittance")?,
+                image(MULTIPLE, "atmosphere multiple scattering")?,
+                image(SKY_VIEW, "atmosphere sky view")?,
+                image(AERIAL, "atmosphere aerial perspective")?,
+            ]);
+            self.made = [None; 3];
+        }
+        let inputs = data.inputs();
+        let changed = std::array::from_fn(|i| {
+            let new = bytemuck::bytes_of(&inputs[i]);
+            self.made[i].is_none_or(|made| bytemuck::bytes_of(&made) != new)
+        });
+        let [air, sky, hazed] = changed;
+        let images = [0, 1, 2, 3].map(|i| graph.target(first + i));
+        let [transmittance, multiple, sky_view, aerial] = images;
+        let made = air.then(|| {
+            (graph.compute(label!("atmosphere transmittance")))
+                .overwrite(transmittance)
+                .add()
+        });
+        let many = air.then(|| {
+            (graph.compute(label!("atmosphere multiple scattering")))
+                .sample(transmittance)
+                .overwrite(multiple)
+                .add()
+        });
+        let seen = sky.then(|| {
+            (graph.compute(label!("atmosphere sky view")))
+                .sample(transmittance)
+                .sample(multiple)
+                .overwrite(sky_view)
+                .add()
+        });
+        let hazed = hazed.then(|| {
+            (graph.compute(label!("atmosphere aerial perspective")))
+                .sample(transmittance)
+                .sample(multiple)
+                .overwrite(aerial)
+                .add()
+        });
+        Ok(Plan {
+            images,
+            passes: [made, many, seen, hazed],
+            data,
+            inputs,
+            changed,
+        })
+    }
+
+    /// The images a frame that shows the atmosphere takes as targets, in [`Tables::plan`]'s
+    /// order. There are none before a plan has made them.
+    pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {
+        (self.images.iter_mut()).flat_map(|images| images.iter_mut().map(Target::Storage))
+    }
+
+    /// Notes that a frame made the tables by `plan`, once it's submitted.
+    pub(crate) fn made(&mut self, plan: &Plan) {
+        for ((made, inputs), changed) in self.made.iter_mut().zip(plan.inputs).zip(plan.changed) {
+            if changed {
+                *made = Some(inputs);
+            }
+        }
+    }
+
+    /// Lets the images go, once a frame renders the view without the atmosphere.
+    pub(crate) fn forget(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// The atmosphere's tables in a frame's graph, and the passes that remake those that changed.
+pub(crate) struct Plan {
+    /// Transmittance, multiple scattering, sky view and aerial perspective: the frame's targets.
     images: [ImageId; 4],
-    passes: [PassId; 4],
+    /// The passes that make them, for those the frame remakes.
+    passes: [Option<PassId>; 4],
+    /// What the frame's atmosphere is, and what each table is made from of it.
+    data: AtmosphereData,
+    inputs: [AtmosphereData; 3],
+    /// Whether the frame remakes the air's tables, the sky view and the aerial perspective.
+    changed: [bool; 3],
 }
 
 impl Plan {
@@ -562,75 +698,40 @@ impl AtmospherePass {
         })
     }
 
-    /// Adds the tables' passes to `graph`.
+    /// Uploads `plan`'s atmosphere data and records the passes that remake its tables, as the
+    /// next of `frame`'s graph.
     ///
-    /// They're compute passes on the graphics queue, because they write images. Transmittance
-    /// comes first, because the rest read it. Then come multiple scattering, then sky view and
-    /// aerial perspective.
-    pub(crate) fn plan(graph: &mut Graph) -> Plan {
-        let transmittance = graph.hdr("atmosphere transmittance", TRANSMITTANCE);
-        let multiple = graph.hdr("atmosphere multiple scattering", MULTIPLE);
-        let sky_view = graph.hdr("atmosphere sky view", SKY_VIEW);
-        let aerial = graph.hdr("atmosphere aerial perspective", AERIAL);
-        let made = (graph.compute(label!("atmosphere transmittance")))
-            .overwrite(transmittance)
-            .add();
-        let many = (graph.compute(label!("atmosphere multiple scattering")))
-            .sample(transmittance)
-            .overwrite(multiple)
-            .add();
-        let seen = (graph.compute(label!("atmosphere sky view")))
-            .sample(transmittance)
-            .sample(multiple)
-            .overwrite(sky_view)
-            .add();
-        let hazed = (graph.compute(label!("atmosphere aerial perspective")))
-            .sample(transmittance)
-            .sample(multiple)
-            .overwrite(aerial)
-            .add();
-        Plan {
-            images: [transmittance, multiple, sky_view, aerial],
-            passes: [made, many, seen, hazed],
-        }
-    }
-
-    /// Records `plan`'s passes as the next of `frame`'s graph.
-    ///
-    /// They make the tables of the atmosphere `data` gives. Returns the address `data` is uploaded
-    /// at, for the frame's other uses.
-    pub(crate) fn record(
-        &self,
-        frame: &mut Frame<'_>,
-        plan: &Plan,
-        data: &AtmosphereData,
-    ) -> Result<u64> {
+    /// Returns the address the data is uploaded at, for the frame's other uses.
+    pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan) -> Result<u64> {
         let groups =
             |[width, height]: [u32; 2], deep| [width.div_ceil(GROUP), height.div_ceil(GROUP), deep];
         let [transmittance, multiple, sky_view, aerial] = plan.images;
         let [made, many, seen, hazed] = plan.passes;
-        let mut pass = frame.compute(made);
-        let address = pass.upload(bytemuck::bytes_of(data))?.address();
-        pass.set_pipeline(&self.transmittance);
-        let push = Push::of(address, pass.storage(transmittance, 0));
-        pass.push_constants(bytemuck::bytes_of(&push));
-        pass.dispatch(groups(TRANSMITTANCE, 1));
-        drop(pass);
-        let mut pass = frame.compute(many);
-        pass.set_pipeline(&self.multiple);
-        let push = Push {
-            transmittance: pass.sampled(transmittance),
-            ..Push::of(address, pass.storage(multiple, 0))
-        };
-        pass.push_constants(bytemuck::bytes_of(&push));
-        // A workgroup per texel, a thread per way round it.
-        let [width, height] = MULTIPLE;
-        pass.dispatch([width, height, 1]);
-        drop(pass);
+        let address = frame.upload(bytemuck::bytes_of(&plan.data))?.address();
+        if let Some(made) = made {
+            let mut pass = frame.compute(made);
+            pass.set_pipeline(&self.transmittance);
+            let push = Push::of(address, pass.storage(transmittance, 0));
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.dispatch(groups(TRANSMITTANCE, 1));
+        }
+        if let Some(many) = many {
+            let mut pass = frame.compute(many);
+            pass.set_pipeline(&self.multiple);
+            let push = Push {
+                transmittance: pass.sampled(transmittance),
+                ..Push::of(address, pass.storage(multiple, 0))
+            };
+            pass.push_constants(bytemuck::bytes_of(&push));
+            // A workgroup per texel, a thread per way round it.
+            let [width, height] = MULTIPLE;
+            pass.dispatch([width, height, 1]);
+        }
         for (pass, image, pipeline, size, slices) in [
             (seen, sky_view, &self.sky_view, SKY_VIEW, 1),
             (hazed, aerial, &self.aerial, [SLICES; 2], SLICES),
         ] {
+            let Some(pass) = pass else { continue };
             let mut pass = frame.compute(pass);
             pass.set_pipeline(pipeline);
             let push = Push {
@@ -902,5 +1003,47 @@ mod tests {
             assert!(turned(0.97 * most).near(&held), "{elevation}°");
             assert!(!turned(1.03 * most).near(&held), "{elevation}°");
         }
+    }
+
+    /// Each table is remade only as what it reads changes.
+    ///
+    /// Turning the view changes only the aerial perspective's inputs. Moving up or turning the
+    /// sun changes the sky view's too. Only a change of the air changes the air's tables.
+    #[test]
+    fn tables_are_remade_only_as_what_they_read_changes() {
+        let sun = directional(Vec3::new(0.3, -0.8, 0.2), Vec3::splat(100_000.0));
+        let seen = |atmosphere, height, to_sun: Vec3| {
+            let light = directional(-to_sun, Vec3::splat(100_000.0));
+            Seen::new(atmosphere, &[light], &viewpoint(height))
+        };
+        let ways = viewpoint(2.0).ways_from_clip(1.5);
+        let turned = Viewpoint {
+            rotation: Quat::from_rotation_y(0.2),
+            ..viewpoint(2.0)
+        };
+        let to_sun = -sun.direction.normalize();
+        let base = seen(Atmosphere::EARTH, 2.0, to_sun).data(ways).inputs();
+        let changed = |inputs: [AtmosphereData; 3]| {
+            [0, 1, 2].map(|i| bytemuck::bytes_of(&inputs[i]) != bytemuck::bytes_of(&base[i]))
+        };
+        let same = seen(Atmosphere::EARTH, 2.0, to_sun).data(ways).inputs();
+        assert_eq!(changed(same), [false; 3], "the same frame again");
+        let looked = seen(Atmosphere::EARTH, 2.0, to_sun).data(turned.ways_from_clip(1.5));
+        assert_eq!(
+            changed(looked.inputs()),
+            [false, false, true],
+            "the view turned"
+        );
+        let risen = seen(Atmosphere::EARTH, 500.0, to_sun).data(ways).inputs();
+        assert_eq!(changed(risen), [false, true, true], "the viewer rose");
+        let lower = Vec3::new(0.3, 0.4, 0.2).normalize();
+        let set = seen(Atmosphere::EARTH, 2.0, lower).data(ways).inputs();
+        assert_eq!(changed(set), [false, true, true], "the sun turned");
+        let hazier = Atmosphere {
+            mie: 8.0,
+            ..Atmosphere::EARTH
+        };
+        let hazed = seen(hazier, 2.0, to_sun).data(ways).inputs();
+        assert_eq!(changed(hazed), [true; 3], "the air changed");
     }
 }

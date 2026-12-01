@@ -114,7 +114,7 @@ pub use packed::{
 pub use particles::{Births, Bursts, Emission, EmitterShape, MAX_PARTICLES, Particles};
 pub use pick::{MAX_PICKS, Pick};
 pub use reflections::Reflections;
-pub use shader::{Compiled, Shader, ShaderSource, Shaders, compile_shader};
+pub use shader::{Compiled, Shader, ShaderSource, Shaders, compile_shader, files_slangc_named};
 pub use sky::Sky;
 pub use sprite::{Sprite, SpriteSheet};
 pub use taa::Antialiasing;
@@ -204,6 +204,9 @@ pub struct Renderer {
     sky_sun: SkySun,
     /// Made by the first frame with an atmosphere.
     atmosphere: Option<AtmospherePass>,
+    /// Kept apart from the atmosphere's pipelines, because frames take its tables as targets
+    /// while recording.
+    atmosphere_tables: atmosphere::Tables,
     /// The frame's lights: an atmosphere's sun dimmed by the air, or an image sky's sun in place of
     /// the directional lights. Kept across frames.
     sunlit: Vec<Light>,
@@ -418,6 +421,7 @@ impl Renderer {
                 images: Vec::new(),
                 sky: None,
                 sky_light: SkyLight::default(),
+                atmosphere_tables: atmosphere::Tables::default(),
                 sky_sun: SkySun::default(),
                 atmosphere: None,
                 sunlit: Vec::new(),

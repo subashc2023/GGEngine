@@ -255,9 +255,9 @@
 //!   - `box`: a [`Box3`], `{"min":[x,y,z],"max":[x,y,z]}`, the box along the world's axes around
 //!     the same things. It's closer than `bounds` around a long wall or a scaled sprite;
 //!   - `touching` ([`Touching`]): the entities its colliders touched at the last step of physics,
-//!     like the game's `World::contacts` has them. A body whose transform was set since is tested
-//!     where it is now. It also lists those a character hit as it moved, and a character's
-//!     ground while it stands still;
+//!     like the game's `World::contacts` has them. A body whose transform or colliders were set
+//!     since is tested as its components are now. It also lists those a character hit as it
+//!     moved, and a character's ground while it stands still;
 //!   - `instance` ([`Instanced`]), for an instance's entity: what differs from its prefab, as a
 //!     scene saves it. Reading it parses the prefab's text and changes nothing.
 //! - `types`: lists the component types and the descriptions of the types they hold. Values are

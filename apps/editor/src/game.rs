@@ -23,9 +23,9 @@
 //! - Assets shows the asset root's files, and the ID files that `assets` lists with a problem.
 //!   [Scenes](crate::scenes). [Debugger](crate::debugger) shows the scripts.
 //! - The title bar shows how the run goes. While a game serves, it also shows whether the game is
-//!   stopped, playing or simulating, and paused. It learns that from the game's answers and from a
-//!   `status` every quarter second. The `status` catches other clients' changes and a wait at a
-//!   script's stop.
+//!   stopped, playing or simulating, and paused. It learns that from the game's answers and from
+//!   each frame of the view, which catches other clients' changes. A `status` every quarter second
+//!   catches the open scene's changes, and a wait at a script's stop.
 //! - The title bar's middle holds Play, Simulate, Stop and Step, then Render. Render path traces
 //!   the view ([`overlay::show_run`]).
 //!
@@ -297,6 +297,11 @@ struct Game {
     /// A stop answered meanwhile, to a request before them, leaves the view where the last click
     /// turned it.
     playing: u32,
+    /// Where in the game's frames `paused` and `stopped` were last taken from: twice the frame
+    /// for an answer given in it, plus 1 for the frame's own run, which comes after its answers.
+    ///
+    /// See [`take_run`](Self::take_run). 0 before any.
+    run_at: u64,
     /// Whether a `status` waits for its answer, and when the last was asked.
     ///
     /// Only one waits at a time. The next waits until [`STATUS_EVERY`] after the last.
@@ -416,6 +421,7 @@ impl Game {
             stopped: true,
             stopping: false,
             playing: 0,
+            run_at: 0,
             statusing: false,
             polled: None,
             logs: VecDeque::new(),

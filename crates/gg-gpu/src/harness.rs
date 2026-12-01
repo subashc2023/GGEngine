@@ -10,8 +10,10 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use crate::{Instance, InstanceDesc, Validation};
+use crate::wait::Watch;
+use crate::{Device, Instance, InstanceDesc, Validation};
 
 /// The instance [`instance`] gives, made by its first call. [`Tests::finish`] destroys it.
 static SHARED: Mutex<Option<Arc<Instance>>> = Mutex::new(None);
@@ -206,4 +208,12 @@ pub fn check(validation: &Validation) {
         0,
         "validation reported problems; the log above says what"
     );
+}
+
+/// Waits for a signal that never comes, as a hung GPU without a watchdog leaves a wait.
+///
+/// The wait warns `gpu.slow_wait` after each `slice`, and fails with `gpu.hang` past `deadline`,
+/// in place of the engine's. The device is then hung.
+pub fn miss_a_signal(device: &Device, slice: Duration, deadline: Duration) -> gg_core::Result<()> {
+    device.miss_a_signal(Watch::new(slice, Some(deadline)))
 }

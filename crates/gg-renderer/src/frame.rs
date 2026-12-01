@@ -488,6 +488,8 @@ impl Renderer {
         }
         if atmosphere.is_some() && self.atmosphere.is_none() {
             self.atmosphere = Some(AtmospherePass::new(&self.device)?);
+        } else if atmosphere.is_none() && renders_view {
+            self.atmosphere_tables.forget();
         }
         // Ambient occlusion darkens only light from all around, and only a sky gives that light.
         // It needs a perspective, because it reads the perspective's depth.
@@ -554,8 +556,19 @@ impl Renderer {
         let occlusion_first = reflections_first + reflects;
         let occludes = if occluded.is_some() { 2 } else { 0 };
         // First come the atmosphere's tables, if the frame shows an atmosphere. The view samples
-        // the tables, and the sky's cube is made from them.
-        let tables = atmosphere.as_ref().map(|_| AtmospherePass::plan(graph));
+        // the tables, and the sky's cube is made from them. They're the targets after the
+        // occlusion's history's.
+        let tables_first = occlusion_first + occludes;
+        let tables = match &atmosphere {
+            Some(seen) => {
+                let ways = data.viewpoint.ways_from_clip(data.viewport.aspect());
+                let air = seen.data(ways);
+                let tables = &mut self.atmosphere_tables;
+                Some(tables.plan(&self.device, graph, tables_first, air)?)
+            }
+            None => None,
+        };
+        let tabled = if tables.is_some() { 4 } else { 0 };
         // Then comes the sky's prefiltering, in the first frame to render the view since a change.
         // The change is the sky's texture coming to show its image, or the sky turning. For the
         // atmosphere, it's the sun turning, or the viewer rising or falling past what the light
@@ -563,7 +576,7 @@ impl Renderer {
         // light.
         let plan = match sky {
             Some((source, _)) if !self.sky_light.holds(&source) => {
-                let first = occlusion_first + occludes;
+                let first = tables_first + tabled;
                 let sampled = tables.as_ref().map(atmosphere::Plan::sky_view);
                 let sky_light = &mut self.sky_light;
                 Some(sky_light.plan(&self.device, graph, first, source, sampled)?)
@@ -641,12 +654,14 @@ impl Renderer {
         // history's images.
         let occlusion_noise = self.ao_history.noise(unjittered);
         let accumulated = occluded.is_some().then(|| self.ao_history.targets());
+        let aired = (tables.is_some()).then(|| self.atmosphere_tables.targets());
         let lit = (plan.is_some()).then(|| self.sky_light.targets());
         let targets = iter::once(target)
             .chain(others)
             .chain(history.into_iter().flatten())
             .chain(kept.into_iter().flatten())
             .chain(accumulated.into_iter().flatten())
+            .chain(aired.into_iter().flatten())
             .chain(lit.into_iter().flatten());
         let Some(mut frame) = self.frames.begin(targets, &self.graph)? else {
             // The births the frame planned aren't written.
@@ -701,16 +716,15 @@ impl Renderer {
         }
         // Records the atmosphere's tables, and finds where its data is. The sky's draw and cube
         // read that data too.
-        let air = match (&atmosphere, &tables) {
-            (Some(seen), Some(tables)) => {
+        let air = match &tables {
+            Some(tables) => {
                 let pass = self
                     .atmosphere
                     .as_ref()
                     .expect("made for an atmosphere to show");
-                let ways = data.viewpoint.ways_from_clip(data.viewport.aspect());
-                Some(pass.record(&mut frame, tables, &seen.data(ways))?)
+                Some(pass.record(&mut frame, tables)?)
             }
-            _ => None,
+            None => None,
         };
         if let Some(plan) = &plan {
             let pass = self.sky.as_ref().expect("made for a sky to show");
@@ -846,6 +860,9 @@ impl Renderer {
         }
         self.ui.free_textures();
         frame.submit()?;
+        if let Some(tables) = &tables {
+            self.atmosphere_tables.made(tables);
+        }
         if let Some(plan) = &plan {
             self.sky_light.prefiltered(plan);
             self.sky_sun.prefiltered(plan, number);

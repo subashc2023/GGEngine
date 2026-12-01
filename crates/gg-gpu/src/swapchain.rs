@@ -7,6 +7,7 @@ use ash::vk;
 use gg_core::{Error, Result};
 use tracing::{debug, info, trace, warn};
 
+use crate::wait::{self, Watch};
 use crate::{COLOR_RANGE, Device, Surface, vk_error, vk_failed};
 
 /// The images a window presents, in turn.
@@ -295,17 +296,20 @@ impl Swapchain {
     fn wait_available(&mut self) -> Result<()> {
         let fences = [self.available];
         let raw = self.device.raw();
-        // SAFETY: an acquire signaled the fence, or will, and nothing else uses it.
-        let waited = unsafe {
-            raw.wait_for_fences(&fences, true, u64::MAX)
-                .and_then(|()| raw.reset_fences(&fences))
-        };
+        let name = self.surface.name();
+        let fence = format_args!("fence \"{name} swapchain image available\"");
+        let waited = self
+            .device
+            .wait(Watch::DISPLAY, "vkWaitForFences", fence, |timeout| {
+                // SAFETY: an acquire signaled the fence, or will, and nothing else uses it.
+                wait::timed_out(unsafe { raw.wait_for_fences(&fences, true, timeout) })
+            })
+            .and_then(|()| {
+                // SAFETY: the fence is signaled, and nothing else uses it.
+                unsafe { raw.reset_fences(&fences) }.map_err(vk_failed("vkResetFences", fence))
+            });
         self.available_owed = waited.is_err();
-        waited.map_err(|e| {
-            let name = self.surface.name();
-            let fence = format_args!("fence \"{name} swapchain image available\"");
-            vk_error("vkWaitForFences", fence, e)
-        })
+        waited
     }
 
     /// Does what [`Swapchain::acquire`] does, except what a failure leaves the swapchain to do.
@@ -327,17 +331,38 @@ impl Swapchain {
             self.wait_available()?;
         }
         let swapchain_fn = self.swapchain_fn();
-        let (timeout, fence) = if pace {
-            (u64::MAX, self.available)
+        let fence = if pace {
+            self.available
         } else {
-            (0, vk::Fence::null())
+            vk::Fence::null()
         };
         let start = Instant::now();
         let _zone = pace.then(|| gg_core::zone!("wait for the display"));
-        // SAFETY: the swapchain is live, and the caller guarantees the semaphore. The fence is
-        // unsignaled, since it's reset after each wait on it.
-        let acquired =
-            unsafe { swapchain_fn.acquire_next_image(self.raw, timeout, acquired, fence) };
+        let acquire = |timeout| {
+            // SAFETY: the swapchain is live, and the caller guarantees the semaphore. The fence is
+            // unsignaled, since it's reset after each wait on it. An acquire that times out
+            // acquires nothing, and signals neither.
+            unsafe { swapchain_fn.acquire_next_image(self.raw, timeout, acquired, fence) }
+        };
+        // Paced, it waits for the display in slices, warning while the display holds every image.
+        let acquired = if pace {
+            let mut outcome = None;
+            let name = self.surface.name();
+            let subject = format_args!("an image of swapchain \"{name} swapchain\"");
+            let call = "vkAcquireNextImageKHR";
+            self.device.wait(Watch::DISPLAY, call, subject, |timeout| {
+                match acquire(timeout) {
+                    Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(false),
+                    acquired => {
+                        outcome = Some(acquired);
+                        Ok(true)
+                    }
+                }
+            })?;
+            outcome.expect("a finished wait kept the acquire's outcome")
+        } else {
+            acquire(0)
+        };
         let image = match acquired {
             // A suboptimal image is still presented. The swapchain is rebuilt after it.
             Ok((image, suboptimal)) => {
@@ -605,8 +630,12 @@ impl Swapchain {
 
 impl Drop for Swapchain {
     fn drop(&mut self) {
-        // Frames in flight may still use the images and semaphores.
+        // Frames in flight may still use the images and semaphores. A hung GPU may use them for
+        // good, so they are leaked.
         let _ = self.device.wait_idle();
+        if self.device.hung() {
+            return;
+        }
         // An acquire whose fence wait failed may still signal the fence. So wait again, for a
         // second at most, else leave the fence undestroyed. A fence's leak beats a signal into a
         // destroyed fence.

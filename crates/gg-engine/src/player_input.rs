@@ -193,12 +193,14 @@ impl World {
     /// Takes `inputs` as the tick's input, after any it holds, and empties `inputs`.
     ///
     /// It's called as each tick begins, so it also makes the events sent since the last tick began
-    /// the ones scripts receive in this one ([`World::turn_events`]).
+    /// the ones scripts receive in this one ([`World::turn_events`]). It counts the tick begun
+    /// ([`World::begin_tick`]) too.
     ///
     /// Each action's change applies to [`Acting`] as it comes. Once the world has held as many
     /// inputs and actions, it allocates nothing.
     pub(crate) fn take_player_input(&mut self, inputs: &mut Vec<PlayerInput>) {
         self.turn_events();
+        self.begin_tick();
         if inputs.is_empty() {
             return;
         }

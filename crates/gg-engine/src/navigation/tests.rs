@@ -907,6 +907,81 @@ fn a_plan_that_fails_is_tried_again_as_the_agent_lands() {
     assert!(Vec2::new(at.x - to.x, at.z - to.z).length() < 0.2, "{at}");
 }
 
+/// An agent no path reaches searches again only once it stands on another polygon or the navmesh
+/// changes, not every tick.
+#[test]
+fn an_agent_no_path_reaches_searches_again_only_on_a_change() {
+    let mut world = World::seeded(7);
+    floor(&mut world, 10.0);
+    let size = Vec3::new(0.5, 3.0, 12.0);
+    let wall = solid(&mut world, Vec3::new(0.0, 1.5, 0.0), size, Quat::IDENTITY);
+    // A pillar, so the wall's near side is more than one polygon.
+    let pillar = Vec3::new(1.0, 2.0, 1.0);
+    solid(
+        &mut world,
+        Vec3::new(-3.0, 1.0, 0.0),
+        pillar,
+        Quat::IDENTITY,
+    );
+    volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
+    let to = Vec3::new(3.0, 0.0, 0.0);
+    let agent = walker(&mut world, Vec3::new(-3.0, 0.0, -3.0), to);
+    let searches = |world: &World| {
+        let navigation = world.resource::<Navigation>().expect("stepped");
+        navigation.search.stamp()
+    };
+    step_navigation(&mut world);
+    let first = searches(&world);
+    assert!(
+        world
+            .get::<NavAgent>(agent)
+            .expect("an agent")
+            .corners
+            .is_empty()
+    );
+    for _ in 0..10 {
+        step_navigation(&mut world);
+    }
+    assert_eq!(searches(&world), first, "standing where it was");
+    // Across the floor, still on the wall's far side, it searches once more.
+    let mesh = world
+        .resource::<Navigation>()
+        .expect("stepped")
+        .mesh
+        .clone();
+    let polygon = |at: Vec3| {
+        mesh.as_ref()
+            .and_then(|mesh| mesh.nearest(at, 1.0))
+            .map(|it| it.0)
+    };
+    let there = Vec3::new(-3.0, 0.0, 3.0);
+    assert_ne!(polygon(there), polygon(Vec3::new(-3.0, 0.0, -3.0)));
+    let at = &mut world
+        .get_mut::<Transform>(agent)
+        .expect("alive")
+        .translation;
+    *at = there.as_dvec3();
+    for _ in 0..10 {
+        step_navigation(&mut world);
+    }
+    assert_eq!(searches(&world), first + 1, "on another polygon");
+    // A copy, which starts without what its source skipped, searches again and steps alike.
+    let mut copy = world.clone();
+    step_navigation(&mut copy);
+    step_navigation(&mut world);
+    assert_eq!(copy.hash(), world.hash());
+    // With the wall gone, the navmesh bakes again, and the agent plans its way.
+    world.despawn(wall).expect("alive");
+    step_navigation(&mut world);
+    assert!(
+        !world
+            .get::<NavAgent>(agent)
+            .expect("an agent")
+            .corners
+            .is_empty()
+    );
+}
+
 /// A world saved whole and loaded finds a path before navigation steps, like the saved one after.
 ///
 /// It bakes its navmesh for the search. A world that keeps another world's navmesh through the load

@@ -12,7 +12,6 @@ mod material;
 mod mesh;
 mod scene;
 
-#[cfg(test)]
 pub(crate) use buffers::base64;
 #[cfg(feature = "dev")]
 pub(crate) use material::holds;

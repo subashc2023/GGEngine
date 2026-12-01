@@ -102,6 +102,7 @@
                 step_height: 0.3,
                 snap: 0.2,
                 grounded: false,
+                crushed: false,
             ),
             ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Walker"),

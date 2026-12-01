@@ -309,6 +309,12 @@ pub struct World {
     /// since it last drew, and a server finds what changed since a client's state. Neither it nor
     /// the marks are hashed, saved or recorded.
     change_tick: u64,
+    /// How many ticks have begun on it ([`begin_tick`](Self::begin_tick)), counting a copy's from
+    /// its source's.
+    ///
+    /// A log appends to an edit only while no tick has begun since ([`Log::append`]). It only
+    /// grows, like `change_tick`, and nothing hashes, saves or records it.
+    ticks_begun: u64,
     /// The tables in the order made, which is the order queries search them.
     tables: Vec<Table>,
     /// Each table by sorted component types. Looked up, never iterated, so its random order never
@@ -390,6 +396,7 @@ impl World {
             serial: next_serial(),
             version: 0,
             change_tick: 1,
+            ticks_begun: 0,
             tables: Vec::new(),
             by_signature: HashMap::new(),
             components,
@@ -493,6 +500,16 @@ impl World {
             self.find_by_id(id, entity);
             return id;
         }
+    }
+
+    /// Whether a log keeps `id` vacant, for an undo or redo that gives it back.
+    pub(crate) fn keeps_id(&self, id: EntityId) -> bool {
+        self.kept.contains_key(&id)
+    }
+
+    /// Whether a log keeps any ID vacant ([`keeps_id`](Self::keeps_id)).
+    pub(crate) fn keeps_ids(&self) -> bool {
+        !self.kept.is_empty()
     }
 
     /// Whether no draw may give `id`: a living entity has it, or a delete keeps it for its undo.
@@ -792,6 +809,16 @@ impl World {
         self.change_tick += 1;
     }
 
+    /// Counts a tick begun, as each tick takes its input ([`World::take_player_input`]).
+    pub(crate) fn begin_tick(&mut self) {
+        self.ticks_begun += 1;
+    }
+
+    /// How many ticks have begun on it, counting a copy's from its source's.
+    pub(super) fn ticks_begun(&self) -> u64 {
+        self.ticks_begun
+    }
+
     /// How many interpolation resets there have been. Drawing keeps it before a tick.
     pub(crate) fn resets(&self) -> u64 {
         self.reset_count
@@ -977,6 +1004,7 @@ impl World {
             // Its rows changed, as the serial says too.
             version: self.version + 1,
             change_tick: self.change_tick,
+            ticks_begun: self.ticks_begun,
             tables: Vec::new(),
             by_signature: HashMap::new(),
             components: self.components.clone(),

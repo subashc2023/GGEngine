@@ -1828,6 +1828,30 @@ thread_local! {
     pub(super) static UNPUNCHED: Cell<bool> = const { Cell::new(false) };
 }
 
+thread_local! {
+    /// What this thread's test links' writing threads read for whether frames are held, in place
+    /// of `api::frames_held`, if set.
+    ///
+    /// Other tests' loads and stops would otherwise hold every link's frames.
+    pub(super) static HELD: Cell<Option<fn() -> bool>> = const { Cell::new(None) };
+}
+
+/// Sets [`HELD`] for this thread's links until dropped.
+struct Held;
+
+impl Held {
+    fn new(held: fn() -> bool) -> Self {
+        HELD.set(Some(held));
+        Self
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.set(None);
+    }
+}
+
 struct Unpunched;
 
 impl Unpunched {
@@ -2452,15 +2476,16 @@ fn a_peer_nothing_comes_from_is_lost() {
     assert!(host.next > at, "the host plays on alone");
 }
 
-/// A peer whose frames stop longer than its link's silence is kept by its link's thread.
+/// A peer whose frames are held longer than its link's silence is kept by its link's thread.
 ///
-/// Its frames may stop while restoring a large world or at a script's breakpoint. It is kept
-/// because its link's writing thread says it's there. The peers go on in step once its frames
-/// resume.
+/// Its frames may be held at a script's breakpoint, while minimized, or while loading. It is kept
+/// because its link's writing thread says it's there while frames are held. The peers go on in
+/// step once its frames resume.
 #[test]
-fn a_peer_whose_frames_stop_is_kept_by_its_link_s_thread() {
+fn a_peer_whose_frames_are_held_is_kept_by_its_link_s_thread() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
+    let _held = Held::new(|| true);
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
@@ -2481,6 +2506,36 @@ fn a_peer_whose_frames_stop_is_kept_by_its_link_s_thread() {
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert!(!codes.iter().any(|code| code == "net.lost"), "{codes:?}");
+}
+
+/// A peer whose main thread hangs while its link's threads run is lost, like one that stopped.
+///
+/// Its link's writing thread says it's there only while its frames count on. So it is lost once
+/// nothing has come for the link's silence, and the host plays on alone.
+#[test]
+fn a_peer_whose_main_thread_hangs_is_lost() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let _held = Held::new(|| false);
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    play(&mut host, &mut joiner, 10);
+    let silence = KEEP * 5 / 2;
+    host.net().link.as_mut().expect("a link").silence = silence;
+    let hung = Instant::now();
+    while host.net().link.is_some() {
+        assert!(hung.elapsed() < Duration::from_secs(10), "never lost");
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(hung.elapsed() >= silence, "kept until its silence");
+    assert!(logged.codes.try_iter().any(|code| code == "net.lost"));
+    let at = host.next;
+    for _ in 0..10 {
+        host.turn();
+    }
+    assert!(host.next > at, "the host plays on alone");
 }
 
 /// A joiner of another build is refused, because its simulation may differ.
@@ -3724,4 +3779,206 @@ fn a_renewal_refuses_every_log_s_entries_from_before() {
     let [a, b] = [0, 1].map(|_| world.spawn(crate::Transform::IDENTITY));
     assert_ne!(a.slot(), b.slot());
     assert!(world.entity(id).is_none());
+}
+
+/// A peer holds at most its most bytes of the other's inputs for ticks it hasn't run.
+///
+/// The inputs of ticks run are let go, and stop counting. A peer that sends more is dropped,
+/// warned of as `net.flooded`, and the host plays on alone.
+#[test]
+fn a_peer_holds_the_other_s_inputs_to_a_most_in_bytes() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    play(&mut host, &mut joiner, 50);
+    let held = host.net().theirs_held;
+    assert!(held < 16 << 10, "{held}");
+    assert_eq!(host.net().most_held, MAX_HELD);
+    host.net().most_held = 1 << 16;
+    let tick = host.net().whole + 8;
+    let line = format!("c {tick} 0 String(\"{}\")\n", "x".repeat(1 << 10));
+    joiner.net().send(line.repeat(64));
+    let start = Instant::now();
+    while host.net().link.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never dropped");
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.iter().any(|code| code == "net.flooded"), "{codes:?}");
+    let at = host.next;
+    for _ in 0..10 {
+        host.turn();
+    }
+    assert!(host.next > at, "the host plays on alone");
+}
+
+/// A link through a relay stays direct while the joiner restores the world its host sent.
+///
+/// The joiner sends no packets while it restores. Its host doesn't count that as the way going
+/// quiet. Here the joiner's frames stop for twice the least quiet as the host sends its world
+/// again, like a resync's restore that takes long.
+#[test]
+fn a_link_stays_direct_while_the_joiner_restores() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (relay, at) = relay();
+    let (mut host, mut joiner) = relayed(&at, Game::default);
+    join(&mut host, &mut joiner);
+    play(&mut host, &mut joiner, 50);
+    until_direct(&mut host, &mut joiner, &logged);
+    play(&mut host, &mut joiner, 10);
+    host.net().owed = true;
+    host.turn();
+    assert!(!host.net().link.as_ref().expect("a link").joined);
+    let stopped = Instant::now();
+    while stopped.elapsed() < path::QUIET * 2 {
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    until(&mut host, &mut joiner, |host, joiner| {
+        !joiner.net().waiting() && host.net().link.as_ref().is_some_and(|link| link.joined)
+    });
+    play(&mut host, &mut joiner, 50);
+    let at = sent(&mut host, &mut joiner) + 1;
+    meet(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let count = |code: &str| codes.iter().filter(|logged| *logged == code).count();
+    assert_eq!(count("net.relayed"), 0, "{codes:?}");
+    assert_eq!(count("net.lost"), 0, "{codes:?}");
+    relay.stop();
+}
+
+/// A world goes to a joiner or a client packed, and unpacks to its text.
+///
+/// - Packed, it is a fraction of its text, in base64 lines of at most [`PACKED_LINE`] characters.
+/// - Each line but the last holds a multiple of four characters.
+/// - Lines that aren't base64, or text that isn't the size given, are refused.
+#[test]
+fn a_world_goes_packed() {
+    let mut text = String::from("gg-snapshot 2\n");
+    for row in 0..20_000 {
+        let line = format!(
+            "row {row} {:016x} List([Struct([(\"points\", List([UInt({}), UInt(0)]))])])\n",
+            row * 7919,
+            row % 13
+        );
+        text.push_str(&line);
+    }
+    text.push_str("end\n");
+    let packed = pack_world(&text).expect("packed");
+    assert!(
+        packed.len() * 4 < text.len(),
+        "{} {}",
+        packed.len(),
+        text.len()
+    );
+    let lines: Vec<&str> = packed.lines().collect();
+    assert!(lines.len() > 1, "{}", lines.len());
+    let (last, whole) = lines.split_last().expect("lines");
+    assert!(whole.iter().all(|line| line.len() == PACKED_LINE));
+    assert!(last.len().is_multiple_of(4) && last.len() <= PACKED_LINE);
+    assert_eq!(unpack_world(&packed, text.len()).expect("unpacked"), text);
+    for size in [text.len() - 1, text.len() + 1] {
+        assert!(unpack_world(&packed, size).is_err(), "{size}");
+    }
+    let changed = packed.replacen(|c: char| c.is_ascii_alphanumeric(), "*", 1);
+    assert!(unpack_world(&changed, text.len()).is_err());
+    let tiny = pack_world("end\n").expect("packed");
+    assert_eq!(unpack_world(&tiny, 4).expect("unpacked"), "end\n");
+}
+
+/// A joiner that joins after its host's texture was renamed loads it from where its file is.
+///
+/// The host loaded the texture by ID, where text named it. Its file was renamed with its ID file
+/// before the joiner joined. The joiner's disk holds the file only by its new name, and no ID
+/// files. The host's world names the texture's path now, so the joiner stands in for nothing.
+#[cfg(feature = "dev")]
+#[test]
+fn a_joiner_loads_a_texture_renamed_before_it_joined_from_where_its_file_is() {
+    use std::fs;
+
+    use crate::dirs::tests::Scratch;
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let dir = Scratch::new("net-renamed");
+    let png =
+        crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
+    let [ours, theirs] = ["host", "joiner"].map(|peer| dir.0.join(peer));
+    let files = [
+        (&ours, ["stone.png", "named.png"]),
+        (&theirs, ["stone.png", "renamed.png"]),
+    ];
+    for (root, names) in files {
+        fs::create_dir_all(root.join("assets")).expect("a directory");
+        for name in names {
+            fs::write(root.join("assets").join(name), &png).expect("a PNG");
+        }
+    }
+    let named = "7e6d5c4b3a291807";
+    let meta = gg_api::asset::Meta {
+        id: named.parse().expect("an ID"),
+    };
+    let file = ours.join("assets/named.png.meta");
+    fs::write(file, meta.text()).expect("its ID file");
+    let peer = |net: &Net, mut cx: Context| {
+        let mut stack = Stack::default();
+        stack.push_layer(Painter::default());
+        let names = stack.names().to_vec();
+        stack.lockstep(Lockstep::start(net, TESTED, "Tested", BUILD, &names).expect("started"));
+        stack.attach(&mut cx).expect("loaded");
+        Peer { stack, cx, next: 0 }
+    };
+    let mut host = peer(
+        &Net::Host(crate::args::Listen::at("127.0.0.1:0")),
+        Context::seeded(1).root(&ours),
+    );
+    host.turn();
+    host.cx
+        .load_named([crate::assets::Asset::Texture(named)], false);
+    let texture = host.cx.world().assets().texture(named).expect("loaded");
+    let queue = host.stack.commands_of(0);
+    queue
+        .expect("the painter queues commands")
+        .push(&Paint(texture).to_value())
+        .expect("the painter takes its commands");
+    // Past its delay, which its commands go ahead by alone too.
+    for _ in 0..=MOST_DELAY {
+        host.turn();
+    }
+    let sprites = |peer: &Peer| peer.cx.world().query::<&crate::Sprite>().count();
+    assert_eq!(sprites(&host), 2);
+    let assets = ours.join("assets");
+    for name in ["named.png", "named.png.meta"] {
+        let to = assets.join(name.replace("named", "renamed"));
+        fs::rename(assets.join(name), to).expect("moved");
+    }
+    host.cx.scan_assets(false);
+
+    let address = host.net().listening.expect("listening").to_string();
+    let mut cx = Context::seeded(2).root(&theirs);
+    cx.name_as([]);
+    let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), cx);
+    let _ = logged.codes.try_iter().count();
+    join(&mut host, &mut joiner);
+    let path = |peer: &Peer| {
+        let assets = peer.cx.world().assets();
+        let texture = assets.texture(named)?;
+        assets.path(texture).map(str::to_owned)
+    };
+    assert_eq!(path(&joiner).as_deref(), Some("assets/renamed.png"));
+    assert_eq!(sprites(&joiner), 2);
+    let at = host.next.max(joiner.next) + 1;
+    meet(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let parted = ["asset.stand_in", "net.desync", "snapshot.changed"];
+    assert!(
+        !codes.iter().any(|code| parted.contains(&code.as_str())),
+        "{codes:?}"
+    );
 }

@@ -12,6 +12,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use gg_core::label;
@@ -64,6 +65,8 @@ fn main() -> ExitCode {
         textures_and_buffers_stream_by_parts_on_every_path,
         textures_come_to_show_images_before_the_frames_passes,
         stand_ins_live_while_slots_show_them,
+        free_slots_sample_the_stand_in,
+        missed_signals_end_waits_with_a_code(&log),
         images_past_the_devices_most_are_refused,
         forgotten_frames_and_passes_are_caught(&log),
         another_devices_objects_are_refused,
@@ -2536,6 +2539,131 @@ fn stand_ins_live_while_slots_show_them() {
 
     drop(instance);
     check(&validation);
+}
+
+/// Texture slots that no texture holds sample the device's stand-in, transparent black.
+///
+/// - A slot past the placed ones, never given out, samples it.
+/// - So does a placed slot never taken.
+/// - A slot freed by a dropped texture samples it, not the texture's destroyed view, once the
+///   frames that may sample the texture have finished. KosmicKrisp reads a destroyed view as
+///   black too, so only other drivers tell the two apart.
+fn free_slots_sample_the_stand_in() {
+    let instance = instance();
+    let validation = instance.validation();
+    let device = device(&instance);
+    let pipeline = sampling_pipeline(&device, &sampling_spirv());
+    let mut image = ColorImage::new(&device, 3, 1, "free slot probes").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    // Gray, so that black is sampled rather than left.
+    let (graph, passes) = clearing(1, [0.5; 4]);
+    let format = TextureFormat::Rgba8Srgb;
+    let texture = Texture::new(&device, 1, 1, format, false, "freed slot texture");
+    let mut texture = Some(texture.expect("a texture"));
+    let freed = texture.as_ref().expect("made").index();
+    let never = freed + 4_000;
+    let placed = PLACED_TEXTURES - 1;
+    let (red, black) = ([255, 0, 0, 255], [0; 4]);
+    for i in 0..6 {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        match i {
+            0 => {
+                let texture = texture.as_mut().expect("made");
+                let written = frame.write_texture(texture, [0, 0], [1, 1], &red);
+                written.expect("a write");
+            }
+            // It retires until this frame has finished, which the frame two later notes.
+            1 => drop(texture.take()),
+            _ => {}
+        }
+        // The freed slot is sampled only while its texture lives, and once it has retired.
+        let first = match i {
+            0 => (freed, red),
+            1 | 2 => (never, black),
+            _ => (freed, black),
+        };
+        let slots = [first, (never, black), (placed, black)];
+        let mut pass = frame
+            .render(passes[0])
+            .expect("an offscreen image is always there");
+        pass.set_pipeline(&pipeline);
+        for (x, &(slot, _)) in (0..).zip(&slots) {
+            pass.set_viewport([x, 0], [1, 1]);
+            // In the order `sample.slang` takes them.
+            let words = [
+                slot,
+                Sampler::NearestClamp.index(),
+                0,
+                0.5f32.to_bits(),
+                0.5f32.to_bits(),
+            ];
+            pass.push_constants(&words.map(u32::to_ne_bytes).concat());
+            pass.draw(3, 1);
+        }
+        drop(pass);
+        frame.submit().expect("the frame's submission");
+        let pixels = image.read_back().expect("the image's pixels");
+        for (pixel, &(slot, expected)) in pixels.as_chunks::<4>().0.iter().zip(&slots) {
+            assert_eq!(*pixel, expected, "frame {i}: slot {slot}");
+        }
+    }
+
+    drop((frames, image, pipeline, device, instance));
+    check(&validation);
+}
+
+/// A wait for a signal that never comes warns `gpu.slow_wait`, then fails with `gpu.hang` past its
+/// deadline.
+///
+/// The device is then hung. A frame's wait for the GPU fails at once with the same code. Dropping
+/// the frames and the device leaks what the GPU may still use, and logs `gpu.hang_leaked`,
+/// without a validation message.
+fn missed_signals_end_waits_with_a_code(log: &Path) {
+    let instance = instance();
+    let validation = instance.validation();
+    let device = device(&instance);
+    let mut image = ColorImage::new(&device, 4, 4, "hang test target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.0; 4]);
+    for _ in 0..2 {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        drop(frame.render(passes[0]));
+        frame.submit().expect("the frame's submission");
+    }
+    let (slice, deadline) = (Duration::from_millis(20), Duration::from_millis(100));
+    let error = harness::miss_a_signal(&device, slice, deadline).expect_err("a hang");
+    assert_eq!(error.code(), "gpu.hang", "{error:#}");
+    let start = Instant::now();
+    let begun = frames
+        .begin([Target::Image(&mut image)], &graph)
+        .map(|_| ());
+    let error = begun.expect_err("a hung device's wait fails");
+    assert_eq!(error.code(), "gpu.hang", "{error:#}");
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "the wait failed at once"
+    );
+    drop((frames, image, device, instance));
+    check(&validation);
+
+    let log = std::fs::read_to_string(log).expect("the JSON log");
+    let codes: Vec<String> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|event| event["code"].as_str().map(str::to_owned))
+        .collect();
+    for code in ["gpu.slow_wait", "gpu.hang_leaked"] {
+        assert!(
+            codes.iter().any(|logged| logged == code),
+            "no {code} logged"
+        );
+    }
 }
 
 /// Images with a side past any device's limit are refused with `gpu.image_too_large`.

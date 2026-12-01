@@ -536,7 +536,7 @@ impl Handler<'_> {
                 event_loop.exit();
             }
         }
-        api::frame_back(&mut self.api, render, &self.cx, self.stepper.ticks);
+        api::frame_back(&mut self.api, render, &self.cx, &self.stepper);
         // An ending run hands over no more frames, because a frame past `--frames` would present.
         #[cfg(feature = "dev")]
         let mut close = false;
@@ -983,6 +983,23 @@ impl ApplicationHandler for Handler<'_> {
                     }
                 )
                 && egui::Popup::is_any_open(&self.egui);
+        }
+        // Outside a dockspace, a press one of egui's widgets senses within its interact radius is
+        // egui's: egui's hit test arms the widget, though egui-winit keeps only presses over its
+        // areas. In a dockspace, the view's own widget senses presses beside the view's edge.
+        #[cfg(feature = "dev")]
+        {
+            consumed |= self.egui_runs
+                && self.view_input.is_none()
+                && matches!(
+                    event,
+                    WindowEvent::MouseInput {
+                        state: ElementState::Pressed,
+                        ..
+                    }
+                )
+                && (self.egui_winit.as_ref())
+                    .is_some_and(|input| crate::dock::senses_press(&self.egui, input.cursor()));
         }
         // In a dockspace, the view decides what reaches the layers, among what egui keeps.
         #[cfg(feature = "dev")]

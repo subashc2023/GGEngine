@@ -24,9 +24,10 @@ use super::link::Link;
 #[cfg(doc)]
 use super::link::Trip;
 use super::{
-    AHEAD, Clock, Code, DELAY, FALLS, Inputs, LEAST_DELAY, MAX_PACKET_TEXT, MAX_WORLD, MOST_DELAY,
-    MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Queued, REFUSED, ROLLBACK_DELAY,
-    SessionPhase, Stalls, Ticket, Turn, optional, read_batches, tick_of, write_inputs,
+    AHEAD, Clock, Code, DELAY, FALLS, Inputs, LEAST_DELAY, MAX_HELD, MAX_PACKET_TEXT, MAX_WORLD,
+    MOST_DELAY, MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Queued, REFUSED,
+    ROLLBACK_DELAY, SessionPhase, Stalls, Ticket, Turn, input_bytes, optional, pack_world,
+    read_batches, tick_of, unpack_world, write_inputs,
 };
 #[cfg(doc)]
 use super::{Build, SessionStatus};
@@ -42,8 +43,8 @@ use crate::{Context, Sound, Tick, World};
 /// The hello's first part: protocol and version, for a lockstep or rollback session.
 ///
 /// Both peers' must match. A change to the lines or packets bumps it.
-pub(super) const LOCKSTEP: &str = "gg-lockstep 9";
-const ROLLBACK: &str = "gg-rollback 9";
+pub(super) const LOCKSTEP: &str = "gg-lockstep 10";
+const ROLLBACK: &str = "gg-rollback 10";
 
 /// A tick run on predicted inputs: the world as it started, and the sounds its runs played.
 ///
@@ -110,8 +111,8 @@ pub(crate) struct Lockstep {
     /// The layers' names, from the bottom up. Both peers' must match.
     pub(super) layers: String,
     pub(super) link: Option<Link>,
-    /// The joiner's world as it comes: its tick and lines so far.
-    coming: Option<(u64, String)>,
+    /// The joiner's world as it comes: its tick, its text's bytes, and its packed lines so far.
+    coming: Option<(u64, usize, String)>,
     /// Set while the host owes its joiner its world, as it joins or after a desync.
     pub(super) owed: bool,
     /// Set from a desync until the worlds are made the same again. Meanwhile hashes aren't
@@ -153,7 +154,13 @@ pub(crate) struct Lockstep {
     /// peers'.
     ours: BTreeMap<u64, Inputs>,
     /// The other peer's, by tick, kept until the tick has run on them.
+    ///
+    /// `theirs_held` is the bytes they hold, at most `most_held`: [`MAX_HELD`], or less in a
+    /// test. It counts what has come since they were last trimmed, so edits taken out of them
+    /// still count until their tick goes.
     pub(super) theirs: BTreeMap<u64, Inputs>,
+    pub(super) theirs_held: usize,
+    pub(super) most_held: usize,
     /// The tick from which the other peer's inputs are needed. Before it, they're empty.
     ///
     /// `None` while there's no other peer, and the host plays on alone.
@@ -327,6 +334,8 @@ impl Lockstep {
             held: None,
             ours: BTreeMap::new(),
             theirs: BTreeMap::new(),
+            theirs_held: 0,
+            most_held: MAX_HELD,
             from: (!host).then_some(0),
             whole: 0,
             acked: 0,
@@ -592,10 +601,24 @@ impl Lockstep {
     }
 
     /// Takes `line` from the other peer. Returns the host's world's tick and text once its last
-    /// line has come.
+    /// line has come and it has unpacked.
     fn read(&mut self, line: &str) -> Option<(u64, String)> {
+        if line == "end"
+            && let Some((tick, size, packed)) = self.coming.take()
+        {
+            return match unpack_world(&packed, size) {
+                Ok(text) => {
+                    self.came(tick);
+                    Some((tick, text))
+                }
+                Err(error) => {
+                    self.lose(&format!("the host's world doesn't unpack: {error}"));
+                    None
+                }
+            };
+        }
         let gathering = match (&mut self.coming, &mut self.parting) {
-            (Some((_, text)), _) | (None, Some((_, text))) => Some(text),
+            (Some((_, _, text)), _) | (None, Some((_, text))) => Some(text),
             (None, None) => None,
         };
         if let Some(text) = gathering {
@@ -607,10 +630,6 @@ impl Lockstep {
             text.push('\n');
             if line != "end" {
                 return None;
-            }
-            if let Some((tick, text)) = self.coming.take() {
-                self.came(tick);
-                return Some((tick, text));
             }
             let (tick, text) = self.parting.take()?;
             self.name_parting(tick, &text);
@@ -643,6 +662,14 @@ impl Lockstep {
                 let mut words = rest.split(' ');
                 let mut number = || words.next().and_then(tick_of);
                 let world = (number(), number(), number(), number());
+                let size = words.next().and_then(|size| size.parse::<usize>().ok());
+                let Some(size) = size.filter(|&size| size < MAX_WORLD) else {
+                    self.lose(&format!(
+                        "the host's world names no size of its text below {MAX_WORLD} bytes: \
+                         {line}"
+                    ));
+                    return None;
+                };
                 // A rollback session's peers share a delay; a lockstep session's differ.
                 let most = if self.window > 0 {
                     ROLLBACK_DELAY
@@ -673,7 +700,7 @@ impl Lockstep {
                         // reaches that tick from the host's world's tick.
                         self.tagged = from;
                         self.delay = self.delay.max(from - tick);
-                        self.coming = Some((tick, String::new()));
+                        self.coming = Some((tick, size, String::new()));
                     }
                     _ => self.lose(&format!(
                         "the host's world names no tick, the joiner's first, patches or port: \
@@ -705,9 +732,14 @@ impl Lockstep {
                 let value = parts.next().map(str::to_owned);
                 match (tick, layer, value) {
                     (Some(tick), Some(layer), Some(value)) if self.near(tick) => {
+                        let bytes = input_bytes(&value);
+                        if !self.hold(bytes) {
+                            return None;
+                        }
                         let inputs = self.theirs.entry(tick).or_default();
                         // Already whole if the world carried them.
                         if !inputs.whole {
+                            inputs.bytes += bytes;
                             match kind {
                                 "c" => inputs.commands.push((layer, value)),
                                 "e" => inputs.edits.push((None, value)),
@@ -750,8 +782,13 @@ impl Lockstep {
                 });
                 match due {
                     Some((number, tick)) if number > 0 && self.near(tick) => {
+                        let bytes = input_bytes("");
+                        if !self.hold(bytes) {
+                            return None;
+                        }
                         let inputs = self.theirs.entry(tick).or_default();
                         if !inputs.whole {
+                            inputs.bytes += bytes;
                             inputs.patches.push(number);
                             self.patches.due.push((number, tick));
                         }
@@ -771,6 +808,35 @@ impl Lockstep {
 
     fn bad_line(&mut self, line: &str) {
         self.lose(&format!("the peer sent a line that isn't one: {line}"));
+    }
+
+    /// Counts `bytes` more of the other peer's inputs held, if they keep within the most
+    /// ([`MAX_HELD`]).
+    ///
+    /// Otherwise warns `net.flooded`, drops the other peer and returns false. A peer with the
+    /// session's code could otherwise make this one hold what it likes, for ticks up to [`AHEAD`]
+    /// on.
+    fn hold(&mut self, bytes: usize) -> bool {
+        let (holds, most) = (self.theirs_held + bytes, self.most_held);
+        if holds <= most {
+            self.theirs_held = holds;
+            return true;
+        }
+        warn!(
+            code = "net.flooded",
+            held = holds,
+            most,
+            "Dropping the lockstep peer: it sent {holds} bytes of inputs for ticks this peer \
+             hasn't run, past the most it holds, {most}"
+        );
+        self.drop_link();
+        false
+    }
+
+    /// Lets go of the other peer's inputs before tick `tick`, counting the bytes the rest hold.
+    fn trim_theirs(&mut self, tick: u64) {
+        self.theirs = self.theirs.split_off(&tick);
+        self.theirs_held = self.theirs.values().map(|inputs| inputs.bytes).sum();
     }
 
     /// Takes the joiner's hello, `line`.
@@ -806,14 +872,23 @@ impl Lockstep {
 
     /// The host, between ticks: sends the joiner `world`. `next` is the next tick to run.
     ///
-    /// `world` is a snapshot file's text, naming its `assets` like the host does. It goes with the
-    /// tick the joiner's inputs are needed from, the patches the host's code is on, and where its
-    /// packets come from. Then come the host's inputs, whole, for each tick from `next` to that
-    /// one. Patches that are to apply are among them.
+    /// `world` is a snapshot file's text, naming its `assets` like the host does. It goes packed
+    /// ([`pack_world`]), with the tick the joiner's inputs are needed from, the patches the host's
+    /// code is on, where its packets come from, and its text's bytes. Then come the host's inputs,
+    /// whole, for each tick from `next` to that one. Patches that are to apply are among them.
     ///
     /// The joiner's inputs are needed from `next` plus the host's delay, which the joiner's delay
     /// reaches. Those before are none, because the world replaces them, predicted ones included.
+    ///
+    /// Loses the joiner if the world can't be packed.
     pub(crate) fn send_world(&mut self, world: &str, assets: Counts, next: u64) {
+        let packed = match pack_world(world) {
+            Ok(packed) => packed,
+            Err(error) => {
+                self.lose(&format!("can't pack the world for the joiner: {error}"));
+                return;
+            }
+        };
         self.owed = false;
         #[cfg(feature = "dev")]
         {
@@ -830,13 +905,15 @@ impl Lockstep {
         // restore.
         let from = next + self.delay;
         self.tagged = from;
-        let mut text = format!("world {next} {from} {patches} {port}\n{world}");
+        let size = world.len();
+        let mut text = format!("world {next} {from} {patches} {port} {size}\n{packed}end\n");
         let none = Inputs::default();
         for tick in next..from {
             write_inputs(&mut text, tick, self.ours.get(&tick).unwrap_or(&none));
         }
         self.ours = self.ours.split_off(&next);
         self.theirs.clear();
+        self.theirs_held = 0;
         self.hashes = Default::default();
         self.release();
         self.parted = false;
@@ -872,6 +949,7 @@ impl Lockstep {
             self.done.push((ticket, tick, Err(error)));
         }
         self.theirs.clear();
+        self.theirs_held = 0;
         self.hashes = Default::default();
         self.release();
         self.parted = false;
@@ -1144,7 +1222,7 @@ impl Lockstep {
             tick
         };
         self.ours = self.ours.split_off(&settled.min(had));
-        self.theirs = self.theirs.split_off(&settled);
+        self.trim_theirs(settled);
         if holds {
             self.held = Some(inputs);
             self.send_packets();
@@ -1476,21 +1554,33 @@ impl Lockstep {
         }
         self.acked = self.acked.max(acked);
         let (whole, theirs) = (self.whole, &mut self.theirs);
-        let mut near = true;
-        read_batches(lines, |tick, commands| {
+        let (mut near, mut bytes) = (true, 0);
+        let read = read_batches(lines, |tick, commands| {
             near &= tick < whole + AHEAD;
             // Inputs that came before, or whole on the stream, are the same either way.
             if tick >= whole && near {
                 let inputs = theirs.entry(tick).or_default();
                 if !inputs.whole {
+                    let held = commands
+                        .iter()
+                        .map(|(_, command)| input_bytes(command))
+                        .sum();
+                    bytes += held;
                     *inputs = Inputs {
                         commands,
                         whole: true,
+                        bytes: held,
                         ..Inputs::default()
                     };
                 }
             }
-        })?;
+        });
+        // A packet's inputs are few, so they're counted once it's read. Those taken stay counted
+        // whether or not the rest are valid.
+        if !self.hold(bytes) {
+            return Some(());
+        }
+        read?;
         near.then_some(())
     }
 
@@ -1562,6 +1652,7 @@ impl Lockstep {
         self.owed = false;
         self.parted = false;
         self.theirs.clear();
+        self.theirs_held = 0;
         self.hashes = Default::default();
         // Their memory too. A host may play on alone, with its predicted ticks standing as run.
         self.worlds.clear();

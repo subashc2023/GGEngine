@@ -74,7 +74,6 @@ use std::sync::{Arc, Mutex};
 use gg_core::{Error, Result};
 use tracing::{info, warn};
 
-use crate::World;
 use crate::assets::Asset;
 use crate::cells::Seen;
 use crate::ecs::WorldHash;
@@ -82,6 +81,7 @@ use crate::luau::ModText;
 use crate::recording::text::{Text, read_mod, read_named};
 use crate::reflect::{Field, Shape, Type, Types, Value};
 use crate::scene_files::{Open, SceneFile};
+use crate::{EntityId, World};
 
 /// A snapshot file's first line: the format and its version.
 ///
@@ -255,6 +255,9 @@ pub(crate) fn write_paused(
 /// A scene file with a non-Unicode path is left out, and isn't watched after a restore. If the open
 /// file is a left-out one, the scene is untitled. It then owns what the file's text holds as well
 /// as what it made. Only development builds save that.
+///
+/// The IDs made of entities gone from `world` that a log keeps for an undo are left out, because a
+/// restored run has no log to bring them back.
 fn write_scenes(out: &mut String, scenes: &[SceneFile], open: &Open, world: &World) {
     use crate::recording::text;
 
@@ -274,7 +277,9 @@ fn write_scenes(out: &mut String, scenes: &[SceneFile], open: &Open, world: &Wor
         not(feature = "dev"),
         allow(unused_mut, reason = "only development builds add to it")
     )]
-    let mut made = open.made.clone();
+    let mut made: Vec<EntityId> = (open.made.iter().copied())
+        .filter(|&id| world.entity(id).is_some() || !world.keeps_id(id))
+        .collect();
     #[cfg(feature = "dev")]
     if let Some(file) = left_out {
         // A text as last applied loaded at the time, so it reads as a scene's RON.
@@ -362,6 +367,93 @@ pub(crate) enum Again<'a> {
         index: u32,
         name: &'a str,
     },
+}
+
+/// Where each asset named by ID in `names` (path, then name) moved, by its old path.
+///
+/// An asset moved where `catalog` holds its ID for another path and its old file is gone: a rename
+/// whose ID file moved.
+#[cfg(feature = "dev")]
+fn moved<'n>(
+    names: impl Iterator<Item = (&'n Arc<str>, &'n Arc<str>)>,
+    catalog: &crate::assets::Catalog,
+) -> HashMap<Arc<str>, Arc<str>> {
+    names
+        .filter_map(|(path, name)| {
+            let now = catalog.path(name.parse().ok()?)?;
+            (now != &**path && !catalog.present(path)).then(|| (path.clone(), now.into()))
+        })
+        .collect()
+}
+
+/// `line`, an `asset` line's words, naming the path its asset `moved` to, if it moved.
+#[cfg(feature = "dev")]
+fn repointed(line: &str, moved: &HashMap<Arc<str>, Arc<str>>) -> Option<String> {
+    let path = match again(line)? {
+        Again::Load(
+            Asset::Texture(path) | Asset::Model(path) | Asset::Font(path) | Asset::Prefab(path),
+        ) => path,
+        Again::RemoveTexture(_, path) | Again::RemoveModel(_, path) => path,
+        Again::RemoveMesh(_) | Again::Engine { .. } => return None,
+    };
+    let now = moved.get(path)?;
+    // The kind and counts precede the path. A model's types follow it.
+    let at = path.as_ptr() as usize - line.as_ptr() as usize;
+    Some(format!("{}{now}{}", &line[..at], &line[at + path.len()..]))
+}
+
+/// Repoints `text`, a snapshot file's text, like [`Snapshot::follow`] repoints a snapshot.
+///
+/// It's for a run that sends its world to another: a lockstep host to its joiner, or a server to
+/// its clients. Its assets named by ID whose files `catalog` (the sender's database) found renamed
+/// go by their files' current paths. So the other run loads each from where its file is, even if
+/// its own disk holds no ID files. Only the `asset` and `named` lines change.
+#[cfg(feature = "dev")]
+pub(crate) fn follow_text(text: String, catalog: &crate::assets::Catalog) -> String {
+    let header = |line: &str| {
+        [
+            "app ", "engine ", "layers ", "ticks ", "hash ", "shape ", "asset ", "named ",
+        ]
+        .iter()
+        .any(|kind| line.starts_with(kind))
+    };
+    let lines = text.lines().skip(1).take_while(|line| header(line));
+    let named =
+        lines.filter_map(|line| read_named(line.strip_prefix("named ")?, "named ".len() + 1));
+    let names: Vec<(Arc<str>, Arc<str>)> = named.collect();
+    let moved = moved(names.iter().map(|(name, path)| (path, name)), catalog);
+    if moved.is_empty() {
+        return text;
+    }
+    let mut followed = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n');
+    followed.extend(lines.next());
+    for line in lines.by_ref() {
+        let words = line.trim_end_matches('\n');
+        if !header(words) {
+            followed.push_str(line);
+            break;
+        }
+        if let Some(added) = words.strip_prefix("asset ")
+            && let Some(repointed) = repointed(added, &moved)
+        {
+            followed.push_str("asset ");
+            followed.push_str(&repointed);
+            followed.push('\n');
+        } else if let Some((name, path)) = words
+            .strip_prefix("named ")
+            .and_then(|named| read_named(named, "named ".len() + 1))
+            && let Some(now) = moved.get(&path)
+        {
+            followed.push_str("named ");
+            crate::recording::text::write_named(&mut followed, &name, now);
+            followed.push('\n');
+        } else {
+            followed.push_str(line);
+        }
+    }
+    followed.extend(lines);
+    followed
 }
 
 /// What a restored run takes again of `line`.
@@ -859,32 +951,14 @@ impl Snapshot {
     /// their paths.
     #[cfg(feature = "dev")]
     pub(crate) fn follow(&mut self, catalog: &crate::assets::Catalog) {
-        let moved: HashMap<Arc<str>, Arc<str>> = (self.names.iter())
-            .filter_map(|(path, name)| {
-                let now = catalog.path(name.parse().ok()?)?;
-                (now != &**path && !catalog.present(path)).then(|| (path.clone(), now.into()))
-            })
-            .collect();
+        let moved = moved(self.names.iter(), catalog);
         if moved.is_empty() {
             return;
         }
         for line in &mut self.assets {
-            let path = match again(line) {
-                Some(Again::Load(
-                    Asset::Texture(path)
-                    | Asset::Model(path)
-                    | Asset::Font(path)
-                    | Asset::Prefab(path),
-                )) => path,
-                Some(Again::RemoveTexture(_, path) | Again::RemoveModel(_, path)) => path,
-                Some(Again::RemoveMesh(_) | Again::Engine { .. }) | None => continue,
-            };
-            let Some(now) = moved.get(path) else {
-                continue;
-            };
-            // The kind and counts precede the path. A model's types follow it.
-            let at = path.as_ptr() as usize - line.as_ptr() as usize;
-            *line = format!("{}{now}{}", &line[..at], &line[at + path.len()..]);
+            if let Some(repointed) = repointed(line, &moved) {
+                *line = repointed;
+            }
         }
         let names = self.names.drain().map(|(path, name)| {
             let now = moved.get(&path).cloned().unwrap_or(path);

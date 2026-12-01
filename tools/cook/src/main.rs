@@ -19,7 +19,7 @@ executable, or as `--package <PATH>` names it: the files under its asset root th
 textures compressed to BC7, models' meshes optimized with levels of detail and their images
 compressed, fonts baked into their fields, shaders compiled to SPIR-V, the rest as they are, and
 each asset's ID. It leaves out an image that only models name, unless the manifest's `textures`
-names it for code that loads it by path. Prints a line of JSON for each file the package holds,
+names it for code or mods that load it. Prints a line of JSON for each file the package holds,
 its path, kind, ID and size; one, `cook.model_images`, for the images it left out; then one for
 the package; and an error as a line of JSON on stderr.
 
@@ -70,7 +70,7 @@ fn main() -> ExitCode {
         };
         let message = format!(
             "left out {images} that only models name, because each model holds its images. Code \
-             that loads one by path fails to find it; the manifest's `textures` keeps it"
+             or a mod that loads one fails to find it; the manifest's `textures` keeps it"
         );
         let info =
             json!({"info": {"code": "cook.model_images", "message": message, "paths": left_out}});

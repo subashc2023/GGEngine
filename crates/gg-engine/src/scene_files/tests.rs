@@ -1449,6 +1449,55 @@ fn a_path_names_a_scene_file_in_the_projects_scenes_folders() {
     assert_eq!(none.map(|error| error.code()), Some("engine.no_project"));
 }
 
+/// The open scene keeps a gone entity's ID while a log keeps it for an undo, and lets it go with
+/// the log. A snapshot leaves it out, because a restored run has no log to bring it back.
+#[test]
+fn the_open_scene_lets_go_of_gone_entities_as_the_log_does() {
+    let dir = Scratch::new("open-scene-gone");
+    let (_, ids) = project(&dir.0, 1);
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    let made = apply(&mut cx, &mut stack, "agent", vec![create(), create()]);
+    let [kept, deleted] = made[..] else {
+        panic!("two made: {made:?}");
+    };
+    let delete = Operation::Delete { entity: deleted };
+    apply(&mut cx, &mut stack, "agent", vec![delete]);
+    assert_eq!(
+        cx.scenes.open.made,
+        sorted(made.clone()),
+        "for the delete's undo"
+    );
+    let of = snapshot::Of {
+        world: cx.world(),
+        scenes: &cx.scenes.files,
+        cached: &cx.scenes.cached,
+        open: &cx.scenes.open,
+        scripts: &[],
+        mods: &[],
+        seen: None,
+    };
+    let text = snapshot::write(&of, &Run::Playing, "Tested", &[], 3).expect("written");
+    let snapshot = Snapshot::parse(text, "kept".to_owned(), "Tested").expect("read");
+    let open = snapshot.open.as_ref().expect("an open scene");
+    assert_eq!(
+        open.made,
+        [kept],
+        "no log of a restored run undoes the delete"
+    );
+    // A create undone keeps its ID for the redo, until the next edit drops the redo.
+    let undo = Edit::Undo {
+        author: "agent".to_owned(),
+        force: false,
+    };
+    client(&mut cx, &mut stack, undo.clone());
+    client(&mut cx, &mut stack, undo);
+    assert_eq!(cx.scenes.open.made, sorted(made.clone()), "for the redo");
+    assert!(made.iter().all(|&id| cx.world().entity(id).is_none()));
+    apply(&mut cx, &mut stack, "agent", vec![set_x(ids[0], 1.0)]);
+    assert!(cx.scenes.open.made.is_empty(), "let go with the redo");
+}
+
 /// A playing copy has a copy of the open scene, and what clients make into it passes through to
 /// the world as edited's.
 ///

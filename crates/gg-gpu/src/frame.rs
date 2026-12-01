@@ -521,8 +521,9 @@ impl Frames {
         unsafe { self.device.bindless().apply(self.device.raw(), slot) };
         // The slot's last frame has finished, and its reads and timestamps with it.
         self.find_read(slot)?;
+        let mut clock = None;
         for timer in &mut self.timers {
-            timer.finished(&self.device, slot)?;
+            timer.finished(&self.device, slot, &mut clock)?;
         }
         let mut list: Vec<Target<'a>> = std::mem::take(&mut self.spare_targets);
         list.extend(targets);
@@ -840,18 +841,12 @@ fn skip_lost(acquired: Result<Option<u32>>, target: usize) -> Result<Option<u32>
 }
 
 /// Waits until `timeline`, the semaphore named `name`, reaches `value`.
+///
+/// Past the deadline it fails with `gpu.hang`, as [`Device::wait`] says.
 fn wait_on(device: &Device, timeline: vk::Semaphore, name: &str, value: u64) -> Result<()> {
     let _zone = gg_core::zone!("wait for the GPU");
-    let semaphores = [timeline];
-    let values = [value];
-    let info = vk::SemaphoreWaitInfo::default()
-        .semaphores(&semaphores)
-        .values(&values);
-    // SAFETY: the timeline semaphore is live.
-    unsafe { device.raw().wait_semaphores(&info, u64::MAX) }.map_err(vk_failed(
-        "vkWaitSemaphores",
-        format_args!("semaphore {name:?} reaching {value}"),
-    ))
+    let subject = format_args!("semaphore {name:?} reaching {value}");
+    device.wait_semaphores(&[timeline], &[value], subject)
 }
 
 /// Where the `read`th ID that slot `slot`'s frame reads back goes in `Frames::reads`.
@@ -978,6 +973,12 @@ impl Drop for Frames {
         // because the frame timeline's signal is in the frame's last batch.
         if self.failed || waited.is_err() {
             let _ = self.device.wait_idle();
+        }
+        // A hung GPU may still use what the frames made, so it's leaked. So are the resources
+        // retired meanwhile, which the device keeps.
+        if self.device.hung() {
+            self.device.release_frames();
+            return;
         }
         self.device.frames_finished(self.submitted);
         self.device.transfers_finished(self.transfers_submitted);

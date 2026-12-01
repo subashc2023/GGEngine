@@ -546,6 +546,12 @@ pub struct Context {
     /// load then stands in, rather than refusing what names it: see
     /// [`load_named`](Self::load_named).
     pub(crate) follows: bool,
+    /// The names of assets that [`load_scene_file`](Self::load_scene_file) couldn't load, so it
+    /// refused their scene.
+    ///
+    /// A recording writes them, and its replay refuses them again in `load_scene_file` instead of
+    /// standing in. So the replay's scene fails to load where its run's did.
+    pub(crate) refused: Vec<Arc<str>>,
     /// Measured by the main loop, shown by [`PerfPanel`](crate::PerfPanel).
     pub(crate) perf: Perf,
     /// Set once a layer has shown something that paused the frames, such as a file dialog.

@@ -379,6 +379,8 @@ pub(crate) struct Package {
     /// The directories of the workspace packages its binary depends on, except through dev
     /// dependencies.
     pub(crate) deps: Vec<PathBuf>,
+    /// The name and directory of each of those packages and itself that has a build script.
+    pub(crate) scripts: Vec<(String, PathBuf)>,
     /// The release of subsecond its binary depends on, if any.
     pub(crate) subsecond: Option<String>,
     /// The engine checkout its binary builds with.
@@ -513,6 +515,19 @@ fn package_in(metadata: &Value, name: &str) -> Result<Package, Failure> {
         .map(|dep| dir(dep))
         .collect();
     deps.sort();
+    let has_script = |package: &Value| {
+        (list(&package["targets"]).iter()).any(|target| is(&target, "custom-build"))
+    };
+    let mut scripts: Vec<(String, PathBuf)> = (reached.iter())
+        .filter(|dep| member(dep) && has_script(dep))
+        .map(|dep| {
+            (
+                dep["name"].as_str().unwrap_or_default().to_owned(),
+                dir(dep),
+            )
+        })
+        .collect();
+    scripts.sort();
     let subsecond = (reached.iter())
         .find(|dep| dep["name"] == "subsecond")
         .and_then(|dep| dep["version"].as_str())
@@ -529,6 +544,7 @@ fn package_in(metadata: &Value, name: &str) -> Result<Package, Failure> {
         build_script: build_script.map(|script| path(&script["src_path"])),
         library,
         deps,
+        scripts,
         subsecond,
         engine,
         root: path(&metadata["workspace_root"]),
@@ -673,7 +689,7 @@ mod tests {
         }
     }
 
-    /// A game whose binary depends on an engine (with macros and subsecond) and whose tests
+    /// A game whose binary depends on an engine (with a build script, macros and subsecond) and whose tests
     /// depend on a tool; and a game with two binaries and a library.
     fn workspace() -> Value {
         fn target(kind: &str, name: &str, src: &str) -> Value {
@@ -695,6 +711,7 @@ mod tests {
                 ])),
                 package("engine", "/w/engine/Cargo.toml", json!([
                     target("lib", "engine", "/w/engine/src/lib.rs"),
+                    target("custom-build", "build-script-build", "/w/engine/build.rs"),
                 ])),
                 package("macros", "/w/macros/Cargo.toml", json!([
                     target("proc-macro", "macros", "/w/macros/src/lib.rs"),
@@ -756,6 +773,11 @@ mod tests {
         // Not the tool its tests use, and not subsecond, which isn't a member.
         let deps = [Path::new("/w/engine"), Path::new("/w/macros")];
         assert_eq!(game.deps, deps);
+        let scripts = [
+            ("engine".to_owned(), PathBuf::from("/w/engine")),
+            ("game".to_owned(), PathBuf::from("/w/game")),
+        ];
+        assert_eq!(game.scripts, scripts);
         assert_eq!(game.subsecond.as_deref(), Some("0.7.2"));
         assert_eq!(game.root, Path::new("/w"));
         assert_eq!(game.target, Path::new("/w/target"));

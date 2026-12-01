@@ -778,7 +778,7 @@ const TOOLS: &[Tool] = &[
                       box along the world's axes round the same, `{\"min\", \"max\"}`; and \
                       `touching`, the entities its colliders touched at the last step of physics \
                       and those a character hit as it moved or stands on, or touch now \
-                      for a body whose transform was set since, each \
+                      for a body whose transform or colliders were set since, each \
                       `{\"id\", \"name\", \"sensor\"}`. For an instance's entity (its root, or \
                       one its prefab gives), `instance` too: the \
                       outermost instance's `root` and `prefab`; `link`, its own prefab, if it's an \

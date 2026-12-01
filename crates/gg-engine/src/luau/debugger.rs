@@ -260,6 +260,8 @@ impl Debugger {
              it go on"
         );
         let (mut placed, since) = (self.revision(), Instant::now());
+        // A session's links go on saying the run is there.
+        let _stopped = crate::api::script_stopped();
         let go = loop {
             match self.wait(placed, since) {
                 At::Place => {

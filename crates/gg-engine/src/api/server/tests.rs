@@ -3,7 +3,7 @@ use std::io::{self, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use gg_api::asset::AssetKind;
 use gg_api::{
@@ -2798,7 +2798,7 @@ fn a_capture_rides_with_frames_until_one_brings_the_view_back() {
                     _ => None,
                 };
             }
-            api.frame_back(&mut frame, cx, stepper.ticks);
+            api.frame_back(&mut frame, cx, stepper);
         },
     );
     assert_eq!(refused, "api.no_view");
@@ -2903,7 +2903,7 @@ fn frames_are_captured_in_a_row_from_their_viewpoints() {
                 waiting.push(cx.dev.viewport.viewpoint);
             }
             frame.loading = u32::from(film.is_some() && waiting.len() <= 2);
-            api.frame_back(&mut frame, cx, stepper.ticks);
+            api.frame_back(&mut frame, cx, stepper);
             drawn_from = cx.dev.viewport.viewpoint.unwrap_or_default();
         },
     );
@@ -2978,7 +2978,7 @@ fn frames_fail_at_a_frame_back_without_its_view() {
                     })
                 });
             }
-            api.frame_back(&mut frame, cx, stepper.ticks);
+            api.frame_back(&mut frame, cx, stepper);
         },
     );
     assert_eq!(refused, "api.no_view");
@@ -3610,9 +3610,9 @@ fn the_view_is_published_to_the_memory_a_client_names() {
         (reader, refused.code)
     };
     let back = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
-        api.frame_back(&mut frame, cx, stepper.ticks);
+        api.frame_back(&mut frame, cx, stepper);
     };
-    let (reader, refused) = serving(
+    let (mut reader, refused) = serving(
         &mut api,
         &mut cx,
         &mut Stack::default(),
@@ -3635,13 +3635,34 @@ fn the_view_is_published_to_the_memory_a_client_names() {
         Some(1),
         "the frame handed off next publishes first"
     );
+    // So the client shows how the game runs without asking.
+    let seen = gg_api::Viewpoint {
+        position: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        projection: gg_api::Projection::Orthographic {
+            height: 2.0,
+            near: -1.0,
+            far: 1.0,
+        },
+    };
+    let publish = frame.publish.as_mut().expect("the view published");
+    let published = (publish.writer).publish([8, 4], 0, SystemTime::now(), seen, 0, |_| {});
+    published.expect("a frame");
+    let run = reader.take().and_then(|frame| frame.run);
+    let expected = gg_api::view::Run {
+        frame: api.shared.frames.load(Ordering::Relaxed),
+        paused: stepper.paused(),
+        stopped: stepper.stopped(),
+    };
+    assert!(expected.frame > 0, "counted from 1");
+    assert_eq!(run, Some(expected), "the frame says how the game runs");
     let client = |mut client: Client| {
         client
             .call("view", Value::Null)
             .expect("publishing stopped");
     };
     let back = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
-        api.frame_back(&mut frame, cx, stepper.ticks);
+        api.frame_back(&mut frame, cx, stepper);
     };
     serving(
         &mut api,
@@ -4141,7 +4162,7 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
         reader
     };
     let back = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
-        api.frame_back(&mut frame, cx, stepper.ticks);
+        api.frame_back(&mut frame, cx, stepper);
     };
     let reader = serving(
         &mut api,
@@ -4180,7 +4201,7 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
         api.serve(&mut cx, &mut Stack::default(), &mut stepper);
         let (bare, shows) = (cx.dev.viewport.bare, cx.dev.viewport.for_frame().is_some());
         let asked = api.picks[0].ticket.is_some();
-        api.frame_back(&mut frame, &cx, stepper.ticks);
+        api.frame_back(&mut frame, &cx, &stepper);
         let skip = frame.publish.as_ref().expect("published").skip;
         let paced = api.handing().is_some();
         frames.push((bare, shows, frame.capture, !skip, paced, asked));
@@ -4268,7 +4289,7 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
     // meshes streaming, then one with nothing on its way.
     for (loading, streaming) in [(1, 0), (0, 2), (1, 2), (0, 0)] {
         api.serve(&mut cx, &mut Stack::default(), &mut stepper);
-        api.frame_back(&mut frame, &cx, stepper.ticks);
+        api.frame_back(&mut frame, &cx, &stepper);
         assert!(frame.capture, "a capture rides with the frame");
         frame.loading = loading;
         frame.streaming = Streaming {
@@ -4282,7 +4303,7 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
     }
     assert_eq!(answer(DEADLINE), Some((1, Some(true))), "past its bound");
     assert_eq!(answer(Duration::from_millis(200)), None, "waiting still");
-    api.frame_back(&mut frame, &cx, stepper.ticks);
+    api.frame_back(&mut frame, &cx, &stepper);
     assert_eq!(
         answer(DEADLINE),
         Some((2, Some(false))),
@@ -4335,7 +4356,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
     // then all of them.
     for taken in [4, 512, gg_api::PATH_SAMPLES] {
         api.serve(&mut cx, &mut Stack::default(), &mut stepper);
-        api.frame_back(&mut frame, &cx, stepper.ticks);
+        api.frame_back(&mut frame, &cx, &stepper);
         assert!(frame.capture, "a capture rides with the frame");
         frame.path_traced = Some(taken);
         frame.captured = Some(Ok(Shot {
@@ -4348,7 +4369,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
     let message = message.expect("a message");
     assert!(message.contains("took 4 of 1024"), "{message}");
     assert_eq!(answer(Duration::from_millis(200)), None, "waiting still");
-    api.frame_back(&mut frame, &cx, stepper.ticks);
+    api.frame_back(&mut frame, &cx, &stepper);
     let (id, code, _) = answer(DEADLINE).expect("an answer once all are taken");
     assert_eq!((id, code), (2, None));
     assert!(!frame.capture, "nothing rides once both are answered");
@@ -4369,10 +4390,10 @@ fn images_ride_with_frames_until_one_brings_them_back() {
     api.images_asked.push(reply(1, &to));
     api.serve(&mut cx, &mut Stack::default(), &mut stepper);
     assert!(!api.is_idle(&stepper), "waiting for a frame");
-    api.frame_back(&mut frame, &cx, stepper.ticks);
+    api.frame_back(&mut frame, &cx, &stepper);
     assert!(frame.list_images, "the frame lists");
     // That frame didn't render, and brings none back.
-    api.frame_back(&mut frame, &cx, stepper.ticks);
+    api.frame_back(&mut frame, &cx, &stepper);
     assert!(frame.list_images, "the next lists too");
     let waiting = answers.recv_timeout(Duration::from_millis(200));
     assert!(waiting.is_err(), "unanswered");
@@ -4381,7 +4402,7 @@ fn images_ride_with_frames_until_one_brings_them_back() {
         kind: gg_renderer::ImageKind::Hdr,
         size: [32, 16],
     }]);
-    api.frame_back(&mut frame, &cx, stepper.ticks);
+    api.frame_back(&mut frame, &cx, &stepper);
     let (line, _) = answers.recv_timeout(DEADLINE).expect("an answer");
     let answer: Value = serde_json::from_str(&line).expect("an answer's JSON");
     assert_eq!(answer["id"], 1);
@@ -4422,14 +4443,14 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
         });
     }
     api.serve(&mut cx, &mut Stack::default(), &mut stepper);
-    api.frame_back(&mut frame, &cx, stepper.ticks);
+    api.frame_back(&mut frame, &cx, &stepper);
     assert!(frame.capture, "the captures ride with the frame");
     // A 2 by 2 view: top row, then bottom.
     frame.captured = Some(Ok(Shot {
         size: [2, 2],
         pixels: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     }));
-    api.frame_back(&mut frame, &cx, stepper.ticks);
+    api.frame_back(&mut frame, &cx, &stepper);
     let mut answered = [const { None }; 4];
     for _ in 0..4 {
         let (line, _) = answers.recv_timeout(DEADLINE).expect("an answer");
@@ -4495,7 +4516,7 @@ fn a_pick_is_answered_with_the_entity_drawn_there() {
     let mut answers = Vec::new();
     let back = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
         cx.take_answers(&answers);
-        api.frame_back(&mut frame, cx, stepper.ticks);
+        api.frame_back(&mut frame, cx, stepper);
         cx.extract(&mut frame, view);
         answers.clear();
         answers.extend(frame.picks.iter().map(|pick| {
@@ -4853,7 +4874,7 @@ fn a_pick_within_a_model_is_answered_with_its_node_drawn_there() {
     let mut answers = Vec::new();
     let back_frame = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
         cx.take_answers(&answers);
-        api.frame_back(&mut frame, cx, stepper.ticks);
+        api.frame_back(&mut frame, cx, stepper);
         cx.extract(&mut frame, view);
         answers.clear();
         answers.extend(frame.picks.iter().map(|pick| {

@@ -76,6 +76,12 @@ impl World {
         record.steps
     }
 
+    /// The logs' last step, which [`author_step`](Self::author_step) returned last. 0 before any.
+    pub(super) fn author_steps(&self) -> u64 {
+        self.resource::<Authored>()
+            .map_or(0, |authored| authored.0.steps)
+    }
+
     /// Gives log `log` the name refusals use, if it has no name yet.
     pub(super) fn name_log(&mut self, log: u64, name: &Arc<str>) {
         let known = self.resource::<Authored>();

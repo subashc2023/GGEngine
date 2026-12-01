@@ -129,6 +129,7 @@ impl Game {
     ///   Edit, the view may have turned to the game's camera only for that. If so, the view turns
     ///   to the editor's camera once a frame drew through the game's.
     /// - The viewport the frame drew with may have changed since the editor last read it.
+    /// - The frame says how the game runs, as [`take_run`](Self::take_run) takes it.
     pub(super) fn take_frame(&mut self, cx: &mut Context) {
         let Some(reader) = &mut self.reader else {
             return;
@@ -141,6 +142,9 @@ impl Game {
         // The Performance panel shows the game's frames first.
         if let Some(times) = &frame.times {
             cx.show_frame_times(times);
+        }
+        if let Some(run) = frame.run {
+            self.take_run(run, true);
         }
         self.measures
             .add(frame.started, copying.elapsed(), frame.size);

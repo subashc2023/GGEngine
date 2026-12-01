@@ -317,6 +317,7 @@ impl Context {
             assets,
             loaded: Loaded::default(),
             follows: false,
+            refused: Vec::new(),
             perf: Perf::default(),
             paused: false,
             exiting: false,

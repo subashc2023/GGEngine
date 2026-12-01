@@ -12,6 +12,7 @@
 //! seed 3f8a6c2e9b1d4057
 //! mod List([String("(name: \"rainbow\", ..."), String("rainbow.luau"), String("local ...")])
 //! named List([String("55bcfa88ac30e5a5"), String("assets/sheet.png")])
+//! refused String("assets/gone.png")
 //! attach 58183b6352a09a44 fb695ce29daa8479
 //! > 0 Variant("Swarm", [("0", UInt(10000))])
 //! 0 8c35cd01914c7df5 fb695ce29daa8479
@@ -24,6 +25,9 @@
 //!   drew its IDs from.
 //! - Each loaded mod: manifest text, then each script's path and text. A replay runs these, not
 //!   the installed mods.
+//! - Each asset that a scene file's load couldn't load as the layers attached, refusing its scene
+//!   (`Context::load_scene_file`): its name. A replay refuses it there too, instead of standing
+//!   in, so its scene fails to load where the run's did.
 //! - The world's hash at attach: content, then layout.
 //! - Per tick, commands as `>`, the applying layer's index and the value as `text` writes it;
 //!   then the tick's number and the world's hash after it. The index past the layers is what
@@ -67,7 +71,10 @@ use crate::{App, BUILD, Context, Tick, World, perf};
 use text::Text;
 
 /// A recording's first line. A change to its lines or to its values' text raises the version.
-const FORMAT: &str = "gg-recording 10";
+const FORMAT: &str = "gg-recording 11";
+
+/// The format before `refused` lines, and read too, as runs whose scenes all loaded.
+const BEFORE_REFUSED: &str = "gg-recording 10";
 
 /// The format before what players did to actions, among the engine's input, and read too.
 const BEFORE_ACTIONS: &str = "gg-recording 9";
@@ -161,8 +168,9 @@ impl Recorder {
         self.flush();
     }
 
-    /// Writes the loaded `mods` and the world's hash once the layers have attached.
-    pub(crate) fn attached(&mut self, world: &World, mods: &[ModText]) {
+    /// Writes the loaded `mods`, the assets whose scenes were `refused`, and the world's hash once
+    /// the layers have attached.
+    pub(crate) fn attached(&mut self, world: &World, mods: &[ModText], refused: &[Arc<str>]) {
         for mod_text in mods {
             self.line.clear();
             self.line.push_str("mod ");
@@ -171,6 +179,13 @@ impl Recorder {
             self.flush();
         }
         self.names(world);
+        for name in refused {
+            self.line.clear();
+            self.line.push_str("refused ");
+            text::write_string(&mut self.line, name);
+            self.line.push('\n');
+            self.flush();
+        }
         self.line.clear();
         let hash = world.hash();
         writeln!(self.line, "attach {hash}").expect("a string takes any text");
@@ -262,7 +277,7 @@ impl Recorder {
         let name = library.file_name().unwrap_or(library.as_os_str());
         self.line.clear();
         self.line.push_str("patch ");
-        text::write_patch(&mut self.line, &name.to_string_lossy());
+        text::write_string(&mut self.line, &name.to_string_lossy());
         self.line.push('\n');
         self.flush();
     }
@@ -330,6 +345,8 @@ struct Recording {
         )
     )]
     names: Vec<(Arc<str>, Arc<str>)>,
+    /// The names of the assets whose scenes the run's `load_scene_file` refused.
+    refused: Vec<Arc<str>>,
     /// The world's hash at attach, and its line.
     attach: (WorldHash, usize),
     ticks: Vec<Ticked>,
@@ -405,8 +422,9 @@ impl Recording {
         match lines.next() {
             Some((
                 _,
-                FORMAT | BEFORE_ACTIONS | BEFORE_UI_INPUT | BEFORE_FORCE | BEFORE_CELLS
-                | BEFORE_GESTURES | BEFORE_PATCHES | BEFORE_MODS | BEFORE_NAMES | BEFORE_EDITS,
+                FORMAT | BEFORE_REFUSED | BEFORE_ACTIONS | BEFORE_UI_INPUT | BEFORE_FORCE
+                | BEFORE_CELLS | BEFORE_GESTURES | BEFORE_PATCHES | BEFORE_MODS | BEFORE_NAMES
+                | BEFORE_EDITS,
             )) => {}
             Some((_, line)) if line.starts_with("gg-recording ") => {
                 return Err(format_error(format!(
@@ -457,6 +475,12 @@ impl Recording {
         while let Some((number, line)) = lines.next_if(|(_, line)| line.starts_with("named ")) {
             names.push(named(number, &line["named ".len()..])?);
         }
+        let mut refused = Vec::new();
+        while let Some((number, line)) = lines.next_if(|(_, line)| line.starts_with("refused ")) {
+            let name = text::read_string(&line["refused ".len()..], "refused ".len() + 1);
+            let name = name.ok_or_else(|| syntax(number, "a refused asset's is its name"))?;
+            refused.push(name.into());
+        }
         let (number, attach) = header(&mut lines, "attach")?;
         let attach =
             parse_hash(attach).ok_or_else(|| syntax(number, "a hash is two of 16 hex digits"))?;
@@ -467,6 +491,7 @@ impl Recording {
             seed,
             mods,
             names,
+            refused,
             attach: (attach, number),
             ticks: Vec::new(),
             complete: false,
@@ -481,7 +506,7 @@ impl Recording {
             } else if let Some(texture) = line.strip_prefix("named ") {
                 recording.names.push(named(number, texture)?);
             } else if let Some(library) = line.strip_prefix("patch ") {
-                let library = text::read_patch(library, "patch ".len() + 1);
+                let library = text::read_string(library, "patch ".len() + 1);
                 let library = library.ok_or_else(|| syntax(number, "a patch's is its library"))?;
                 ticked.patch.get_or_insert((library, number));
             } else if let Some(came) = line.strip_prefix("cell ") {
@@ -627,6 +652,7 @@ impl Replay {
         #[cfg(feature = "dev")]
         cx.name_as(recording.names.iter().cloned());
         cx.follows = true;
+        cx.refused.clone_from(&recording.refused);
         cx.start.clone_from(&app.start);
         app.stack.attach(&mut cx)?;
         Ok(Self {
@@ -1223,6 +1249,54 @@ mod tests {
         let mut lines: Vec<&str> = text.lines().collect();
         lines[at] = line;
         lines.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    /// Loads its scene file at attach, and goes on without it if the load fails.
+    struct Leveled(PathBuf);
+
+    impl Layer for Leveled {
+        fn attach(&mut self, cx: &mut Context) {
+            let _ = cx.load_scene_file(&self.0);
+        }
+    }
+
+    /// A scene that a missing texture refused in the run is refused in its replay too.
+    ///
+    /// The recording names the texture. Without that line, as in a recording of the format
+    /// before, the replay stands in for the texture and loads the scene, so it parts at attach.
+    #[test]
+    fn a_scene_refused_for_a_missing_texture_is_refused_in_its_replay() {
+        let dir = Scratch::new("recording-refused");
+        let root = dir.0.clone();
+        fs::create_dir_all(root.join("scenes")).expect("a directory");
+        let scene = root.join("scenes/level.ron");
+        let sprite = "(Sprite: (texture: Some(\"assets/gone.png\")))";
+        let level = format!("(entities: {{\"00000000000a5001\": {sprite}}})\n");
+        fs::write(&scene, level).expect("a scene");
+        let app = || {
+            App::new("Refused")
+                .root(&root)
+                .layer(Leveled(scene.clone()))
+        };
+
+        let cx = Context::seeded(1).root(root.clone());
+        let frames = [Duration::from_millis(50)];
+        let (text, ticks, world) = recorded_in(app(), cx, &frames, |_, _, _| {});
+        assert_eq!(world.entities(None).map_or(0, |e| e.len()), 0, "refused");
+        let lines: Vec<&str> = text.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| *line == "refused String(\"assets/gone.png\")");
+        let at = at.unwrap_or_else(|| panic!("{text}"));
+        assert!(lines[at + 1].starts_with("attach "), "{text}");
+        let replayed = replay_all(app(), &text).unwrap_or_else(|(_, error)| panic!("{error}"));
+        assert_eq!(replayed, (ticks, world.hash()));
+
+        let before = text.replacen(FORMAT, BEFORE_REFUSED, 1);
+        let before = before.lines().filter(|line| !line.starts_with("refused "));
+        let before: String = before.map(|line| format!("{line}\n")).collect();
+        let (ran, error) = replay_all(app(), &before).expect_err("stood in");
+        assert_eq!((ran, error.code()), (0, "replay.diverged"), "{error}");
     }
 
     /// A replay names textures as its recording says, reading no ID file.
@@ -1960,7 +2034,7 @@ mod tests {
         let after_end = format!("{text}0 {hash}\n");
         let named = |line: &str| changed(&text, 4, &format!("{}\n{line}", lines[4]));
         let cases = [
-            (changed(&text, 0, "gg-recording 11"), "replay.format", None),
+            (changed(&text, 0, "gg-recording 12"), "replay.format", None),
             (changed(&text, 0, "(entities: {})"), "replay.format", None),
             (
                 lines[..3].iter().map(|line| format!("{line}\n")).collect(),
@@ -1978,6 +2052,8 @@ mod tests {
                 "replay.syntax",
                 Some(6),
             ),
+            // A refused asset's line that isn't its name.
+            (named("refused Bool(true)"), "replay.syntax", Some(6)),
             (
                 changed(&text, second, "named Bool(true)"),
                 "replay.syntax",

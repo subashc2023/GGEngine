@@ -37,6 +37,9 @@ use crate::reflect::Value;
 ///
 /// The last entry done keeps each component its sets changed, whole, so a refused append rolls
 /// its edit back exactly. It lets the components go once another entry is done or it's undone.
+/// An append joins only an entry applied, appended to or redone just before, with no log's step
+/// and no tick begun since (`ops.late_append`). So its roll back never takes back what later ticks
+/// did.
 ///
 /// Each log is an author's. The world marks each field an edit sets (a set, revert or reparent)
 /// with the log whose set it holds, and when. It marks each exclusive field the edit makes false
@@ -90,8 +93,11 @@ struct Entry {
     of: Vec<usize>,
     /// The world's [`scene_changes`](World::scene_changes) when applied.
     scenes: u64,
-    /// The world's step ([`World::author_step`]) as it was applied, or last undone or redone.
+    /// The world's step ([`World::author_step`]) as it was applied, or last appended to, undone or
+    /// redone.
     since: u64,
+    /// The world's ticks begun ([`World::ticks_begun`]) at the same time as `since`.
+    ticks: u64,
     /// Each field it set, in applied order, with the mark the field had before. Its undo puts that
     /// mark back.
     fields: Vec<(Field, Option<Mark>)>,
@@ -237,6 +243,7 @@ impl Log {
             of,
             scenes: world.scene_changes(),
             since,
+            ticks: world.ticks_begun(),
             fields,
         });
         self.open = false;
@@ -251,11 +258,25 @@ impl Log {
     /// since and refuses that roll back, the edit stays applied and logged. With nothing applied
     /// and not undone, the operations apply as an edit of their own.
     ///
+    /// The edit must be the last thing done to the world: applied, appended to or redone, with no
+    /// log's step and no tick begun since. Otherwise the append is refused (`ops.late_append`), changing
+    /// nothing, because its roll back would take back what came between.
+    ///
     /// Fails like [`apply_all`](Self::apply_all).
     pub(crate) fn append(&mut self, world: &mut World, operations: Vec<Operation>) -> Result<()> {
-        let Some(mut last) = self.done.pop() else {
+        let Some(last) = self.done.last() else {
             return self.apply_all(world, operations);
         };
+        if last.since != world.author_steps() || last.ticks != world.ticks_begun() {
+            let operation = &last.operations[0];
+            let message = format!(
+                "can't append to the edit of {operation}, because the world has moved on since \
+                 it applied: an append comes just after its edit, with no tick or other edit \
+                 between"
+            );
+            return Err(Error::new("ops.late_append", message));
+        }
+        let mut last = self.done.pop().expect("an entry, as above");
         let mut rest = self.sibling();
         match rest.apply_all(world, operations) {
             Ok(()) => {
@@ -265,6 +286,8 @@ impl Log {
                     last.inverses.extend(entry.inverses);
                     last.of.extend(entry.of.into_iter().map(|i| before + i));
                     last.fields.extend(entry.fields);
+                    // Another append may follow at once. No other log's set came between.
+                    (last.since, last.ticks) = (entry.since, entry.ticks);
                 }
                 self.done.push(last);
                 self.open = false;
@@ -484,6 +507,7 @@ impl Log {
                 of: entry.of.clone(),
                 scenes: entry.scenes,
                 since: entry.since,
+                ticks: entry.ticks,
                 fields: entry.fields.clone(),
             };
             entries.iter().map(entry).collect()
@@ -628,6 +652,7 @@ impl Log {
             world.mark(field, mark);
         }
         entry.since = at;
+        entry.ticks = world.ticks_begun();
         match step {
             // Nothing rolls back an entry undone: a redo applies it afresh.
             Step::Undo => {
@@ -1374,6 +1399,44 @@ pub(super) mod tests {
         assert_eq!((log.kept(), vacated(&x.world)), (1, 1));
         check_ids(&x.world);
         check_links(&x.world);
+    }
+
+    /// An append after a tick began, or after another log's edit, is refused and changes nothing.
+    /// Its roll back would take back what the tick or the edit did. The edit stays.
+    #[test]
+    fn an_append_late_is_refused_and_changes_nothing() {
+        let mut x = fixture();
+        let mut log = Log::default();
+        let mut theirs = Log::default();
+        let [r, f] = [x.r, x.f].map(|entity| x.id(entity));
+        let edit = vec![rotate(r, Quat::IDENTITY)];
+        log.apply_all(&mut x.world, edit.clone()).expect("applied");
+        // A tick's code turns the entity on.
+        x.world.begin_tick();
+        drift(&mut x.world, x.r);
+        let before = x.world.hash();
+        let refused = log.append(&mut x.world, vec![count(f, 101)]);
+        let error = refused.expect_err("a tick began between");
+        assert_eq!(error.code(), "ops.late_append", "{error}");
+        assert_eq!(x.world.hash(), before);
+        assert!(rotated(&x.world, x.r, DRIFTED), "the tick's turn stays");
+        assert_eq!(log.undoable(), Some(edit.as_slice()), "kept");
+        // Another log's edit between.
+        log.apply_all(&mut x.world, edit.clone()).expect("applied");
+        theirs.apply(&mut x.world, count(f, 7)).expect("applied");
+        let before = x.world.hash();
+        let refused = log.append(&mut x.world, vec![count(f, 8)]);
+        let error = refused.expect_err("another log's edit between");
+        assert_eq!(error.code(), "ops.late_append", "{error}");
+        assert_eq!(x.world.hash(), before);
+        // Just after, it joins the edit.
+        log.apply_all(&mut x.world, edit.clone()).expect("applied");
+        log.append(&mut x.world, vec![count(f, 9)])
+            .expect("appended");
+        let joined = [edit, vec![count(f, 9)]].concat();
+        assert_eq!(log.undoable(), Some(joined.as_slice()));
+        log.clear(&mut x.world);
+        theirs.clear(&mut x.world);
     }
 
     /// An undo refused partway turns back what it undid exactly, even if code has since stored

@@ -85,7 +85,8 @@ impl Take {
 /// - the fetch list;
 /// - an image that only models name, because each model holds its images cooked. A scene, prefab,
 ///   UI, script or other `.ron` file that names the image keeps it, by its ID or its path from the
-///   asset root. So does the manifest's `textures`, for code that loads the image by path.
+///   asset root. So does the manifest's `textures`, for code or mods that load the image. No
+///   mod's text keeps it, because mods aren't the package's.
 ///
 /// Textures go to one level of BC7, or of BC6H for a Radiance HDR, like a layer's texture. Models
 /// are optimized and their images compressed, as `model` says. Fonts are baked into their fields.
@@ -751,7 +752,8 @@ Targets fragment_main(Varyings input) {
     ///
     /// Text that names the image by its ID or its path keeps it: a scene, prefab, UI or script. So
     /// does the manifest's `textures`, by the file or its folder. A UI naming the model's image by
-    /// the model and its index doesn't keep it.
+    /// the model and its index doesn't keep it. Nor does a mod's script, which only `textures`
+    /// keeps the image for.
     #[test]
     fn an_image_only_models_name_is_left_out() {
         let image = "models/fox/Texture.png";
@@ -770,7 +772,8 @@ Targets fragment_main(Varyings input) {
         );
         // A case's name, the files it adds or replaces, and whether the image is kept.
         type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
-        let cases: [Case; 8] = [
+        let hat = "local hat = 'models/fox/Texture.png'\n";
+        let cases: [Case; 10] = [
             ("alone", &[], false),
             (
                 "by_model",
@@ -797,6 +800,23 @@ Targets fragment_main(Varyings input) {
             ),
             ("manifest_folder", &[("project.ron", &by_folder)], true),
             ("manifest_file", &[("project.ron", &by_file)], true),
+            (
+                "mod_path",
+                &[
+                    ("mods/hats/mod.ron", "(name: \"hats\")"),
+                    ("mods/hats/hat.luau", hat),
+                ],
+                false,
+            ),
+            (
+                "mod_manifest",
+                &[
+                    ("mods/hats/mod.ron", "(name: \"hats\")"),
+                    ("mods/hats/hat.luau", hat),
+                    ("project.ron", &by_file),
+                ],
+                true,
+            ),
         ];
         for (name, files, kept) in cases {
             let mut files = files.to_vec();

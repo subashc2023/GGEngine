@@ -7,7 +7,8 @@
 //! - Hash the world.
 //!
 //! They also run scripts that respawn their entities, a Luau script, flipbooks and tweens, skinned
-//! foxes' state machines (blending, with clips crossing weight 0, and cutting), and agents planning
+//! foxes' state machines (blending, with clips crossing weight 0, cutting, and fading through three
+//! states at once), and agents planning
 //! and steering paths round a wall's ends over a navmesh.
 //!
 //! This holds before the job system's threads start, like in a run on one thread. It holds after
@@ -36,11 +37,11 @@ use std::{fs, process, thread};
 use gg_engine::math::{DVec3, Quat, Vec3};
 use gg_engine::reflect::Value;
 use gg_engine::{
-    AnimationParam, AnimationState, AnimationStates, BlendPoint, BodyType, BoxCollider3D,
-    Component, Context, Curve, Entity, Flipbook, Layer, Model, NavAgent, NavMeshVolume,
-    ParamCondition, ParamTest, ParamValue, Playback, RigidBody3D, Script, Scripts, Sprite,
-    StateMotion, StateTransition, Tick, Transform, Tween, World, run_scripts, step_animation,
-    step_navigation,
+    AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BlendPoint, BodyType,
+    BoxCollider3D, Component, Context, Curve, Entity, Flipbook, Layer, Model, NavAgent,
+    NavMeshVolume, ParamCondition, ParamTest, ParamValue, Playback, RigidBody3D, Script, Scripts,
+    Sprite, StateMotion, StateTransition, Tick, Transform, Tween, World, run_scripts,
+    step_animation, step_navigation,
 };
 
 use crate::common::Counted;
@@ -146,6 +147,14 @@ return Drift
 const BLENDING: u32 = 8;
 const CUTTING: u32 = 4;
 const HOPS: u64 = 48;
+/// Foxes whose machines cycle through states, each played once, at a trigger pulled `PULLS` ticks
+/// into every `HOPS` ticks.
+///
+/// A fade lasts 25.6 ticks. So the state at full weight fades out while the next two fade in and
+/// out, and the third (the first again, afresh) enters: four plays at once. The foxes are many, so
+/// their extra plays outrun the names the other machines leave spare.
+const FADING: u32 = 32;
+const PULLS: [u64; 3] = [0, 6, 8];
 
 /// Sets its entity's speed each tick, between a walk's and a run's.
 const PACE: &str = r#"
@@ -228,6 +237,38 @@ fn cutting() -> AnimationStates {
     }
 }
 
+/// Survey, Walk and Run in turn, each played once and fading over 0.4 s at each `next`.
+fn fading() -> AnimationStates {
+    let next = ParamCondition {
+        param: "next".to_owned(),
+        test: ParamTest::True,
+    };
+    let names = ["Survey", "Walk", "Run"];
+    let states = names.map(|name| {
+        state(
+            name,
+            StateMotion::Clip(name.to_owned()),
+            1.0,
+            Playback::Once,
+        )
+    });
+    let transitions = (0..names.len()).map(|i| StateTransition {
+        fade: 0.4,
+        ..cut(
+            Some(names[i]),
+            names[(i + 1) % names.len()],
+            vec![next.clone()],
+            None,
+        )
+    });
+    AnimationStates {
+        params: vec![param("next", ParamValue::Trigger(false))],
+        states: states.into(),
+        transitions: transitions.collect(),
+        ..AnimationStates::default()
+    }
+}
+
 enum Command {
     Speed(f32),
 }
@@ -254,6 +295,9 @@ struct Movers {
     fox: Option<Model>,
     blending: Vec<Entity>,
     cutting: Vec<Entity>,
+    fading: Vec<Entity>,
+    /// The most plays a fading fox's animation player held at once.
+    faded: usize,
     /// Times an agent was sent back, and the most corners of a path one walked.
     turned: u64,
     corners: usize,
@@ -339,6 +383,11 @@ impl Layer for Movers {
                 self.cutting.push(root);
             }
         }
+        for _ in 0..FADING {
+            let root = fox.spawn(world, Transform::default());
+            world.insert(root, fading()).expect("alive");
+            self.fading.push(root);
+        }
         solid(world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(14.0, 1.0, 14.0));
         for (x, z) in [(-5.5, -5.5), (5.5, -5.5), (-5.5, 5.5), (5.5, 5.5)] {
             solid(world, Vec3::new(x, 1.0, z), Vec3::new(1.5, 2.0, 1.5));
@@ -396,8 +445,19 @@ impl Layer for Movers {
                 world.set_param(fox, "hop", true).expect("a trigger");
             }
         }
+        if PULLS.contains(&(tick.number % HOPS)) {
+            for &fox in &self.fading {
+                world.set_param(fox, "next", true).expect("a trigger");
+            }
+        }
         self.scripts.run(world);
         step_animation(world);
+        for &fox in &self.fading {
+            let plays = world
+                .get::<AnimationPlayer>(fox)
+                .map_or(0, |player| player.0.len());
+            self.faded = self.faded.max(plays);
+        }
         for agent in world.query_mut::<&mut NavAgent>() {
             if let (true, Some(to)) = (agent.arrived, agent.destination) {
                 agent.destination = Some(Vec3::new(-to.x, to.y, to.z));
@@ -591,6 +651,8 @@ fn main() {
         fox: None,
         blending: Vec::new(),
         cutting: Vec::new(),
+        fading: Vec::new(),
+        faded: 0,
         turned: 0,
         corners: 0,
     };
@@ -612,6 +674,7 @@ fn main() {
         ON_WORKERS.store(0, Ordering::Relaxed);
         let turned = movers.turned;
         movers.corners = 0;
+        movers.faded = 0;
         let counted = allocations(|| ticks(&mut movers, &mut cx, &mut number, COUNTED));
         assert_eq!(
             counted.allocations, 0,
@@ -626,6 +689,12 @@ fn main() {
             movers.corners >= 3,
             "the paths of the {COUNTED} ticks on {on} had at most {} corners",
             movers.corners
+        );
+        // The count must cover a machine fading through three states at once.
+        assert!(
+            movers.faded >= 4,
+            "the fading foxes of the {COUNTED} ticks on {on} held at most {} plays",
+            movers.faded
         );
         let on_workers = ON_WORKERS.load(Ordering::Relaxed);
         if threads > 1 {

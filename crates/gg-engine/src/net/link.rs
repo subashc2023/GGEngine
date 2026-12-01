@@ -21,8 +21,8 @@ use super::tests;
 use super::{Clock, HELLO, LOST, MAX_LINE, MAX_PACKET};
 #[cfg(doc)]
 use super::{Lockstep, MAX_PACKET_TEXT};
-use crate::Tick;
 use crate::args::Conditions;
+use crate::{Tick, api};
 
 /// How long a link through a relay waits for the relay to answer its socket's bind before binding
 /// again.
@@ -34,6 +34,9 @@ const BOUND: Duration = Duration::from_secs(1);
 
 /// How long the writing thread goes with nothing to write before it writes `k`, a line that says
 /// only that this end is there.
+///
+/// It writes `k` only while the run goes on ([`write_from`]). So a run whose main thread hangs is
+/// lost after [`LOST`], like one that stopped.
 pub(super) const KEEP: Duration = Duration::from_secs(1);
 
 /// A connection to the other peer.
@@ -58,7 +61,14 @@ pub(super) struct Link {
     /// - For the host: once the joiner has said it joined. What the joiner sends before was sent
     ///   against a world it no longer has.
     /// - For the joiner: once it has the host's world.
+    ///
+    /// An `accepted` link, a host's or server's, doesn't look for direct packets while unjoined
+    /// ([`Path::look`]). The other end then restores the world sent, and sends none meanwhile.
     pub(super) joined: bool,
+    accepted: bool,
+    /// How many times the main thread took what came. The writing thread writes `k` only while it
+    /// moves, or while frames are held ([`write_from`]).
+    turns: Arc<AtomicU64>,
     /// The socket, at the connection's local IP and a port the OS picks.
     ///
     /// `other` is the other peer's socket, once its hello or world has said, or the relay's from
@@ -131,7 +141,8 @@ impl Link {
     /// - One thread reads `stream`'s lines, in frames the handshake's `keys` open. It ends at an
     ///   invalid line (such as one past [`MAX_LINE`]), a frame that doesn't open, the connection's
     ///   end, and twice [`LOST`] with nothing come.
-    /// - Another thread runs [`write_from`].
+    /// - Another thread runs [`write_from`]. It says the run is there while [`take`](Self::take)
+    ///   runs, or while frames are held for what isn't a hang ([`api::frames_held`]).
     /// - It binds the socket. The main thread reads the socket each frame without waiting.
     ///
     /// An `accepted` link is lost unless the other end's hello comes within [`HELLO`]
@@ -155,7 +166,17 @@ impl Link {
         let keys = Arc::new(keys);
         let traffic = Traffic::default();
         let written = Arc::clone(&traffic.written);
-        let (to, unwritten) = write_from(stream.try_clone()?, Arc::clone(&keys), written)?;
+        let turns = Arc::new(AtomicU64::new(0));
+        #[cfg(test)]
+        let held = tests::HELD.get().unwrap_or(api::frames_held);
+        #[cfg(not(test))]
+        let held = api::frames_held;
+        let presence = Presence {
+            turns: Arc::clone(&turns),
+            held,
+        };
+        let (to, unwritten) =
+            write_from(stream.try_clone()?, Arc::clone(&keys), written, presence)?;
         let read = Counted {
             stream,
             bytes: Arc::clone(&traffic.read),
@@ -195,6 +216,8 @@ impl Link {
             unhello: accepted.then_some(now),
             silence: LOST,
             joined: false,
+            accepted,
+            turns,
             udp,
             other: relayed.map(|relayed| relayed.relay),
             relayed,
@@ -336,7 +359,7 @@ impl Link {
                 trip_ms,
                 "The link's packets go through the relay again: none came direct for {} ms, or the \
                  other end had none; probing again for {} s",
-                path::QUIET.as_millis(),
+                self.path.quiet().as_millis(),
                 path::PUNCH.as_secs()
             ),
             Change::Unpunched => info!(
@@ -435,6 +458,7 @@ impl Link {
         let (mut lines, mut packets) = (Vec::new(), Vec::new());
         let mut closed = false;
         let latency = conditions.map_or(Duration::ZERO, |link| link.latency);
+        self.turns.fetch_add(1, Ordering::Relaxed);
         loop {
             match self.from.try_recv() {
                 Ok(line) => {
@@ -493,6 +517,9 @@ impl Link {
         random: &mut u64,
         now: Instant,
     ) {
+        if self.joined || !self.accepted {
+            self.path.look(now);
+        }
         loop {
             match self.udp.recv_from(buffer) {
                 Ok((size, from)) => {
@@ -562,7 +589,7 @@ impl Link {
         let Some(other) = self.other else { return };
         let now = self.clock.now();
         self.plain.clear();
-        self.plain.push(u8::from(self.path.hears_direct(now)));
+        self.plain.push(u8::from(self.path.hears_direct()));
         self.plain.extend_from_slice(packet);
         if self.relayed.is_none() {
             self.send_sealed(other, DIRECT, true);
@@ -663,12 +690,24 @@ impl Link {
     }
 }
 
+/// What tells a link's writing thread the run is there.
+///
+/// - `turns`: how many times the main thread took what came ([`Link::take`]).
+/// - `held`: whether frames are held for what isn't a hang ([`api::frames_held`]), or a test's
+///   stand-in for it.
+struct Presence {
+    turns: Arc<AtomicU64>,
+    held: fn() -> bool,
+}
+
 /// Starts the thread that writes to `stream` what's sent through the returned channel.
 ///
 /// Each text is written whole and in order, sealed under `keys` ([`Sealer`]), and its bytes are
-/// added to `written`. The thread writes `k` after [`KEEP`] with nothing else. So the other end
-/// hears from this one while the main thread is busy (restoring a world, stopped at a breakpoint).
-/// Also returns where the error that stopped the thread comes.
+/// added to `written`. The thread writes `k` after [`KEEP`] with nothing else, if the main thread
+/// took what came since the last `k` or frames are held ([`Presence`]). So the other end hears
+/// from this one while the main thread is busy for less than [`LOST`] (restoring a world), or held
+/// (stopped at a breakpoint, minimized, loading). It loses this one once the main thread hangs, as
+/// `ping` tells a hang. Also returns where the error that stopped the thread comes.
 ///
 /// Once the channel closes (the link dropped) and what was sent is written, it shuts the
 /// connection's sending side. The other end reads what was sent, such as a refusal's why, then the
@@ -680,6 +719,7 @@ fn write_from(
     stream: TcpStream,
     keys: Arc<Keys>,
     written: Arc<AtomicU64>,
+    presence: Presence,
 ) -> io::Result<(Sender<String>, Receiver<io::Error>)> {
     let (to, texts) = mpsc::channel::<String>();
     let (failed, unwritten) = mpsc::channel();
@@ -691,10 +731,17 @@ fn write_from(
                 stream,
                 bytes: written,
             };
+            let mut turns = presence.turns.load(Ordering::Relaxed);
             loop {
                 let wrote = match texts.recv_timeout(KEEP) {
                     Ok(text) => sealer.write(&mut out, text.as_bytes()),
-                    Err(RecvTimeoutError::Timeout) => sealer.write(&mut out, b"k\n"),
+                    Err(RecvTimeoutError::Timeout) => {
+                        let now = presence.turns.load(Ordering::Relaxed);
+                        if mem::replace(&mut turns, now) == now && !(presence.held)() {
+                            continue;
+                        }
+                        sealer.write(&mut out, b"k\n")
+                    }
                     Err(RecvTimeoutError::Disconnected) => {
                         let _ = out.stream.shutdown(Shutdown::Write);
                         return;

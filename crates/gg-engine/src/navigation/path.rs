@@ -99,6 +99,12 @@ impl Search {
             .reserve((count + 2).saturating_sub(self.gates.len()));
     }
 
+    /// The search under way, which counts searches while the navmesh's polygons are as many.
+    #[cfg(test)]
+    pub(super) fn stamp(&self) -> u32 {
+        self.stamp
+    }
+
     /// Starts a search with a new stamp. The stamps are cleared when they wrap.
     fn start(&mut self, mesh: &NavMesh) {
         self.fit(mesh);

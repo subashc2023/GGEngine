@@ -422,6 +422,7 @@ impl World {
             serial: next_serial(),
             version: 0,
             change_tick: self.change_tick,
+            ticks_begun: self.ticks_begun,
             tables: Vec::new(),
             by_signature: HashMap::new(),
             components: self.components.clone(),

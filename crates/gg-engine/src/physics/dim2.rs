@@ -754,82 +754,150 @@ fn body_entity(rapier: &Rapier, collider: ColliderHandle) -> Option<Entity> {
 /// Adds what `entity` touches by 2D physics to `out`, each with whether it's a sensor's touch.
 /// See [`touching`](super::touching).
 ///
-/// The last step's contacts hold between bodies that haven't moved since. A body whose transform
-/// was set since is tested where it is now against every other collider.
+/// The last step's contacts hold between bodies that haven't changed since. A body whose transform
+/// or colliders were set since is tested where it is now, against every other collider. Its
+/// colliders are made afresh from its components where they or its scale changed.
 #[cfg(feature = "dev")]
 pub(super) fn touching_now(world: &World, entity: Entity, out: &mut Vec<(Entity, bool)>) {
     let Some(physics) = world.resource::<Physics2D>() else {
         return;
     };
     let rapier = &physics.rapier;
-    let moved: Vec<_> = (physics.links.linked.iter())
-        .filter_map(|linked| Some((linked.entity, linked.body, moved_to(rapier, linked, world)?)))
+    let changed: Vec<Changed> = (physics.links.linked.iter())
+        .filter_map(|linked| changed(rapier, linked, world))
         .collect();
-    let has_moved = |entity: Entity| moved.iter().any(|&(it, ..)| it == entity);
+    let has_changed = |entity: Entity| changed.iter().any(|it| it.entity == entity);
     let held =
         (physics.contacts()).filter_map(|contact| Some((contact.other(entity)?, contact.sensor)));
-    out.extend(held.filter(|&(other, _)| !has_moved(entity) && !has_moved(other)));
-    let Some(own) = physics.links.get(entity).filter(|_| !moved.is_empty()) else {
+    out.extend(held.filter(|&(other, _)| !has_changed(entity) && !has_changed(other)));
+    let Some(own) = physics.links.get(entity).filter(|_| !changed.is_empty()) else {
         return;
     };
-    let place = |collider: &Collider| {
-        let body = moved
-            .iter()
-            .find(|&&(_, body, _)| collider.parent() == Some(body));
-        let on_body = collider.position_wrt_parent().copied();
-        body.map_or(*collider.position(), |&(.., at)| {
-            at * on_body.unwrap_or_default()
-        })
+    // Each body's colliders where they are now: a changed body's as `Changed` has them, another's
+    // as the last step left them.
+    let colliders = |linked: &Linked| -> Vec<(&Collider, Pose)> {
+        match changed.iter().find(|it| it.entity == linked.entity) {
+            Some(changed) => changed.colliders(rapier),
+            None => (linked.colliders.iter().flatten())
+                .filter_map(|&handle| rapier.colliders.get(handle))
+                .map(|collider| (collider, *collider.position()))
+                .collect(),
+        }
     };
-    for &handle in rapier.bodies[own.body].colliders() {
-        let collider = &rapier.colliders[handle];
-        let at = place(collider);
-        for (other_handle, other) in rapier.colliders.iter() {
-            let Some(other_entity) = body_entity(rapier, other_handle) else {
-                continue;
-            };
-            // The held contacts cover a pair where neither moved.
-            let tested = has_moved(entity) || has_moved(other_entity);
-            if !tested || other.parent() == Some(own.body) {
-                continue;
-            }
-            if let Some(sensor) = touches(rapier, collider, &at, other, &place(other)) {
-                out.push((other_entity, sensor));
-            }
+    let own_colliders = colliders(own);
+    for other in &physics.links.linked {
+        // The held contacts cover a pair where neither changed.
+        if other.body == own.body || !(has_changed(entity) || has_changed(other.entity)) {
+            continue;
+        }
+        let other_colliders = colliders(other);
+        let touch = (own_colliders.iter()).find_map(|(a, at_a)| {
+            (other_colliders.iter())
+                .find_map(|(b, at_b)| touches(rapier, (own.body, a, at_a), (other.body, b, at_b)))
+        });
+        if let Some(sensor) = touch {
+            out.push((other.entity, sensor));
         }
     }
 }
 
-/// Where `linked`'s entity's transform puts its body, if it was set since the last step.
+/// A body whose transform or colliders were set since the last step, as its components are now.
 #[cfg(feature = "dev")]
-fn moved_to(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Pose> {
+struct Changed {
+    entity: Entity,
+    /// Where its transform puts it.
+    at: Pose,
+    /// The last step's colliders that still hold: those whose components and scale are unchanged.
+    held: Vec<ColliderHandle>,
+    /// Its other colliders, made afresh from its components.
+    made: Vec<Collider>,
+}
+
+#[cfg(feature = "dev")]
+impl Changed {
+    /// Its colliders, each with where it is now.
+    fn colliders<'a>(&'a self, rapier: &'a Rapier) -> Vec<(&'a Collider, Pose)> {
+        let held = (self.held.iter()).filter_map(|&handle| rapier.colliders.get(handle));
+        (held.chain(&self.made))
+            .map(|collider| {
+                // A collider on a body is placed from it. One made afresh is at its offset.
+                let on_body = collider.position_wrt_parent().copied();
+                (collider, self.at * on_body.unwrap_or(*collider.position()))
+            })
+            .collect()
+    }
+}
+
+/// `linked`'s body as its entity's components are now, if its transform or colliders were set since
+/// the last step. A value that isn't finite is taken as it was, as a step takes it.
+#[cfg(feature = "dev")]
+fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
+    let entity = linked.entity;
     let was = linked.transform;
-    let transform = kept(*world.get::<Transform>(linked.entity)?, was);
+    let transform = kept(*world.get::<Transform>(entity)?, was);
+    let box_collider = world.get::<BoxCollider2D>(entity).copied();
+    let box_collider = kept_collider(box_collider, linked.box_collider);
+    let circle_collider = world.get::<CircleCollider2D>(entity).copied();
+    let circle_collider = kept_collider(circle_collider, linked.circle_collider);
     let turned = transform.rotation != was.rotation;
-    if transform.translation.truncate() == was.translation.truncate() && !turned {
+    let moved = transform.translation.truncate() != was.translation.truncate() || turned;
+    let rescaled = transform.scale.truncate() != was.scale.truncate();
+    let scale = transform.scale;
+    let slots = [
+        (
+            box_collider == linked.box_collider,
+            box_collider.map(|it| it.collider(scale)),
+        ),
+        (
+            circle_collider == linked.circle_collider,
+            circle_collider.map(|it| it.collider(scale)),
+        ),
+    ];
+    let (mut held, mut made, mut reshaped) = (Vec::new(), Vec::new(), false);
+    for ((same, now), handle) in slots.into_iter().zip(linked.colliders) {
+        match handle {
+            Some(handle) if same && !rescaled => held.push(handle),
+            _ => {
+                reshaped |= handle.is_some() || now.is_some();
+                made.extend(now);
+            }
+        }
+    }
+    if !moved && !reshaped {
         return None;
     }
     let body = rapier.bodies.get(linked.body)?;
-    let rotation = if turned {
-        Rotation::new(angle(transform.rotation))
+    let at = if moved {
+        let rotation = if turned {
+            Rotation::new(angle(transform.rotation))
+        } else {
+            *body.rotation()
+        };
+        Pose::from_parts(at(transform.translation.truncate()), rotation)
     } else {
-        *body.rotation()
+        *body.position()
     };
-    Some(Pose::from_parts(
-        at(transform.translation.truncate()),
-        rotation,
-    ))
+    Some(Changed {
+        entity,
+        at,
+        held,
+        made,
+    })
 }
 
-/// Whether `a` at `at_a` and `b` at `at_b` touch as a step's narrow phase would find them, and
-/// if so whether either is a sensor.
+/// Whether `a` on `body_a` at `at_a` and `b` on `body_b` at `at_b` touch as a step's narrow phase
+/// would find them, and if so whether either is a sensor.
 ///
 /// It filters pairs as rapier does: by body types, groups and joints. A sensor's pair overlaps,
 /// and another pair touches within rapier's prediction distance.
 #[cfg(feature = "dev")]
-fn touches(rapier: &Rapier, a: &Collider, at_a: &Pose, b: &Collider, at_b: &Pose) -> Option<bool> {
-    let (body_a, body_b) = (a.parent()?, b.parent()?);
-    let types = [body_a, body_b].map(|body| rapier.bodies[body].body_type());
+fn touches(
+    rapier: &Rapier,
+    (body_a, a, at_a): (RigidBodyHandle, &Collider, &Pose),
+    (body_b, b, at_b): (RigidBodyHandle, &Collider, &Pose),
+) -> Option<bool> {
+    let types = [body_a, body_b].map(|body| rapier.bodies.get(body).map(|it| it.body_type()));
+    let types = [types[0]?, types[1]?];
     let active = |collider: &Collider| collider.active_collision_types().test(types[0], types[1]);
     let mut joints = rapier.impulse_joints.joints_between(body_a, body_b);
     let apart = joints.any(|(_, joint)| !joint.data.contacts_enabled);
@@ -1931,6 +1999,33 @@ mod tests {
         assert_eq!(touching(&world, zone), []);
         step(&mut world, 1);
         assert_eq!(touching(&world, dropped), [(floor, false)]);
+    }
+
+    /// `touching` right after a scale or collider edit shows what the entity touches with its
+    /// colliders as its components now make them, before the next step.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn touching_follows_a_resize_before_the_next_step() {
+        let mut world = World::default();
+        let floor = floor(&mut world);
+        let zone = zone(&mut world);
+        let dropped = crate_at(&mut world, 0.0, 1.0, 0.0);
+        step(&mut world, 30);
+        let touching = |world: &World, entity| crate::physics::touching(world, entity);
+        assert_eq!(touching(&world, dropped), [(floor, false)]);
+        // Eight units tall about its middle a unit above the floor's top, it reaches the zone.
+        world.get_mut::<Transform>(dropped).expect("alive").scale = Vec3::new(1.0, 8.0, 1.0);
+        let mut both = [(floor, false), (zone, true)];
+        both.sort_by_key(|&(it, _)| world.id(it));
+        assert_eq!(touching(&world, dropped), both);
+        assert_eq!(touching(&world, zone), [(dropped, true)]);
+        // A tenth of a unit across, it hangs clear of the floor.
+        world.get_mut::<Transform>(dropped).expect("alive").scale = Vec3::ONE;
+        let shrunk = &mut world.get_mut::<BoxCollider2D>(dropped).expect("alive").size;
+        *shrunk = Vec2::splat(0.1);
+        assert_eq!(touching(&world, dropped), []);
+        assert_eq!(touching(&world, floor), []);
+        assert_eq!(touching(&world, zone), []);
     }
 
     /// A static box 4 units wide around (0, 4), a sensor.

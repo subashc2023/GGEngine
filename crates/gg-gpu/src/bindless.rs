@@ -8,6 +8,10 @@
 //! A frame binds the set of its slot. A slot's view changes at once in the set of the frame being
 //! recorded. It changes in each other set as that set's next frame begins, once the frame that
 //! last used that set has finished.
+//!
+//! A texture slot that no texture holds shows the device's stand-in, a texel of transparent black:
+//! from the stand-in's placing, and again once a freed slot's frames have finished. So an index
+//! from stale data samples black, rather than a destroyed view that can fault the device.
 
 use std::collections::HashSet;
 use std::iter;
@@ -203,6 +207,9 @@ struct State {
     slots: Slots,
     storage: StorageSlots,
     rewrites: Rewrites,
+    /// The view free texture slots show, once [`Bindless::place_stand_in`] has placed it; null
+    /// before.
+    stand_in: vk::ImageView,
 }
 
 /// Which storage image slots are in use.
@@ -375,6 +382,7 @@ impl Bindless {
                     next: 0,
                 },
                 rewrites: Rewrites::new(),
+                stand_in: vk::ImageView::null(),
             }),
         };
         // SAFETY: the caller guarantees the device. On failure, what was made so far is
@@ -657,10 +665,56 @@ impl Bindless {
         }
     }
 
+    /// Puts `view` in every texture slot of every set, and in each slot freed from now on.
+    ///
+    /// The device places its stand-in once, before any texture takes a slot.
+    ///
+    /// # Safety
+    ///
+    /// - `device` must be the sets'. No frame may have been submitted yet.
+    /// - `view` must be a live view of a 2D sampled image of `device`, in the shader-read-only
+    ///   layout. It must live until the sets are destroyed.
+    pub(crate) unsafe fn place_stand_in(&self, device: &ash::Device, view: vk::ImageView) {
+        let mut state = self.lock();
+        state.stand_in = view;
+        let image_info = vec![
+            vk::DescriptorImageInfo::default()
+                .image_view(view)
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            TEXTURES as usize
+        ];
+        let writes: Vec<_> = (self.sets.iter())
+            .map(|&set| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(0)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .image_info(&image_info)
+            })
+            .collect();
+        // SAFETY: the caller guarantees the device and view, and that no frame uses the sets. The
+        // lock is held.
+        unsafe { device.update_descriptor_sets(&writes, &[]) };
+    }
+
     /// Frees a texture slot once the GPU is done with the frames that may use the slot, or at
-    /// once for a slot reserved and never written.
-    pub(crate) fn remove(&self, index: u32) {
-        self.lock().slots.release(index);
+    /// once for a slot reserved and never written. The slot shows the stand-in again in every set.
+    ///
+    /// # Safety
+    ///
+    /// `device` must be the sets'. No submitted frame the GPU may still run may use the slot.
+    pub(crate) unsafe fn remove(&self, device: &ash::Device, index: u32) {
+        let mut state = self.lock();
+        state.slots.release(index);
+        // A view queued for the slot is its last texture's, which is gone.
+        state.rewrites.clear(index);
+        if state.stand_in != vk::ImageView::null() {
+            for &set in &self.sets {
+                // SAFETY: the caller guarantees the device, and that no submitted frame uses the
+                // slot. The stand-in lives as long as the sets. The lock is held.
+                unsafe { write_slot(device, set, index, state.stand_in) };
+            }
+        }
     }
 
     /// Puts `view`, of a level of the storage image `name`, in a free storage slot in every set at

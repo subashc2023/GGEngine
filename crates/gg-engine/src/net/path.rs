@@ -12,12 +12,20 @@
 //! hole punching got through 82% of the NATs they tested, and TCP's got through 64%. That is why
 //! the stream stays on the relay.
 //!
-//! Each packet carries a byte sealed inside it. The byte says whether its link has taken a packet
-//! that came direct within [`QUIET`]. A link sends only direct, to where the latest direct packet
-//! came from, while two things hold: it has taken such a packet, and the other's latest packet says
-//! the other has too. So a way that works only one way is never taken, and the ends settle on the
-//! same way. A direct way that stops falls back to the relay within [`QUIET`] and probes again for
-//! [`PUNCH`]. Routers that map each destination their own way leave the packets on the relay.
+//! Each packet carries a byte sealed inside it. The byte says whether its link hears the other
+//! direct: whether a packet came direct within its quiet ([`Path::quiet`]) of when the link last
+//! looked for packets. A link sends only direct, to where the latest direct packet came from, while
+//! two things hold: it hears the other direct, and the other's latest packet says the other hears
+//! it too. So a way that works only one way is never taken, and the ends settle on the same way. A
+//! direct way that stops falls back to the relay within the quiet and probes again for [`PUNCH`].
+//! Routers that map each destination their own way leave the packets on the relay.
+//!
+//! The quiet is a few of the other end's gaps between direct packets ([`GAPS`]), from [`QUIET`] to
+//! [`MOST_QUIET`]. So an end sending a few packets a second, like one running a few frames a
+//! second, keeps the way direct. Hearing is judged as of the link's last look, not as it sends. So
+//! a long frame of this end's, such as one restoring a world, isn't the other's silence. A link
+//! whose other end restores a world it sent doesn't look ([`Path::look`]'s caller), so that end's
+//! long frame isn't either.
 //!
 //! The path is a state machine without a clock or I/O: a link gives it each instant.
 
@@ -29,8 +37,18 @@ use std::time::{Duration, Instant};
 /// A probe starts once the link is given the addresses, or after a direct way stops.
 pub(super) const PUNCH: Duration = Duration::from_secs(5);
 
-/// How long a link still counts the direct way as working after a packet last came direct.
+/// The least and most time a link still hears the other direct after a packet last came direct.
+///
+/// Between them, the time is [`GAPS`] of the other end's gaps between direct packets.
 pub(super) const QUIET: Duration = Duration::from_millis(250);
+pub(super) const MOST_QUIET: Duration = Duration::from_secs(2);
+
+/// How many of the other end's gaps between direct packets a link waits past the latest before it
+/// no longer hears the other direct.
+///
+/// The gap rises at once to a longer one, and falls an eighth of the way to each shorter one. So
+/// a lost packet or two, or a slower frame, doesn't send the packets through the relay.
+const GAPS: u32 = 4;
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Ways {
@@ -55,8 +73,12 @@ pub(super) struct Path {
     theirs: Vec<SocketAddr>,
     pending: bool,
     probing: Option<Instant>,
+    /// Where and when a packet last came direct, and the gap between direct packets, smoothed.
     heard: Option<(SocketAddr, Instant)>,
-    /// Whether the other's latest packet said it has had one direct within [`QUIET`].
+    gap: Duration,
+    /// When the link last looked for packets. Hearing is judged as of then.
+    looked: Option<Instant>,
+    /// Whether the other's latest packet said it hears this end direct.
     confirmed: bool,
     direct: bool,
 }
@@ -86,30 +108,50 @@ impl Path {
         self.pending = !self.theirs.is_empty();
     }
 
+    /// Notes the link looked for packets at `now`, before taking those that came.
+    pub(super) fn look(&mut self, now: Instant) {
+        self.looked = Some(now);
+    }
+
     /// Takes a packet that came at `now`, direct from `from` or through the relay (`None`).
     ///
-    /// `confirms` is whether the packet says the other end has had a packet direct within
-    /// [`QUIET`].
+    /// `confirms` is whether the packet says the other end hears this one direct. A packet that
+    /// came direct at a later instant than the last moves the gap ([`GAPS`]).
     pub(super) fn came(&mut self, from: Option<SocketAddr>, confirms: bool, now: Instant) {
         if let Some(from) = from {
+            if let Some((_, last)) = self.heard {
+                let gap = now.saturating_duration_since(last);
+                if gap >= self.gap {
+                    self.gap = gap;
+                } else if !gap.is_zero() {
+                    self.gap -= (self.gap - gap) / 8;
+                }
+            }
             self.heard = Some((from, now));
         }
         self.confirmed = confirms;
     }
 
-    /// Whether a packet came direct within [`QUIET`] of `now`.
+    /// How long after the latest direct packet the link still hears the other direct.
+    pub(super) fn quiet(&self) -> Duration {
+        (self.gap * GAPS).clamp(QUIET, MOST_QUIET)
+    }
+
+    /// Whether a packet came direct within [`quiet`](Self::quiet) of the link's last look.
     ///
     /// This end's packets say this value.
-    pub(super) fn hears_direct(&self, now: Instant) -> bool {
+    pub(super) fn hears_direct(&self) -> bool {
+        let quiet = self.quiet();
         self.heard
-            .is_some_and(|(_, came)| now.saturating_duration_since(came) < QUIET)
+            .zip(self.looked)
+            .is_some_and(|((_, came), looked)| looked.saturating_duration_since(came) < quiet)
     }
 
     pub(super) fn step(&mut self, now: Instant) -> (Ways, Option<Change>) {
         if std::mem::take(&mut self.pending) {
             self.probing = Some(now);
         }
-        let hears = self.hears_direct(now);
+        let hears = self.hears_direct();
         let mut change = None;
         if hears && self.confirmed {
             let (to, _) = self.heard.expect("a packet came direct");
@@ -208,13 +250,15 @@ mod tests {
         path.step(start);
         // From a port other than the one given, like a router mapping each destination its own way.
         let from = at("203.0.113.7:40001");
+        path.look(start + MS);
         path.came(Some(from), false, start + MS);
-        assert!(path.hears_direct(start + MS));
+        assert!(path.hears_direct());
         let (ways, change) = path.step(start + 2 * MS);
         assert_eq!(
             (ways.relay, ways.direct, change),
             (true, vec![mapped, bound, from], None)
         );
+        path.look(start + 3 * MS);
         path.came(None, true, start + 3 * MS);
         let direct = Ways {
             relay: false,
@@ -225,14 +269,67 @@ mod tests {
         assert_eq!(path.step(start + 5 * MS).1, None);
 
         let quiet = start + MS + QUIET;
-        assert!(!path.hears_direct(quiet));
+        path.look(quiet);
+        assert!(!path.hears_direct());
         let (ways, change) = path.step(quiet);
         assert_eq!((ways.relay, change), (true, Some(Change::Stopped)));
         assert_eq!(ways.direct, [mapped, bound]);
+        path.look(quiet + MS);
         path.came(Some(from), true, quiet + MS);
         assert_eq!(path.step(quiet + MS).1, Some(Change::Direct(from)));
         path.came(Some(from), false, quiet + 2 * MS);
         let (ways, change) = path.step(quiet + 2 * MS);
+        assert_eq!((ways.relay, change), (true, Some(Change::Stopped)));
+    }
+
+    /// A link stays direct while the other end sends a few packets a second.
+    ///
+    /// - Packets 400 ms apart, as from an end running at 2.5 frames a second: direct throughout.
+    /// - The quiet follows the gap up at once, and down an eighth at a time.
+    /// - Once none comes for a few gaps, back to the relay.
+    /// - A long frame of this end's own, with no look, isn't the other's silence.
+    #[test]
+    fn a_link_stays_direct_for_a_few_of_the_other_s_gaps() {
+        let start = Instant::now();
+        let mut path = Path::default();
+        let from = at("203.0.113.7:40000");
+        path.at([from, from], at("10.0.0.2:50000"));
+        path.step(start);
+        let gap = 400 * MS;
+        let mut now = start;
+        for packet in 0..20 {
+            now = start + packet * gap;
+            // Looks each frame, many to a packet.
+            for frame in 0..8 {
+                path.look(now + frame * gap / 8);
+                if frame == 0 {
+                    path.came(Some(from), true, now);
+                }
+                let (ways, change) = path.step(now + frame * gap / 8);
+                // The second packet gives the first gap.
+                if packet > 1 {
+                    assert!(!ways.relay, "at packet {packet}, frame {frame}");
+                    assert!(change.is_none(), "at packet {packet}, frame {frame}");
+                }
+            }
+        }
+        assert_eq!(path.quiet(), GAPS * gap);
+        // A faster end: the quiet falls toward its gaps, an eighth at a time.
+        path.came(Some(from), true, now + 10 * MS);
+        assert_eq!(path.quiet(), GAPS * (gap - (gap - 10 * MS) / 8));
+        for packet in 0..100 {
+            path.came(Some(from), true, now + (11 + packet) * MS);
+        }
+        assert_eq!(path.quiet(), QUIET);
+        path.came(Some(from), true, now + 5 * gap);
+        assert_eq!(path.quiet(), MOST_QUIET);
+
+        // This end's frame stops for longer than the quiet. Hearing is judged as of its last look.
+        let last = now + 5 * gap;
+        path.look(last);
+        assert!(!path.step(last + 3 * MOST_QUIET).0.relay);
+        path.look(last + MOST_QUIET);
+        let (ways, change) = path.step(last + MOST_QUIET);
         assert_eq!((ways.relay, change), (true, Some(Change::Stopped)));
     }
 
@@ -247,6 +344,7 @@ mod tests {
         path.at([mapped, mapped], at("10.0.0.2:50000"));
         for ms in 0..PUNCH.as_millis() as u32 + 100 {
             let now = start + ms * MS;
+            path.look(now);
             path.came(Some(mapped), false, now);
             let (ways, change) = path.step(now);
             assert!(ways.relay, "at {ms} ms");

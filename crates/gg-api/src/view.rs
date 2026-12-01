@@ -8,7 +8,8 @@
 //! client swaps its own slot for the latest as it takes a frame. Each swap is one atomic exchange,
 //! so neither end touches a slot the other has. A header before the slots holds what both ends
 //! read: the size and the scale the client asks for, the frames published and taken, each slot's
-//! frame, and how often the game's asset database has changed.
+//! frame and how the game ran as it handed the frame off, and how often the game's asset database
+//! has changed.
 //!
 //! On Windows the memory is a named file mapping backed by the paging file. The mapping goes away
 //! with its last handle. Elsewhere the memory is a POSIX shared memory object. The client removes
@@ -46,6 +47,9 @@ const VIEWPOINT_WORDS: usize = 14;
 
 /// The words a slot holds its frame's [`Times`] in, laid out by [`Times::words`].
 const TIMES_WORDS: usize = 14;
+
+/// The words a slot holds its frame's [`Run`] in, laid out by [`Run::words`].
+const RUN_WORDS: usize = 2;
 
 /// The memory's header, at its start.
 ///
@@ -91,6 +95,11 @@ struct Header {
     /// It comes after `scale` for the same reason. 0, as zeroed memory and an older game give, says
     /// the game doesn't count.
     assets: AtomicU64,
+    /// Each slot's frame's [`Run`]. The game writes them before it publishes the slot.
+    ///
+    /// They come after `assets` for the same reason. Zeroed memory, as an older game leaves it,
+    /// reads as none.
+    runs: [[AtomicU64; RUN_WORDS]; SLOTS as usize],
 }
 
 /// A slot's frame, in the header.
@@ -132,6 +141,9 @@ pub struct Frame {
     /// The game's frame measured last before this one, as [`Writer::time`] said. `None` from a
     /// game that says none.
     pub times: Option<Times>,
+    /// How the game ran as it handed the frame off, as [`Writer::set_run`] said. `None` from a
+    /// game that says none, such as one of an older engine.
+    pub run: Option<Run>,
 }
 
 impl Frame {
@@ -225,6 +237,41 @@ impl Times {
             draws,
             instances,
             triangles,
+        })
+    }
+}
+
+/// How the game ran as it handed a frame off: playing, paused or stopped.
+///
+/// A client takes it from each frame, so it learns of another client's `play`, `stop` or `pause`
+/// within a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    /// The game's frame that handed it off, counted like [`Status::frames`](crate::Status::frames),
+    /// from 1.
+    ///
+    /// The answers a game gives with `frames` of this number came before the frame's run. So of an
+    /// answer and a frame of the same number, the frame is the later.
+    pub frame: u64,
+    /// As [`Status::paused`](crate::Status::paused) and
+    /// [`Status::stopped`](crate::Status::stopped) say.
+    pub paused: bool,
+    pub stopped: bool,
+}
+
+impl Run {
+    /// The run in the order the header holds it: the frame, then 1 for paused plus 2 for stopped.
+    fn words(&self) -> [u64; RUN_WORDS] {
+        let flags = u64::from(self.paused) | u64::from(self.stopped) << 1;
+        [self.frame, flags]
+    }
+
+    /// The run read from `words`. `None` for a `frame` of 0, which zeroed memory holds.
+    fn from_words([frame, flags]: [u64; RUN_WORDS]) -> Option<Self> {
+        (frame != 0).then_some(Self {
+            frame,
+            paused: flags & 1 != 0,
+            stopped: flags & 2 != 0,
         })
     }
 }
@@ -350,6 +397,9 @@ impl Reader {
         let times = header.times[slot as usize]
             .each_ref()
             .map(|word| word.load(Ordering::Relaxed));
+        let run = header.runs[slot as usize]
+            .each_ref()
+            .map(|word| word.load(Ordering::Relaxed));
         let frame = unpack_viewpoint(words).map(|viewpoint| Frame {
             size: unpack(published.size.load(Ordering::Relaxed)),
             number,
@@ -359,6 +409,7 @@ impl Reader {
             viewpoint,
             viewport_revision: published.viewport_revision.load(Ordering::Relaxed),
             times: Times::from_words(times),
+            run: Run::from_words(run),
         });
         header.taken.store(number, Ordering::Release);
         let fits = |frame: &Frame| fits_sides(frame.size) && frame.bytes() <= self.memory.capacity;
@@ -416,8 +467,9 @@ pub struct Writer {
     memory: Arc<Memory>,
     /// The slot it writes. It picks the slot as it first publishes; see [`open`](Self::open).
     back: Option<u64>,
-    /// What [`time`](Self::time) said; none at first.
+    /// What [`time`](Self::time) and [`set_run`](Self::set_run) said; none at first.
     times: Option<Times>,
+    run: Option<Run>,
 }
 
 impl Writer {
@@ -468,6 +520,7 @@ impl Writer {
             memory: Arc::new(memory),
             back: None,
             times: None,
+            run: None,
         })
     }
 
@@ -476,6 +529,13 @@ impl Writer {
     /// The client's Performance panel shows them.
     pub fn time(&mut self, times: Times) {
         self.times = Some(times);
+    }
+
+    /// Makes the frames it publishes from now on carry `run`, how the game runs.
+    ///
+    /// A client takes the run's state from each frame instead of asking for it.
+    pub fn set_run(&mut self, run: Run) {
+        self.run = Some(run);
     }
 
     /// The size the client asks for. `None` for a size that doesn't fit in the memory.
@@ -571,10 +631,15 @@ impl Writer {
             viewpoint,
             viewport_revision,
             times: self.times.filter(|times| times.number != 0),
+            run: self.run.filter(|run| run.frame != 0),
         };
         let times = frame.times.unwrap_or_default().words();
         for (word, time) in header.times[back as usize].iter().zip(times) {
             word.store(time, Ordering::Relaxed);
+        }
+        let run = frame.run.unwrap_or_default().words();
+        for (word, run) in header.runs[back as usize].iter().zip(run) {
+            word.store(run, Ordering::Relaxed);
         }
         let written = &header.slots[back as usize];
         written.size.store(pack(size), Ordering::Relaxed);
@@ -1208,6 +1273,30 @@ mod tests {
         };
         writer.time(times);
         assert_eq!(publish(&mut writer, &mut reader), Some(times));
+    }
+
+    /// A frame carries how the game ran as said before it's published. Before that's said, it
+    /// carries none.
+    #[test]
+    fn a_frame_carries_the_run_said_before_it() {
+        let mut reader = Reader::create(1, 1).expect("memory for a view");
+        let mut writer = Writer::open(reader.name()).expect("the memory");
+        let mut publish = |writer: &mut Writer| {
+            let published = writer.publish([1, 1], 0, SystemTime::now(), SEEN, 0, gray(0));
+            let taken = reader.take().expect("the frame");
+            assert_eq!(Ok(taken), published.map_err(|error| error.kind()));
+            taken.run
+        };
+        assert_eq!(publish(&mut writer), None, "before any");
+        for (paused, stopped) in [(false, false), (true, false), (false, true), (true, true)] {
+            let run = Run {
+                frame: 9,
+                paused,
+                stopped,
+            };
+            writer.set_run(run);
+            assert_eq!(publish(&mut writer), Some(run));
+        }
     }
 
     /// The client reads whether the game wants the cursor grabbed, as the game last said. Before

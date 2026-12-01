@@ -43,7 +43,7 @@ use crate::{Component, Entity, Tick, Transform, World};
 ///   (`physics.child_body`).
 ///
 /// Its state is the world's, so replays and peers move it alike. The state is `velocity`, which
-/// gravity pulls down off the ground, and `grounded`. Its entity's rotation is the game's to set,
+/// gravity pulls down off the ground, `grounded` and `crushed`. Its entity's rotation is the game's to set,
 /// as the way it faces. Physics moves its translation. Physics turns it only as far as a body it
 /// stands on turns about up.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
@@ -73,6 +73,14 @@ pub struct CharacterController3D {
     /// Whether it stood on something after it last moved. A game reads it, such as to allow a
     /// jump.
     pub grounded: bool,
+    /// Whether a kinematic body pressed it against something at its last move, so it went less
+    /// than half the way the body carried or pushed it. Examples: a lift carrying it into a
+    /// ceiling, or a moving wall pushing it into another.
+    ///
+    /// Physics leaves the body going and the character wedged. A game reads it to choose, such as
+    /// to stop the lift or hurt the character.
+    #[reflect(default = false, hashed_when_set)]
+    pub crushed: bool,
 }
 
 impl Default for CharacterController3D {
@@ -84,6 +92,7 @@ impl Default for CharacterController3D {
             step_height: 0.3,
             snap: 0.2,
             grounded: false,
+            crushed: false,
         }
     }
 }
@@ -214,8 +223,10 @@ impl Physics3D {
     /// - A character on a kinematic body goes on as far as the body carries it, against the rest.
     /// - A kinematic body moving into a character pushes it as far as the body would go into it,
     ///   against the rest. So a rising platform lifts it rather than passing through.
+    /// - A character carried up or pushed less than half that way is crushed.
     ///
-    /// Writes its velocity and `grounded` into its entity's controller, if they changed.
+    /// Writes its velocity, `grounded` and `crushed` into its entity's controller, if they
+    /// changed.
     pub(super) fn move_characters(&mut self, world: &mut World) {
         self.hold_moving();
         self.touched.clear();
@@ -381,6 +392,7 @@ fn move_character(
         ..moving
     };
     let mut total = moved.translation;
+    let mut crushed = false;
     // Carries it as the body it stands on goes this step, from the body's position to the one its
     // velocities reach, like rapier moves the body. Its middle goes where that takes the body's
     // point under it. So a turning body carries it round at the same distance from its axis, and
@@ -413,6 +425,9 @@ fn move_character(
                 hits.push(hit);
             });
             total += went.translation;
+            // Only a lift crushes what it carries. Across, the body slides on under it.
+            let up = Vector::new(0.0, way.y, 0.0);
+            crushed |= way.y > 0.0 && blocked(up, went.translation);
         }
     }
     for pusher in held {
@@ -468,6 +483,7 @@ fn move_character(
             hits.push(hit);
         });
         total += went.translation;
+        crushed |= blocked(push, went.translation);
     }
     if !character.capsule.sensor {
         let mut pushing = broad_phase.as_query_pipeline_mut(dispatcher, bodies, colliders, alone);
@@ -493,13 +509,21 @@ fn move_character(
     }
     controller.velocity = velocity;
     controller.grounded = moved.grounded;
+    controller.crushed = crushed;
     if controller != character.controller {
         let kept = world.get_mut::<CharacterController3D>(character.entity);
         let kept = kept.expect("linked this step: alive, with one");
         kept.velocity = controller.velocity;
         kept.grounded = controller.grounded;
+        kept.crushed = controller.crushed;
         character.controller = *kept;
     }
+}
+
+/// Whether a character that a body carried or pushed `way` went less than half of it, `went`.
+fn blocked(way: Vector, went: Vector) -> bool {
+    let length = way.length_squared();
+    length > 0.0 && went.dot(way) < 0.5 * length
 }
 
 /// A velocity-driven kinematic body: handle, linear and angular velocity.
@@ -813,6 +837,51 @@ pub(super) mod tests {
         step(&mut world, 1);
         assert_eq!(touching(&world, stander), [(ledge, false)]);
         assert_eq!(touching(&world, dropped), [(ledge, false)]);
+    }
+
+    /// `touching` right after a scale or collider edit shows what a body or a character touches
+    /// with its colliders as its components now make them, before the next step.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn touching_follows_resizes_before_the_next_step() {
+        let mut world = World::default();
+        let ground = floor(&mut world);
+        let ceiling = wall(
+            &mut world,
+            Vec3::new(0.0, 6.0, 0.0),
+            Vec3::new(20.0, 1.0, 20.0),
+            Quat::IDENTITY,
+        );
+        let stander = character(&mut world, Vec3::new(0.0, ON_FLOOR, 0.0));
+        let dropped = crate_at(&mut world, Vec3::new(3.0, 1.0, 0.0), Quat::IDENTITY);
+        step(&mut world, 30);
+        let touching = |world: &World, entity| crate::physics::touching(world, entity);
+        assert_eq!(touching(&world, stander), [(ground, false)]);
+        assert_eq!(touching(&world, dropped), [(ground, false)]);
+        // Each grown to reach the ceiling: the character by its capsule, the box by its scale.
+        world
+            .get_mut::<CapsuleCollider3D>(stander)
+            .expect("alive")
+            .height = 9.0;
+        world.get_mut::<Transform>(dropped).expect("alive").scale = Vec3::new(1.0, 10.0, 1.0);
+        let mut both = [(ground, false), (ceiling, false)];
+        both.sort_by_key(|&(it, _)| world.id(it));
+        assert_eq!(touching(&world, stander), both);
+        assert_eq!(touching(&world, dropped), both);
+        let mut under = [(stander, false), (dropped, false)];
+        under.sort_by_key(|&(it, _)| world.id(it));
+        assert_eq!(touching(&world, ceiling), under);
+        // Each shrunk to hang clear of the floor.
+        world
+            .get_mut::<CapsuleCollider3D>(stander)
+            .expect("alive")
+            .height = 0.5;
+        world.get_mut::<Transform>(dropped).expect("alive").scale = Vec3::ONE;
+        let shrunk = &mut world.get_mut::<BoxCollider3D>(dropped).expect("alive").size;
+        *shrunk = Vec3::splat(0.1);
+        assert_eq!(touching(&world, stander), []);
+        assert_eq!(touching(&world, dropped), []);
+        assert_eq!(touching(&world, ground), []);
     }
 
     /// A character walking into a wall at a slant slides along it by the part of its velocity
@@ -1193,7 +1262,8 @@ pub(super) mod tests {
     /// A character that a rising platform carries into a ceiling is crushed between them.
     ///
     /// It stays finite, neither carried through the ceiling nor left below the lift's top. This
-    /// holds while the lift goes on and once it stops.
+    /// holds while the lift goes on and once it stops. It's `crushed` only while the lift presses
+    /// it into the ceiling.
     #[test]
     fn a_character_a_lift_carries_into_a_ceiling_stops_under_it() {
         let mut world = World::default();
@@ -1208,9 +1278,16 @@ pub(super) mod tests {
         let rider = character(&mut world, Vec3::new(0.0, ON_FLOOR - 0.25, 0.0));
         step(&mut world, 8);
         set_platform_velocity(&mut world, lift, Vec3::new(0.0, 2.0, 0.0));
+        // The rider's head reaches the ceiling as the lift's top reaches 1.5, some 40 ticks up.
+        step(&mut world, 32);
+        assert!(!controller(&world, rider).crushed, "carried up freely");
         // The lift goes up 1.5, its top to 1.75. The rider's head, 2 above that, is past the
         // ceiling.
-        step(&mut world, 48);
+        step(&mut world, 16);
+        assert!(
+            controller(&world, rider).crushed,
+            "pressed into the ceiling"
+        );
         let between = |world: &World| {
             let at = transform(world, rider).translation;
             let top = transform(world, lift).translation.y + 0.25;
@@ -1225,6 +1302,7 @@ pub(super) mod tests {
         set_platform_velocity(&mut world, lift, Vec3::ZERO);
         step(&mut world, 32);
         between(&world);
+        assert!(!controller(&world, rider).crushed, "the lift stopped");
     }
 
     /// A character walking into an oncoming kinematic wall is pushed back before it, not passed
@@ -1277,6 +1355,7 @@ pub(super) mod tests {
             at.x > face + 0.5 - 0.03,
             "before the wall: {at}, its face at {face}"
         );
+        assert!(!controller(&world, pushed).crushed, "pushed freely");
         let mut world = World::default();
         let lift = platform(
             &mut world,
@@ -1297,6 +1376,42 @@ pub(super) mod tests {
             at.y - 1.0 > top - 0.03,
             "on its top: {at}, its top at {top}"
         );
+        assert!(!controller(&world, floating).crushed, "lifted freely");
+    }
+
+    /// A kinematic wall pushing a character into a static wall crushes it between them. Pushed
+    /// clear of the static wall, it isn't.
+    #[test]
+    fn a_wall_pushing_a_character_into_another_crushes_it() {
+        let mut world = World::default();
+        floor(&mut world);
+        let pusher = platform(
+            &mut world,
+            Vec3::new(-1.0, 1.5, 0.0),
+            Vec3::new(0.5, 2.0, 2.0),
+            Vec3::new(2.0, 0.0, 0.0),
+        );
+        // Its face at x 2.
+        wall(
+            &mut world,
+            Vec3::new(2.5, 1.5, 0.0),
+            Vec3::new(1.0, 2.0, 4.0),
+            Quat::IDENTITY,
+        );
+        let pushed = character(&mut world, Vec3::new(0.0, ON_FLOOR, 0.0));
+        // The pusher reaches it in some 8 ticks, and has pushed it the 1.5 to the wall in 56.
+        step(&mut world, 24);
+        assert!(
+            !controller(&world, pushed).crushed,
+            "pushed clear of the wall"
+        );
+        step(&mut world, 48);
+        assert!(controller(&world, pushed).crushed, "pressed into the wall");
+        let at = transform(&world, pushed).translation;
+        assert!(at.is_finite() && at.x < 2.0, "not through the wall: {at}");
+        set_platform_velocity(&mut world, pusher, Vec3::ZERO);
+        step(&mut world, 1);
+        assert!(!controller(&world, pushed).crushed, "the pusher stopped");
     }
 
     /// An entity with a controller and a `RigidBody3D`, or without a `CapsuleCollider3D`, isn't a

@@ -736,10 +736,10 @@ pub(super) fn step(world: &mut World, spare: &mut SpareNames) {
         let mut machine = mem::take(machine.expect("listed with one"));
         let AnimationPlayer(plays) = world.get_mut::<AnimationPlayer>(root).expect("given one");
         let mut plays = mem::take(plays);
-        let (most, longest) = machine.clips();
-        spare.need(2 * most, longest);
         let warnings = &mut Warnings { world, id };
         machine.step((&clips, &mut plays), dt, spare, warnings);
+        let (most, longest) = machine.clips();
+        spare.need(most, longest, plays.len());
         world.get_mut::<AnimationPlayer>(root).expect("given one").0 = plays;
         *world
             .get_mut::<AnimationStates>(root)

@@ -989,6 +989,60 @@ fn end_word(word: &mut Vec<u8>, targets_done: bool, files: &mut Vec<PathBuf>) ->
     Some(())
 }
 
+/// The files slangc's diagnostics in `message` name, each once, in order: each file a diagnostic
+/// is in, and each include it couldn't find.
+///
+/// A failed compile writes no depfile, so a file watcher watches these instead.
+///
+/// - A location is ` --> path:line:column`, or in older slangc releases `path(line): error`
+///   (or another severity).
+/// - A missing include, `failed to find include file 'name'`, is from the directory of the file
+///   naming it. slangc gives that file's location first.
+/// - A path is as slangc found it: relative to the current directory if the shader's was.
+pub fn files_slangc_named(message: &str) -> Vec<PathBuf> {
+    const MISSING: &str = "failed to find include file '";
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut at: Option<PathBuf> = None;
+    for line in message.lines() {
+        if let Some(file) = location(line) {
+            if !files.contains(&file) {
+                files.push(file.clone());
+            }
+            at = Some(file);
+        }
+        let Some((_, rest)) = line.split_once(MISSING) else {
+            continue;
+        };
+        let Some((name, _)) = rest.split_once('\'') else {
+            continue;
+        };
+        let dir = at
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new(""));
+        let file = dir.join(name);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    files
+}
+
+/// The file a line of slangc's diagnostics locates, if it locates one.
+fn location(line: &str) -> Option<PathBuf> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if let Some(rest) = line.trim_start().strip_prefix("--> ") {
+        let (rest, column) = rest.trim_end().rsplit_once(':')?;
+        let (path, line) = rest.rsplit_once(':')?;
+        return (digits(line) && digits(column) && !path.is_empty()).then(|| PathBuf::from(path));
+    }
+    let (before, rest) = line.split_once("): ")?;
+    let (path, line) = before.rsplit_once('(')?;
+    let severity = ["error", "warning", "note", "fatal"];
+    let diagnostic = severity.iter().any(|severity| rest.starts_with(severity));
+    (diagnostic && digits(line) && !path.is_empty()).then(|| PathBuf::from(path))
+}
+
 /// `bytes` as a path: any bytes on Unix, UTF-8 elsewhere, because slangc writes names on Windows as
 /// UTF-8.
 #[cfg(unix)]
@@ -1457,6 +1511,35 @@ mod tests {
         let flat = fixture("flat_color.slang");
         (shaders.add::<[f32; 3], [f32; 4]>("flat", &flat, Blend::Opaque)).expect("a shader");
         shaders.replace(compiled);
+    }
+
+    /// Both of slangc's forms of location name their files, and a missing include is from the
+    /// directory of the file naming it.
+    #[test]
+    fn diagnostics_name_the_files_they_are_in_and_the_includes_missing() {
+        let broken = "shader \"own\" at shaders/own.slang doesn't compile (exit status: 1):\n\
+                      error[E30015]: undefined identifier\n --> shaders/lib/new.slang:1:21\n  |\n\
+                      1 | float4 f() { return oops; }\n  |                     ^^^^ undefined \
+                      identifier 'oops'.\n--'\n\
+                      error[E15300]: include file not found\n --> shaders/lib/new.slang:2:10\n  \
+                      |\n2 | #include \"deep/gone.slang\"\n  |          ^^^^ failed to find \
+                      include file 'deep/gone.slang'\n--'";
+        assert_eq!(
+            files_slangc_named(broken),
+            ["shaders/lib/new.slang", "shaders/lib/deep/gone.slang"].map(PathBuf::from)
+        );
+        let older = "C:/game/own.slang(1): error 15300: failed to find include file 'lib/x.slang'\n\
+                     C:/game/lib/y.slang(3): error 30015: undefined identifier 'oops'.";
+        assert_eq!(
+            files_slangc_named(older),
+            [
+                "C:/game/own.slang",
+                "C:/game/lib/x.slang",
+                "C:/game/lib/y.slang"
+            ]
+            .map(PathBuf::from)
+        );
+        assert!(files_slangc_named("can't run slangc (exit status: 1)").is_empty());
     }
 
     #[test]

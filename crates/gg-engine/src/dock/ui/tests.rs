@@ -506,6 +506,32 @@ fn the_central_area_is_the_games_and_the_panels_are_eguis() {
     }
 }
 
+/// A press in a game's central area within egui's interact radius of a splitter is egui's, though
+/// egui-winit doesn't keep it: egui's hit test gives the splitter the press. Farther in, it's the
+/// game's.
+#[test]
+fn a_press_beside_a_splitter_is_eguis() {
+    let mut run = Run::new();
+    let a = run.layout().find("A").unwrap();
+    assert!(run.dock.layout.dock(a, CENTRAL, Zone::Side(Side::Left)));
+    run.frames(2);
+    let edge = run.dock.arrangement.splitters[0].handle.max.x;
+    let central = run.dock.arrangement.central;
+    for (inside, egui) in [(3.0, true), (20.0, false)] {
+        // Below floating B.
+        let at = pos2(edge + inside, 580.0);
+        assert!(central.contains(at), "{at:?} in {central:?}");
+        run.move_to(at);
+        assert!(!run.ctx.egui_wants_pointer_input(), "not over an area");
+        assert_eq!(senses_press(&run.ctx, at), egui, "{inside} points in");
+    }
+    // egui's hit test agrees: the press drags the splitter.
+    let before = run.docked("A");
+    let at = pos2(edge + 3.0, 580.0);
+    run.drag(at, at + vec2(50.0, 0.0));
+    assert_eq!(run.docked("A").max.x, before.max.x + 50.0);
+}
+
 #[test]
 fn the_title_bar_takes_the_top_and_the_dock_arranges_below_it() {
     let mut run = Run::with_chrome(Chrome::Drawn);

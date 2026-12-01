@@ -14,9 +14,12 @@
 //!
 //! Tracy places a timeline against its CPU's clock by pairing a reading of the GPU's clock with its
 //! own. It pairs them as the timeline starts and again each second, so the timeline doesn't drift.
-//! Where the driver has `VK_KHR_calibrated_timestamps`, the reading is immediate. Otherwise the
-//! reading is taken once, by a timestamp the graphics queue writes. The submission's and the
-//! wait's latency put that reading behind.
+//! Where the driver has `VK_KHR_calibrated_timestamps` or `VK_EXT_calibrated_timestamps`, the
+//! reading is immediate. Otherwise it's a timestamp the graphics queue writes, waited for.
+//!
+//! - The wait's latency puts that reading behind, by its wake-up.
+//! - The wait also waits for the queue's work before it: once a second, a frame's begin waits for
+//!   the GPU to finish every frame in flight. Tracy shows that wait as `read the GPU's clock`.
 
 use std::slice;
 use std::time::{Duration, Instant};
@@ -112,16 +115,28 @@ impl Timer {
     /// Reads the timestamps slot `slot`'s last frame wrote, once that frame has finished.
     ///
     /// Gives the timestamps to Tracy's timeline and takes the frame's span from them. Also gives
-    /// Tracy the GPU's clock again, if it's time and the driver reads the clock at once.
-    pub(crate) fn finished(&mut self, device: &Device, slot: usize) -> Result<()> {
+    /// Tracy the GPU's clock again, once a second. `clock` holds the clock as a frame's begin
+    /// first read it, so the begin's timers share one reading.
+    pub(crate) fn finished(
+        &mut self,
+        device: &Device,
+        slot: usize,
+        clock: &mut Option<u64>,
+    ) -> Result<()> {
         let written = std::mem::take(&mut self.written[slot]);
         let Some(mask) = self.mask else {
             return Ok(());
         };
         if let Some((timeline, synced)) = &mut self.timeline
             && synced.elapsed() >= SYNC_EVERY
-            && let Some(now) = device.read_clock()
         {
+            let now = match *clock {
+                Some(now) => now,
+                None => *clock.insert(match device.read_clock() {
+                    Some(now) => now,
+                    None => read_clock(device)?,
+                }),
+            };
             timeline.sync((now & mask) as i64);
             *synced = Instant::now();
         }
@@ -316,8 +331,9 @@ fn id(slot: usize, query: u32) -> u16 {
 }
 
 /// Reads the GPU's clock once the graphics queue has run a timestamp's write. It waits for that
-/// write.
+/// write, and so for the queue's work before it.
 fn read_clock(device: &Device) -> Result<u64> {
+    let _zone = gg_core::zone!("read the GPU's clock");
     let info = vk::QueryPoolCreateInfo::default()
         .query_type(vk::QueryType::TIMESTAMP)
         .query_count(1);

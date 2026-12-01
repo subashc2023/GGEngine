@@ -1896,6 +1896,8 @@ struct Sources {
     lock: PathBuf,
     /// The directory cargo builds into. Builds write its files rather than read them.
     target: PathBuf,
+    /// The name and directory of each package with a build script, as [`Package`]'s.
+    scripts: Vec<(String, PathBuf)>,
 }
 
 impl Sources {
@@ -1922,6 +1924,7 @@ impl Sources {
             files,
             lock,
             target: package.target.clone(),
+            scripts: package.scripts.clone(),
         }
     }
 
@@ -1994,7 +1997,8 @@ impl Sources {
 ///
 /// Left out are what builds wrote, under the target directory, and the `src` directories the
 /// game's build script watches whole for its source digest (`gg_api::build`). That digest only
-/// names the build.
+/// names the build. A `src` a build script also watches by its own line stays, because the script
+/// may generate code from files there ([`watched_by_scripts`]).
 #[derive(Clone, Debug, PartialEq)]
 struct Inputs {
     /// The dep-info file.
@@ -2009,19 +2013,86 @@ impl Inputs {
     fn read(exe: &Path, sources: &Sources) -> Option<Self> {
         let from = exe.with_extension("d");
         let paths = dep_info(&fs::read_to_string(&from).ok()?)?;
+        let build = from
+            .parent()
+            .map(|dir| dir.join("build"))
+            .unwrap_or_default();
+        let own = watched_by_scripts(&build, &sources.scripts);
         let (mut files, mut dirs) = (Vec::new(), Vec::new());
         for path in paths {
             if path.starts_with(&sources.target) {
                 continue;
             }
+            let digests = path.ends_with("src") && path.with_file_name("Cargo.toml").is_file();
             if !path.is_dir() {
                 files.push(path);
-            } else if !(path.ends_with("src") && path.with_file_name("Cargo.toml").is_file()) {
+            } else if !digests || own.contains(&path) {
                 dirs.push(path);
             }
         }
         Some(Self { from, files, dirs })
     }
+}
+
+/// The paths that build scripts' own `rerun-if-changed` lines name, except the source digest's.
+///
+/// Each script's lines are read from its newest run's `output`, in `build/<name>-<hash>`, where
+/// `scripts` gives each package's name and directory. A relative path is from that directory.
+///
+/// A script that sets `GG_SOURCE` ran the digest (`gg_api::build::emit`), which names each `src`
+/// once. So one line for each `src` there is the digest's, and any more are the script's own.
+/// Files that can't be read name nothing.
+fn watched_by_scripts(build: &Path, scripts: &[(String, PathBuf)]) -> BTreeSet<PathBuf> {
+    let mut newest: Vec<Option<(SystemTime, PathBuf)>> = vec![None; scripts.len()];
+    for entry in fs::read_dir(build).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let ran = |(package, _): &(String, PathBuf)| {
+            let hash = name.strip_prefix(package.as_str())?.strip_prefix('-')?;
+            let hex = hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit());
+            hex.then_some(())
+        };
+        let Some(index) = scripts.iter().position(|script| ran(script).is_some()) else {
+            continue;
+        };
+        let output = entry.path().join("output");
+        let Ok(modified) = fs::metadata(&output).and_then(|metadata| metadata.modified()) else {
+            continue;
+        };
+        if newest[index].as_ref().is_none_or(|(at, _)| modified > *at) {
+            newest[index] = Some((modified, output));
+        }
+    }
+    let mut own = BTreeSet::new();
+    for ((_, dir), newest) in scripts.iter().zip(newest) {
+        let Some(text) = newest.and_then(|(_, output)| fs::read_to_string(output).ok()) else {
+            continue;
+        };
+        let mut watched = Vec::new();
+        let mut digest = false;
+        for line in text.lines() {
+            let Some(line) = (line.strip_prefix("cargo::")).or_else(|| line.strip_prefix("cargo:"))
+            else {
+                continue;
+            };
+            if let Some(path) = line.strip_prefix("rerun-if-changed=") {
+                watched.push(dir.join(path));
+            }
+            digest |= line.starts_with("rustc-env=GG_SOURCE=");
+        }
+        if digest {
+            let digests: BTreeSet<PathBuf> = (watched.iter())
+                .filter(|path| path.ends_with("src"))
+                .cloned()
+                .collect();
+            for src in digests {
+                let first = watched.iter().position(|path| *path == src);
+                watched.remove(first.expect("watched"));
+            }
+        }
+        own.extend(watched);
+    }
+    own
 }
 
 /// The paths a dep-info file's first rule depends on.
@@ -2345,6 +2416,7 @@ mod tests {
             files: files.iter().map(|file| root.join(file)).collect(),
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let mut baseline = Baseline::new(&sources);
         let exe = root.join("target/debug/game");
@@ -2422,6 +2494,112 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A `src` that a build script watches by its own line is watched whole, as the script may
+    /// generate code from any file there. The digest's line for each `src` isn't the script's own,
+    /// and only each script's newest run counts.
+    #[test]
+    fn a_src_a_build_script_watches_itself_is_watched_whole() {
+        let root = std::env::temp_dir().join(format!("gg-scripts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+            fs::write(path, text).expect("written");
+        };
+        let (game, engine) = (root.join("game"), root.join("engine"));
+        let digest = |own: &str| {
+            let mut lines = String::new();
+            for dir in [&game, &engine] {
+                let src = dir.join("src");
+                lines += &format!("cargo::rerun-if-changed={}\n", src.display());
+            }
+            lines + own + "cargo::rustc-env=GG_SOURCE=0123456789abcdef\n"
+        };
+        let (older, newest) = (
+            "target/debug/build/game-00000000000000aa/output",
+            "target/debug/build/game-00000000000000cc/output",
+        );
+        for (path, text) in [
+            ("Cargo.toml", "[workspace]"),
+            ("Cargo.lock", "version = 4"),
+            ("game/Cargo.toml", "[package]"),
+            ("game/src/main.rs", "fn main() {}\n"),
+            ("game/src/levels.ron", "[]"),
+            ("engine/Cargo.toml", "[package]"),
+            ("engine/src/lib.rs", "pub fn tick() {}\n"),
+            ("engine/src/notes.txt", "notes"),
+            ("target/debug/game", "built"),
+            // An older run of the game's script, and the engine's, which watches no `src`.
+            (older, &digest("")),
+            (
+                "target/debug/build/engine-00000000000000bb/output",
+                "cargo:rerun-if-changed=build.rs\n",
+            ),
+            (newest, &digest("cargo::rerun-if-changed=src\n")),
+        ] {
+            write(path, text);
+        }
+        let file = fs::File::options().write(true).open(root.join(older));
+        let before = SystemTime::now() - Duration::from_secs(60);
+        (file.expect("there").set_modified(before)).expect("set");
+        let scripts = vec![
+            ("engine".to_owned(), engine.clone()),
+            ("game".to_owned(), game.clone()),
+        ];
+        let build = root.join("target/debug/build");
+        let own = watched_by_scripts(&build, &scripts);
+        assert_eq!(own, [engine.join("build.rs"), game.join("src")].into());
+        // The older run alone: the digest's lines only.
+        fs::remove_file(root.join(newest)).expect("removed");
+        let own = watched_by_scripts(&build, &scripts);
+        assert_eq!(own, [engine.join("build.rs")].into());
+        write(newest, &digest("cargo::rerun-if-changed=src\n"));
+
+        let files = ["Cargo.toml", "Cargo.lock", "game/Cargo.toml"];
+        let sources = Sources {
+            modules: game.join("src"),
+            game: game.clone(),
+            tests: game.join("tests"),
+            dirs: vec![engine.clone()],
+            files: files.iter().map(|file| root.join(file)).collect(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts,
+        };
+        let mut baseline = Baseline::new(&sources);
+        let exe = root.join("target/debug/game");
+        let listed = [
+            "engine/src",
+            "engine/src/lib.rs",
+            "game/src",
+            "game/src/main.rs",
+        ];
+        let listed: Vec<PathBuf> = listed.iter().map(|path| root.join(path)).collect();
+        fs::write(exe.with_extension("d"), rule(&exe, &listed)).expect("written");
+        baseline.narrow(&sources, &exe);
+        let inputs = baseline.inputs.clone().expect("inputs");
+        assert_eq!(
+            inputs.dirs,
+            [game.join("src")],
+            "the engine's is the digest's"
+        );
+        let now = || {
+            diff(
+                &sources,
+                &baseline,
+                &sources.scan(Some(&inputs)),
+                &Ran::new(),
+            )
+        };
+        assert!(matches!(now(), Diff::Bodies(..)));
+        write("engine/src/notes.txt", "more notes");
+        assert!(matches!(now(), Diff::Bodies(..)), "not watched");
+        write("game/src/levels.ron", "[(name: \"one\")]");
+        let levels = game.join("src/levels.ron");
+        assert!(matches!(now(), Diff::Rebuild(at, _) if at == levels));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn edits_inside_function_bodies_of_the_games_modules_patch_and_other_changes_rebuild() {
         let root = std::env::temp_dir().join(format!("gg-sources-{}", std::process::id()));
@@ -2453,6 +2631,7 @@ mod tests {
             files: files.iter().map(|file| root.join(file)).collect(),
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let baseline = Baseline::new(&sources);
         let (main, lib) = (
@@ -2634,6 +2813,7 @@ mod tests {
             files: vec![root.join("Cargo.toml"), root.join("Cargo.lock")],
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let baseline = Baseline::new(&sources);
         let main = root.join("game/src/main.rs");
@@ -2736,6 +2916,7 @@ mod tests {
             files: files.iter().map(|file| root.join(file)).collect(),
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let baseline = Baseline::new(&sources);
         let path = root.join("game/src/consts.rs");
@@ -2800,6 +2981,7 @@ mod tests {
             files: files.iter().map(|file| root.join(file)).collect(),
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let baseline = Baseline::new(&sources);
         let now = || diff(&sources, &baseline, &sources.scan(None), &Ran::new());
@@ -2852,6 +3034,7 @@ mod tests {
             files: Vec::new(),
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let start = Instant::now();
         let mut watcher = Watcher {
@@ -2934,6 +3117,7 @@ mod tests {
             files: vec![manifest.clone()],
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let keys = |stamps: Stamps| stamps.into_keys().collect::<Vec<_>>();
         assert_eq!(keys(sources.scan_modules()), std::slice::from_ref(&main));
@@ -2993,6 +3177,7 @@ mod tests {
             files: Vec::new(),
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let mut patches = cargo_patches(&root, sources);
         patches.processes = vec![7, 8];
@@ -3087,6 +3272,7 @@ mod tests {
             files: Vec::new(),
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let mut patches = cargo_patches(&root, sources);
         let ago = Duration::from_millis(2500);
@@ -3139,6 +3325,7 @@ mod tests {
             files: Vec::new(),
             lock: root.join("Cargo.lock"),
             target: root.join("target"),
+            scripts: Vec::new(),
         };
         let mut patches = cargo_patches(&root, sources);
         let session = Session {

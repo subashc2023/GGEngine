@@ -447,6 +447,9 @@ port the OS picks. Clients can:
   - The memory's header carries the client's scale, which an embedded run sizes its points by. It
     also carries the game's count of its asset database's changes. The editor lists the assets only
     once the count moves, because a listing reads the whole database on the game's main thread.
+  - Each frame in the memory says whether the game was paused or stopped as it handed the frame
+    off, and in which of its frames. The editor's title bar follows another client's `play`, `stop`
+    and `pause` by it within a frame. Of a frame and an answer, it takes the later.
   - The editor takes one frame per display refresh by default (`App::embeds_game`). The editor's
     game limit sets the cap.
   - Clients share one viewport, part by part. The last setter of each part wins. The parts are:
@@ -522,7 +525,8 @@ lines.
   - A model holds its images cooked, so the package leaves out an image that only models name.
     - Text that names the image keeps it as a texture: a scene, prefab, UI or script, by its ID or
       path.
-    - So does the manifest's `textures`, because the cooker can't see what code loads.
+    - So does the manifest's `textures`, because the cooker can't see what code or mods load.
+      Mods are the player's, so the package holds none of their text.
     - A shipped run that loads a left-out image fails as for any missing file. The cooker lists
       what it left out (`cook.model_images`).
   - A run finds its files by exact path, so a package runs the same wherever it's copied.
@@ -815,10 +819,13 @@ A game can also host and join sessions from its own UI, so its players need no f
     save to both peers like any other save.
   - Why the host keeps nothing: a kept save would part the host's last applied text from the
     joiner's. The next save would then apply differently on each peer.
-- **A joiner starts from the host's world**, sent as a snapshot file's text. So a restarted peer
-  rejoins.
+- **A joiner starts from the host's world**, sent as a snapshot file's text compressed by zstd. So
+  a restarted peer rejoins.
   - A joiner that loses its host waits for it.
   - A host that loses its joiner plays on alone. The joiner's player stays in the world.
+  - A peer is lost once nothing comes from it for 10 s. Its link says it's there only while its
+    frames count on, or wait for the user, a script's stop or a load, as `ping` tells them from a
+    hang. So a peer whose main thread hangs is lost like one that stopped.
 - **Desyncs name their field.**
   - After each tick run on both peers' inputs, the peers compare the world's hash (`net.desync`).
   - Where the hashes part, the joiner names the first entity, component and field that differ, with
@@ -1105,7 +1112,8 @@ Physics is rapier's, in gg-engine's `physics` module.
   - Its state is its components' and the world's. So replays, snapshots and peers move it alike.
 - **Contacts and casts read rapier's state as the last step left it.** They are ordered by
   entities' IDs, so every platform, peer and replay has them alike. The tool API's `touching` is
-  the exception: it tests a body whose transform was set since where it is now. It only reads.
+  the exception: it tests a body whose transform or colliders were set since as its components
+  are now. It only reads.
 - **Speed is capped**, at `max_speed` on `Physics2D` and `Physics3D`: 400 units a second, rapier's
   default. The cap is part of the simulation, so snapshots hold it.
 - **Determinism.**
@@ -1183,6 +1191,8 @@ Three choices shape it:
     ([`bindless.rs`](crates/gg-gpu/src/bindless.rs)).
   - Shaders pick textures by index and read buffers through device addresses.
   - So a texture change is only a parameter change.
+  - A texture slot that no texture holds shows a stand-in of transparent black, from the start and
+    once a freed slot's frames finish. So a stale index samples black, not a destroyed view.
 - **A render graph.** No pass records a barrier itself.
   - Each frame declares its passes in order, and how each pass uses each image and buffer.
   - gg-gpu's `Graph` places every barrier and layout transition.
@@ -1258,7 +1268,7 @@ nothing.
 | Pass | What it does | Labels (images) | Code |
 |---|---|---|---|
 | Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths: BLASes, instances and the TLAS | `build BLAS`, `build TLAS` | `lib.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
-| Atmosphere | Its tables, every frame it shows | `atmosphere transmittance`, `… multiple scattering`, `… sky view`, `… aerial perspective` | `atmosphere.rs` |
+| Atmosphere | Its tables, each as what it's made from changes: the air, then the sun and the viewer's height, then the view's way | `atmosphere transmittance`, `… multiple scattering`, `… sky view`, `… aerial perspective` | `atmosphere.rs` |
 | Sky light | Finds an image sky's sun and reads it back. Only as the sky changes, prefilters it into diffuse and specular cubes; makes the split sum's table once | `sky sun`, `read sky sun`, `sky cube`, `sky levels`, `sky light`, `split sum` | `sky.rs` |
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
 | Particle births | Writes the frame's births into the particle pool | `particle pool growth`, `particles moved`, `particles` | `particles.rs` |
@@ -1304,6 +1314,14 @@ nothing.
   - These passes use only buffers, which every queue shares, so nothing changes queue family.
 - Readbacks (picks, the culling's counts, the exposure's meter) come back as the frame two frames
   later begins. So no frame waits for the GPU.
+- GPU waits wait 5 s at a time and warn `gpu.slow_wait` after each
+  ([`wait.rs`](crates/gg-gpu/src/wait.rs)).
+  - A wait for the GPU's work fails with `gpu.hang` past 60 s. Drivers without a watchdog, like
+    lavapipe, and missed signals hang so.
+  - The device is then hung: drops leak what the GPU may still use, the instance included.
+  - A wait for the display only warns, because a hidden window may hold its images for good.
+  - Waiting for queues to idle waits on a timeline each submission signals, because
+    `vkDeviceWaitIdle` has no timeout.
 - Every Vulkan object has a debug name and every pass a label.
   - Runs of draws are labeled with their shader's name.
   - Each queue writes a timestamp as a frame's first pass begins and as its last pass ends. These

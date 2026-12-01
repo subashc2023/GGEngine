@@ -5,6 +5,7 @@
 use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ use super::{Api, failure};
 use crate::api::ViewMode;
 use crate::grid::Plane;
 use crate::layer::Outlining;
+use crate::main_loop::Stepper;
 use crate::render_thread::{Extracted, Publish, Shot};
 use crate::{Context, Entity, EntityId, Event, Key, MouseButton, Pad, Scroll, bounds};
 
@@ -188,14 +190,16 @@ impl Api {
     /// - Answers picks whose answers came back into `cx`. It names each entity as `cx`'s world
     ///   does now.
     /// - Has the next frame handed off read its view back. `cx` hands the frame off, showing the
-    ///   world after `ticks` ticks. The frame reads back for captures of its kind (bare or not)
-    ///   asked since, and for those whose frame had nothing to render into or showed what was
-    ///   still on its way. Unless bare, the frame is published to the memory a `view` asked for.
-    ///   An unpublished frame since then warns once.
+    ///   world after `stepper`'s ticks. The frame reads back for captures of its kind (bare or
+    ///   not) asked since, and for those whose frame had nothing to render into or showed what was
+    ///   still on its way. Unless bare, the frame is published to the memory a `view` asked for,
+    ///   with how `stepper` runs after this frame's requests. An unpublished frame since then
+    ///   warns once.
     /// - Likewise answers `images` riding with handed-off frames with the images `frame` listed,
     ///   if `frame` rendered. Has the next frame list images for those asked since or still
     ///   riding.
-    pub(crate) fn frame_back(&mut self, frame: &mut Extracted, cx: &Context, ticks: u64) {
+    pub(crate) fn frame_back(&mut self, frame: &mut Extracted, cx: &Context, stepper: &Stepper) {
+        let ticks = stepper.ticks;
         if let Some(viewing) = self.viewing.take() {
             frame.publish = viewing.map(|writer| Publish {
                 writer,
@@ -207,9 +211,15 @@ impl Api {
         }
         if let Some(publish) = &mut frame.publish {
             // The client grabs its own cursor for the game, and shows its frame times. It lists
-            // the assets again as their database changes.
+            // the assets again as their database changes. It shows how the game runs, as of this
+            // frame's requests, without asking.
             publish.writer.set_cursor_grabbed(cx.cursor_grabbed());
             publish.writer.set_asset_changes(cx.asset_changes());
+            publish.writer.set_run(gg_api::view::Run {
+                frame: self.shared.frames.load(Ordering::Relaxed),
+                paused: stepper.paused(),
+                stopped: stepper.stopped(),
+            });
             if let Some(times) = cx.perf.times() {
                 publish.writer.time(times);
             }

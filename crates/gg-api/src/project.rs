@@ -50,12 +50,14 @@ pub struct Project {
     /// bundle. `None`, left out of the manifest, for no icon. The game's package doesn't hold it.
     #[serde(default)]
     pub icon: Option<String>,
-    /// Images that the game's code loads as textures by path, as files or folders by their paths
-    /// from `assets`, such as `models/sponza`.
+    /// Images that the game's code or its mods load as textures, as files or folders by their
+    /// paths from `assets`, such as `models/sponza`.
     ///
     /// The cooker keeps each in the package as a texture. Without this, it leaves out an image that
-    /// a model names and no scene, prefab, UI or script names: the cooked model holds that image.
-    /// Empty, left out of the manifest, by default.
+    /// a model names and no scene, prefab, UI or script of the package names: the cooked model
+    /// holds that image. The cooker reads no mod, because mods are the player's. So a game lists
+    /// here its models' images that its mods may name. Empty, left out of the manifest, by
+    /// default.
     #[serde(default)]
     pub textures: Vec<String>,
 }

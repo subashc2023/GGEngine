@@ -275,7 +275,8 @@ impl Texture {
         let image = match Image::new(device, width, height, format, mipmapped, name) {
             Ok(image) => image,
             Err(error) => {
-                bindless.remove(index);
+                // SAFETY: the slot was free when it was reserved, and nothing wrote it since.
+                unsafe { bindless.remove(device.raw(), index) };
                 return Err(error);
             }
         };

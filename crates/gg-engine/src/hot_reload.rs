@@ -13,7 +13,8 @@
 //! A change warns if it doesn't compile, decode, read or bake, or if a shader's change breaks the
 //! contract `Shaders::add` describes. The asset then keeps drawing or playing as it did. Until a
 //! change reads, a change to any file beside the asset's files rereads it too. A failed compile
-//! lists no files it read, so an include it couldn't find would otherwise be missed.
+//! lists no files it read, so an include it couldn't find would otherwise be missed. So does a
+//! change to a file slangc's errors name, such as a broken include in a subfolder.
 //!
 //! The thread follows a texture, model, font, prefab or UI whose file is renamed or moved,
 //! according to the asset database. The main thread tells the thread. A sound or music has no
@@ -32,7 +33,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gg_api::asset::AssetId;
 use gg_core::{Error, Result};
-use gg_renderer::{Compiled, ShaderSource, Shaders, Texture};
+use gg_renderer::{Compiled, ShaderSource, Shaders, Texture, files_slangc_named};
 use kira::sound::static_sound::StaticSoundData;
 use tracing::{debug, warn};
 
@@ -655,6 +656,7 @@ fn take_all(messages: &Receiver<Message>, watched: &mut Vec<Option<(Source, File
 fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
     // Taken as the read begins, so a change while it fails rereads.
     let dirs = files.dirs(stamp);
+    let began = SystemTime::now();
     match source.read() {
         Ok((reloaded, listed)) => {
             files.succeeded(&listed, stamp);
@@ -663,6 +665,14 @@ fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
         }
         Err(error) => {
             let why = format!("{error:#}");
+            let mut dirs = dirs;
+            if let Source::Shader(_) = source {
+                let named = files_slangc_named(&why);
+                dirs.extend(named.into_iter().map(|file| {
+                    let stamped = stamp_before(&file, began, stamp);
+                    (file, stamped)
+                }));
+            }
             let news = files.failed(dirs, &why);
             let (code, path) = (error.code(), source.path().display());
             match source {
@@ -723,6 +733,16 @@ fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
 /// A file's change time and length. `None` while unreadable, as while an editor replaces it.
 type Stamp = Option<(SystemTime, u64)>;
 
+/// The stamp of `path` through `stamp`, as a read that began at `began` found it.
+///
+/// `None` if it changed within [`MARGIN`] of `began` or since, because the read may have found it
+/// as it was before. So a change written during the read rereads once it holds.
+fn stamp_before(path: &Path, began: SystemTime, stamp: impl Fn(&Path) -> Stamp) -> Stamp {
+    let stamped = stamp(path)?;
+    let old = (began.duration_since(stamped.0)).is_ok_and(|age| age > MARGIN);
+    old.then_some(stamped)
+}
+
 /// The stamp of `path`.
 ///
 /// A directory's stamp is its latest entry's time and a digest of the entries' names and stamps.
@@ -766,10 +786,12 @@ struct Files {
     /// Its own first, then the rest its load or last successful read listed (a shader's includes,
     /// a model's buffers and images).
     files: Vec<(PathBuf, Stamp)>,
-    /// While its last read failed: those files' directories, with their stamps as the read began.
+    /// While its last read failed: those files' directories, with their stamps as the read began,
+    /// then the files a failed compile's errors named ([`stamp_before`]).
     ///
     /// A failed read lists no files, so a change to any file there rereads the asset. Such a file
-    /// may be an include it couldn't find, or found broken.
+    /// may be an include it couldn't find, or found broken. A directory's stamp misses an edit in
+    /// its subfolders, so a broken include there is watched by the name slangc gave.
     dirs: Vec<(PathBuf, Stamp)>,
     /// Why its last read failed, and its files' stamps as it began. Failing alike isn't news.
     failure: Option<(String, Vec<Stamp>)>,
@@ -1290,8 +1312,20 @@ mod tests {
         let fixed = came_back("it compiles with its include fixed");
         assert_eq!(names(&fixed), ["shader.slang", "fix.slang"]);
 
+        // A broken include in a subfolder, fixed in place after the compile failed. The folder's
+        // stamp doesn't show the fix, so the include is watched by the name slangc gave.
+        let deep = dir.join("lib/deep.slang");
+        fs::create_dir_all(dir.join("lib")).expect("a subfolder");
+        written_long_ago(&deep, "static const float DEEP = ;\n");
+        fs::write(&path, format!("#include \"lib/deep.slang\"\n{text}")).expect("an edit");
+        failed("it doesn't compile with its include in a subfolder broken");
+        fs::write(&deep, "static const float DEEP = 1.0;\n").expect("the fix");
+        let deep = came_back("it compiles with its include in a subfolder fixed");
+        assert_eq!(names(&deep), ["shader.slang", "deep.slang"]);
+
         shaders.replace(extra);
         shaders.replace(fixed);
+        shaders.replace(deep);
         drop(messages);
         thread.join().expect("the thread ends as its side drops");
     }

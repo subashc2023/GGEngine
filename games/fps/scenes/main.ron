@@ -449,6 +449,7 @@
                 step_height: 0.3,
                 snap: 0.2,
                 grounded: false,
+                crushed: false,
             ),
             Name: ("Player"),
             Player: (

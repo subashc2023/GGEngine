@@ -25,6 +25,7 @@ impl Clone for World {
             serial: _,
             version,
             change_tick,
+            ticks_begun,
             tables,
             by_signature,
             components,
@@ -47,6 +48,7 @@ impl Clone for World {
             serial: next_serial(),
             version: *version,
             change_tick: *change_tick,
+            ticks_begun: *ticks_begun,
             tables: tables.clone(),
             by_signature: by_signature.clone(),
             components: components.clone(),
@@ -75,6 +77,7 @@ impl Clone for World {
             serial: _,
             version,
             change_tick,
+            ticks_begun,
             tables,
             by_signature,
             components,
@@ -112,6 +115,8 @@ impl Clone for World {
         self.version = *version;
         // The change tick only grows, so the world never marks again a tick that drawing saw.
         self.change_tick = self.change_tick.max(*change_tick);
+        // Likewise, so no append joins an edit from before the ticks a rewind runs again.
+        self.ticks_begun = self.ticks_begun.max(*ticks_begun);
         self.resources.clone_from(resources);
         self.assets.clone_from(assets);
         self.serial = next_serial();

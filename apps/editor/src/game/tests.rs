@@ -84,11 +84,17 @@ fn serving() -> (Game, Ends) {
 
 /// The game's answer to a `status`, `play`, `stop`, `pause`, `resume` or `step`.
 fn status(stopped: bool, paused: bool) -> Result<Value, Failure> {
+    status_in(1, stopped, paused)
+}
+
+/// The game's answer to a `status`, `play`, `stop`, `pause`, `resume` or `step` in its frame
+/// `frames`.
+fn status_in(frames: u64, stopped: bool, paused: bool) -> Result<Value, Failure> {
     let status = Status {
         ticks: 0,
         paused,
         stopped,
-        frames: 1,
+        frames,
         entities: 0,
         view: None,
         scene: None,
@@ -464,6 +470,72 @@ fn another_clients_play_and_stop_reach_the_view() {
         ..ViewportSettings::default()
     };
     assert_eq!(settings, expected);
+}
+
+/// Each frame of the view says how the game runs, so another client's stop or pause shows at
+/// the next frame, before any status.
+///
+/// Of an answer and a frame, the editor takes the later: a frame comes after the answers given in
+/// its game's frame. A frame handed off before the answer to the editor's Play doesn't stop the
+/// game again. A status answered before a frame doesn't undo the frame's pause.
+#[test]
+fn each_frame_says_how_the_game_runs() {
+    let (mut game, ends) = serving();
+    let reader = Reader::create(4, 4).expect("memory");
+    let mut writer = Writer::open(reader.name()).expect("opened");
+    game.reader = Some(reader);
+    let mut frame = |frame, stopped, paused| {
+        let run = gg_api::view::Run {
+            frame,
+            paused,
+            stopped,
+        };
+        writer.set_run(run);
+        let seen = gg_api::Viewpoint {
+            position: [0.0, 0.0, 5.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            projection: gg_api::Projection::Orthographic {
+                height: 4.0,
+                near: -40.0,
+                far: 40.0,
+            },
+        };
+        let published = writer.publish([4, 4], 0, SystemTime::now(), seen, 0, |_| {});
+        published.expect("published");
+    };
+    let mut cx = Context::seeded(1);
+    game.update(&mut cx, Duration::ZERO);
+    assert_eq!(game.label(), "Playing");
+    // Another client's `stop`, in the game's frame 5.
+    frame(5, true, false);
+    game.update(&mut cx, Duration::ZERO);
+    assert_eq!(game.mode(), Mode::Edit);
+    assert_eq!(game.label(), "Stopped");
+    assert!(!game.view.toolbar.world_camera(), "the editor's camera");
+    // The editor's Play, answered in frame 7. Frame 6 went before it.
+    game.run(Mode::Play);
+    ends.answer
+        .send(("play".to_owned(), status_in(7, false, false)))
+        .expect("sent");
+    game.update(&mut cx, Duration::ZERO);
+    assert_eq!(game.label(), "Playing");
+    frame(6, true, false);
+    game.update(&mut cx, Duration::ZERO);
+    assert_eq!(game.label(), "Playing", "a frame before the answer");
+    // Another client's `pause`, in frame 7 after the editor's Play.
+    frame(7, false, true);
+    game.update(&mut cx, Duration::ZERO);
+    assert_eq!(game.label(), "Playing, paused");
+    ends.answer
+        .send(("status".to_owned(), status_in(7, false, false)))
+        .expect("sent");
+    game.update(&mut cx, Duration::ZERO);
+    assert_eq!(game.label(), "Playing, paused", "a status before the frame");
+    ends.answer
+        .send(("status".to_owned(), status_in(8, false, false)))
+        .expect("sent");
+    game.update(&mut cx, Duration::ZERO);
+    assert_eq!(game.label(), "Playing", "a status after it");
 }
 
 /// A stop the game answers drops the unsent input meant for the game.

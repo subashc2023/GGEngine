@@ -12,20 +12,22 @@
 //! and another writes, so a slow link never holds the main thread:
 //!
 //! ```text
-//! hello\tgg-lockstep 9\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
+//! hello\tgg-lockstep 10\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
 //!                                                    the joiner, as it connects: its app, engine,
 //!                                                      build, layers, and the port its packets
-//!                                                      come from; `gg-rollback 9` if rollback
+//!                                                      come from; `gg-rollback 10` if rollback
 //! refused <why>                                      the host, refusing it, before it closes
 //! k                                                  either, after a second with nothing else to
-//!                                                      write
+//!                                                      write, while its frames count on or are
+//!                                                      held ([`link`]'s `KEEP`)
 //! at 203.0.113.7:40312 192.168.1.5:50123             either, on a relay link: where its packets'
 //!                                                      socket is as the relay saw it and as
 //!                                                      bound; the other probes ([`path`])
-//! world 1234 1238 2 50124                            the host's world at tick 1234, the first
-//! gg-snapshot 2                                        tick it needs the joiner's inputs for, its
-//! ...                                                  code 2 patches on, and its packets' port,
-//! end                                                  as a snapshot file's text to `end`
+//! world 1234 1238 2 50124 159034                     the host's world at tick 1234, the first
+//! KLUv/WBGbB0...                                       tick it needs the joiner's inputs for, its
+//! ...                                                  code 2 patches on, its packets' port, and
+//! end                                                  the bytes of its snapshot file's text; the
+//!                                                      text packed ([`pack_world`]), to `end`
 //! joined 1234                                        the joiner, once it has restored it
 //! c 1238 0 Variant("Move", [...])                    a command for tick 1238, of layer 0
 //! e 1238 Variant("Apply", [...])                     an edit before tick 1238, or a script's
@@ -73,6 +75,7 @@
 //!
 //! - a line or packet naming a tick no run reaches, [`TICKS`] or past;
 //! - the other's inputs for a tick [`AHEAD`] or more past the first it hasn't had whole;
+//! - the other's inputs held for ticks not yet run past [`MAX_HELD`] bytes (`net.flooded`);
 //! - a link nothing has come by for [`LOST`];
 //! - a host-taken link whose hello hasn't come within [`HELLO`].
 //!
@@ -247,6 +250,14 @@ const MAX_WORLD: usize = 1 << 30;
 /// counted on from one can't overflow.
 const TICKS: u64 = 1 << 47;
 
+/// The most bytes of the other end's inputs a peer holds for ticks it hasn't run.
+///
+/// Past it, the peer warns `net.flooded` and drops the other end. It bounds what a peer with the
+/// code makes the other hold, with [`AHEAD`]. It fits a scene file's save, one line of up to
+/// [`MAX_LINE`], with room for the ticks around it. A server holds less of each client's
+/// ([`MAX_CLIENT_HELD`](server::MAX_CLIENT_HELD)), because clients send only commands.
+const MAX_HELD: usize = 2 * MAX_LINE;
+
 /// How far ahead the other end's inputs may be: a second's ticks.
 ///
 /// The bound counts from the first tick whose inputs a peer or server hasn't had whole. Past it,
@@ -262,8 +273,9 @@ const REFUSED: Duration = Duration::from_secs(5);
 
 /// How long a link may receive nothing, line or packet, before it's lost.
 ///
-/// Silence this long means the other end went without closing the link. It is also the longest a
-/// write may wait, such as on an end that stopped reading.
+/// Silence this long means the other end went without closing the link, or its main thread hung
+/// ([`link`]'s `KEEP`). It is also the longest a write may wait, such as on an end that stopped
+/// reading.
 const LOST: Duration = Duration::from_secs(10);
 
 /// How long a link accepted by a host or server waits for the other's hello before it's lost.
@@ -294,8 +306,9 @@ struct Inputs {
     edits: Vec<(Option<Ticket>, String)>,
     scenes: Vec<(Option<Ticket>, String)>,
     patches: Vec<usize>,
-    /// The other peer's: whether they've come whole.
+    /// The other peer's: whether they've come whole, and the bytes they hold ([`input_bytes`]).
     whole: bool,
+    bytes: usize,
     /// This peer's: whether they hold an edit or a patch, and whether they went on the stream.
     ///
     /// An edit comes from outside the layers, or from a layer whose commands edit. Edits and
@@ -1006,6 +1019,71 @@ fn write_inputs(out: &mut String, tick: u64, inputs: &Inputs) {
         writeln!(out, "p {number} {tick}").expect(written);
     }
     writeln!(out, "t {tick}").expect(written);
+}
+
+/// The bytes an input of `text` holds once taken: its text and its entry.
+///
+/// An entry counts too, so a flood of empty inputs counts against [`MAX_HELD`].
+fn input_bytes(text: &str) -> usize {
+    text.len() + size_of::<(usize, String)>()
+}
+
+/// The level zstd packs a joiner's or client's world at: its quick default, like states'.
+const PACKING: i32 = 3;
+
+/// The most characters of a packed world's line: 64 KiB, a multiple of four.
+const PACKED_LINE: usize = 1 << 16;
+
+/// Packs `text`, a world's snapshot file's text, for the stream.
+///
+/// The text is compressed by zstd, then written as padded base64 (RFC 4648) in lines of at most
+/// [`PACKED_LINE`] characters, each with its line break. Each line but the last holds a multiple of
+/// four characters, so the lines joined are base64 too. Base64 costs a third more than the bytes,
+/// and lets the stream stay lines of text.
+///
+/// Fails like zstd does.
+fn pack_world(text: &str) -> io::Result<String> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = zstd::bulk::compress(text.as_bytes(), PACKING)?;
+    let characters = bytes.len().div_ceil(3) * 4;
+    let mut packed = String::with_capacity(characters + characters / PACKED_LINE + 1);
+    let mut line = 0;
+    for chunk in bytes.chunks(3) {
+        let byte = |at: usize| chunk.get(at).copied().unwrap_or(0);
+        let bits = u32::from_be_bytes([0, byte(0), byte(1), byte(2)]);
+        for at in 0..4 {
+            if at <= chunk.len() {
+                let sextet = (bits >> (18 - 6 * at)) & 63;
+                packed.push(char::from(ALPHABET[sextet as usize]));
+            } else {
+                packed.push('=');
+            }
+        }
+        line += 4;
+        if line == PACKED_LINE {
+            packed.push('\n');
+            line = 0;
+        }
+    }
+    if line > 0 {
+        packed.push('\n');
+    }
+    Ok(packed)
+}
+
+/// The text of `packed`, the lines of a world [`pack_world`] packed, given the text's `size`.
+///
+/// The text takes no more memory than its bytes unpack to, like a state's
+/// ([`decompress`](client::decompress)).
+///
+/// Fails with `InvalidData` for lines that aren't base64, or text that isn't `size` bytes of
+/// UTF-8, and like zstd does.
+fn unpack_world(packed: &str, size: usize) -> io::Result<String> {
+    let invalid = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
+    let joined: String = packed.lines().collect();
+    let bytes = crate::gltf::base64(&joined).ok_or_else(|| invalid("its lines aren't base64"))?;
+    let text = client::decompress(&bytes, None, size)?;
+    String::from_utf8(text).map_err(|_| invalid("its text isn't UTF-8"))
 }
 
 #[cfg(test)]

@@ -206,18 +206,17 @@ pub(crate) fn read_named(text: &str, from: usize) -> Option<(Arc<str>, Arc<str>)
     }
 }
 
-/// Writes a patch's `library` the way a `patch` line holds it: a string.
-#[cfg(feature = "dev")]
-pub(crate) fn write_patch(out: &mut String, library: &str) {
+/// Writes `string` the way a `patch` line holds its library and a `refused` line its name.
+pub(crate) fn write_string(out: &mut String, string: &str) {
     out.push_str("String(");
-    quote(out, library);
+    quote(out, string);
     out.push(')');
 }
 
-/// Reads what [`write_patch`] wrote, `text` starting at column `from`.
-pub(crate) fn read_patch(text: &str, from: usize) -> Option<String> {
+/// Reads what [`write_string`] wrote, `text` starting at column `from`.
+pub(crate) fn read_string(text: &str, from: usize) -> Option<String> {
     match Text::parse(text, from).ok()? {
-        Text::String(library) => Some(library),
+        Text::String(string) => Some(string),
         _ => None,
     }
 }

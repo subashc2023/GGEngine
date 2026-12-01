@@ -152,7 +152,9 @@ pub(crate) struct Open {
     /// - Those a save left out as gone.
     /// - Those its file's saves took out of the text.
     ///
-    /// Each is listed once, in ID order. Gone ones are kept, for an undo.
+    /// Each is listed once, in ID order. Gone ones are kept while a log keeps their IDs, for an
+    /// undo. They go as the log lets the IDs go ([`forget_released`](Self::forget_released)), and
+    /// snapshots leave them out, because no log of a restored run brings them back.
     pub(crate) made: Vec<EntityId>,
     /// Whether an author's edit has applied since the scene was last saved, opened or made new, or
     /// since its file's save applied.
@@ -161,6 +163,34 @@ pub(crate) struct Open {
     /// to the saved scene leaves it set. Snapshots keep it, and so does the edited world a playing
     /// copy replaces.
     pub(crate) edited: bool,
+}
+
+impl Open {
+    /// The IDs in `made` of entities gone from `world` that a log keeps for an undo.
+    ///
+    /// [`forget_released`](Self::forget_released) takes them after the logs change. Empty, without
+    /// a look, while no log keeps an ID.
+    pub(crate) fn kept_gone(&self, world: &crate::World) -> Vec<EntityId> {
+        if !world.keeps_ids() {
+            return Vec::new();
+        }
+        let made = self.made.iter().copied();
+        made.filter(|&id| world.entity(id).is_none() && world.keeps_id(id))
+            .collect()
+    }
+
+    /// Drops from `made` each of `kept`, from [`kept_gone`](Self::kept_gone), that is gone for
+    /// good: no entity of `world` has it, and no log keeps it.
+    ///
+    /// Only those IDs go, because others gone may come back otherwise, like a cell's entities as
+    /// the cell comes in.
+    pub(crate) fn forget_released(&mut self, world: &crate::World, kept: &[EntityId]) {
+        let released = |id: &EntityId| world.entity(*id).is_none() && !world.keeps_id(*id);
+        if kept.iter().any(released) {
+            self.made
+                .retain(|id| !(kept.binary_search(id).is_ok() && released(id)));
+        }
+    }
 }
 
 /// The open scene for a snapshot written before open scenes existed.

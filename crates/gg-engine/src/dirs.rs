@@ -81,24 +81,32 @@ pub(crate) fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     write_whole(path, data)
 }
 
-/// Writes `data` to `path` whole or not at all.
+/// Writes `data` to `path` whole or not at all, except to a file with other hard links.
 ///
 /// A crash or power loss mid-write leaves the last file whole. It writes a file beside the one
 /// `path` names (through any link), flushes it and renames it over that one, keeping its
 /// permissions.
 ///
-/// It refuses a read-only file on every OS, like Windows' rename would. It replaces a file with
-/// other hard links instead of writing through it, so the other links keep what it held. It makes
-/// no directories, and removes what it wrote on failure.
+/// On Unix, a file with other hard links is written in place instead, so every link holds the new
+/// bytes. A crash mid-write can leave that file torn, in every link. On Windows, std can't read a
+/// link count, so such a file is replaced and its other links keep what it held.
+///
+/// It refuses a read-only file on every OS, like Windows' rename would. It makes no directories,
+/// and removes what it wrote on failure.
 pub(crate) fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
     // The file a link names, so the link stays a link. Also the file's permissions, which the
     // renamed file takes instead of the umask's.
     let (target, permissions) = match fs::canonicalize(path) {
         Ok(target) => {
-            let permissions = fs::metadata(&target)?.permissions();
+            let metadata = fs::metadata(&target)?;
+            let permissions = metadata.permissions();
             if permissions.readonly() {
                 let message = "it's read only";
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
+            }
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&metadata) > 1 && metadata.is_file() {
+                return write_in_place(&target, data);
             }
             (target, Some(permissions))
         }
@@ -111,6 +119,17 @@ pub(crate) fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// Writes `data` over the file at `path`, then cuts it to `data`'s length, and flushes it.
+///
+/// Its bytes past where a failed write stopped are what it held.
+#[cfg(unix)]
+fn write_in_place(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = File::options().write(true).open(path)?;
+    file.write_all(data)?;
+    file.set_len(data.len() as u64)?;
+    file.sync_all()
 }
 
 /// Like [`write()`], but only the user the process runs as can read the file.
@@ -481,6 +500,35 @@ pub(crate) mod tests {
         assert_eq!(fs::read(at("y.meta")).expect("kept"), b"y");
         let gone = respell(&at("z.meta"), &at("Z.meta")).expect_err("no such file");
         assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// A file with other hard links is written in place, so each link holds the new bytes. A file
+    /// with one link is replaced, so a crash mid-write would leave it whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_linked_file_is_written_through_every_link() {
+        use std::os::unix::fs::MetadataExt;
+        let scratch = Scratch::new("hard-linked");
+        fs::create_dir_all(&scratch.0).expect("a directory");
+        let [scene, linked, alone] = ["a.ron", "b.ron", "c.ron"].map(|name| scratch.0.join(name));
+        let inode = |path: &Path| fs::metadata(path).expect("there").ino();
+        fs::write(&scene, b"the scene as it was, at length").expect("written");
+        fs::hard_link(&scene, &linked).expect("linked");
+        let was = inode(&scene);
+        write_whole(&scene, b"shorter").expect("written");
+        assert_eq!(fs::read(&linked).expect("the other link"), b"shorter");
+        assert_eq!(inode(&scene), was, "in place");
+        write_whole(&linked, b"through the other").expect("written");
+        assert_eq!(
+            fs::read(&scene).expect("the first link"),
+            b"through the other"
+        );
+
+        fs::write(&alone, b"one link").expect("written");
+        let was = inode(&alone);
+        write_whole(&alone, b"replaced").expect("written");
+        assert_eq!(fs::read(&alone).expect("the file"), b"replaced");
+        assert_ne!(inode(&alone), was, "renamed over");
     }
 
     /// A private file is 0600 in 0700 directories, even replacing a file others could read.

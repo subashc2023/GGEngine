@@ -497,9 +497,9 @@ pub(crate) fn draw_colliders(
 /// - Each comes with whether the touch is a sensor's.
 /// - They are its [contacts](World::contacts), then what a character hit as it moved, or what hit
 ///   it. rapier's contacts leave those hits out.
-/// - They are as the last step of physics left them, except for bodies whose transforms were set
-///   since, as by a teleport. Those are tested where they are now, with their colliders as the
-///   last step shaped them.
+/// - They are as the last step of physics left them, except for bodies whose transforms or
+///   colliders were set since, as by a teleport or a resize. Those are tested where they are now,
+///   with colliders made afresh from their components where those or their scales changed.
 #[cfg(feature = "dev")]
 pub(crate) fn touching(world: &World, entity: Entity) -> Vec<(Entity, bool)> {
     let mut touching = Vec::new();

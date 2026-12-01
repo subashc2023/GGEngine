@@ -31,7 +31,7 @@ use super::server::{KEPT, PART, PROTOCOL};
 use super::states::rebuild;
 use super::{
     Clock, Code, Handshaken, Inputs, Link, Looking, MAX_PACKET_TEXT, MAX_WORLD, MOST_PACE, Merged,
-    PACE, Queued, REFUSED, Stalls, Turn, connect, hello, tick_of, write_inputs,
+    PACE, Queued, REFUSED, Stalls, Turn, connect, hello, tick_of, unpack_world, write_inputs,
 };
 use crate::args::{Conditions, Endpoint};
 use crate::ecs::WorldHash;
@@ -94,8 +94,8 @@ pub(crate) struct Client {
     hello: Option<Instant>,
     trip: Duration,
     came: Instant,
-    /// The server's world as it comes: its tick, and its lines so far.
-    coming: Option<(u64, String)>,
+    /// The server's world as it comes: its tick, its text's bytes, and its packed lines so far.
+    coming: Option<(u64, usize, String)>,
     pub(super) player: Option<u8>,
     /// The tick the server's world was at as it came.
     since: u64,
@@ -363,9 +363,21 @@ impl Client {
         }
     }
 
-    /// Takes `line` from the server. Returns its world's tick and text once the last line has come.
+    /// Takes `line` from the server. Returns its world's tick and text once the last line has come
+    /// and it has unpacked.
     fn read(&mut self, line: &str, now: Instant) -> Option<(u64, String)> {
-        if let Some((_, text)) = &mut self.coming {
+        if line == "end"
+            && let Some((tick, size, packed)) = self.coming.take()
+        {
+            return match unpack_world(&packed, size) {
+                Ok(text) => Some((tick, text)),
+                Err(error) => {
+                    self.lose(&format!("the server's world doesn't unpack: {error}"));
+                    None
+                }
+            };
+        }
+        if let Some((_, _, text)) = &mut self.coming {
             if text.len() + line.len() >= MAX_WORLD {
                 self.lose(&format!(
                     "the server's world is more than {MAX_WORLD} bytes"
@@ -374,7 +386,7 @@ impl Client {
             }
             text.push_str(line);
             text.push('\n');
-            return (line == "end").then(|| self.coming.take()).flatten();
+            return None;
         }
         let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
         match kind {
@@ -401,8 +413,9 @@ impl Client {
                 let mut words = rest.split(' ');
                 let mut number = || words.next().and_then(tick_of);
                 let world = (number(), number(), number());
-                match world {
-                    (Some(tick), Some(player), Some(port)) => {
+                let size = words.next().and_then(|size| size.parse::<usize>().ok());
+                match (world, size.filter(|&size| size < MAX_WORLD)) {
+                    ((Some(tick), Some(player), Some(port)), Some(size)) => {
                         let (Ok(player), Ok(port)) = (u8::try_from(player), u16::try_from(port))
                         else {
                             self.lose("the server's world names no player or port");
@@ -417,9 +430,12 @@ impl Client {
                         if let Some(link) = &mut self.link {
                             link.packets_from(port);
                         }
-                        self.coming = Some((tick, String::new()));
+                        self.coming = Some((tick, size, String::new()));
                     }
-                    _ => self.lose("the server's world names no tick, player or port"),
+                    _ => self.lose(&format!(
+                        "the server's world names no tick, player, port, or size of its text \
+                         below {MAX_WORLD} bytes"
+                    )),
                 }
             }
             _ => self.lose(&format!("the server sent a line that isn't one: {line}")),
@@ -912,7 +928,11 @@ impl Client {
 /// write a state's line as it likes. So the line takes no more memory than its bytes decompress to.
 ///
 /// Fails like zstd does, and for bytes that decompress to more or fewer than `size`.
-fn decompress(bytes: &[u8], base: Option<&[u8]>, size: usize) -> std::io::Result<Vec<u8>> {
+pub(super) fn decompress(
+    bytes: &[u8],
+    base: Option<&[u8]>,
+    size: usize,
+) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
 
     // Room for up to a MiB at once, which a forged line can't exceed. Past it, the text grows as

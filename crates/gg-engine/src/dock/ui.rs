@@ -345,6 +345,20 @@ struct Spot {
     response: Response,
 }
 
+/// Whether one of egui's widgets would take a press at `pos`, in the main window's points, as the
+/// last frame drew them.
+///
+/// A widget takes it if it senses clicks or drags and lies within egui's interact radius of `pos`
+/// (5 points by default), like egui's hit test finds it. egui-winit keeps a press only by the areas
+/// under it, so a press beside a splitter or a title bar button needs this to count as egui's.
+pub(crate) fn senses_press(egui: &Context, pos: Pos2) -> bool {
+    let radius = egui.global_style().interaction.interact_radius;
+    let rects = egui.interactive_rects_last_pass();
+    rects
+        .iter()
+        .any(|rect| rect.distance_sq_to_pos(pos) <= radius * radius)
+}
+
 /// What's at a point of the main window as the last frame drew it. It decides which input reaches
 /// the layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

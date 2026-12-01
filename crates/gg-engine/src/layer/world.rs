@@ -74,7 +74,8 @@ impl Context {
     /// Fails like `read_scene` and `load_scene`, with the path beginning the message. An asset
     /// that can't be loaded gives `asset.no_texture`, `asset.no_model`, `asset.no_font` or
     /// `asset.no_prefab`, with why. A replay or a lockstep joiner goes as another run went, so
-    /// there such an asset stands in, warning `asset.stand_in`.
+    /// there such an asset stands in, warning `asset.stand_in`. A recording names the assets
+    /// that refused a scene, and its replay refuses them again, standing in for none.
     ///
     /// # Panics
     ///
@@ -94,8 +95,24 @@ impl Context {
                 "asset.no_texture" | "asset.no_model" | "asset.no_font" | "asset.no_prefab"
             )
         }) {
-            loaded =
-                (self.load_scene_assets(&text)).and_then(|_| self.world_mut().load_scene(&text));
+            let refused = if self.follows {
+                self.refused.clone()
+            } else {
+                Vec::new()
+            };
+            let missing = self.load_scene_assets_as(&text, self.follows, &refused);
+            loaded = missing.and_then(|missing| {
+                let loaded = self.world_mut().load_scene(&text);
+                // A recording names them for its replay to refuse.
+                if loaded.is_err() && !self.follows {
+                    for name in missing {
+                        if !self.refused.iter().any(|refused| **refused == *name) {
+                            self.refused.push(name.into());
+                        }
+                    }
+                }
+                loaded
+            });
         }
         let roots = loaded.map_err(|error| {
             let message = format!("{}:{error}", path.display());
@@ -295,7 +312,7 @@ impl Context {
                 return Err(Error::new(code, message));
             }
         }
-        self.load_scene_assets_as(text, true).map(drop)
+        self.load_scene_assets_as(text, true, &[]).map(drop)
     }
 
     /// The text of scene file `scene`, its path from the asset root, for the run's scene changes.
@@ -579,8 +596,10 @@ impl Context {
             // so nothing is freed twice.
             Edit::Renew => {
                 let dropped = self.authors.entries(&self.world);
+                let kept = self.scenes.open.kept_gone(&self.world);
                 self.authors.clear(&mut self.world);
                 self.world.renew();
+                self.scenes.open.forget_released(&self.world, &kept);
                 if dropped > 0 {
                     warn!(
                         code = "edits.history_cleared",
@@ -593,7 +612,12 @@ impl Context {
                 Ok(Done::Applied(Vec::new()))
             }
             edit => {
-                let done = self.authors.edit(&mut self.world, edit)?;
+                // The open scene lets go of the entities gone for good as the logs let go of
+                // their IDs. A refused step may drop its edit too.
+                let kept = self.scenes.open.kept_gone(&self.world);
+                let done = self.authors.edit(&mut self.world, edit);
+                self.scenes.open.forget_released(&self.world, &kept);
+                let done = done?;
                 // This marks the world in the context's place. A copy's edits pass through to the
                 // world as edited, and set the mark there too.
                 self.scenes.open.edited = true;
