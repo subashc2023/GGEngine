@@ -14,7 +14,7 @@
             Name: ("Light"),
             Parent: ("986e86cb0ab8ab67"),
             Transform: (
-                translation: (0.0, 0.1, 0.3),
+                translation: (0.0, 0.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -114,7 +114,7 @@
             Name: ("Light"),
             Parent: ("a26b7f62b1852f27"),
             Transform: (
-                translation: (0.0, 0.1, 0.3),
+                translation: (0.0, 0.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -264,7 +264,7 @@
             Name: ("Light"),
             Parent: ("a66b0d389d95847e"),
             Transform: (
-                translation: (0.0, 0.1, 0.3),
+                translation: (0.0, 0.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -337,7 +337,7 @@
             Name: ("Light"),
             Parent: ("656abd72fb710734"),
             Transform: (
-                translation: (0.0, 0.1, 0.3),
+                translation: (0.0, 0.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -356,7 +356,7 @@
             Name: ("Light"),
             Parent: ("73f778aaf6fa5db8"),
             Transform: (
-                translation: (0.0, 0.1, 0.3),
+                translation: (0.0, 0.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -642,7 +642,7 @@
             Name: ("Light"),
             Parent: ("bd299753a7677796"),
             Transform: (
-                translation: (0.0, 0.1, 0.3),
+                translation: (0.0, 0.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
