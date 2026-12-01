@@ -1,22 +1,24 @@
-//! Where the world's entities are: each one's matrix to world space, its rotation, and its tint.
+//! Where the world's entities are: each one's matrix to world space, its rotation, and its shade.
 //!
-//! The matrix is its transform's, then its ancestors' in turn. The tint is its own [`Tint`] times
-//! its ancestors'. They're kept from frame to frame as the latest tick left them. They're placed
-//! again only where a transform, tint or parent changed, with what it carries.
+//! The matrix is its transform's, then its ancestors' in turn. The shade is its own [`Tint`] times
+//! its ancestors', and its own [`Emissive`] plus theirs. They're kept from frame to frame as the latest
+//! tick left them. They're placed again only where a transform, tint, emissive or parent changed, with
+//! what it carries.
 //!
 //! A root carrying nothing isn't kept, except in tables whose places are held elsewhere. Drawing
-//! reads its transform and tint, and [`Placed::kept`] finds its place from it.
+//! reads its transform, tint and emissive, and [`Placed::kept`] finds its place from it.
 //!
 //! The module also finds where entities on their way between ticks draw this frame. That follows
 //! only what the latest tick moved.
 
 use std::mem;
 
-use gg_core::math::{DAffine3, DVec3, Quat, Vec4};
+use gg_core::math::{DAffine3, DVec3, Quat};
 
 use crate::ecs::ComponentId;
 use crate::interpolation::{self, Past};
-use crate::{Entity, Parent, Tint, Transform, World};
+use crate::tint::Shade;
+use crate::{Emissive, Entity, Parent, Tint, Transform, World};
 
 /// Where the world's entities are, by slot. It's kept from frame to frame and allocates nothing
 /// once grown.
@@ -31,8 +33,8 @@ pub(crate) struct Placed {
     /// its own size. That's the place of a root without a transform, and of what it carries
     /// without one.
     kept: Vec<Option<Place>>,
-    /// By slot: its entity's tint as the latest tick left it, for one placed in `kept`.
-    tints: Vec<Vec4>,
+    /// By slot: its entity's shade as the latest tick left it, for one placed in `kept`.
+    shades: Vec<Shade>,
     /// By slot: whether its entity was last placed as a root carrying nothing. Such a root's place
     /// isn't in `kept`: it's its transform's.
     own: Vec<bool>,
@@ -52,7 +54,7 @@ pub(crate) struct Placed {
     drawn: Vec<Option<Place>>,
     drawing: u32,
     moving: Vec<Entity>,
-    stack: Vec<(Entity, Option<Place>, Vec4)>,
+    stack: Vec<(Entity, Option<Place>, Shade)>,
 }
 
 /// Where an entity is: its matrix to the world's space, in `f64`, and its rotation.
@@ -102,9 +104,9 @@ impl Place {
 impl Placed {
     /// Places `world`'s entities that changed since last placed, or all of them in another world.
     ///
-    /// It places each entity whose transform, tint or parent changed or that joined a table, and
-    /// what each carries, from the topmost changed. Spawning, or giving or taking a transform, tint
-    /// or parent, joins a table. A root carrying nothing, in a table without component `held`, is
+    /// It places each entity whose transform, tint, emissive or parent changed or that joined a table,
+    /// and what each carries, from the topmost changed. Spawning, or giving or taking a transform,
+    /// tint, emissive or parent, joins a table. A root carrying nothing, in a table without component `held`, is
     /// left to its transform. It isn't placed, nor among [`changed`](Self::changed) (see
     /// [`kept`](Self::kept)). Cost follows what changed and what it carries, apart from a look
     /// over each table's marks.
@@ -121,7 +123,7 @@ impl Placed {
         let mut list = mem::take(&mut self.list);
         list.clear();
         let (transform, parent) = (world.component::<Transform>(), world.component::<Parent>());
-        let tint = world.component::<Tint>();
+        let (tint, emissive) = (world.component::<Tint>(), world.component::<Emissive>());
         for table in world.tables() {
             let entities = table.entities();
             let roots = !parent.is_some_and(|id| table.has(id));
@@ -137,6 +139,7 @@ impl Placed {
                 transform.and_then(|id| table.changed(id)),
                 parent.and_then(|id| table.changed(id)),
                 tint.and_then(|id| table.changed(id)),
+                emissive.and_then(|id| table.changed(id)),
             ];
             for marks in marks.into_iter().flatten() {
                 if marks.since(since) {
@@ -239,29 +242,29 @@ impl Placed {
                 top = parent;
                 up = world.parent(top).expect("a parent is alive");
             }
-            let (under, tint) = up.map_or((None, Vec4::ONE), |parent| {
+            let (under, shade) = up.map_or((None, Shade::NONE), |parent| {
                 let slot = parent.slot();
                 debug_assert_eq!(self.entities[slot], parent, "a parent is placed before");
-                (self.place_of(world, parent), self.tint_of(world, parent))
+                (self.place_of(world, parent), self.shade_of(world, parent))
             });
-            self.walk(world, top, (under, tint), drawn);
+            self.walk(world, top, (under, shade), drawn);
         }
     }
 
     /// Places `top` and what it carries as the latest tick left them, under its parent's place and
-    /// tint `under`. With `drawn`, it draws them instead, as [`draw`](Self::draw) says.
+    /// shade `under`. With `drawn`, it draws them instead, as [`draw`](Self::draw) says.
     fn walk(
         &mut self,
         world: &World,
         top: Entity,
-        (under, tinted): (Option<Place>, Vec4),
+        (under, shaded): (Option<Place>, Shade),
         drawn: Option<(&Past, f32, u64)>,
     ) {
         let transform = world.component::<Transform>();
-        let tint = world.component::<Tint>();
+        let (tint, emissive) = (world.component::<Tint>(), world.component::<Emissive>());
         let pass = self.pass;
-        self.stack.push((top, under, tinted));
-        while let Some((entity, under, tinted)) = self.stack.pop() {
+        self.stack.push((top, under, shaded));
+        while let Some((entity, under, shaded)) = self.stack.pop() {
             let (index, row) = world.table_row(entity).expect("a placed entity is alive");
             let (index, row) = (index as usize, row as usize);
             let table = &world.tables()[index];
@@ -273,8 +276,9 @@ impl Placed {
                 None => transforms[row],
             });
             let place = Place::under(under, local.as_ref());
-            let own = tint.and_then(|id| table.column::<Tint>(id));
-            let tinted = own.map_or(tinted, |tints| tinted * tints[row].0);
+            let tints = tint.and_then(|id| table.column::<Tint>(id));
+            let emissives = emissive.and_then(|id| table.column::<Emissive>(id));
+            let shaded = shaded.under(tints.map(|own| &own[row]), emissives.map(|own| &own[row]));
             let slot = entity.slot();
             self.placed[slot] = pass;
             if drawn.is_some() {
@@ -283,14 +287,14 @@ impl Placed {
             } else {
                 self.entities[slot] = entity;
                 self.kept[slot] = place;
-                self.tints[slot] = tinted;
+                self.shades[slot] = shaded;
                 self.own[slot] = false;
                 self.again[slot] = pass;
                 self.changed.push(entity);
             }
             let children = world.children(entity).expect("a placed entity is alive");
             self.stack
-                .extend(children.map(|child| (child, place, tinted)));
+                .extend(children.map(|child| (child, place, shaded)));
         }
     }
 
@@ -322,22 +326,22 @@ impl Placed {
         }
     }
 
-    /// `entity`'s tint, if placed: its own [`Tint`] times its ancestors', as the latest tick left
-    /// them. White for none.
-    pub(crate) fn tint(&self, world: &World, entity: Entity) -> Vec4 {
+    /// `entity`'s shade, if placed: its own [`Tint`] times its ancestors', and its own [`Emissive`]
+    /// plus theirs, as the latest tick left them. [`Shade::NONE`] for none.
+    pub(crate) fn shade(&self, world: &World, entity: Entity) -> Shade {
         let slot = entity.slot();
         match self.entities.get(slot) == Some(&entity) {
-            true => self.tint_of(world, entity),
-            false => Vec4::ONE,
+            true => self.shade_of(world, entity),
+            false => Shade::NONE,
         }
     }
 
-    /// The tint of `entity`, placed in its slot: a root left to its transform has its own.
-    fn tint_of(&self, world: &World, entity: Entity) -> Vec4 {
+    /// The shade of `entity`, placed in its slot: a root left to its transform has its own.
+    fn shade_of(&self, world: &World, entity: Entity) -> Shade {
         let slot = entity.slot();
         match self.own[slot] {
-            true => world.get::<Tint>(entity).map_or(Vec4::ONE, |tint| tint.0),
-            false => self.tints[slot],
+            true => Shade::NONE.under(world.get::<Tint>(entity), world.get::<Emissive>(entity)),
+            false => self.shades[slot],
         }
     }
 
@@ -370,7 +374,7 @@ impl Placed {
         if self.entities.len() < slots {
             self.entities.resize(slots, Entity::DEAD);
             self.kept.resize(slots, None);
-            self.tints.resize(slots, Vec4::ONE);
+            self.shades.resize(slots, Shade::NONE);
             self.own.resize(slots, false);
             self.drawn.resize(slots, None);
             self.found.resize(slots, 0);
@@ -463,8 +467,8 @@ mod tests {
                 bits(fresh.kept(world, entity)),
                 "{entity}"
             );
-            let tints = [kept.tint(world, entity), fresh.tint(world, entity)];
-            assert_eq!(tints[0], tints[1], "{entity}'s tint");
+            let shades = [kept.shade(world, entity), fresh.shade(world, entity)];
+            assert_eq!(shades[0], shades[1], "{entity}'s shade");
             let pose = world.pose(entity).expect("alive");
             let place = kept.kept(world, entity).expect("placed");
             assert_eq!(format!("{:?}", pose.matrix), format!("{:?}", place.matrix));
@@ -553,8 +557,10 @@ mod tests {
         assert_eq!(place(&mut world, &mut kept, &all), sorted([f, g]));
     }
 
-    /// A kept placing tints like a fresh one as tints come, change and go. Each entity gets its own
-    /// tint times its ancestors'. It places again, and lists, what a changed tint tints.
+    /// A kept placing shades like a fresh one as tints and emissives come, change and go.
+    ///
+    /// Each entity gets its own tint times its ancestors', and its own emissive plus theirs. It places
+    /// again, and lists, what a changed tint or emissive reaches.
     #[test]
     fn a_kept_placing_tints_as_a_fresh_one_does() {
         let mut world = World::default();
@@ -571,7 +577,7 @@ mod tests {
         let all = [root, a, b, bare, c, lone];
         let mut kept = Placed::default();
         place(&mut world, &mut kept, &all);
-        let tint = |kept: &Placed, world: &World, entity| kept.tint(world, entity);
+        let tint = |kept: &Placed, world: &World, entity| kept.shade(world, entity).tint;
         assert_eq!(tint(&kept, &world, b), Vec4::new(0.25, 0.0, 0.0, 0.25));
         assert_eq!(tint(&kept, &world, c), half.0);
         assert_eq!(
@@ -592,6 +598,22 @@ mod tests {
         world.get_mut::<Tint>(lone).expect("tinted").0 = Vec4::ONE;
         assert_eq!(place(&mut world, &mut kept, &all), []);
         assert_eq!(tint(&kept, &world, lone), Vec4::ONE);
+
+        let orange = Emissive(Vec3::new(2.0, 1.0, 0.0));
+        let emissive = |kept: &Placed, world: &World, entity| kept.shade(world, entity).emissive;
+        world.insert(root, orange).expect("alive");
+        assert_eq!(place(&mut world, &mut kept, &all), sorted([root, a, b]));
+        assert_eq!(emissive(&kept, &world, b), orange.0);
+        world.insert(b, orange).expect("alive");
+        assert_eq!(place(&mut world, &mut kept, &all), sorted([b]));
+        assert_eq!(emissive(&kept, &world, b), orange.0 * 2.0, "emissives add");
+        world.get_mut::<Emissive>(root).expect("emissive").0 = Vec3::ZERO;
+        assert_eq!(place(&mut world, &mut kept, &all), sorted([root, a, b]));
+        assert_eq!(emissive(&kept, &world, b), orange.0);
+        world.insert(lone, orange).expect("alive");
+        assert_eq!(place(&mut world, &mut kept, &all), []);
+        assert_eq!(emissive(&kept, &world, lone), orange.0);
+        assert_eq!(emissive(&kept, &world, c), Vec3::ZERO);
     }
 
     /// Between ticks, what the latest tick moved draws on its way, with what it carries.

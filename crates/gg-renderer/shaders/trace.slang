@@ -39,11 +39,12 @@ struct Traced {
     // each, as visibility.slang's runs hold them.
     uint2 vertices;
     uint2 indices;
-    // Its material's index, and its tint, linear RGBA multiplying the base color, alpha included:
-    // an array, as a float4 would align the struct to 16 bytes.
+    // Its material's index, its tint, linear RGBA multiplying the base color, alpha included, and
+    // its emissive, linear RGB added to its emission: arrays, as vectors would align the struct to 16
+    // bytes.
     uint material;
     float tint[4];
-    uint unused;
+    float emissive[3];
 };
 
 // `traced`'s tint.
@@ -210,6 +211,7 @@ struct Found {
     float4 tangent;
     float2 uv;
     float4 color;
+    float3 emissive;
     float3 geometric;
     bool front;
 };
@@ -250,6 +252,7 @@ Found found(Material* materials, Hit hit, float3 direction) {
     out.tangent = w.x * ta.tangent + w.y * tb.tangent + w.z * tc.tangent;
     out.uv = w.x * a.uv + w.y * b.uv + w.z * c.uv;
     out.color = (w.x * a.color + w.y * b.color + w.z * c.color) * tint_of(traced);
+    out.emissive = float3(traced.emissive[0], traced.emissive[1], traced.emissive[2]);
     // A mirroring transform reverses the winding the cross product follows.
     out.geometric = normalize(cross(wb - wa, wc - wa)) * ta.side;
     out.front = dot(out.geometric, direction) < 0.0;
@@ -417,7 +420,7 @@ float3 path(Frame frame, RaytracingAccelerationStructure tlas, float3 origin, fl
         float4 surface = sampled_at(material, 1, at.uv);
         float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
         if (shown) {
-            float3 emission = sampled_at(material, 4, at.uv).rgb * material.emissive;
+            float3 emission = sampled_at(material, 4, at.uv).rgb * material.emissive + at.emissive;
             light += throughput * emission / frame.exposure;
         }
         float roughness = max(roughness_of(material, surface), least_roughness);

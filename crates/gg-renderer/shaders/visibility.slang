@@ -53,7 +53,7 @@ struct ShadePush {
     uint* commands;
     // What each of the culling's views keeps of the instances (cull.slang): their transforms, the
     // view passes' ones the frame before, and their parameters' words: model.slang's `Params`,
-    // the material's index, then the tint.
+    // the material's index, then the tint, then the emissive.
     float4x4* transforms;
     uint* params;
     // The visibility buffer, bindless, and the view's colors and motion, storage images; for
@@ -98,6 +98,7 @@ uint byte_of(uint word, uint byte) {
 struct Shown {
     Material material;
     float4 tint;
+    float3 emissive;
     float3 world;
     float3 was;
     float2 uv;
@@ -134,6 +135,8 @@ Shown shown_at(Shading shading, Material* materials, uint2 pixel, uint2 seen) {
     out.material = materials[push.params[params]];
     out.tint = float4(asfloat(push.params[params + 1]), asfloat(push.params[params + 2]),
                       asfloat(push.params[params + 3]), asfloat(push.params[params + 4]));
+    out.emissive = float3(asfloat(push.params[params + 5]), asfloat(push.params[params + 6]),
+                      asfloat(push.params[params + 7]));
     // The mesh's buffer, as model.slang reads `push.vertices`: its address's two words cast to a
     // pointer, as a 64-bit integer would need the shaderInt64 feature.
     uint* words = bit_cast<uint*>(run.vertices);
@@ -223,7 +226,8 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
     float2 mapped = sampled_by(material, 2, uv, uv_across, uv_down).xy * 2.0 - 1.0;
     float occlusion = 1.0
         + material.occlusion_strength * (sampled_by(material, 3, uv, uv_across, uv_down).r - 1.0);
-    float3 emission = sampled_by(material, 4, uv, uv_across, uv_down).rgb * material.emissive;
+    float3 emission =
+        sampled_by(material, 4, uv, uv_across, uv_down).rgb * material.emissive + shown.emissive;
     color.a = 1.0;
     occlusion = ambient(frame, pixel.xy, occlusion);
     float roughness = filtered_roughness(roughness_of(material, surface), shown.normal_across,

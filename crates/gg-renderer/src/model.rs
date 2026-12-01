@@ -420,16 +420,20 @@ pub struct Params {
     material: MaterialId,
     /// Linear RGBA multiplying the base color, alpha included.
     ///
-    /// It is scalars, not a `Vec4`, so the struct stays 4-byte aligned and 20 bytes. That matches
-    /// how Slang lays out `float tint[4]` after a `uint`.
+    /// It is scalars, not a `Vec4`, so the struct stays 4-byte aligned and 32 bytes. That matches
+    /// how Slang lays out `float tint[4]` and `float emissive[3]` after a `uint`.
     tint: [f32; 4],
+    /// Linear RGB added to the material's emission, as the view shows it: unscaled by exposure.
+    emissive: [f32; 3],
 }
 
-/// Where a model draw's tint starts in its parameters' bytes.
+/// Where a model draw's tint and emissive start in its parameters' bytes.
 const TINT: usize = std::mem::offset_of!(Params, tint);
+const EMISSIVE: usize = std::mem::offset_of!(Params, emissive);
 
 impl MeshDraw {
-    /// A draw of `mesh` with `material`, one of `materials`, with its faces, untinted.
+    /// A draw of `mesh` with `material`, one of `materials`, with its faces, untinted and not
+    /// emissive.
     ///
     /// It draws through the engine's model shader for the material's alpha mode. `shaders` adds
     /// that shader when first asked.
@@ -449,6 +453,7 @@ impl MeshDraw {
         let params = Params {
             material,
             tint: [1.0; 4],
+            emissive: [0.0; 3],
         };
         let mut draw = Self::new(mesh, shaders.model(alpha), params);
         draw.culls = !double_sided;
@@ -464,21 +469,57 @@ impl MeshDraw {
     /// game's shader may take as many.
     pub fn tinted(&self, tint: Vec4, shaders: &Shaders) -> Self {
         let mut draw = *self;
-        if shaders.is_model(self.shader) && usize::from(self.len) == size_of::<Params>() {
-            let (_, own) = material_and_tint(self.params());
-            let tint = (own * tint).to_array();
-            let bytes = bytemuck::bytes_of(&tint);
-            draw.params[TINT..TINT + bytes.len()].copy_from_slice(bytes);
+        if draw.is_model(shaders) {
+            let own = model_draw(self.params()).tint;
+            draw.write(TINT, &(own * tint).to_array());
         }
         draw
     }
+
+    /// The same draw with `emissive`, linear RGB, added to its emissive.
+    ///
+    /// Only a draw through one of `shaders`' model shaders changes, as in
+    /// [`tinted`](Self::tinted). The emissive adds to its material's emission. Like emission, it is
+    /// added as the view shows it, not scaled by exposure: an emissive of 1 shows white at any light,
+    /// and more blooms.
+    pub fn emitting(&self, emissive: Vec3, shaders: &Shaders) -> Self {
+        let mut draw = *self;
+        if draw.is_model(shaders) {
+            let own = model_draw(self.params()).emissive;
+            draw.write(EMISSIVE, &(own + emissive).to_array());
+        }
+        draw
+    }
+
+    /// Whether it draws through one of `shaders`' model shaders, with their parameters.
+    fn is_model(&self, shaders: &Shaders) -> bool {
+        shaders.is_model(self.shader) && usize::from(self.len) == size_of::<Params>()
+    }
+
+    /// Writes `values` into its parameters from byte `at`.
+    fn write<const N: usize>(&mut self, at: usize, values: &[f32; N]) {
+        let bytes = bytemuck::bytes_of(values);
+        self.params[at..at + bytes.len()].copy_from_slice(bytes);
+    }
 }
 
-/// A model draw's material index and tint, from its parameters' bytes.
-pub(crate) fn material_and_tint(params: &[u8]) -> (u32, Vec4) {
-    let material = bytemuck::pod_read_unaligned(&params[..4]);
+/// What a model draw's parameters hold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ModelDraw {
+    pub(crate) material: u32,
+    pub(crate) tint: Vec4,
+    pub(crate) emissive: Vec3,
+}
+
+/// A model draw's material index, tint and emissive, from its parameters' bytes.
+pub(crate) fn model_draw(params: &[u8]) -> ModelDraw {
     let tint: [f32; 4] = bytemuck::pod_read_unaligned(&params[TINT..TINT + 16]);
-    (material, Vec4::from_array(tint))
+    let emissive: [f32; 3] = bytemuck::pod_read_unaligned(&params[EMISSIVE..EMISSIVE + 12]);
+    ModelDraw {
+        material: bytemuck::pod_read_unaligned(&params[..4]),
+        tint: Vec4::from_array(tint),
+        emissive: Vec3::from_array(emissive),
+    }
 }
 
 #[cfg(test)]
@@ -532,16 +573,22 @@ mod tests {
         assert!(opaque.batch().is_some() && masked.batch().is_some());
         assert_eq!(blended.batch(), None);
         assert_eq!((opaque.culls, masked.culls), (true, false));
-        // Each draw's parameters are its material's table index, then its tint, white.
-        assert_eq!(material_and_tint(masked.params()), (1, Vec4::ONE));
-        assert_eq!(material_and_tint(opaque_again.params()), (3, Vec4::ONE));
-        assert_eq!(masked.params().len(), 20);
+        // Each draw's parameters are its material's table index, then its tint, white, then its
+        // emissive, none.
+        let plain = |material| ModelDraw {
+            material,
+            tint: Vec4::ONE,
+            emissive: Vec3::ZERO,
+        };
+        assert_eq!(model_draw(masked.params()), plain(1));
+        assert_eq!(model_draw(opaque_again.params()), plain(3));
+        assert_eq!(masked.params().len(), 32);
     }
 
-    /// A model draw takes a tint after its material; a game's draw with as many bytes of
-    /// parameters keeps its own.
+    /// A model draw takes a tint and an emissive after its material; a game's draw with as many bytes
+    /// of parameters keeps its own.
     #[test]
-    fn only_model_draws_take_a_tint() {
+    fn only_model_draws_take_a_tint_and_a_glow() {
         let mut meshes = Meshes::default();
         let mut shaders = Shaders::default();
         let mut materials = Materials::default();
@@ -551,18 +598,27 @@ mod tests {
         let draw = MeshDraw::with_material(mesh, material, &materials, &mut shaders);
         let red = Vec4::new(1.0, 0.0, 0.0, 0.5);
         let tinted = draw.tinted(red, &shaders);
-        assert_eq!(material_and_tint(tinted.params()), (0, red));
+        let read = model_draw(tinted.params());
+        assert_eq!(
+            (read.material, read.tint, read.emissive),
+            (0, red, Vec3::ZERO)
+        );
         assert_eq!(tinted.with_mesh(mesh), tinted);
         let twice = tinted.tinted(Vec4::splat(0.5), &shaders);
+        assert_eq!(model_draw(twice.params()).tint, red * 0.5, "tints multiply");
+        let orange = Vec3::new(2.0, 1.0, 0.0);
+        let emitting = twice.emitting(orange, &shaders).emitting(orange, &shaders);
+        let read = model_draw(emitting.params());
         assert_eq!(
-            material_and_tint(twice.params()).1,
-            red * 0.5,
-            "tints multiply"
+            (read.tint, read.emissive),
+            (red * 0.5, orange * 2.0),
+            "emissives add"
         );
-        // Another shader of the same vertex type, taking 20 bytes too.
-        let other = crate::shader::Shader::<PackedVertex, [f32; 5]>::new(shaders.count(), true);
-        let own = MeshDraw::new(mesh, other, [2.0; 5]);
+        // Another shader of the same vertex type, taking 32 bytes too.
+        let other = crate::shader::Shader::<PackedVertex, [f32; 8]>::new(shaders.count(), true);
+        let own = MeshDraw::new(mesh, other, [2.0; 8]);
         assert_eq!(own.tinted(red, &shaders), own);
+        assert_eq!(own.emitting(orange, &shaders), own);
     }
 
     /// Each material's entry is written when added and replaced.

@@ -1,9 +1,10 @@
 //! The world's opaque meshes in the renderer's scene, kept so drawing costs what changed.
 //!
 //! Each entity with a transform and a [`MeshDraw`] whose shader writes depth has a scene slot. The
-//! slot is set as the entity's draw, place, tint or table changes, and cleared as the entity goes.
+//! slot is set as the entity's draw, place, tint, emissive or table changes, and cleared as the entity
+//! goes.
 
-use gg_core::math::{DVec3, Vec4};
+use gg_core::math::DVec3;
 use gg_renderer::{MeshDraw, Scene, Shaders};
 
 use crate::placed::Placed;
@@ -36,12 +37,12 @@ pub(crate) struct OpaqueMeshes {
 impl OpaqueMeshes {
     /// Has `scene` hold `world`'s opaque meshes as `placed` has them draw this frame.
     ///
-    /// A skinned entity draws with `skins`' mesh of its own. Meshes are tinted as `placed` says,
-    /// through `shaders`' model shaders. It sets and removes only what changed since the last call.
+    /// A skinned entity draws with `skins`' mesh of its own. Meshes are tinted and emissive as `placed`
+    /// says, through `shaders`' model shaders. It sets and removes only what changed since the last call.
     /// In another world, that is everything. Else it is each entity that:
     ///
     /// - had its mesh change, or joined a table (spawned, or given a mesh or transform);
-    /// - `placed` placed again (its tint is among what it places), or draws between ticks, or did
+    /// - `placed` placed again (its shade is among what it places), or draws between ticks, or did
     ///   last frame and doesn't now;
     /// - `skins` gave a mesh of its own this frame;
     /// - is held and went, lost its transform or mesh, or has a mesh that no longer writes depth.
@@ -139,7 +140,7 @@ impl OpaqueMeshes {
         self.moved = moved;
     }
 
-    /// Sets `entity`'s `draw` (or its skinned mesh), tinted, in its slot of `scene`, unless pass
+    /// Sets `entity`'s `draw` (or its skinned mesh), shaded, in its slot of `scene`, unless pass
     /// `pass` already has.
     #[expect(
         clippy::too_many_arguments,
@@ -166,11 +167,8 @@ impl OpaqueMeshes {
             .expect("a drawn entity is placed");
         let id = world.id(entity).expect("a row's entity is alive").get();
         let matrix = from_origin(place.matrix, self.origin);
-        let mut draw = skins.draw_of(entity, draw);
-        let tint = placed.tint(world, entity);
-        if tint != Vec4::ONE {
-            draw = draw.tinted(tint, shaders);
-        }
+        let draw = skins.draw_of(entity, draw);
+        let draw = placed.shade(world, entity).on(&draw, shaders);
         scene.set(slot as u32, matrix, &draw, id);
     }
 
@@ -203,14 +201,14 @@ fn opaque(world: &World, entity: Entity) -> Option<&MeshDraw> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use gg_core::math::{DAffine3, Mat4};
+    use gg_core::math::{DAffine3, Mat4, Vec3, Vec4};
     use gg_renderer::{AlphaMode, Uploads};
 
     use super::*;
-    use crate::Tint;
     use crate::interpolation::{self, Past};
     use crate::testing::model_draw;
     use crate::transform::from_origin;
+    use crate::{Emissive, Tint};
 
     fn at(x: f32) -> Transform {
         Transform {
@@ -354,15 +352,16 @@ mod tests {
         assert_eq!(after, [0; 0]);
     }
 
-    /// A model's draw takes its entity's tint times its ancestors' tints.
+    /// A model's draw takes its entity's tint times its ancestors' tints, and its emissive plus theirs.
     ///
     /// - A tinted root (like a model's) tints what it carries.
     /// - A tinted child under it multiplies.
     /// - Changing or removing a tint sets what it tints again the next frame.
+    /// - An emissive reaches what its entity carries, and emissives add.
     ///
-    /// Untinted draws stay white. A draw through another shader takes no tint.
+    /// Untinted draws stay white. A draw through another shader takes no tint or emissive.
     #[test]
-    fn model_draws_take_the_tints_they_inherit() {
+    fn model_draws_take_the_tints_and_glows_they_inherit() {
         let mut shaders = Shaders::default();
         let model = model_draw(&mut shaders, AlphaMode::Opaque);
         let mut state = (
@@ -419,6 +418,22 @@ mod tests {
         assert_eq!(changed, [slot(node), slot(inner)]);
         assert_eq!(drawn(&held), [model, model, model, draw(true)]);
         assert_eq!(frame(&mut world, &mut state, still, &mut held), [0; 0]);
+
+        let orange = Vec3::new(2.0, 1.0, 0.0);
+        for entity in [root, inner, other] {
+            world.insert(entity, Emissive(orange)).expect("alive");
+        }
+        let changed = frame(&mut world, &mut state, still, &mut held);
+        assert_eq!(changed, [slot(node), slot(inner), slot(other)]);
+        let emitting = |state: &(_, _, _, Shaders), emissive| model.emitting(emissive, &state.3);
+        let want = [
+            emitting(&state, orange),
+            emitting(&state, orange * 2.0),
+            model,
+            draw(true),
+        ];
+        assert_eq!(drawn(&held), want);
+        assert_ne!(want[0], model, "an emitting model draw differs");
     }
 
     /// A moved frame origin has the scene hold every opaque mesh again from that origin.

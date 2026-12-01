@@ -98,6 +98,7 @@ fn main() -> ExitCode {
         path_traced_masks_cover_as_the_raster_draws_them,
         path_traced_emission_shows_but_lights_nothing,
         path_traced_tints_show_as_the_rasters,
+        emissive_draws_add_to_their_emission_when_drawn_and_traced,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
         path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
         specular_glossiness_shades_as_its_metallic_roughness_equal,
@@ -228,6 +229,7 @@ fn main() -> ExitCode {
         models_match_their_reference,
         tinted_models_match_their_reference,
         path_traced_tints_show_as_the_rasters,
+        emissive_draws_add_to_their_emission_when_drawn_and_traced,
         mixed_textures_match_their_reference,
         picks_answer_what_their_frame_drew,
         the_scene_draws_as_draws_do,
@@ -3285,6 +3287,95 @@ fn path_traced_tints_show_as_the_rasters() {
             (c, tints[3].truncate()),
             (faded, empty),
         ];
+        for (i, (shown, expected)) in expected.into_iter().enumerate() {
+            assert!(
+                (shown - expected).abs().max_element() < 0.02,
+                "{what}: square {i} shows {shown}, not {expected}"
+            );
+        }
+    }
+    shut_down(renderer);
+}
+
+/// Black squares with an emissive show it, added to their materials' emission, when drawn and
+/// when traced.
+///
+/// The squares are held by the scene or pushed. A sun shines up at their backs, and there's no sky,
+/// so only emission shows: with no light at all, surfaces show their base colors. Two emissives on
+/// one draw add. A blended square shows its emissive too; the path tracer traces only
+/// opaque and masked draws. They are traced only on a GPU with ray queries.
+fn emissive_draws_add_to_their_emission_when_drawn_and_traced() {
+    const SIZE: u32 = 64;
+    let tracing = tracing_renderer(SIZE, SIZE);
+    let traces = tracing.is_some();
+    let mut renderer = tracing.unwrap_or_else(|| renderer(SIZE, SIZE));
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let black = Material {
+        color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    };
+    let glowing = Material {
+        emissive: Vec3::new(0.25, 0.0, 0.0),
+        ..black
+    };
+    let blended = Material {
+        alpha: AlphaMode::Blend,
+        ..black
+    };
+    let [black, glowing, blended] = [black, glowing, blended].map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let emissives = [
+        Vec3::new(0.5, 0.25, 0.75),
+        Vec3::new(0.0, 0.5, 0.25),
+        Vec3::new(0.25, 0.25, 0.0),
+        Vec3::new(0.75, 0.0, 0.5),
+    ];
+    let emitting = |draw: &MeshDraw, emissive| draw.emitting(emissive, &stores.shaders);
+    // 16 pixels a unit: the scene's at Z -1, the pushed at Z 1, X -1, 0 and 1 in turn.
+    let up = |x: f32, z: f32| facing_up(1.0, Vec3::new(x, 0.0, z));
+    let held = [
+        (black, up(-1.0, -1.0)),
+        (emitting(&black, emissives[0]), up(0.0, -1.0)),
+        (emitting(&glowing, emissives[1]), up(1.0, -1.0)),
+    ];
+    let twice = emitting(&emitting(&black, emissives[2]), emissives[2]);
+    let pushed = [
+        (twice, up(-1.0, 1.0)),
+        (emitting(&blended, emissives[3]), up(0.0, 1.0)),
+    ];
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    for (slot, (draw, at)) in (0..).zip(held) {
+        stores.scene.set(slot, at, &draw, u64::from(slot) + 1);
+    }
+    for (draw, at) in pushed {
+        draws.push_draw(at, &draw, 0);
+    }
+    let viewpoint = looking_down(Vec3::new(0.0, 2.0, 0.0), 4.0, 4.0);
+    let viewport = filling([SIZE, SIZE]);
+    stores.lights = vec![sun(Vec3::Y, None)];
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let mut frames = vec![(frame_pixels(&mut renderer), "raster")];
+    if traces {
+        let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 4);
+        frames.push((traced, "traced"));
+    }
+    let centers = [[16, 16], [32, 16], [48, 16], [16, 48], [32, 48]];
+    for (frame, what) in &frames {
+        let [plain, a, b, c, d] = centers.map(|center| linear_mean(frame, SIZE, center, 4));
+        let mut expected = vec![
+            (plain, Vec3::ZERO),
+            (a, emissives[0]),
+            (b, emissives[1] + Vec3::new(0.25, 0.0, 0.0)),
+            (c, emissives[2] * 2.0),
+        ];
+        if *what == "raster" {
+            expected.push((d, emissives[3]));
+        }
         for (i, (shown, expected)) in expected.into_iter().enumerate() {
             assert!(
                 (shown - expected).abs().max_element() < 0.02,

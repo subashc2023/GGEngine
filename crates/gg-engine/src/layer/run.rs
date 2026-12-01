@@ -232,6 +232,7 @@ impl Context {
             world.register::<crate::Viewer>()?;
             world.register::<crate::Streamed>()?;
             world.register::<crate::Tint>()?;
+            world.register::<crate::Emissive>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;

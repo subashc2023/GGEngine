@@ -11,42 +11,8 @@
                 shadows: false,
                 shadow_distance: 100.0,
             ),
-            Name: ("Glow"),
+            Name: ("Light"),
             Parent: ("986e86cb0ab8ab67"),
-            ParticleEmitter: (
-                rate: 8.0,
-                burst: 0,
-                bursts: 0,
-                lifetime: [
-                    1.0,
-                    1.0,
-                ],
-                speed: [
-                    0.0,
-                    0.0,
-                ],
-                shape: Point,
-                acceleration: (0.0, 0.0, 0.0),
-                drag: 0.0,
-                size: [
-                    1.5,
-                    1.5,
-                ],
-                color: [
-                    (2.5, 2.105, 0.263, 0.13),
-                    (2.5, 2.105, 0.263, 0.0),
-                ],
-                spin: [
-                    0.0,
-                    0.0,
-                ],
-                texture: None,
-                cells: [
-                    1,
-                    1,
-                ],
-                blend: Additive,
-            ),
             Transform: (
                 translation: (0.0, 0.1, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
@@ -145,42 +111,8 @@
                 shadows: false,
                 shadow_distance: 100.0,
             ),
-            Name: ("Glow"),
+            Name: ("Light"),
             Parent: ("a26b7f62b1852f27"),
-            ParticleEmitter: (
-                rate: 8.0,
-                burst: 0,
-                bursts: 0,
-                lifetime: [
-                    1.0,
-                    1.0,
-                ],
-                speed: [
-                    0.0,
-                    0.0,
-                ],
-                shape: Point,
-                acceleration: (0.0, 0.0, 0.0),
-                drag: 0.0,
-                size: [
-                    1.5,
-                    1.5,
-                ],
-                color: [
-                    (2.5, 0.235, 0.176, 0.13),
-                    (2.5, 0.235, 0.176, 0.0),
-                ],
-                spin: [
-                    0.0,
-                    0.0,
-                ],
-                texture: None,
-                cells: [
-                    1,
-                    1,
-                ],
-                blend: Additive,
-            ),
             Transform: (
                 translation: (0.0, 0.1, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
@@ -198,6 +130,7 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
+            Emissive: ((0.15, 0.375, 1.35)),
             ModelRoot: ("gg:cube"),
             Name: ("Target Blue"),
             RigidBody3D: (
@@ -283,6 +216,7 @@
             ),
         ),
         "73f778aaf6fa5db8": (
+            Emissive: ((0.15, 1.125, 0.375)),
             ModelRoot: ("gg:sphere"),
             Name: ("Target Green"),
             RigidBody3D: (
@@ -327,42 +261,8 @@
                 shadows: false,
                 shadow_distance: 100.0,
             ),
-            Name: ("Glow"),
+            Name: ("Light"),
             Parent: ("a66b0d389d95847e"),
-            ParticleEmitter: (
-                rate: 8.0,
-                burst: 0,
-                bursts: 0,
-                lifetime: [
-                    1.0,
-                    1.0,
-                ],
-                speed: [
-                    0.0,
-                    0.0,
-                ],
-                shape: Point,
-                acceleration: (0.0, 0.0, 0.0),
-                drag: 0.0,
-                size: [
-                    1.5,
-                    1.5,
-                ],
-                color: [
-                    (2.5, 2.105, 0.263, 0.13),
-                    (2.5, 2.105, 0.263, 0.0),
-                ],
-                spin: [
-                    0.0,
-                    0.0,
-                ],
-                texture: None,
-                cells: [
-                    1,
-                    1,
-                ],
-                blend: Additive,
-            ),
             Transform: (
                 translation: (0.0, 0.1, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
@@ -434,42 +334,8 @@
                 shadows: false,
                 shadow_distance: 100.0,
             ),
-            Name: ("Glow"),
+            Name: ("Light"),
             Parent: ("656abd72fb710734"),
-            ParticleEmitter: (
-                rate: 8.0,
-                burst: 0,
-                bursts: 0,
-                lifetime: [
-                    1.0,
-                    1.0,
-                ],
-                speed: [
-                    0.0,
-                    0.0,
-                ],
-                shape: Point,
-                acceleration: (0.0, 0.0, 0.0),
-                drag: 0.0,
-                size: [
-                    1.5,
-                    1.5,
-                ],
-                color: [
-                    (0.278, 0.694, 2.5, 0.13),
-                    (0.278, 0.694, 2.5, 0.0),
-                ],
-                spin: [
-                    0.0,
-                    0.0,
-                ],
-                texture: None,
-                cells: [
-                    1,
-                    1,
-                ],
-                blend: Additive,
-            ),
             Transform: (
                 translation: (0.0, 0.1, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
@@ -487,42 +353,8 @@
                 shadows: false,
                 shadow_distance: 100.0,
             ),
-            Name: ("Glow"),
+            Name: ("Light"),
             Parent: ("73f778aaf6fa5db8"),
-            ParticleEmitter: (
-                rate: 8.0,
-                burst: 0,
-                bursts: 0,
-                lifetime: [
-                    1.0,
-                    1.0,
-                ],
-                speed: [
-                    0.0,
-                    0.0,
-                ],
-                shape: Point,
-                acceleration: (0.0, 0.0, 0.0),
-                drag: 0.0,
-                size: [
-                    1.5,
-                    1.5,
-                ],
-                color: [
-                    (0.333, 2.5, 0.833, 0.13),
-                    (0.333, 2.5, 0.833, 0.0),
-                ],
-                spin: [
-                    0.0,
-                    0.0,
-                ],
-                texture: None,
-                cells: [
-                    1,
-                    1,
-                ],
-                blend: Additive,
-            ),
             Transform: (
                 translation: (0.0, 0.1, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
@@ -530,6 +362,7 @@
             ),
         ),
         "986e86cb0ab8ab67": (
+            Emissive: ((1.425, 1.2, 0.15)),
             ModelRoot: ("gg:sphere"),
             Name: ("Target Yellow"),
             RigidBody3D: (
@@ -656,6 +489,7 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
+            Emissive: ((1.275, 0.12, 0.09)),
             ModelRoot: ("gg:cube"),
             Name: ("Target Red"),
             RigidBody3D: (
@@ -680,6 +514,7 @@
             ),
         ),
         "a66b0d389d95847e": (
+            Emissive: ((1.425, 1.2, 0.15)),
             ModelRoot: ("gg:sphere"),
             Name: ("Target Yellow 2"),
             RigidBody3D: (
@@ -724,6 +559,7 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
+            Emissive: ((1.275, 0.12, 0.09)),
             ModelRoot: ("gg:cube"),
             Name: ("Target Red 2"),
             RigidBody3D: (
@@ -803,42 +639,8 @@
                 shadows: false,
                 shadow_distance: 100.0,
             ),
-            Name: ("Glow"),
+            Name: ("Light"),
             Parent: ("bd299753a7677796"),
-            ParticleEmitter: (
-                rate: 8.0,
-                burst: 0,
-                bursts: 0,
-                lifetime: [
-                    1.0,
-                    1.0,
-                ],
-                speed: [
-                    0.0,
-                    0.0,
-                ],
-                shape: Point,
-                acceleration: (0.0, 0.0, 0.0),
-                drag: 0.0,
-                size: [
-                    1.5,
-                    1.5,
-                ],
-                color: [
-                    (2.5, 0.235, 0.176, 0.13),
-                    (2.5, 0.235, 0.176, 0.0),
-                ],
-                spin: [
-                    0.0,
-                    0.0,
-                ],
-                texture: None,
-                cells: [
-                    1,
-                    1,
-                ],
-                blend: Additive,
-            ),
             Transform: (
                 translation: (0.0, 0.1, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),

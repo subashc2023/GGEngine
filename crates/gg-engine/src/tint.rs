@@ -1,6 +1,7 @@
-//! Tints: the component that colors what an entity and what it carries draw.
+//! Tints and emission: the components that color what an entity and what it carries draw.
 
-use gg_core::math::Vec4;
+use gg_core::math::{Vec3, Vec4};
+use gg_renderer::{MeshDraw, Shaders};
 
 use crate::Component;
 
@@ -23,6 +24,54 @@ impl Default for Tint {
     /// White, changing nothing.
     fn default() -> Self {
         Self(Vec4::ONE)
+    }
+}
+
+/// Light an entity's models give off, linear RGB, added to their materials' emission.
+///
+/// It is added as the view shows it, as a material's is, not scaled by exposure. So an emissive of
+/// 1 shows white at any light, and brighter ones bloom. It reaches everything the entity carries,
+/// like a [`Tint`]: its children, and a model root's nodes. Emissives down the hierarchy add. None is
+/// black. Only model draws ([`MeshDraw::with_material`]'s) take it, and unlit materials ignore it.
+/// So a glowing pickup or target needs no asset of its own.
+///
+/// [`MeshDraw::with_material`]: crate::MeshDraw::with_material
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct Emissive(#[reflect(color, min = 0.0)] pub Vec3);
+
+/// What an entity's own [`Tint`] and [`Emissive`] and its ancestors' come to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shade {
+    pub(crate) tint: Vec4,
+    pub(crate) emissive: Vec3,
+}
+
+impl Shade {
+    /// White and without emission, changing nothing.
+    pub(crate) const NONE: Self = Self {
+        tint: Vec4::ONE,
+        emissive: Vec3::ZERO,
+    };
+
+    /// The shade of an entity with `tint` and `emissive` of its own, carried by one of shade `self`.
+    pub(crate) fn under(self, tint: Option<&Tint>, emissive: Option<&Emissive>) -> Self {
+        Self {
+            tint: tint.map_or(self.tint, |tint| self.tint * tint.0),
+            emissive: emissive.map_or(self.emissive, |emissive| self.emissive + emissive.0),
+        }
+    }
+
+    /// `draw` tinted and emitting so, through `shaders`' model shaders. Another shader's draw stays
+    /// as it is.
+    pub(crate) fn on(self, draw: &MeshDraw, shaders: &Shaders) -> MeshDraw {
+        let mut draw = *draw;
+        if self.tint != Vec4::ONE {
+            draw = draw.tinted(self.tint, shaders);
+        }
+        if self.emissive != Vec3::ZERO {
+            draw = draw.emitting(self.emissive, shaders);
+        }
+        draw
     }
 }
 

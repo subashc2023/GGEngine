@@ -1,5 +1,5 @@
 // Models' meshes, shaded as shading.slang says, each instance with its own transform, ID,
-// material and tint. It writes its ID, and its motion in the world since the frame before, for
+// material, tint and emissive. It writes its ID, and its motion in the world since the frame before, for
 // antialiasing. `Params` matches `Params` in src/model.rs byte for byte.
 //
 // As is, it's for blended materials: it discards what's fully transparent, for picks, and writes
@@ -25,12 +25,20 @@ struct Params {
     // Linear RGBA multiplying the base color, alpha included: words 1 to 4, as visibility.slang
     // reads them. An array, as a float4 would align the struct to 16 bytes.
     float tint[4];
+    // Linear RGB added to the material's emission: words 5 to 7.
+    float emissive[3];
 };
 
 // Instance `instance`'s tint.
 float4 tint_of(uint instance) {
     Params params = push.params[instance];
     return float4(params.tint[0], params.tint[1], params.tint[2], params.tint[3]);
+}
+
+// Instance `instance`'s emissive.
+float3 emissive_of(uint instance) {
+    Params params = push.params[instance];
+    return float3(params.emissive[0], params.emissive[1], params.emissive[2]);
 }
 
 [[vk::push_constant]] ConstantBuffer<Push<PackedVertex, Params>> push;
@@ -181,7 +189,8 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     float4 surface = sampled(material, 1, input.uv);
     float2 mapped = sampled(material, 2, input.uv).xy * 2.0 - 1.0;
     float occlusion = 1.0 + material.occlusion_strength * (sampled(material, 3, input.uv).r - 1.0);
-    float3 emission = sampled(material, 4, input.uv).rgb * material.emissive;
+    float3 emission =
+        sampled(material, 4, input.uv).rgb * material.emissive + emissive_of(input.instance);
     // Widened by the normal's change a pixel across and down.
     float3 unit = normalize(input.normal);
     float roughness = filtered_roughness(roughness_of(material, surface), ddx(unit), ddy(unit));

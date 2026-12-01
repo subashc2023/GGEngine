@@ -11,8 +11,9 @@ use crate::interpolation::{self, Past};
 use crate::jobs;
 use crate::particles::{Clock, Emitters, ParticleEmitter};
 use crate::placed::Placed;
+use crate::tint::Shade;
 use crate::transform::from_origin;
-use crate::{Entity, EntityId, Parent, Text, Tint, Transform, World};
+use crate::{Emissive, Entity, EntityId, Parent, Text, Tint, Transform, World};
 
 /// What drawing sorts and computes, kept between frames.
 ///
@@ -113,8 +114,8 @@ struct Group {
 ///   the tick left it. At 1, it draws where the tick left it.
 /// - Each draw's ID is its entity's ID. Picks read that ID back.
 /// - A sprite's, circle's or text's color, or a model mesh's base color, multiplies by its
-///   entity's [`Tint`]. A child's tint is as `placed` has it; a root's tint is its own. Particles
-///   take no tint.
+///   entity's [`Tint`]. A model mesh's emission adds its entity's [`Emissive`]. A child's tint and emissive
+///   are as `placed` has them; a root's are its own. Particles take neither.
 /// - A child draws where its ancestors carry it, as `placed` has it, ordered by where the tick
 ///   left it. Roots are the rows of tables without a [`Parent`], and draw by their transforms.
 ///   Roots drawing between ticks blend first, in table order, in runs of rows the job system's
@@ -316,6 +317,7 @@ impl Scratch {
             mesh,
             emitter,
             tint,
+            emissive,
             ..
         } = columns;
         let Self {
@@ -328,7 +330,8 @@ impl Scratch {
             ..
         } = self;
         let tables = world.tables();
-        // A segment's table, transforms, what its rows draw by, and its tints if it has them.
+        // A segment's table, transforms, what its rows draw by, and its tints if it has them. Only
+        // meshes read emissives.
         let placing = |index: u32| {
             let segment = &segments[index as usize];
             let table = &tables[segment.table as usize];
@@ -353,7 +356,7 @@ impl Scratch {
         // A row's tint. A child's is its own times its ancestors', as placed. A root's is its own,
         // read from the table's column, so a table without tints costs a multiply by white.
         let tinted = |tints: Option<&[Tint]>, drawn: Drawn<'_>, row: usize| match drawn {
-            Drawn::Placed(entities) => placed.tint(world, entities[row]),
+            Drawn::Placed(entities) => placed.shade(world, entities[row]).tint,
             Drawn::Transforms | Drawn::Blended(_) => tints.map_or(Vec4::ONE, |tints| tints[row].0),
         };
         // Kept across groups. Each group's segments have different indices.
@@ -420,18 +423,26 @@ impl Scratch {
                     let columns = |index: u32| {
                         let (table, transforms, drawn, tints) = placing(index);
                         let meshes = table.column::<MeshDraw>(mesh).expect("it has meshes");
-                        (transforms, meshes, drawn, tints)
+                        let emissives = emissive.and_then(|id| table.column::<Emissive>(id));
+                        (transforms, meshes, drawn, (tints, emissives))
                     };
                     for item in items {
                         let found = found(&mut meshes_at, item.segment, columns);
-                        let (transforms, meshes, drawn, tints) = found;
+                        let (transforms, meshes, drawn, (tints, emissives)) = found;
                         let row = item.row as usize;
                         let at = matrix(transforms, drawn, row);
-                        let tint = tinted(tints, drawn, row);
-                        if tint == Vec4::ONE {
+                        // As `tinted`, with the row's emissive.
+                        let shade = match drawn {
+                            Drawn::Placed(entities) => placed.shade(world, entities[row]),
+                            Drawn::Transforms | Drawn::Blended(_) => Shade::NONE.under(
+                                tints.map(|tints| &tints[row]),
+                                emissives.map(|emissives| &emissives[row]),
+                            ),
+                        };
+                        if shade == Shade::NONE {
                             draws.push_draw(at, &meshes[row], item.id.get());
                         } else {
-                            let draw = meshes[row].tinted(tint, shaders);
+                            let draw = shade.on(&meshes[row], shaders);
                             draws.push_draw(at, &draw, item.id.get());
                         }
                     }
@@ -477,6 +488,7 @@ struct Columns {
     emitter: Option<ComponentId>,
     parent: Option<ComponentId>,
     tint: Option<ComponentId>,
+    emissive: Option<ComponentId>,
 }
 
 impl Columns {
@@ -489,6 +501,7 @@ impl Columns {
             emitter: world.component::<ParticleEmitter>(),
             parent: world.component::<Parent>(),
             tint: world.component::<Tint>(),
+            emissive: world.component::<Emissive>(),
         }
     }
 }
@@ -752,7 +765,7 @@ mod tests {
 
     use super::*;
     use crate::testing::model_draw;
-    use crate::{Component, Entity, Tint};
+    use crate::{Component, Emissive, Entity, Tint};
 
     #[derive(Clone, Copy, Component)]
     struct Marked;
@@ -1312,10 +1325,10 @@ mod tests {
         assert_eq!(draws, expected);
     }
 
-    /// A blending model's draw takes its entity's tint times its ancestors'. A root's draw takes
-    /// its own tint. A draw through another shader takes no tint.
+    /// A blending model's draw takes its entity's tint times its ancestors', and its emissive plus
+    /// theirs. A root's draw takes its own. A draw through another shader takes neither.
     #[test]
-    fn blending_model_draws_take_their_tints() {
+    fn blending_model_draws_take_their_tints_and_emissives() {
         let mut shaders = Shaders::default();
         let model = model_draw(&mut shaders, AlphaMode::Blend);
         let flat = flat_color(&mut shaders, Blend::Alpha);
@@ -1326,17 +1339,19 @@ mod tests {
         };
         let (red, half) = (Vec4::new(1.0, 0.0, 0.0, 1.0), Vec4::splat(0.5));
         let mut world = World::default();
-        let root = world.spawn((at(1.0, 0.1), model, Tint(red)));
+        let orange = Vec3::new(2.0, 1.0, 0.0);
+        let root = world.spawn((at(1.0, 0.1), model, Tint(red), Emissive(orange)));
         let child = world.spawn((at(0.5, 0.1), model, Tint(half)));
-        let other = world.spawn((at(2.0, 0.3), flat, Tint(half)));
+        let other = world.spawn((at(2.0, 0.3), flat, Tint(half), Emissive(orange)));
         world.set_parent(child, Some(root)).expect("no cycle");
         let id = |entity: Entity| world.id(entity).expect("alive").get();
         let mut want = Draws::default();
         want.draw_scene();
         let (root_at, carried) = (at(1.0, 0.1).matrix(), at(0.5, 0.1).matrix());
+        let shaded = |tint| model.tinted(tint, &shaders).emitting(orange, &shaders);
         let wanted = [
-            (root_at, model.tinted(red, &shaders), root),
-            (root_at * carried, model.tinted(red * half, &shaders), child),
+            (root_at, shaded(red), root),
+            (root_at * carried, shaded(red * half), child),
             (at(2.0, 0.3).matrix(), flat, other),
         ];
         for (matrix, draw, entity) in wanted {

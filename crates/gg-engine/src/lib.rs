@@ -25,8 +25,9 @@
 //!   axis plane.
 //! - Assets are images as textures, and glTF models, whose nodes spawn as entities. Models have
 //!   metallic-roughness materials the world's lights light. Built-in [`Shape`]s are models without
-//!   a file. A [`Tint`] per entity goes over the colors it draws. Fonts are baked into fields that
-//!   draw text crisp at any size, shaped and laid out.
+//!   a file. A [`Tint`] per entity goes over the colors it draws, and an [`Emissive`] adds to its
+//!   models' emission. Fonts are baked into fields that draw text crisp at any size, shaped and
+//!   laid out.
 //! - Audio runs through kira. Sounds that ticks queue and that layers play are panned and faded
 //!   as the view hears them: a 2D view by where they show, a perspective camera by direction
 //!   and distance. Music is decoded as it plays, loops, and plays one track at a time. Audio
@@ -328,7 +329,7 @@ pub use script::{Script, run_scripts};
 pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};
 use snapshot::Snapshot;
-pub use tint::Tint;
+pub use tint::{Emissive, Tint};
 /// Logging, the way the engine logs: to the run's JSON log, which `gg logs` reads, and to its
 /// console.
 ///
@@ -343,11 +344,11 @@ pub mod prelude {
     pub use crate::tracing::{debug, error, info, warn};
     pub use crate::{
         ActionFile, ActionName, Actions, Align, App, Binding, Blend, Bus, Camera, Cast, Change,
-        Circle, Commands, Component, Context, Control, Controls, Entity, Error, Event, Font,
-        GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name, NavAgent, PadButton, Place,
-        Projection, Reflect, Rng, Scripts, Shader, Shape, Sound, Source, Sprite, Stick, TextStyle,
-        Tick, Tint, Toward, Transform, UiEvent, UiFolder, UiValue, World, step_animation,
-        step_navigation, step_physics,
+        Circle, Commands, Component, Context, Control, Controls, Emissive, Entity, Error, Event,
+        Font, GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name, NavAgent, PadButton,
+        Place, Projection, Reflect, Rng, Scripts, Shader, Shape, Sound, Source, Sprite, Stick,
+        TextStyle, Tick, Tint, Toward, Transform, UiEvent, UiFolder, UiValue, World,
+        step_animation, step_navigation, step_physics,
     };
 }
 

@@ -50,7 +50,7 @@ struct Traced {
     indices: [u32; 2],
     material: u32,
     tint: [f32; 4],
-    unused: u32,
+    emissive: [f32; 3],
 }
 
 /// `Trace` in `shaders/trace.slang`, field for field.
@@ -277,7 +277,7 @@ impl TracePass {
                 indices: halves(mesh.indices.address() + first_index),
                 material: found.material,
                 tint: found.tint.to_array(),
-                unused: 0,
+                emissive: found.emissive.to_array(),
             });
         }
         let changed = bytemuck::cast_slice::<_, u8>(&self.next_instances)
