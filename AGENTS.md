@@ -133,8 +133,9 @@ not those that start things: `run`, `check`, `ship`, `new` and `fetch` need a sh
   the game's first.
 - **Frame caps.** `--max-fps N` or `--vsync` caps frames; at 2 to 10 fps you can watch frame by
   frame. A drawn title bar's gear limits the frame rate. The editor's gear limits its own and the
-  game's (the look's `max_fps`), and sets the game's render scale (the look's `render_scale`).
-- **How a frame is made.** `cargo gg capture --show` and `cargo gg probe`. Tracy and RenderDoc:
+  game's (the viewport's `max_fps`), and sets the game's render scale (the viewport's
+  `render_scale`).
+- **How a frame is made.** `cargo gg capture --view-mode` and `cargo gg pixel`. Tracy and RenderDoc:
   [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
 - **The simulation.** `--record`, `--replay`, `--dump` and `--sync-test`. For a slow link, `--link`.
 - **Sound.** An agent can't hear it. Each sound or music started logs `Sound started` or

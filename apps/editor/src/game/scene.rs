@@ -10,7 +10,7 @@ use gg_engine::dialog::{FileDialog, Picks};
 use tracing::warn;
 
 use crate::file::{Choice, Item, Message};
-use crate::look::Part;
+use crate::viewport::Part;
 
 use super::{Game, Level};
 #[cfg(doc)]
@@ -272,8 +272,8 @@ impl Game {
                 toolbar.world_camera = true;
                 self.adopting = true;
                 // `changes`, which runs before the answers are taken, doesn't see this turn.
-                self.looking.change(Part::Viewpoint);
-                self.looking.follow(Part::Grid);
+                self.viewport_sync.change(Part::Viewpoint);
+                self.viewport_sync.follow(Part::Grid);
             }
             return;
         }

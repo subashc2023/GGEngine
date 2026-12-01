@@ -6,9 +6,9 @@ use std::path::Path;
 use gg_core::math::DVec3;
 
 use crate::{
-    Adaptation, AmbientOcclusion, Antialiasing, Atmosphere, DepthOfField, Draws, Fog, Grade, Lens,
-    Light, Materials, Meshes, MotionBlur, Outline, Pick, Reflections, Scene, Shaders, Show, Sky,
-    Textures, Tonemapper, UploadPath, Viewpoint, mesh, model, shader, texture,
+    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField, Draws,
+    Fog, Lens, Light, Materials, Meshes, MotionBlur, Outline, Pick, Reflections, Scene, Shaders,
+    Sky, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model, shader, texture,
 };
 #[cfg(doc)]
 use crate::{MAX_PICKS, MIN_RENDER_SCALE, Renderer, ViewCallback};
@@ -142,7 +142,7 @@ impl Streaming {
 /// 2. Antialiasing.
 /// 3. Reflections keep the colors, and the exposure is metered.
 /// 4. Depth of field, then motion blur.
-/// 5. Bloom and the grade.
+/// 5. Bloom and color grading.
 /// 6. The lens.
 /// 7. Upscaling, if `render_scale` is below 1.
 /// 8. `canvas`.
@@ -172,13 +172,13 @@ pub struct RenderData<'a> {
     /// - Antialiasing resolves at the scaled size, so its history starts afresh as the scale
     ///   changes.
     pub render_scale: f32,
-    /// What lit shading multiplies light by, unless `adaptation` adapts it.
+    /// What lit shading multiplies light by, unless `auto_exposure` adapts it.
     ///
     /// Light in physical units, such as lux and candela, times this is what the tonemapper maps.
     /// Unlit draws (sprites, text, unlit materials) keep their colors. Shaders read it from the
     /// frame's data ([`Shaders::add`]).
     pub exposure: f32,
-    /// How the exposure adapts to what the view sees: see [`Adaptation`]. `None` exposes every
+    /// How the exposure adapts to what the view sees: see [`AutoExposure`]. `None` exposes every
     /// frame at `exposure`.
     ///
     /// - Each frame that renders the view meters it. The frame two later reads that metering back
@@ -191,15 +191,15 @@ pub struct RenderData<'a> {
     ///   metering is taken at once.
     /// - Every reader takes the adapted exposure, including shaders through the frame's data.
     ///   Antialiasing's history and the colors reflections trace against are scaled by its change.
-    pub adaptation: Option<Adaptation>,
-    /// Whether the view is seen from where a tool looks (the tool API's look) rather than the
-    /// game's camera.
+    pub auto_exposure: Option<AutoExposure>,
+    /// Whether the view is seen from the tool API viewport's viewpoint rather than the game's
+    /// camera.
     ///
     /// Exposure adapts separately for each. So a tool looking round a dark room doesn't expose the
     /// game's view, or a capture of it, for the room. A frame of the game's view while a tool
     /// looks, such as a capture, takes the game's exposure as last adapted, moved toward its last
     /// metering.
-    pub looked: bool,
+    pub from_viewport: bool,
     /// The view's time in seconds, which shaders read ([`Shaders::add`]).
     pub time: f32,
     /// The view's lights, which shaders read ([`Shaders::add`]).
@@ -222,8 +222,8 @@ pub struct RenderData<'a> {
     /// The view is lerped toward a weighted mean of ever blurrier copies. That spreads light round
     /// what's bright without adding any. A view under 32 pixels on a side doesn't bloom.
     pub bloom: f32,
-    /// How the view's light is graded ([`Grade`]). The identity costs nothing.
-    pub grade: Grade,
+    /// How the view's light is graded ([`ColorGrading`]). The identity costs nothing.
+    pub color_grading: ColorGrading,
     /// How ambient occlusion darkens the sky's light from all around ([`AmbientOcclusion`]).
     /// It's computed only in a frame where a sky lights the view through a perspective, and
     /// something opaque draws.
@@ -280,8 +280,9 @@ pub struct RenderData<'a> {
     pub origin: DVec3,
     /// Whether the view cut to `viewpoint` since the frame before, rather than moved there.
     ///
-    /// A tool's look or a camera switch cuts. Motion blur then treats the camera as still. A
-    /// game's camera teleported isn't a cut, because nothing tells the engine it jumped.
+    /// A viewpoint set through the tool API's viewport, or a camera switch, cuts. Motion blur then
+    /// treats the camera as still. A game's camera teleported isn't a cut, because nothing tells
+    /// the engine it jumped.
     pub cut: bool,
     /// The meshes, shaders and textures added, replaced or removed since a frame last took them.
     /// The frame takes them first.
@@ -306,21 +307,21 @@ pub struct RenderData<'a> {
     pub outline: Option<Outline<'a>>,
     /// Whether the frame reads the view back, outline and all, for [`Renderer::view_read`].
     pub read_view: bool,
-    /// Whether the frame lists the images [`Show::Image`] finds, for [`Renderer::images`].
+    /// Whether the frame lists the images [`ViewMode::Image`] finds, for [`Renderer::images`].
     pub list_images: bool,
-    /// What the view shows in place of its light, to see how it's made ([`Show`]).
+    /// What the view shows in place of its light, to see how it's made ([`ViewMode`]).
     ///
     /// It's drawn without antialiasing's jitter, and isn't metered: exposure goes on adapting as
     /// it did.
     ///
     /// - A part of shading skips the passes after the view's draws (fog, depth of field, motion
-    ///   blur, bloom, grade and lens). It also skips the sky, and is cleared to black. It's
+    ///   blur, bloom, color grading and lens). It also skips the sky, and is cleared to black. It's
     ///   tonemapped only where it's light. The canvas draws over it.
     /// - An image comes from a frame drawn like the game's except for antialiasing, so those
     ///   passes make their images. The canvas doesn't draw over it.
     /// - The frames after antialias afresh, and reflect what the last frame showing the view's
     ///   light kept.
-    pub show: Option<Show<'a>>,
+    pub view_mode: Option<ViewMode<'a>>,
     /// Pixels the view shows in place of `draws`, such as another process's game.
     ///
     /// Each goes onto one of the frame's pixels from the top left, as far as they reach. The rest
@@ -360,7 +361,7 @@ pub struct Settings<'a> {
     pub mesh_shaders: Option<bool>,
     /// Trace rays through ray queries or not, rather than as the GPU can, to test each.
     ///
-    /// [`Show::PathTraced`] needs ray queries. Ray queries the GPU lacks keep the renderer from
+    /// [`ViewMode::PathTraced`] needs ray queries. Ray queries the GPU lacks keep the renderer from
     /// starting (`gpu.no_ray_query`).
     pub ray_query: Option<bool>,
     /// Shade models' opaque and masked materials drawn by meshlets from a visibility buffer, as

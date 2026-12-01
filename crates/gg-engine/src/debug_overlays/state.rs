@@ -1,6 +1,6 @@
 //! Which debug overlays are on. The bar, `--overlays`, the tool API and the kept file set them.
 
-use gg_api::{OverlayGroup, Overlays, Pass, Shown};
+use gg_api::{OverlayGroup, Overlays, Pass, ViewMode};
 use gg_renderer::Channel;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -162,11 +162,11 @@ impl Overlay {
 pub(crate) const CHANNELS: [(Channel, &str); 15] = [
     (Channel::BaseColor, "Base color"),
     (Channel::Normal, "Normal"),
-    (Channel::SurfaceNormal, "Surface normal"),
+    (Channel::VertexNormal, "Vertex normal"),
     (Channel::Metallic, "Metallic"),
     (Channel::Roughness, "Roughness"),
     (Channel::Occlusion, "Occlusion"),
-    (Channel::Emission, "Emission"),
+    (Channel::Emissive, "Emissive"),
     (Channel::SpecularColor, "Specular color"),
     (Channel::DirectLight, "Direct light"),
     (Channel::SkyLight, "Sky light"),
@@ -187,9 +187,9 @@ pub(crate) const PASSES: [&str; 11] = [
     "Depth of field",
     "Motion blur",
     "Antialiasing",
-    "Grade",
+    "Color grading",
     "Lens",
-    "Adaptation",
+    "Auto exposure",
 ];
 
 /// Which overlays are on, the Render menu's choices and whether the bar shows.
@@ -206,9 +206,10 @@ pub(crate) struct State {
     /// Names turned on that no overlay has yet, as given. Each is a game's overlay not asked for
     /// yet.
     waiting: Vec<String>,
-    /// What the view shows in place of its light, unless the look's `show` says.
-    pub(crate) channel: Option<Channel>,
-    /// The passes left out, including the look's, in [`Pass::ALL`]'s order, each once.
+    /// The part of shading the view shows in place of its light, unless the viewport's `view_mode`
+    /// says.
+    pub(crate) view_mode: Option<Channel>,
+    /// The passes left out, including the viewport's, in [`Pass::ALL`]'s order, each once.
     pub(crate) skip: Vec<Pass>,
     pub(crate) bar: bool,
     /// What each World overlay drew in the last frame: lines and labels. `overlays` reports it. It
@@ -288,19 +289,19 @@ impl State {
         let any = self.on.contains(&true)
             || self.game.iter().any(|(_, on)| *on)
             || !self.waiting.is_empty()
-            || self.channel.is_some()
+            || self.view_mode.is_some()
             || !self.skip.is_empty();
         self.on = [false; Overlay::ALL.len()];
         self.game.iter_mut().for_each(|(_, on)| *on = false);
         self.waiting.clear();
-        self.channel = None;
+        self.view_mode = None;
         self.skip.clear();
         self.changed |= any;
     }
 
-    pub(crate) fn set_channel(&mut self, channel: Option<Channel>) {
-        self.changed |= self.channel != channel;
-        self.channel = channel;
+    pub(crate) fn set_view_mode(&mut self, view_mode: Option<Channel>) {
+        self.changed |= self.view_mode != view_mode;
+        self.view_mode = view_mode;
     }
 
     /// Leaves `pass` out, or not.
@@ -322,9 +323,9 @@ impl State {
     /// Applies what the tool API's `overlays` asked, once checked ([`check`]).
     pub(crate) fn apply(&mut self, asked: &Overlays) {
         if asked.only {
-            let (channel, skip) = (self.channel, std::mem::take(&mut self.skip));
+            let (view_mode, skip) = (self.view_mode, std::mem::take(&mut self.skip));
             self.all_off();
-            (self.channel, self.skip) = (channel, skip);
+            (self.view_mode, self.skip) = (view_mode, skip);
         }
         for name in &asked.on {
             self.turn(name, true);
@@ -332,8 +333,8 @@ impl State {
         for name in &asked.off {
             self.turn(name, false);
         }
-        if let Some(channel) = &asked.channel {
-            self.set_channel(channel.as_ref().and_then(channel_of));
+        if let Some(view_mode) = &asked.view_mode {
+            self.set_view_mode(view_mode.as_ref().and_then(channel_of));
         }
         if let Some(skip) = &asked.skip {
             for pass in Pass::ALL {
@@ -364,7 +365,7 @@ impl State {
         gg_api::Overlaid {
             overlays: engine.chain(game).collect(),
             waiting: self.waiting.clone(),
-            channel: self.channel.map(shown_of),
+            view_mode: self.view_mode.map(view_mode_of),
             skip: self.skip.clone(),
             bar: self.bar,
         }
@@ -386,7 +387,7 @@ impl State {
                 .chain(game)
                 .chain(self.waiting.iter().cloned())
                 .collect(),
-            channel: self.channel.map(shown_of),
+            view_mode: self.view_mode.map(view_mode_of),
             skip: self.skip.clone(),
         }
     }
@@ -397,7 +398,7 @@ impl State {
 #[serde(default)]
 struct Kept {
     on: Vec<String>,
-    channel: Option<Shown>,
+    view_mode: Option<ViewMode>,
     skip: Vec<Pass>,
 }
 
@@ -422,7 +423,7 @@ pub(crate) fn start(cx: &mut Context, flag: Option<&[String]>) {
     for name in &kept.on {
         state.turn(name, true);
     }
-    state.set_channel(kept.channel.as_ref().and_then(channel_of));
+    state.set_view_mode(kept.view_mode.as_ref().and_then(channel_of));
     for pass in kept.skip {
         state.set_skipped(pass, true);
     }
@@ -469,32 +470,32 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
     a.chars().map(fold).eq(b.chars().map(fold))
 }
 
-/// The part of shading `shown` names; `None` for an image or path tracing.
-pub(crate) fn channel_of(shown: &Shown) -> Option<Channel> {
-    match crate::api::Shown::of(shown) {
-        crate::api::Shown::Shading(channel) => Some(channel),
+/// The part of shading `view_mode` names; `None` for an image or path tracing.
+pub(crate) fn channel_of(view_mode: &ViewMode) -> Option<Channel> {
+    match crate::api::ViewMode::of(view_mode) {
+        crate::api::ViewMode::Shading(channel) => Some(channel),
         _ => None,
     }
 }
 
-/// The tool API's name for `channel`.
-pub(crate) fn shown_of(channel: Channel) -> Shown {
+/// The tool API's view mode for `channel`.
+pub(crate) fn view_mode_of(channel: Channel) -> ViewMode {
     match channel {
-        Channel::BaseColor => Shown::BaseColor,
-        Channel::Normal => Shown::Normal,
-        Channel::SurfaceNormal => Shown::SurfaceNormal,
-        Channel::Metallic => Shown::Metallic,
-        Channel::Roughness => Shown::Roughness,
-        Channel::Occlusion => Shown::Occlusion,
-        Channel::Emission => Shown::Emission,
-        Channel::SpecularColor => Shown::SpecularColor,
-        Channel::DirectLight => Shown::DirectLight,
-        Channel::SkyLight => Shown::SkyLight,
-        Channel::Reflection => Shown::Reflection,
-        Channel::DiffuseLight => Shown::DiffuseLight,
-        Channel::SpecularLight => Shown::SpecularLight,
-        Channel::TracedReflection => Shown::TracedReflection,
-        Channel::ReflectionRays => Shown::ReflectionRays,
+        Channel::BaseColor => ViewMode::BaseColor,
+        Channel::Normal => ViewMode::Normal,
+        Channel::VertexNormal => ViewMode::VertexNormal,
+        Channel::Metallic => ViewMode::Metallic,
+        Channel::Roughness => ViewMode::Roughness,
+        Channel::Occlusion => ViewMode::Occlusion,
+        Channel::Emissive => ViewMode::Emissive,
+        Channel::SpecularColor => ViewMode::SpecularColor,
+        Channel::DirectLight => ViewMode::DirectLight,
+        Channel::SkyLight => ViewMode::SkyLight,
+        Channel::Reflection => ViewMode::Reflection,
+        Channel::DiffuseLight => ViewMode::DiffuseLight,
+        Channel::SpecularLight => ViewMode::SpecularLight,
+        Channel::TracedReflection => ViewMode::TracedReflection,
+        Channel::ReflectionRays => ViewMode::ReflectionRays,
     }
 }
 
@@ -508,12 +509,12 @@ pub(crate) fn check(asked: &Overlays) -> Option<String> {
     if let Some(both) = (asked.on.iter()).find(|on| asked.off.iter().any(|off| same(on, off))) {
         return Some(format!("takes `{both}` in `on` or `off`, not both"));
     }
-    if let Some(Some(shown)) = &asked.channel
-        && channel_of(shown).is_none()
+    if let Some(Some(view_mode)) = &asked.view_mode
+        && channel_of(view_mode).is_none()
     {
         return Some(
-            "takes a part of shading as `channel`, such as `normal`; the look's `show` takes \
-             images and path tracing"
+            "takes a part of shading as `view_mode`, such as `normal`; the viewport's `view_mode` \
+             takes images and path tracing"
                 .to_owned(),
         );
     }

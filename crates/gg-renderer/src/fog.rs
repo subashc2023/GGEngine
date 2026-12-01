@@ -25,15 +25,15 @@ const GROUP: u32 = 8;
 
 /// The largest Henyey-Greenstein g of the sun's lobe. At 1 the lobe narrows to an infinitely bright
 /// point.
-const SHARPEST: f32 = 0.99;
+const MOST_ANISOTROPIC: f32 = 0.99;
 
 /// Height fog, as [`RenderData::fog`](crate::RenderData::fog) gives it.
 ///
 /// The fog's density is `density` at `height`. It thins exponentially above by `falloff` and
 /// thickens below. It starts at `start` along the way from the eye. It scatters `color` of the
 /// light reaching it. That light is the sky's from all around (`luminance` without a sky), and the
-/// sun's (the brightest directional light) in a lobe as sharp as `sharpness`. The fog casts and
-/// takes no shadows, so `sun` scales the sun's light.
+/// sun's (the brightest directional light) in a lobe as narrow as `anisotropy` makes it. The fog
+/// casts and takes no shadows, so `sun` scales the sun's light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fog {
     /// The extinction at `height`: the share of light taken out per world unit.
@@ -68,7 +68,7 @@ pub struct Fog {
     ///
     /// This is Henyey-Greenstein's g. At 0 the fog scatters alike every way. Toward 1, a glow round
     /// the sun narrows and brightens. Clamped to 0.99. 0.6 by default.
-    pub sharpness: f32,
+    pub anisotropy: f32,
 }
 
 impl Default for Fog {
@@ -82,7 +82,7 @@ impl Default for Fog {
             color: Vec3::ONE,
             luminance: 10_000.0,
             sun: 1.0,
-            sharpness: 0.6,
+            anisotropy: 0.6,
         }
     }
 }
@@ -103,7 +103,7 @@ impl Fog {
             ("color.z", self.color.z),
             ("luminance", self.luminance),
             ("sun", self.sun),
-            ("sharpness", self.sharpness),
+            ("anisotropy", self.anisotropy),
         ];
         (numbers.into_iter()).find_map(|(name, number)| (!number.is_finite()).then_some(name))
     }
@@ -128,7 +128,7 @@ pub(crate) struct FogData {
     height: f32,
     start: f32,
     least: f32,
-    lobe: f32,
+    anisotropy: f32,
     unused: u32,
 }
 
@@ -155,7 +155,7 @@ impl FogData {
             height: fog.height,
             start: fog.start.max(0.0),
             least: 1.0 - fog.opacity.clamp(0.0, 1.0),
-            lobe: fog.sharpness.clamp(0.0, SHARPEST),
+            anisotropy: fog.anisotropy.clamp(0.0, MOST_ANISOTROPIC),
             unused: 0,
         }
     }
@@ -309,10 +309,13 @@ mod tests {
         assert_eq!(lit.ambient, Vec3::new(4.0, 2.0, 1.0));
         assert_eq!(lit.sun, Vec3::ZERO);
         let sharp = Fog {
-            sharpness: 2.0,
+            anisotropy: 2.0,
             ..fog
         };
-        assert_eq!(FogData::new(Some(sharp), None, &[], 1.0).lobe, SHARPEST);
+        assert_eq!(
+            FogData::new(Some(sharp), None, &[], 1.0).anisotropy,
+            MOST_ANISOTROPIC
+        );
     }
 
     /// Its light would turn the view black.
@@ -379,10 +382,10 @@ mod tests {
             ),
             (
                 Fog {
-                    sharpness: f32::NAN,
+                    anisotropy: f32::NAN,
                     ..finite
                 },
-                "sharpness",
+                "anisotropy",
             ),
         ];
         for (fog, name) in broken {

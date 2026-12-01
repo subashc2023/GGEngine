@@ -1,4 +1,4 @@
-//! The view: clients' look and input, what rides with frames, and the published view.
+//! The view: clients' viewport and input, what rides with frames, and the published view.
 //!
 //! What rides with frames is captures, films, picks and images.
 
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gg_api::{Button, Failure, Hit, ImageList, InputEvent, Looked, Picked, Projected};
+use gg_api::{Button, Failure, Hit, ImageList, InputEvent, Picked, ScreenPoint, ViewportState};
 use gg_core::Result;
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{MIN_RENDER_SCALE, Projection, Viewpoint};
@@ -20,7 +20,7 @@ use super::files::{Png, Writing};
 use super::parse::{Projecting, bad_params};
 use super::world::Subject;
 use super::{Api, failure};
-use crate::api::Shown;
+use crate::api::ViewMode;
 use crate::grid::Plane;
 use crate::layer::Outlining;
 use crate::render_thread::{Extracted, Publish, Shot};
@@ -58,7 +58,7 @@ pub(super) struct Picking {
 
 /// A `capture` awaiting its frame.
 ///
-/// `own` is the game's own view, which a bare frame shows. `show` replaces the view's light.
+/// `own` is the game's own view, which a bare frame shows. `view_mode` replaces the view's light.
 /// [`CAPTURE_WAIT`] counts from `since`. With `at` and no path, the capture answers the pixel and
 /// writes no PNG.
 pub(super) struct Capturing {
@@ -66,22 +66,22 @@ pub(super) struct Capturing {
     pub(super) path: Option<PathBuf>,
     pub(super) at: Option<[f64; 2]>,
     pub(super) own: bool,
-    pub(super) show: Option<Shown>,
+    pub(super) view_mode: Option<ViewMode>,
     pub(super) since: Instant,
 }
 
 /// A `frames` request capturing consecutive frames, or waiting to.
 ///
-/// `rect` is the part kept. `show` replaces the view's light. [`CAPTURE_WAIT`] counts from `since`.
-/// For `started`, see [`Api::film_hands`]. `handed` holds each handed-off frame's ticks. `back`
-/// holds the frames returned, in order.
+/// `rect` is the part kept. `view_mode` replaces the view's light. [`CAPTURE_WAIT`] counts from
+/// `since`. For `started`, see [`Api::film_hands`]. `handed` holds each handed-off frame's ticks.
+/// `back` holds the frames returned, in order.
 pub(super) struct Filming {
     pub(super) reply: Reply,
     pub(super) dir: PathBuf,
     pub(super) count: u32,
     pub(super) viewpoints: Vec<Viewpoint>,
     pub(super) rect: Option<[u32; 4]>,
-    pub(super) show: Option<Shown>,
+    pub(super) view_mode: Option<ViewMode>,
     pub(super) since: Instant,
     pub(super) started: bool,
     pub(super) handed: Vec<u64>,
@@ -114,30 +114,35 @@ pub(super) struct FilmShot {
 }
 
 impl Api {
-    /// Sets `given`'s parts of the look as `client`, and hands the look to `cx` for frames to draw
-    /// with.
+    /// Sets `given`'s parts of the viewport as `client`, and hands the viewport to `cx` for frames
+    /// to draw with.
     ///
     /// A change of any part's value or setter is a revision.
-    pub(super) fn set_look(&mut self, cx: &mut Context, given: gg_api::Look, client: &str) {
-        let Looked {
+    pub(super) fn set_viewport(
+        &mut self,
+        cx: &mut Context,
+        given: gg_api::ViewportSettings,
+        client: &str,
+    ) {
+        let ViewportState {
             viewpoint,
             outline,
             grid,
             colliders,
-            show,
+            view_mode,
             skip,
             max_fps,
             render_scale,
             by,
             revision,
             ..
-        } = &mut self.look;
+        } = &mut self.viewport;
         let changed = [
             set_part(viewpoint, &mut by.viewpoint, given.viewpoint, client),
             set_part(outline, &mut by.outline, given.outline, client),
             set_part(grid, &mut by.grid, given.grid, client),
             set_part(colliders, &mut by.colliders, given.colliders, client),
-            set_part(show, &mut by.show, given.show, client),
+            set_part(view_mode, &mut by.view_mode, given.view_mode, client),
             set_part(skip, &mut by.skip, given.skip, client),
             set_part(max_fps, &mut by.max_fps, given.max_fps, client),
             set_part(
@@ -150,26 +155,26 @@ impl Api {
         if changed.contains(&true) {
             *revision += 1;
         }
-        let look = &mut cx.dev.look;
-        look.viewpoint = viewpoint.as_ref().map(engine_viewpoint);
-        look.outline = outline.as_ref().map(|outline| Outlining {
+        let set = &mut cx.dev.viewport;
+        set.viewpoint = viewpoint.as_ref().map(engine_viewpoint);
+        set.outline = outline.as_ref().map(|outline| Outlining {
             ids: (outline.ids.iter())
                 .map(|id| id.parse::<EntityId>().expect("checked as it was read"))
                 .collect(),
             color: Vec4::from_array(outline.color),
             width: outline.width,
         });
-        look.grid = grid.map(|plane| match plane {
+        set.grid = grid.map(|plane| match plane {
             gg_api::Plane::Xy => Plane::XY,
             gg_api::Plane::Xz => Plane::XZ,
             gg_api::Plane::Yz => Plane::YZ,
         });
-        look.colliders = *colliders;
-        look.show = show.as_ref().map(Shown::of);
-        look.skip = skip.clone().unwrap_or_default();
-        look.max_fps = *max_fps;
-        look.render_scale = *render_scale;
-        look.revision = *revision;
+        set.colliders = *colliders;
+        set.view_mode = view_mode.as_ref().map(ViewMode::of);
+        set.skip = skip.clone().unwrap_or_default();
+        set.max_fps = *max_fps;
+        set.render_scale = *render_scale;
+        set.revision = *revision;
     }
 
     /// Acts on what rides with frames, once the renderer is back from `frame`:
@@ -325,9 +330,9 @@ impl Api {
                 parent_name: name(parent),
             });
         }
-        let (bare, shown) = (self.bare, &self.shown);
+        let (bare, view_mode) = (self.bare, &self.view_mode);
         let kind = (self.asked).extract_if(.., |capturing| {
-            capturing.own == bare && capturing.show == *shown
+            capturing.own == bare && capturing.view_mode == *view_mode
         });
         self.riding.extend(kind);
         if !self.riding.is_empty() {
@@ -470,7 +475,7 @@ impl Api {
     ///
     /// It is when bare, or when showing what a capture asks in place of the view's light.
     fn apart(&self) -> bool {
-        self.bare || self.shown.is_some()
+        self.bare || self.view_mode.is_some()
     }
 
     /// While the view is published, waits at most `timeout` for the client to take frame `handed`
@@ -487,7 +492,7 @@ impl Api {
     }
 }
 
-/// Sets look part `part` and its setter `by` as `change` asks, for `client`.
+/// Sets viewport part `part` and its setter `by` as `change` asks, for `client`.
 ///
 /// `null` gives the part back to the game, with no setter. Returns whether the part's value or
 /// setter changed.
@@ -600,8 +605,8 @@ pub(super) fn cast(
     // A 2D collider, where the ray meets the plane 2D physics lies in, facing the camera.
     let flat = ray.meets_plane(DVec3::ZERO, Vec3::Z).and_then(|point| {
         let entity = world.collider_at_2d(point.truncate(), ray.exclude)?;
-        let normal = Vec3::new(0.0, 0.0, -ray.toward.z.signum());
-        Some((entity, point, normal, ray.from.distance(point) as f32))
+        let normal = Vec3::new(0.0, 0.0, -ray.direction.z.signum());
+        Some((entity, point, normal, ray.origin.distance(point) as f32))
     });
     let first = match (solid, flat) {
         (Some(solid), Some(flat)) if flat.3 < solid.3 => Some(flat),
@@ -617,13 +622,16 @@ pub(super) fn cast(
     Ok(hit)
 }
 
-/// Where the view shows what `projecting` names, as `project` answers it.
+/// Where the view shows what `projecting` names, as `world_to_screen` answers it.
 ///
 /// For an entity, that is the middle of its bounds, else its origin.
 ///
 /// Fails with `api.no_view` before a frame has drawn the view, and in replays. Fails as resolving
 /// the entity fails, or with `ecs.no_entity` for an ID no living entity has.
-pub(super) fn project(cx: &Context, projecting: Projecting) -> Result<Projected, Failure> {
+pub(super) fn world_to_screen(
+    cx: &Context,
+    projecting: Projecting,
+) -> Result<ScreenPoint, Failure> {
     let world = cx.world();
     let point = match projecting {
         Projecting::Point(point) => DVec3::from_array(point),
@@ -636,7 +644,7 @@ pub(super) fn project(cx: &Context, projecting: Projecting) -> Result<Projected,
                 Some((center, _)) => center,
                 None => {
                     world
-                        .pose(entity)
+                        .global_transform(entity)
                         .map_err(|error| failure(&error))?
                         .matrix
                         .translation
@@ -645,7 +653,7 @@ pub(super) fn project(cx: &Context, projecting: Projecting) -> Result<Projected,
         }
     };
     let sighting = cx.sighting(point).ok_or_else(undrawn)?;
-    Ok(Projected {
+    Ok(ScreenPoint {
         point: point.to_array(),
         at: sighting.at,
         turn: sighting.turn,
@@ -653,7 +661,7 @@ pub(super) fn project(cx: &Context, projecting: Projecting) -> Result<Projected,
     })
 }
 
-/// `api.no_view`, for a `cast` or `project` before a frame has drawn the view.
+/// `api.no_view`, for a `cast` or `world_to_screen` before a frame has drawn the view.
 fn undrawn() -> Failure {
     let message = "no frame has drawn the view yet, or the run replays one: run a frame, as \
                    `step` does, first";
@@ -685,7 +693,7 @@ fn crop(shot: &Arc<Shot>, rect: Option<[u32; 4]>) -> Option<Arc<Shot>> {
     }))
 }
 
-/// Checks look `given`, normalizing the viewpoint's rotation.
+/// Checks viewport settings `given`, normalizing the viewpoint's rotation.
 ///
 /// Skipped passes are put in [`gg_api::Pass::ALL`]'s order, each once. An empty list becomes
 /// `None`.
@@ -694,9 +702,12 @@ fn crop(shot: &Arc<Shot>, rect: Option<[u32; 4]>) -> Option<Arc<Shot>> {
 ///
 /// - a viewpoint like [`checked_viewpoint`] refuses;
 /// - an outline with an invalid entity ID, a non-finite color, or a width not finite and positive;
-/// - a `show` that [`shown`] refuses;
+/// - a `view_mode` that [`checked_view_mode`] refuses;
 /// - a `render_scale` outside [`MIN_RENDER_SCALE`] to 1, or not a number.
-pub(super) fn look(method: &str, mut given: gg_api::Look) -> Result<gg_api::Look, Failure> {
+pub(super) fn checked_viewport(
+    method: &str,
+    mut given: gg_api::ViewportSettings,
+) -> Result<gg_api::ViewportSettings, Failure> {
     if let Some(Some(viewpoint)) = &mut given.viewpoint {
         checked_viewpoint(method, viewpoint)?;
     }
@@ -718,8 +729,8 @@ pub(super) fn look(method: &str, mut given: gg_api::Look) -> Result<gg_api::Look
             return Err(bad_params(method, what));
         }
     }
-    if let Some(Some(show)) = &given.show {
-        shown(method, show)?;
+    if let Some(Some(view_mode)) = &given.view_mode {
+        checked_view_mode(method, view_mode)?;
     }
     if let Some(Some(scale)) = given.render_scale
         && !(MIN_RENDER_SCALE..=1.0).contains(&scale)
@@ -774,11 +785,13 @@ pub(super) fn checked_viewpoint(
     Ok(())
 }
 
-/// Checks a `look`'s or `capture`'s `show`: an image name of 1 to [`gg_api::MOST_IMAGE_NAME`]
-/// bytes.
-pub(super) fn shown(method: &str, show: &gg_api::Shown) -> Result<(), Failure> {
-    match show {
-        gg_api::Shown::Image(name) if name.is_empty() || name.len() > gg_api::MOST_IMAGE_NAME => {
+/// Checks a `viewport`'s or `capture`'s `view_mode`: an image name of 1 to
+/// [`gg_api::MOST_IMAGE_NAME`] bytes.
+pub(super) fn checked_view_mode(method: &str, view_mode: &gg_api::ViewMode) -> Result<(), Failure> {
+    match view_mode {
+        gg_api::ViewMode::Image(name)
+            if name.is_empty() || name.len() > gg_api::MOST_IMAGE_NAME =>
+        {
             let what = format!(
                 "takes an image's name of 1 to {} bytes, not {} bytes",
                 gg_api::MOST_IMAGE_NAME,

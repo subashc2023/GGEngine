@@ -87,7 +87,7 @@ const BUDGET: u32 = 1_000_000;
 ///
 /// - `removed`, for each component its script came to that has left an entity since, in the order
 ///   they left. The world keeps what left as it left, with its fields and its entity's place.
-/// - `heard`, for each event sent in the tick before to an entity with the component, in the
+/// - `received`, for each event sent in the tick before to an entity with the component, in the
 ///   order they were sent ([`World::send`]). `added` runs first if the script hasn't come to the
 ///   entity before.
 /// - Then, for each entity with the component in query order: `added` if the script hasn't come to
@@ -524,7 +524,7 @@ struct Loaded {
     tick: Option<Function>,
     added: Option<Function>,
     removed: Option<Function>,
-    heard: Option<Function>,
+    received: Option<Function>,
     /// The component's table, which `gg.declare` returned: its fields' handles by name.
     table: Table,
     /// Its [`Chunk`]'s function, which a development build's debugger keeps instead.
@@ -591,7 +591,7 @@ struct Chunk {
     tick: Option<Function>,
     added: Option<Function>,
     removed: Option<Function>,
-    heard: Option<Function>,
+    received: Option<Function>,
     table: Table,
     function: Function,
     requires: Vec<String>,

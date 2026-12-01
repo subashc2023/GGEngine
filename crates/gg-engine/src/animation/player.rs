@@ -1,4 +1,5 @@
-//! Animators: a model's clips played on its parts, sampled, blended and cross-faded at the ticks.
+//! Animation players: a model's clips played on its parts, sampled, blended and cross-faded at the
+//! ticks.
 
 use std::mem;
 use std::sync::Arc;
@@ -18,9 +19,9 @@ use crate::{Component, Entity, ModelRoot, Reflect, Tick, Transform, World};
 /// transform, as spawned or set by code. A part whose node has a skin's joints moves the skinned
 /// mesh's vertices with it. An entity without a [`ModelRoot`] plays nothing.
 #[derive(Clone, Debug, Default, PartialEq, Component)]
-pub struct Animator(pub Vec<Play>);
+pub struct AnimationPlayer(pub Vec<Play>);
 
-/// A clip an [`Animator`] plays.
+/// A clip an [`AnimationPlayer`] plays.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct Play {
     /// The clip's name among its model's clips. It's the glTF animation's name, or for an
@@ -41,7 +42,7 @@ pub struct Play {
     #[reflect(min = 0.0, default = 1.0)]
     pub weight: f32,
     /// The weight it eases to, at a steady rate set by `fade`. A play that has eased to 0 leaves
-    /// the animator.
+    /// the animation player.
     #[reflect(min = 0.0, default = 1.0)]
     pub target: f32,
     /// Seconds its weight takes to ease from 0 to 1, or back. At 0 it's at `target` at once.
@@ -124,7 +125,7 @@ fn moving(clip: &Clip, part: u32, path: Path) -> Option<&Channel> {
     (clip.channels.iter()).find(|channel| channel.part == part && channel.path == path)
 }
 
-/// Steps each animator one [`Tick::DT`].
+/// Steps each animation player one [`Tick::DT`].
 ///
 /// Each play advances and eases its weight. A play of a clip its model lacks leaves with a warning
 /// (`animation.no_clip`). A play eased to 0 leaves too.
@@ -136,7 +137,8 @@ fn moving(clip: &Clip, part: u32, path: Path) -> Option<&Channel> {
 pub(super) fn step(world: &mut World) {
     let dt = Tick::DT.as_secs_f32();
     let mut roots = world.take_list();
-    roots.extend((world.query::<(Entity, &Animator, &ModelRoot)>()).map(|(root, _, _)| root));
+    roots
+        .extend((world.query::<(Entity, &AnimationPlayer, &ModelRoot)>()).map(|(root, _, _)| root));
     for &root in &roots {
         let (Some(&ModelRoot(model)), Some(id)) = (world.get::<ModelRoot>(root), world.id(root))
         else {
@@ -149,8 +151,8 @@ pub(super) fn step(world: &mut World) {
         else {
             continue;
         };
-        let mut plays = match world.get_mut::<Animator>(root) {
-            Some(animator) => mem::take(&mut animator.0),
+        let mut plays = match world.get_mut::<AnimationPlayer>(root) {
+            Some(player) => mem::take(&mut player.0),
             None => continue,
         };
         plays.retain_mut(|play| match named(&clips, &play.clip) {
@@ -163,7 +165,8 @@ pub(super) fn step(world: &mut World) {
                     code = "animation.no_clip",
                     entity = %id,
                     clip = play.clip,
-                    "Entity {id}'s animator plays clip {:?}, which its model hasn't: it's left out",
+                    "Entity {id}'s animation player plays clip {:?}, which its model hasn't: it's left \
+                     out",
                     play.clip
                 );
                 false
@@ -199,8 +202,8 @@ pub(super) fn step(world: &mut World) {
                 }
             }
         }
-        if let Some(animator) = world.get_mut::<Animator>(root) {
-            animator.0 = plays;
+        if let Some(player) = world.get_mut::<AnimationPlayer>(root) {
+            player.0 = plays;
         }
     }
     world.keep_list(roots);
@@ -239,10 +242,10 @@ fn blend(clips: &[Clip], plays: &[Play], part: u32, path: Path) -> Vec4 {
 impl World {
     /// Has `entity`, a model's root, play its model's `clip`, cross-fading over `fade` seconds.
     ///
-    /// The cross-fade starts from what the entity's [`Animator`] plays. Every other play eases to
-    /// weight 0 and leaves there. `clip` eases to 1 from where it is. If `clip` isn't playing, it
-    /// starts from its start at weight 0, looping. A fade of 0 cuts at once. Gives the entity an
-    /// animator if it has none.
+    /// The cross-fade starts from what the entity's [`AnimationPlayer`] plays. Every other play
+    /// eases to weight 0 and leaves there. `clip` eases to 1 from where it is. If `clip` isn't
+    /// playing, it starts from its start at weight 0, looping. A fade of 0 cuts at once. Gives the
+    /// entity an animation player if it has none.
     ///
     /// # Errors
     ///
@@ -275,20 +278,20 @@ impl World {
                 ),
             ));
         }
-        if self.get::<Animator>(entity).is_none() {
-            self.insert(entity, Animator::default())?;
+        if self.get::<AnimationPlayer>(entity).is_none() {
+            self.insert(entity, AnimationPlayer::default())?;
         }
-        let animator = self.get_mut::<Animator>(entity).expect("given one");
-        for play in animator.0.iter_mut().filter(|play| play.clip != clip) {
+        let player = self.get_mut::<AnimationPlayer>(entity).expect("given one");
+        for play in player.0.iter_mut().filter(|play| play.clip != clip) {
             play.target = 0.0;
             play.fade = fade;
         }
-        match animator.0.iter_mut().find(|play| play.clip == clip) {
+        match player.0.iter_mut().find(|play| play.clip == clip) {
             Some(play) => {
                 play.target = 1.0;
                 play.fade = fade;
             }
-            None => animator.0.push(Play {
+            None => player.0.push(Play {
                 weight: if fade > 0.0 { 0.0 } else { 1.0 },
                 fade,
                 ..Play::new(clip)
@@ -398,7 +401,9 @@ pub(crate) mod tests {
 
     /// The clips and weights of `root`'s plays.
     pub(crate) fn weights(world: &World, root: Entity) -> Vec<(String, f32)> {
-        let Animator(plays) = world.get::<Animator>(root).expect("an animator");
+        let AnimationPlayer(plays) = world
+            .get::<AnimationPlayer>(root)
+            .expect("an animation player");
         plays
             .iter()
             .map(|play| (play.clip.clone(), play.weight))
@@ -459,7 +464,9 @@ pub(crate) mod tests {
                 playback,
                 ..Play::new("Slide")
             };
-            world.insert(root, Animator(vec![slide])).expect("alive");
+            world
+                .insert(root, AnimationPlayer(vec![slide]))
+                .expect("alive");
             for _ in 0..ticks {
                 step_animation(world);
             }
@@ -474,7 +481,7 @@ pub(crate) mod tests {
         let (mut cx, root) = spawned();
         let world = cx.world_mut();
         world
-            .insert(root, Animator(vec![Play::new("Lift")]))
+            .insert(root, AnimationPlayer(vec![Play::new("Lift")]))
             .expect("alive");
         let child = node(world, root, 1);
         let rest = at(world, child);
@@ -507,7 +514,7 @@ pub(crate) mod tests {
             ..Play::new("Lift")
         };
         world
-            .insert(root, Animator(vec![slide, lift]))
+            .insert(root, AnimationPlayer(vec![slide, lift]))
             .expect("alive");
         for _ in 0..128 {
             step_animation(world);
@@ -542,7 +549,7 @@ pub(crate) mod tests {
         let (mut cx, root) = spawned();
         let world = cx.world_mut();
         let plays = vec![Play::new("Dance"), Play::new("Slide")];
-        world.insert(root, Animator(plays)).expect("alive");
+        world.insert(root, AnimationPlayer(plays)).expect("alive");
         step_animation(world);
         let codes: Vec<String> = logged.codes.try_iter().collect();
         assert_eq!(codes, ["animation.no_clip"]);
@@ -591,7 +598,7 @@ pub(crate) mod tests {
                     ..Play::new("Swing")
                 };
                 world
-                    .insert(root, Animator(vec![play, swing]))
+                    .insert(root, AnimationPlayer(vec![play, swing]))
                     .expect("alive");
                 roots.push(root);
             }
@@ -609,6 +616,6 @@ pub(crate) mod tests {
         let codes: Vec<String> = logged.codes.try_iter().collect();
         assert!(codes.is_empty(), "every clip played: {codes:?}");
         let content = world.hash().content;
-        assert_eq!(content, 0x416a_9d4b_facf_9131, "{content:#018x}");
+        assert_eq!(content, 0x3f1c_a575_2252_1eb3, "{content:#018x}");
     }
 }

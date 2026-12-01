@@ -14,13 +14,13 @@
 //   bilinear taps a texel of it apart, so it holds a weighted mean of itself and every level
 //   below, the weights summing to 1.
 // - The view lerps toward the first level's tent by the bloom's intensity: bloom spreads light,
-//   adding none. That pass also grades the view after, as grade.slang says, and runs to grade
-//   alone where nothing blooms.
+//   adding none. That pass also grades the view after, as color_grading.slang says, and runs to
+//   grade alone where nothing blooms.
 //
 // `Push` matches `BloomPush` in src/bloom.rs field for field.
 
 #include "common.slang"
-#include "grade.slang"
+#include "color_grading.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
@@ -40,8 +40,8 @@ struct Push {
     float share;
     // Whether the last pass blooms the view, `BLOOMS`, and grades it, `GRADES`.
     uint does;
-    // The last pass's grade, if it grades.
-    Grade grade;
+    // The last pass's color grading, if it grades.
+    ColorGrading color_grading;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -155,7 +155,7 @@ void composite_main(uint3 thread: SV_DispatchThreadID) {
         light = lerp(light, tent(thread.xy), push.share);
     }
     if ((push.does & GRADES) != 0) {
-        light = graded(light, push.grade);
+        light = graded(light, push.color_grading);
     }
     storage[push.target][to] = float4(light, color.a);
 }

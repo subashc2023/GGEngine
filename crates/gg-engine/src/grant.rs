@@ -21,7 +21,7 @@ pub enum Capability {
     Play,
     /// Hands the layers input.
     Input,
-    /// Captures, shares the view, picks, and sets the look.
+    /// Captures, shares the view, picks, and sets the viewport.
     View,
     /// Opens, saves and empties the open scene.
     Scene,

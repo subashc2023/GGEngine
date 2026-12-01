@@ -528,7 +528,7 @@ mod tests {
             form: Form::Circle(1.0),
             ..everything()
         });
-        let posed = world.spawn((Transform::IDENTITY, Sprite::default()));
+        let drawn = world.spawn((Transform::IDENTITY, Sprite::default()));
         let neighbors = world.spawn(Neighbors::default());
         // Last, so that its slot stays free.
         let dead = world.spawn(());
@@ -565,7 +565,7 @@ mod tests {
         ];
         for (field, change) in sprites {
             assert_ne!(
-                changed(&mut world, posed, change),
+                changed(&mut world, drawn, change),
                 start,
                 "the sprite's {field}"
             );
@@ -576,7 +576,7 @@ mod tests {
             ("scale", |at| at.scale = Vec3::splat(2.0)),
         ];
         for (field, change) in transforms {
-            assert_ne!(changed(&mut world, posed, change), start, "the {field}");
+            assert_ne!(changed(&mut world, drawn, change), start, "the {field}");
         }
 
         let handle = changed(&mut world, all, |e: &mut Everything| e.handle = Handle(8));
@@ -600,7 +600,7 @@ mod tests {
         world
             .assets_mut()
             .add_texture(texture, "own.png".into(), "own.png".into());
-        let textured = changed(&mut world, posed, |sprite: &mut Sprite| {
+        let textured = changed(&mut world, drawn, |sprite: &mut Sprite| {
             sprite.texture = Some(texture);
         });
         assert_ne!(textured, start, "a sprite's texture, by its name");

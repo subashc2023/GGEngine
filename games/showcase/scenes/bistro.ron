@@ -12,14 +12,14 @@
         "7e4ec6345a1db5dc": (
             Environment: (
                 exposure: 10.5,
-                adaptation: None,
+                auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 1000.0,
                 sky_rotation: 0.0,
                 bloom: 0.04,
-                grade: (
+                color_grading: (
                     temperature: 0.0,
                     tint: 0.0,
                     contrast: 1.0,

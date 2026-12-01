@@ -15,7 +15,7 @@ use gg_core::math::{self, DVec3, Quat, Vec2, Vec3};
 use gg_renderer::{Projection, Viewpoint};
 use tracing::warn;
 
-use crate::draw::Poses;
+use crate::draw::DrawnTransforms;
 use crate::ecs::Writable;
 use crate::interpolation::Past;
 use crate::placed::Placed;
@@ -245,7 +245,8 @@ impl Tie {
     }
 }
 
-/// What [`checked`] remembers of the last viewpoint's source `S`: a camera, a layer or the look.
+/// What [`checked`] remembers of the last viewpoint's source `S`: a camera, a layer or the
+/// viewport.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Projected<S> {
     source: Option<S>,
@@ -337,8 +338,8 @@ pub(crate) fn seen(
     }
     let (table, row, id, camera) = best?;
     // Only where it is, unchanged by any origin.
-    let poses = Poses::new(world, past, placed, alpha, DVec3::ZERO)?;
-    let (position, rotation) = poses.pose(table, row);
+    let drawn_transforms = DrawnTransforms::new(world, past, placed, alpha, DVec3::ZERO)?;
+    let (position, rotation) = drawn_transforms.position_rotation(table, row);
     let viewpoint = Viewpoint {
         position,
         rotation,

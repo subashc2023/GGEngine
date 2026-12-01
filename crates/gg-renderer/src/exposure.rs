@@ -3,8 +3,8 @@
 //! Compute passes meter the view's light each frame from a histogram of its luminance
 //! (`shaders/exposure.slang`). They run after antialiasing and before bloom. The frame two later
 //! reads the result back as it begins, so no frame waits. On the CPU, that frame's exposure moves
-//! from the last one's toward what the meter calls for, as [`Adaptation`] says. Every reader takes
-//! that exposure as a fixed one.
+//! from the last one's toward what the meter calls for, as [`AutoExposure`] says. Every reader
+//! takes that exposure as a fixed one.
 
 use std::sync::Arc;
 
@@ -27,8 +27,9 @@ const LOWEST: f32 = -12.0;
 const GROUP: u32 = 16;
 
 /// The names of the buffers frames read the meter back from: the game's view's and a tool's
-/// look's. The two adapt separately: see [`RenderData::looked`](crate::RenderData::looked).
-pub(crate) const METERED: [&str; 2] = ["exposure metered", "exposure metered by a look"];
+/// viewport's. The two adapt separately: see
+/// [`RenderData::from_viewport`](crate::RenderData::from_viewport).
+pub(crate) const METERED: [&str; 2] = ["exposure metered", "exposure metered by a viewport"];
 
 /// The stops between the EV100 a reflected-light meter calls for and the log2 of the luminance it
 /// meters, in cd/m².
@@ -62,7 +63,7 @@ pub(crate) fn rescale(now: f32, then: f32) -> f32 {
 }
 
 /// How the game's view's exposure adapts to what it sees, given to
-/// [`RenderData::adaptation`](crate::RenderData::adaptation).
+/// [`RenderData::auto_exposure`](crate::RenderData::auto_exposure).
 ///
 /// Each frame meters the view's light like Unreal's histogram: 2^-12 cd/m² (darker than
 /// starlight) to 2^20, in eighths of a stop. It leaves out what's darker, black included. The
@@ -72,7 +73,7 @@ pub(crate) fn rescale(now: f32, then: f32) -> f32 {
 /// speeds up and down. Unlit things (sprites, text, unlit materials) show their colors at any
 /// exposure, and are metered as though lit.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Adaptation {
+pub struct AutoExposure {
     /// The lowest EV100 it adapts to. What calls for lower shows darker. 0 by default, about a
     /// street at night, so a moonlit world shows as dark as it is.
     pub min: f32,
@@ -95,7 +96,7 @@ pub struct Adaptation {
     pub high_percentile: f32,
 }
 
-impl Default for Adaptation {
+impl Default for AutoExposure {
     fn default() -> Self {
         Self {
             min: 0.0,
@@ -109,7 +110,7 @@ impl Default for Adaptation {
     }
 }
 
-impl Adaptation {
+impl AutoExposure {
     /// Returns it as the renderer adapts by it.
     ///
     /// - Fields except the speeds are finite, or else the default's.
@@ -207,10 +208,15 @@ impl ExposurePass {
     /// readback.
     ///
     /// [`Frame::buffer_read`] gives the readback by [`METERED`]'s name for the game's view, or for
-    /// a tool's look if `looked`.
-    pub(crate) fn plan(graph: &mut Graph, colors: ImageId, size: [u32; 2], looked: bool) -> Plan {
+    /// a tool's viewport if `from_viewport`.
+    pub(crate) fn plan(
+        graph: &mut Graph,
+        colors: ImageId,
+        size: [u32; 2],
+        from_viewport: bool,
+    ) -> Plan {
         let bins = graph.buffer("exposure histogram", BINS * 4);
-        let metered = graph.buffer(METERED[usize::from(looked)], 8);
+        let metered = graph.buffer(METERED[usize::from(from_viewport)], 8);
         let clear = (graph.compute(label!("exposure clear")).write_buffer(bins)).add();
         let histogram = (graph.compute(label!("exposure histogram")))
             .sample(colors)
@@ -234,23 +240,23 @@ impl ExposurePass {
     }
 
     /// Records `plan`'s metering of a frame whose lit shading multiplied light by `scale`, between
-    /// `adaptation`'s percentiles.
+    /// `auto_exposure`'s percentiles.
     pub(crate) fn record(
         &self,
         frame: &mut Frame<'_>,
         plan: &Plan,
         scale: f32,
-        adaptation: &Adaptation,
+        auto_exposure: &AutoExposure,
     ) -> Result<()> {
-        let adaptation = adaptation.bounded();
+        let auto_exposure = auto_exposure.bounded();
         let push = |pass: &gg_gpu::Compute<'_, '_>, colors| ExposurePush {
             bins: pass.address(plan.bins),
             metered: 0,
             size: plan.size,
             colors,
             unexposed: 1.0 / scale,
-            low: adaptation.low_percentile,
-            high: adaptation.high_percentile,
+            low: auto_exposure.low_percentile,
+            high: auto_exposure.high_percentile,
         };
         let mut pass = frame.compute(plan.clear);
         pass.set_pipeline(&self.clear);
@@ -311,7 +317,7 @@ impl Adapting {
     }
 
     /// What lit shading multiplies light by in frame `number`, at `time` seconds: `scale`, unless
-    /// `adaptation` adapts it.
+    /// `auto_exposure` adapts it.
     ///
     /// When it adapts, the exposure value called for, before the compensation, moves toward the
     /// last mean's. It moves by at most a speed's stops a second, and never past the last mean's.
@@ -320,7 +326,7 @@ impl Adapting {
     /// moves toward the last mean of those before.
     pub(crate) fn step(
         &mut self,
-        adaptation: Option<Adaptation>,
+        auto_exposure: Option<AutoExposure>,
         scale: f32,
         number: u64,
         time: f32,
@@ -328,15 +334,15 @@ impl Adapting {
         // A NaN's max is the number, 0.
         let dt = (time - self.time).max(0.0);
         self.time = time;
-        let Some(adaptation) = adaptation.map(Adaptation::bounded) else {
+        let Some(auto_exposure) = auto_exposure.map(AutoExposure::bounded) else {
             *self = Self {
                 time,
                 ..Self::default()
             };
             return scale;
         };
-        let compensation = adaptation.compensation;
-        let percentiles = [adaptation.low_percentile, adaptation.high_percentile];
+        let compensation = auto_exposure.compensation;
+        let percentiles = [auto_exposure.low_percentile, auto_exposure.high_percentile];
         match self.percentiles {
             None => {
                 *self = Self {
@@ -356,18 +362,21 @@ impl Adapting {
             Some(_) => {}
         }
         if let Some(mean) = self.mean {
-            let target = adaptation.called(mean);
+            let target = auto_exposure.called(mean);
             self.called = if self.fresh && !self.taken {
                 self.taken = true;
                 target
             } else {
                 // No time moves nothing, where an infinite speed times 0 would be NaN.
                 let reach = |speed: f32| if dt > 0.0 { speed * dt } else { 0.0 };
-                let (down, up) = (reach(adaptation.speed_down), reach(adaptation.speed_up));
+                let (down, up) = (
+                    reach(auto_exposure.speed_down),
+                    reach(auto_exposure.speed_up),
+                );
                 self.called + (target - self.called).clamp(-down, up)
             };
         }
-        light_scale(adaptation.shown(self.called))
+        light_scale(auto_exposure.shown(self.called))
     }
 }
 
@@ -380,8 +389,8 @@ mod tests {
         LOWEST + (bin as f32 + 0.5) / PER_STOP
     }
 
-    /// An adaptation that moves 2 stops a second up and 1 down, between -4 and 20.
-    const WIDE: Adaptation = Adaptation {
+    /// An auto exposure that moves 2 stops a second up and 1 down, between -4 and 20.
+    const WIDE: AutoExposure = AutoExposure {
         min: -4.0,
         max: 20.0,
         compensation: 0.0,
@@ -391,36 +400,36 @@ mod tests {
         high_percentile: 0.9,
     };
 
-    /// The exposure values `adapting` shades frames at under `adaptation`, from frame `number`, a
-    /// tenth of a second apart from `time`. `metered[i]` is what frame `number + i - 2` metered, if
-    /// anything.
+    /// The exposure values `adapting` shades frames at under `auto_exposure`, from frame `number`,
+    /// a tenth of a second apart from `time`. `metered[i]` is what frame `number + i - 2` metered,
+    /// if anything.
     fn shown(
         adapting: &mut Adapting,
-        adaptation: Option<Adaptation>,
+        auto_exposure: Option<AutoExposure>,
         number: u64,
         time: f32,
         metered: &[Option<f32>],
     ) -> Vec<f32> {
-        let frames: Vec<_> = metered.iter().map(|&mean| (adaptation, mean)).collect();
+        let frames: Vec<_> = metered.iter().map(|&mean| (auto_exposure, mean)).collect();
         shown_each(adapting, number, time, &frames)
     }
 
-    /// Like [`shown`], with each frame under its own adaptation. `frames[i]` is its adaptation and
-    /// what frame `number + i - 2` metered, if anything.
+    /// Like [`shown`], with each frame under its own auto exposure. `frames[i]` is its auto
+    /// exposure and what frame `number + i - 2` metered, if anything.
     fn shown_each(
         adapting: &mut Adapting,
         number: u64,
         time: f32,
-        frames: &[(Option<Adaptation>, Option<f32>)],
+        frames: &[(Option<AutoExposure>, Option<f32>)],
     ) -> Vec<f32> {
         (frames.iter().enumerate())
-            .map(|(i, &(adaptation, metered))| {
+            .map(|(i, &(auto_exposure, metered))| {
                 let frame = number + i as u64;
                 if let Some(mean) = metered {
                     adapting.meter(frame - 2, mean);
                 }
                 let at = time + 0.1 * i as f32;
-                exposure_value(adapting.step(adaptation, light_scale(15.0), frame, at))
+                exposure_value(adapting.step(auto_exposure, light_scale(15.0), frame, at))
             })
             .collect()
     }
@@ -442,9 +451,10 @@ mod tests {
     /// log2(L × 100 / 12.5): 15 for a mean luminance of 4,096, a sunny day's.
     #[test]
     fn the_meter_calls_for_its_luminance_less_the_compensation_within_bounds() {
-        let settled = |adaptation: Adaptation, mean| adaptation.shown(adaptation.called(mean));
+        let settled =
+            |auto_exposure: AutoExposure, mean| auto_exposure.shown(auto_exposure.called(mean));
         assert_eq!(settled(WIDE, 12.0), 15.0);
-        let brighter = Adaptation {
+        let brighter = AutoExposure {
             compensation: 1.5,
             ..WIDE
         };
@@ -462,7 +472,7 @@ mod tests {
     #[test]
     fn exposure_jumps_to_its_first_metering_then_moves_at_its_speeds() {
         let mut adapting = Adapting::default();
-        let narrow = Adaptation { max: 12.0, ..WIDE };
+        let narrow = AutoExposure { max: 12.0, ..WIDE };
         // Frames 1 and 2 have nothing metered back; 3 has 1's, a luminance of 2^7, for 10.
         let got = shown(
             &mut adapting,
@@ -509,7 +519,7 @@ mod tests {
             .map(|i| {
                 let compensation = 0.1 * i as f32;
                 (
-                    Some(Adaptation {
+                    Some(AutoExposure {
                         compensation,
                         ..WIDE
                     }),
@@ -519,7 +529,7 @@ mod tests {
             .collect();
         let got = shown_each(&mut adapting, 4, 0.3, &eased);
         assert_near(&got, &[9.8, 9.6, 9.4, 9.2, 9.0, 8.8]);
-        let raised = Adaptation {
+        let raised = AutoExposure {
             min: 9.5,
             compensation: 0.6,
             ..WIDE
@@ -537,7 +547,7 @@ mod tests {
         assert_near(&got, &[15.0, 15.0, 10.0]);
         let got = shown(&mut adapting, Some(WIDE), 4, 0.3, &[Some(3.0); 2]);
         assert_near(&got, &[9.9, 9.8]);
-        let narrower = Adaptation {
+        let narrower = AutoExposure {
             low_percentile: 0.3,
             ..WIDE
         };
@@ -557,8 +567,8 @@ mod tests {
     /// speeds are 0. Percentiles stay within 0..1, the high at least the low. An infinite speed
     /// jumps at once.
     #[test]
-    fn bounds_keep_an_adaptation_adapting() {
-        let wild = Adaptation {
+    fn bounds_keep_an_auto_exposure_adapting() {
+        let wild = AutoExposure {
             min: f32::NAN,
             max: -3.0,
             compensation: f32::INFINITY,
@@ -567,7 +577,7 @@ mod tests {
             low_percentile: 1.5,
             high_percentile: 0.2,
         };
-        let bounded = Adaptation {
+        let bounded = AutoExposure {
             min: 0.0,
             max: 0.0,
             compensation: 0.0,
@@ -577,7 +587,7 @@ mod tests {
             high_percentile: 1.0,
         };
         assert_eq!(wild.bounded(), bounded);
-        let instant = Adaptation {
+        let instant = AutoExposure {
             speed_up: f32::INFINITY,
             speed_down: f32::INFINITY,
             ..WIDE
@@ -587,7 +597,7 @@ mod tests {
         let got = shown(&mut adapting, Some(instant), 1, 0.0, &metered);
         assert_near(&got, &[15.0, 15.0, 10.0, 4.0, 4.0]);
         // At a speed of 0 nothing moves after the first.
-        let still = Adaptation {
+        let still = AutoExposure {
             speed_up: 0.0,
             speed_down: 0.0,
             ..WIDE

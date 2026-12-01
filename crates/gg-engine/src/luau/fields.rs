@@ -231,7 +231,7 @@ pub(super) fn declare(
                 return refuse(loading, "script.bad", what);
             };
             let field = field.to_str()?.to_owned();
-            if let hook @ ("tick" | "added" | "removed" | "heard") = &*field {
+            if let hook @ ("tick" | "added" | "removed" | "received") = &*field {
                 let what = format!("`{name}.{hook}` is the script's hook, not a field");
                 return refuse(loading, "script.bad", what);
             }

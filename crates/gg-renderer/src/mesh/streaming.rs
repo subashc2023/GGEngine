@@ -29,7 +29,8 @@ pub(super) struct TextureSlot {
 
 /// Shown until images arrive.
 ///
-/// - White for colors (sprites show their tint) and surface maps (materials show their factors).
+/// - White for colors (sprites show their tint) and metallic-roughness maps (materials show their
+///   factors).
 /// - Zeros for data (text draws nothing).
 /// - A flat normal for normal maps.
 ///
@@ -55,7 +56,7 @@ impl StandIns {
 
     fn of(&self, kind: texture::Kind) -> &GpuTexture {
         match kind {
-            texture::Kind::Color | texture::Kind::Map(Map::Surface) => &self.white,
+            texture::Kind::Color | texture::Kind::Map(Map::MetallicRoughness) => &self.white,
             texture::Kind::Data => &self.zeros,
             texture::Kind::Map(Map::Normal) => &self.flat,
         }

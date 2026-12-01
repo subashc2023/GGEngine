@@ -155,20 +155,25 @@ pub(crate) fn draw_world(
     scratch.segments.clear();
     scratch.blends.clear();
     scratch.blends.resize(world.tables().len(), None);
-    let Some(poses) = Poses::new(world, past, placed, alpha, origin) else {
+    let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, origin) else {
         return;
     };
     let columns = Columns::of(world);
-    scratch.find(&poses, columns);
+    scratch.find(&drawn_transforms, columns);
     scratch.order(world);
-    scratch.draw(&poses, columns, clock, draws, shaders, fonts);
+    scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
 }
 
 impl Scratch {
     /// Finds the drawn runs as `segments` and blends the roots' matrices into `blended`.
-    fn find(&mut self, poses: &Poses<'_>, columns: Columns) {
-        let (world, placed, alpha, origin) = (poses.world, poses.placed, poses.alpha, poses.origin);
-        let transform = poses.transform;
+    fn find(&mut self, drawn_transforms: &DrawnTransforms<'_>, columns: Columns) {
+        let (world, placed, alpha, origin) = (
+            drawn_transforms.world,
+            drawn_transforms.placed,
+            drawn_transforms.alpha,
+            drawn_transforms.origin,
+        );
+        let transform = drawn_transforms.transform;
         let Columns {
             sprite,
             circle,
@@ -252,7 +257,10 @@ impl Scratch {
                 }
             }
             if !children {
-                let (from, instead) = (poses.from(index), poses.past.instead_of(index));
+                let (from, instead) = (
+                    drawn_transforms.from(index),
+                    drawn_transforms.past.instead_of(index),
+                );
                 if from.is_some() || !instead.is_empty() {
                     let end = blended_len + len;
                     if blended.len() < end {
@@ -267,8 +275,8 @@ impl Scratch {
                             }
                         }
                     }
-                    for &(_, row, pose) in instead {
-                        out[row as usize] = pose.matrix_from(origin);
+                    for &(_, row, transform) in instead {
+                        out[row as usize] = transform.matrix_from(origin);
                     }
                     blends[index] = Some(blended_len);
                     blended_len = end;
@@ -301,15 +309,19 @@ impl Scratch {
 
     fn draw(
         &mut self,
-        poses: &Poses<'_>,
+        drawn_transforms: &DrawnTransforms<'_>,
         columns: Columns,
         clock: Clock,
         draws: &mut Draws,
         shaders: &mut Shaders,
         fonts: &mut Fonts,
     ) {
-        let (world, placed, origin) = (poses.world, poses.placed, poses.origin);
-        let transform = poses.transform;
+        let (world, placed, origin) = (
+            drawn_transforms.world,
+            drawn_transforms.placed,
+            drawn_transforms.origin,
+        );
+        let transform = drawn_transforms.transform;
         let Columns {
             sprite,
             circle,
@@ -522,7 +534,7 @@ enum Drawn<'a> {
 /// - Children are where their ancestors carry them, as `placed` has them once `placed` has placed
 ///   the world and drawn the frame.
 /// - Matrices are from `origin`, the frame's origin.
-pub(crate) struct Poses<'a> {
+pub(crate) struct DrawnTransforms<'a> {
     world: &'a World,
     past: &'a Past,
     placed: &'a Placed,
@@ -531,7 +543,7 @@ pub(crate) struct Poses<'a> {
     transform: ComponentId,
 }
 
-impl<'a> Poses<'a> {
+impl<'a> DrawnTransforms<'a> {
     /// `None` for a world without transforms, because nothing in it draws.
     pub(crate) fn new(
         world: &'a World,
@@ -557,11 +569,11 @@ impl<'a> Poses<'a> {
             .flatten()
     }
 
-    /// The pose that root row `row` of `table` draws as.
+    /// The transform that root row `row` of `table` draws as.
     ///
-    /// `local` is the row's transform as the latest tick left it. The pose is what the past has the
-    /// row draw instead, else a pose on its way from what it draws from. `None` where the row draws
-    /// as the tick left it.
+    /// `local` is the row's transform as the latest tick left it. The transform is what the past
+    /// has the row draw instead, else a transform on its way from what it draws from. `None` where
+    /// the row draws as the tick left it.
     fn drawn(&self, table: usize, row: usize, local: &Transform) -> Option<Transform> {
         let instead = self.past.instead_of(table);
         if !instead.is_empty()
@@ -617,13 +629,13 @@ impl<'a> Poses<'a> {
     /// The table has transforms. Position is where a sprite of the row's transform draws, bit for
     /// bit. Rotation is the row's own, turned by each ancestor's in turn, ignoring scales. So a
     /// mirrored ancestor mirrors where the row is, but not which way it faces.
-    pub(crate) fn pose(&self, table: usize, row: usize) -> (DVec3, Quat) {
+    pub(crate) fn position_rotation(&self, table: usize, row: usize) -> (DVec3, Quat) {
         let (local, drawn, parent) = self.row(table, row);
         if parent.is_none() {
             let drawn = drawn.unwrap_or(*local);
             return (drawn.translation, drawn.rotation);
         }
-        self.placed(table, row).pose()
+        self.placed(table, row).position_rotation()
     }
 }
 

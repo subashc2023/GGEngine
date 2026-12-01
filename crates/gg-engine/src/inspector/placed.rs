@@ -5,16 +5,17 @@
 
 use gg_core::math::DVec3;
 
-use crate::ecs::Pose;
+use crate::ecs::GlobalTransform;
 use crate::{EntityId, Transform};
 
 /// Where a remote Inspector's pick is in the game's world, as the game's last read gave it.
 ///
-/// It is for a tool's handles, like [`World::pose`] for an entity of an app's own world.
+/// It is for a tool's handles, like [`World::global_transform`] for an entity of an app's own
+/// world.
 ///
 /// Given by [`InspectorLink::placed`](crate::inspector::InspectorLink::placed).
 ///
-/// [`World::pose`]: crate::World::pose
+/// [`World::global_transform`]: crate::World::global_transform
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
     /// The pick's ID.
@@ -23,8 +24,9 @@ pub struct Placed {
     pub local: Transform,
     /// Where its transform's space sits in the world.
     ///
-    /// That is its parent's pose as the game's latest tick left it, or the identity for a root.
-    pub space: Pose,
+    /// That is its parent's global transform as the game's latest tick left it, or the identity for
+    /// a root.
+    pub space: GlobalTransform,
     /// The world-space sphere (center, radius) round what it and every entity under it draw.
     ///
     /// A tool frames the pick by it. `None` if nothing there draws, or the game doesn't say.

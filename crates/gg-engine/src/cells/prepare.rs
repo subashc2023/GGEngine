@@ -137,7 +137,7 @@ pub(crate) enum Finished {
 
 type Job = Box<dyn FnOnce() -> Finished + Send>;
 
-/// What a run prepares of the cells near its viewers.
+/// What a run prepares of the cells near its streaming sources.
 ///
 /// - The cells being prepared.
 /// - Model files read for them, by path, until a model's add takes them; and those reading.

@@ -28,8 +28,8 @@ use crate::{Component, Entity, Reflect, Tick, World};
 #[derive(Clone, Debug, Default, PartialEq, Component)]
 pub struct Tweens(pub Vec<Tween>);
 
-/// Eases `field` of the entity's `component` from `from` to `to` over `seconds`, shaped by
-/// `curve` and `ease`, then as `playback` says.
+/// Eases `field` of the entity's `component` from `from` to `to` over `duration` seconds, shaped
+/// by `curve` and `ease`, then as `playback` says.
 ///
 /// `field` is a field such as `Transform`'s `translation`, or one component of a vector field,
 /// such as `translation.y` or a `Sprite`'s `color.w` (alpha). `from` and `to` take the field's
@@ -47,7 +47,7 @@ pub struct Tween {
     pub to: TweenValue,
     /// Seconds from `from` to `to`. At 0 the field is at `to` at once.
     #[reflect(min = 0.0, default = 1.0)]
-    pub seconds: f32,
+    pub duration: f32,
     /// The shape of the way from `from` to `to`.
     pub curve: Curve,
     /// Which end of the way the curve shapes: the start, the end, or both.
@@ -60,21 +60,23 @@ pub struct Tween {
 }
 
 impl Tween {
-    /// A straight-line tween of `component`'s `field` from `from` to `to` over `seconds`, played
-    /// once from now. Set the rest as fields: `Tween { curve: Curve::Back, ..Tween::new(..) }`.
+    /// A straight-line tween of `component`'s `field` from `from` to `to` over `duration` seconds,
+    /// played once from now.
+    ///
+    /// Set the rest as fields: `Tween { curve: Curve::Back, ..Tween::new(..) }`.
     pub fn new(
         component: &str,
         field: &str,
         from: impl Into<TweenValue>,
         to: impl Into<TweenValue>,
-        seconds: f32,
+        duration: f32,
     ) -> Self {
         Self {
             component: component.to_owned(),
             field: field.to_owned(),
             from: from.into(),
             to: to.into(),
-            seconds,
+            duration,
             curve: Curve::Linear,
             ease: Ease::InOut,
             playback: Playback::Once,
@@ -85,26 +87,26 @@ impl Tween {
     /// How far along the tween is at its time, from 0 to 1 by its playback, and whether it has
     /// ended. It wraps its time within a round as it loops. Only a tween played once ends.
     fn progress(&mut self) -> (f32, bool) {
-        let seconds = self.seconds;
+        let duration = self.duration;
         let once = self.playback == Playback::Once;
-        if seconds.is_nan() || seconds <= 0.0 {
+        if duration.is_nan() || duration <= 0.0 {
             return (1.0, once);
         }
         match self.playback {
-            Playback::Once if self.time >= seconds => (1.0, true),
-            Playback::Once => (self.time / seconds, false),
+            Playback::Once if self.time >= duration => (1.0, true),
+            Playback::Once => (self.time / duration, false),
             Playback::Loop => {
-                if self.time >= seconds {
-                    self.time %= seconds;
+                if self.time >= duration {
+                    self.time %= duration;
                 }
-                (self.time / seconds, false)
+                (self.time / duration, false)
             }
             Playback::PingPong => {
-                let round = 2.0 * seconds;
+                let round = 2.0 * duration;
                 if self.time >= round {
                     self.time %= round;
                 }
-                let at = self.time / seconds;
+                let at = self.time / duration;
                 (if at > 1.0 { 2.0 - at } else { at }, false)
             }
         }
@@ -470,12 +472,15 @@ impl World {
     /// - what the tween's first step would fail with: `reflect.unknown_type`,
     ///   `reflect.missing_component` or `reflect.no_field` for a field it hasn't, and
     ///   `reflect.wrong_kind` for ends of another kind than the field;
-    /// - `reflect.out_of_range` for seconds that are negative or NaN, like a scene's are refused.
+    /// - `reflect.out_of_range` for a duration that is negative or NaN, like a scene's is refused.
     pub fn tween(&mut self, entity: Entity, tween: Tween) -> Result<()> {
-        if tween.seconds.is_nan() || tween.seconds < 0.0 {
+        if tween.duration.is_nan() || tween.duration < 0.0 {
             return Err(Error::new(
                 "reflect.out_of_range",
-                format!("a tween's seconds are 0 or more, not {}", tween.seconds),
+                format!(
+                    "a tween's duration is 0 or more seconds, not {}",
+                    tween.duration
+                ),
             ));
         }
         let target = Target::find(self, &tween.component, &tween.field)?;

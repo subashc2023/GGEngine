@@ -1,7 +1,7 @@
 //! The World menu's overlays: lines and labels drawn with the world, over the rest.
 //!
 //! They draw like colliders' outlines, so a capture shows them. Colliders, navigation and cells
-//! draw the way the frame draws them for the game and the look.
+//! draw the way the frame draws them for the game and the viewport.
 //!
 //! Lines are [`WIDTH`] points wide and carry their entity's ID, so a pick of a line finds the
 //! entity. Like colliders' lines, they show except where an opaque mesh is nearer. So a skeleton
@@ -18,7 +18,7 @@ use gg_renderer::{Draws, Line, Meshes, Projection, Shaders, Viewpoint, Viewport}
 use super::{Overlay, State};
 use crate::audio::{Audio, HEARD};
 use crate::camera::Camera;
-use crate::draw::Poses;
+use crate::draw::DrawnTransforms;
 use crate::ecs::node_id;
 use crate::font::{Align, Fonts, TextStyle};
 use crate::light::{Light, LightKind};
@@ -111,14 +111,14 @@ pub(crate) type Drew = [u32; Overlay::ALL.len()];
 pub(crate) fn draw(
     state: &State,
     world: &World,
-    poses: &Poses<'_>,
+    drawn_transforms: &DrawnTransforms<'_>,
     frame: &mut Frame<'_>,
     scale: f32,
     over: &mut Draws,
     shaders: &mut Shaders,
 ) -> Drew {
     let _zone = gg_core::zone!();
-    let mut out = Out::new(over, shaders, poses.origin(), WIDTH * scale);
+    let mut out = Out::new(over, shaders, drawn_transforms.origin(), WIDTH * scale);
     let viewpoint = frame.viewpoint.unwrap_or_default();
     let view = frame.view.filter(|view| view.size[1] > 0);
     let flat = matches!(viewpoint.projection, Projection::Orthographic { .. });
@@ -143,7 +143,7 @@ pub(crate) fn draw(
     }
     if state.on(Overlay::Skeletons) {
         out.drawing = Overlay::Skeletons;
-        skeletons(world, poses, &mut out);
+        skeletons(world, drawn_transforms, &mut out);
     }
     if state.on(Overlay::Sounds) {
         out.drawing = Overlay::Sounds;
@@ -160,22 +160,22 @@ pub(crate) fn draw(
         return out.drew;
     }
     let mut text = String::new();
-    each_posed(world, poses, |posed| {
+    each_drawn(world, drawn_transforms, |drawn| {
         if state.on(Overlay::Velocities) {
             out.drawing = Overlay::Velocities;
-            velocity(world, posed, &mut out);
+            velocity(world, drawn, &mut out);
         }
         if state.on(Overlay::Axes) {
             out.drawing = Overlay::Axes;
-            axes(posed, &look, &mut out);
+            axes(drawn, &look, &mut out);
         }
         if state.on(Overlay::Cameras) {
             out.drawing = Overlay::Cameras;
-            camera(world, poses, posed, &look, &mut out);
+            camera(world, drawn_transforms, drawn, &look, &mut out);
         }
         if state.on(Overlay::Lights) {
             out.drawing = Overlay::Lights;
-            light(world, poses, posed, &look, &mut out);
+            light(world, drawn_transforms, drawn, &look, &mut out);
         }
         if state.on(Overlay::Names) {
             out.drawing = Overlay::Names;
@@ -183,7 +183,7 @@ pub(crate) fn draw(
             name(
                 world,
                 frame.meshes,
-                posed,
+                drawn,
                 &look,
                 &mut text,
                 frame.fonts,
@@ -237,16 +237,16 @@ impl Look {
 }
 
 /// An entity that has a transform, and where it draws.
-struct Posed {
+struct DrawnEntity {
     entity: Entity,
     id: EntityId,
     table: usize,
     row: usize,
-    /// From the frame's origin, like [`Poses::matrix`] gives it.
+    /// From the frame's origin, like [`DrawnTransforms::matrix`] gives it.
     matrix: Mat4,
 }
 
-impl Posed {
+impl DrawnEntity {
     fn at(&self) -> Vec3 {
         self.matrix.w_axis.truncate()
     }
@@ -265,8 +265,12 @@ impl Posed {
     }
 }
 
-/// Gives `each` every entity of `world` with a transform, with where `poses` draws it.
-fn each_posed(world: &World, poses: &Poses<'_>, mut each: impl FnMut(&Posed)) {
+/// Gives `each` every entity of `world` with a transform, with where `drawn_transforms` draws it.
+fn each_drawn(
+    world: &World,
+    drawn_transforms: &DrawnTransforms<'_>,
+    mut each: impl FnMut(&DrawnEntity),
+) {
     let Some(transform) = world.component::<Transform>() else {
         return;
     };
@@ -278,8 +282,8 @@ fn each_posed(world: &World, poses: &Poses<'_>, mut each: impl FnMut(&Posed)) {
             let Some(id) = world.id(entity) else {
                 continue;
             };
-            let matrix = poses.matrix(table, row);
-            each(&Posed {
+            let matrix = drawn_transforms.matrix(table, row);
+            each(&DrawnEntity {
                 entity,
                 id,
                 table,
@@ -464,15 +468,15 @@ fn contacts(world: &World, look: &Look, out: &mut Out<'_>) {
 
 /// Velocities: an arrow from each body or character, as far as it goes in [`LOOK_AHEAD`] seconds.
 /// A body also gets an arc as far as it turns, about Z in 2D.
-fn velocity(world: &World, posed: &Posed, out: &mut Out<'_>) {
-    let (at, id, radius) = (posed.at(), posed.pick(), posed.size());
-    if let Some(body) = world.get::<RigidBody2D>(posed.entity) {
+fn velocity(world: &World, drawn: &DrawnEntity, out: &mut Out<'_>) {
+    let (at, id, radius) = (drawn.at(), drawn.pick(), drawn.size());
+    if let Some(body) = world.get::<RigidBody2D>(drawn.entity) {
         let to = at + body.velocity.extend(0.0) * LOOK_AHEAD;
         out.arrow(at, to, Some(Vec3::Z), VELOCITIES, id);
         let angle = body.angular_velocity * LOOK_AHEAD;
         out.spin(at, Vec3::Z, angle, radius, SPINS, id);
     }
-    if let Some(body) = world.get::<RigidBody3D>(posed.entity) {
+    if let Some(body) = world.get::<RigidBody3D>(drawn.entity) {
         out.arrow(at, at + body.velocity * LOOK_AHEAD, None, VELOCITIES, id);
         let angle = body.angular_velocity.length() * LOOK_AHEAD;
         let axis = body.angular_velocity.normalize_or_zero();
@@ -480,7 +484,7 @@ fn velocity(world: &World, posed: &Posed, out: &mut Out<'_>) {
             out.spin(at, axis, angle, radius, SPINS, id);
         }
     }
-    if let Some(character) = world.get::<CharacterController3D>(posed.entity) {
+    if let Some(character) = world.get::<CharacterController3D>(drawn.entity) {
         let to = at + character.velocity * LOOK_AHEAD;
         out.arrow(at, to, None, VELOCITIES, id);
     }
@@ -514,12 +518,12 @@ fn bounds(world: &World, meshes: &Meshes, look: &Look, out: &mut Out<'_>) {
 ///
 /// Each arrow is half the entity's scale along it long, within [`AXIS`]. A 2D game's view leaves
 /// out Z, because Z points along the view.
-fn axes(posed: &Posed, look: &Look, out: &mut Out<'_>) {
-    if look.from == Some(posed.id) {
+fn axes(drawn: &DrawnEntity, look: &Look, out: &mut Out<'_>) {
+    if look.from == Some(drawn.id) {
         return;
     }
-    let at = posed.at();
-    let matrix = posed.matrix;
+    let at = drawn.at();
+    let matrix = drawn.matrix;
     let directions = [matrix.x_axis, matrix.y_axis, matrix.z_axis];
     let shown = if look.plane.is_some() { 2 } else { 3 };
     for (axis, color) in directions.into_iter().zip(AXES).take(shown) {
@@ -527,7 +531,7 @@ fn axes(posed: &Posed, look: &Look, out: &mut Out<'_>) {
         let length = (axis.length() * 0.5).clamp(AXIS[0], AXIS[1]);
         let direction = axis.normalize_or_zero();
         if direction != Vec3::ZERO {
-            out.arrow(at, at + direction * length, look.plane, color, posed.pick());
+            out.arrow(at, at + direction * length, look.plane, color, drawn.pick());
         }
     }
 }
@@ -540,19 +544,19 @@ fn axes(posed: &Posed, look: &Look, out: &mut Out<'_>) {
 fn name(
     world: &World,
     meshes: &Meshes,
-    posed: &Posed,
+    drawn: &DrawnEntity,
     look: &Look,
     text: &mut String,
     fonts: &mut Fonts,
     out: &mut Out<'_>,
 ) {
-    if world.get::<Parent>(posed.entity).is_some() || look.from == Some(posed.id) {
+    if world.get::<Parent>(drawn.entity).is_some() || look.from == Some(drawn.id) {
         return;
     }
-    let named = world.name(posed.entity);
+    let named = world.name(drawn.entity);
     // How far above the entity's origin its box's top is, in the world's Y, where the latest
     // tick left them.
-    let lift = bounds::boxed(world, meshes, posed.entity).map_or(0.0, |(placed, [low, high])| {
+    let lift = bounds::boxed(world, meshes, drawn.entity).map_or(0.0, |(placed, [low, high])| {
         let top = (0..8).map(|bits: usize| {
             let pick = |bit: usize, axis: usize| match bits & bit {
                 0 => low[axis],
@@ -565,7 +569,7 @@ fn name(
         let top = top.fold(f64::NEG_INFINITY, f64::max);
         (top - placed.translation.y) as f32
     });
-    let at = posed.at() + Vec3::Y * lift.max(0.0);
+    let at = drawn.at() + Vec3::Y * lift.max(0.0);
     let Some(per_point) = look.per_point(out.origin + at.as_dvec3()) else {
         return;
     };
@@ -573,7 +577,7 @@ fn name(
     match named {
         Some(name) => text.push_str(name),
         None => {
-            let _ = write!(text, "{}", posed.id);
+            let _ = write!(text, "{}", drawn.id);
         }
     }
     let style = TextStyle {
@@ -583,13 +587,13 @@ fn name(
         align: [Align::Center, Align::End],
     };
     let placed = Mat4::from_rotation_translation(look.viewpoint.rotation, at);
-    let glyphs = fonts.lay_out(placed, text, &style, posed.pick());
+    let glyphs = fonts.lay_out(placed, text, &style, drawn.pick());
     out.draws.extend_glyphs(out.shaders, glyphs);
     out.drew[Overlay::Names as usize] += 1;
 }
 
 /// Skeletons: each joint of a skinned model joined to the joint above it, where they draw.
-fn skeletons(world: &World, poses: &Poses<'_>, out: &mut Out<'_>) {
+fn skeletons(world: &World, drawn_transforms: &DrawnTransforms<'_>, out: &mut Out<'_>) {
     let Some(transform) = world.component::<Transform>() else {
         return;
     };
@@ -598,7 +602,7 @@ fn skeletons(world: &World, poses: &Poses<'_>, out: &mut Out<'_>) {
         let (table, row) = world.table_row(entity)?;
         let (table, row) = (table as usize, row as usize);
         let has = world.tables()[table].has(transform);
-        has.then(|| poses.matrix(table, row).w_axis.truncate())
+        has.then(|| drawn_transforms.matrix(table, row).w_axis.truncate())
     };
     for (root, &ModelRoot(model)) in world.query::<(Entity, &ModelRoot)>() {
         let (Some(nodes), Some(id)) = (assets.nodes(model), world.id(root)) else {
@@ -648,18 +652,24 @@ fn frustum(projection: Projection, aspect: f32) -> [[Vec3; 4]; 2] {
 }
 
 /// Cameras: the frustum of each camera except the one the view sees from.
-fn camera(world: &World, poses: &Poses<'_>, posed: &Posed, look: &Look, out: &mut Out<'_>) {
-    let Some(camera) = world.get::<Camera>(posed.entity) else {
+fn camera(
+    world: &World,
+    drawn_transforms: &DrawnTransforms<'_>,
+    drawn: &DrawnEntity,
+    look: &Look,
+    out: &mut Out<'_>,
+) {
+    let Some(camera) = world.get::<Camera>(drawn.entity) else {
         return;
     };
-    if look.from == Some(posed.id) || !camera.projection.projects() {
+    if look.from == Some(drawn.id) || !camera.projection.projects() {
         return;
     }
-    let (position, rotation) = poses.pose(posed.table, posed.row);
+    let (position, rotation) = drawn_transforms.position_rotation(drawn.table, drawn.row);
     let at = out.at(position);
     let [near, far] = frustum(camera.projection, look.aspect)
         .map(|corners| corners.map(|corner| at + rotation * corner));
-    let id = posed.pick();
+    let id = drawn.pick();
     for i in 0..4 {
         let next = (i + 1) % 4;
         out.line(near[i], near[next], CAMERAS, id);
@@ -674,12 +684,18 @@ fn camera(world: &World, poses: &Poses<'_>, posed: &Posed, look: &Look, out: &mu
 /// - a directional light's arrow along its direction, [`AHEAD`] units in front of the viewpoint;
 /// - a point light's sphere of its range, except a sphere holding the eye;
 /// - a spot light's cone to its range, or [`SPOT`] units without one.
-fn light(world: &World, poses: &Poses<'_>, posed: &Posed, look: &Look, out: &mut Out<'_>) {
-    let Some(light) = world.get::<Light>(posed.entity) else {
+fn light(
+    world: &World,
+    drawn_transforms: &DrawnTransforms<'_>,
+    drawn: &DrawnEntity,
+    look: &Look,
+    out: &mut Out<'_>,
+) {
+    let Some(light) = world.get::<Light>(drawn.entity) else {
         return;
     };
-    let (position, rotation) = poses.pose(posed.table, posed.row);
-    let (at, id) = (out.at(position), posed.pick());
+    let (position, rotation) = drawn_transforms.position_rotation(drawn.table, drawn.row);
+    let (at, id) = (out.at(position), drawn.pick());
     let forward = rotation * Vec3::NEG_Z;
     let range = light
         .range

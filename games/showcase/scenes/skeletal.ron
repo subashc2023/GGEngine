@@ -1,7 +1,7 @@
 (
     entities: {
         "0026c3241bf143d2": (
-            Animator: ([
+            AnimationPlayer: ([
                 (
                     clip: "Walk",
                     time: 0.0,
@@ -30,7 +30,7 @@
             ),
         ),
         "03c626de8deac93b": (
-            Animator: ([
+            AnimationPlayer: ([
                 (
                     clip: "Survey",
                     time: 0.0,
@@ -128,7 +128,7 @@
             ),
         ),
         "6751e6d3ab167668": (
-            Animator: ([
+            AnimationPlayer: ([
                 (
                     clip: "Survey",
                     time: 0.0,
@@ -154,7 +154,7 @@
             ),
         ),
         "6cb92a4fdaafa169": (
-            Animator: ([
+            AnimationPlayer: ([
                 (
                     clip: "Run",
                     time: 0.0,
@@ -264,7 +264,7 @@
             ),
         ),
         "fc036e1eab8606bf": (
-            Animator: ([
+            AnimationPlayer: ([
                 (
                     clip: "Walk",
                     time: 0.0,
@@ -286,14 +286,14 @@
         "fec2e4927358a085": (
             Environment: (
                 exposure: 14.0,
-                adaptation: None,
+                auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 8000.0,
                 sky_rotation: -2.0800552,
                 bloom: 0.04,
-                grade: (
+                color_grading: (
                     temperature: 0.0,
                     tint: 0.0,
                     contrast: 1.0,

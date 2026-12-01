@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use gg_engine::math::{DVec3, libm};
 use gg_engine::prelude::*;
-use gg_engine::{CANVAS_HEIGHT, Cast, Circle};
+use gg_engine::{CANVAS_HEIGHT, Circle, Ray};
 
 fn main() -> ExitCode {
     gg_engine::run(app())
@@ -469,7 +469,7 @@ impl Game {
 }
 
 /// Where the ray meets the ground, as x and z. `None` if the ray looks up or along the ground.
-fn ground(ray: &Cast) -> Option<Vec2> {
+fn ground(ray: &Ray) -> Option<Vec2> {
     let hit = ray.meets_plane(DVec3::ZERO, Vec3::Y)?;
     Some(Vec2::new(hit.x as f32, hit.z as f32))
 }
@@ -494,8 +494,8 @@ fn hit_box(ray: (Vec3, Vec3), base: Vec3, half: f32, high: f32) -> Option<f32> {
 }
 
 /// The nearest unit the ray goes through.
-fn unit_under(world: &World, ray: Cast) -> Option<Entity> {
-    let ray = (ray.from.as_vec3(), ray.toward);
+fn unit_under(world: &World, ray: Ray) -> Option<Entity> {
+    let ray = (ray.origin.as_vec3(), ray.direction);
     let [half, high] = UNIT_BOX;
     let mut best: Option<(f32, Entity)> = None;
     for (entity, _, at) in world.query::<(Entity, &Unit, &Transform)>() {
@@ -517,7 +517,7 @@ fn units_on_screen(cx: &Context) -> Vec<Entity> {
     let mut seen = Vec::new();
     for (entity, _, at) in cx.world().query::<(Entity, &Unit, &Transform)>() {
         let middle = at.translation + DVec3::Y * f64::from(UNIT_BOX[1] / 2.0);
-        if let Some([x, y]) = cx.pixel(middle)
+        if let Some([x, y]) = cx.world_to_screen(middle)
             && (left..left + width).contains(&x)
             && (top..top + height).contains(&y)
         {
@@ -805,9 +805,9 @@ mod tests {
     #[test]
     fn rays_meet_the_ground_and_boxes() {
         let down = Vec3::new(0.0, -1.0, 1.0);
-        let hit = ground(&Cast::new(DVec3::new(1.0, 10.0, -10.0), down)).expect("looks down");
+        let hit = ground(&Ray::new(DVec3::new(1.0, 10.0, -10.0), down)).expect("looks down");
         assert!((hit - Vec2::new(1.0, 0.0)).length() < 1e-4, "{hit}");
-        assert_eq!(ground(&Cast::new(DVec3::Y, Vec3::Z)), None);
+        assert_eq!(ground(&Ray::new(DVec3::Y, Vec3::Z)), None);
         let ray = (Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y);
         assert!(hit_box(ray, Vec3::ZERO, 0.4, 1.0).is_some());
         assert!(hit_box(ray, Vec3::new(2.0, 0.0, 0.0), 0.4, 1.0).is_none());

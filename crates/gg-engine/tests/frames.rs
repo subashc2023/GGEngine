@@ -11,11 +11,11 @@
 //! - A second UI with a list scrolled and a drop-down open.
 //! - Particles, and an outline.
 //!
-//! A pivot carries a camera round. The camera sees the scene under an environment with every
-//! effect on: temporal antialiasing, bloom, grade, ambient occlusion, fog, reflections, adapting
-//! exposure, depth of field, motion blur, lens, and an atmosphere. The ticks raise the
-//! atmosphere's sun, and its light is prefiltered again each degree. Then the environment switches
-//! to SMAA, and frames are counted again once the switch has settled.
+//! A pivot carries a camera round. The camera sees the scene under an environment with every effect
+//! on: temporal antialiasing, bloom, color grading, ambient occlusion, fog, reflections, auto
+//! exposure, depth of field, motion blur, lens, and an atmosphere. The ticks raise the atmosphere's
+//! sun, and its light is prefiltered again each degree. Then the environment switches to SMAA, and
+//! frames are counted again once the switch has settled.
 //!
 //! The run is the engine's main loop, headless and without the tool API. Development runs'
 //! watchers of the assets' files allocate as they look. Each frame steps three fifths of a tick, so
@@ -56,12 +56,12 @@ use std::time::Duration;
 
 use gg_engine::math::{self, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_engine::{
-    Actions, Adaptation, Align, Animator, Antialiasing, App, Atmosphere, Binding, Blend,
-    BoxCollider2D, Camera, Change, Circle, CircleCollider2D, Component, Context, DepthOfField,
-    Entity, Environment, Event, Fog, Font, GameUi, Grade, Key, Layer, Lens, Light, Mesh, MeshDraw,
-    Model, MotionBlur, MouseButton, ParticleBlend, ParticleEmitter, Pick, Play, Projection,
-    Reflections, Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick,
-    Transform, World, step_animation,
+    Actions, Align, AnimationPlayer, Antialiasing, App, Atmosphere, AutoExposure, Binding, Blend,
+    BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorGrading, Component, Context,
+    DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, Key, Layer, Lens, Light, Mesh,
+    MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend, ParticleEmitter, Pick, Play,
+    Projection, Reflections, Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture,
+    Tick, Transform, World, step_animation,
 };
 use serde_json::json;
 
@@ -360,7 +360,7 @@ impl Layer for Scene {
         let fountain = world.spawn((at(0.0, 2.0, 0.0), fountain));
         let sparks = ParticleEmitter {
             rate: 0.0,
-            burst: 200,
+            burst_size: 200,
             blend: ParticleBlend::Additive,
             ..ParticleEmitter::default()
         };
@@ -391,15 +391,15 @@ impl Layer for Scene {
         ));
         world.set_parent(camera, Some(pivot)).expect("both alive");
         self.pivot = Some(pivot);
-        // Every effect is on, each in passes of its own. The grade bakes its table each frame. The
-        // occlusion needs the atmosphere as a sky. Reflections trace the view's depth against the
-        // colors each frame keeps for the next. Exposure is metered and read back each frame.
+        // Every effect is on, each in passes of its own. Color grading bakes its table each frame.
+        // The occlusion needs the atmosphere as a sky. Reflections trace the view's depth against
+        // the colors each frame keeps for the next. Exposure is metered and read back each frame.
         self.environment = Some(world.spawn(Environment {
-            adaptation: Some(Adaptation::default()),
+            auto_exposure: Some(AutoExposure::default()),
             sky: Sky::Atmosphere(Atmosphere::default()),
-            grade: Grade {
+            color_grading: ColorGrading {
                 saturation: 1.2,
-                ..Grade::IDENTITY
+                ..ColorGrading::IDENTITY
             },
             fog: Some(Fog::default()),
             reflections: Some(Reflections::default()),
@@ -426,7 +426,7 @@ impl Layer for Scene {
             ..at(-4.0, -3.0, 2.0)
         };
         let fox = fox.spawn(world, below);
-        let running = Animator(vec![Play::new("Run")]);
+        let running = AnimationPlayer(vec![Play::new("Run")]);
         world.insert(fox, running).expect("just spawned");
         self.assets = Some(assets);
         for slot in 0..SUBTREES {
@@ -475,7 +475,7 @@ impl Layer for Scene {
         if tick.number.is_multiple_of(16) {
             let sparks = self.sparks.expect("attached");
             let emitter = world.get_mut::<ParticleEmitter>(sparks).expect("alive");
-            emitter.bursts += 1;
+            emitter.burst_count += 1;
         }
         for i in 0..REPLACED {
             let oldest = self.subtrees.pop_front().expect("a full pool");
@@ -590,7 +590,7 @@ impl Layer for Scene {
         self.asked[frame as usize % ASKED] = Some(picks);
         if self.frames == WARM_UP {
             // The attach's assets must be decoded and streamed, so the counted frames draw all.
-            let loading = cx.streaming();
+            let loading = cx.loading();
             assert!(loading.is_empty(), "still on its way: {loading:?}");
             common::start();
         } else if self.frames == WARM_UP + COUNTED {

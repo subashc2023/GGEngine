@@ -298,7 +298,7 @@ impl Host {
                 tick: chunk.tick,
                 added: chunk.added,
                 removed: chunk.removed,
-                heard: chunk.heard,
+                received: chunk.received,
                 table: chunk.table,
                 #[cfg(not(feature = "dev"))]
                 chunk: chunk.function,
@@ -459,7 +459,7 @@ impl Host {
                     tick,
                     added,
                     removed,
-                    heard,
+                    received,
                     table,
                     failed,
                     ..
@@ -480,12 +480,12 @@ impl Host {
                     }
                 }
                 // The events sent the tick before, read by place: those sent now go to the next.
-                if let Some(heard) = heard {
+                if let Some(received) = received {
                     let mut at = 0;
                     loop {
                         let event = {
                             let world = shared.world.borrow();
-                            let Some((entity, name, event)) = world.heard_event(at) else {
+                            let Some((entity, name, event)) = world.received_event(at) else {
                                 break;
                             };
                             at += 1;
@@ -503,7 +503,7 @@ impl Host {
                         }
                         calling(shared);
                         let ran = event.and_then(|(name, event)| {
-                            heard.call::<()>((handle(entity.to_bits()), name, event))
+                            received.call::<()>((handle(entity.to_bits()), name, event))
                         });
                         failing(shared, path, failed, entity, ran);
                     }
@@ -565,7 +565,7 @@ impl Host {
         loaded.tick = chunk.tick;
         loaded.added = chunk.added;
         loaded.removed = chunk.removed;
-        loaded.heard = chunk.heard;
+        loaded.received = chunk.received;
         loaded.table = chunk.table;
         #[cfg(not(feature = "dev"))]
         {
@@ -689,7 +689,7 @@ impl Host {
             Err(error) => Err(bad(path, &error)),
         };
         let (tick, added) = (hook("tick")?, hook("added")?);
-        let (removed, heard) = (hook("removed")?, hook("heard")?);
+        let (removed, received) = (hook("removed")?, hook("received")?);
         settle(
             &self.lua,
             path,
@@ -707,7 +707,7 @@ impl Host {
             tick,
             added,
             removed,
-            heard,
+            received,
             table,
             function,
             requires,

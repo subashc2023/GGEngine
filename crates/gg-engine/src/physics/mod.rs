@@ -18,7 +18,7 @@ use gg_core::math::{Mat4, Vec3, Vec4, libm};
 use gg_renderer::{Draws, Line, Shaders};
 use tracing::warn;
 
-use crate::draw::Poses;
+use crate::draw::DrawnTransforms;
 use crate::{Component, Entity, Reflect, Transform, World};
 
 mod contacts;
@@ -28,8 +28,8 @@ mod dim3;
 pub use contacts::{Contact, ContactEvent};
 pub use dim2::{BoxCollider2D, CircleCollider2D, Joint2D, JointKind2D, Physics2D, RigidBody2D};
 pub use dim3::{
-    BoxCollider3D, CapsuleCollider3D, Cast, CharacterController3D, Hit3D, Joint3D, JointKind3D,
-    MeshCollider3D, Physics3D, RigidBody3D, Shape3D, SphereCollider3D,
+    BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController3D, Hit3D, Joint3D,
+    JointKind3D, MeshCollider3D, Physics3D, Ray, RigidBody3D, SphereCollider3D,
 };
 
 /// How a [`RigidBody2D`] or a [`RigidBody3D`] moves.
@@ -426,8 +426,9 @@ impl Outline {
 /// Draws into `draws` the outline of each 2D and 3D collider in `world` whose entity has a
 /// [`Transform`], then each joint's lines.
 ///
-/// - Outlines are 2 points wide in a window of `scale` pixels a point. They draw where `poses`
-///   draws their entity, with the entity's ID so a pick finds it. 2D colliders come first.
+/// - Outlines are 2 points wide in a window of `scale` pixels a point. They draw where
+///   `drawn_transforms` draws their entity, with the entity's ID so a pick finds it. 2D colliders
+///   come first.
 /// - Each joint's [`lines_between`] draw next, with its own entity's ID. 2D joints come first.
 /// - Lines use the engine's line shader, which `shaders` adds the first time any draw.
 ///
@@ -436,11 +437,11 @@ impl Outline {
 /// from in front. A joint inside its bodies' meshes shows only where the meshes don't hide it.
 ///
 /// A 3D collider holding `eye` is left out. `eye` is where a viewpoint with perspective is, from
-/// the poses' origin. Seen from inside, such as a first-person player's own collider, the
-/// collider would span the view.
+/// the drawn_transforms' origin. Seen from inside, such as a first-person player's own collider,
+/// the collider would span the view.
 pub(crate) fn draw_colliders(
     world: &World,
-    poses: &Poses<'_>,
+    drawn_transforms: &DrawnTransforms<'_>,
     scale: f32,
     eye: Option<Vec3>,
     draws: &mut Draws,
@@ -462,8 +463,8 @@ pub(crate) fn draw_colliders(
             draws.push_line(shaders, placed, line, id);
         }),
     };
-    dim2::outlines(world, poses, &mut each);
-    dim3::outlines(world, poses, &mut each);
+    dim2::outlines(world, drawn_transforms, &mut each);
+    dim3::outlines(world, drawn_transforms, &mut each);
     let mut joined = |from, to, id| {
         let line = Line {
             from,
@@ -473,8 +474,8 @@ pub(crate) fn draw_colliders(
         };
         draws.push_line(shaders, Mat4::IDENTITY, line, id);
     };
-    dim2::joint_lines(world, poses, &mut joined);
-    dim3::joint_lines(world, poses, &mut joined);
+    dim2::joint_lines(world, drawn_transforms, &mut joined);
+    dim3::joint_lines(world, drawn_transforms, &mut joined);
 }
 
 /// The entities `entity` touched at the last step of physics, alive and each once by ID.
@@ -516,12 +517,12 @@ pub(crate) fn contact_points(world: &World, each: &mut impl FnMut(Option<Entity>
 
 /// Gives `each` a joint's lines in the world's space, with `id`, its entity's.
 ///
-/// The lines go from where `poses` draws its first body to its first anchor, second anchor, and
-/// second body. `anchors` are in each body's space. There are no lines where either body is gone
-/// or has no [`Transform`].
+/// The lines go from where `drawn_transforms` draws its first body to its first anchor, second
+/// anchor, and second body. `anchors` are in each body's space. There are no lines where either
+/// body is gone or has no [`Transform`].
 fn lines_between(
     world: &World,
-    poses: &Poses<'_>,
+    drawn_transforms: &DrawnTransforms<'_>,
     bodies: [Option<Entity>; 2],
     anchors: [Vec3; 2],
     id: u64,
@@ -533,7 +534,7 @@ fn lines_between(
         let (table, row) = (table as usize, row as usize);
         world.tables()[table]
             .has(transform?)
-            .then(|| poses.matrix(table, row))
+            .then(|| drawn_transforms.matrix(table, row))
     };
     let (Some(a), Some(b)) = (matrix(bodies[0]), matrix(bodies[1])) else {
         return;

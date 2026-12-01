@@ -14,7 +14,7 @@
 // `Push` matches `ExposurePush` in src/exposure.rs field for field.
 
 #include "common.slang"
-#include "grade.slang"
+#include "color_grading.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 

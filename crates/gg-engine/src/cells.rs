@@ -1,10 +1,10 @@
 //! Worlds of cells.
 //!
 //! [`Cells`] cuts space into cubes, each with its entities in a scene file. A cell comes in as a
-//! [`Viewer`] nears. It goes out, kept as text, when every viewer leaves. Only the world decides
-//! which cells are in, as each tick ends (`Context::stream_cells`). So replays, rollback, SyncTest
-//! reruns and lockstep peers bring the same cells in at the same tick. What the world keeps is a
-//! saved resource the hash reads, so snapshots, joiners and clients carry it.
+//! [`StreamingSource`] nears. It goes out, kept as text, when every streaming source leaves. Only
+//! the world decides which cells are in, as each tick ends (`Context::stream_cells`). So replays,
+//! rollback, SyncTest reruns and lockstep peers bring the same cells in at the same tick. What the
+//! world keeps is a saved resource the hash reads, so snapshots, joiners and clients carry it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -26,7 +26,7 @@ use crate::{Component, Entity, EntityId, Owner, Transform, World};
 /// (`cells.full`), so a too-wide radius can't load a world into memory.
 pub(crate) const MOST_CELLS: usize = 4096;
 
-/// The most cells in [`looked`]'s box per viewer per tick: eight times [`MOST_CELLS`].
+/// The most cells in [`looked`]'s box per streaming source per tick: eight times [`MOST_CELLS`].
 ///
 /// So the box holds the nearest [`MOST_CELLS`] at bounded cost. They make a sphere of about 10
 /// cells' radius, or a disc of about 36 in a one-cell-deep world.
@@ -67,11 +67,11 @@ fn looked(at: [f64; 3], reach: f64, size: f64, within: (IVec3, IVec3)) -> (IVec3
 /// On an entity of a world's scene: cuts space into cubes `size` units on a side from the origin.
 ///
 /// A cell's entities are in the scene file in `folder` named by the cell's grid place. For example,
-/// the cube (768, 0, -512) to (1024, 256, -256) at size 256 is `cells/3_0_-2.ron`. A cell without
-/// a file is empty unless the game makes it ([`Context::make_cells`](crate::Context::make_cells)).
-/// As each tick ends, cells near a [`Viewer`] come in. Cells far from every viewer go out, kept as
-/// text ([`Streamed`]). One per world; of several, the lowest ID wins with a warning
-/// (`cells.tie`). A 2D game's cells have z 0.
+/// the cube (768, 0, -512) to (1024, 256, -256) at size 256 is `cells/3_0_-2.ron`. A cell without a
+/// file is empty unless the game makes it ([`Context::make_cells`](crate::Context::make_cells)). As
+/// each tick ends, cells near a [`StreamingSource`] come in. Cells far from every streaming source
+/// go out, kept as text ([`Streamed`]). One per world; of several, the lowest ID wins with a
+/// warning (`cells.tie`). A 2D game's cells have z 0.
 ///
 /// Roots come in as the file holds them, each given [`Streamed`]. A root placed outside its cell's
 /// cube belongs to the cell it's in. The folder is listed once a run: from the package if the run
@@ -89,11 +89,12 @@ pub struct Cells {
 
 /// On an entity the world streams cells around.
 ///
-/// As each tick ends, cells whose nearest point is within `radius` of its [`World::pose`] come in.
-/// Cells farther than `radius` plus half a cell from every viewer go out, so a viewer on a cell's
-/// edge doesn't flip it in and out. A viewer, or what holds one, never goes out with a cell.
+/// As each tick ends, cells whose nearest point is within `radius` of its
+/// [`World::global_transform`] come in. Cells farther than `radius` plus half a cell from every
+/// streaming source go out, so a streaming source on a cell's edge doesn't flip it in and out. A
+/// streaming source, or what holds one, never goes out with a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-pub struct Viewer {
+pub struct StreamingSource {
     /// How far from it, in units, cells come in: 512 by default, two default cells.
     #[reflect(min = 0.0, default = 512.0)]
     pub radius: f32,
@@ -212,7 +213,7 @@ pub(crate) enum CellSource {
 /// - For a cell in that came only from that text: the digest of what its roots save as they came
 ///   ([`came_as`]). A cell going out unchanged keeps nothing and returns from its source.
 /// - What each cell out keeps.
-/// - Cells whose load was refused. They retry only after every viewer has gone.
+/// - Cells whose load was refused. They retry only after every streaming source has gone.
 ///
 /// Saved, so snapshots, joiners and server clients have it. A world without [`Cells`] holds
 /// nothing, so its hash reads none.
@@ -350,10 +351,10 @@ pub(crate) struct Seen {
     pub(crate) cells: CellState,
 }
 
-/// The squared distance from `cell` to the nearest of `viewers` (position, radius) whose radius
+/// The squared distance from `cell` to the nearest of `sources` (position, radius) whose radius
 /// plus `reach` reaches it.
-fn nearest_viewer(viewers: &[([f64; 3], f64)], cell: Cell, reach: f64, size: f64) -> Option<f64> {
-    let near = viewers.iter().filter_map(|&(at, radius)| {
+fn nearest_source(sources: &[([f64; 3], f64)], cell: Cell, reach: f64, size: f64) -> Option<f64> {
+    let near = sources.iter().filter_map(|&(at, radius)| {
         let distance = cell.distance_squared(at, size);
         let reach = radius + reach;
         (reach >= 0.0 && distance <= reach * reach).then_some(distance)
@@ -399,10 +400,10 @@ pub(crate) struct Plan {
     /// is sorted by cell, then ID. Roots left in cells out go out at once into their cells' keep.
     pub(crate) strays: Vec<(Cell, Entity)>,
     pub(crate) leavers: Vec<(Cell, Entity)>,
-    /// The refused cells whose viewers have gone, which may retry.
+    /// The refused cells whose streaming sources have gone, which may retry.
     pub(crate) forgotten: Vec<Cell>,
     pub(crate) full: bool,
-    /// The cells out within a viewer's radius plus 1.5 cells: those to prepare ahead
+    /// The cells out within a streaming source's radius plus 1.5 cells: those to prepare ahead
     /// ([`Preparing`]).
     ///
     /// Each has how far past that radius it is. They're nearest first, at most [`MOST_CELLS`].
@@ -412,12 +413,12 @@ pub(crate) struct Plan {
     pub(crate) nearby: Vec<Cell>,
     /// Scratch for [`World::plan_cells`].
     ///
-    /// - Viewers (position, radius).
+    /// - Streaming sources (position, radius).
     /// - Streamed roots with cell and ID.
-    /// - Made cells near a viewer.
-    /// - Would-be cells in, with squared distance to the nearest viewer.
-    /// - The walk under a root for a viewer.
-    viewers: Vec<([f64; 3], f64)>,
+    /// - Made cells near a streaming source.
+    /// - Would-be cells in, with squared distance to the nearest streaming source.
+    /// - The walk under a root for a streaming source.
+    sources: Vec<([f64; 3], f64)>,
     roots: Vec<(Cell, EntityId, Entity)>,
     made: Vec<Cell>,
     near: Vec<(f64, Cell)>,
@@ -488,15 +489,16 @@ impl World {
     /// `listed` are the cells with files, in order. `made` is the first and last cell the game
     /// makes.
     ///
-    /// - A cell farther than a viewer's radius plus half a cell from every viewer goes out, with
-    ///   its streamed roots except those that are or hold a viewer.
-    /// - A cell out within a viewer's radius comes in if it has a file, is made, keeps something or
-    ///   holds a streamed root, and isn't refused. Past [`MOST_CELLS`], the nearest come in.
+    /// - A cell farther than a streaming source's radius plus half a cell from every streaming
+    ///   source goes out, with its streamed roots except those that are or hold a streaming source.
+    /// - A cell out within a streaming source's radius comes in if it has a file, is made, keeps
+    ///   something or holds a streamed root, and isn't refused. Past [`MOST_CELLS`], the nearest
+    ///   come in.
     /// - A streamed root in a cell out that doesn't come in goes out at once.
-    /// - A refused cell beyond that reach of every viewer is forgotten.
+    /// - A refused cell beyond that reach of every streaming source is forgotten.
     ///
-    /// `extra` (position, radius) is a viewer too: a development build's look viewpoint while the
-    /// run is stopped (`Context::stream_stopped`).
+    /// `extra` (position, radius) is a streaming source too: a development build's viewport
+    /// viewpoint while the run is stopped (`Context::stream_stopped`).
     pub(crate) fn plan_cells(
         &self,
         size: f32,
@@ -515,7 +517,7 @@ impl World {
             full,
             ahead,
             nearby,
-            viewers,
+            sources,
             roots,
             made: made_near,
             near,
@@ -529,23 +531,24 @@ impl World {
         near.clear();
         ahead.clear();
         *full = false;
-        viewers.clear();
-        for (entity, viewer) in self.query::<(Entity, &Viewer)>() {
+        sources.clear();
+        for (entity, source) in self.query::<(Entity, &StreamingSource)>() {
             let at = self
-                .pose(entity)
+                .global_transform(entity)
                 .expect("alive")
                 .matrix
                 .translation
                 .to_array();
-            viewers.push((at, f64::from(viewer.radius)));
+            sources.push((at, f64::from(source.radius)));
         }
-        viewers.extend(extra);
+        sources.extend(extra);
         self.streamed_roots(size, roots);
         let size = f64::from(size);
-        // The made cells within each viewer's reach, for preparing ahead, by [`looked`]'s box.
+        // The made cells within each streaming source's reach, for preparing ahead, by [`looked`]'s
+        // box.
         made_near.clear();
         if let Some((from, to)) = made {
-            for &(at, radius) in viewers.iter() {
+            for &(at, radius) in sources.iter() {
                 let reach = radius + 1.5 * size;
                 let (low, high) = looked(at, reach, size, (from.0, to.0));
                 for x in low.x..=high.x {
@@ -557,7 +560,7 @@ impl World {
                 }
             }
         }
-        let nearest = |cell: Cell, reach: f64| nearest_viewer(viewers, cell, reach, size);
+        let nearest = |cell: Cell, reach: f64| nearest_source(sources, cell, reach, size);
         let empty = CellState::default();
         let state = self.resource::<CellState>().unwrap_or(&empty);
         for &cell in &state.cells_in {
@@ -577,11 +580,11 @@ impl World {
         };
         let kept = state.kept.keys();
         let rooted = roots.iter().map(|&(cell, ..)| cell);
-        // How far `cell` is past the nearest viewer's radius, if within one's radius plus 1.5
-        // cells. It takes a square root, so it's only for ordering what's prepared ahead, never
+        // How far `cell` is past the nearest streaming source's radius, if within one's radius plus
+        // 1.5 cells. It takes a square root, so it's only for ordering what's prepared ahead, never
         // for the plan.
         let past = |cell: Cell| {
-            let past = viewers.iter().filter_map(|&(at, radius)| {
+            let past = sources.iter().filter_map(|&(at, radius)| {
                 let reach = radius + 1.5 * size;
                 let distance = cell.distance_squared(at, size);
                 (distance <= reach * reach).then(|| distance.sqrt() - radius)
@@ -624,7 +627,10 @@ impl World {
         for &(cell, _, root) in roots.iter() {
             let going = leaving.binary_search(&cell).is_ok();
             let staying = !going && state.cells_in.contains(&cell);
-            if staying || entering.binary_search(&cell).is_ok() || self.holds_viewer(root, walk) {
+            if staying
+                || entering.binary_search(&cell).is_ok()
+                || self.holds_streaming_source(root, walk)
+            {
                 continue;
             }
             match going {
@@ -655,14 +661,14 @@ impl World {
     ///
     /// `had` are the cells it saw. It sees:
     ///
-    /// - Each cell in that's within the radius of a [`Viewer`] of its own, and each cell in it saw
-    ///   within the radius plus half a cell. A viewer is its own when its or an ancestor's
-    ///   [`Owner`] names the player.
+    /// - Each cell in that's within the radius of a [`StreamingSource`] of its own, and each cell
+    ///   in it saw within the radius plus half a cell. A streaming source is its own when its or an
+    ///   ancestor's [`Owner`] names the player.
     /// - Every entity except the streamed roots of unseen cells and what's under them. A root that
-    ///   is or holds a viewer of its own stays seen.
+    ///   is or holds a streaming source of its own stays seen.
     ///
-    /// A viewer no player owns is no client's. Without [`Cells`], or with a size that isn't finite
-    /// and positive, nothing is hidden and no cell is seen.
+    /// A streaming source no player owns is no client's. Without [`Cells`], or with a size that
+    /// isn't finite and positive, nothing is hidden and no cell is seen.
     pub(crate) fn seen_by(&self, player: u8, had: &BTreeSet<Cell>) -> Seen {
         let _zone = gg_core::zone!();
         let mut seen = Seen::default();
@@ -670,8 +676,8 @@ impl World {
         let Some(size) = size.filter(|size| size.is_finite() && *size > 0.0) else {
             return seen;
         };
-        let (mut viewers, mut own) = (Vec::new(), Vec::new());
-        for (entity, viewer) in self.query::<(Entity, &Viewer)>() {
+        let (mut sources, mut own) = (Vec::new(), Vec::new());
+        for (entity, source) in self.query::<(Entity, &StreamingSource)>() {
             let mut root = entity;
             let mut owner = None;
             loop {
@@ -683,12 +689,12 @@ impl World {
             }
             if owner == Some(player) {
                 let at = self
-                    .pose(entity)
+                    .global_transform(entity)
                     .expect("alive")
                     .matrix
                     .translation
                     .to_array();
-                viewers.push((at, f64::from(viewer.radius)));
+                sources.push((at, f64::from(source.radius)));
                 own.push(root);
             }
         }
@@ -696,7 +702,7 @@ impl World {
         let state = self.resource::<CellState>();
         for &cell in state.iter().flat_map(|state| &state.cells_in) {
             let reach = if had.contains(&cell) { wide / 2.0 } else { 0.0 };
-            if nearest_viewer(&viewers, cell, reach, wide).is_some() {
+            if nearest_source(&sources, cell, reach, wide).is_some() {
                 seen.cells.cells_in.insert(cell);
             }
         }
@@ -724,11 +730,11 @@ impl World {
         seen
     }
 
-    fn holds_viewer(&self, root: Entity, walk: &mut Vec<Entity>) -> bool {
+    fn holds_streaming_source(&self, root: Entity, walk: &mut Vec<Entity>) -> bool {
         walk.clear();
         walk.push(root);
         while let Some(entity) = walk.pop() {
-            if self.get::<Viewer>(entity).is_some() {
+            if self.get::<StreamingSource>(entity).is_some() {
                 return true;
             }
             walk.extend(self.children(entity).expect("alive"));
@@ -949,12 +955,13 @@ impl World {
         Ok(roots.len())
     }
 
-    /// Notes that `cell`'s load was refused, so it doesn't retry while a viewer stays near.
+    /// Notes that `cell`'s load was refused, so it doesn't retry while a streaming source stays
+    /// near.
     pub(crate) fn refuse_cell(&mut self, cell: Cell) {
         self.cell_state_mut().refused.insert(cell);
     }
 
-    /// Forgets that `cells` were refused, so they retry as a viewer comes near.
+    /// Forgets that `cells` were refused, so they retry as a streaming source comes near.
     pub(crate) fn forget_refused(&mut self, cells: &[Cell]) {
         let state = self.cell_state_mut();
         for cell in cells {
@@ -1011,10 +1018,10 @@ pub(crate) struct CellRun {
     pub(crate) preparing: Preparing,
     /// The cells whose files came in as the tick started, with their digests, for a recording.
     pub(crate) came: Vec<(Cell, u64)>,
-    /// While the run is stopped, the cells found unlike their files as no viewer was near. Those
-    /// cells stay in. It also holds the scene files'
-    /// [change count](crate::scene_files::SceneFiles::changes) when they were found. After that
-    /// count, they're looked at again.
+    /// While the run is stopped, the cells found unlike their files as no streaming source was
+    /// near. Those cells stay in. It also holds the scene files' [change
+    /// count](crate::scene_files::SceneFiles::changes) when they were found. After that count,
+    /// they're looked at again.
     #[cfg(feature = "dev")]
     pub(crate) held: (Vec<Cell>, u64),
 }

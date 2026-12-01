@@ -9,7 +9,7 @@ use gg_renderer::Meshes;
 use super::connection::Reply;
 use super::failure;
 use crate::api::json;
-use crate::ecs::Pose;
+use crate::ecs::GlobalTransform;
 use crate::{Context, Entity, EntityId, Name, PrefabRoot, World};
 use crate::{bounds, physics};
 
@@ -233,10 +233,10 @@ pub(super) fn entity(world: &World, meshes: &Meshes, id: EntityId) -> Result<Str
         let value = world.get_field(entity, name, "").map_err(about)?;
         json::write(&mut out, &value, world);
     }
-    // The entity's transform is in the space of its parent's pose.
+    // The entity's transform is in the space of its parent's global transform.
     let space = match world.parent(entity).map_err(about)? {
-        Some(parent) => world.pose(parent).map_err(about)?,
-        None => Pose::IDENTITY,
+        Some(parent) => world.global_transform(parent).map_err(about)?,
+        None => GlobalTransform::IDENTITY,
     };
     out.push_str("},\"space\":{\"matrix\":");
     json::float64s(&mut out, &DMat4::from(space.matrix).to_cols_array());

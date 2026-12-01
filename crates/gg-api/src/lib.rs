@@ -25,7 +25,7 @@
 //! Where a request takes an entity, its value is an ID or a name.
 //!
 //! These take an entity: `entity`, `get`, `save_prefab`, `pick`'s `within`, `cast`'s `exclude`,
-//! `project`'s `entity`, and the `id` and `parent` of [`Operation`]s.
+//! `world_to_screen`'s `entity`, and the `id` and `parent` of [`Operation`]s.
 //!
 //! - Text of 16 hex digits is an ID.
 //! - Any other text is the `Name` of the one entity that has it. The request fails with
@@ -52,10 +52,10 @@
 //! | `input` | [`Input`] | [`Handed`] | `input` |
 //! | `press` | [`Press`] | [`Pressed`] | `input` |
 //! | `actions` | - | [`ActionList`] | `input` |
-//! | `look` | [`Look`] | [`Looked`] | `view` |
+//! | `viewport` | [`ViewportSettings`] | [`ViewportState`] | `view` |
 //! | `pick` | [`Pick`] | [`Picked`] | `view` |
 //! | `cast` | [`Cast`] | [`Hit`] | `view` |
-//! | `project` | [`ProjectPoint`] | [`Projected`] | `view` |
+//! | `world_to_screen` | [`WorldToScreen`] | [`ScreenPoint`] | `view` |
 //! | `images` | - | [`ImageList`] | `view` |
 //! | `entities` | [`Entities`] | [`EntityList`] | `read` |
 //! | `entity` | [`Entity`] | see notes | `read` |
@@ -115,8 +115,8 @@
 //!   In a world of cells, the cells' entities are the scene's too. `save` writes each streamed
 //!   root, with what's under it, to its cell's file, for each file that would change. It writes the
 //!   rest to the world's file. `new` and `open` delete the cells' entities and empty the cells.
-//!   While stopped, cells come in around the look's viewpoint, and an edited cell stays in until
-//!   saved. A cell's file saved on disk applies to its cell, like the scene's file does.
+//!   While stopped, cells come in around the viewport's viewpoint, and an edited cell stays in
+//!   until saved. A cell's file saved on disk applies to its cell, like the scene's file does.
 //!
 //!   Each acts on the world as edited. `save` writes it while a copy plays. `open` and `new` stop
 //!   the copy first, then play a copy of what they leave. They can't be undone: every author's
@@ -137,12 +137,12 @@
 //!   - and the codes loading or saving a scene fails with, such as `scene.file` or
 //!     `scene.outside`.
 //! - `capture`: writes the view as a PNG once a frame renders it. Fails with `api.bad_params` for
-//!   an image name that `look` refuses.
+//!   an image name that `viewport` refuses.
 //! - `frames`: captures frames of the view in a row, none skipped. A `frames` asked while another
 //!   captures waits. So does a `capture` that shows otherwise. Fails with:
-//!   - `api.bad_params`: what `capture` and `look` would refuse for its `show` and viewpoints; a
-//!     `dir` that isn't an absolute path to a directory; a `count` of 0 or past [`MOST_FRAMES`]; a
-//!     `rect` of no area; frames past [`MOST_FRAMES_BYTES`] of pixels;
+//!   - `api.bad_params`: what `capture` and `viewport` would refuse for its `view_mode` and
+//!     viewpoints; a `dir` that isn't an absolute path to a directory; a `count` of 0 or past
+//!     [`MOST_FRAMES`]; a `rect` of no area; frames past [`MOST_FRAMES_BYTES`] of pixels;
 //!   - `api.no_view`: a frame without a view, without any of the `rect`, or that doesn't render,
 //!     as while a window resizes. Such a frame would break the row;
 //!   - `api.capture_file`: a PNG it can't write.
@@ -160,9 +160,9 @@
 //!     `api.bad_params`: its value is of another kind than the action's, or none of its bindings
 //!     gives that value. Every action is checked before any event is handed, and read again as
 //!     it's handed;
-//!   - the codes `project` fails with for an [`InputEvent::Aim`]'s entity or point. `api.unseen`:
-//!     the view doesn't show its point as it's handed. Events after it aren't handed, and a `hold`
-//!     lets go of what the events before it left down.
+//!   - the codes `world_to_screen` fails with for an [`InputEvent::Aim`]'s entity or point.
+//!     `api.unseen`: the view doesn't show its point as it's handed. Events after it aren't handed,
+//!     and a `hold` lets go of what the events before it left down.
 //! - `actions`: lists the actions the layers bind, by name, with their bindings and what each
 //!   does. It also lists the controls the layers read apart from actions. Each layer's
 //!   `Layer::actions` gives them. A client learns the game's controls without reading its code,
@@ -181,10 +181,10 @@
 //!     its clipping containers or the view's edges hide it;
 //!   - `ui.no_input`: a node of a UI that takes no input, or that the last frame didn't draw;
 //!   - `api.bad_params`: `ticks` of 0 or past 10,000. `api.stopped`: `ticks` while stopped.
-//! - `look`: sets parts of the look, the view settings clients share. A part holds until a client
-//!   changes it or the run ends, and the last setter of a part wins. A part is set as a frame
-//!   starts, and that frame draws with it. `{}` or no params answers the look as it is. Fails with
-//!   `api.bad_params`, saying why, for:
+//! - `viewport`: sets parts of the viewport, the view settings clients share. A part holds until a
+//!   client changes it or the run ends, and the last setter of a part wins. A part is set as a
+//!   frame starts, and that frame draws with it. `{}` or no params answers the viewport as it is.
+//!   Fails with `api.bad_params`, saying why, for:
 //!   - a viewpoint that isn't finite, whose rotation doesn't normalize, or whose projection can't
 //!     project ([`Projection`]);
 //!   - an outline with an ID that isn't 16 hex digits, a color that isn't finite, or a width that
@@ -192,18 +192,18 @@
 //!   - an image name that's empty or past [`MOST_IMAGE_NAME`] bytes.
 //!
 //!   Not refused: an outline that outlines nothing, an image name the frame doesn't make.
-//! - `pick`: answers the entity the view shows at a pixel as shown (the look among it). The answer
-//!   comes from the frame that reads the pixel, about four frames on. Fails with `api.bad_params`
-//!   for a `within` that isn't 16 hex digits. What the game draws over the world, such as a
-//!   crosshair on its canvas, shows on top: `pick` answers `null` there.
-//! - `cast`, `project`: answer at once, from the viewpoint and view the last frame drew, like the
-//!   game's `Context::ray` reads them. `cast` sees the colliders as the last tick left them. It
-//!   sees 3D colliders, and 2D ones in the plane z = 0. Both fail with `api.no_view` before a frame
-//!   has drawn the view, and in replays. `project` fails with `api.bad_params` for neither or both
-//!   of `entity` and `point`, or a point that isn't finite.
-//! - `images`: lists the images [`Shown::Image`] names that the next rendering frame makes. Each
+//! - `pick`: answers the entity the view shows at a pixel as shown, with the viewport's settings.
+//!   The answer comes from the frame that reads the pixel, about four frames on. Fails with
+//!   `api.bad_params` for a `within` that isn't 16 hex digits. What the game draws over the world,
+//!   such as a crosshair on its canvas, shows on top: `pick` answers `null` there.
+//! - `cast`, `world_to_screen`: answer at once, from the viewpoint and view the last frame drew,
+//!   like the game's `Context::ray` reads them. `cast` sees the colliders as the last tick left
+//!   them. It sees 3D colliders, and 2D ones in the plane z = 0. Both fail with `api.no_view`
+//!   before a frame has drawn the view, and in replays. `world_to_screen` fails with
+//!   `api.bad_params` for neither or both of `entity` and `point`, or a point that isn't finite.
+//! - `images`: lists the images [`ViewMode::Image`] names that the next rendering frame makes. Each
 //!   comes by debug name, with what it holds and its size, in the frame's order. They follow the
-//!   look. With the light drawn or an image shown, they are every pass's images except
+//!   viewport. With the light drawn or an image shown, they are every pass's images except
 //!   antialiasing's. A frame showing an image doesn't make antialiasing's. With a part of shading,
 //!   there are none after the view's passes.
 //! - `entities`: with `fields`, answers each entity's values of them, as `get` reads one. Fails
@@ -214,8 +214,9 @@
 //!   It also has `bounds`, `box` and `instance` where they apply:
 //!   - `name`: as [`Listed`] has it. `components`: in their types' registration order;
 //!   - `space`: where its `Transform`'s space sits in the world, as the last tick left it. That is
-//!     the parent's pose, as 16 floats column by column, and a rotation, `[x, y, z, w]`, without
-//!     the parent's scales. It's the identity for a root. Floats are written like a value's are;
+//!     the parent's global transform, as 16 floats column by column, and a rotation, `[x, y, z,
+//!     w]`, without the parent's scales. It's the identity for a root. Floats are written like a
+//!     value's are;
 //!   - `bounds`: a [`Sphere`], `{"center":[x,y,z],"radius":r}`, around what the entity and those
 //!     under it draw, as the last tick left them. It covers meshes, sprites and circles. It doesn't
 //!     cover text, particles, lines or a mesh of unknown extent. Absent where nothing draws;
@@ -231,10 +232,10 @@
 //!   the Inspector does. A description changes when a script declaring it reloads with other
 //!   fields, or when a rebuilt game describes it otherwise. The revision changes with each, so a
 //!   client reads the types again when `entities`' revision moves on.
-//! - `cells`: in a world whose `Cells` cut it into scene files that come in around its viewers
-//!   (gg-engine's `cells` module), it answers:
+//! - `cells`: in a world whose `Cells` cut it into scene files that come in around its streaming
+//!   sources (gg-engine's `cells` module), it answers:
 //!   - which cells are in, coming, kept, refused or filed;
-//!   - the viewers, with the look's viewpoint among them while stopped;
+//!   - the streaming sources, with the viewport's viewpoint among them while stopped;
 //!   - which cells `scene`'s `save` would write.
 //! - `assets`: answers a page of the textures, models, fonts, prefabs and UIs under the asset root,
 //!   with their ID files' IDs ([`asset::Meta`]).
@@ -374,8 +375,8 @@
 //!
 //! - `get` needs `read` of its component's type. `apply` needs `write` of the type each `set`,
 //!   `add`, `remove` and `revert` names, and `write` of the whole world for any other operation;
-//! - `pick` and `cast` name their entity only with `read` of `Name` too. `project` of an entity
-//!   needs `read` too;
+//! - `pick` and `cast` name their entity only with `read` of `Name` too. `world_to_screen` of an
+//!   entity needs `read` too;
 //! - a `capture` or a `snapshot` given a path needs `files` too. A `snapshot` with `quit` needs
 //!   `quit` too.
 //!
@@ -416,7 +417,7 @@ pub mod asset;
 pub mod build;
 pub mod fetch;
 pub mod luau;
-pub mod probe;
+pub mod pixel;
 mod project;
 // It maps memory another process shares, which only unsafe code reaches.
 #[allow(unsafe_code)]
@@ -471,7 +472,7 @@ pub const MAX_HELLO: usize = 4 << 10;
 /// - a change to the flags `gg` starts a game with, or to the snapshot files it reads.
 ///
 /// Adding a method or an optional field needs no bump.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// A running game's session file: where it serves the API.
 ///
@@ -797,8 +798,8 @@ pub struct Status {
     pub edited: bool,
     /// In a world of cells: how many cells are in, and how many out keep what they held.
     ///
-    /// `Cells` cuts the world into scene files that come in around its viewers and go out as they
-    /// leave. `None` where cells never came in, and from an engine older than cells.
+    /// `Cells` cuts the world into scene files that come in around its streaming sources and go out
+    /// as they leave. `None` where cells never came in, and from an engine older than cells.
     #[serde(default)]
     pub cells: Option<CellCounts>,
     /// Whether the game's layers want the cursor grabbed, as for looking about with the mouse.
@@ -863,7 +864,8 @@ pub struct CellList {
 /// - `entity`: the entity whose `Cells` the world streams by.
 /// - `folder`: from the asset root.
 /// - `size`: a cell's side.
-/// - `viewers`: each entity's with a `Viewer` and, while the game is stopped, the look's viewpoint.
+/// - `viewers`: each entity's with a `StreamingSource` and, while the game is stopped, the
+///   viewport's viewpoint.
 /// - `cells`: each cell in, coming in, keeping what it held, refused, holding a streamed root or
 ///   filed in the folder. They're ordered by x, then y, then z.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -875,9 +877,9 @@ pub struct WorldCells {
     pub cells: Vec<CellAt>,
 }
 
-/// A viewer: its entity's ID, where it is, and how far from it cells come in.
+/// A streaming source: its entity's ID, where it is, and how far from it cells come in.
 ///
-/// The ID is `None` for the look's viewpoint. Where it is, is as the last tick left it.
+/// The ID is `None` for the viewport's viewpoint. Where it is, is as the last tick left it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewerAt {
     pub entity: Option<String>,
@@ -889,7 +891,7 @@ pub struct ViewerAt {
 ///
 /// - `cell`: its place on the grid, as its file's name has it, `3_0_-2` for `[3, 0, -2]`.
 /// - `file`: whether the folder holds its file, as last listed. Else the game's code `made` it.
-/// - `in`, `coming` in as the next tick starts, or `refused` while a viewer is near.
+/// - `in`, `coming` in as the next tick starts, or `refused` while a streaming source is near.
 /// - `kept`: the scene texts it keeps, while out, of what it held.
 /// - `roots`: the streamed roots in it.
 /// - `unsaved`: whether `scene`'s `save` would write its file, or is refused it.
@@ -964,17 +966,17 @@ pub struct Capture {
     pub at: Option<[f64; 2]>,
     /// Whether to capture the view as the game shows it on its own.
     ///
-    /// That is through its own viewpoint, without the look's outline, grid or colliders, in a
-    /// frame not published to a view's memory. Without it, the capture is the view as shown, the
-    /// look among it.
+    /// That is through its own viewpoint, without the viewport's outline, grid or colliders, in a
+    /// frame not published to a view's memory. Without it, the capture is the view as shown, with
+    /// the viewport's settings.
     #[serde(default)]
     pub own: bool,
-    /// What to show in place of the view's light ([`Shown`]), over the look's.
+    /// What to show in place of the view's light ([`ViewMode`]), over the viewport's.
     ///
     /// It shows in a frame not published to a view's memory. Without it, the capture shows the
-    /// look's, unless `own`. Captures in a row while paused show one world.
+    /// viewport's, unless `own`. Captures in a row while paused show one world.
     #[serde(default)]
-    pub show: Option<Shown>,
+    pub view_mode: Option<ViewMode>,
 }
 
 /// What `capture` answers: the PNG's `path`, its size, and the pixel asked for.
@@ -995,8 +997,8 @@ pub struct Captured {
     pub path: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
-    /// The RGBA bytes of the pixel at [`Capture::at`], as the PNG has them, each read as [`Shown`]
-    /// says.
+    /// The RGBA bytes of the pixel at [`Capture::at`], as the PNG has them, each read as
+    /// [`ViewMode`] says.
     ///
     /// Alpha, which the PNG leaves out, is as the view drew it. `None` outside the view, and
     /// without `at`.
@@ -1027,19 +1029,19 @@ pub const MOST_FRAMES_BYTES: u64 = 1 << 30;
 ///
 /// The first is the frame after one comes back with nothing on its way to the GPU, as `capture`
 /// waits for, or after 10 s all the same. Each frame says whether it showed what was on its way.
-/// They show the view as shown, the look among it, or what `show` says in place of its light. They
-/// come from frames not published to a view's memory.
+/// They show the view as shown, with the viewport's settings, or what `view_mode` says in place of
+/// its light. They come from frames not published to a view's memory.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Frames {
     pub dir: PathBuf,
     /// 1 to [`MOST_FRAMES`].
     pub count: u32,
-    /// Each frame's viewpoint in turn, drawn like the look's is.
+    /// Each frame's viewpoint in turn, drawn like the viewport's is.
     ///
     /// The last is held for the frames after, as a scripted move and a hold. Frames while it waits
-    /// for what's on its way are drawn from the first. Empty means the view's own: the look's or
-    /// the game's. Each is checked, and its rotation normalized, like `look` does.
+    /// for what's on its way are drawn from the first. Empty means the view's own: the viewport's
+    /// or the game's. Each is checked, and its rotation normalized, like `viewport` does.
     #[serde(default)]
     pub viewpoints: Vec<Viewpoint>,
     /// The part of each frame to keep, `[x, y, width, height]` in pixels from the view's top left.
@@ -1047,9 +1049,9 @@ pub struct Frames {
     /// It's cropped to the view as each frame comes back. Without it, the whole view.
     #[serde(default)]
     pub rect: Option<[u32; 4]>,
-    /// As [`Capture::show`].
+    /// As [`Capture::view_mode`].
     #[serde(default)]
-    pub show: Option<Shown>,
+    pub view_mode: Option<ViewMode>,
 }
 
 /// What `frames` answers: each frame captured, in order.
@@ -1144,8 +1146,8 @@ pub enum InputEvent {
     Wait(u64),
     /// The cursor moved to where the view shows an entity, by ID or name, or a point of the world.
     ///
-    /// The cursor goes to the pixel `project` answers as `at`. It's read as the event is handed, so
-    /// a moving target is aimed at where it is then.
+    /// The cursor goes to the pixel `world_to_screen` answers as `at`. It's read as the event is
+    /// handed, so a moving target is aimed at where it is then.
     Aim(Aimed),
     /// A gamepad's button went down or up. `pad` numbers the gamepad, 0 if left out. A trigger's
     /// press as a button is `left_trigger` or `right_trigger`, apart from its travel.
@@ -1258,7 +1260,7 @@ pub enum Trigger {
 /// A stick's way: `"left"`, `"right"`, `"down"` or `"up"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Toward {
+pub enum Direction {
     Left,
     Right,
     Down,
@@ -1344,7 +1346,7 @@ pub enum Source {
     Key(String),
     Button(Button),
     PadButton(PadButton),
-    PadStick(Stick, Toward),
+    PadStick(Stick, Direction),
     PadTrigger(Trigger),
 }
 
@@ -1440,11 +1442,11 @@ pub enum Plane {
     Yz,
 }
 
-/// What `look` takes: each part of the look left out to keep it, `null` to give it back to the
-/// game, or its value.
+/// What `viewport` takes: each part of the viewport left out to keep it, `null` to give it back to
+/// the game, or its value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Look {
+pub struct ViewportSettings {
     /// In place of the game's own; its rotation is normalized.
     #[serde(
         default,
@@ -1473,13 +1475,13 @@ pub struct Look {
         skip_serializing_if = "Option::is_none"
     )]
     pub colliders: Option<Option<bool>>,
-    /// What shows in place of the light ([`Shown`]).
+    /// What shows in place of the light ([`ViewMode`]).
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub show: Option<Option<Shown>>,
+    pub view_mode: Option<Option<ViewMode>>,
     /// The passes left out ([`Pass`]), in any order. A pass named twice is left out once. An empty
     /// list, like `null`, gives the part back to the game.
     #[serde(
@@ -1509,7 +1511,7 @@ pub struct Look {
     pub render_scale: Option<Option<f32>>,
 }
 
-/// A pass of the view the look can leave out, to find which makes what the view shows.
+/// A pass of the view the viewport can leave out, to find which makes what the view shows.
 ///
 /// Each pass is named as the world `Environment`'s field that turns it on, or `shadows`, the
 /// lights' field. The view draws as it would if the environment were without the pass, with every
@@ -1535,12 +1537,12 @@ pub enum Pass {
     /// Antialiasing, temporal or SMAA: each pixel shows what's at its center, drawn without an
     /// offset. Given back, temporal antialiasing starts afresh.
     Antialiasing,
-    /// The grade: the view's light as it's drawn.
-    Grade,
+    /// Color grading: the view's light as it's drawn.
+    ColorGrading,
     /// The lens's vignette, chromatic aberration and grain.
     Lens,
-    /// The exposure's adaptation: the view is exposed at the environment's exposure.
-    Adaptation,
+    /// Auto exposure: the view is exposed at the environment's exposure.
+    AutoExposure,
 }
 
 impl Pass {
@@ -1554,9 +1556,9 @@ impl Pass {
         Self::DepthOfField,
         Self::MotionBlur,
         Self::Antialiasing,
-        Self::Grade,
+        Self::ColorGrading,
         Self::Lens,
-        Self::Adaptation,
+        Self::AutoExposure,
     ];
 }
 
@@ -1571,10 +1573,10 @@ impl Pass {
 /// It shows as drawn, without antialiasing's offset or the metered exposure.
 ///
 /// - A part of shading shows nothing after it: no antialiasing, fog, depth of field, motion blur,
-///   bloom, grade, lens or sky, and black behind what's drawn. An unlit material shows its base
-///   color, and black for the rest, because it doesn't read the rest. So do sprites, circles and
-///   text. Particles don't draw, because they aren't surfaces. Lines, grids and the canvas draw as
-///   usual.
+///   bloom, color grading, lens or sky, and black behind what's drawn. An unlit material shows its
+///   base color, and black for the rest, because it doesn't read the rest. So do sprites, circles
+///   and text. Particles don't draw, because they aren't surfaces. Lines, grids and the canvas draw
+///   as usual.
 /// - An image takes the whole view on its own. It comes from a frame drawn like the game's except
 ///   for antialiasing, so every pass's images except antialiasing's are there, as `images` lists
 ///   them.
@@ -1583,7 +1585,7 @@ impl Pass {
 /// red, green and blue alike.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Shown {
+pub enum ViewMode {
     /// The base color (texture, vertices and factor), stored as a texture's sRGB colors; a
     /// specular-glossiness material's diffuse color.
     BaseColor,
@@ -1592,8 +1594,8 @@ pub enum Shown {
     /// Each axis, from -1 to 1, is its byte over 255, times 2, less 1: X in red, Y in green and Z
     /// in blue.
     Normal,
-    /// The normal before its normal map, read as [`Shown::Normal`].
-    SurfaceNormal,
+    /// The normal before its normal map, read as [`ViewMode::Normal`].
+    VertexNormal,
     /// 0 for a specular-glossiness material.
     Metallic,
     /// As shading takes it: from 0.045, the least it takes, to 1, widened where the normal turns
@@ -1602,23 +1604,24 @@ pub enum Shown {
     /// The share of ambient light that reaches it, as shading takes it: its material's occlusion
     /// map's and the view's ambient occlusion's.
     Occlusion,
-    /// The light it gives off, read as [`Shown::BaseColor`], past 1 shown as 1.
-    Emission,
+    /// The light it gives off, its emissive, read as [`ViewMode::BaseColor`], past 1 shown as 1.
+    Emissive,
     /// What it reflects head-on, as the frame's lights take it: a metallic-roughness material's
     /// 0.04 mixed with its base color by how metallic it is; a specular-glossiness material's
-    /// specular color. Read as [`Shown::BaseColor`].
+    /// specular color. Read as [`ViewMode::BaseColor`].
     SpecularColor,
     /// The light the frame's lights shade it with, the sun's among them, shadows and all, exposed
     /// and tonemapped as the view's light is.
     DirectLight,
     /// The sky's diffuse and specular light, darkened by occlusion. This and the next three read as
-    /// [`Shown::DirectLight`].
+    /// [`ViewMode::DirectLight`].
     SkyLight,
     /// The view's reflection. It takes the place of as much of the sky's specular light.
     Reflection,
     /// The light it diffuses, the frame's lights' and the sky's.
     ///
-    /// With [`Shown::SpecularLight`], it's all the light the view shows of it except its emission.
+    /// With [`ViewMode::SpecularLight`], it's all the light the view shows of it except its
+    /// emissive.
     DiffuseLight,
     /// The light it reflects: the frame's lights' highlights, the sky's specular light and the
     /// view's reflection.
@@ -1626,7 +1629,7 @@ pub enum Shown {
     /// The view's reflection as its ray found it, before the blur by roughness.
     ///
     /// It's the light found times how far it's trusted, black where it found nothing. It covers
-    /// every opaque surface, at any roughness. Read as [`Shown::DirectLight`].
+    /// every opaque surface, at any roughness. Read as [`ViewMode::DirectLight`].
     TracedReflection,
     /// Why each opaque surface's reflection ray found what it did, or nothing, by color:
     ///
@@ -1643,9 +1646,9 @@ pub enum Shown {
     /// The view's light as paths traced through its opaque and masked models find it,
     /// [`PATH_SAMPLES`] a pixel.
     ///
-    /// It's a reference for the light the view shades, read as [`Shown::DirectLight`]. It leaves
-    /// out fog, haze, what blends, skinned meshes and games' own shaders. The view's look grows
-    /// less noisy frame by frame. A capture waits until every pixel has taken all its paths, at
+    /// It's a reference for the light the view shades, read as [`ViewMode::DirectLight`]. It leaves
+    /// out fog, haze, what blends, skinned meshes and games' own shaders. The view grows less noisy
+    /// frame by frame. A capture waits until every pixel has taken all its paths, at
     /// most 25 s. After that, it fails with `api.path_traced`, saying how many each took. It's
     /// black where the GPU has no ray queries, as KosmicKrisp hasn't, warning
     /// `renderer.no_ray_query`.
@@ -1656,29 +1659,29 @@ pub enum Shown {
     /// - depth: as `1 + log2(depth) / 24`, white at the near plane and a 24th darker each time the
     ///   distance doubles, black where nothing drew;
     /// - IDs and a visibility buffer: a color per value, black for 0;
-    /// - motion, in world units, and normals: read as [`Shown::Normal`], -1 to 1;
+    /// - motion, in world units, and normals: read as [`ViewMode::Normal`], -1 to 1;
     /// - one float a pixel: as its value.
     ///
     /// An image the frame doesn't make shows black, warning `renderer.no_image`.
     Image(String),
 }
 
-/// The most bytes a [`Shown::Image`]'s name has.
+/// The most bytes a [`ViewMode::Image`]'s name has.
 pub const MOST_IMAGE_NAME: usize = 64;
 
-/// The paths a pixel takes when the view shows [`Shown::PathTraced`].
+/// The paths a pixel takes when the view shows [`ViewMode::PathTraced`].
 pub const PATH_SAMPLES: u32 = 1_024;
 
-/// What `look` answers: the look once set, each part `None` where it's the game's own.
+/// What `viewport` answers: the viewport once set, each part `None` where it's the game's own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Looked {
+pub struct ViewportState {
     pub viewpoint: Option<Viewpoint>,
     pub outline: Option<Outline>,
     pub grid: Option<Plane>,
     pub colliders: Option<bool>,
-    /// `None` from an engine older than what the view shows.
+    /// `None` from an engine older than view modes.
     #[serde(default)]
-    pub show: Option<Shown>,
+    pub view_mode: Option<ViewMode>,
     /// The passes left out, in [`Pass::ALL`]'s order, each once, never empty. `None` from an engine
     /// older than passes left out.
     #[serde(default)]
@@ -1690,23 +1693,24 @@ pub struct Looked {
     #[serde(default)]
     pub render_scale: Option<f32>,
     pub by: By,
-    /// How many times the look has changed in the run.
+    /// How many times the viewport has changed in the run.
     ///
-    /// A shared frame gives it as the revision it drew with ([`view::Frame::look`]). A `look` that
-    /// changes no part's value or setter doesn't count.
+    /// A shared frame gives it as the revision it drew with ([`view::Frame::viewport_revision`]). A
+    /// `viewport` that changes no part's value or setter doesn't count.
     pub revision: u64,
     /// The run's number, as `logs` gives it.
     ///
-    /// By it, a client tells a restarted game, whose look starts afresh, from an unchanged look.
+    /// By it, a client tells a restarted game, whose viewport starts afresh, from an unchanged
+    /// viewport.
     pub run: u64,
-    /// The viewpoint the last frame handed to the renderer drew from, the look's or the game's.
+    /// The viewpoint the last frame handed to the renderer drew from, the viewport's or the game's.
     ///
     /// `None` before the first frame, and while the viewpoint has a number that isn't finite, which
-    /// JSON can't carry. A `look` setting a viewpoint answers before a frame draws with it.
+    /// JSON can't carry. A `viewport` setting a viewpoint answers before a frame draws with it.
     pub seen: Option<Viewpoint>,
 }
 
-/// Who set each part of the look, by the name it said hello with; `None` where it's the game's
+/// Who set each part of the viewport, by the name it said hello with; `None` where it's the game's
 /// own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct By {
@@ -1715,7 +1719,7 @@ pub struct By {
     pub grid: Option<String>,
     pub colliders: Option<String>,
     #[serde(default)]
-    pub show: Option<String>,
+    pub view_mode: Option<String>,
     #[serde(default)]
     pub skip: Option<String>,
     #[serde(default)]
@@ -1742,15 +1746,16 @@ pub struct Overlays {
     /// The part of shading the view shows in place of its light, as the overlays' Render menu
     /// picks it; `null` for the light.
     ///
-    /// It takes only parts of shading. The look's `show` takes images and path tracing, and wins
-    /// over this.
+    /// It takes only parts of shading. The viewport's `view_mode` takes images and path tracing,
+    /// and wins over this.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub channel: Option<Option<Shown>>,
-    /// The passes the view leaves out, in place of those before. The look's `skip` adds its own.
+    pub view_mode: Option<Option<ViewMode>>,
+    /// The passes the view leaves out, in place of those before. The viewport's `skip` adds its
+    /// own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<Vec<Pass>>,
     /// Whether the overlays' bar shows, as the key below Esc opens and closes it.
@@ -1766,7 +1771,7 @@ pub struct Overlaid {
     pub overlays: Vec<Overlay>,
     /// Names turned on that no overlay has yet, as given.
     pub waiting: Vec<String>,
-    pub channel: Option<Shown>,
+    pub view_mode: Option<ViewMode>,
     /// In [`Pass::ALL`]'s order, each once.
     pub skip: Vec<Pass>,
     pub bar: bool,
@@ -1877,21 +1882,23 @@ pub struct Hit {
     pub distance: Option<f32>,
 }
 
-/// What `project` takes: an `entity`, by ID or name, or a world `point`, `[x, y, z]`; one of them.
+/// What `world_to_screen` takes: an `entity`, by ID or name, or a world `point`, `[x, y, z]`; one
+/// of them.
 ///
 /// An entity's point is the middle of its `bounds`, as `entity` answers them, else its origin.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProjectPoint {
+pub struct WorldToScreen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<[f64; 3]>,
 }
 
-/// What `project` answers: where the view shows a point, from the viewpoint the last frame drew.
+/// What `world_to_screen` answers: where the view shows a point, from the viewpoint the last frame
+/// drew.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Projected {
+pub struct ScreenPoint {
     /// The world point projected.
     pub point: [f64; 3],
     /// The view's pixel there, `[x, y]` from its top left, as [`Pick::at`].
@@ -1909,7 +1916,7 @@ pub struct Projected {
     pub distance: f64,
 }
 
-/// What `images` answers: the images [`Shown::Image`] names that the reading frame made, in its
+/// What `images` answers: the images [`ViewMode::Image`] names that the reading frame made, in its
 /// order, each name once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageList {
@@ -1919,16 +1926,16 @@ pub struct ImageList {
 /// An image a frame makes, as `images` lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameImage {
-    /// Its debug name, which [`Shown::Image`] takes, as RenderDoc and ARCHITECTURE.md's Rendering
-    /// name it: `"view depth"`, `"bloom 1"`.
+    /// Its debug name, which [`ViewMode::Image`] takes, as RenderDoc and ARCHITECTURE.md's
+    /// Rendering name it: `"view depth"`, `"bloom 1"`.
     pub name: String,
-    /// What it holds, which says how a show reads it.
+    /// What it holds, which says how a view mode reads it.
     pub kind: ImageKind,
-    /// Its `[width, height]` in pixels, which a show stretches over the view.
+    /// Its `[width, height]` in pixels, which a view mode stretches over the view.
     pub size: [u32; 2],
 }
 
-/// What an image a frame makes holds, as [`Shown::Image`] reads it.
+/// What an image a frame makes holds, as [`ViewMode::Image`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageKind {
@@ -2469,8 +2476,22 @@ pub enum UiEventKind {
 ///
 /// A client may send one again whether or not the first was taken.
 const READS: [&str; 16] = [
-    "hello", "ping", "status", "entities", "entity", "get", "types", "hash", "assets", "ui",
-    "edits", "logs", "pick", "cast", "project", "cells",
+    "hello",
+    "ping",
+    "status",
+    "entities",
+    "entity",
+    "get",
+    "types",
+    "hash",
+    "assets",
+    "ui",
+    "edits",
+    "logs",
+    "pick",
+    "cast",
+    "world_to_screen",
+    "cells",
 ];
 
 /// Whether `method` may change the game, its world, run or files.
@@ -3459,7 +3480,7 @@ mod tests {
             Source::Key("Space".to_owned()),
             Source::Button(Button::Left),
             Source::PadButton(PadButton::South),
-            Source::PadStick(Stick::Left, Toward::Up),
+            Source::PadStick(Stick::Left, Direction::Up),
             Source::PadTrigger(Trigger::Right),
         ];
         let written = serde_json::to_string(&sources).unwrap();
@@ -3495,11 +3516,11 @@ mod tests {
     /// A part left out is kept, `null` gives it back to the game, and a value sets it. A projection
     /// is written like reflection writes a camera's.
     #[test]
-    fn looks_read_as_their_docs_say() {
+    fn viewport_settings_read_as_their_docs_say() {
         let json = r#"{"viewpoint": {"position": [1000000.3, 1, 2.5], "rotation": [0, 0, 0, 1],
             "projection": {"Perspective": {"fov": 1.0, "near": 0.01}}}, "outline": null,
             "grid": "xz"}"#;
-        let look: Look = serde_json::from_str(json).unwrap();
+        let settings: ViewportSettings = serde_json::from_str(json).unwrap();
         let viewpoint = Viewpoint {
             position: [1_000_000.3, 1.0, 2.5],
             rotation: [0.0, 0.0, 0.0, 1.0],
@@ -3508,34 +3529,40 @@ mod tests {
                 near: 0.01,
             },
         };
-        let expected = Look {
+        let expected = ViewportSettings {
             viewpoint: Some(Some(viewpoint)),
             outline: Some(None),
             grid: Some(Some(Plane::Xz)),
             colliders: None,
-            show: None,
+            view_mode: None,
             skip: None,
             max_fps: None,
             render_scale: None,
         };
-        assert_eq!(look, expected);
-        let written = serde_json::to_value(&look).unwrap();
+        assert_eq!(settings, expected);
+        let written = serde_json::to_value(&settings).unwrap();
         assert_eq!(written.get("outline"), Some(&Value::Null), "given back");
         assert_eq!(written.get("colliders"), None, "kept");
-        let capped: Look = serde_json::from_str(r#"{"max_fps": 30}"#).unwrap();
+        let capped: ViewportSettings = serde_json::from_str(r#"{"max_fps": 30}"#).unwrap();
         assert_eq!(capped.max_fps, Some(NonZeroU32::new(30)));
-        let uncapped: Look = serde_json::from_str(r#"{"max_fps": null}"#).unwrap();
+        let uncapped: ViewportSettings = serde_json::from_str(r#"{"max_fps": null}"#).unwrap();
         assert_eq!(uncapped.max_fps, Some(None), "given back");
-        let scaled: Look = serde_json::from_str(r#"{"render_scale": 0.5}"#).unwrap();
+        let scaled: ViewportSettings = serde_json::from_str(r#"{"render_scale": 0.5}"#).unwrap();
         assert_eq!(scaled.render_scale, Some(Some(0.5)));
-        let own: Look = serde_json::from_str(r#"{"render_scale": null}"#).unwrap();
+        let own: ViewportSettings = serde_json::from_str(r#"{"render_scale": null}"#).unwrap();
         assert_eq!(own.render_scale, Some(None), "given back");
         let text = serde_json::to_string(&own).unwrap();
         assert_eq!(text, r#"{"render_scale":null}"#);
         let text = serde_json::to_string(&scaled).unwrap();
         assert_eq!(text, r#"{"render_scale":0.5}"#);
-        assert_eq!(serde_json::from_value::<Look>(written).unwrap(), look);
-        assert_eq!(serde_json::from_str::<Look>("{}").unwrap(), Look::default());
+        assert_eq!(
+            serde_json::from_value::<ViewportSettings>(written).unwrap(),
+            settings
+        );
+        assert_eq!(
+            serde_json::from_str::<ViewportSettings>("{}").unwrap(),
+            ViewportSettings::default()
+        );
         let orthographic = Projection::Orthographic {
             height: 2.0,
             near: -1.0,
@@ -3547,56 +3574,58 @@ mod tests {
         );
         let set = r#"{"outline": {"ids": ["2b7e151628aed2a6", "0123456789abcdef"],
             "color": [1, 0.5, 0, 1], "width": 2}, "colliders": false}"#;
-        let look: Look = serde_json::from_str(set).unwrap();
+        let settings: ViewportSettings = serde_json::from_str(set).unwrap();
         let outline = Outline {
             ids: vec!["2b7e151628aed2a6".to_owned(), "0123456789abcdef".to_owned()],
             color: [1.0, 0.5, 0.0, 1.0],
             width: 2.0,
         };
-        assert_eq!(look.outline, Some(Some(outline.clone())));
+        assert_eq!(settings.outline, Some(Some(outline.clone())));
         let written = serde_json::to_value(&outline).unwrap();
         assert_eq!(
             written["ids"],
             serde_json::json!(["2b7e151628aed2a6", "0123456789abcdef"])
         );
         let empty = r#"{"outline": {"ids": [], "color": [1, 0, 0, 1], "width": 1}}"#;
-        let none: Look = serde_json::from_str(empty).unwrap();
+        let none: ViewportSettings = serde_json::from_str(empty).unwrap();
         assert_eq!(none.outline.unwrap().unwrap().ids, Vec::<String>::new());
-        assert_eq!(look.colliders, Some(Some(false)));
-        // What the view shows: a part of shading by its name, or an image by its own.
-        let shows = [
-            (r#""base_color""#, Shown::BaseColor),
-            (r#""surface_normal""#, Shown::SurfaceNormal),
-            (r#""direct_light""#, Shown::DirectLight),
-            (r#""specular_color""#, Shown::SpecularColor),
-            (r#""diffuse_light""#, Shown::DiffuseLight),
-            (r#""specular_light""#, Shown::SpecularLight),
-            (r#""traced_reflection""#, Shown::TracedReflection),
-            (r#""reflection_rays""#, Shown::ReflectionRays),
-            (r#""path_traced""#, Shown::PathTraced),
+        assert_eq!(settings.colliders, Some(Some(false)));
+        // A view mode: a part of shading by its name, or an image by its own.
+        let modes = [
+            (r#""base_color""#, ViewMode::BaseColor),
+            (r#""vertex_normal""#, ViewMode::VertexNormal),
+            (r#""direct_light""#, ViewMode::DirectLight),
+            (r#""specular_color""#, ViewMode::SpecularColor),
+            (r#""diffuse_light""#, ViewMode::DiffuseLight),
+            (r#""specular_light""#, ViewMode::SpecularLight),
+            (r#""traced_reflection""#, ViewMode::TracedReflection),
+            (r#""reflection_rays""#, ViewMode::ReflectionRays),
+            (r#""path_traced""#, ViewMode::PathTraced),
             (
                 r#"{"image": "view depth"}"#,
-                Shown::Image("view depth".to_owned()),
+                ViewMode::Image("view depth".to_owned()),
             ),
         ];
-        for (json, show) in shows {
-            let look: Look = serde_json::from_str(&format!(r#"{{"show": {json}}}"#)).unwrap();
-            assert_eq!(look.show, Some(Some(show.clone())), "{json}");
-            let written = serde_json::to_value(&show).unwrap();
+        for (json, mode) in modes {
+            let settings: ViewportSettings =
+                serde_json::from_str(&format!(r#"{{"view_mode": {json}}}"#)).unwrap();
+            assert_eq!(settings.view_mode, Some(Some(mode.clone())), "{json}");
+            let written = serde_json::to_value(&mode).unwrap();
             assert_eq!(written, serde_json::from_str::<Value>(json).unwrap());
         }
-        let look: Look = serde_json::from_str(r#"{"show": null}"#).unwrap();
-        assert_eq!(look.show, Some(None), "given back");
+        let settings: ViewportSettings = serde_json::from_str(r#"{"view_mode": null}"#).unwrap();
+        assert_eq!(settings.view_mode, Some(None), "given back");
         // The passes left out, by their names, written as they're read.
-        let look: Look = serde_json::from_str(r#"{"skip": ["reflections", "depth_of_field"]}"#)
-            .expect("passes by their names");
+        let settings: ViewportSettings =
+            serde_json::from_str(r#"{"skip": ["reflections", "depth_of_field"]}"#)
+                .expect("passes by their names");
         let skip = vec![Pass::Reflections, Pass::DepthOfField];
-        assert_eq!(look.skip, Some(Some(skip)));
-        let written = serde_json::to_value(&look).unwrap();
+        assert_eq!(settings.skip, Some(Some(skip)));
+        let written = serde_json::to_value(&settings).unwrap();
         let names = serde_json::json!({"skip": ["reflections", "depth_of_field"]});
         assert_eq!(written, names);
-        let look: Look = serde_json::from_str(r#"{"skip": null}"#).unwrap();
-        assert_eq!(look.skip, Some(None), "given back");
+        let settings: ViewportSettings = serde_json::from_str(r#"{"skip": null}"#).unwrap();
+        assert_eq!(settings.skip, Some(None), "given back");
         let names = Pass::ALL.map(|pass| serde_json::to_value(pass).unwrap());
         let expected = [
             "ambient_occlusion",
@@ -3607,18 +3636,18 @@ mod tests {
             "depth_of_field",
             "motion_blur",
             "antialiasing",
-            "grade",
+            "color_grading",
             "lens",
-            "adaptation",
+            "auto_exposure",
         ];
         assert_eq!(names, expected.map(|name| serde_json::json!(name)));
         for refused in [
             r#"{"skip": ["Reflections"]}"#,
             r#"{"skip": ["tonemapper"]}"#,
             r#"{"skip": "fog"}"#,
-            r#"{"show": "BaseColor"}"#,
-            r#"{"show": "albedo"}"#,
-            r#"{"show": {"image": "view depth", "level": 0}}"#,
+            r#"{"view_mode": "BaseColor"}"#,
+            r#"{"view_mode": "albedo"}"#,
+            r#"{"view_mode": {"image": "view depth", "level": 0}}"#,
             r#"{"grid": "XZ"}"#,
             r#"{"max_fps": 0}"#,
             r#"{"max_fps": -1}"#,
@@ -3632,7 +3661,10 @@ mod tests {
             r#"{"viewpoint": {"position": [0, 0, 0], "rotation": [0, 0, 0, 1],
                 "projection": {"Perspective": {"fov": 1.0, "near": 0.01, "far": 9}}}}"#,
         ] {
-            assert!(serde_json::from_str::<Look>(refused).is_err(), "{refused}");
+            assert!(
+                serde_json::from_str::<ViewportSettings>(refused).is_err(),
+                "{refused}"
+            );
         }
     }
 
@@ -3675,15 +3707,15 @@ mod tests {
         assert_eq!(names, want.map(|name| serde_json::json!(name)));
     }
 
-    /// Each part of the look is `null` where it's the game's own, beside who set the others.
+    /// Each part of the viewport is `null` where it's the game's own, beside who set the others.
     #[test]
-    fn looked_reads_as_its_docs_say() {
+    fn viewport_state_reads_as_its_docs_say() {
         let json = r#"{"viewpoint": null, "grid": "xy", "colliders": null,
             "outline": {"ids": ["2b7e151628aed2a6"], "color": [1, 0.5, 0, 1], "width": 2},
             "by": {"viewpoint": null, "outline": "editor", "grid": "gg", "colliders": null},
             "revision": 3, "run": 7, "seen": {"position": [0, 0, 5], "rotation": [0, 0, 0, 1],
             "projection": {"Orthographic": {"height": 2, "near": -1, "far": 1}}}}"#;
-        let looked: Looked = serde_json::from_str(json).unwrap();
+        let state: ViewportState = serde_json::from_str(json).unwrap();
         let seen = Viewpoint {
             position: [0.0, 0.0, 5.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
@@ -3693,7 +3725,7 @@ mod tests {
                 far: 1.0,
             },
         };
-        let expected = Looked {
+        let expected = ViewportState {
             viewpoint: None,
             outline: Some(Outline {
                 ids: vec!["2b7e151628aed2a6".to_owned()],
@@ -3702,9 +3734,9 @@ mod tests {
             }),
             grid: Some(Plane::Xy),
             colliders: None,
-            // An engine older than what the view shows, the passes it leaves out and the cap names
+            // An engine older than view modes, the passes it leaves out and the cap names
             // none of them.
-            show: None,
+            view_mode: None,
             skip: None,
             max_fps: None,
             render_scale: None,
@@ -3713,7 +3745,7 @@ mod tests {
                 outline: Some("editor".to_owned()),
                 grid: Some("gg".to_owned()),
                 colliders: None,
-                show: None,
+                view_mode: None,
                 skip: None,
                 max_fps: None,
                 render_scale: None,
@@ -3722,14 +3754,14 @@ mod tests {
             run: 7,
             seen: Some(seen),
         };
-        assert_eq!(looked, expected);
-        let shown = Looked {
-            show: Some(Shown::Roughness),
-            skip: Some(vec![Pass::Shadows, Pass::Adaptation]),
+        assert_eq!(state, expected);
+        let moded = ViewportState {
+            view_mode: Some(ViewMode::Roughness),
+            skip: Some(vec![Pass::Shadows, Pass::AutoExposure]),
             max_fps: NonZeroU32::new(30),
             render_scale: Some(0.5),
             by: By {
-                show: Some("gg".to_owned()),
+                view_mode: Some("gg".to_owned()),
                 skip: Some("agent".to_owned()),
                 max_fps: Some("editor".to_owned()),
                 render_scale: Some("editor".to_owned()),
@@ -3737,8 +3769,9 @@ mod tests {
             },
             ..expected
         };
-        let back: Looked = serde_json::from_str(&serde_json::to_string(&shown).unwrap()).unwrap();
-        assert_eq!(back, shown);
+        let back: ViewportState =
+            serde_json::from_str(&serde_json::to_string(&moded).unwrap()).unwrap();
+        assert_eq!(back, moded);
     }
 
     /// A sphere reads as `entity` writes `bounds`, and takes no other field.
@@ -3781,13 +3814,13 @@ mod tests {
         assert_eq!(serde_json::from_str::<Picked>(picked).unwrap(), expected);
         let capture: Capture = serde_json::from_str("{}").unwrap();
         assert_eq!(
-            (capture.path, capture.own, capture.show),
+            (capture.path, capture.own, capture.view_mode),
             (None, false, None)
         );
         let capture: Capture = serde_json::from_str(r#"{"own": true}"#).unwrap();
         assert!(capture.own);
-        let capture: Capture = serde_json::from_str(r#"{"show": "normal"}"#).unwrap();
-        assert_eq!(capture.show, Some(Shown::Normal));
+        let capture: Capture = serde_json::from_str(r#"{"view_mode": "normal"}"#).unwrap();
+        assert_eq!(capture.view_mode, Some(ViewMode::Normal));
         assert!(serde_json::from_str::<Capture>(r#"{"bare": true}"#).is_err());
         let capture: Capture = serde_json::from_str(r#"{"at": [3, 4.5]}"#).unwrap();
         assert_eq!((capture.at, capture.path), (Some([3.0, 4.5]), None));
@@ -3802,9 +3835,9 @@ mod tests {
         let captured: Captured = serde_json::from_str(old).unwrap();
         assert_eq!(captured.path, Some(PathBuf::from("/c/a.png")));
         assert_eq!(captured.pixel, None);
-        let probe =
+        let pixel =
             r#"{"path": null, "width": 4, "height": 2, "pixel": [1, 2, 3, 255], "ticks": 7}"#;
-        let captured: Captured = serde_json::from_str(probe).unwrap();
+        let captured: Captured = serde_json::from_str(pixel).unwrap();
         assert_eq!(
             (captured.path, captured.pixel),
             (None, Some([1, 2, 3, 255]))
@@ -3813,23 +3846,23 @@ mod tests {
         assert_eq!(serde_json::from_str::<Captured>(bare).unwrap().path, None);
     }
 
-    /// Frames need a directory and a count, and take viewpoints, a rect and a show. Each answered
-    /// frame names its PNG and viewpoint.
+    /// Frames need a directory and a count, and take viewpoints, a rect and a view mode. Each
+    /// answered frame names its PNG and viewpoint.
     #[test]
     fn frames_read_as_their_docs_say() {
         let frames: Frames = serde_json::from_str(r#"{"dir": "/c/f", "count": 3}"#).unwrap();
         assert_eq!(
-            (frames.viewpoints.len(), frames.rect, frames.show),
+            (frames.viewpoints.len(), frames.rect, frames.view_mode),
             (0, None, None)
         );
-        let given = r#"{"dir": "/c/f", "count": 2, "rect": [1, 2, 3, 4], "show": "normal",
+        let given = r#"{"dir": "/c/f", "count": 2, "rect": [1, 2, 3, 4], "view_mode": "normal",
             "viewpoints": [{"position": [0, 1, 2], "rotation": [0, 0, 0, 1],
             "projection": {"Perspective": {"fov": 1.0, "near": 0.1}}}]}"#;
         let frames: Frames = serde_json::from_str(given).unwrap();
         assert_eq!(frames.viewpoints[0].position, [0.0, 1.0, 2.0]);
         assert_eq!(
-            (frames.rect, frames.show),
-            (Some([1, 2, 3, 4]), Some(Shown::Normal))
+            (frames.rect, frames.view_mode),
+            (Some([1, 2, 3, 4]), Some(ViewMode::Normal))
         );
         for refused in [
             r#"{"count": 3}"#,
@@ -3897,8 +3930,8 @@ mod tests {
         assert_eq!(written, serde_json::json!({"in": 4, "kept": 2}));
     }
 
-    /// A world's cells read as `cells` writes them: `in` for a cell in, and the look's viewpoint as
-    /// a viewer of no entity. No cells read as `null`.
+    /// A world's cells read as `cells` writes them: `in` for a cell in, and the viewport's
+    /// viewpoint as a streaming source of no entity. No cells read as `null`.
     #[test]
     fn cell_lists_read_as_their_docs_say() {
         let json = r#"{"world": {"entity": "00000000000000a0", "folder": "scenes/cells",

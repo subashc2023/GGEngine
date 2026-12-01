@@ -5,8 +5,8 @@ use std::mem;
 use bytemuck::NoUninit;
 use gg_core::math::{DVec3, Mat4, Vec3, Vec4};
 use gg_renderer::{
-    Antialiasing, Circle, Grade, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection, Shader,
-    Sprite, Tonemapper, Viewpoint, Viewport,
+    Antialiasing, Circle, ColorGrading, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection,
+    Shader, Sprite, Tonemapper, Viewpoint, Viewport,
 };
 use tracing::warn;
 
@@ -23,7 +23,7 @@ use crate::canvas::Canvas;
 use crate::cells::CellState;
 #[cfg(feature = "dev")]
 use crate::debug_overlays::{self, Overlay};
-use crate::draw::{self, Poses};
+use crate::draw::{self, DrawnTransforms};
 use crate::environment;
 #[cfg(doc)]
 use crate::environment::Environment;
@@ -119,28 +119,33 @@ impl Context {
     /// draws ([`draw`](Self::draw) and the rest) are drawn from it. So what's near the view is as
     /// precise 1,000 km from the world's origin as at it, within a layer's own `f32`s.
     ///
-    /// The origin is a multiple of 1,024 on each axis. It's near the previous frame's view or, in
-    /// a development build, the look's viewpoint. It moves to the nearest multiple once the view is
-    /// more than 1,024 from it on an axis. So it never moves while the view stays within 1,024 of
-    /// the world's origin.
+    /// The origin is a multiple of 1,024 on each axis. It's near the previous frame's view or, in a
+    /// development build, the viewport's viewpoint. It moves to the nearest multiple once the view
+    /// is more than 1,024 from it on an axis. So it never moves while the view stays within 1,024
+    /// of the world's origin.
     pub fn origin(&self) -> DVec3 {
         self.origin
     }
 
-    /// Moves the [origin](Self::origin) to the look's viewpoint before the layers draw.
+    /// Moves the [origin](Self::origin) to the viewport's viewpoint before the layers draw.
     ///
-    /// It doesn't in a bare frame. Moving it makes a tool's far-off look as precise as later
+    /// It doesn't in a bare frame. Moving it makes a tool's far-off viewpoint as precise as later
     /// frames.
     #[cfg(feature = "dev")]
-    pub(crate) fn follow_look(&mut self) {
-        if let Some(looked) = self.dev.look.viewpoint.filter(|_| !self.dev.look.bare) {
-            self.origin = followed(self.origin, looked.position);
+    pub(crate) fn follow_viewport(&mut self) {
+        if let Some(set) = self
+            .dev
+            .viewport
+            .viewpoint
+            .filter(|_| !self.dev.viewport.bare)
+        {
+            self.origin = followed(self.origin, set.position);
         }
     }
 
-    /// Nothing: a build without `dev` has no look.
+    /// Nothing: a build without `dev` has no viewport.
     #[cfg(not(feature = "dev"))]
-    pub(crate) fn follow_look(&mut self) {}
+    pub(crate) fn follow_viewport(&mut self) {}
 
     /// Where the game's view was in the main window as the last frame was handed off.
     ///
@@ -534,9 +539,9 @@ impl Context {
     /// Each entity draws `alpha` of the way from where it was as the latest of the `ticks` ticks
     /// run started to where that tick left it. `time` is the simulation's time, in seconds.
     /// Emitters' particles draw too. Colliders' outlines draw over the rest while shown, or while
-    /// the look shows them. It also finds the world's camera, environment and lights. Before the
-    /// entities, a development build draws the look's grid, unless the frame is bare. The grid is
-    /// drawn as seen from the viewpoint the frame sees from so far.
+    /// the viewport shows them. It also finds the world's camera, environment and lights. Before
+    /// the entities, a development build draws the viewport's grid, unless the frame is bare. The
+    /// grid is drawn as seen from the viewpoint the frame sees from so far.
     pub(crate) fn draw_world(&mut self, alpha: f32, time: f32, ticks: u64) {
         self.past.resolve(&self.world);
         let held = self.world.component::<MeshDraw>();
@@ -561,14 +566,14 @@ impl Context {
         #[cfg(feature = "dev")]
         let mut drew = [0; Overlay::ALL.len()];
         #[cfg(feature = "dev")]
-        if let Some(plane) = self.dev.look.grid.filter(|_| !self.dev.look.bare) {
+        if let Some(plane) = self.dev.viewport.grid.filter(|_| !self.dev.viewport.bare) {
             let seen = self.seen.map(|(_, seen)| seen);
-            let viewpoint = self.dev.look.viewpoint.or(self.viewpoint).or(seen);
+            let viewpoint = self.dev.viewport.viewpoint.or(self.viewpoint).or(seen);
             self.draw_grid(&viewpoint.unwrap_or_default(), plane);
             let before = self.over.len();
             self.draw_cells();
             drew[Overlay::Cells as usize] = count(before, self.over.len());
-        } else if !self.dev.look.bare && self.dev.overlays.on(Overlay::Cells) {
+        } else if !self.dev.viewport.bare && self.dev.overlays.on(Overlay::Cells) {
             let before = self.over.len();
             self.draw_cells();
             drew[Overlay::Cells as usize] = count(before, self.over.len());
@@ -582,12 +587,12 @@ impl Context {
         );
         let (colliders, navmesh) = (self.colliders_drawn(), self.navmesh_drawn());
         #[cfg(feature = "dev")]
-        let overlays = !self.dev.look.bare && self.dev.overlays.world();
+        let overlays = !self.dev.viewport.bare && self.dev.overlays.world();
         #[cfg(not(feature = "dev"))]
         let overlays = false;
         // What the frame will draw from, and whether that's a camera's own view.
         #[cfg(feature = "dev")]
-        let set = self.dev.look.viewpoint.or(self.viewpoint);
+        let set = self.dev.viewport.viewpoint.or(self.viewpoint);
         #[cfg(not(feature = "dev"))]
         let set = self.viewpoint;
         let seen = self.seen;
@@ -595,13 +600,14 @@ impl Context {
         let eye = (viewpoint.filter(|v| matches!(v.projection, Projection::Perspective { .. })))
             .map(|v| (v.position - self.origin).as_vec3());
         if (colliders || navmesh || overlays)
-            && let Some(poses) = Poses::new(world, past, placed, alpha, self.origin)
+            && let Some(drawn_transforms) =
+                DrawnTransforms::new(world, past, placed, alpha, self.origin)
         {
             let scale = self.scale() as f32;
             let (over, shaders) = (&mut self.over, &mut self.shaders);
             if colliders {
                 let _before = over.len();
-                physics::draw_colliders(world, &poses, scale, eye, over, shaders);
+                physics::draw_colliders(world, &drawn_transforms, scale, eye, over, shaders);
                 #[cfg(feature = "dev")]
                 {
                     drew[Overlay::Colliders as usize] = count(_before, over.len());
@@ -609,7 +615,7 @@ impl Context {
             }
             if navmesh {
                 let _before = over.len();
-                navigation::draw_navigation(world, &poses, scale, over, shaders);
+                navigation::draw_navigation(world, &drawn_transforms, scale, over, shaders);
                 #[cfg(feature = "dev")]
                 {
                     drew[Overlay::Navigation as usize] = count(_before, over.len());
@@ -627,7 +633,13 @@ impl Context {
                     view: self.view,
                 };
                 let own = debug_overlays::world::draw(
-                    state, world, &poses, &mut frame, scale, over, shaders,
+                    state,
+                    world,
+                    &drawn_transforms,
+                    &mut frame,
+                    scale,
+                    over,
+                    shaders,
                 );
                 for (drew, own) in drew.iter_mut().zip(own) {
                     *drew += own;
@@ -645,8 +657,8 @@ impl Context {
     /// Draws each of the world's cells' cubes as twelve lines, so the editor's view shows where the
     /// cells are.
     ///
-    /// Cells in draw in [`CELL_IN`] and refused cells in [`CELL_REFUSED`]. They draw as the look's
-    /// grid draws.
+    /// Cells in draw in [`CELL_IN`] and refused cells in [`CELL_REFUSED`]. They draw as the
+    /// viewport's grid draws.
     #[cfg(feature = "dev")]
     fn draw_cells(&mut self) {
         let Some((_, cells, _)) = self.world.world_cells() else {
@@ -685,12 +697,12 @@ impl Context {
 
     /// Whether the frame draws the colliders' outlines.
     ///
-    /// In a frame that isn't bare, the look decides if it says. If it doesn't, the Colliders
+    /// In a frame that isn't bare, the viewport decides if it says. If it doesn't, the Colliders
     /// overlay turns them on. Otherwise the layers' setting decides.
     fn colliders_drawn(&self) -> bool {
         #[cfg(feature = "dev")]
-        if !self.dev.look.bare {
-            if let Some(shown) = self.dev.look.colliders {
+        if !self.dev.viewport.bare {
+            if let Some(shown) = self.dev.viewport.colliders {
                 return shown;
             }
             if self.dev.overlays.on(Overlay::Colliders) {
@@ -705,7 +717,7 @@ impl Context {
     /// The layers' setting turns them on. So does the Navigation overlay, except in a bare frame.
     fn navmesh_drawn(&self) -> bool {
         #[cfg(feature = "dev")]
-        if !self.dev.look.bare && self.dev.overlays.on(Overlay::Navigation) {
+        if !self.dev.viewport.bare && self.dev.overlays.on(Overlay::Navigation) {
             return true;
         }
         self.navmesh
@@ -716,7 +728,7 @@ impl Context {
     /// [`view`](Self::view) gives `viewport` from then on. The render data is:
     ///
     /// - the world's environment's settings and lights as last drawn, and the time. Without an
-    ///   environment there's no tonemapper, antialiasing (unless a layer set one), adaptation,
+    ///   environment there's no tonemapper, antialiasing (unless a layer set one), auto exposure,
     ///   sky, ambient occlusion, fog, reflections or camera effects, and the default's exposure;
     /// - the draws, with the draws over the rest last, and the canvas placed from its anchors in
     ///   the view's pixels. The last frame's draws are forgotten, but their memory is kept;
@@ -735,12 +747,12 @@ impl Context {
     ///
     /// In a development build:
     ///
-    /// - the look's viewpoint, outline and render scale replace the layers';
-    /// - the passes the look leaves out are left out;
-    /// - the frame carries the look's revision, and whether it's seen from the look's viewpoint.
-    ///   The look's viewpoint's exposure adapts apart from the game's own.
+    /// - the viewport's viewpoint, outline and render scale replace the layers';
+    /// - the passes the viewport leaves out are left out;
+    /// - the frame carries the viewport's revision, and whether it's seen from the viewport's
+    ///   viewpoint. The viewport's viewpoint's exposure adapts apart from the game's own.
     ///
-    /// A bare frame leaves the look out. It leaves all picks, asked this frame or held by the
+    /// A bare frame leaves the viewport out. It leaves all picks, asked this frame or held by the
     /// renderer, to the next frame that isn't bare, so no pick reads a view a client isn't shown.
     pub(crate) fn extract(&mut self, frame: &mut Extracted, viewport: Viewport) {
         frame.clear_color = self.clear_color;
@@ -752,13 +764,15 @@ impl Context {
         });
         frame.render_scale = self.render_scale;
         frame.exposure = self.environment.unwrap_or_default().light_scale();
-        frame.adaptation = (self.environment)
-            .and_then(|seen| seen.adaptation)
-            .map(|adaptation| adaptation.rendered());
+        frame.auto_exposure = (self.environment)
+            .and_then(|seen| seen.auto_exposure)
+            .map(|auto_exposure| auto_exposure.rendered());
         frame.sky = self.environment.and_then(|seen| seen.sky());
         // Without an environment, it isn't bloomed or graded either.
         frame.bloom = self.environment.map_or(0.0, |seen| seen.bloom);
-        frame.grade = self.environment.map_or(Grade::IDENTITY, |seen| seen.grade);
+        frame.color_grading = self
+            .environment
+            .map_or(ColorGrading::IDENTITY, |seen| seen.color_grading);
         frame.ambient_occlusion = self.environment.and_then(|seen| seen.ambient_occlusion);
         let fog = self.environment.and_then(|seen| seen.fog);
         let broken = fog.and_then(|fog| Some((fog, fog.non_finite()?)));
@@ -799,13 +813,13 @@ impl Context {
         };
         let layers = outline.map(|(color, width)| (&self.outline_root[..], color, width));
         #[cfg(feature = "dev")]
-        let (seen, outline) = if self.dev.look.bare {
+        let (seen, outline) = if self.dev.viewport.bare {
             (seen, layers)
         } else {
-            let looked = (self.dev.look.viewpoint).map(|looked| (Seer::Look(looked), looked));
-            let wanted = (self.dev.look.outline.as_ref())
+            let set = (self.dev.viewport.viewpoint).map(|set| (Seer::Viewport(set), set));
+            let wanted = (self.dev.viewport.outline.as_ref())
                 .map(|Outlining { ids, color, width }| (&ids[..], *color, *width));
-            (looked.unwrap_or(seen), wanted.or(layers))
+            (set.unwrap_or(seen), wanted.or(layers))
         };
         #[cfg(not(feature = "dev"))]
         let outline = layers;
@@ -826,24 +840,30 @@ impl Context {
         });
         #[cfg(feature = "dev")]
         {
-            self.dev.look.seen = Some(frame.viewpoint);
-            frame.look = self.dev.look.revision;
-            frame.bare = self.dev.look.bare;
-            // Shows the look's channel, else the overlays' Render menu's.
-            let bare = self.dev.look.bare;
-            let channel = (self.dev.overlays.channel).filter(|_| !bare);
-            frame.show = (self.dev.look.shown()).or(channel.map(crate::api::Shown::Shading));
+            self.dev.viewport.seen = Some(frame.viewpoint);
+            frame.viewport_revision = self.dev.viewport.revision;
+            frame.bare = self.dev.viewport.bare;
+            // Shows the viewport's view mode, else the overlays' Render menu's.
+            let bare = self.dev.viewport.bare;
+            let channel = (self.dev.overlays.view_mode).filter(|_| !bare);
+            frame.view_mode =
+                (self.dev.viewport.for_frame()).or(channel.map(crate::api::ViewMode::Shading));
             // The game's own scale stays in `render_scale`, which a layer reads back.
-            if let Some(scale) = self.dev.look.render_scale.filter(|_| !self.dev.look.bare) {
+            if let Some(scale) = self
+                .dev
+                .viewport
+                .render_scale
+                .filter(|_| !self.dev.viewport.bare)
+            {
                 frame.render_scale = scale;
             }
-            self.dev.look.leave_out(frame);
+            self.dev.viewport.leave_out(frame);
             if !bare {
                 crate::api::leave_out(&self.dev.overlays.skip, frame);
             }
-            // Whether the look's viewpoint shows, so that a frame that turns to or from it is cut
-            // to.
-            frame.looked = matches!(seer, Seer::Look(_));
+            // Whether the viewport's viewpoint shows, so that a frame that turns to or from it is
+            // cut to.
+            frame.from_viewport = matches!(seer, Seer::Viewport(_));
         }
         frame.pixels = self.shown;
         if mem::take(&mut self.shown_new) {
@@ -867,7 +887,7 @@ impl Context {
         frame.uploads.take_scene(&mut self.scene);
         frame.picks.clear();
         #[cfg(feature = "dev")]
-        if self.dev.look.bare {
+        if self.dev.viewport.bare {
             return;
         }
         let [left, top] = viewport.origin.map(f64::from);

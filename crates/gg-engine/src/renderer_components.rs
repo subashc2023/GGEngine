@@ -1,15 +1,16 @@
 //! Reflection for what `gg-renderer` defines, and for `gg-gpu`'s sampler.
 //!
-//! It covers the sprite and circle components. It covers the tonemapper, antialiasing, grade,
-//! ambient occlusion, fog and reflections an environment holds. Neither crate can derive it.
+//! It covers the sprite and circle components, and a particle emitter's shape. It covers the
+//! tonemapper, antialiasing, color grading, ambient occlusion, fog and reflections an environment
+//! holds. Neither crate can derive it.
 
 use std::fmt::Write as _;
 
 use gg_core::Error;
-use gg_core::math::{Vec2, Vec4};
+use gg_core::math::{Vec2, Vec3, Vec4};
 use gg_renderer::{
-    AmbientOcclusion, Antialiasing, Circle, Fog, Grade, MeshDraw, Reflections, Sampler, Sprite,
-    Texture, Tonemapper,
+    AmbientOcclusion, Antialiasing, Circle, ColorGrading, EmitterShape, Fog, MeshDraw, Reflections,
+    Sampler, Sprite, Texture, Tonemapper,
 };
 
 use crate::ecs::Writable;
@@ -319,7 +320,7 @@ const CIRCLE_FIELDS: [&str; 3] = ["color", "thickness", "fade"];
 
 /// Taken apart whole, like a sprite. Defaults are the default fog's.
 ///
-/// Amounts are at least 0. Opacity and sharpness stay within what [`Fog`] takes.
+/// Amounts are at least 0. Opacity and anisotropy stay within what [`Fog`] takes.
 impl Reflect for Fog {
     fn describe(types: &mut Types) -> Result<Type> {
         let field =
@@ -413,11 +414,11 @@ impl Reflect for Fog {
                      shadows it doesn't take would keep much of it out.",
                 ),
                 field(
-                    "sharpness",
+                    "anisotropy",
                     Type::F32,
                     Show::Plain,
                     [Some(0.0), Some(0.99)],
-                    base.sharpness.to_value(),
+                    base.anisotropy.to_value(),
                     "How much more of the sun's light it scatters on along the way the light goes, \
                      Henyey-Greenstein's g: 0 alike every way, toward 1 a narrow glow round the \
                      sun.",
@@ -472,10 +473,10 @@ impl Reflect for Fog {
             color,
             luminance,
             sun,
-            sharpness,
+            anisotropy,
         } = self;
         let parts: [&mut dyn Reflect; 9] = [
-            density, falloff, height, start, opacity, color, luminance, sun, sharpness,
+            density, falloff, height, start, opacity, color, luminance, sun, anisotropy,
         ];
         parts.into_iter().nth(index as usize)
     }
@@ -498,7 +499,7 @@ const FOG_FIELDS: [&str; 9] = [
     "color",
     "luminance",
     "sun",
-    "sharpness",
+    "anisotropy",
 ];
 
 /// `fog`'s fields in [`FOG_FIELDS`]' order, taken apart whole, so a field `gg-renderer` adds fails
@@ -513,10 +514,10 @@ fn fog_parts(fog: &Fog) -> [&dyn Reflect; 9] {
         color,
         luminance,
         sun,
-        sharpness,
+        anisotropy,
     } = fog;
     [
-        density, falloff, height, start, opacity, color, luminance, sun, sharpness,
+        density, falloff, height, start, opacity, color, luminance, sun, anisotropy,
     ]
 }
 
@@ -729,8 +730,8 @@ impl Reflect for Antialiasing {
 /// Taken apart whole, like a sprite. Defaults are the identity's.
 ///
 /// White balance runs from -1 to 1, and saturation from 0. Contrast, slope and power run from 0 to
-/// [`Grade::MOST`].
-impl Reflect for Grade {
+/// [`ColorGrading::MOST`].
+impl Reflect for ColorGrading {
     fn describe(types: &mut Types) -> Result<Type> {
         let field =
             |name: &'static str, ty, [min, max]: [Option<f64>; 2], default, doc: &'static str| {
@@ -748,12 +749,12 @@ impl Reflect for Grade {
             };
         let balance = [Some(-1.0), Some(1.0)];
         let positive = [Some(0.0), None];
-        let bounded = [Some(0.0), Some(f64::from(Grade::MOST))];
-        let base = Grade::IDENTITY;
+        let bounded = [Some(0.0), Some(f64::from(ColorGrading::MOST))];
+        let base = ColorGrading::IDENTITY;
         let doc = "How the view's light is graded before a game's canvas and before it's \
                    tonemapped: white balanced, its contrast raised or lowered round mid gray, \
                    through ASC CDL's slope, offset and power, and saturated, in that order.";
-        types.add::<Self>("Grade".into(), doc.into(), |_| {
+        types.add::<Self>("ColorGrading".into(), doc.into(), |_| {
             let fields = vec![
                 field(
                     "temperature",
@@ -817,7 +818,7 @@ impl Reflect for Grade {
     }
 
     fn to_value(&self) -> Value {
-        let Grade {
+        let ColorGrading {
             temperature,
             tint,
             contrast,
@@ -838,11 +839,11 @@ impl Reflect for Grade {
     }
 
     fn from_value(value: &Value) -> Result<Self> {
-        Grade::IDENTITY.with_value(value)
+        ColorGrading::IDENTITY.with_value(value)
     }
 
     fn with_value(&self, value: &Value) -> Result<Self> {
-        let Grade {
+        let ColorGrading {
             temperature,
             tint,
             contrast,
@@ -859,9 +860,9 @@ impl Reflect for Grade {
             new_slope,
             new_offset,
             new_power,
-        ] = reflect::fields(value, GRADE_FIELDS)?;
+        ] = reflect::fields(value, COLOR_GRADING_FIELDS)?;
         let at = |name| move |error: Error| reflect::within(error, name);
-        Ok(Grade {
+        Ok(ColorGrading {
             temperature: (temperature.with_value(new_temperature)).map_err(at("temperature"))?,
             tint: tint.with_value(new_tint).map_err(at("tint"))?,
             contrast: contrast.with_value(new_contrast).map_err(at("contrast"))?,
@@ -878,7 +879,7 @@ impl Reflect for Grade {
     }
 
     fn part(&self, index: u32) -> Option<&dyn Reflect> {
-        let Grade {
+        let ColorGrading {
             temperature,
             tint,
             contrast,
@@ -900,7 +901,7 @@ impl Reflect for Grade {
     }
 
     fn part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
-        let Grade {
+        let ColorGrading {
             temperature,
             tint,
             contrast,
@@ -922,7 +923,7 @@ impl Reflect for Grade {
     }
 
     fn digest(&self, to: &mut Digest<'_>) {
-        let Grade {
+        let ColorGrading {
             temperature,
             tint,
             contrast,
@@ -943,7 +944,7 @@ impl Reflect for Grade {
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 }
 
-const GRADE_FIELDS: [&str; 7] = [
+const COLOR_GRADING_FIELDS: [&str; 7] = [
     "temperature",
     "tint",
     "contrast",
@@ -1050,7 +1051,7 @@ const AMBIENT_OCCLUSION_FIELDS: [&str; 2] = ["radius", "strength"];
 
 /// Taken apart whole, like ambient occlusion. Defaults are the default reflections'.
 ///
-/// Each field is at least 0, and roughness is at most 1.
+/// Each field is at least 0, and `max_roughness` is at most 1.
 impl Reflect for Reflections {
     fn describe(types: &mut Types) -> Result<Type> {
         let field =
@@ -1087,9 +1088,9 @@ impl Reflect for Reflections {
                      show.",
                 ),
                 field(
-                    "roughness",
+                    "max_roughness",
                     Some(1.0),
-                    base.roughness,
+                    base.max_roughness,
                     "The roughness past which a surface takes the sky's specular light alone, \
                      fading over its last quarter.",
                 ),
@@ -1137,9 +1138,9 @@ impl Reflect for Reflections {
         let Reflections {
             distance,
             thickness,
-            roughness,
+            max_roughness,
         } = self;
-        let parts: [&mut dyn Reflect; 3] = [distance, thickness, roughness];
+        let parts: [&mut dyn Reflect; 3] = [distance, thickness, max_roughness];
         parts.into_iter().nth(index as usize)
     }
 
@@ -1152,7 +1153,7 @@ impl Reflect for Reflections {
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 }
 
-const REFLECTIONS_FIELDS: [&str; 3] = ["distance", "thickness", "roughness"];
+const REFLECTIONS_FIELDS: [&str; 3] = ["distance", "thickness", "max_roughness"];
 
 /// `reflections`' fields in [`REFLECTIONS_FIELDS`]' order, taken apart whole, so a field
 /// `gg-renderer` adds fails to compile here until described.
@@ -1160,9 +1161,9 @@ fn reflections_parts(reflections: &Reflections) -> [&dyn Reflect; 3] {
     let Reflections {
         distance,
         thickness,
-        roughness,
+        max_roughness,
     } = reflections;
-    [distance, thickness, roughness]
+    [distance, thickness, max_roughness]
 }
 
 /// A snapshot keeps the mesh's and shader's indices, whether the shader is opaque, whether it
@@ -1241,6 +1242,141 @@ impl Reflect for MeshDraw {
     }
 
     fn digest(&self, _: &mut Digest<'_>) {}
+
+    fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+}
+
+/// An emitter shape's variant names, in the order its description lists them.
+const EMITTER_SHAPES: [&str; 4] = ["Point", "Sphere", "Box", "Cone"];
+
+/// An enum of `Point`, `Sphere { radius }`, `Box { half_extents }` and `Cone { angle, radius }`.
+///
+/// It reads as `#[derive(Reflect)]` would: the cone's angle shows in degrees, and a variant is set
+/// whole. A match names each shape, so a shape `gg-renderer` adds fails to compile here until
+/// described.
+impl Reflect for EmitterShape {
+    fn describe(types: &mut Types) -> Result<Type> {
+        let field = |name: &'static str, ty, show| Field {
+            name: name.into(),
+            ty,
+            meta: Meta {
+                show,
+                ..Meta::default()
+            },
+            default: None,
+        };
+        let fields = [
+            vec![],
+            vec![field("radius", Type::F32, Show::Plain)],
+            vec![field("half_extents", Type::Vec3, Show::Plain)],
+            vec![
+                field("angle", Type::F32, Show::Degrees),
+                field("radius", Type::F32, Show::Plain),
+            ],
+        ];
+        let variants = (EMITTER_SHAPES.into_iter().zip(fields))
+            .map(|(name, fields)| reflect::Variant {
+                name: name.into(),
+                fields,
+                tuple: false,
+            })
+            .collect();
+        let doc = "Where an emitter's particles are born, and which way they go.\n\nThe shape is in \
+                   its entity's space, so it turns and scales with the entity. Without a \
+                   rotation, particles go up, along +Y, like a fountain or fire.";
+        types.add::<Self>("EmitterShape".into(), doc.into(), |_| {
+            Ok(Shape::Enum(variants))
+        })
+    }
+
+    fn to_value(&self) -> Value {
+        let (name, fields) = match *self {
+            EmitterShape::Point => ("Point", Vec::new()),
+            EmitterShape::Sphere { radius } => {
+                ("Sphere", vec![("radius".into(), radius.to_value())])
+            }
+            EmitterShape::Box { half_extents } => (
+                "Box",
+                vec![("half_extents".into(), half_extents.to_value())],
+            ),
+            EmitterShape::Cone { angle, radius } => (
+                "Cone",
+                vec![
+                    ("angle".into(), angle.to_value()),
+                    ("radius".into(), radius.to_value()),
+                ],
+            ),
+        };
+        Value::Variant(name.into(), fields)
+    }
+
+    fn from_value(value: &Value) -> Result<Self> {
+        let number = |value: &Value, name: &str| {
+            f32::from_value(value).map_err(|error| reflect::within(error, name))
+        };
+        let (name, given) = reflect::variant(value)?;
+        match name {
+            "Point" => {
+                reflect::pick(given, [])?;
+                Ok(EmitterShape::Point)
+            }
+            "Sphere" => {
+                let [radius] = reflect::pick(given, ["radius"])?;
+                let radius = number(radius, "radius")?;
+                Ok(EmitterShape::Sphere { radius })
+            }
+            "Box" => {
+                let [half_extents] = reflect::pick(given, ["half_extents"])?;
+                let half_extents = Vec3::from_value(half_extents)
+                    .map_err(|error| reflect::within(error, "half_extents"))?;
+                Ok(EmitterShape::Box { half_extents })
+            }
+            "Cone" => {
+                let [angle, radius] = reflect::pick(given, ["angle", "radius"])?;
+                let (angle, radius) = (number(angle, "angle")?, number(radius, "radius")?);
+                Ok(EmitterShape::Cone { angle, radius })
+            }
+            _ => Err(reflect::no_variant(name, &EMITTER_SHAPES)),
+        }
+    }
+
+    /// Each field is a number or a vector, which a value sets whole, so it makes a new shape.
+    fn with_value(&self, value: &Value) -> Result<Self> {
+        Self::from_value(value)
+    }
+
+    fn set_value(&mut self, value: &Value) -> Result<()> {
+        *self = self.with_value(value)?;
+        Ok(())
+    }
+
+    fn part(&self, _: u32) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn part_mut(&mut self, _: u32) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    /// Digests its variant's index in its description, then its fields in order.
+    fn digest(&self, to: &mut Digest<'_>) {
+        match *self {
+            EmitterShape::Point => 0u32.digest(to),
+            EmitterShape::Sphere { radius } => {
+                1u32.digest(to);
+                radius.digest(to);
+            }
+            EmitterShape::Box { half_extents } => {
+                2u32.digest(to);
+                half_extents.digest(to);
+            }
+            EmitterShape::Cone { angle, radius } => {
+                3u32.digest(to);
+                angle.digest(to);
+                radius.digest(to);
+            }
+        }
+    }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 }

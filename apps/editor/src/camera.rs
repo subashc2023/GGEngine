@@ -82,8 +82,8 @@ pub enum Tool {
     Pan,
     /// Orbits the pivot, like Alt and the left button.
     Orbit,
-    /// Reads what shading took and made at the pixel pressed, like `gg probe`.
-    Probe,
+    /// Reads what shading took and made at the pixel pressed, like `gg pixel`.
+    Pixel,
 }
 
 /// Which axes Move's and Rotate's handles go along.
@@ -232,7 +232,7 @@ enum Action {
 /// The pivot is `f64`, like the world's positions. So the camera flies as smoothly 1,000 km from
 /// the origin as at the origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Pose {
+struct Rig {
     pivot: DVec3,
     yaw: f32,
     /// From straight down to straight up, both included, so the views from the top and the bottom
@@ -242,7 +242,7 @@ struct Pose {
     distance: f32,
 }
 
-impl Pose {
+impl Rig {
     /// Looking at the origin along -Z, seeing [`START_HEIGHT`] of the world at it.
     fn start() -> Self {
         Self {
@@ -274,7 +274,7 @@ struct Drag {
     toward: DVec3,
 }
 
-/// An ease to [`OrbitCamera::pose`], from where the camera was when the ease started.
+/// An ease to [`OrbitCamera::rig`], from where the camera was when the ease started.
 #[derive(Clone, Copy, Debug)]
 struct Ease {
     pivot: DVec3,
@@ -291,7 +291,7 @@ struct Ease {
 /// keeps what's at the pivot as big, and dollying changes the distance in both.
 pub struct OrbitCamera {
     /// Where the camera is, or, while it eases, where it's going.
-    pose: Pose,
+    rig: Rig,
     pub perspective: bool,
     /// How much the view spans from its bottom to its top in perspective.
     ///
@@ -328,7 +328,7 @@ impl OrbitCamera {
         ]);
         bound.expect("the camera's bindings are each of one kind, of other keys");
         Self {
-            pose: Pose::start(),
+            rig: Rig::start(),
             perspective: false,
             fov: FOV,
             ease: None,
@@ -392,15 +392,15 @@ impl OrbitCamera {
             }
         };
         let [least, most] = DISTANCES;
-        let mut pose = Pose {
+        let mut rig = Rig {
             pivot: viewpoint.position,
             yaw,
             pitch,
             roll,
             distance: distance.clamp(least, most),
         };
-        pose.pivot += (pose.forward() * pose.distance).as_dvec3();
-        self.pose = pose;
+        rig.pivot += (rig.forward() * rig.distance).as_dvec3();
+        self.rig = rig;
         self.perspective = matches!(viewpoint.projection, Projection::Perspective { .. });
         self.ease = None;
     }
@@ -467,7 +467,7 @@ impl OrbitCamera {
                     (MouseButton::Right, false) => Move::Pan,
                     (MouseButton::Left, true) => Move::Orbit,
                     (MouseButton::Left, false) => match tool {
-                        Tool::Select | Tool::Move | Tool::Rotate | Tool::Scale | Tool::Probe => {
+                        Tool::Select | Tool::Move | Tool::Rotate | Tool::Scale | Tool::Pixel => {
                             return ControlFlow::Continue(());
                         }
                         Tool::Pan => Move::Pan,
@@ -479,7 +479,7 @@ impl OrbitCamera {
                 self.ease = None;
                 let toward = match (self.cursor, screen.view) {
                     (Some(at), Some(view)) => self.under(at, view),
-                    _ => self.pose.pivot,
+                    _ => self.rig.pivot,
                 };
                 self.drag = Some(Drag {
                     button,
@@ -528,7 +528,7 @@ impl OrbitCamera {
                 self.ease = None;
                 let toward = match self.cursor {
                     Some(at) => self.under(at, view),
-                    None => self.pose.pivot,
+                    None => self.rig.pivot,
                 };
                 // Scrolling up dollies in.
                 self.dolly(libm::powf(ZOOM, -lines), toward);
@@ -571,16 +571,16 @@ impl OrbitCamera {
         } else {
             1.0
         };
-        self.pose.roll = wrap(self.pose.roll + roll * ROLL_SPEED * seconds);
-        let rotation = self.pose.rotation();
-        let step = self.pose.distance * fast * seconds;
+        self.rig.roll = wrap(self.rig.roll + roll * ROLL_SPEED * seconds);
+        let rotation = self.rig.rotation();
+        let step = self.rig.distance * fast * seconds;
         if self.perspective {
-            self.pose.pivot += (rotation * Vec3::new(fly.x, 0.0, -fly.y) * step).as_dvec3();
+            self.rig.pivot += (rotation * Vec3::new(fly.x, 0.0, -fly.y) * step).as_dvec3();
         } else {
-            self.pose.pivot += (rotation * Vec3::X * fly.x * step).as_dvec3();
+            self.rig.pivot += (rotation * Vec3::X * fly.x * step).as_dvec3();
             let [least, most] = DISTANCES;
-            let distance = self.pose.distance * libm::expf(-fly.y * fast * seconds);
-            self.pose.distance = distance.clamp(least, most);
+            let distance = self.rig.distance * libm::expf(-fly.y * fast * seconds);
+            self.rig.distance = distance.clamp(least, most);
         }
     }
 
@@ -595,23 +595,23 @@ impl OrbitCamera {
     /// If the camera already looks from `side`, or eases there, it eases to the opposite side. So a
     /// second click on an axis of the gizmo flips the view.
     pub fn snap(&mut self, side: Side) {
-        let side = if Side::facing(self.pose.forward()) == Some(side) {
+        let side = if Side::facing(self.rig.forward()) == Some(side) {
             side.opposite()
         } else {
             side
         };
         let (yaw, pitch) = side.angles();
-        self.ease_to(Pose {
+        self.ease_to(Rig {
             yaw,
             pitch,
             roll: 0.0,
-            ..self.pose
+            ..self.rig
         });
     }
 
     /// Eases back to where it started, keeping its projection.
     pub fn home(&mut self) {
-        self.ease_to(Pose::start());
+        self.ease_to(Rig::start());
     }
 
     /// Eases to look at `point`, keeping the camera's facing and distance.
@@ -619,9 +619,9 @@ impl OrbitCamera {
     /// Framing what's picked does this when its size isn't known. Things stay as big as the view
     /// showed them at the pivot.
     pub fn frame(&mut self, point: DVec3) {
-        self.ease_to(Pose {
+        self.ease_to(Rig {
             pivot: point,
-            ..self.pose
+            ..self.rig
         });
     }
 
@@ -642,10 +642,10 @@ impl OrbitCamera {
             radius / FRAMED / tan_half(self.fov)
         };
         let [least, most] = DISTANCES;
-        self.ease_to(Pose {
+        self.ease_to(Rig {
             pivot: center,
             distance: distance.clamp(least, most),
-            ..self.pose
+            ..self.rig
         });
     }
 
@@ -659,10 +659,10 @@ impl OrbitCamera {
         if self.perspective || self.ease.is_some() {
             return;
         }
-        let (forward, normal) = (self.pose.forward().as_dvec3(), normal.as_dvec3());
+        let (forward, normal) = (self.rig.forward().as_dvec3(), normal.as_dvec3());
         let across = forward.dot(normal);
         if across.abs() >= f64::from(GRAZING) {
-            self.pose.pivot -= forward * (self.pose.pivot.dot(normal) / across);
+            self.rig.pivot -= forward * (self.rig.pivot.dot(normal) / across);
         }
     }
 
@@ -672,24 +672,20 @@ impl OrbitCamera {
     /// and the distance changes by the same factor each moment, so the camera neither spins nor
     /// rushes.
     fn current(&self) -> (DVec3, Quat, f32) {
-        let pose = &self.pose;
+        let rig = &self.rig;
         let Some(ease) = &self.ease else {
-            return (pose.pivot, pose.rotation(), pose.distance);
+            return (rig.pivot, rig.rotation(), rig.distance);
         };
         let t = (ease.elapsed / EASE).clamp(0.0, 1.0);
         let s = t * t * (3.0 - 2.0 * t);
-        let distance = ease.distance * libm::powf(pose.distance / ease.distance, s);
-        let rotation = ease.rotation.slerp(pose.rotation(), s);
-        (
-            ease.pivot.lerp(pose.pivot, f64::from(s)),
-            rotation,
-            distance,
-        )
+        let distance = ease.distance * libm::powf(rig.distance / ease.distance, s);
+        let rotation = ease.rotation.slerp(rig.rotation(), s);
+        (ease.pivot.lerp(rig.pivot, f64::from(s)), rotation, distance)
     }
 
-    fn ease_to(&mut self, to: Pose) {
+    fn ease_to(&mut self, to: Rig) {
         let (pivot, rotation, distance) = self.current();
-        self.pose = to;
+        self.rig = to;
         self.ease = Some(Ease {
             pivot,
             rotation,
@@ -723,8 +719,8 @@ impl OrbitCamera {
     fn pan(&mut self, pixels: Vec2, view: Viewport) {
         let per_pixel = 2.0 * self.half_height() / view.size[1] as f32;
         // The window's y goes down.
-        let by = self.pose.rotation() * Vec3::new(pixels.x, -pixels.y, 0.0);
-        self.pose.pivot -= (by * per_pixel).as_dvec3();
+        let by = self.rig.rotation() * Vec3::new(pixels.x, -pixels.y, 0.0);
+        self.rig.pivot -= (by * per_pixel).as_dvec3();
     }
 
     /// Turns the camera `by` radians, as the cursor went across and down.
@@ -735,14 +731,14 @@ impl OrbitCamera {
     ///
     /// The roll turns the drag first, so the drag turns the view the cursor's way at any roll.
     fn turn(&mut self, by: Vec2, orbit: bool) {
-        let position = self.pose.pivot - (self.pose.forward() * self.pose.distance).as_dvec3();
-        let (sin, cos) = libm::sincosf(self.pose.roll);
+        let position = self.rig.pivot - (self.rig.forward() * self.rig.distance).as_dvec3();
+        let (sin, cos) = libm::sincosf(self.rig.roll);
         let up = -by.y;
         let (across, up) = (by.x * cos - up * sin, by.x * sin + up * cos);
-        self.pose.yaw = wrap(self.pose.yaw - across);
-        self.pose.pitch = (self.pose.pitch + up).clamp(-FRAC_PI_2, FRAC_PI_2);
+        self.rig.yaw = wrap(self.rig.yaw - across);
+        self.rig.pitch = (self.rig.pitch + up).clamp(-FRAC_PI_2, FRAC_PI_2);
         if !orbit {
-            self.pose.pivot = position + (self.pose.forward() * self.pose.distance).as_dvec3();
+            self.rig.pivot = position + (self.rig.forward() * self.rig.distance).as_dvec3();
         }
     }
 
@@ -753,13 +749,13 @@ impl OrbitCamera {
     /// nothing moves.
     fn dolly(&mut self, by: f32, toward: DVec3) {
         let [least, most] = DISTANCES;
-        let distance = (self.pose.distance * by).clamp(least, most);
-        if distance == self.pose.distance {
+        let distance = (self.rig.distance * by).clamp(least, most);
+        if distance == self.rig.distance {
             return;
         }
-        let taken = distance / self.pose.distance;
-        self.pose.pivot = toward + (self.pose.pivot - toward) * f64::from(taken);
-        self.pose.distance = distance;
+        let taken = distance / self.rig.distance;
+        self.rig.pivot = toward + (self.rig.pivot - toward) * f64::from(taken);
+        self.rig.distance = distance;
     }
 
     /// The point at `at`, in the main window's pixels, on the plane through the pivot facing the
@@ -770,12 +766,12 @@ impl OrbitCamera {
         let y = 1.0 - (at[1] - f64::from(view.origin[1])) as f32 / height * 2.0;
         let half = self.half_height();
         let across = Vec3::new(x * half * width / height, y * half, 0.0);
-        self.pose.pivot + (self.pose.rotation() * across).as_dvec3()
+        self.rig.pivot + (self.rig.rotation() * across).as_dvec3()
     }
 
     /// Half the height of the world the view sees at the pivot.
     fn half_height(&self) -> f32 {
-        self.pose.distance * tan_half(self.fov)
+        self.rig.distance * tan_half(self.fov)
     }
 }
 
@@ -806,7 +802,7 @@ mod tests {
     fn turned(perspective: bool) -> OrbitCamera {
         let mut camera = OrbitCamera::new();
         camera.perspective = perspective;
-        camera.pose = Pose {
+        camera.rig = Rig {
             pivot: DVec3::new(3.0, -2.0, 1.0),
             yaw: 0.4,
             pitch: -0.3,
@@ -1005,10 +1001,10 @@ mod tests {
     #[test]
     fn switching_projections_keeps_what_s_at_the_pivot_as_big() {
         let mut camera = turned(false);
-        let up = camera.pose.rotation() * Vec3::Y;
+        let up = camera.rig.rotation() * Vec3::Y;
         // Half the view's height above the pivot is the view's top edge, in both projections.
-        let top = camera.pose.pivot.as_vec3() + up * camera.half_height();
-        let center = pixel(&camera, camera.pose.pivot.as_vec3());
+        let top = camera.rig.pivot.as_vec3() + up * camera.half_height();
+        let center = pixel(&camera, camera.rig.pivot.as_vec3());
         for perspective in [false, true] {
             camera.perspective = perspective;
             assert_near(pixel(&camera, top), Vec2::new(center.x, 50.0), "the top");
@@ -1024,9 +1020,9 @@ mod tests {
             let point = camera.under([250.0, 500.0], VIEW);
             assert_near(pixel(&camera, point.as_vec3()), at, "before");
             for (lines, factor) in [(3.0, 1.0 / 1.331), (-5.0, 1.61051)] {
-                let distance = camera.pose.distance;
+                let distance = camera.rig.distance;
                 assert_eq!(scroll(&mut camera, lines), ControlFlow::Break(()));
-                let ratio = camera.pose.distance / distance;
+                let ratio = camera.rig.distance / distance;
                 assert!((ratio - factor).abs() < 1e-4, "{lines} lines: {ratio}");
                 assert_near(
                     pixel(&camera, point.as_vec3()),
@@ -1042,15 +1038,15 @@ mod tests {
         let mut camera = turned(true);
         move_to(&mut camera, Vec2::new(250.0, 500.0));
         for (distance, lines) in [(0.01, 2.0), (100_000.0, -2.0)] {
-            camera.pose.distance = distance;
-            let pose = camera.pose;
+            camera.rig.distance = distance;
+            let rig = camera.rig;
             let _ = scroll(&mut camera, lines);
-            assert_eq!(camera.pose, pose, "{lines} lines at {distance}");
+            assert_eq!(camera.rig, rig, "{lines} lines at {distance}");
         }
-        let pose = camera.pose;
+        let rig = camera.rig;
         for lines in [0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert_eq!(scroll(&mut camera, lines), ControlFlow::Continue(()));
-            assert_eq!(camera.pose, pose, "{lines} lines");
+            assert_eq!(camera.rig, rig, "{lines} lines");
         }
     }
 
@@ -1082,11 +1078,11 @@ mod tests {
             let mut camera = turned(perspective);
             let from = Vec2::new(700.0, 150.0);
             let point = camera.under([700.0, 150.0], VIEW);
-            let distance = camera.pose.distance;
+            let distance = camera.rig.distance;
             // 40 points right and 40 up: two lines in.
             let by = Vec2::new(40.0, -40.0) * SCALE;
             drag(&mut camera, MouseButton::Right, true, from, from + by);
-            let ratio = camera.pose.distance / distance;
+            let ratio = camera.rig.distance / distance;
             assert!((ratio - 1.0 / 1.21).abs() < 1e-4, "{ratio}");
             assert_near(pixel(&camera, point.as_vec3()), from, "the press");
         }
@@ -1096,14 +1092,14 @@ mod tests {
     fn looking_about_keeps_the_camera_where_it_is_and_orbiting_keeps_the_pivot() {
         let mut camera = turned(true);
         let (from, to) = (Vec2::new(400.0, 300.0), Vec2::new(460.0, 270.0));
-        let (start, pivot) = (eye(&camera), camera.pose.pivot);
+        let (start, pivot) = (eye(&camera), camera.rig.pivot);
         drag(&mut camera, MouseButton::Right, false, from, to);
         assert!(eye(&camera).abs_diff_eq(start, 1e-4), "{}", eye(&camera));
-        assert!(!camera.pose.pivot.abs_diff_eq(pivot, 0.1));
+        assert!(!camera.rig.pivot.abs_diff_eq(pivot, 0.1));
 
         let mut camera = turned(true);
         drag(&mut camera, MouseButton::Left, true, from, to);
-        assert_eq!(camera.pose.pivot, pivot);
+        assert_eq!(camera.rig.pivot, pivot);
         assert!(!eye(&camera).abs_diff_eq(start, 0.1));
     }
 
@@ -1127,17 +1123,13 @@ mod tests {
             assert_eq!(camera.moving(), Some(what));
             let grabs = what != Move::Pan;
             assert_eq!(camera.grabs(), grabs, "{what:?}");
-            let pose = camera.pose;
+            let rig = camera.rig;
             // The mouse goes on while the cursor stays held, like a grab holds it.
             motion(&mut camera, Vec2::new(30.0, -20.0));
-            assert_eq!(
-                camera.pose != pose,
-                grabs,
-                "{what:?}, by the mouse's motion"
-            );
-            let pose = camera.pose;
+            assert_eq!(camera.rig != rig, grabs, "{what:?}, by the mouse's motion");
+            let rig = camera.rig;
             move_to(&mut camera, from + Vec2::new(30.0, -20.0));
-            assert_eq!(camera.pose != pose, !grabs, "{what:?}, by the cursor");
+            assert_eq!(camera.rig != rig, !grabs, "{what:?}, by the cursor");
             self::button(&mut camera, button, false, alt, Tool::Select);
             assert!(!camera.grabs(), "{what:?}, let go");
         }
@@ -1148,8 +1140,8 @@ mod tests {
         // Level, so a turn about the world's up is a turn about the view's up.
         let level = |roll| {
             let mut camera = turned(true);
-            camera.pose.pitch = 0.0;
-            camera.pose.roll = roll;
+            camera.rig.pitch = 0.0;
+            camera.rig.roll = roll;
             camera
         };
         for roll in [0.0, FRAC_PI_2, -2.4] {
@@ -1174,7 +1166,7 @@ mod tests {
             // though the world were grabbed.
             let mut camera = level(roll);
             let nearer =
-                camera.pose.pivot.as_vec3() - camera.pose.forward() * camera.pose.distance / 2.0;
+                camera.rig.pivot.as_vec3() - camera.rig.forward() * camera.rig.distance / 2.0;
             let before = pixel(&camera, nearer);
             drag(&mut camera, MouseButton::Left, true, center, center + right);
             let moved = pixel(&camera, nearer) - before;
@@ -1189,28 +1181,28 @@ mod tests {
     fn q_and_e_roll_about_the_pivot_only_while_the_right_button_is_held() {
         let mut camera = turned(true);
         key(&mut camera, Key::KeyQ, true);
-        let pose = camera.pose;
+        let rig = camera.rig;
         camera.update(Duration::from_secs(1));
-        assert_eq!(camera.pose, pose, "without a button");
+        assert_eq!(camera.rig, rig, "without a button");
         assert!(!camera.flies());
         button(&mut camera, MouseButton::Middle, true, false, Tool::Select);
         camera.update(Duration::from_secs(1));
-        assert_eq!(camera.pose, pose, "with the middle button");
+        assert_eq!(camera.rig, rig, "with the middle button");
         assert!(!camera.flies(), "panning with the middle button");
         button(&mut camera, MouseButton::Middle, false, false, Tool::Select);
         button(&mut camera, MouseButton::Right, true, false, Tool::Select);
         assert!(camera.flies());
         camera.update(Duration::from_millis(500));
-        let rolled = camera.pose.roll - pose.roll;
+        let rolled = camera.rig.roll - rig.roll;
         assert!((rolled - FRAC_PI_2 / 2.0).abs() < 1e-5, "{rolled}");
-        assert_eq!(camera.pose.pivot, pose.pivot);
+        assert_eq!(camera.rig.pivot, rig.pivot);
         // Alt and the right button dolly, without the keys.
         button(&mut camera, MouseButton::Right, false, false, Tool::Select);
         button(&mut camera, MouseButton::Right, true, true, Tool::Select);
         assert!(!camera.flies(), "dollying");
-        let pose = camera.pose;
+        let rig = camera.rig;
         camera.update(Duration::from_secs(1));
-        assert_eq!(camera.pose, pose, "dollying");
+        assert_eq!(camera.rig, rig, "dollying");
         // Orthographic, the right button pans, and flies.
         button(&mut camera, MouseButton::Right, false, true, Tool::Select);
         camera.perspective = false;
@@ -1224,9 +1216,9 @@ mod tests {
         let mut camera = turned(true);
         button(&mut camera, MouseButton::Right, true, false, Tool::Select);
         key(&mut camera, Key::KeyW, true);
-        let (pivot, forward) = (camera.pose.pivot, camera.pose.forward());
+        let (pivot, forward) = (camera.rig.pivot, camera.rig.forward());
         camera.update(Duration::from_millis(500));
-        let flown = camera.pose.pivot - pivot;
+        let flown = camera.rig.pivot - pivot;
         assert!(
             flown.abs_diff_eq((forward * 6.0).as_dvec3(), 1e-4),
             "{flown}"
@@ -1234,9 +1226,9 @@ mod tests {
         key(&mut camera, Key::KeyW, false);
         key(&mut camera, Key::ShiftLeft, true);
         key(&mut camera, Key::KeyD, true);
-        let (pivot, right) = (camera.pose.pivot, camera.pose.rotation() * Vec3::X);
+        let (pivot, right) = (camera.rig.pivot, camera.rig.rotation() * Vec3::X);
         camera.update(Duration::from_millis(500));
-        let flown = camera.pose.pivot - pivot;
+        let flown = camera.rig.pivot - pivot;
         assert!(
             flown.abs_diff_eq((right * 18.0).as_dvec3(), 1e-3),
             "{flown}"
@@ -1246,11 +1238,11 @@ mod tests {
         let mut camera = turned(false);
         button(&mut camera, MouseButton::Right, true, false, Tool::Select);
         key(&mut camera, Key::KeyW, true);
-        let pivot = camera.pose.pivot;
+        let pivot = camera.rig.pivot;
         camera.update(Duration::from_secs(1));
-        let ratio = camera.pose.distance / 12.0;
+        let ratio = camera.rig.distance / 12.0;
         assert!((ratio - libm::expf(-1.0)).abs() < 1e-5, "{ratio}");
-        assert_eq!(camera.pose.pivot, pivot);
+        assert_eq!(camera.rig.pivot, pivot);
     }
 
     #[test]
@@ -1327,16 +1319,16 @@ mod tests {
             let mut camera = turned(false);
             camera.snap(side);
             eased(&mut camera);
-            let forward = camera.pose.forward();
+            let forward = camera.rig.forward();
             assert!(
                 forward.dot(-side.axis()) > 1.0 - 1e-6,
                 "{side:?}: {forward}"
             );
             assert_eq!(Side::facing(forward), Some(side));
-            assert_eq!(camera.pose.roll, 0.0, "{side:?}");
+            assert_eq!(camera.rig.roll, 0.0, "{side:?}");
             camera.snap(side);
             eased(&mut camera);
-            assert_eq!(Side::facing(camera.pose.forward()), Some(side.opposite()));
+            assert_eq!(Side::facing(camera.rig.forward()), Some(side.opposite()));
         }
         // From the top, the view's up is -Z.
         let mut camera = turned(false);
@@ -1351,11 +1343,11 @@ mod tests {
         // Straight down, turned about the world's up. Easing the angles would spin the camera
         // there before tilting it up to the front.
         let mut camera = turned(false);
-        camera.pose.yaw = 2.0;
-        camera.pose.pitch = -FRAC_PI_2;
-        camera.pose.roll = 0.0;
+        camera.rig.yaw = 2.0;
+        camera.rig.pitch = -FRAC_PI_2;
+        camera.rig.roll = 0.0;
         camera.snap(Side::Front);
-        let target = camera.pose.rotation();
+        let target = camera.rig.rotation();
         let mut at = camera.current().1;
         let straight = at.angle_between(target);
         let mut turned = 0.0;
@@ -1371,15 +1363,15 @@ mod tests {
             "turned {turned} on the way, {straight} straight"
         );
         eased(&mut camera);
-        let Pose {
+        let Rig {
             yaw, pitch, roll, ..
-        } = camera.pose;
+        } = camera.rig;
         assert_eq!((yaw, pitch, roll), (0.0, 0.0, 0.0));
         // Home goes back to the start, and keeps the projection.
         camera.perspective = true;
         camera.home();
         eased(&mut camera);
-        assert_eq!(camera.pose, Pose::start());
+        assert_eq!(camera.rig, Rig::start());
         assert!(camera.perspective);
     }
 
@@ -1387,12 +1379,12 @@ mod tests {
     fn a_move_ends_an_ease_where_it_was_going() {
         let mut camera = turned(false);
         camera.snap(Side::Right);
-        let target = camera.pose;
+        let target = camera.rig;
         camera.update(Duration::from_millis(50));
         move_to(&mut camera, Vec2::new(400.0, 300.0));
         button(&mut camera, MouseButton::Middle, true, false, Tool::Select);
         assert!(camera.ease.is_none());
-        assert_eq!(camera.pose, target);
+        assert_eq!(camera.rig, target);
     }
 
     #[test]
@@ -1401,7 +1393,7 @@ mod tests {
         let point = Vec3::new(2.0, 1.0, -3.0);
         let before = pixel(&camera, point);
         camera.settle(Vec3::Z);
-        assert!(camera.pose.pivot.z.abs() < 1e-5, "{}", camera.pose.pivot);
+        assert!(camera.rig.pivot.z.abs() < 1e-5, "{}", camera.rig.pivot);
         assert_near(
             pixel(&camera, point),
             before,
@@ -1415,19 +1407,19 @@ mod tests {
             Vec2::new(300.0, 100.0),
         );
         camera.settle(Vec3::Z);
-        assert!(camera.pose.pivot.z.abs() < 1e-5, "{}", camera.pose.pivot);
+        assert!(camera.rig.pivot.z.abs() < 1e-5, "{}", camera.rig.pivot);
         camera.snap(Side::Top);
         camera.settle(Vec3::Y);
         eased(&mut camera);
         camera.settle(Vec3::Y);
-        assert!(camera.pose.pivot.y.abs() < 1e-5, "{}", camera.pose.pivot);
+        assert!(camera.rig.pivot.y.abs() < 1e-5, "{}", camera.rig.pivot);
         // The pivot doesn't slide onto a plane the view runs along, or in perspective.
-        let pivot = camera.pose.pivot;
+        let pivot = camera.rig.pivot;
         camera.settle(Vec3::Z);
-        assert_eq!(camera.pose.pivot, pivot);
+        assert_eq!(camera.rig.pivot, pivot);
         camera.perspective = true;
         camera.settle(Vec3::Y + Vec3::Z);
-        assert_eq!(camera.pose.pivot, pivot);
+        assert_eq!(camera.rig.pivot, pivot);
     }
 
     /// Asserts that `seen` sees like `from`, for `what`.
@@ -1472,11 +1464,11 @@ mod tests {
         for perspective in [false, true] {
             for (yaw, pitch, roll) in turns {
                 let mut from = turned(perspective);
-                from.pose = Pose {
+                from.rig = Rig {
                     yaw,
                     pitch,
                     roll,
-                    ..from.pose
+                    ..from.rig
                 };
                 let from = from.viewpoint();
                 // Easing elsewhere, from the other projection.

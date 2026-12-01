@@ -220,7 +220,7 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
     float2 uv_across = shown.uv_across;
     float2 uv_down = shown.uv_down;
     // As `fragment_main` samples them, and an opaque or masked material's alpha of 1.
-    float4 color = sampled_by(material, 0, uv, uv_across, uv_down) * material.color
+    float4 color = sampled_by(material, 0, uv, uv_across, uv_down) * material.base_color
         * shown.vertex_color * shown.tint;
     float4 surface = sampled_by(material, 1, uv, uv_across, uv_down);
     float2 mapped = sampled_by(material, 2, uv, uv_across, uv_down).xy * 2.0 - 1.0;
@@ -258,8 +258,8 @@ void normal_main(uint3 pixel: SV_DispatchThreadID) {
     Shown shown = shown_at(shading, frame.materials, pixel.xy, seen);
     float2 mapped =
         sampled_by(shown.material, 2, shown.uv, shown.uv_across, shown.uv_down).xy * 2.0 - 1.0;
-    float3 surface_normal;
+    float3 vertex_normal;
     float3 normal = shading_normal(shown.material, shown.normal, shown.tangent, shown.front, mapped,
-                                   surface_normal);
+                                   vertex_normal);
     storage[push.target][at] = float4(normal, 1.0);
 }

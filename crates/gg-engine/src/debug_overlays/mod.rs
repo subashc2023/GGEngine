@@ -10,9 +10,9 @@
 //! - the Inspect menu's panels. The Inspector panel shows through an [`Inspector`] the layer holds.
 //!
 //! The World menu's lines draw with the world, like colliders' outlines, so a capture shows them.
-//! The Render menu's choices go with the look's. The context's [`State`] says which overlays are
-//! on, and it is kept between runs beside the dock's layout. A build without `dev` has `none.rs`
-//! instead.
+//! The Render menu's choices go with the viewport's. The context's [`State`] says which overlays
+//! are on, and it is kept between runs beside the dock's layout. A build without `dev` has
+//! `none.rs` instead.
 //!
 //! [`App::debug_overlays`]: crate::App::debug_overlays
 

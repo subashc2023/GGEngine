@@ -1,13 +1,13 @@
-//! What the game's view shows in place of its light, to see how it's made.
+//! The view mode: what the game's view shows in place of its light, to see how it's made.
 //!
-//! The tool API's look and captures ask for it. It's one of two things:
+//! The tool API's viewport and captures ask for it. It's one of two things:
 //!
 //! - A part of what lit shading takes or makes, which shading.slang's `lit` returns in place of its
 //!   light.
-//! - An image the frame makes, by debug name, which `shaders/show.slang`'s pass writes into the
-//!   view's own colors.
+//! - An image the frame makes, by debug name, which `shaders/view_mode.slang`'s pass writes into
+//!   the view's own colors.
 //!
-//! [`showing`] says how each frame draws.
+//! [`adjusted`] says how each frame draws.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -16,16 +16,16 @@ use bytemuck::NoUninit;
 use gg_core::{Result, label};
 use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, ImageKind, PassId};
 
-use crate::{Antialiasing, Grade, Lens, RenderData, Tonemapper};
+use crate::{Antialiasing, ColorGrading, Lens, RenderData, Tonemapper};
 
-static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/show.spv"));
+static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/view_mode.spv"));
 
-/// A workgroup's side, in pixels: `GROUP` in `shaders/show.slang`.
+/// A workgroup's side, in pixels: `GROUP` in `shaders/view_mode.slang`.
 const GROUP: u32 = 8;
 
-/// What the game's view shows in place of its light ([`RenderData::show`]).
+/// What the game's view shows in place of its light ([`RenderData::view_mode`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Show<'a> {
+pub enum ViewMode<'a> {
     /// A part of what lit shading takes or makes, at each point models draw.
     Shading(Channel),
     /// An image the frame makes, by its debug name as RenderDoc shows it. The last image of that
@@ -50,10 +50,10 @@ pub enum Show<'a> {
     PathTraced { samples: u32 },
 }
 
-/// An image a frame made that [`Show::Image`] finds, as [`Renderer::images`] lists them.
+/// An image a frame made that [`ViewMode::Image`] finds, as [`Renderer::images`] lists them.
 ///
-/// It has its debug name, what it holds, which says how a show reads it, and its size in pixels,
-/// which a show stretches over the view.
+/// It has its debug name, what it holds, which says how a view mode reads it, and its size in
+/// pixels, which a view mode stretches over the view.
 ///
 /// [`Renderer::images`]: crate::Renderer::images
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,9 +66,9 @@ pub struct FrameImage {
 /// Lists into `images` the graph's own images added so far, in order, except those at the places
 /// `unlisted`.
 ///
-/// Each name is listed once, at its first place, as its last image, because a show finds the last
-/// image. It scans the images listed for each of the tens of images a frame makes. It does so only
-/// in a frame asked to list them.
+/// Each name is listed once, at its first place, as its last image, because a view mode finds the
+/// last image. It scans the images listed for each of the tens of images a frame makes. It does so
+/// only in a frame asked to list them.
 pub(crate) fn list(images: &mut Vec<FrameImage>, graph: &Graph, unlisted: Range<usize>) {
     let listed = graph.images().enumerate();
     let listed = listed.filter(|(i, _)| !unlisted.contains(i));
@@ -92,7 +92,7 @@ pub(crate) fn list(images: &mut Vec<FrameImage>, graph: &Graph, unlisted: Range<
 /// So do sprites, circles and glyphs. Particles don't draw, as `shading` says. Lines, grids and
 /// the canvas draw their light.
 ///
-/// mesh.slang's `SHOW_` constants number the channels, like `Channel::index` does.
+/// mesh.slang's `VIEW_MODE_` constants number the channels, like `Channel::index` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
     /// Its texture's, vertices' and factor's. A specular-glossiness material's diffuse color.
@@ -100,7 +100,7 @@ pub enum Channel {
     /// Which way it faces in the world, as shading turns it, including its normal map.
     Normal,
     /// Which way it faces before its normal map.
-    SurfaceNormal,
+    VertexNormal,
     /// 0 for a specular-glossiness material.
     Metallic,
     /// As shading takes it, from 0.045, widened where the normal turns across the pixel.
@@ -109,7 +109,7 @@ pub enum Channel {
     /// ambient occlusion's.
     Occlusion,
     /// The light it gives off.
-    Emission,
+    Emissive,
     /// What it reflects head-on. For a metallic-roughness material, 0.04 mixed with its base color
     /// by how metallic it is. For a specular-glossiness material, its specular color.
     SpecularColor,
@@ -142,7 +142,7 @@ pub enum Channel {
 }
 
 impl Channel {
-    /// Its number in mesh.slang's `SHOW_` constants, which the frame's data carries. Numbers
+    /// Its number in mesh.slang's `VIEW_MODE_` constants, which the frame's data carries. Numbers
     /// start from 1, because 0 is the view's light.
     pub(crate) fn index(self) -> u32 {
         self as u32
@@ -163,28 +163,28 @@ impl Channel {
 }
 
 /// `data` as a frame renders it to show something in place of the view's light, as
-/// [`RenderData::show`] says.
+/// [`RenderData::view_mode`] says.
 ///
 /// Without antialiasing, each pixel shows as drawn at its center. A part of shading skips the
 /// tonemapper unless it's light, so the view's sRGB image stores colors and values as they are. An
 /// image comes from a frame drawn like the game's except for antialiasing, so the passes after the
 /// view's make their images.
-pub(crate) fn showing(data: RenderData<'_>) -> RenderData<'_> {
-    match data.show {
+pub(crate) fn adjusted(data: RenderData<'_>) -> RenderData<'_> {
+    match data.view_mode {
         None => data,
-        Some(Show::Image(_)) => RenderData {
+        Some(ViewMode::Image(_)) => RenderData {
             antialiasing: Antialiasing::None,
             ..data
         },
-        Some(show @ (Show::Shading(_) | Show::PathTraced { .. })) => RenderData {
+        Some(mode @ (ViewMode::Shading(_) | ViewMode::PathTraced { .. })) => RenderData {
             clear_color: [0.0, 0.0, 0.0, 1.0],
-            tonemapper: match show {
-                Show::Shading(channel) if !channel.light() => Tonemapper::None,
+            tonemapper: match mode {
+                ViewMode::Shading(channel) if !channel.light() => Tonemapper::None,
                 _ => data.tonemapper,
             },
             antialiasing: Antialiasing::None,
             bloom: 0.0,
-            grade: Grade::IDENTITY,
+            color_grading: ColorGrading::IDENTITY,
             fog: None,
             depth_of_field: None,
             motion_blur: None,
@@ -194,19 +194,19 @@ pub(crate) fn showing(data: RenderData<'_>) -> RenderData<'_> {
     }
 }
 
-/// Whether `show` is a part of shading, which shows only what models draw.
+/// Whether `view_mode` is a part of shading, which shows only what models draw.
 ///
 /// The view draws no sky and no particles in it, because neither is a surface with a material.
 /// Particles are still born, so they show as they would once the view shows its light again.
 /// Sprites, circles and glyphs show as an unlit material does.
-pub(crate) fn shading(show: Option<Show<'_>>) -> bool {
-    matches!(show, Some(Show::Shading(_)))
+pub(crate) fn shading(view_mode: Option<ViewMode<'_>>) -> bool {
+    matches!(view_mode, Some(ViewMode::Shading(_)))
 }
 
-/// What the pass pushes: `Push` in `shaders/show.slang`, field for field.
+/// What the pass pushes: `Push` in `shaders/view_mode.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
-struct ShowPush {
+struct ViewModePush {
     size: [u32; 2],
     source: u32,
     kind: u32,
@@ -214,7 +214,7 @@ struct ShowPush {
     unused: u32,
 }
 
-/// `kind`'s number, as `shaders/show.slang` has it. 0 is none.
+/// `kind`'s number, as `shaders/view_mode.slang` has it. 0 is none.
 fn kind(kind: ImageKind) -> u32 {
     match kind {
         ImageKind::Color => 1,
@@ -229,12 +229,12 @@ fn kind(kind: ImageKind) -> u32 {
 }
 
 /// What shows an image the frame makes in the game's view.
-pub(crate) struct ShowPass {
+pub(crate) struct ViewModePass {
     pipeline: ComputePipeline,
 }
 
-/// A frame's show pass: the pass in its graph, the view's size, the image shown and its kind if the
-/// frame makes it, and what the pass writes, which the view shows.
+/// A frame's view mode pass: the pass in its graph, the view's size, the image shown and its kind
+/// if the frame makes it, and what the pass writes, which the view shows.
 pub(crate) struct Plan {
     pass: PassId,
     size: [u32; 2],
@@ -257,10 +257,10 @@ impl Plan {
     }
 }
 
-impl ShowPass {
+impl ViewModePass {
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
         Ok(Self {
-            pipeline: ComputePipeline::new(device, "show", SPIRV, c"show_main")?,
+            pipeline: ComputePipeline::new(device, "view mode", SPIRV, c"view_mode_main")?,
         })
     }
 
@@ -275,7 +275,7 @@ impl ShowPass {
         size: [u32; 2],
     ) -> Plan {
         let shown = graph.hdr("view shown", size);
-        let pass = graph.compute(label!("show"));
+        let pass = graph.compute(label!("view mode"));
         let pass = match source {
             Some((image, _)) => pass.sample(image),
             None => pass,
@@ -294,7 +294,7 @@ impl ShowPass {
         let (source, kind) = plan.source.map_or((0, 0), |(image, image_kind)| {
             (pass.sampled(image), kind(image_kind))
         });
-        let push = ShowPush {
+        let push = ViewModePush {
             size: plan.size,
             source,
             kind,
@@ -313,7 +313,8 @@ mod tests {
     use super::*;
 
     /// A name the graph has twice is listed once, at its first place, as its last image, which a
-    /// show finds. A target has no name, so it isn't listed. Nor are images at the places left out.
+    /// view mode finds. A target has no name, so it isn't listed. Nor are images at the places left
+    /// out.
     #[test]
     fn a_name_twice_is_listed_once_as_the_last_of_it() {
         let mut graph = Graph::default();

@@ -7,7 +7,9 @@ use gg_api::{ActionKind, ActionList, ActionValue, Failure, InputEvent, Pointer, 
 use gg_core::math::Vec2;
 
 use crate::layer::Stack;
-use crate::{Binding, Control, Controls, MouseButton, PadButton, Source, Stick, Toward, Trigger};
+use crate::{
+    Binding, Control, Controls, Direction, MouseButton, PadButton, Source, Stick, Trigger,
+};
 
 /// Each gamepad button as the engine and the protocol name it.
 const PAD_BUTTONS: [(PadButton, gg_api::PadButton); 17] = [
@@ -228,12 +230,12 @@ fn handed(levels: &[(Source, f32)]) -> Vec<InputEvent> {
                 trigger: api_trigger(trigger),
                 value: level,
             },
-            Source::PadStick(stick, toward) => {
-                let along = match toward {
-                    Toward::Left => Vec2::NEG_X,
-                    Toward::Right => Vec2::X,
-                    Toward::Down => Vec2::NEG_Y,
-                    Toward::Up => Vec2::Y,
+            Source::PadStick(stick, direction) => {
+                let along = match direction {
+                    Direction::Left => Vec2::NEG_X,
+                    Direction::Right => Vec2::X,
+                    Direction::Down => Vec2::NEG_Y,
+                    Direction::Up => Vec2::Y,
                 };
                 match sticks.iter_mut().find(|(at, _)| *at == stick) {
                     Some((_, at)) => *at += along * level,
@@ -276,14 +278,14 @@ fn api_source(source: Source) -> gg_api::Source {
         Source::Key(key) => gg_api::Source::Key(key.name().to_owned()),
         Source::Button(button) => gg_api::Source::Button(api_button(button)),
         Source::PadButton(button) => gg_api::Source::PadButton(api_pad_button(button)),
-        Source::PadStick(stick, toward) => {
-            let toward = match toward {
-                Toward::Left => gg_api::Toward::Left,
-                Toward::Right => gg_api::Toward::Right,
-                Toward::Down => gg_api::Toward::Down,
-                Toward::Up => gg_api::Toward::Up,
+        Source::PadStick(stick, direction) => {
+            let direction = match direction {
+                Direction::Left => gg_api::Direction::Left,
+                Direction::Right => gg_api::Direction::Right,
+                Direction::Down => gg_api::Direction::Down,
+                Direction::Up => gg_api::Direction::Up,
             };
-            gg_api::Source::PadStick(api_stick(stick), toward)
+            gg_api::Source::PadStick(api_stick(stick), direction)
         }
         Source::PadTrigger(trigger) => gg_api::Source::PadTrigger(api_trigger(trigger)),
     }

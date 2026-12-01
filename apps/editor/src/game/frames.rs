@@ -1,4 +1,4 @@
-//! The view's frames, as the game renders them, and the look the editor keeps with the game.
+//! The view's frames, as the game renders them, and the viewport the editor keeps with the game.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -9,16 +9,16 @@ use gg_engine::{Context, EntityId, Viewpoint, Viewport};
 use serde_json::json;
 use tracing::info;
 
-use crate::look::{Part, Parts};
 use crate::overlay::Mode;
 use crate::view::{OUTLINE, OUTLINE_WIDTH, ViewTools};
+use crate::viewport::{Part, Parts};
 
 use super::{Game, Level, picked};
 
 /// How many of the last frames the measures of the view's frames keep: 68 s at 240 fps.
 const MEASURED: usize = 16_384;
 
-/// What the editor's wanted parts of the look depend on.
+/// What the editor's wanted parts of the viewport depend on.
 ///
 /// Between updates, only the user changes these: the camera in charge, the editor's viewpoint, the
 /// picks, and the toolbar's grid, plane, colliders, shown image and skipped passes.
@@ -30,7 +30,7 @@ pub(super) struct Wants {
     pub(super) grid: bool,
     pub(super) plane: Plane,
     pub(super) colliders: bool,
-    pub(super) show: Option<gg_api::Shown>,
+    pub(super) view_mode: Option<gg_api::ViewMode>,
     pub(super) skip: Vec<gg_api::Pass>,
 }
 
@@ -65,7 +65,7 @@ impl Game {
         }
     }
 
-    /// Takes the parts of the look `taken` sets, as another client set them.
+    /// Takes the parts of the viewport `taken` sets, as another client set them.
     ///
     /// - The editor's camera adopts a viewpoint and drives the view. `null` turns the view back to
     ///   the game's camera. Either turn takes the grid with it, like the user's turn, unless
@@ -74,7 +74,7 @@ impl Game {
     /// - The grid and the colliders set the toolbar's switches, and the grid sets its plane.
     /// - What the view shows and the passes it leaves out set the toolbar's choices.
     /// - The cap sets the settings' game frame rate limit, as the next update hands it on.
-    pub(super) fn take_look(&mut self, taken: gg_api::Look) {
+    pub(super) fn take_viewport(&mut self, taken: gg_api::ViewportSettings) {
         let toolbar = &mut self.view.toolbar;
         let through = toolbar.world_camera;
         match taken.viewpoint {
@@ -86,7 +86,7 @@ impl Game {
             None => {}
         }
         if toolbar.world_camera != through {
-            self.looking.follow(Part::Grid);
+            self.viewport_sync.follow(Part::Grid);
         }
         if let Some(outline) = taken.outline {
             let ids = outline.iter().flat_map(|outline| &outline.ids);
@@ -103,8 +103,8 @@ impl Game {
         if let Some(colliders) = taken.colliders {
             toolbar.colliders = colliders == Some(true);
         }
-        if let Some(show) = taken.show {
-            toolbar.show = show;
+        if let Some(view_mode) = taken.view_mode {
+            toolbar.view_mode = view_mode;
         }
         if let Some(skip) = taken.skip {
             toolbar.skip = skip.unwrap_or_default();
@@ -123,7 +123,7 @@ impl Game {
     /// - The editor's camera adopts that viewpoint while the game's camera drives the view. In
     ///   Edit, the view may have turned to the game's camera only for that. If so, the view turns
     ///   to the editor's camera once a frame drew through the game's.
-    /// - The look the frame drew with may have changed since the editor last read it.
+    /// - The viewport the frame drew with may have changed since the editor last read it.
     pub(super) fn take_frame(&mut self, cx: &mut Context) {
         // Another turn of the view ends the adoption.
         self.adopting &= self.view.toolbar.world_camera;
@@ -149,12 +149,17 @@ impl Game {
         {
             self.view.camera.adopt(&seen);
             let edit = self.mode() == Mode::Edit && self.playing == 0;
-            if self.adopting && edit && self.looking.through_games_camera(frame.look) {
+            if self.adopting
+                && edit
+                && self
+                    .viewport_sync
+                    .through_games_camera(frame.viewport_revision)
+            {
                 self.view.toolbar.world_camera = false;
                 self.adopting = false;
             }
         }
-        self.looking.drew(frame.look);
+        self.viewport_sync.drew(frame.viewport_revision);
     }
 
     /// Where the view shows the game's last frame, in the main window's pixels, with the view at
@@ -170,15 +175,15 @@ impl Game {
         })
     }
 
-    /// Tells the look which of its parts the user changed since the last update.
+    /// Tells the viewport sync which of its parts the user changed since the last update.
     ///
     /// `now` is what the wanted parts depend on now.
     ///
     /// - The viewpoint: the editor's camera moved while it drives the view (input, an ease or
     ///   flying), or the view turned to the editor's camera or back to the game's.
-    /// - The outline: the picks changed, except to what the Inspector made of the picks the look's
-    ///   outline asked for. That is the outline's entities, or none for IDs a read of the game has
-    ///   found gone.
+    /// - The outline: the picks changed, except to what the Inspector made of the picks the
+    ///   viewport's outline asked for. That is the outline's entities, or none for IDs a read of
+    ///   the game has found gone.
     /// - The grid: the view turned, or the toolbar's grid or plane changed.
     /// - The colliders, what the view shows and the passes it leaves out: the toolbar's choices
     ///   changed.
@@ -186,26 +191,26 @@ impl Game {
         let was = self.wants.clone();
         let turned = now.through != was.through;
         if turned || (!now.through && now.viewpoint != was.viewpoint) {
-            self.looking.change(Part::Viewpoint);
+            self.viewport_sync.change(Part::Viewpoint);
         }
         // In the Inspector's pass that made the outline's pick, a user's pick counts as the
         // user's. A user's unpick there counts as the outline's.
         let took = self.took_pick.take();
         let taken = took.is_some_and(|asked| now.picks == asked || now.picks.is_empty());
         if now.picks != was.picks && !taken {
-            self.looking.change(Part::Outline);
+            self.viewport_sync.change(Part::Outline);
         }
         if turned || now.grid != was.grid || now.plane != was.plane {
-            self.looking.change(Part::Grid);
+            self.viewport_sync.change(Part::Grid);
         }
         if now.colliders != was.colliders {
-            self.looking.change(Part::Colliders);
+            self.viewport_sync.change(Part::Colliders);
         }
-        if now.show != was.show {
-            self.looking.change(Part::Show);
+        if now.view_mode != was.view_mode {
+            self.viewport_sync.change(Part::ViewMode);
         }
         if now.skip != was.skip {
-            self.looking.change(Part::Skip);
+            self.viewport_sync.change(Part::Skip);
         }
     }
 
@@ -229,7 +234,7 @@ impl Game {
         }
     }
 
-    /// What the editor wants of the game's look, with the window at `scale` pixels a point.
+    /// What the editor wants of the game's viewport, with the window at `scale` pixels a point.
     ///
     /// - The editor's camera's viewpoint, while it drives the view.
     /// - Every entity the Inspector has picked, outlined.
@@ -257,7 +262,7 @@ impl Game {
             outline,
             grid: (driving && toolbar.grid).then(|| api_plane(toolbar.plane)),
             colliders: toolbar.colliders.then_some(true),
-            show: toolbar.show.clone(),
+            view_mode: toolbar.view_mode.clone(),
             skip: (!toolbar.skip.is_empty()).then(|| toolbar.skip.clone()),
             max_fps: self.max_fps,
             render_scale: self.render_scale,
@@ -265,7 +270,7 @@ impl Game {
     }
 }
 
-/// What the wanted parts of the look depend on, as `view`'s tools have them.
+/// What the wanted parts of the viewport depend on, as `view`'s tools have them.
 pub(super) fn wants<T, F>(view: &ViewTools<T, F>) -> Wants {
     Wants {
         through: view.toolbar.world_camera,
@@ -274,7 +279,7 @@ pub(super) fn wants<T, F>(view: &ViewTools<T, F>) -> Wants {
         grid: view.toolbar.grid,
         plane: view.toolbar.plane,
         colliders: view.toolbar.colliders,
-        show: view.toolbar.show.clone(),
+        view_mode: view.toolbar.view_mode.clone(),
         skip: view.toolbar.skip.clone(),
     }
 }

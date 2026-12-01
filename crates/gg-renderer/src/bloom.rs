@@ -1,8 +1,8 @@
 //! Bloom: light spreading round what's bright, as through a lens.
 //!
 //! A chain downsamples the view's colors and upsamples back (`shaders/bloom.slang`). The last pass
-//! blends the bloom in before the canvas, and grades as [`Grade`] says. Where nothing blooms, the
-//! last pass only grades.
+//! blends the bloom in before the canvas, and grades as [`ColorGrading`] says. Where nothing
+//! blooms, the last pass only grades.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use bytemuck::NoUninit;
 use gg_core::{Result, label};
 use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, PassId};
 
-use crate::grade::{Grade, GradeData};
+use crate::color_grading::{ColorGrading, ColorGradingData};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bloom.spv"));
 
@@ -59,7 +59,7 @@ struct BloomPush {
     share: f32,
     /// Which of [`BLOOMS`](Self::BLOOMS) and [`GRADES`](Self::GRADES) the last pass does.
     does: u32,
-    grade: GradeData,
+    color_grading: ColorGradingData,
 }
 
 impl BloomPush {
@@ -74,8 +74,8 @@ pub(crate) struct BloomPass {
     composite: ComputePipeline,
 }
 
-/// A frame's bloom and grade in its graph. The chain has [`levels`] levels, or none if the view
-/// doesn't bloom.
+/// A frame's bloom and color grading in its graph. The chain has [`levels`] levels, or none if the
+/// view doesn't bloom.
 pub(crate) struct Plan {
     colors: ImageId,
     size: [u32; 2],
@@ -103,10 +103,10 @@ impl BloomPass {
         })
     }
 
-    /// Declares in `graph` the bloom and the grade of the view's HDR `colors`, `size` pixels, in
-    /// place.
+    /// Declares in `graph` the bloom and color grading of the view's HDR `colors`, `size` pixels,
+    /// in place.
     ///
-    /// It declares the bloom only if `blooms`, and the grade only if `grades`.
+    /// It declares the bloom only if `blooms`, and color grading only if `grades`.
     ///
     /// # Panics
     ///
@@ -167,8 +167,8 @@ impl BloomPass {
         }
         let label = match (blooms, grades) {
             (true, false) => label!("bloom"),
-            (true, true) => label!("bloom and grade"),
-            (false, _) => label!("grade"),
+            (true, true) => label!("bloom and color grading"),
+            (false, _) => label!("color grading"),
         };
         let composite = graph.compute(label);
         let composite = match chain[0] {
@@ -186,8 +186,14 @@ impl BloomPass {
     /// Records `plan`.
     ///
     /// If it blooms, it blends the first level in by `intensity` (0 none, 1 only the first level).
-    /// It grades by `grade` unless that's the identity.
-    pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &Plan, intensity: f32, grade: &Grade) {
+    /// It grades by `color_grading` unless that's the identity.
+    pub(crate) fn record(
+        &self,
+        frame: &mut Frame<'_>,
+        plan: &Plan,
+        intensity: f32,
+        color_grading: &ColorGrading,
+    ) {
         // A chain pass: `pipeline` from `source` to `target`, each an image and its size.
         let dispatch = |frame: &mut Frame<'_>, pass, pipeline, source, target, share| {
             let (source, source_size): (ImageId, [u32; 2]) = source;
@@ -200,7 +206,7 @@ impl BloomPass {
                 target: pass.storage(target, 0),
                 share,
                 does: 0,
-                grade: GradeData::NONE,
+                color_grading: ColorGradingData::NONE,
             };
             pass.set_pipeline(pipeline);
             pass.push_constants(bytemuck::bytes_of(&push));
@@ -223,7 +229,7 @@ impl BloomPass {
             before = target;
         }
         let first = plan.levels[0];
-        let grades = !grade.is_identity();
+        let grades = !color_grading.is_identity();
         let mut pass = frame.compute(plan.composite);
         let does =
             (first.map_or(0, |_| BloomPush::BLOOMS)) | if grades { BloomPush::GRADES } else { 0 };
@@ -234,10 +240,10 @@ impl BloomPass {
             target: pass.storage(plan.colors, 0),
             share: intensity.clamp(0.0, 1.0),
             does,
-            grade: if grades {
-                grade.data()
+            color_grading: if grades {
+                color_grading.data()
             } else {
-                GradeData::NONE
+                ColorGradingData::NONE
             },
         };
         pass.set_pipeline(&self.composite);

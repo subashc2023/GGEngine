@@ -96,7 +96,7 @@ impl Place {
 
     /// Its position, where a sprite of its matrix draws, and its rotation, normalized. Each product
     /// of unit quaternions rounds a little off a unit.
-    pub(crate) fn pose(&self) -> (DVec3, Quat) {
+    pub(crate) fn position_rotation(&self) -> (DVec3, Quat) {
         (self.matrix.translation, self.rotation.normalize())
     }
 }
@@ -469,9 +469,12 @@ mod tests {
             );
             let shades = [kept.shade(world, entity), fresh.shade(world, entity)];
             assert_eq!(shades[0], shades[1], "{entity}'s shade");
-            let pose = world.pose(entity).expect("alive");
+            let global = world.global_transform(entity).expect("alive");
             let place = kept.kept(world, entity).expect("placed");
-            assert_eq!(format!("{:?}", pose.matrix), format!("{:?}", place.matrix));
+            assert_eq!(
+                format!("{:?}", global.matrix),
+                format!("{:?}", place.matrix)
+            );
             let listed = kept.changed().contains(&entity);
             assert_eq!(kept.placed_again(entity), listed, "{entity}");
         }
@@ -487,9 +490,10 @@ mod tests {
     }
 
     /// A placing kept between frames places each entity bit for bit like a fresh one and
-    /// `World::pose`. This holds as transforms and parents change and entities come, go, gain and
-    /// lose transforms. It places again, and lists, only what changed and what it carries, or all
-    /// of another world. It leaves roots carrying nothing to their transforms, unlisted.
+    /// `World::global_transform`. This holds as transforms and parents change and entities come,
+    /// go, gain and lose transforms. It places again, and lists, only what changed and what it
+    /// carries, or all of another world. It leaves roots carrying nothing to their transforms,
+    /// unlisted.
     #[test]
     fn a_kept_placing_places_as_a_fresh_one_does() {
         let mut world = World::default();

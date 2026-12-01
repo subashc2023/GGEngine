@@ -359,7 +359,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
                 indices: vec![0, 1, 2],
                 mesh: None,
                 material: Material {
-                    color: [1.0, 0.5, 0.25, 1.0],
+                    base_color: [1.0, 0.5, 0.25, 1.0],
                     workflow: Workflow::MetallicRoughness {
                         metallic: 0.25,
                         roughness: 0.5,
@@ -975,7 +975,7 @@ fn specular_glossiness_and_dds_images_read_as_their_extensions_say() {
     let b = crate::image::tests::dds(98, [4, 4], &[vec![2; 16]]);
     let imported = read(&gltf, &b).expect("a model");
     let material = imported.primitives[0].material;
-    assert_eq!(material.color, [1.0, 0.5, 0.25, 1.0]);
+    assert_eq!(material.base_color, [1.0, 0.5, 0.25, 1.0]);
     let workflow = Workflow::SpecularGlossiness {
         specular: Vec3::new(0.5, 0.25, 0.125),
         glossiness: 0.75,
@@ -985,7 +985,7 @@ fn specular_glossiness_and_dds_images_read_as_their_extensions_say() {
         .textures
         .map(|texture| texture.map(|texture| texture.image));
     assert_eq!(sampled, [Some(0), Some(1), None, None, None]);
-    assert_eq!(material.map(Slot::Surface), None, "colors");
+    assert_eq!(material.map(Slot::MetallicRoughness), None, "colors");
     let dds = |compressed| crate::image::Format::Dds {
         compressed,
         mipmapped: false,

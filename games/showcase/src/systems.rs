@@ -108,7 +108,7 @@ impl Showcase {
             burster.time += dt;
             if burster.time >= burster.every {
                 burster.time -= burster.every;
-                emitter.bursts = emitter.bursts.wrapping_add(1);
+                emitter.burst_count = emitter.burst_count.wrapping_add(1);
             }
         }
     }

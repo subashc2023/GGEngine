@@ -10,14 +10,14 @@
         "5ce2f00000000002": (
             Environment: (
                 exposure: 14.0,
-                adaptation: None,
+                auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 30000.0,
                 sky_rotation: 0.0,
                 bloom: 0.04,
-                grade: (
+                color_grading: (
                     temperature: 0.0,
                     tint: 0.0,
                     contrast: 1.0,
@@ -65,6 +65,9 @@
             Owner: (
                 player: 0,
             ),
+            StreamingSource: (
+                radius: 2048.0,
+            ),
             Transform: (
                 translation: (512.0, 200.0, 512.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
@@ -76,16 +79,13 @@
                     field: "translation.x",
                     from: Number(512.0),
                     to: Number(1000512.0),
-                    seconds: 32.0,
+                    duration: 32.0,
                     curve: Linear,
                     ease: InOut,
                     playback: Once,
                     time: 0.0,
                 ),
             ]),
-            Viewer: (
-                radius: 2048.0,
-            ),
         ),
         "5ce2f00000000005": (
             Camera: (
@@ -108,6 +108,9 @@
             Owner: (
                 player: 1,
             ),
+            StreamingSource: (
+                radius: 2048.0,
+            ),
             Transform: (
                 translation: (999936.0, 200.0, 999936.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
@@ -119,16 +122,13 @@
                     field: "translation.x",
                     from: Number(999936.0),
                     to: Number(-64.0),
-                    seconds: 32.0,
+                    duration: 32.0,
                     curve: Linear,
                     ease: InOut,
                     playback: Once,
                     time: 0.0,
                 ),
             ]),
-            Viewer: (
-                radius: 2048.0,
-            ),
         ),
         "5ce2f00000000007": (
             ModelRoot: ("f1335e6995be98d7"),

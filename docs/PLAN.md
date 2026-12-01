@@ -26,7 +26,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Phase 17, rendering looks**: bloom, grading, AO, height fog, a sky from its sun (2026-11-09)
 - **Phase 18, the frame's finish and a game's widgets**: SSR, exposure, SMAA, DoF (2026-11-09)
 - **Debug views** (2026-11-10) and **Ready for games** (2026-11-12), between Phases 18 and 19
-- **Phase 19, world streaming**: cells round viewers, f64 positions, a world to cross (2026-11-13)
+- **Phase 19, world streaming**: cells round streaming sources, f64 positions, a world to cross
+  (2026-11-13)
 - **Phase 20, play across the internet**: codes, a relay, states by change, slow links (2026-11-13)
 - **Phase 21, a game shipped to players**: sessions from a game's menu and across OSes, a relay
   for players, a shipped folder's name, icon, notices and symbols, round trips logged (2026-11-14);
@@ -62,8 +63,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Scripts hear their components come and go**: `added` as a script first comes to an entity,
   `removed` with the component's last fields and place after it leaves; every demo shares its
   actions (2026-11-30)
-- **Scripts hear events**: Rust code and scripts send an entity a named event with values, and its
-  scripts' `heard` hears it in the next tick; the card demo logs its fights' ends so (2026-11-30)
+- **Scripts receive events**: Rust code and scripts send an entity a named event with values, and
+  its scripts' `received` hook gets it in the next tick; the card demo logs its fights' ends so
+  (2026-11-30)
 - **A game grown without Rust**: a game `gg new` made loads its `ui/` and `sounds/`, binds its
   actions from `actions.ron` and steps animation, so its scripts show UIs, play sounds, tween and
   read new keys; a tween nothing steps warns; UI files and sounds added to their folders load as
@@ -111,7 +113,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Captures on macOS, and of the editor's view (`api.no_view`) | Someone captures there |
 | More through the API: each pass's GPU time, shadow draw counts, exposure, streaming, sounds playing, mods loaded, a run's last event, each log line's tick, the stats overlays' numbers | An agent needs it |
 | More debug overlays: a script's own, after a `gg.draw_line`; wireframe and overdraw views; sprites and lines counted apart; the stats and panels in a capture's image; a game's own key for the bar; a server's round trips, which its links don't time; a pad gone, which no event says; a cast's ray and hit; skeletons and axes over their meshes, which needs depth modes; lights in their own colors; colors kept apart from a game's; sounds while paused | A game or an agent needs one |
-| Debug views of lights per cluster, shadow cascades, TAA's history and the navmesh; `gg probe` at its sources' precision | They need debugging by sight |
+| Debug views of lights per cluster, shadow cascades, TAA's history and the navmesh; `gg pixel` at its sources' precision | They need debugging by sight |
 | Through the API: `gg mv` with the ID file; fields printed at each tick of a `step` or `input`, as a jump's height; in 2D, the way from one entity to another and the pixels a unit; a world reset to its scene file, without what code made | An agent loses IDs, samples a jump, aims by stick or resets a world |
 | A game's rules through the API, as `gg actions` gives its controls: what its enemies do, what wins | An agent plays a game it's given no goal for |
 | Steps while minimized (`api.paused`); requests, and the compositor, answered while a dialog or a script's stop holds the main thread | A tool needs them |
@@ -153,7 +155,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `*IndirectCount` draws, one a pipeline, none recorded a run; visibility kept per slot and meshlet across frames | The render thread outlasts the GPU |
 | Culling shadow casters by what's hidden, spots by their cones, blended draws, the canvas, layers' own meshes | A profile shows them |
 | Less work a frame: lights that changed, rows that left tables, culling in place, IDs only when picked, a one-pass depth pyramid | A profile shows it |
-| The render scale in the title bar's settings, the tool API's look and Luau; sharpening after its upscale | A player or tool sets it |
+| The render scale in the title bar's settings, the tool API's viewport and Luau; sharpening after its upscale | A player or tool sets it |
 | Visibility buffer for dev runs' models, skinned meshes, games' opaque shaders (and in the pyramid); shading by material | A profile shows the cost |
 | Several views (split screen, the editor's beside the game's), a camera's own aspect, glTF's `zfar` | A game or the editor draws several |
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |
@@ -237,7 +239,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Save as Prefab from a game's own Inspector, and elsewhere; overrides marked inside fields; spawns without reparsing | Prefabs made or spawned in play |
 | Undo across restarts, and of a create whose entity has gained children | Someone misses it |
 | An app's own tick rate (64 now), and a frame's ticks budgeted against the whole frame | A game needs another rate, or runs below 64 fps |
-| Interpolation: draw poses for layers and handles, turned off per entity, Hermite curves, gliding sets, headless sub-tick frames | Cameras follow entities |
+| Interpolation: drawn transforms for layers and handles, turned off per entity, Hermite curves, gliding sets, headless sub-tick frames | Cameras follow entities |
 | Cheaper hashes and snapshots: incremental or threaded hashing, copying only changed tables, interpolation's copies on jobs | Large worlds record or network |
 | Determinism checks: job threads' FP environment, zero signs of f32 `min` and `max`, physics in the hash, layout divergences located | A replay parts unseen |
 | Recordings of restored runs, rollback peers, servers and joiners, and of every run as a flight recorder | Such a run is worth replaying |

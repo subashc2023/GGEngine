@@ -16,10 +16,10 @@ const SQUARE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 /// The smallest sphere round what `root` and its descendants draw, as the latest tick left them.
 ///
-/// Each draw's sphere goes through its entity's pose, and the spheres are merged.
+/// Each draw's sphere goes through its entity's global transform, and the spheres are merged.
 ///
 /// - Mesh: the sphere `meshes` keeps.
-/// - Sprite or circle: round its unit square, scaled by the pose's largest axis.
+/// - Sprite or circle: round its unit square, scaled by the global transform's largest axis.
 /// - Left out: text (its extent needs layout), particles, lines, meshes without a finite sphere.
 ///
 /// `None` if nothing draws or `root` isn't alive.
@@ -41,14 +41,14 @@ pub(crate) fn of(world: &World, meshes: &Meshes, root: Entity) -> Option<Sphere>
         if own.iter().all(Option::is_none) {
             continue;
         }
-        let pose = world.pose(entity).ok()?.matrix;
-        let axes = pose.matrix3;
+        let global = world.global_transform(entity).ok()?.matrix;
+        let axes = global.matrix3;
         let scale = [axes.x_axis, axes.y_axis, axes.z_axis]
             .map(DVec3::length)
             .into_iter()
             .fold(0.0, f64::max);
         for (center, radius) in own.into_iter().flatten() {
-            let center = pose.transform_point3(center.as_dvec3());
+            let center = global.transform_point3(center.as_dvec3());
             let placed = (center, f64::from(radius) * scale);
             if placed.0.is_finite() && placed.1.is_finite() {
                 bounds = Some(bounds.map_or(placed, |bounds| union(bounds, placed)));
@@ -58,24 +58,25 @@ pub(crate) fn of(world: &World, meshes: &Meshes, root: Entity) -> Option<Sphere>
     bounds
 }
 
-/// The box round what `root` and its descendants draw, as the latest tick left them, with `root`'s
-/// pose.
+/// The box round what `root` and its descendants draw, as the latest tick left them, with
+/// `root`'s global transform.
 ///
-/// The box's least and most corners are in `root`'s space, and `root`'s pose places the box. Each
-/// draw's box goes through its pose, and the boxes are merged. The Bounds overlay draws it. A box
-/// hugs a long wall or a scaled sprite where a sphere would reach far past it.
+/// The box's least and most corners are in `root`'s space, and `root`'s global transform places the
+/// box. Each draw's box goes through its global transform, and the boxes are merged. The Bounds
+/// overlay draws it. A box hugs a long wall or a scaled sprite where a sphere would reach far past
+/// it.
 ///
 /// - Mesh: the box `meshes` keeps, else the cube round its sphere.
 /// - Sprite or circle: its unit square, flat.
 /// - Left out as [`of`] leaves them out.
 ///
-/// `None` if nothing draws, `root` isn't alive or its pose has no inverse.
+/// `None` if nothing draws, `root` isn't alive or its global transform has no inverse.
 pub(crate) fn boxed(
     world: &World,
     meshes: &Meshes,
     root: Entity,
 ) -> Option<(DAffine3, [DVec3; 2])> {
-    let placed = world.pose(root).ok()?.matrix;
+    let placed = world.global_transform(root).ok()?.matrix;
     let into_root = placed.inverse();
     if !into_root.is_finite() {
         return None;
@@ -112,7 +113,7 @@ fn box_in(world: &World, meshes: &Meshes, root: Entity, space: DAffine3) -> Opti
         if own.iter().all(Option::is_none) {
             continue;
         }
-        let pose = space * world.pose(entity).ok()?.matrix;
+        let global = space * world.global_transform(entity).ok()?.matrix;
         for [low, high] in own.into_iter().flatten() {
             let [low, high] = [low, high].map(Vec3::as_dvec3);
             for corner in 0..8 {
@@ -120,7 +121,7 @@ fn box_in(world: &World, meshes: &Meshes, root: Entity, space: DAffine3) -> Opti
                     0 => low[axis],
                     _ => high[axis],
                 };
-                let at = pose.transform_point3(DVec3::new(pick(0, 0), pick(1, 1), pick(2, 2)));
+                let at = global.transform_point3(DVec3::new(pick(0, 0), pick(1, 1), pick(2, 2)));
                 if at.is_finite() {
                     bounds = Some(bounds.map_or([at, at], |[l, h]| [l.min(at), h.max(at)]));
                 }
@@ -183,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_s_sphere_goes_through_its_pose() {
+    fn a_mesh_s_sphere_goes_through_its_global_transform() {
         let (mut world, mut meshes) = (World::default(), Meshes::default());
         let draw = mesh(&mut meshes, Vec3::new(1.0, 0.0, 0.0), 2.0);
         let turned = Transform {

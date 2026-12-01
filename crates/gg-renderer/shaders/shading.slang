@@ -362,7 +362,7 @@ struct Surface {
     float3 world;
     float3 normal;
     // Before its normal map, where its shadows are sampled: the map's bumps cast none.
-    float3 surface_normal;
+    float3 vertex_normal;
     float3 view;
     float n_dot_v;
     // Diffuse and head-on colors; `alpha2`, roughness to the fourth power.
@@ -464,7 +464,7 @@ float shadow_of(Frame* frame, Light* lights, Surface surface) {
     if (dot(surface.normal, to_light) <= 0.0) {
         return 1.0;
     }
-    return shadowed(frame, surface.world, surface.surface_normal, to_light);
+    return shadowed(frame, surface.world, surface.vertex_normal, to_light);
 }
 
 // What Kulla and Conty's lobe reflects per unit of `reflected`'s `spread`: `scattered` at the view
@@ -490,7 +490,7 @@ float ambient(Frame* frame, uint2 pixel, float occlusion) {
     return min(occlusion, textures[frame.ambient_occlusion].Load(int3(int2(pixel), 0)).r);
 }
 
-// `material`'s roughness where its surface map holds `surface`.
+// `material`'s roughness where its metallic-roughness map holds `surface`.
 float roughness_of(Material material, float4 surface) {
     if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
         return clamp(1.0 - material.glossiness * surface.a, LEAST_ROUGHNESS, 1.0);
@@ -618,7 +618,8 @@ float2 curve(Texture2D surfaces, uint2 pixel, float3 normal) {
 
 // The view's reflection at `pixel` (reflections.slang): RGB the light its mirror ray found,
 // exposed, blurred by the lobe; alpha the share of the sky's specular light it replaces, fading out
-// toward `Reflected::roughness`; 0 for none. Where `Frame::show` asks, the first level as it is.
+// toward `Reflected::roughness`; 0 for none. Where `Frame::view_mode` asks, the first level as it
+// is.
 //
 // The blur has the variance of a Gaussian as wide as GGX's lobe at the ray's hit or, where it found
 // nothing, at those round it that did: the pixel's own reflection and the levels, mixed to that
@@ -632,10 +633,11 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness) {
     }
     // Shown as traced, whatever the roughness: the first level, light times trust, unblurred, or
     // each ray's outcome.
-    if (frame.show > SHOW_SPECULAR_LIGHT) {
+    if (frame.view_mode > VIEW_MODE_SPECULAR_LIGHT) {
         return textures[reflected.colors].Load(int3(int2(pixel), 0));
     }
-    float fade = saturate((reflected.roughness - roughness) / (reflected.roughness * ROUGHNESS_FADE));
+    float most = reflected.max_roughness;
+    float fade = saturate((most - roughness) / (most * ROUGHNESS_FADE));
     if (!(fade > 0.0)) {
         return float4(0.0);
     }
@@ -727,13 +729,13 @@ uint cluster(Frame* frame, float3 world) {
 
 // Which way a point of `material` faces, as `lit` shades it: its `interpolated` normal, flipped
 // toward the view on a back face (a double-sided material's), then bent along `tangent` by its
-// normal map's X and Y, `mapped`, -1 to 1, if it has one. `surface_normal`: before the normal map.
+// normal map's X and Y, `mapped`, -1 to 1, if it has one. `vertex_normal`: before the normal map.
 float3 shading_normal(Material material, float3 interpolated, float4 tangent, bool front,
-                      float2 mapped, out float3 surface_normal) {
+                      float2 mapped, out float3 vertex_normal) {
     // A double-sided material's back face faces the other way, its tangent space too.
     float facing = front ? 1.0 : -1.0;
     float3 normal = normalize(interpolated) * facing;
-    surface_normal = normal;
+    vertex_normal = normal;
     if ((material.flags & NORMAL_MAPPED) != 0) {
         // Square to the normal again: interpolation doesn't keep it so.
         float3 along = tangent.xyz * facing;
@@ -748,8 +750,9 @@ float3 shading_normal(Material material, float3 interpolated, float4 tangent, bo
     return normal;
 }
 
-// What `material` reflects head-on, of base color `base` where its surface map holds `surface`: a
-// specular-glossiness material's specular color, or 0.04 mixed with `base` by how metallic it is.
+// What `material` reflects head-on, of base color `base` where its metallic-roughness map holds
+// `surface`: a specular-glossiness material's specular color, or 0.04 mixed with `base` by how
+// metallic it is.
 float3 specular_color(Material material, float3 base, float4 surface) {
     if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
         return material.specular * surface.rgb;
@@ -757,34 +760,35 @@ float3 specular_color(Material material, float3 base, float4 surface) {
     return lerp(float3(0.04), base, saturate(material.metallic * surface.b));
 }
 
-// The input of shading that `show`, below `SHOW_DIRECT_LIGHT`, names, of `lit`'s arguments: colors
-// as they are; values, and normals' axes from -1 to 1 as 0 to 1, by `stored_as`. An unlit
-// material's base color, and black for the rest, which it doesn't read: a glTF one without
+// The input of shading that `view_mode`, below `VIEW_MODE_DIRECT_LIGHT`, names, of `lit`'s
+// arguments: colors as they are; values, and normals' axes from -1 to 1 as 0 to 1, by `stored_as`.
+// An unlit material's base color, and black for the rest, which it doesn't read: a glTF one without
 // normals has +Z everywhere.
-float4 surface_shown(uint show, Material material, float3 interpolated, float4 tangent, bool front,
-                     float4 color, float4 surface, float roughness, float2 mapped,
-                     float occlusion, float3 emission) {
-    if (show == SHOW_BASE_COLOR) {
+float4 surface_in_mode(uint view_mode, Material material, float3 interpolated, float4 tangent,
+                       bool front, float4 color, float4 surface, float roughness, float2 mapped,
+                       float occlusion, float3 emission) {
+    if (view_mode == VIEW_MODE_BASE_COLOR) {
         return color;
     }
     if ((material.flags & UNLIT) != 0) {
         return float4(0.0, 0.0, 0.0, color.a);
     }
-    if (show == SHOW_EMISSION) {
+    if (view_mode == VIEW_MODE_EMISSIVE) {
         return float4(emission, color.a);
     }
-    if (show == SHOW_SPECULAR_COLOR) {
+    if (view_mode == VIEW_MODE_SPECULAR_COLOR) {
         return float4(specular_color(material, color.rgb, surface), color.a);
     }
     float3 value;
-    if (show == SHOW_NORMAL || show == SHOW_SURFACE_NORMAL) {
-        float3 surface_normal;
-        float3 normal = shading_normal(material, interpolated, tangent, front, mapped, surface_normal);
-        value = (show == SHOW_NORMAL ? normal : surface_normal) * 0.5 + 0.5;
-    } else if (show == SHOW_METALLIC) {
+    if (view_mode == VIEW_MODE_NORMAL || view_mode == VIEW_MODE_VERTEX_NORMAL) {
+        float3 vertex_normal;
+        float3 normal =
+            shading_normal(material, interpolated, tangent, front, mapped, vertex_normal);
+        value = (view_mode == VIEW_MODE_NORMAL ? normal : vertex_normal) * 0.5 + 0.5;
+    } else if (view_mode == VIEW_MODE_METALLIC) {
         bool metal_rough = (material.flags & SPECULAR_GLOSSINESS) == 0;
         value = float3(metal_rough ? saturate(material.metallic * surface.b) : 0.0);
-    } else if (show == SHOW_ROUGHNESS) {
+    } else if (view_mode == VIEW_MODE_ROUGHNESS) {
         value = float3(roughness);
     } else {
         value = float3(occlusion);
@@ -799,7 +803,7 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
                    float2 mapped, out float metallic) {
     Surface out;
     out.world = world;
-    out.normal = shading_normal(material, interpolated, tangent, front, mapped, out.surface_normal);
+    out.normal = shading_normal(material, interpolated, tangent, front, mapped, out.vertex_normal);
     out.view = view;
     out.n_dot_v = max(dot(out.normal, view), 1e-4);
     out.f0 = specular_color(material, base, surface);
@@ -823,8 +827,8 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
 // The color of a point of `material`, lit or unlit. `front`: whether its triangle shows the side
 // its mesh winds counterclockwise, which a mirroring transform reverses. `color` (vertices' and
 // factor's in), `surface`, `mapped` (X and Y, -1 to 1), `occlusion`, `emission`: its maps there.
-// `roughness`: the surface's, as `filtered_roughness` widens it. Where `show` asks: an input
-// (`surface_shown`), or a part of its light, exposed, unhazed, none for what's unlit.
+// `roughness`: the surface's, as `filtered_roughness` widens it. Where `view_mode` asks: an input
+// (`surface_in_mode`), or a part of its light, exposed, unhazed, none for what's unlit.
 //
 // `frame` is read through, each field where it's used. Held whole, its 520 bytes spilled from an
 // M3's registers each pixel: 8 of Bistro's 47 ms at 3024×1890. `lights` is its lights' address,
@@ -833,16 +837,16 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
 float4 lit(Frame* frame, Light* lights, Material material, float3 world, float3 interpolated, float4 tangent,
            bool front, float4 color, float4 surface, float roughness, float2 mapped,
            float occlusion, float3 emission, float4 reflection) {
-    if (frame.show != SHOW_LIGHT && frame.show < SHOW_DIRECT_LIGHT) {
-        return surface_shown(frame.show, material, interpolated, tangent, front, color, surface,
-                             roughness, mapped, occlusion, emission);
+    if (frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT) {
+        return surface_in_mode(frame.view_mode, material, interpolated, tangent, front, color,
+                               surface, roughness, mapped, occlusion, emission);
     }
-    if (frame.show > SHOW_SPECULAR_LIGHT) {
+    if (frame.view_mode > VIEW_MODE_SPECULAR_LIGHT) {
         bool unlit = (material.flags & UNLIT) != 0;
         return float4(unlit ? float3(0.0) : min(reflection.rgb, BRIGHTEST), color.a);
     }
     if ((frame.light_count == 0 && frame.specular_levels == 0) || (material.flags & UNLIT) != 0) {
-        return frame.show == SHOW_LIGHT ? color : float4(0.0, 0.0, 0.0, color.a);
+        return frame.view_mode == VIEW_MODE_LIGHT ? color : float4(0.0, 0.0, 0.0, color.a);
     }
     float3 view = normalize(frame.eye.xyz - world * frame.eye.w);
     float metallic;
@@ -855,10 +859,10 @@ float4 lit(Frame* frame, Light* lights, Material material, float3 world, float3 
     float3 sky_diffuse = glossy ? lit.diffuse_color : color.rgb;
     float3 sky_f0 = glossy ? lit.f0 : float3(0.04);
     // Showing diffuse or specular light alone, the lights shade without the other.
-    if (frame.show == SHOW_SPECULAR_LIGHT) {
+    if (frame.view_mode == VIEW_MODE_SPECULAR_LIGHT) {
         lit.diffuse_color = float3(0.0);
     }
-    if (frame.show == SHOW_DIFFUSE_LIGHT) {
+    if (frame.view_mode == VIEW_MODE_DIFFUSE_LIGHT) {
         lit.specular_weight = float3(0.0);
     }
     // The light that isn't the lights', exposed and summed before their loop, as what's shown
@@ -882,16 +886,16 @@ float4 lit(Frame* frame, Light* lights, Material material, float3 world, float3 
     float exposure = frame.exposure;
     float3 rest;
     float direct_scale = exposure;
-    if (frame.show == SHOW_LIGHT) {
+    if (frame.view_mode == VIEW_MODE_LIGHT) {
         rest = (sky_diffused + sky_reflected) * exposure + mirrored + emission;
-    } else if (frame.show == SHOW_DIRECT_LIGHT) {
+    } else if (frame.view_mode == VIEW_MODE_DIRECT_LIGHT) {
         rest = float3(0.0);
-    } else if (frame.show == SHOW_SKY_LIGHT) {
+    } else if (frame.view_mode == VIEW_MODE_SKY_LIGHT) {
         rest = (sky_diffused + sky_reflected) * exposure;
         direct_scale = 0.0;
-    } else if (frame.show == SHOW_DIFFUSE_LIGHT) {
+    } else if (frame.view_mode == VIEW_MODE_DIFFUSE_LIGHT) {
         rest = sky_diffused * exposure;
-    } else if (frame.show == SHOW_SPECULAR_LIGHT) {
+    } else if (frame.view_mode == VIEW_MODE_SPECULAR_LIGHT) {
         rest = sky_reflected * exposure + mirrored;
     } else {
         rest = mirrored;
@@ -932,7 +936,7 @@ float4 lit(Frame* frame, Light* lights, Material material, float3 world, float3 
     }
     float3 direct = light_sum + spread * lobe(lit, roughness);
     float3 shown = direct * direct_scale + rest;
-    if (frame.show != SHOW_LIGHT) {
+    if (frame.view_mode != VIEW_MODE_LIGHT) {
         return float4(min(shown, BRIGHTEST), color.a);
     }
     return float4(min(hazed(frame, world, shown), BRIGHTEST), color.a);

@@ -24,7 +24,7 @@ use super::contacts::{Contacts, SavedContacts};
 use super::{
     BodyType, Contact, ContactEvent, Finite, Link, Links, Outline, kept, kept_collider, unfinite,
 };
-use crate::draw::Poses;
+use crate::draw::DrawnTransforms;
 use crate::ecs::Saved;
 use crate::model::{ModelRoot, Surface};
 use crate::recording::text;
@@ -39,7 +39,7 @@ pub use character::CharacterController3D;
 pub(super) use joint::joint_lines;
 pub use joint::{Joint3D, JointKind3D};
 use joint::{Jointed, SavedJoint};
-pub use query::{Cast, Hit3D, Shape3D};
+pub use query::{CastShape, Hit3D, Ray};
 
 /// A body 3D physics moves at each [`step_physics`](crate::step_physics).
 ///
@@ -1300,10 +1300,15 @@ fn replace(
 /// Gives `each` the outline and entity ID of each [`BoxCollider3D`], [`SphereCollider3D`] and
 /// [`CapsuleCollider3D`] on an entity with a [`Transform`], by table, then row.
 ///
-/// An outline sits where the entity draws this frame per `poses`: between ticks, carried by
-/// ancestors. It is shaped like physics shapes the collider. A collider is outlined whether or not
-/// physics moves the entity (no [`RigidBody3D`], or under a parent), so what's being made shows.
-pub(super) fn outlines(world: &World, poses: &Poses<'_>, each: &mut impl FnMut(Outline, u64)) {
+/// An outline sits where the entity draws this frame per `drawn_transforms`: between ticks, carried
+/// by ancestors. It is shaped like physics shapes the collider. A collider is outlined whether or
+/// not physics moves the entity (no [`RigidBody3D`], or under a parent), so what's being made
+/// shows.
+pub(super) fn outlines(
+    world: &World,
+    drawn_transforms: &DrawnTransforms<'_>,
+    each: &mut impl FnMut(Outline, u64),
+) {
     let (Some(transform), boxed, round, capsuled) = (
         world.component::<Transform>(),
         world.component::<BoxCollider3D>(),
@@ -1320,7 +1325,7 @@ pub(super) fn outlines(world: &World, poses: &Poses<'_>, each: &mut impl FnMut(O
             continue;
         }
         for (row, &entity) in table.entities().iter().enumerate() {
-            let matrix = poses.matrix(index, row);
+            let matrix = drawn_transforms.matrix(index, row);
             let id = world.id(entity).expect("a table's rows are alive").get();
             if let Some(boxes) = boxes {
                 let BoxCollider3D { offset, size, .. } = boxes[row];
@@ -1588,7 +1593,7 @@ mod tests {
             taken.abs_diff_eq(DVec3::new(-1.0, 1.0, 2.0), 0.05),
             "{taken}"
         );
-        // Falling, the body's pose is written over the refused value.
+        // Falling, the body's position is written over the refused value.
         let falling = crate_at(&mut world, Vec3::new(3.0, 6.0, 0.0), Quat::IDENTITY);
         step(&mut world, 8);
         world
@@ -2116,9 +2121,12 @@ mod tests {
         world.spawn(boxed);
         let past = Past::default();
         let placed = Placed::of(&world, &past, 1.0);
-        let poses = Poses::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
+        let drawn_transforms =
+            DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
         let mut found = Vec::new();
-        outlines(&world, &poses, &mut |outline, id| found.push((outline, id)));
+        outlines(&world, &drawn_transforms, &mut |outline, id| {
+            found.push((outline, id))
+        });
         let id = world.id(all).expect("alive").get();
         let [
             (Outline::Cuboid(cube), first),
@@ -2200,7 +2208,7 @@ mod tests {
             .expect("alive")
             .grounded;
         assert!(grounded, "standing on the triangles");
-        let down = Cast::new(DVec3::new(4.0, 2.0, 4.0), Vec3::NEG_Y);
+        let down = Ray::new(DVec3::new(4.0, 2.0, 4.0), Vec3::NEG_Y);
         let hit = world.cast_ray(down).expect("the floor");
         assert_eq!(hit.entity, root);
         assert!(
@@ -2214,9 +2222,9 @@ mod tests {
         });
         let world = cx.world_mut();
         step(world, 1);
-        let narrow = world.cast_ray(Cast::new(DVec3::new(3.0, 5.0, 0.0), Vec3::NEG_Y));
+        let narrow = world.cast_ray(Ray::new(DVec3::new(3.0, 5.0, 0.0), Vec3::NEG_Y));
         assert_eq!(narrow, None, "past its scaled edge, 2.5 from its middle");
-        let hit = world.cast_ray(Cast::new(DVec3::new(2.0, 5.0, 0.0), Vec3::NEG_Y));
+        let hit = world.cast_ray(Ray::new(DVec3::new(2.0, 5.0, 0.0), Vec3::NEG_Y));
         assert!((hit.expect("within it").point.y - 1.0).abs() < 1e-5);
     }
 
@@ -2264,7 +2272,7 @@ mod tests {
             let nodes = other.world().assets().nodes(read).expect("added").clone();
             world.assets_mut().set_nodes(model, nodes);
             step(world, 1);
-            let hit = world.cast_ray(Cast::new(DVec3::new(-5.0, 5.0, 5.0), Vec3::NEG_Y));
+            let hit = world.cast_ray(Ray::new(DVec3::new(-5.0, 5.0, 5.0), Vec3::NEG_Y));
             assert!(
                 (hit.expect("the floor").point.y - 1.0).abs() < 1e-5,
                 "{hit:?}"
@@ -2324,7 +2332,7 @@ mod tests {
             let nodes = other.world().assets().nodes(read).expect("added").clone();
             copy.assets_mut().set_nodes(model, nodes);
             step(&mut copy, 1);
-            let hit = copy.cast_ray(Cast::new(DVec3::new(-5.0, 5.0, 5.0), Vec3::NEG_Y));
+            let hit = copy.cast_ray(Ray::new(DVec3::new(-5.0, 5.0, 5.0), Vec3::NEG_Y));
             let hit = hit.expect("the raised floor");
             assert!((hit.point.y - 1.0).abs() < 1e-5, "{hit:?}");
         }

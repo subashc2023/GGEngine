@@ -1,12 +1,12 @@
-//! Color grading (`shaders/grade.slang`). The bloom pass applies it before the canvas and the
-//! tonemapper.
+//! Color grading (`shaders/color_grading.slang`). The bloom pass applies it before the canvas and
+//! the tonemapper.
 
 use bytemuck::NoUninit;
 use gg_core::math::libm::{exp2f, log2f};
 use gg_core::math::{Mat3, Vec2, Vec3};
 
 /// How the view's linear light is graded before tonemapping, set by
-/// [`RenderData::grade`](crate::RenderData::grade).
+/// [`RenderData::color_grading`](crate::RenderData::color_grading).
 ///
 /// The tonemapper rolls off what it brightens. The steps run in this order: white balance,
 /// contrast, ASC CDL's slope, offset and power, saturation.
@@ -18,7 +18,7 @@ use gg_core::math::{Mat3, Vec2, Vec3};
 /// - A field that isn't finite is treated as the identity's. A field past its range is treated as
 ///   its range's end.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Grade {
+pub struct ColorGrading {
     /// White balance, from -1 (cooler, bluer) to 1 (warmer, amber). 0 for none.
     ///
     /// It balances by von Kries in CAT02's LMS. At -1 the view balances to D65 from daylight of
@@ -42,7 +42,7 @@ pub struct Grade {
     pub power: Vec3,
 }
 
-impl Grade {
+impl ColorGrading {
     pub const IDENTITY: Self = Self {
         temperature: 0.0,
         tint: 0.0,
@@ -59,7 +59,7 @@ impl Grade {
     /// largest value.
     pub const MOST: f32 = 4.0;
 
-    /// Whether the grade is the identity, once fields that aren't finite are treated as the
+    /// Whether color grading is the identity, once fields that aren't finite are treated as the
     /// identity's. The view isn't graded then.
     pub fn is_identity(&self) -> bool {
         self.finite() == Self::IDENTITY
@@ -71,43 +71,43 @@ impl Grade {
         if self.is_identity() {
             return light;
         }
-        let grade = self.finite();
+        let color_grading = self.finite();
         let brightest = Vec3::splat(BRIGHTEST);
-        let light = (grade.balance() * light).clamp(Vec3::ZERO, brightest);
-        let contrast = Vec3::splat(grade.contrast);
+        let light = (color_grading.balance() * light).clamp(Vec3::ZERO, brightest);
+        let contrast = Vec3::splat(color_grading.contrast);
         let light = (raised(light / MID_GRAY, contrast) * MID_GRAY).min(brightest);
-        let light = (light * grade.slope + grade.offset).max(Vec3::ZERO);
-        let light = raised(light, grade.power).min(brightest);
+        let light = (light * color_grading.slope + color_grading.offset).max(Vec3::ZERO);
+        let light = raised(light, color_grading.power).min(brightest);
         let luma = light.dot(LUMA);
-        (luma + grade.saturation * (light - luma)).clamp(Vec3::ZERO, brightest)
+        (luma + color_grading.saturation * (light - luma)).clamp(Vec3::ZERO, brightest)
     }
 
-    /// The grade's slope, finite and in range, as the grading pass takes it.
+    /// Color grading's slope, finite and in range, as the grading pass takes it.
     pub(crate) fn slope(&self) -> Vec3 {
         self.finite().slope
     }
 
-    pub(crate) fn data(&self) -> GradeData {
-        let grade = self.finite();
-        let balance = grade.balance().transpose().to_cols_array_2d();
+    pub(crate) fn data(&self) -> ColorGradingData {
+        let color_grading = self.finite();
+        let balance = color_grading.balance().transpose().to_cols_array_2d();
         let row = |i: usize, w: f32| {
             let [x, y, z] = balance[i];
             [x, y, z, w]
         };
-        GradeData {
+        ColorGradingData {
             balance: [
-                row(0, grade.contrast),
-                row(1, grade.saturation),
+                row(0, color_grading.contrast),
+                row(1, color_grading.saturation),
                 row(2, 0.0),
             ],
-            slope: grade.slope.extend(0.0).to_array(),
-            offset: grade.offset.extend(0.0).to_array(),
-            power: grade.power.extend(0.0).to_array(),
+            slope: color_grading.slope.extend(0.0).to_array(),
+            offset: color_grading.offset.extend(0.0).to_array(),
+            power: color_grading.power.extend(0.0).to_array(),
         }
     }
 
-    /// The grade with each field that isn't finite set to the identity's, and each field clamped to
-    /// its range.
+    /// Color grading with each field that isn't finite set to the identity's, and each field
+    /// clamped to its range.
     fn finite(&self) -> Self {
         let or = |value: f32, identity: f32| if value.is_finite() { value } else { identity };
         let or3 = |value: Vec3, identity: Vec3| {
@@ -130,32 +130,32 @@ impl Grade {
         }
     }
 
-    /// The grade's white balance, linear sRGB to linear sRGB.
+    /// Color grading's white balance, linear sRGB to linear sRGB.
     fn balance(&self) -> Mat3 {
         white_balance(self.temperature, self.tint)
     }
 }
 
-impl Default for Grade {
+impl Default for ColorGrading {
     fn default() -> Self {
         Self::IDENTITY
     }
 }
 
-/// `Grade` in `shaders/grade.slang`, field for field.
+/// `ColorGrading` in `shaders/color_grading.slang`, field for field.
 ///
 /// The white balance's rows come first. The first two rows' fourth components hold the contrast
 /// and the saturation. Then come ASC CDL's slope, offset and power.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
-pub(crate) struct GradeData {
+pub(crate) struct ColorGradingData {
     balance: [[f32; 4]; 3],
     slope: [f32; 4],
     offset: [f32; 4],
     power: [f32; 4],
 }
 
-impl GradeData {
+impl ColorGradingData {
     /// What a pass that doesn't grade pushes.
     pub(crate) const NONE: Self = Self {
         balance: [[0.0; 4]; 3],
@@ -173,8 +173,8 @@ const MID_GRAY: f32 = 0.18;
 /// Luminance weights: `LUMA` in `shaders/common.slang`.
 const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
-/// Raises `light` to the `power`, per channel, like `raised` in `shaders/grade.slang`. 0 gives 0 at
-/// any power (even 0) rather than NaN.
+/// Raises `light` to the `power`, per channel, like `raised` in `shaders/color_grading.slang`. 0
+/// gives 0 at any power (even 0) rather than NaN.
 fn raised(light: Vec3, power: Vec3) -> Vec3 {
     let raise = |light: f32, power: f32| exp2f(power * log2f(light.max(1.0e-10)));
     Vec3::new(
@@ -230,7 +230,7 @@ fn white(xy: Vec2) -> Vec3 {
     rows(LMS_FROM_XYZ) * xyz
 }
 
-/// The white balance [`Grade`] describes, linear sRGB to linear sRGB.
+/// The white balance [`ColorGrading`] describes, linear sRGB to linear sRGB.
 ///
 /// It converts into LMS, scales each channel by D65 daylight's over the balanced-from white's, and
 /// converts back.
@@ -253,39 +253,43 @@ mod tests {
     /// aren't finite are the identity's, and those out of range are clamped.
     #[test]
     fn the_identity_is_the_default_and_no_number_is_taken_as_it() {
-        assert!(Grade::default().is_identity());
+        assert!(ColorGrading::default().is_identity());
         let light = Vec3::new(0.8, 0.1, 0.05);
-        assert_eq!(Grade::IDENTITY.graded(light), light);
-        let warm = Grade {
+        assert_eq!(ColorGrading::IDENTITY.graded(light), light);
+        let warm = ColorGrading {
             temperature: 0.1,
-            ..Grade::IDENTITY
+            ..ColorGrading::IDENTITY
         };
         assert!(!warm.is_identity());
-        let broken = Grade {
+        let broken = ColorGrading {
             contrast: f32::NAN,
             slope: Vec3::new(1.0, f32::INFINITY, 1.0),
-            ..Grade::IDENTITY
+            ..ColorGrading::IDENTITY
         };
         assert!(broken.is_identity());
-        let past = Grade {
+        let past = ColorGrading {
             contrast: 20.0,
             power: Vec3::splat(-1.0),
-            ..Grade::IDENTITY
+            ..ColorGrading::IDENTITY
         };
         let ends = past.finite();
-        assert_eq!((ends.contrast, ends.power), (Grade::MOST, Vec3::ZERO));
+        assert_eq!(
+            (ends.contrast, ends.power),
+            (ColorGrading::MOST, Vec3::ZERO)
+        );
     }
 
-    /// A grade keeps a half float's brightest light finite and no brighter. With the most contrast,
-    /// slope and power, saturated, a bright color's darkest channel goes to 0, not ∞ − ∞ (NaN).
+    /// Color grading keeps a half float's brightest light finite and no brighter. With the most
+    /// contrast, slope and power, saturated, a bright color's darkest channel goes to 0, not ∞ − ∞
+    /// (NaN).
     #[test]
-    fn a_grade_keeps_light_within_a_half_float() {
-        let wild = Grade {
-            contrast: Grade::MOST,
+    fn color_grading_keeps_light_within_a_half_float() {
+        let wild = ColorGrading {
+            contrast: ColorGrading::MOST,
             saturation: 8.0,
-            slope: Vec3::splat(Grade::MOST),
-            power: Vec3::splat(Grade::MOST),
-            ..Grade::IDENTITY
+            slope: Vec3::splat(ColorGrading::MOST),
+            power: Vec3::splat(ColorGrading::MOST),
+            ..ColorGrading::IDENTITY
         };
         for light in [Vec3::splat(BRIGHTEST), Vec3::new(BRIGHTEST, 30.0, 0.0)] {
             let graded = wild.graded(light);
@@ -300,9 +304,9 @@ mod tests {
     /// luminance and back.
     #[test]
     fn saturation_keeps_grays_and_moves_colors_from_their_luminance() {
-        let more = Grade {
+        let more = ColorGrading {
             saturation: 2.0,
-            ..Grade::IDENTITY
+            ..ColorGrading::IDENTITY
         };
         let gray = more.graded(Vec3::splat(0.5));
         assert!(

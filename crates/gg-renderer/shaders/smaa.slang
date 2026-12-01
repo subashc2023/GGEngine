@@ -9,12 +9,12 @@
 // - `blend_main`: each pixel blended across its strongest edges.
 //
 // The view's colors are HDR; the reference's are as a display shows them. So SMAA sees light as
-// the grade and tonemapper will show it, about: times the grade's slope, then rolled off
-// invertibly toward 1 above a shoulder (Khronos PBR Neutral's 0.76; under no tonemapper, which
+// color grading and the tonemapper will show it, about: times color grading's slope, then rolled
+// off invertibly toward 1 above a shoulder (Khronos PBR Neutral's 0.76; under no tonemapper, which
 // clamps, the last 256th below 1). Edges are found on its sRGB-encoded luma, which the reference's
 // threshold is for; the blend mixes it and takes it back. So a pixel half covered by a bright sky
-// shows half of it once tonemapped, and an edge below the shoulder blends exactly as after the
-// grade and tonemapper.
+// shows half of it once tonemapped, and an edge below the shoulder blends exactly as after color
+// grading and the tonemapper.
 //
 // `Push` matches `SmaaPush` in src/smaa.rs field for field.
 
@@ -55,7 +55,7 @@ struct Push {
     uint search;
     // What a pass writes: a bindless storage image.
     uint target;
-    // How `seen` sees light: the grade's slope per channel, then where the shoulder starts.
+    // How `seen` sees light: color grading's slope per channel, then where the shoulder starts.
     float4 curve;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
@@ -67,7 +67,7 @@ struct Seen {
     float3 below;
 };
 
-// The grade's slope per channel, kept from 0, which takes nothing back.
+// Color grading's slope per channel, kept from 0, which takes nothing back.
 float3 gain() {
     return max(push.curve.xyz, 1.0 / BRIGHTEST);
 }

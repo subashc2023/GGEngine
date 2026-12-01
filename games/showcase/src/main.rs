@@ -54,13 +54,14 @@
 //!
 //! - `hdr.ron`: colors from a quarter of white's brightness to 16 times, tonemapped.
 //! - `bloom.ron`: neon tubes, sparks and a glowing sphere at night.
-//! - `grading.ron`: a golden hour's grade: warmer, more contrast and saturation, teal shadows.
+//! - `grading.ron`: a golden hour's color grading: warmer, more contrast and saturation, teal
+//!   shadows.
 //! - `lights.ron`: metallic-roughness materials under a sun, a point light and a spot.
 //! - `sky.ron`: the same under only a sky: Poly Haven's Kloofendal 48d Partly Cloudy Puresky at
 //!   1K, CC0.
 //! - `atmosphere.ron`: Hillaire's atmosphere through a two-minute day, haze deepening on towers
 //!   300 m to 12 km off.
-//! - `exposure.ron`: exposure adapting from noon to two lamps at night, faster to light than to
+//! - `exposure.ron`: auto exposure from noon to two lamps at night, faster to light than to
 //!   dark.
 //! - `shadows.ron`: a sun's shadows.
 //! - `ambient_occlusion.ron`: shapes piled in a corner, lit only by the Puresky.
@@ -81,16 +82,16 @@
 //! - `navigation.ron`: a navmesh baked from a maze, a dozen agents walking it, shown as lines.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character.
-//! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers
-//!   1,000 km apart cross the world in 32 s, and each is a viewer. A gate of the cells' models at
-//!   the east one's start keeps them loaded, as a server's session loads nothing as it plays.
+//! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
+//!   km apart cross the world in 32 s, and each is a streaming source. A gate of the cells' models
+//!   at the east one's start keeps them loaded, as a server's session loads nothing as it plays.
 //!
 //! # Sponza and Bistro
 //!
 //! These need `cargo gg fetch` first.
 //!
-//! - `sponza.ron`: Sponza in a low fog under its sun's sky, with AO, bloom, grading, reflections,
-//!   adapting exposure and a light lens.
+//! - `sponza.ron`: Sponza in a low fog under its sun's sky, with AO, bloom, color grading,
+//!   reflections, auto exposure and a light lens.
 //! - `fog.ron`: Sponza in a height fog that the Puresky and a sun light.
 //! - `walk.ron`: a character walking Sponza, colliding with its triangles and pushing crates.
 //! - `bistro.ron`: Amazon Lumberyard Bistro: specular-glossiness materials, BC7 DDS images, its sun

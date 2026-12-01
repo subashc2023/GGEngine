@@ -36,14 +36,14 @@
         "af1919e0e9a18a49": (
             Environment: (
                 exposure: 15.0,
-                adaptation: None,
+                auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 30000.0,
                 sky_rotation: 0.0,
                 bloom: 0.04,
-                grade: (
+                color_grading: (
                     temperature: 0.35,
                     tint: 0.05,
                     contrast: 1.15,
@@ -80,7 +80,7 @@
         "e71d9477b468e1db": (
             Name: ("Hint"),
             Text: (
-                text: "A golden hour's grade: warmer, more contrast and saturation, the shadows teal, set by the Environment's grade",
+                text: "A golden hour's color grading: warmer, more contrast and saturation, the shadows teal, set by the Environment's color grading",
                 font: None,
                 size: 0.2,
                 color: (0.45, 0.5, 0.62, 1.0),

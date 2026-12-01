@@ -1,7 +1,7 @@
 // Screen-space reflections: what each opaque pixel's mirror shows, traced through the view's depth
 // before the view shades. Shading takes a found reflection in place of the sky's specular light,
 // blurred by roughness. Rays find the colors the frame before showed, antialiased, before its
-// bloom, grade and canvas.
+// bloom, color grading and canvas.
 //
 // Passes, a pixel a thread:
 // - `depth_main` and `reduce_main`: a pyramid of the nearest front depth and the farthest back,

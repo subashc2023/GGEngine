@@ -89,7 +89,7 @@ struct Slot {
     started: AtomicU64,
     published: AtomicU64,
     viewpoint: [AtomicU32; VIEWPOINT_WORDS],
-    look: AtomicU64,
+    viewport_revision: AtomicU64,
 }
 
 const _: () = assert!(size_of::<Header>() <= SLOTS_AT);
@@ -111,11 +111,11 @@ pub struct Frame {
     /// that clock the same way.
     pub started: u64,
     pub published: u64,
-    /// What the rendering frame drew from: the look's viewpoint or the game's own.
+    /// What the rendering frame drew from: the viewport's viewpoint or the game's own.
     pub viewpoint: Viewpoint,
-    /// The revision of the look it drew with, counted like
-    /// [`Looked::revision`](crate::Looked::revision).
-    pub look: u64,
+    /// The revision of the viewport it drew with, counted like
+    /// [`ViewportState::revision`](crate::ViewportState::revision).
+    pub viewport_revision: u64,
     /// The game's frame measured last before this one, as [`Writer::time`] said. `None` from a
     /// game that says none.
     pub times: Option<Times>,
@@ -296,7 +296,7 @@ impl Reader {
     /// - a viewpoint with a number that isn't finite, which a camera at no finite place also gives.
     ///
     /// An embedded game may start its next frame as soon as this takes the last one. So a client
-    /// sends what that frame draws with, its `look` and `input`, before it takes. Otherwise the
+    /// sends what that frame draws with, its `viewport` and `input`, before it takes. Otherwise the
     /// frame draws without them.
     pub fn take(&mut self) -> Option<Frame> {
         let header = self.memory.header();
@@ -325,7 +325,7 @@ impl Reader {
             started: published.started.load(Ordering::Relaxed),
             published: published.published.load(Ordering::Relaxed),
             viewpoint,
-            look: published.look.load(Ordering::Relaxed),
+            viewport_revision: published.viewport_revision.load(Ordering::Relaxed),
             times: Times::from_words(times),
         });
         header.taken.store(number, Ordering::Release);
@@ -475,7 +475,7 @@ impl Writer {
     ///
     /// The pixels are rows of RGBA8, sRGB-encoded and tightly packed, top row first. The frame
     /// comes from the game's frame that started at `started`, after `ticks` ticks. It was drawn
-    /// from `viewpoint` with the look's revision `look`.
+    /// from `viewpoint` with the viewport's revision `viewport_revision`.
     ///
     /// Fails with `InvalidInput` if the frame doesn't fit in the memory. Fails with `InvalidData`
     /// if the slots don't hold together, as when a client writes over the header.
@@ -485,7 +485,7 @@ impl Writer {
         ticks: u64,
         started: SystemTime,
         viewpoint: Viewpoint,
-        look: u64,
+        viewport_revision: u64,
         fill: impl FnOnce(&mut [u8]),
     ) -> io::Result<Frame> {
         let header = self.memory.header();
@@ -519,7 +519,7 @@ impl Writer {
             started: nanos(started),
             published: nanos(SystemTime::now()),
             viewpoint,
-            look,
+            viewport_revision,
             times: self.times.filter(|times| times.number != 0),
         };
         let times = frame.times.unwrap_or_default().words();
@@ -535,7 +535,9 @@ impl Writer {
         for (word, packed) in written.viewpoint.iter().zip(pack_viewpoint(&viewpoint)) {
             word.store(packed, Ordering::Relaxed);
         }
-        written.look.store(look, Ordering::Relaxed);
+        written
+            .viewport_revision
+            .store(viewport_revision, Ordering::Relaxed);
         let latest = header.latest.swap(back | NEW, Ordering::AcqRel) & !NEW;
         header.published.store(number, Ordering::Release);
         if latest >= SLOTS || latest == back {
@@ -1109,7 +1111,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_carries_the_viewpoint_it_was_drawn_from_and_its_look() {
+    fn a_frame_carries_the_viewpoint_it_was_drawn_from_and_its_viewport_revision() {
         let mut reader = Reader::create(1, 1).expect("memory for a view");
         let mut writer = Writer::open(reader.name()).expect("the memory");
         // 1,000 km out, with its position in `f64`. `f32` would round it to 1,000,000.3125.
@@ -1121,12 +1123,15 @@ mod tests {
                 near: 0.01,
             },
         };
-        for (viewpoint, look) in [(SEEN, 0), (perspective, 7), (SEEN, u64::MAX)] {
+        for (viewpoint, revision) in [(SEEN, 0), (perspective, 7), (SEEN, u64::MAX)] {
             let published = writer
-                .publish([1, 1], 0, SystemTime::now(), viewpoint, look, gray(0))
+                .publish([1, 1], 0, SystemTime::now(), viewpoint, revision, gray(0))
                 .expect("a frame");
             let taken = reader.take().expect("the frame");
-            assert_eq!((taken.viewpoint, taken.look), (viewpoint, look));
+            assert_eq!(
+                (taken.viewpoint, taken.viewport_revision),
+                (viewpoint, revision)
+            );
             assert_eq!(taken, published);
         }
     }
@@ -1203,7 +1208,7 @@ mod tests {
         writer
             .publish([1, 1], 0, now, SEEN, 1, gray(0))
             .expect("a frame");
-        let next = reader.take().map(|frame| frame.look);
+        let next = reader.take().map(|frame| frame.viewport_revision);
         assert_eq!(next, Some(1), "the next that holds together");
     }
 

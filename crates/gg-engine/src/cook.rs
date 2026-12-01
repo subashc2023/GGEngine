@@ -144,8 +144,8 @@ pub fn pack(name: &str, primitive: &Primitive, levels: Vec<Lod>) -> Result<Model
 
 /// Image `image` of `model`'s RGBA8 then the rest of its mip chain, smallest last, as a run makes it.
 ///
-/// They're made as [`texels`] says. A surface map's roughness is widened by its normal map's
-/// spread, where it has a normal map of a size that pairs.
+/// They're made as [`texels`] says. A metallic-roughness map's roughness is widened by its normal
+/// map's spread, where it has a normal map of a size that pairs.
 ///
 /// # Panics
 ///

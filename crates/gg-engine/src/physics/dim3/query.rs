@@ -4,37 +4,37 @@ use gg_core::math::{DVec3, Quat, Vec3};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::pipeline::QueryPipeline;
 use rapier3d::prelude::{
-    Ball, Capsule, Collider, ColliderHandle, Cuboid, Pose, QueryFilter, Ray, Shape,
+    Ball, Capsule, Collider, ColliderHandle, Cuboid, Pose, QueryFilter, Ray as RapierRay, Shape,
 };
 
 use super::{Physics3D, at, vector};
 use crate::{Entity, World};
 
-/// A cast through the world's 3D colliders.
+/// A ray through the world's 3D colliders, for [`World::cast_ray`] or [`World::cast_shape`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cast {
+pub struct Ray {
     /// Where it starts, in the world's space, in `f64` like positions.
-    pub from: DVec3,
+    pub origin: DVec3,
     /// Which way it goes: any length but 0.
-    pub toward: Vec3,
+    pub direction: Vec3,
     /// How far it goes, in units: unlimited at `f32::INFINITY`.
     pub max_distance: f32,
     /// An entity whose colliders it passes through, if any, such as a character's own.
     pub exclude: Option<Entity>,
 }
 
-impl Cast {
-    /// A cast from `from` toward `toward`, unlimited, through every collider.
-    pub fn new(from: DVec3, toward: Vec3) -> Self {
+impl Ray {
+    /// A ray from `origin` along `direction`, unlimited, through every collider.
+    pub fn new(origin: DVec3, direction: Vec3) -> Self {
         Self {
-            from,
-            toward,
+            origin,
+            direction,
             max_distance: f32::INFINITY,
             exclude: None,
         }
     }
 
-    /// This cast, no farther than `max_distance`.
+    /// This ray, no farther than `max_distance`.
     pub fn within(self, max_distance: f32) -> Self {
         Self {
             max_distance,
@@ -45,18 +45,18 @@ impl Cast {
     /// The unit direction, if it goes anywhere: none for a zero direction, a non-finite start, or
     /// a distance that isn't 0 or more.
     fn way(&self) -> Option<Vec3> {
-        let goes = self.max_distance >= 0.0 && self.from.is_finite();
-        self.toward.try_normalize().filter(|_| goes)
+        let goes = self.max_distance >= 0.0 && self.origin.is_finite();
+        self.direction.try_normalize().filter(|_| goes)
     }
 
-    /// Where this cast meets the plane through `point` whose normal is `normal` (any length but 0).
+    /// Where this ray meets the plane through `point` whose normal is `normal` (any length but 0).
     ///
-    /// The meeting is ahead of [`from`](Self::from) and within
+    /// The meeting is ahead of [`origin`](Self::origin) and within
     /// [`max_distance`](Self::max_distance). Use it for where a cursor's
     /// [ray](crate::Context::ray) meets the ground (`DVec3::ZERO`, `Vec3::Y`) or a 2D game's z = 0
     /// plane (`DVec3::ZERO`, `Vec3::Z`).
     ///
-    /// `None` for a cast that goes nowhere (the way [`World::cast_ray`] reads one), one parallel
+    /// `None` for a ray that goes nowhere (the way [`World::cast_ray`] reads one), one parallel
     /// to the plane, a plane behind it or beyond its distance, or a `point` or `normal` that isn't
     /// finite or is 0.
     pub fn meets_plane(&self, point: DVec3, normal: Vec3) -> Option<DVec3> {
@@ -66,13 +66,13 @@ impl Cast {
         let closing = way.dot(normal);
         // `way` is an `f32`'s unit: a rounded direction along the plane still counts as parallel.
         let across = closing.abs() > length * 1e-6;
-        let distance = (point - self.from).dot(normal) / closing;
+        let distance = (point - self.origin).dot(normal) / closing;
         let reached = distance >= 0.0 && distance <= f64::from(self.max_distance);
         (across && reached && length.is_finite() && point.is_finite())
-            .then(|| self.from + way * distance)
+            .then(|| self.origin + way * distance)
     }
 
-    /// This cast, passing through `entity`'s colliders.
+    /// This ray, passing through `entity`'s colliders.
     pub fn excluding(self, entity: Entity) -> Self {
         Self {
             exclude: Some(entity),
@@ -84,7 +84,7 @@ impl Cast {
 /// A shape that [`World::cast_shape`] sweeps through the world, like the colliders of the same
 /// names. It's unscaled, in the space it's cast from.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Shape3D {
+pub enum CastShape {
     /// A box around its middle, `size` wide, tall and deep.
     Box { size: Vec3 },
     /// A sphere around its middle.
@@ -95,7 +95,7 @@ pub enum Shape3D {
     Capsule { height: f32, radius: f32 },
 }
 
-impl Shape3D {
+impl CastShape {
     /// What `f` gives of the shape as rapier's, with sizes of at least 0. The shape is made in
     /// place, so a script's cast allocates nothing.
     fn with<R>(self, f: impl FnOnce(&dyn Shape) -> R) -> R {
@@ -128,55 +128,55 @@ pub struct Hit3D {
 }
 
 impl World {
-    /// What a ray from `cast.from` toward `cast.toward` hits first of the world's 3D colliders.
+    /// What `ray` hits first of the world's 3D colliders.
     ///
-    /// It looks within `cast.max_distance`, skipping sensors, the colliders of `cast.exclude` and
+    /// It looks within `ray.max_distance`, skipping sensors, the colliders of `ray.exclude` and
     /// those of entities gone. It finds nothing for a world that has never stepped 3D physics, a
     /// zero direction, or a distance that isn't 0 or more. It sees the colliders as the last step
     /// left them, none made since. A ray that starts inside a collider hits it there.
-    pub fn cast_ray(&self, cast: Cast) -> Option<Hit3D> {
-        self.ray(cast, false)
+    pub fn cast_ray(&self, ray: Ray) -> Option<Hit3D> {
+        self.ray(ray, false)
     }
 
-    /// Like [`cast_ray`](Self::cast_ray), but passes through the colliders `cast.from` is inside,
+    /// Like [`cast_ray`](Self::cast_ray), but passes through the colliders `ray.origin` is inside,
     /// such as a first-person camera inside its player's.
     #[cfg(feature = "dev")]
-    pub(crate) fn cast_ray_from_outside(&self, cast: Cast) -> Option<Hit3D> {
-        self.ray(cast, true)
+    pub(crate) fn cast_ray_from_outside(&self, ray: Ray) -> Option<Hit3D> {
+        self.ray(ray, true)
     }
 
-    fn ray(&self, cast: Cast, from_outside: bool) -> Option<Hit3D> {
+    fn ray(&self, ray: Ray, from_outside: bool) -> Option<Hit3D> {
         let physics = self.resource::<Physics3D>()?;
-        let toward = cast.way()?;
-        let ray = Ray::new(at(cast.from), vector(toward));
-        let max_distance = f64::from(cast.max_distance);
-        let inside = from_outside.then_some(cast.from);
-        physics.cast(self, cast.exclude, inside, |queries| {
-            let (collider, hit) = queries.cast_ray_and_get_normal(&ray, max_distance, true)?;
-            let point = cast.from + toward.as_dvec3() * hit.time_of_impact;
+        let direction = ray.way()?;
+        let along = RapierRay::new(at(ray.origin), vector(direction));
+        let max_distance = f64::from(ray.max_distance);
+        let inside = from_outside.then_some(ray.origin);
+        physics.cast(self, ray.exclude, inside, |queries| {
+            let (collider, hit) = queries.cast_ray_and_get_normal(&along, max_distance, true)?;
+            let point = ray.origin + direction.as_dvec3() * hit.time_of_impact;
             let normal = Vec3::from_array(hit.normal.to_array().map(|x| x as f32));
             Some((collider, point, normal, hit.time_of_impact as f32))
         })
     }
 
-    /// What `shape`, turned by `rotation` and swept from `cast.from` toward `cast.toward`, hits
-    /// first.
+    /// What `shape`, turned by `rotation` and swept along `ray`, hits first.
     ///
     /// It works like [`cast_ray`](Self::cast_ray). `point` is where the shape's surface first
     /// touches the collider's, with the shape at `distance` along the way. A shape that starts
     /// inside a collider hits it there.
-    pub fn cast_shape(&self, shape: Shape3D, rotation: Quat, cast: Cast) -> Option<Hit3D> {
+    pub fn cast_shape(&self, shape: CastShape, rotation: Quat, ray: Ray) -> Option<Hit3D> {
         let physics = self.resource::<Physics3D>()?;
-        let toward = cast.way()?;
-        let at = Pose::from_parts(at(cast.from), super::rotation(rotation));
+        let direction = ray.way()?;
+        let at = Pose::from_parts(at(ray.origin), super::rotation(rotation));
         let options = ShapeCastOptions {
-            max_time_of_impact: cast.max_distance.into(),
+            max_time_of_impact: ray.max_distance.into(),
             target_distance: 0.0,
             stop_at_penetration: true,
             compute_impact_geometry_on_penetration: true,
         };
-        physics.cast(self, cast.exclude, None, |queries| {
-            let cast = |shape: &dyn Shape| queries.cast_shape(&at, vector(toward), shape, options);
+        physics.cast(self, ray.exclude, None, |queries| {
+            let cast =
+                |shape: &dyn Shape| queries.cast_shape(&at, vector(direction), shape, options);
             let (collider, hit) = shape.with(cast)?;
             let point = DVec3::from_array(hit.witness1.to_array());
             let normal = Vec3::from_array(hit.normal1.to_array().map(|x| x as f32));
@@ -255,11 +255,11 @@ mod tests {
         (world, floor, boxed)
     }
 
-    /// A cast meets a plane ahead of it and within its distance, wherever the plane's normal faces,
+    /// A ray meets a plane ahead of it and within its distance, wherever the plane's normal faces,
     /// and never one parallel to it or behind.
     #[test]
     fn casts_meet_planes_ahead_of_them() {
-        let down = Cast::new(DVec3::new(1.0, 4.0, -2.0), Vec3::new(0.0, -3.0, 0.0));
+        let down = Ray::new(DVec3::new(1.0, 4.0, -2.0), Vec3::new(0.0, -3.0, 0.0));
         let ground = down.meets_plane(DVec3::ZERO, Vec3::Y).expect("the ground");
         assert!(
             ground.abs_diff_eq(DVec3::new(1.0, 0.0, -2.0), 1e-9),
@@ -267,7 +267,7 @@ mod tests {
         );
         let shifted = down.meets_plane(DVec3::new(9.0, 1.0, 9.0), Vec3::new(0.0, -2.0, 0.0));
         assert_eq!(shifted, Some(DVec3::new(1.0, 1.0, -2.0)));
-        let slanted = Cast::new(DVec3::new(0.0, 4.0, 0.0), Vec3::new(0.0, -1.0, 1.0));
+        let slanted = Ray::new(DVec3::new(0.0, 4.0, 0.0), Vec3::new(0.0, -1.0, 1.0));
         let slanted = slanted.meets_plane(DVec3::ZERO, Vec3::Y).expect("slanted");
         assert!(
             slanted.abs_diff_eq(DVec3::new(0.0, 0.0, 4.0), 1e-5),
@@ -275,15 +275,15 @@ mod tests {
         );
         assert_eq!(down.within(3.9).meets_plane(DVec3::ZERO, Vec3::Y), None);
         assert!(down.within(4.0).meets_plane(DVec3::ZERO, Vec3::Y).is_some());
-        let up = Cast::new(DVec3::new(0.0, 4.0, 0.0), Vec3::Y);
+        let up = Ray::new(DVec3::new(0.0, 4.0, 0.0), Vec3::Y);
         assert_eq!(up.meets_plane(DVec3::ZERO, Vec3::Y), None);
-        let along = Cast::new(DVec3::new(0.0, 4.0, 0.0), Vec3::X);
+        let along = Ray::new(DVec3::new(0.0, 4.0, 0.0), Vec3::X);
         assert_eq!(along.meets_plane(DVec3::ZERO, Vec3::Y), None);
         assert_eq!(down.meets_plane(DVec3::ZERO, Vec3::ZERO), None);
-        let nowhere = Cast::new(DVec3::new(0.0, 4.0, 0.0), Vec3::ZERO);
+        let nowhere = Ray::new(DVec3::new(0.0, 4.0, 0.0), Vec3::ZERO);
         assert_eq!(nowhere.meets_plane(DVec3::ZERO, Vec3::Y), None);
         // A 2D game's plane, from in front.
-        let front = Cast::new(DVec3::new(2.0, 3.0, 5.0), Vec3::NEG_Z);
+        let front = Ray::new(DVec3::new(2.0, 3.0, 5.0), Vec3::NEG_Z);
         let front = front.meets_plane(DVec3::ZERO, Vec3::Z);
         assert_eq!(front, Some(DVec3::new(2.0, 3.0, 0.0)));
     }
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn rays_hit_the_nearest_collider() {
         let (world, floor, boxed) = stepped();
-        let down = Cast::new(DVec3::new(0.25, 5.0, -0.25), Vec3::new(0.0, -2.0, 0.0));
+        let down = Ray::new(DVec3::new(0.25, 5.0, -0.25), Vec3::new(0.0, -2.0, 0.0));
         let hit = world.cast_ray(down).expect("the box");
         assert_eq!(hit.entity, boxed);
         assert!(
@@ -306,10 +306,10 @@ mod tests {
         assert_eq!(through.entity, floor);
         assert!((through.distance - 4.5).abs() < 1e-5, "{through:?}");
         assert_eq!(world.cast_ray(down.within(3.0)), None);
-        let across = Cast::new(DVec3::new(-4.0, 1.0, 0.0), Vec3::X);
+        let across = Ray::new(DVec3::new(-4.0, 1.0, 0.0), Vec3::X);
         let side = world.cast_ray(across).expect("the box's side");
         assert!(side.normal.abs_diff_eq(Vec3::NEG_X, 1e-5) && (side.distance - 3.5).abs() < 1e-5);
-        let inside = world.cast_ray(Cast::new(DVec3::new(0.0, 1.0, 0.0), Vec3::X));
+        let inside = world.cast_ray(Ray::new(DVec3::new(0.0, 1.0, 0.0), Vec3::X));
         let inside = inside.expect("the box, from inside it");
         assert_eq!((inside.entity, inside.distance), (boxed, 0.0));
     }
@@ -319,18 +319,18 @@ mod tests {
     #[test]
     fn shapes_hit_where_their_surfaces_touch() {
         let (world, _, boxed) = stepped();
-        let down = Cast::new(DVec3::new(0.1, 5.0, 0.0), Vec3::NEG_Y);
+        let down = Ray::new(DVec3::new(0.1, 5.0, 0.0), Vec3::NEG_Y);
         for (shape, reach) in [
-            (Shape3D::Sphere { radius: 0.5 }, 0.5),
+            (CastShape::Sphere { radius: 0.5 }, 0.5),
             (
-                Shape3D::Capsule {
+                CastShape::Capsule {
                     height: 2.0,
                     radius: 0.25,
                 },
                 1.0,
             ),
             (
-                Shape3D::Box {
+                CastShape::Box {
                     size: Vec3::splat(0.5),
                 },
                 0.25,
@@ -348,7 +348,7 @@ mod tests {
             assert!(hit.normal.abs_diff_eq(Vec3::Y, 1e-3), "{shape:?}: {hit:?}");
         }
         let turned = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
-        let corner = world.cast_shape(Shape3D::Box { size: Vec3::ONE }, turned, down);
+        let corner = world.cast_shape(CastShape::Box { size: Vec3::ONE }, turned, down);
         let corner = corner.expect("the box");
         let half_diagonal = std::f32::consts::FRAC_1_SQRT_2;
         assert!(
@@ -365,10 +365,10 @@ mod tests {
     #[test]
     fn casts_find_only_what_the_last_step_left() {
         let empty = World::default();
-        let down = Cast::new(DVec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y);
+        let down = Ray::new(DVec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y);
         assert_eq!(empty.cast_ray(down), None);
         let (mut world, floor, boxed) = stepped();
-        assert_eq!(world.cast_ray(Cast::new(DVec3::ZERO, Vec3::ZERO)), None);
+        assert_eq!(world.cast_ray(Ray::new(DVec3::ZERO, Vec3::ZERO)), None);
         assert_eq!(world.cast_ray(down.within(f32::NAN)), None);
         world.despawn(boxed).expect("alive");
         let made = character(&mut world, Vec3::new(0.0, 2.0, 0.0));

@@ -8,7 +8,7 @@
 
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
-use gg_engine::ecs::Pose;
+use gg_engine::ecs::GlobalTransform;
 use gg_engine::egui::{self, Color32, Painter, Pos2, Rgba, Shape, Stroke};
 use gg_engine::grid;
 use gg_engine::math::{DMat3, DVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, libm};
@@ -96,8 +96,8 @@ pub struct Picked {
     pub serial: u64,
     /// Its own transform, as the latest tick left it.
     pub local: Transform,
-    /// Where its parent carries it: the parent's pose, or the identity for a root.
-    pub parent: Pose,
+    /// Where its parent carries it: the parent's global transform, or the identity for a root.
+    pub parent: GlobalTransform,
     /// How many undos and redos the Inspector has asked for. A drag ends when that changes.
     pub stepped: u64,
     /// Whether a set made through the link waits for the Inspector's tick.
@@ -116,7 +116,7 @@ pub struct Picked {
 pub struct Along {
     pub entity: EntityId,
     pub local: Transform,
-    pub parent: Pose,
+    pub parent: GlobalTransform,
 }
 
 /// What the handles read of the window with an event.
@@ -168,9 +168,9 @@ pub enum Reply {
     Pick([f64; 2]),
     /// Asks what shading took and made at the cursor, in the main window's pixels.
     ///
-    /// It comes from a left press over the view with Probe, which shows no handles. The camera
+    /// It comes from a left press over the view with Pixel, which shows no handles. The camera
     /// doesn't see the press.
-    Probe([f64; 2]),
+    Pixel([f64; 2]),
 }
 
 /// A field of a transform, which a drag sets whole.
@@ -190,7 +190,7 @@ impl Field {
             Tool::Move => Some(Self::Translation(transform.translation)),
             Tool::Rotate => Some(Self::Rotation(transform.rotation)),
             Tool::Scale => Some(Self::Scale(transform.scale)),
-            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Probe => None,
+            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel => None,
         }
     }
 
@@ -315,8 +315,8 @@ impl Handles {
         if aim.camera || reading.screen.alt {
             return Reply::Pass;
         }
-        if aim.tool == Tool::Probe {
-            return Reply::Probe(cursor);
+        if aim.tool == Tool::Pixel {
+            return Reply::Pixel(cursor);
         }
         if !picks {
             return Reply::Pass;
@@ -484,7 +484,7 @@ impl Handles {
                 }
                 pen.square(center, CENTER, hue(Handle::Center, PLAIN, 1.0));
             }
-            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Probe => {}
+            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel => {}
         }
     }
 
@@ -536,7 +536,7 @@ impl Handles {
             Tool::Move if carried(&picked.parent).is_none() => None,
             Tool::Move | Tool::Rotate => place(sight, space, &picked.parent, &local),
             Tool::Scale => place(sight, Space::Local, &picked.parent, &local),
-            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Probe => None,
+            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel => None,
         }
     }
 
@@ -577,7 +577,7 @@ struct Drag {
     handle: Handle,
     /// The entity's transform as the drag started, and where its parent carries it.
     start: Transform,
-    parent: Pose,
+    parent: GlobalTransform,
     /// The view and the handles as they were at the press. The camera stays while a drag lasts.
     sight: Sight,
     placed: Placed,
@@ -1073,7 +1073,12 @@ struct Placed {
 /// Under a parent scaling unevenly, a turned entity's drawn axes aren't square, and the handles
 /// take the nearest axes that are. `None` while the origin isn't past the near plane, or the
 /// origin, the axes or the length isn't finite.
-fn place(sight: &Sight, space: Space, parent: &Pose, local: &Transform) -> Option<Placed> {
+fn place(
+    sight: &Sight,
+    space: Space,
+    parent: &GlobalTransform,
+    local: &Transform,
+) -> Option<Placed> {
     let origin = (parent.matrix.transform_point3(local.translation) - sight.eye).as_vec3();
     let carry = carry(parent);
     let frame = match carried(parent) {
@@ -1119,7 +1124,7 @@ fn place(sight: &Sight, space: Space, parent: &Pose, local: &Transform) -> Optio
 /// Move takes a move into the parent's space by this 3x3, and the handles' axes are factored from
 /// it. Its determinant decides flatness in f64, where the determinant of a parent a
 /// ten-thousandth as big each way is far from zero.
-fn carried(parent: &Pose) -> Option<DMat3> {
+fn carried(parent: &GlobalTransform) -> Option<DMat3> {
     let carries = parent.matrix.matrix3;
     let determinant = carries.determinant();
     (determinant.is_finite() && determinant != 0.0).then_some(carries)
@@ -1128,7 +1133,7 @@ fn carried(parent: &Pose) -> Option<DMat3> {
 /// What carries an entity's own axes under `parent` ([`place`]).
 ///
 /// It's the [`orthogonal`] factor of the parent's 3x3, or the parent's rotation for a flat parent.
-fn carry(parent: &Pose) -> Mat3 {
+fn carry(parent: &GlobalTransform) -> Mat3 {
     match carried(parent) {
         Some(carries) => orthogonal(carries),
         None => Mat3::from_quat(parent.rotation),
@@ -1260,7 +1265,7 @@ impl Placed {
                     );
                 }
             }
-            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Probe => {}
+            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel => {}
         }
         best.map(|(_, handle)| handle)
     }
@@ -1462,7 +1467,7 @@ mod tests {
         Sight::new(viewpoint, VIEW, SCALE).expect("the view shows")
     }
 
-    fn picked(local: Transform, parent: Pose) -> Picked {
+    fn picked(local: Transform, parent: GlobalTransform) -> Picked {
         Picked {
             entity: "0123456789abcdef".parse().expect("an ID"),
             serial: 1,
@@ -1483,9 +1488,9 @@ mod tests {
         }
     }
 
-    /// Where a root at `at` carries its children, as the world's pose of it has it.
-    fn carrying(at: Transform) -> Pose {
-        Pose {
+    /// Where a root at `at` carries its children, as its global transform has it.
+    fn carrying(at: Transform) -> GlobalTransform {
+        GlobalTransform {
             matrix: at.matrix(),
             rotation: at.rotation,
         }
@@ -1497,7 +1502,7 @@ mod tests {
     /// - Along X and Y, a half turn about Z, which their rotation leaves out.
     /// - Along X again, a ten-thousandth as big, whose 3x3's determinant in f32 is a trillionth.
     /// - Turned, moved and twice as big, along Z, a mirror.
-    fn flipping() -> [Pose; 4] {
+    fn flipping() -> [GlobalTransform; 4] {
         let along = |scale| {
             carrying(Transform {
                 scale,
@@ -1518,7 +1523,7 @@ mod tests {
 
     /// The 3x3 by which drawing carries an entity turned by `rotation` under `parent`, except its
     /// own scale. Its columns run along the entity's axes as drawn.
-    fn drawn(parent: &Pose, rotation: Quat) -> Mat3 {
+    fn drawn(parent: &GlobalTransform, rotation: Quat) -> Mat3 {
         parent.matrix.matrix3.as_mat3() * Mat3::from_quat(rotation)
     }
 
@@ -1661,7 +1666,8 @@ mod tests {
     fn presses_hit_each_handle_and_none_hidden() {
         for perspective in [false, true] {
             let sight = sight(aside(Vec3::ZERO, perspective));
-            let placed = place(&sight, Space::Local, &Pose::IDENTITY, &turned()).expect("in view");
+            let placed = place(&sight, Space::Local, &GlobalTransform::IDENTITY, &turned())
+                .expect("in view");
             let shown = placed.axis.iter().chain(&placed.plane);
             assert!(shown.into_iter().all(|&shown| shown > 0.5), "{placed:?}");
             let Placed {
@@ -1701,8 +1707,13 @@ mod tests {
         // From the front, Z points at the camera, and the planes through it are edge-on. A press
         // on their squares, slivers along X and Y, hits those axes. 14° off, Z is half shown.
         let front = sight(camera(Vec3::ZERO, [0.0; 3], 40.0, false));
-        let placed =
-            place(&front, Space::Local, &Pose::IDENTITY, &Transform::IDENTITY).expect("in view");
+        let placed = place(
+            &front,
+            Space::Local,
+            &GlobalTransform::IDENTITY,
+            &Transform::IDENTITY,
+        )
+        .expect("in view");
         assert_eq!(
             (placed.axis, placed.plane),
             ([1.0, 1.0, 0.0], [0.0, 0.0, 1.0])
@@ -1728,12 +1739,12 @@ mod tests {
         let placed = place(
             &fourteen,
             Space::Local,
-            &Pose::IDENTITY,
+            &GlobalTransform::IDENTITY,
             &Transform::IDENTITY,
         )
         .expect("in view");
         assert!((placed.axis[2] - 0.5).abs() < 1e-3, "{:?}", placed.axis);
-        let flat = Pose {
+        let flat = GlobalTransform {
             matrix: DAffine3::from_scale(DVec3::new(1.0, 0.0, 1.0)),
             rotation: Quat::IDENTITY,
         };
@@ -1760,7 +1771,7 @@ mod tests {
         };
         for local in [infinite, lost] {
             assert!(
-                place(&front, Space::Local, &Pose::IDENTITY, &local).is_none(),
+                place(&front, Space::Local, &GlobalTransform::IDENTITY, &local).is_none(),
                 "{local:?}"
             );
         }
@@ -1776,7 +1787,7 @@ mod tests {
             let viewpoint = aside(Vec3::ZERO, perspective);
             let sight = sight(viewpoint);
             let local = turned();
-            let picked = picked(local, Pose::IDENTITY);
+            let picked = picked(local, GlobalTransform::IDENTITY);
             let aim = aim(Tool::Move, viewpoint, picked);
             let placed = place(&sight, Space::Local, &picked.parent, &local).expect("in view");
             let Placed {
@@ -1830,10 +1841,15 @@ mod tests {
         let distance = 5.0 / libm::tanf(PI / 6.0);
         let viewpoint = camera(Vec3::ZERO, [0.0, -15.0 * PI / 180.0, 0.0], distance, true);
         let sight = sight(viewpoint);
-        let picked = picked(Transform::IDENTITY, Pose::IDENTITY);
+        let picked = picked(Transform::IDENTITY, GlobalTransform::IDENTITY);
         let aim = aim(Tool::Move, viewpoint, picked);
-        let placed =
-            place(&sight, Space::Local, &Pose::IDENTITY, &Transform::IDENTITY).expect("in view");
+        let placed = place(
+            &sight,
+            Space::Local,
+            &GlobalTransform::IDENTITY,
+            &Transform::IDENTITY,
+        )
+        .expect("in view");
         let middle = (PLANE.0 + PLANE.1) / 2.0 * placed.length;
         let from = sight
             .project(Vec3::new(middle, 0.0, middle) + placed.origin)
@@ -1871,10 +1887,15 @@ mod tests {
         for perspective in [false, true] {
             let viewpoint = camera(Vec3::ZERO, [0.5, -0.9, 0.0], 40.0, perspective);
             let sight = sight(viewpoint);
-            let picked = picked(Transform::IDENTITY, Pose::IDENTITY);
+            let picked = picked(Transform::IDENTITY, GlobalTransform::IDENTITY);
             let aim = aim(Tool::Rotate, viewpoint, picked);
-            let placed = place(&sight, Space::Local, &Pose::IDENTITY, &Transform::IDENTITY)
-                .expect("in view");
+            let placed = place(
+                &sight,
+                Space::Local,
+                &GlobalTransform::IDENTITY,
+                &Transform::IDENTITY,
+            )
+            .expect("in view");
             let grabbed = facing(Vec3::Y, placed.toward) * placed.length;
             let turned = Quat::from_rotation_y(0.6) * grabbed;
             let [from, to] = [grabbed, turned]
@@ -1895,10 +1916,15 @@ mod tests {
                 let pitch = -degrees * PI / 180.0;
                 let viewpoint = camera(Vec3::ZERO, [0.5, pitch, 0.0], 40.0, perspective);
                 let sight = sight(viewpoint);
-                let picked = picked(Transform::IDENTITY, Pose::IDENTITY);
+                let picked = picked(Transform::IDENTITY, GlobalTransform::IDENTITY);
                 let aim = aim(Tool::Rotate, viewpoint, picked);
-                let placed = place(&sight, Space::Local, &Pose::IDENTITY, &Transform::IDENTITY)
-                    .expect("in view");
+                let placed = place(
+                    &sight,
+                    Space::Local,
+                    &GlobalTransform::IDENTITY,
+                    &Transform::IDENTITY,
+                )
+                .expect("in view");
                 let edge_on = Vec3::Y.dot(placed.toward).abs() < EDGE_ON;
                 assert_eq!(edge_on, degrees < 5.0, "{degrees}°");
                 let near = facing(Vec3::Y, placed.toward) * placed.length;
@@ -1932,9 +1958,10 @@ mod tests {
             // At the view's middle, where a turn about the view's axis turns the image about it.
             let viewpoint = aside(local.translation.as_vec3(), perspective);
             let sight = sight(viewpoint);
-            let picked = picked(local, Pose::IDENTITY);
+            let picked = picked(local, GlobalTransform::IDENTITY);
             let aim = aim(Tool::Rotate, viewpoint, picked);
-            let placed = place(&sight, Space::Local, &Pose::IDENTITY, &local).expect("in view");
+            let placed =
+                place(&sight, Space::Local, &GlobalTransform::IDENTITY, &local).expect("in view");
             let radius = sight.pixels(OUTER * LENGTH);
             let from = placed.center - Vec2::new(0.0, radius);
             // Clockwise on screen, whose y goes down.
@@ -1964,9 +1991,10 @@ mod tests {
             scale: Vec3::new(2.0, 0.0, 0.5),
             ..turned()
         };
-        let picked = picked(local, Pose::IDENTITY);
+        let picked = picked(local, GlobalTransform::IDENTITY);
         let aim = aim(Tool::Scale, viewpoint, picked);
-        let placed = place(&sight, Space::Local, &Pose::IDENTITY, &local).expect("in view");
+        let placed =
+            place(&sight, Space::Local, &GlobalTransform::IDENTITY, &local).expect("in view");
         let Placed {
             origin,
             center,
@@ -2024,8 +2052,9 @@ mod tests {
         let viewpoint = aside(Vec3::ZERO, false);
         let sight = sight(viewpoint);
         let local = turned();
-        let picked = picked(local, Pose::IDENTITY);
-        let placed = place(&sight, Space::Local, &Pose::IDENTITY, &local).expect("in view");
+        let picked = picked(local, GlobalTransform::IDENTITY);
+        let placed =
+            place(&sight, Space::Local, &GlobalTransform::IDENTITY, &local).expect("in view");
         let Placed {
             origin,
             axes,
@@ -2119,7 +2148,7 @@ mod tests {
             scale: Vec3::new(100.0, 1.0, 0.01),
             ..Transform::IDENTITY
         };
-        let skewed = Pose {
+        let skewed = GlobalTransform {
             matrix: grandparent_at.matrix() * parent_at.matrix(),
             rotation: grandparent_at.rotation * parent_at.rotation,
         };
@@ -2148,7 +2177,7 @@ mod tests {
             scale: Vec3::new(100.0, 1.0, 0.01),
             ..Transform::IDENTITY
         };
-        let skewed = Pose {
+        let skewed = GlobalTransform {
             matrix: grandparent_at.matrix() * parent_at.matrix(),
             rotation: grandparent_at.rotation * parent_at.rotation,
         };
@@ -2164,7 +2193,7 @@ mod tests {
 
     /// Checks that `local` under `parent` moves in the world along each axis the handles show in
     /// `space`, as far as the cursor goes, in either projection.
-    fn moves_along_its_axes(parent: Pose, local: Transform, space: Space) {
+    fn moves_along_its_axes(parent: GlobalTransform, local: Transform, space: Space) {
         let world = parent.matrix.transform_point3(local.translation);
         for perspective in [false, true] {
             let viewpoint = aside(world.as_vec3(), perspective);
@@ -2211,7 +2240,7 @@ mod tests {
     #[test]
     fn the_axes_run_along_the_drawn_ones() {
         let sight = sight(aside(Vec3::ZERO, false));
-        let along = |parent: &Pose, rotation: Quat, expected: Mat3| {
+        let along = |parent: &GlobalTransform, rotation: Quat, expected: Mat3| {
             let local = Transform {
                 rotation,
                 ..Transform::IDENTITY
@@ -2650,8 +2679,14 @@ mod tests {
     #[test]
     fn the_handles_paint_the_one_under_the_cursor_lit() {
         let sight = sight(aside(Vec3::ZERO, true));
-        let picked = picked(turned(), Pose::IDENTITY);
-        let placed = place(&sight, Space::Local, &Pose::IDENTITY, &picked.local).expect("in view");
+        let picked = picked(turned(), GlobalTransform::IDENTITY);
+        let placed = place(
+            &sight,
+            Space::Local,
+            &GlobalTransform::IDENTITY,
+            &picked.local,
+        )
+        .expect("in view");
         let outer = placed.center - Vec2::new(0.0, sight.pixels(OUTER * LENGTH));
         let ctx = egui::Context::default();
         for (tool, under) in [
@@ -2689,9 +2724,10 @@ mod tests {
         let viewpoint = aside(Vec3::ZERO, false);
         let sight = sight(viewpoint);
         let local = turned();
-        let picked = picked(local, Pose::IDENTITY);
+        let picked = picked(local, GlobalTransform::IDENTITY);
         let aim = aim(Tool::Move, viewpoint, picked);
-        let placed = place(&sight, Space::Local, &Pose::IDENTITY, &local).expect("in view");
+        let placed =
+            place(&sight, Space::Local, &GlobalTransform::IDENTITY, &local).expect("in view");
         let from = sight.project(placed.origin + placed.axes[0] * placed.length * 0.7);
         let from = from.expect("in view");
         let to = from + Vec2::new(30.0, 0.0);
@@ -2756,9 +2792,14 @@ mod tests {
         let local = turned();
         let aim = Aim {
             easing: true,
-            ..aim(Tool::Move, viewpoint, picked(local, Pose::IDENTITY))
+            ..aim(
+                Tool::Move,
+                viewpoint,
+                picked(local, GlobalTransform::IDENTITY),
+            )
         };
-        let placed = place(&sight, Space::Local, &Pose::IDENTITY, &local).expect("in view");
+        let placed =
+            place(&sight, Space::Local, &GlobalTransform::IDENTITY, &local).expect("in view");
         let on = sight.project(placed.origin + placed.axes[0] * placed.length * 0.7);
         let mut handles = Handles::default();
         for (at, reply) in [
@@ -2772,24 +2813,29 @@ mod tests {
         }
     }
 
-    /// With Probe, a press over the view asks for a probe of its pixel.
+    /// With Pixel, a press over the view asks for a reading of its pixel.
     ///
-    /// That holds even where a handle would be, because Probe shows none. It doesn't hold with Alt
+    /// That holds even where a handle would be, because Pixel shows none. It doesn't hold with Alt
     /// held, which orbits.
     #[test]
-    fn a_press_with_probe_asks_for_a_probe_of_its_pixel() {
+    fn a_press_with_pixel_asks_for_a_reading_of_its_pixel() {
         let viewpoint = aside(Vec3::ZERO, false);
         let sight = sight(viewpoint);
         let local = turned();
-        let aim = aim(Tool::Probe, viewpoint, picked(local, Pose::IDENTITY));
-        let placed = place(&sight, Space::Local, &Pose::IDENTITY, &local).expect("in view");
+        let aim = aim(
+            Tool::Pixel,
+            viewpoint,
+            picked(local, GlobalTransform::IDENTITY),
+        );
+        let placed =
+            place(&sight, Space::Local, &GlobalTransform::IDENTITY, &local).expect("in view");
         let on = sight.project(placed.origin + placed.axes[0] * placed.length * 0.7);
         let on = on.expect("in view");
         let mut handles = Handles::default();
         for at in [on, Vec2::new(110.0, 60.0)] {
             handles.event(&moved(at), &reading(at), &aim);
             let reply = handles.event(&left(true), &reading(at), &aim);
-            assert_eq!(reply, Reply::Probe([f64::from(at.x), f64::from(at.y)]));
+            assert_eq!(reply, Reply::Pixel([f64::from(at.x), f64::from(at.y)]));
             assert!(!handles.dragging());
             handles.event(&left(false), &reading(at), &aim);
         }

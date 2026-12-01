@@ -22,7 +22,7 @@ use std::time::Duration;
 use gg_engine::math::libm;
 use gg_engine::math::{DVec3, Vec3Swizzles};
 use gg_engine::prelude::*;
-use gg_engine::{BodyType, Cast, CharacterController3D, GameUi, RigidBody3D, Shape3D};
+use gg_engine::{BodyType, CastShape, CharacterController3D, GameUi, Ray, RigidBody3D};
 
 #[cfg(test)]
 mod tests;
@@ -433,12 +433,12 @@ fn view(world: &World) -> Option<(Option<Entity>, DVec3, Vec3)> {
 
 /// Shoots a ray from the camera's middle, knocking over the target it hits first.
 fn fire(world: &mut World) {
-    let Some((shooter, from, toward)) = view(world) else {
+    let Some((shooter, origin, direction)) = view(world) else {
         return;
     };
-    let mut cast = Cast::new(from, toward).within(RANGE);
-    cast.exclude = shooter;
-    let Some(hit) = world.cast_ray(cast) else {
+    let mut ray = Ray::new(origin, direction).within(RANGE);
+    ray.exclude = shooter;
+    let Some(hit) = world.cast_ray(ray) else {
         return;
     };
     let Some(&Target { points, fall }) = world.get::<Target>(hit.entity) else {
@@ -448,7 +448,7 @@ fn fire(world: &mut World) {
     if fall > 0.0 {
         return;
     }
-    knock(world, hit.entity, toward);
+    knock(world, hit.entity, direction);
     for score in world.query_mut::<&mut Score>() {
         score.hits += 1;
         score.points += points;
@@ -597,9 +597,9 @@ fn orbit(world: &mut World) {
     let shoulder = rig.shoulder + (rig.aim_shoulder - rig.shoulder) * eased;
     let offset = turn * Vec3::new(shoulder, 0.0, distance);
     // A sphere cast from the pivot, so a wall pulls the camera in rather than hiding it.
-    let mut cast = Cast::new(pivot, offset).within(offset.length());
-    cast.exclude = rig.target;
-    let reach = match world.cast_shape(Shape3D::Sphere { radius: 0.2 }, Quat::IDENTITY, cast) {
+    let mut ray = Ray::new(pivot, offset).within(offset.length());
+    ray.exclude = rig.target;
+    let reach = match world.cast_shape(CastShape::Sphere { radius: 0.2 }, Quat::IDENTITY, ray) {
         Some(hit) => hit.distance,
         None => offset.length(),
     };

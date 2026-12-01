@@ -8,7 +8,7 @@
 //! - operations: a create spawns an entity with its parent, a delete takes a subtree out, and
 //!   their undos reverse them.
 //!
-//! An entity's pose is where its ancestors carry it.
+//! An entity's global transform is where its ancestors carry it.
 
 use std::iter;
 
@@ -83,12 +83,12 @@ pub struct Parent(pub Entity);
 // Not `Writable`, so that only the world changes it.
 impl Component for Parent {}
 
-/// Where an entity is in the world, as [`World::pose`] gives it.
+/// Where an entity is in the world, as [`World::global_transform`] gives it.
 ///
 /// It is where the latest tick left the entity. Frames draw it there once they've drawn up to that
 /// tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pose {
+pub struct GlobalTransform {
     /// The `f64` matrix from the entity's space to the world's.
     ///
     /// It is its root's [`Transform`] times each descendant's down to its own, bit for bit as
@@ -103,7 +103,7 @@ pub struct Pose {
     pub rotation: Quat,
 }
 
-impl Pose {
+impl GlobalTransform {
     /// The world's origin, unturned, at its own size. A root's parent would be there.
     pub const IDENTITY: Self = Self {
         matrix: DAffine3::IDENTITY,
@@ -250,16 +250,17 @@ impl World {
         Ok(self.parent_of(entity.index))
     }
 
-    /// Where `entity` is in the world, as [`Pose`] says. It serves a tool's handles, for example.
+    /// Where `entity` is in the world, as [`GlobalTransform`] says. It serves a tool's handles, for
+    /// example.
     ///
     /// Fails with `ecs.no_entity` if it isn't alive.
-    pub fn pose(&self, entity: Entity) -> Result<Pose> {
+    pub fn global_transform(&self, entity: Entity) -> Result<GlobalTransform> {
         self.locate(entity)?;
         let own = self.get::<Transform>(entity).copied();
         let own = own.unwrap_or(Transform::IDENTITY);
         let own = (own.matrix(), own.rotation);
         let Some(parent) = self.parent_of(entity.index) else {
-            return Ok(Pose {
+            return Ok(GlobalTransform {
                 matrix: own.0,
                 rotation: own.1,
             });
@@ -268,7 +269,7 @@ impl World {
             Some((matrix, rotation)) => (matrix * own.0, rotation * own.1),
             None => own,
         };
-        Ok(Pose {
+        Ok(GlobalTransform {
             matrix,
             rotation: rotation.normalize(),
         })
@@ -301,12 +302,15 @@ impl World {
             None => None,
         };
         let stays = self.parent(child).ok() == Some(to);
-        let (Some(_), false, Ok(placed)) = (self.get::<Transform>(child), stays, self.pose(child))
-        else {
+        let (Some(_), false, Ok(placed)) = (
+            self.get::<Transform>(child),
+            stays,
+            self.global_transform(child),
+        ) else {
             return vec![reparent];
         };
-        let space = match to.map(|to| self.pose(to)) {
-            Some(Ok(pose)) => pose.matrix,
+        let space = match to.map(|to| self.global_transform(to)) {
+            Some(Ok(global)) => global.matrix,
             Some(Err(_)) => return vec![reparent],
             None => DAffine3::IDENTITY,
         };
@@ -785,15 +789,16 @@ pub(super) mod tests {
         check_links(&world);
     }
 
-    /// A still entity's pose is where drawing draws it, bit for bit. The child is under ancestors
-    /// that turn and scale unevenly, one mirrored and one without a transform. A root's pose is its
-    /// transform's. An entity without a transform is at its parent's origin.
+    /// A still entity's global transform is where drawing draws it, bit for bit. The child is under
+    /// ancestors that turn and scale unevenly, one mirrored and one without a transform. A root's
+    /// global transform is its transform's. An entity without a transform is at its parent's
+    /// origin.
     #[test]
-    fn a_pose_is_where_drawing_draws_an_entity() {
+    fn a_global_transform_is_where_drawing_draws_an_entity() {
         use gg_core::math::Vec3;
         use gg_renderer::{Draws, Shaders, Sprite, Textures};
 
-        use crate::draw::{self, Poses, Scratch};
+        use crate::draw::{self, DrawnTransforms, Scratch};
         use crate::font::Fonts;
         use crate::interpolation::Past;
 
@@ -813,7 +818,7 @@ pub(super) mod tests {
         for (child, parent) in [(bare, root), (middle, bare), (child, middle)] {
             world.set_parent(child, Some(parent)).expect("no cycle");
         }
-        let pose = world.pose(child).expect("alive");
+        let global = world.global_transform(child).expect("alive");
         let mut draws = Draws::default();
         let past = Past::default();
         let shaders = &mut Shaders::default();
@@ -830,36 +835,41 @@ pub(super) mod tests {
         );
         // The one sprite's transform. `Debug` shows it to the bit, a zero's sign too.
         let drawn = format!("{draws:?}");
-        let matrix = format!("transforms: [{:?}]", from_origin(pose.matrix, DVec3::ZERO));
+        let matrix = format!(
+            "transforms: [{:?}]",
+            from_origin(global.matrix, DVec3::ZERO)
+        );
         assert!(drawn.contains(&matrix), "{matrix} in {drawn}");
         let at = world.location(child).expect("alive");
         let placed = Placed::of(&world, &past, 1.0);
-        let poses = Poses::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
-        let (position, rotation) = poses.pose(at.table as usize, at.row as usize);
+        let drawn_transforms =
+            DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
+        let (position, rotation) =
+            drawn_transforms.position_rotation(at.table as usize, at.row as usize);
         let bits = |floats: &[f64]| floats.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        let origin = pose.matrix.translation;
+        let origin = global.matrix.translation;
         assert_eq!(bits(&origin.to_array()), bits(&position.to_array()));
         assert_eq!(
-            pose.rotation.to_array().map(f32::to_bits),
+            global.rotation.to_array().map(f32::to_bits),
             rotation.to_array().map(f32::to_bits)
         );
-        let root_pose = Pose {
+        let root_global = GlobalTransform {
             matrix: root_at.matrix(),
             rotation: root_at.rotation,
         };
-        assert_eq!(world.pose(root).expect("alive"), root_pose);
-        let bare_pose = world.pose(bare).expect("alive");
-        assert_eq!(bare_pose.matrix, root_at.matrix());
-        assert!(bare_pose.rotation.abs_diff_eq(root_at.rotation, 1e-6));
+        assert_eq!(world.global_transform(root).expect("alive"), root_global);
+        let bare_global = world.global_transform(bare).expect("alive");
+        assert_eq!(bare_global.matrix, root_at.matrix());
+        assert!(bare_global.rotation.abs_diff_eq(root_at.rotation, 1e-6));
         world.despawn(root).expect("alive");
-        let error = world.pose(child).expect_err("despawned");
+        let error = world.global_transform(child).expect_err("despawned");
         assert_eq!(error.code(), "ecs.no_entity");
     }
 
-    /// Poses and despawns work at any depth. They walk the lineage and never call per level,
-    /// because a call per level would overflow the stack in a chain some thousands deep.
+    /// Global transforms and despawns work at any depth. They walk the lineage and never call per
+    /// level, because a call per level would overflow the stack in a chain some thousands deep.
     #[test]
-    fn a_pose_is_found_however_deep_its_entity_is() {
+    fn a_global_transform_is_found_however_deep_its_entity_is() {
         let mut world = World::default();
         let step = Transform {
             translation: DVec3::X,
@@ -873,14 +883,14 @@ pub(super) mod tests {
             world.set_parent(root, Some(parent)).expect("no cycle");
             root = parent;
         }
-        let pose = world.pose(deepest).expect("alive");
-        assert_eq!(pose.matrix.translation, DVec3::new(100_000.0, 0.0, 0.0));
+        let global = world.global_transform(deepest).expect("alive");
+        assert_eq!(global.matrix.translation, DVec3::new(100_000.0, 0.0, 0.0));
         world.despawn(root).expect("alive");
         assert!(!world.contains(deepest));
     }
 
-    /// A reparent in place keeps the entity's pose, under another moved, turned and scaled parent
-    /// and at the roots.
+    /// A reparent in place keeps the entity's global transform, under another moved, turned and
+    /// scaled parent and at the roots.
     ///
     /// A set of its transform joins the reparent in one edit, and an undo takes the edit back
     /// exactly. It's only the reparent where there's nothing to keep: no transform, the parent
@@ -904,7 +914,7 @@ pub(super) mod tests {
         let bare = world.spawn(Mark(0));
         let id = |world: &World, entity| world.id(entity).expect("alive");
         let before = state(&world);
-        let seen = world.pose(child).expect("alive").matrix;
+        let seen = world.global_transform(child).expect("alive").matrix;
         let mut log = crate::ecs::Log::default();
         for parent in [Some(to), None] {
             let operations =
@@ -912,7 +922,7 @@ pub(super) mod tests {
             assert_eq!(operations.len(), 2, "{operations:?}");
             log.apply_all(&mut world, operations).expect("applied");
             assert_eq!(world.parent(child).expect("alive"), parent);
-            let now = world.pose(child).expect("alive").matrix;
+            let now = world.global_transform(child).expect("alive").matrix;
             assert!(now.abs_diff_eq(seen, 1e-4), "{now} from {seen}");
         }
         for _ in 0..2 {

@@ -325,8 +325,9 @@ the details.
     does. Adding the component attaches the script. Its `added` and `removed` run as it comes to an
     entity and after the component leaves; the world keeps what they await, so rollback and
     joiners run them alike.
-  - Rust code and scripts send events to entities (`World::send`, `gg.send`). Scripts' `heard`
-    hears each in the tick after, so the order scripts run in doesn't change what they hear.
+  - Rust code and scripts send events to entities (`World::send`, `gg.send`). Scripts'
+    `received` hook gets each in the tick after, so the order scripts run in doesn't change what
+    they receive.
   - A game loads a folder of scripts, so a script added there loads as it's saved, without Rust.
   - Scripts reach Rust components through reflection, without hand-written bindings.
   - What scripts can use is in [docs/LUAU.md](docs/LUAU.md). Their rules are on
@@ -435,18 +436,18 @@ port the OS picks. Clients can:
   - The view isn't shared through the game's window. Only Windows and X11 let a process embed
     another's window, and the embedding process can't draw over it.
   - An embedded run (`--embedded`) renders at the client's size. It renders a frame once the client
-    has taken the last one, and no faster than the look's cap.
+    has taken the last one, and no faster than the viewport's cap.
   - The editor takes one frame per display refresh by default (`App::embeds_game`). The editor's
     game limit sets the cap.
-  - Clients share one look, part by part. The last setter of each part wins. The parts are:
-    viewpoint, outline, grid, colliders, what shows in place of the light, passes left out, the
-    cap, and the render scale.
+  - Clients share one viewport, part by part. The last setter of each part wins. The parts are:
+    viewpoint, outline, grid, colliders, the view mode (what shows in place of the light), passes
+    left out, the cap, and the render scale.
   - Any run takes the render scale. The editor's title bar sets the game's render scale, like
     games' settings menus set their players' render scale.
   - Extraction drops a pass left out. So the world is unchanged, and the renderer has nothing to
     skip.
-  - Each frame carries its viewpoint and the look's revision, so what a client draws over it lines
-    up. Each frame also carries the game's last frame times, for the client's Performance panel.
+  - Each frame carries its viewpoint and the viewport's revision, so what a client draws over it
+    lines up. Each frame also carries the game's last frame times, for the client's Performance panel.
 - **Captures** show the view as shown.
   - On request, a capture shows the view as the game shows it alone, or shows a part of shading in
     place of the light. These captures come from frames that aren't shared, so the user's view
@@ -610,13 +611,13 @@ lines.
 - **Worlds of cells.** A world too large to hold at once is a scene whose `Cells` cuts space into
   cubes.
   - Each cell is a scene file or is made by code.
-  - Cells come in near a `Viewer`. The world alone decides this, as each tick ends. So replays,
-    rollback and peers stream the same way.
+  - Cells come in near a `StreamingSource`. The world alone decides this, as each tick ends. So
+    replays, rollback and peers stream the same way.
   - A cell that changed goes out as kept text and comes back from that text.
   - Threads of their own prepare cells, and a tick waits for them
     ([cells.rs](crates/gg-engine/src/cells.rs)).
-  - While stopped, as the editor edits, cells come in around the look's viewpoint and are edited as
-    files.
+  - While stopped, as the editor edits, cells come in around the viewport's viewpoint and are edited
+    as files.
   - A save writes each streamed root to the file of the cell it stands in.
 
 ## ECS
@@ -689,7 +690,7 @@ The world is a `World` of entities and their components, in safe Rust:
   - Only `World::set_parent` changes a `Parent`, which isn't `Writable`. So the hierarchy stays
     whole.
   - Drawing keeps world matrices outside the world and places again only what changed.
-    `World::pose` gives the same matrices, bit for bit.
+    `World::global_transform` gives the same matrices, bit for bit.
 - Resources are a value of each type beside the entities, such as physics' bodies.
   - Snapshots copy resources. No scene, hash or recording holds them.
   - Resources hold only what the simulation carries on from, or makes again from, the entities.
@@ -764,7 +765,7 @@ A game can also host and join sessions from its own UI, so its players need no f
 - `Context::leave` ends either.
 - `Context::session` says where the session stands, with its code, for the UI to show. `networked`
   and `player` follow it.
-- `App::predicting` makes such sessions predict each other's inputs.
+- `App::rollback` makes such sessions predict each other's inputs and roll back misses.
   - Over a 150 ms round trip, lockstep answered a player's own character some 160 ms late.
   - Predicting answered in 31 ms.
 - A recorded run starts no session. A recording holds either a run outside any session or a session
@@ -821,8 +822,8 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Where a state's hash differs from its prediction, the client takes its world back to the
     server's. It then runs the later ticks again, like rollback does.
   - Commands of a queue that edits go only to the server.
-- **Each client sees the cells near its own viewers.** Its viewers are those whose `Owner` names its
-  player.
+- **Each client sees the cells near its own streaming sources.** Its streaming sources are those
+  whose `Owner` names its player.
   - The client's states, its hash (`World::hash_seen`) and its physics hold only that view.
   - A client brings no cell in itself.
 - **The other players draw between the server's states**, about five ticks behind the latest.
@@ -969,7 +970,7 @@ nothing until turned on.
 - `--overlays` and the tool API's `overlays` also set them. The last set is kept for the next run.
 - Stats and the Inspector's panels are egui's.
 - World overlays draw lines with the world, as colliders' outlines do, so captures show them.
-- The Render menu's channel and passes go under the look's.
+- The Render menu's view mode and passes go under the viewport's.
 - A game names its own overlays as it asks whether each is on (`Context::debug_overlay`).
 
 A game's own UI is separate from egui. It draws on the view's canvas (`Context::canvas`).
@@ -1099,17 +1100,17 @@ Physics is rapier's, in gg-engine's `physics` module.
 
 Animation is gg-engine's `animation` module.
 
-- Its state is in components: `Flipbook`, `Tweens`, `Animator` and `AnimationStates`. So
+- Its state is in components: `Flipbook`, `Tweens`, `AnimationPlayer` and `AnimationStates`. So
   snapshots, replays and peers see it alike.
 - `step_animation` steps it. `step_animation` is a system that a layer's tick runs.
   - It runs after what starts tweens and plays clips, such as scripts.
   - It runs before physics, because physics takes bodies in where animation put them.
 
-- An `Animator` plays a model's glTF clips on its nodes, blended by their weights.
+- An `AnimationPlayer` plays a model's glTF clips on its nodes, blended by their weights.
   - The joints it moves are nodes. So snapshots, replays and peers see a pose like any transform.
   - What the joints move of a skinned mesh belongs to drawing, as [Rendering](#rendering) says.
-- `AnimationStates` is a state machine of the animator's clips.
-  - It drives the animator and leaves the sampling to the animator.
+- `AnimationStates` is a state machine of the animation player's clips.
+  - It drives the animation player and leaves the sampling to the animation player.
   - Its state and its time in that state are its fields, so a machine resumes exactly.
 - **Determinism.**
   - Curves are libm's functions, rotations are glam's slerp, and the rest is `f32` arithmetic.
@@ -1214,7 +1215,7 @@ Every run starts at a render scale of 1, on high-density screens too.
 
 A world's [`Environment`](crates/gg-engine/src/environment.rs) sets how the view shows light.
 
-- It applies to every viewpoint, including the editor's and tools' looks. So they show what the
+- It applies to every viewpoint, including the editor's and tools' viewports. So they show what the
   game shows.
 - A world without one isn't tonemapped, antialiased, bloomed or graded, so 2D sprites show as
   colored.
@@ -1228,7 +1229,7 @@ nothing.
 
 - Labels are the passes' debug labels, as RenderDoc and Tracy show them.
 - Names in parentheses are the debug names of the graph's own resources that a pass makes.
-  `cargo gg capture --show` shows those that are images.
+  `cargo gg capture --view-mode` shows those that are images.
 - Paths are under `crates/gg-renderer/src/`.
 
 | Pass | What it does | Labels (images) | Code |
@@ -1255,11 +1256,11 @@ nothing.
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
 | Depth of field | Near and far fields gathered at half size | `depth of field downsample`, `… tiles`, `… dilate`, `… gather`, `depth of field` | `depth_of_field.rs` |
 | Motion blur | McGuire et al.'s reconstruction filter | `motion blur velocity`, `… tiles`, `… neighbors`, `motion blur` (`view blurred`) | `motion_blur.rs` |
-| Bloom and grade | Downsample chain, upsample, blend; grade in the same last pass | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom`, `bloom and grade` or `grade` (`bloom 1`–`8`) | `bloom.rs`, `grade.rs` |
+| Bloom and color grading | Downsample chain, upsample, blend; color grading in the same last pass | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom`, `bloom and color grading` or `color grading` (`bloom 1`–`8`) | `bloom.rs`, `color_grading.rs` |
 | Lens | Chromatic aberration, vignette, grain | `lens` (`view lensed`) | `lens.rs` |
 | Upscale | Below a render scale of 1, the colors and IDs to the view's size; the canvas draws in the same pass | `upscale` (`view upscaled`, `view ids upscaled`, `view motion upscaled`, `view depth upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, where a pass above follows the view's last | `canvas` | `lib.rs` |
-| Show | An image, by its debug name, in place of the view's light | `show` (`view shown`) | `show.rs` |
+| View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
 | Path trace | Paths through the opaque and masked models, in place of the view's light | `path trace` (`path traced`) | `trace.rs` |
 | Picks | Reads the IDs at picked pixels | `read ids` | `pick.rs` |
 | Tonemap | Into 8-bit sRGB, dithered | `tonemap` (`view`) | `tonemap.rs` |
@@ -1421,7 +1422,7 @@ it by numbers. It's not a mode games ship with.
 ### Antialiasing and post-processing
 
 - Order: antialiasing, the copy for reflections, the meter, depth of field, motion blur, bloom and
-  grade, lens, upscaling, canvas, tonemap.
+  color grading, lens, upscaling, canvas, tonemap.
   - Depth of field and motion blur come before bloom, like Unreal orders them.
   - All the effects come before the canvas. So a game's UI is not antialiased, blurred, bloomed,
     graded or seen through the lens.
@@ -1432,12 +1433,12 @@ it by numbers. It's not a mode games ship with.
   - The IDs are jittered too, so a pick at an edge can move a pixel.
 - The exposure adapts on the CPU, from a meter read back two frames later, by the simulation's time.
   - So the same frames show the same exposure, and a paused game's exposure holds.
-  - A tool's look adapts separately. So looking around a dark room changes neither the game's view
-    nor its captures.
+  - A tool's viewport adapts separately. So looking around a dark room changes neither the game's
+    view nor its captures.
   - The meter treats what isn't lit as lit ([DEFECTS.md](docs/DEFECTS.md)).
-- The view can show a part of shading, or a graph image by its debug name, in place of its light
-  ([`show.rs`](crates/gg-renderer/src/show.rs)). The tool API's look, captures and the editor's
-  toolbar ask for this.
+- The view mode shows a part of shading, or a graph image by its debug name, in place of the view's
+  light ([`view_mode.rs`](crates/gg-renderer/src/view_mode.rs)). The tool API's viewport, captures
+  and the editor's toolbar ask for it.
 
 ### Shaders and assets
 

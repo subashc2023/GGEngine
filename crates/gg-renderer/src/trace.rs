@@ -1,7 +1,7 @@
 //! The path tracer: a reference for the light the view shades.
 //!
-//! [`Show::PathTraced`] shows it on a device with ray queries. `shaders/trace.slang` says what it
-//! computes. This module keeps what it traces and plans its pass.
+//! [`ViewMode::PathTraced`] shows it on a device with ray queries. `shaders/trace.slang` says what
+//! it computes. This module keeps what it traces and plans its pass.
 //!
 //! - A BLAS per drawable model mesh's level 0: the raster's own triangles up close. The first frame
 //!   that traces the mesh builds it. It is kept until the mesh goes or its buffers change.
@@ -18,7 +18,7 @@
 //! The instances are gathered again in each frame that traces. That costs the CPU what the scene
 //! and the frame's draws hold. It's a reference mode, and a frame that doesn't trace costs nothing.
 //!
-//! [`Show::PathTraced`]: crate::Show::PathTraced
+//! [`ViewMode::PathTraced`]: crate::ViewMode::PathTraced
 
 use std::sync::Arc;
 

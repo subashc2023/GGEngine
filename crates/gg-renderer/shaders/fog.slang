@@ -15,9 +15,9 @@
 // `exp(-depth)`, is `light * (1 - exp(-depth))` (single scattering, no shadows). The light:
 // - ambient: the sky's diffuse light the way the eye looks, from its irradiance cube, as the sky's
 //   light from round that way would scatter; without a sky, the fog's color alone.
-// - the sun's: Henyey-Greenstein's phase function, a lobe toward the sun as sharp as `lobe`,
-//   normalized over the sphere so it scatters no more than reaches it (Henyey and Greenstein,
-//   "Diffuse Radiation in the Galaxy", 1941).
+// - the sun's: Henyey-Greenstein's phase function, a lobe toward the sun as narrow as `anisotropy`
+//   makes it, normalized over the sphere so it scatters no more than reaches it (Henyey and
+//   Greenstein, "Diffuse Radiation in the Galaxy", 1941).
 //
 // What's let through is `least` or more, the opacity's cap.
 
@@ -73,7 +73,7 @@ float4 fog_along(Frame frame, float3 origin, float3 way, float distance, bool en
         SamplerState clamp_ = samplers[LINEAR_CLAMP];
         light *= cubes[frame.irradiance].SampleLevel(clamp_, way, 0.0).rgb;
     }
-    float g = fog.lobe;
+    float g = fog.anisotropy;
     float spread = 1.0 + g * g - 2.0 * g * dot(way, fog.to_sun);
     light += fog.sun * (PER_STERADIAN * (1.0 - g * g) / (spread * sqrt(spread)));
     return float4(light * (1.0 - through), through);

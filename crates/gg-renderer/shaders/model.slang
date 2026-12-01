@@ -185,7 +185,8 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // specular colors decode from sRGB as sampled; other maps, and glossiness in alpha, read as
     // stored.
     float4 color =
-        sampled(material, 0, input.uv) * material.color * input.color * tint_of(input.instance);
+        sampled(material, 0, input.uv) * material.base_color * input.color
+        * tint_of(input.instance);
     float4 surface = sampled(material, 1, input.uv);
     float2 mapped = sampled(material, 2, input.uv).xy * 2.0 - 1.0;
     float occlusion = 1.0 + material.occlusion_strength * (sampled(material, 3, input.uv).r - 1.0);
@@ -238,7 +239,7 @@ void shadow_main(Varyings input) {
     // the device.
     Frame frame = loadAligned<8>(push.frame);
     Material material = frame.materials[push.params[input.instance].material];
-    float alpha = sampled(material, 0, input.uv).a * material.color.a * input.color.a
+    float alpha = sampled(material, 0, input.uv).a * material.base_color.a * input.color.a
         * tint_of(input.instance).a;
     if (alpha < material.cutoff) {
         discard;
@@ -258,16 +259,16 @@ float4 normal_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
     // Sampled before the discard, as `fragment_main` says why.
     float2 mapped = sampled(material, 2, input.uv).xy * 2.0 - 1.0;
 #if defined(MASKED)
-    float alpha = sampled(material, 0, input.uv).a * material.color.a * input.color.a
+    float alpha = sampled(material, 0, input.uv).a * material.base_color.a * input.color.a
         * tint_of(input.instance).a;
     if (alpha < material.cutoff) {
         discard;
     }
 #endif
     bool shows_front = front != (input.side.x < 0.0);
-    float3 surface_normal;
+    float3 vertex_normal;
     return float4(shading_normal(material, input.normal, input.tangent, shows_front, mapped,
-                                 surface_normal), 1.0);
+                                 vertex_normal), 1.0);
 }
 #endif
 
@@ -362,7 +363,7 @@ Seen seen(Visible input, uint triangle) {
     // Loaded whole, as `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
     Material material = frame.materials[push.params[input.instance].material];
-    float alpha = sampled(material, 0, input.uv).a * material.color.a * input.alpha
+    float alpha = sampled(material, 0, input.uv).a * material.base_color.a * input.alpha
         * tint_of(input.instance).a;
     if (alpha < material.cutoff) {
         discard;

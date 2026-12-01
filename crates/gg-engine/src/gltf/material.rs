@@ -17,7 +17,7 @@ use crate::image;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Material {
     /// The base color factor, or the diffuse factor, linear RGBA.
-    pub(crate) color: [f32; 4],
+    pub(crate) base_color: [f32; 4],
     /// How metallic and rough it is, or its specular color and how glossy.
     pub(crate) workflow: Workflow,
     /// The normal map's scale of X and Y.
@@ -41,7 +41,7 @@ impl Default for Material {
     /// opaque, single-sided.
     fn default() -> Self {
         Self {
-            color: [1.0; 4],
+            base_color: [1.0; 4],
             workflow: Workflow::default(),
             normal_scale: 1.0,
             occlusion_strength: 1.0,
@@ -72,19 +72,20 @@ impl Material {
             AlphaMode::Opaque | AlphaMode::Blend => 0.0,
         };
         let numbers = [self.normal_scale, self.occlusion_strength, cutoff].into_iter();
-        workflow && (numbers.chain(self.color).chain(self.emissive)).all(f32::is_finite)
+        workflow && (numbers.chain(self.base_color).chain(self.emissive)).all(f32::is_finite)
     }
 
     pub(crate) fn texture(&self, slot: Slot) -> Option<Sampling> {
         self.textures[slot as usize]
     }
 
-    /// Like [`Slot::map`], except a specular-glossiness surface texture holds colors.
+    /// Like [`Slot::map`], except a specular-glossiness material's metallic-roughness texture holds
+    /// colors.
     ///
     /// Per KHR_materials_pbrSpecularGlossiness, the specular colors are sRGB-encoded.
     pub(crate) fn map(&self, slot: Slot) -> Option<Map> {
         match (slot, self.workflow) {
-            (Slot::Surface, Workflow::SpecularGlossiness { .. }) => None,
+            (Slot::MetallicRoughness, Workflow::SpecularGlossiness { .. }) => None,
             _ => slot.map(),
         }
     }
@@ -104,9 +105,9 @@ pub(crate) struct Sampling {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
     /// Base color, or diffuse.
-    Color,
+    BaseColor,
     /// Metallic-roughness, or specular-glossiness.
-    Surface,
+    MetallicRoughness,
     Normal,
     Occlusion,
     Emissive,
@@ -114,8 +115,8 @@ pub(crate) enum Slot {
 
 impl Slot {
     pub(crate) const ALL: [Self; 5] = [
-        Self::Color,
-        Self::Surface,
+        Self::BaseColor,
+        Self::MetallicRoughness,
         Self::Normal,
         Self::Occlusion,
         Self::Emissive,
@@ -125,8 +126,8 @@ impl Slot {
     /// (`None`) or a map of data.
     pub(crate) fn map(self) -> Option<Map> {
         match self {
-            Self::Color | Self::Emissive => None,
-            Self::Surface | Self::Occlusion => Some(Map::Surface),
+            Self::BaseColor | Self::Emissive => None,
+            Self::MetallicRoughness | Self::Occlusion => Some(Map::MetallicRoughness),
             Self::Normal => Some(Map::Normal),
         }
     }
@@ -136,7 +137,7 @@ impl Slot {
 pub(crate) fn holds(map: Option<Map>) -> &'static str {
     match map {
         None => "colors",
-        Some(Map::Surface) => "values",
+        Some(Map::MetallicRoughness) => "values",
         Some(Map::Normal) => "a normal map",
     }
 }
@@ -180,7 +181,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             .and_then(|strength| strength.emissive_strength)
             .unwrap_or(1.0);
         let emissive = material.emissive_factor.unwrap_or([0.0; 3]);
-        let (color, workflow, color_texture, surface_texture) =
+        let (base_color, workflow, base_color_texture, metallic_roughness_texture) =
             match &extensions.specular_glossiness {
                 Some(glossy) => (
                     glossy.diffuse_factor.unwrap_or([1.0; 4]),
@@ -208,7 +209,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 ),
             };
         let mut read = Material {
-            color,
+            base_color,
             workflow,
             normal_scale: (material.normal_texture.as_ref())
                 .and_then(|normal| normal.scale)
@@ -227,8 +228,8 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             return Err(model.bad(format!("material {index} has a number that isn't finite")));
         }
         let infos = [
-            (Slot::Color, color_texture),
-            (Slot::Surface, surface_texture),
+            (Slot::BaseColor, base_color_texture),
+            (Slot::MetallicRoughness, metallic_roughness_texture),
             (
                 Slot::Normal,
                 (

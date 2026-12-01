@@ -235,7 +235,7 @@ fn encode_mesh(bytes: &mut Vec<u8>, mesh: &ModelMesh) {
 }
 
 fn encode_material(bytes: &mut Vec<u8>, material: &Material) {
-    floats(bytes, &material.color);
+    floats(bytes, &material.base_color);
     match material.workflow {
         Workflow::MetallicRoughness {
             metallic,
@@ -654,7 +654,7 @@ impl<'a> Reader<'a> {
     fn primitive(&mut self) -> Result<Primitive, String> {
         let name = self.string()?;
         let mesh = self.mesh()?;
-        let color = self.floats()?;
+        let base_color = self.floats()?;
         let [workflow]: [u8; 1] = self.take(1)?.try_into().expect("a byte");
         let workflow = match workflow {
             0 => {
@@ -707,7 +707,7 @@ impl<'a> Reader<'a> {
             _ => return Err(format!("has a material of alpha mode {alpha}")),
         };
         let material = Material {
-            color,
+            base_color,
             workflow,
             normal_scale,
             occlusion_strength,

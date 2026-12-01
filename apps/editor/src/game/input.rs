@@ -9,7 +9,7 @@ use gg_engine::{Event, Key, MouseButton, Scroll, Viewport};
 use crate::handles::Reading;
 use crate::shortcuts::{Does, INSPECTOR_KEYS, SHORTCUTS, Shortcut};
 
-use super::{Game, Grab, Probing, along, picked};
+use super::{Game, Grab, PixelReading, along, picked};
 
 impl Game {
     /// Does what `event`, an event the view got, does.
@@ -63,7 +63,7 @@ impl Game {
             self.view.asked = self.ask_pick(at, origin, self.view.link.picked());
             self.view.toggles = toggles;
         }
-        // Escape closes the Probe tool's numbers. A new probe shows its own instead.
+        // Escape closes the Pixel tool's numbers. A new reading shows its own instead.
         let escape = matches!(
             *event,
             Event::Key {
@@ -73,15 +73,15 @@ impl Game {
             }
         );
         if escape {
-            self.probing = None;
+            self.pixel_reading = None;
         }
-        if let Some(at) = self.view.probing.take()
+        if let Some(at) = self.view.pixel_reading.take()
             && let Some(talker) = &self.talker
         {
             let ticket = self.tickets;
             self.tickets += 1;
-            talker.probe(ticket, in_view(at, origin));
-            self.probing = Some(Probing {
+            talker.read_pixel(ticket, in_view(at, origin));
+            self.pixel_reading = Some(PixelReading {
                 ticket,
                 at,
                 answer: None,

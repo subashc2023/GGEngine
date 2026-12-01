@@ -146,7 +146,7 @@ impl Loader {
         self.load_paired(textures, name, path, image, texels.into(), None)
     }
 
-    /// Like [`load`](Self::load), with `normals` for a surface map.
+    /// Like [`load`](Self::load), with `normals` for a metallic-roughness map.
     ///
     /// `normals` is the material's normal map, read as far as its header, and its normal scale.
     /// On a thread, the levels' roughness widens by the normals' spread ([`widen_by_normals`]).
@@ -457,10 +457,10 @@ mod tests {
         }
     }
 
-    /// A surface map's levels, made on a thread, widen by its normal map's spread: roughness 0.2
-    /// under normals tilted ±30° in a checker becomes 0.71 a level down.
+    /// A metallic-roughness map's levels, made on a thread, widen by its normal map's spread:
+    /// roughness 0.2 under normals tilted ±30° in a checker becomes 0.71 a level down.
     #[test]
-    fn a_surface_maps_levels_widen_by_its_normal_maps_spread() {
+    fn a_metallic_roughness_maps_levels_widen_by_its_normal_maps_spread() {
         let rgba8 = |pixels: Vec<[u8; 4]>| Image {
             size: [2, 2],
             pixels: pixels.concat(),
@@ -475,7 +475,7 @@ mod tests {
                 name: "rough".to_owned(),
                 path: PathBuf::from("assets/m.gltf"),
                 image: surface.clone(),
-                levels: Some(Texels::Map(gg_renderer::Map::Surface)),
+                levels: Some(Texels::Map(gg_renderer::Map::MetallicRoughness)),
                 normals,
             };
             let pixels = decode(job).pixels.expect("pixels");

@@ -333,7 +333,7 @@ fn move_character(
     let collider = &colliders[character.collider];
     let shape = collider.shared_shape().clone();
     let on_body = collider.position_wrt_parent().copied();
-    // Uses its body's pose, which a move this tick changed, not where the last step left the
+    // Uses its body's position, which a move this tick changed, not where the last step left the
     // collider.
     let at = *body.position() * on_body.unwrap_or(Pose::IDENTITY);
     let mass = collider.mass();
@@ -381,7 +381,7 @@ fn move_character(
         ..moving
     };
     let mut total = moved.translation;
-    // Carries it as the body it stands on goes this step, from the body's pose to the one its
+    // Carries it as the body it stands on goes this step, from the body's position to the one its
     // velocities reach, like rapier moves the body. Its middle goes where that takes the body's
     // point under it. So a turning body carries it round at the same distance from its axis, and
     // turns its facing about up as far as the body turns.
@@ -824,7 +824,7 @@ pub(super) mod tests {
             .expect("alive")
             .filter = !2;
         step(&mut world, 4);
-        let ray = crate::Cast::new(DVec3::new(-4.9, 1.5, 0.0), Vec3::X).excluding(walker);
+        let ray = crate::Ray::new(DVec3::new(-4.9, 1.5, 0.0), Vec3::X).excluding(walker);
         assert_eq!(world.cast_ray(ray).map(|hit| hit.entity), Some(apart));
         set_velocity(&mut world, walker, Vec3::new(3.0, 0.0, 0.0));
         let mut found = Vec::new();

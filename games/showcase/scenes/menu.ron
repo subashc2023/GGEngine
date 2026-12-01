@@ -16,14 +16,14 @@
         "5cd3b2c513ca9fb5": (
             Environment: (
                 exposure: 15.0,
-                adaptation: None,
+                auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: ClearColor,
                 sky_luminance: 30000.0,
                 sky_rotation: 0.0,
                 bloom: 0.0,
-                grade: (
+                color_grading: (
                     temperature: 0.0,
                     tint: 0.0,
                     contrast: 1.0,

@@ -1,7 +1,7 @@
 //! The overlays' state, kept file and flag, the tool API's checks, and the layer's key, clicks and
 //! Inspector.
 
-use gg_api::{OverlayGroup, Overlays, Pass, Shown};
+use gg_api::{OverlayGroup, Overlays, Pass, ViewMode};
 use gg_renderer::Channel;
 
 use super::DebugOverlays;
@@ -56,7 +56,7 @@ fn the_api_sets_overlays_and_lists_the_engines_only_with_the_layer() {
     let mut state = State::default();
     let asked = Overlays {
         on: vec!["fps".into(), "bounds".into(), "Later".into()],
-        channel: Some(Some(Shown::Normal)),
+        view_mode: Some(Some(ViewMode::Normal)),
         skip: Some(vec![Pass::Fog, Pass::AmbientOcclusion]),
         bar: Some(true),
         ..Overlays::default()
@@ -66,7 +66,7 @@ fn the_api_sets_overlays_and_lists_the_engines_only_with_the_layer() {
     let report = state.report();
     assert!(report.overlays.is_empty(), "no layer, no engine overlays");
     assert_eq!(report.waiting, ["Later"]);
-    assert_eq!(report.channel, Some(Shown::Normal));
+    assert_eq!(report.view_mode, Some(ViewMode::Normal));
     assert_eq!(report.skip, [Pass::AmbientOcclusion, Pass::Fog]);
     assert!(report.bar);
     state.engine = true;
@@ -84,15 +84,15 @@ fn the_api_sets_overlays_and_lists_the_engines_only_with_the_layer() {
     state.apply(&only);
     assert_eq!(on(&state), ["Names"]);
     assert!(state.report().waiting.is_empty());
-    assert_eq!(state.channel, Some(Channel::Normal));
+    assert_eq!(state.view_mode, Some(Channel::Normal));
     // `null` gives the light back, `[]` every pass.
     let back = Overlays {
-        channel: Some(None),
+        view_mode: Some(None),
         skip: Some(Vec::new()),
         ..Overlays::default()
     };
     state.apply(&back);
-    assert_eq!(state.channel, None);
+    assert_eq!(state.view_mode, None);
     assert!(state.skip.is_empty());
 }
 
@@ -109,12 +109,12 @@ fn the_api_refuses_a_name_both_on_and_off_an_empty_name_and_more_than_shading() 
         ..Overlays::default()
     };
     assert!(check(&empty).is_some());
-    for shown in [Shown::Image("view depth".into()), Shown::PathTraced] {
-        let channel = Overlays {
-            channel: Some(Some(shown)),
+    for view_mode in [ViewMode::Image("view depth".into()), ViewMode::PathTraced] {
+        let asked = Overlays {
+            view_mode: Some(Some(view_mode)),
             ..Overlays::default()
         };
-        assert!(check(&channel).is_some_and(|why| why.contains("`show`")));
+        assert!(check(&asked).is_some_and(|why| why.contains("`view_mode`")));
     }
 }
 
@@ -132,7 +132,7 @@ fn whats_on_is_kept_for_the_next_run_unless_the_flag_names_others() {
     cx.dev.overlays.engine = true;
     cx.dev.overlays.set(Overlay::Fps, true);
     cx.dev.overlays.turn("Enemy aim", true);
-    cx.dev.overlays.set_channel(Some(Channel::Roughness));
+    cx.dev.overlays.set_view_mode(Some(Channel::Roughness));
     cx.dev.overlays.set_skipped(Pass::Bloom, true);
     state::keep(&mut cx);
     // The next run starts with them.
@@ -141,24 +141,24 @@ fn whats_on_is_kept_for_the_next_run_unless_the_flag_names_others() {
     let kept = &mut next.dev.overlays;
     assert!(kept.on(Overlay::Fps));
     assert!(kept.asked("enemy aim"));
-    assert_eq!(kept.channel, Some(Channel::Roughness));
+    assert_eq!(kept.view_mode, Some(Channel::Roughness));
     assert_eq!(kept.skip, [Pass::Bloom]);
     // The flag's overlays take their place, and are kept only once changed.
     let mut flagged = context();
     state::start(&mut flagged, Some(&["colliders".to_owned()]));
     let given = &flagged.dev.overlays;
     assert!(given.on(Overlay::Colliders) && !given.on(Overlay::Fps));
-    assert_eq!(given.channel, None);
+    assert_eq!(given.view_mode, None);
     state::keep(&mut flagged);
     let mut after = context();
     state::start(&mut after, None);
     assert!(after.dev.overlays.on(Overlay::Fps));
-    // `none` turns none on, and leaves the kept channel and passes out.
+    // `none` turns none on, and leaves the kept view mode and passes out.
     let mut none = context();
     state::start(&mut none, Some(&["none".to_owned()]));
     let none = &none.dev.overlays;
     assert!(!Overlay::ALL.into_iter().any(|overlay| none.on(overlay)));
-    assert_eq!((none.channel, none.skip.as_slice()), (None, &[][..]));
+    assert_eq!((none.view_mode, none.skip.as_slice()), (None, &[][..]));
 }
 
 #[test]

@@ -5,14 +5,14 @@
 //! State lives in components and steps by [`Tick::DT`](crate::Tick::DT) at each tick a layer runs
 //! [`step_animation`], so snapshots, replays and peers see it alike.
 
-mod animator;
 mod flipbook;
+mod player;
 mod skeleton;
 mod states;
 mod tween;
 
-pub use animator::{Animator, Play};
 pub use flipbook::Flipbook;
+pub use player::{AnimationPlayer, Play};
 pub(crate) use skeleton::{Channel, Clip, Influences, Interpolation, Path, Skin, place};
 pub use states::{
     AnimationParam, AnimationState, AnimationStates, BlendPoint, ParamCondition, ParamTest,
@@ -44,8 +44,8 @@ pub(crate) struct Stepped;
 ///
 /// Run it after what starts tweens, plays clips and sets state machines' parameters, such as
 /// scripts. Run it before physics, because physics takes in bodies where animation put them. It
-/// steps [`Flipbook`]s, then [`Tweens`], then [`AnimationStates`] (which set their animators'
-/// plays), then [`Animator`]s.
+/// steps [`Flipbook`]s, then [`Tweens`], then [`AnimationStates`] (which set their animation
+/// players' plays), then [`AnimationPlayer`]s.
 pub fn step_animation(world: &mut World) {
     let _zone = gg_core::zone!();
     if world.resource::<Stepped>().is_none() {
@@ -54,7 +54,7 @@ pub fn step_animation(world: &mut World) {
     flipbook::step(world);
     tween::step(world);
     states::step(world);
-    animator::step(world);
+    player::step(world);
 }
 
 #[cfg(test)]
@@ -98,10 +98,10 @@ mod tests {
                 };
                 let entity = world.spawn((Transform::IDENTITY, Sprite::default(), flipbook));
                 let to = Vec3::new(1.0, 2.0, 3.0);
-                let seconds = 0.7 + 0.3 * i as f32;
+                let duration = 0.7 + 0.3 * i as f32;
                 let turned = Quat::from_rotation_y(2.0);
                 let tweens = [
-                    Tween::new("Transform", "translation", Vec3::ZERO, to, seconds),
+                    Tween::new("Transform", "translation", Vec3::ZERO, to, duration),
                     Tween::new("Transform", "rotation", Quat::IDENTITY, turned, 1.3),
                     Tween::new("Sprite", "color.w", 0.9, 0.2, 0.45),
                 ];

@@ -202,7 +202,7 @@ impl Peer {
 
     fn alone(seed: u64, game: Game, relay: &str) -> Self {
         let mut stack = Stack::default();
-        let predicting = game.rollback;
+        let rollback = game.rollback;
         stack.push_layer(game);
         let mut cx = Context::seeded(seed);
         cx.own = crate::layer::OwnSessions {
@@ -211,7 +211,7 @@ impl Peer {
             layers: stack.names().to_vec(),
             relay: Some(relay.to_owned()),
             link: None,
-            predicting,
+            rollback,
             recorded: false,
         };
         stack.attach(&mut cx).expect("loaded");
@@ -1342,9 +1342,9 @@ fn walk(peer: &mut Peer, walk: crate::cells::tests::Walk) {
 
 /// Lockstep peers (rolling back if `rollback`) stream cells in step.
 ///
-/// They bring in and take out the same cells as each moves the viewer or an entity in turn. Cell 1
-/// comes back from what it keeps. Worlds hash alike once both have run each tick on both peers'
-/// inputs. That holds though rolling back reruns ticks across entries and exits.
+/// They bring in and take out the same cells as each moves the streaming source or an entity in
+/// turn. Cell 1 comes back from what it keeps. Worlds hash alike once both have run each tick on
+/// both peers' inputs. That holds though rolling back reruns ticks across entries and exits.
 fn peers_stream_cells_in_step(rollback: bool) {
     use crate::cells::tests::{Walk, id_of, project, xs};
     use crate::dirs::tests::Scratch;
@@ -1370,10 +1370,10 @@ fn peers_stream_cells_in_step(rollback: bool) {
     );
     join(&mut host, &mut joiner);
     for (by_joiner, step, cells) in [
-        (true, Walk::Viewer(25.0), vec![0, 1, 2, 3]),
+        (true, Walk::StreamingSource(25.0), vec![0, 1, 2, 3]),
         (false, Walk::Crate(12.0), vec![0, 1, 2, 3]),
-        (true, Walk::Viewer(100.0), vec![]),
-        (false, Walk::Viewer(5.0), vec![0, 1]),
+        (true, Walk::StreamingSource(100.0), vec![]),
+        (false, Walk::StreamingSource(5.0), vec![0, 1]),
     ] {
         walk(if by_joiner { &mut joiner } else { &mut host }, step);
         for _ in 0..20 {
@@ -1454,7 +1454,7 @@ fn a_joiner_whose_cell_file_differs_names_it_and_leaves() {
         false,
     );
     join(&mut host, &mut joiner);
-    walk(&mut joiner, Walk::Viewer(25.0));
+    walk(&mut joiner, Walk::StreamingSource(25.0));
     let started = Instant::now();
     let mut seen: Vec<String> = Vec::new();
     while !seen.iter().any(|code| code == "net.cell_file") {
@@ -1486,7 +1486,11 @@ fn a_joiner_takes_what_its_host_s_cells_keep() {
         1,
         false,
     );
-    for step in [Walk::Viewer(25.0), Walk::Crate(12.0), Walk::Viewer(100.0)] {
+    for step in [
+        Walk::StreamingSource(25.0),
+        Walk::Crate(12.0),
+        Walk::StreamingSource(100.0),
+    ] {
         walk(&mut host, step);
         // Past the tick its commands go out for, `DELAY` on, like a lone peer's do.
         for _ in 0..=DELAY {
@@ -1508,7 +1512,7 @@ fn a_joiner_takes_what_its_host_s_cells_keep() {
     );
     join(&mut host, &mut joiner);
     assert_eq!(kept(&joiner), Some(held), "the host's");
-    walk(&mut joiner, Walk::Viewer(5.0));
+    walk(&mut joiner, Walk::StreamingSource(5.0));
     for _ in 0..20 {
         host.turn();
         joiner.turn();
@@ -2079,7 +2083,7 @@ fn runs_alone_host_and_join_by_the_code_in_lockstep() {
 }
 
 #[test]
-fn runs_alone_host_and_join_by_the_code_predicting() {
+fn runs_alone_host_and_join_by_the_code_with_rollback() {
     let _real_time = crate::testing::real_time();
     runs_alone_host_and_join_by_the_code(true);
 }

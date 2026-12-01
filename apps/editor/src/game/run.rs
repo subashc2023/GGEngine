@@ -7,13 +7,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use gg_api::probe::Probe;
-use gg_api::{Client, Failure, ImageList, LogEvents, Looked, Session, Status};
+use gg_api::pixel::Pixel;
+use gg_api::{Client, Failure, ImageList, LogEvents, Session, Status, ViewportState};
 use gg_engine::EntityId;
 use serde_json::{Value, json};
 
 use crate::hub::{self};
-use crate::look::Part;
+use crate::viewport::Part;
 
 use super::{Action, CLIENT, Closing, Game, Level};
 
@@ -207,9 +207,9 @@ impl Game {
     /// Lets go of the connection to the game, which has gone.
     ///
     /// It also lets go of what the next game to serve answers anew: the input the game didn't get,
-    /// the picks it didn't answer (a drop's among them), its look, how it ran, and the Inspector's
-    /// world. The File menu's request goes unanswered, with what was to follow it and a prompt for
-    /// New or Open. A close being checked or prompted for goes by the last status. See
+    /// the picks it didn't answer (a drop's among them), its viewport, how it ran, and the
+    /// Inspector's world. The File menu's request goes unanswered, with what was to follow it and a
+    /// prompt for New or Open. A close being checked or prompted for goes by the last status. See
     /// [`close`](Self::close) for the same rule while no game serves.
     pub(super) fn disconnect(&mut self) {
         self.request = None;
@@ -231,7 +231,7 @@ impl Game {
         self.hovering = None;
         self.dropping = None;
         self.answered.clear();
-        self.looking.reset();
+        self.viewport_sync.reset();
         self.stopped = true;
         self.stopping = false;
         self.playing = 0;
@@ -272,7 +272,7 @@ impl Game {
     /// - `status`, `play`, `stop`, `pause`, `resume`, `step` and `scene` say how the game runs.
     ///   [`take_status`](Self::take_status) takes them. A `scene` then goes on as
     ///   [`scene_done`](Self::scene_done) says. A status asked after a close settles the close.
-    /// - The editor takes what it uses of `look`.
+    /// - The editor takes what it uses of `viewport`.
     /// - Errors are logged. A `scene`'s error goes as [`scene_refused`](Self::scene_refused) says.
     pub(super) fn take_answers(&mut self) {
         let Some(talker) = &self.talker else {
@@ -325,16 +325,16 @@ impl Game {
                         self.log(Level::Error, message);
                     }
                 },
-                ("look", Ok(looked)) => match serde_json::from_value::<Looked>(looked) {
-                    Ok(looked) => {
-                        let taken = self.looking.read(looked);
-                        self.take_look(taken);
+                ("viewport", Ok(state)) => match serde_json::from_value::<ViewportState>(state) {
+                    Ok(state) => {
+                        let taken = self.viewport_sync.read(state);
+                        self.take_viewport(taken);
                     }
                     Err(error) => {
-                        self.looking.failed();
+                        self.viewport_sync.failed();
                         self.log(
                             Level::Error,
-                            format!("`look`: an answer that isn't one: {error}"),
+                            format!("`viewport`: an answer that isn't one: {error}"),
                         );
                     }
                 },
@@ -344,8 +344,8 @@ impl Game {
                         self.asked = None;
                         self.refused = true;
                     }
-                    if method == "look" {
-                        self.looking.failed();
+                    if method == "viewport" {
+                        self.viewport_sync.failed();
                     }
                     // An older game doesn't know `images` and refuses it.
                     if method == "images" {
@@ -410,8 +410,8 @@ impl Game {
             if toolbar.world_camera {
                 toolbar.world_camera = false;
                 // `changes`, which runs before the answers are taken, doesn't see this turn.
-                self.looking.change(Part::Viewpoint);
-                self.looking.follow(Part::Grid);
+                self.viewport_sync.change(Part::Viewpoint);
+                self.viewport_sync.follow(Part::Grid);
             }
         }
         self.stopped = status.stopped;
@@ -518,22 +518,22 @@ fn pick(
 }
 
 /// Asks the game `session` names what shading took and made at each pixel of its view `asks`
-/// gives, in turn, like `gg probe` does.
+/// gives, in turn, like `gg pixel` does.
 ///
 /// It asks on a connection of its own, as the editor. The view is the one
-/// the look shows. It sends `send` each answer with its ticket, or why there's none. It goes on
+/// the viewport shows. It sends `send` each answer with its ticket, or why there's none. It goes on
 /// until the editor lets go (`asks`' sender dropping).
-fn probe(
+fn read_pixels(
     session: &Session,
     asks: Receiver<(u64, [f64; 2])>,
-    send: &Sender<(u64, Result<Probe, Failure>)>,
+    send: &Sender<(u64, Result<Pixel, Failure>)>,
 ) {
     let mut connected = Client::connect(session, CLIENT, CONNECT)
         .and_then(|mut client| client.set_timeout(None).map(|()| client));
     for (ticket, at) in asks {
         let answer = match &mut connected {
             Ok(client) => {
-                gg_api::probe::probe(|method, params| client.call(method, params), at, false)
+                gg_api::pixel::read(|method, params| client.call(method, params), at, false)
             }
             Err(failure) => Err(failure.clone()),
         };
@@ -550,16 +550,16 @@ fn probe(
 ///   each read's events together.
 /// - Picks go to one connection, like [`pick`]. Each pick waits for a frame to read it. Answers
 ///   come back in order with their tickets.
-/// - Probes go to one connection, like [`probe`], in the same way. Each probe waits for a frame
-///   for each capture.
+/// - Readings go to one connection, like [`read_pixels`], in the same way. Each reading waits for
+///   a frame for each capture.
 pub(super) struct Talker {
     pub(super) asks: Sender<(String, Value)>,
     pub(super) answers: Receiver<(String, Result<Value, Failure>)>,
     pub(super) logged: Receiver<Vec<Value>>,
     pub(super) picks: Sender<(u64, [f64; 2], Option<EntityId>)>,
     pub(super) picked: Receiver<(u64, Result<gg_api::Picked, Failure>)>,
-    pub(super) probes: Sender<(u64, [f64; 2])>,
-    pub(super) probed: Receiver<(u64, Result<Probe, Failure>)>,
+    pub(super) pixel_asks: Sender<(u64, [f64; 2])>,
+    pub(super) pixels_read: Receiver<(u64, Result<Pixel, Failure>)>,
 }
 
 impl Talker {
@@ -572,14 +572,14 @@ impl Talker {
         let (log, logged) = mpsc::channel();
         let (picks, picking) = mpsc::channel();
         let (found, picked) = mpsc::channel();
-        let (probes, probing) = mpsc::channel();
-        let (read, probed) = mpsc::channel();
+        let (pixel_asks, pixel_reading) = mpsc::channel();
+        let (read, pixels_read) = mpsc::channel();
         let followed = session.clone();
         thread::spawn(move || follow(&followed, &log));
         let picker = session.clone();
         thread::spawn(move || pick(&picker, picking, &found));
-        let prober = session.clone();
-        thread::spawn(move || probe(&prober, probing, &read));
+        let pixel_session = session.clone();
+        thread::spawn(move || read_pixels(&pixel_session, pixel_reading, &read));
         thread::spawn(move || {
             let connected = Client::connect(&session, CLIENT, CONNECT)
                 .and_then(|mut client| client.set_timeout(None).map(|()| client));
@@ -605,8 +605,8 @@ impl Talker {
             logged,
             picks,
             picked,
-            probes,
-            probed,
+            pixel_asks,
+            pixels_read,
         }
     }
 
@@ -625,8 +625,8 @@ impl Talker {
 
     /// Asks what shading took and made at `at`, in the view's pixels from its top left.
     ///
-    /// The answer comes back in `probed` with `ticket`.
-    pub(super) fn probe(&self, ticket: u64, at: [f64; 2]) {
-        let _ = self.probes.send((ticket, at));
+    /// The answer comes back in `pixels_read` with `ticket`.
+    pub(super) fn read_pixel(&self, ticket: u64, at: [f64; 2]) {
+        let _ = self.pixel_asks.send((ticket, at));
     }
 }

@@ -6,9 +6,9 @@
 //! that is their tick or later, once the earlier ticks' inputs have applied.
 //!
 //! After every [`STATES`]th tick, the server sends each client its state, with its hash. The state
-//! is the text of what the client sees: the world except the cells near none of its viewers
-//! (`World::seen_by`). The text holds what changed since the latest state the client says it has,
-//! and names the rest as kept. The text is compressed against that state's text
+//! is the text of what the client sees: the world except the cells near none of its streaming
+//! sources (`World::seen_by`). The text holds what changed since the latest state the client says
+//! it has, and names the rest as kept. The text is compressed against that state's text
 //! ([`states`](super::states)). A thread of the server's writes it from a copy of the world taken
 //! as the tick ends.
 //!
@@ -1240,18 +1240,18 @@ mod tests {
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
     }
 
-    /// A [`Players`] command: moves player `player`'s viewer to x `x`.
+    /// A [`Players`] command: moves player `player`'s streaming source to x `x`.
     #[derive(Clone, Copy, Debug, Reflect)]
     struct Move {
         player: u8,
         x: f32,
     }
 
-    /// The cells [`project`](crate::cells::tests::project) makes, 10 units on a side, with a viewer
-    /// for each of players 0 and 1.
+    /// The cells [`project`](crate::cells::tests::project) makes, 10 units on a side, with a
+    /// streaming source for each of players 0 and 1.
     ///
-    /// The viewers have radius 10, start at x 5 and 35, and are moved by commands. With each move,
-    /// cell 0's entity, if it's in, moves a unit up, so cell 0 keeps it as it goes out.
+    /// The streaming sources have radius 10, start at x 5 and 35, and are moved by commands. With
+    /// each move, cell 0's entity, if it's in, moves a unit up, so cell 0 keeps it as it goes out.
     #[derive(Default)]
     struct Players(Vec<Move>);
 
@@ -1267,19 +1267,19 @@ mod tests {
                     translation: (gg_core::math::Vec3::new(x, 0.0, 0.0)).as_dvec3(),
                     ..crate::Transform::IDENTITY
                 };
-                let viewer = crate::Viewer { radius: 10.0 };
-                world.spawn((at, viewer, crate::Owner { player }));
+                let source = crate::StreamingSource { radius: 10.0 };
+                world.spawn((at, source, crate::Owner { player }));
             }
         }
 
         fn tick(&mut self, world: &mut World, _: crate::Tick) {
             for Move { player, x } in self.0.drain(..) {
                 let mut owned = world.query::<(crate::Entity, &crate::Owner)>();
-                let viewer = owned.find(|(_, owner)| owner.player == player);
-                let Some(viewer) = viewer.map(|(viewer, _)| viewer) else {
+                let source = owned.find(|(_, owner)| owner.player == player);
+                let Some(source) = source.map(|(source, _)| source) else {
                     continue;
                 };
-                let at = world.get_mut::<crate::Transform>(viewer).expect("placed");
+                let at = world.get_mut::<crate::Transform>(source).expect("placed");
                 at.translation.x = f64::from(x);
                 if let Some(zero) = world.entity(crate::cells::tests::id_of(0)) {
                     let at = world.get_mut::<crate::Transform>(zero).expect("placed");
@@ -1293,12 +1293,12 @@ mod tests {
         }
     }
 
-    /// A server brings cells in and out around its clients' viewers and sends each client only what
-    /// it sees.
+    /// A server brings cells in and out around its clients' streaming sources and sends each client
+    /// only what it sees.
     ///
     /// Each client also gets its cells' state. What the cells that are out keep stays on the
     /// server. Each client hashes like the server's view for it, though its own ticks bring no cell
-    /// in. A client joining late has no cell's entities or file while it has no viewer.
+    /// in. A client joining late has no cell's entities or file while it has no streaming source.
     #[test]
     fn a_server_s_clients_get_their_own_cells() {
         use crate::cells::CellState;
@@ -1343,8 +1343,9 @@ mod tests {
             })
         };
         // Each step holds its move, the server's cells in, and the cells players 0 and 1 see.
-        // Player 1's viewer, at x 35, keeps cell 1 in on the server (within its radius and half a
-        // cell) but doesn't see it. Player 0's viewer, at x 24, still sees cell 0.
+        // Player 1's streaming source, at x 35, keeps cell 1 in on the server (within its radius
+        // and half a cell) but doesn't see it. Player 0's streaming source, at x 24, still sees
+        // cell 0.
         type Step = (Option<Move>, &'static [i32], [&'static [i32]; 2]);
         let walk: [Step; 4] = [
             (None, &[0, 1, 2, 3], [&[0, 1], &[2, 3]]),
@@ -1392,7 +1393,7 @@ mod tests {
         let state = server.cx.world().resource::<CellState>().expect("streamed");
         assert_eq!(state.kept.len(), 1, "cell 0's, kept on the server");
 
-        // A third client, without a viewer.
+        // A third client, without a streaming source.
         clients.push(node(4));
         until(&mut server, &mut clients, |_, clients| clients[2].joined());
         let late = &clients[2];
@@ -1633,7 +1634,7 @@ mod tests {
             }
             let emitter = ParticleEmitter {
                 rate: 0.0,
-                burst: 8,
+                burst_size: 8,
                 ..ParticleEmitter::default()
             };
             world.spawn((Transform::IDENTITY, emitter));
@@ -1656,7 +1657,7 @@ mod tests {
             }
             if tick.number.is_multiple_of(30) {
                 for emitter in world.query_mut::<&mut ParticleEmitter>() {
-                    emitter.bursts += 1;
+                    emitter.burst_count += 1;
                 }
             }
             step_navigation(world);
@@ -1794,7 +1795,7 @@ mod tests {
         );
         assert_eq!(moved, [true; 3], "each fox walked");
         let mut emitters = world.query::<&ParticleEmitter>();
-        assert_eq!(emitters.next().expect("an emitter").bursts, 8);
+        assert_eq!(emitters.next().expect("an emitter").burst_count, 8);
         stack.detach(&mut cx);
         assert!(!stack.failed());
     }

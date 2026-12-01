@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use subsecond::JumpTable;
 
-use super::view::{checked_viewpoint, look, shown};
+use super::view::{checked_view_mode, checked_viewpoint, checked_viewport};
 use super::world::Subject;
 use crate::Key;
 
@@ -34,11 +34,11 @@ pub(super) const METHODS: [&str; 40] = [
     "input",
     "press",
     "actions",
-    "look",
+    "viewport",
     "overlays",
     "pick",
     "cast",
-    "project",
+    "world_to_screen",
     "images",
     "entities",
     "entity",
@@ -84,7 +84,7 @@ pub(super) enum Call {
         /// A view pixel to answer the bytes of. Finite, not negative.
         at: Option<[f64; 2]>,
         own: bool,
-        show: Option<gg_api::Shown>,
+        view_mode: Option<gg_api::ViewMode>,
     },
     /// Consecutive frames.
     ///
@@ -95,7 +95,7 @@ pub(super) enum Call {
         count: u32,
         viewpoints: Vec<gg_api::Viewpoint>,
         rect: Option<[u32; 4]>,
-        show: Option<gg_api::Shown>,
+        view_mode: Option<gg_api::ViewMode>,
     },
     /// The shared memory to publish the view to. `None` stops.
     View(Option<String>),
@@ -114,8 +114,8 @@ pub(super) enum Call {
         ui: Option<String>,
         ticks: Option<u64>,
     },
-    /// The look's parts to set, checked, with the viewpoint's rotation normalized.
-    Look(gg_api::Look),
+    /// The viewport's parts to set, checked, with the viewpoint's rotation normalized.
+    Viewport(gg_api::ViewportSettings),
     /// The debug overlays to turn on and off, and the Render menu's choices, checked.
     Overlays(gg_api::Overlays),
     /// The view pixel to pick at, and optionally the entity whose model to pick within.
@@ -124,7 +124,7 @@ pub(super) enum Call {
     /// cast skips.
     Cast(Option<[f64; 2]>, Option<Subject>),
     /// An entity, or a finite world point, to find in the view.
-    Project(Projecting),
+    WorldToScreen(Projecting),
     Images,
     Entities {
         with: Option<String>,
@@ -175,7 +175,7 @@ pub(super) enum Call {
     Quit,
 }
 
-/// What `project` finds in the view.
+/// What `world_to_screen` finds in the view.
 #[derive(Debug, PartialEq)]
 pub(super) enum Projecting {
     Entity(Subject),
@@ -314,11 +314,11 @@ pub(super) fn held_name(release: &InputEvent) -> String {
 ///
 /// - `api.unknown_method`.
 /// - `api.bad_params`: parameters the method doesn't take.
-/// - `api.bad_params`: an invalid `look` ([`look`]).
+/// - `api.bad_params`: an invalid `viewport` ([`checked_viewport`]).
 /// - `api.bad_params`: an `input` with an unknown key, a stick past 1 or a trigger outside 0 to 1,
 ///   a `hold` or wait of 0, or the two past [`MOST_STEPS`] ticks together.
 /// - `api.bad_params`: a `press` of 0 or past [`MOST_STEPS`] ticks.
-/// - `api.bad_params`: a `project` of neither or both of an entity and a finite point.
+/// - `api.bad_params`: a `world_to_screen` of neither or both of an entity and a finite point.
 /// - `api.bad_params`: an `entities` field without a type.
 /// - `api.bad_params`: a `scene` path missing, unwanted or not `.ron`, or `discard` given to
 ///   `save`.
@@ -474,7 +474,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 path,
                 at,
                 own,
-                show,
+                view_mode,
             } = take(method, params)?;
             if path.as_deref().is_some_and(|path| !path.is_absolute()) {
                 let what = "takes an absolute path, since the game's working directory may not be \
@@ -485,14 +485,14 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 let what = "takes an `at` of finite numbers that aren't negative";
                 return Err(bad_params(method, what));
             }
-            if let Some(show) = &show {
-                shown(method, show)?;
+            if let Some(view_mode) = &view_mode {
+                checked_view_mode(method, view_mode)?;
             }
             Call::Capture {
                 path,
                 at,
                 own,
-                show,
+                view_mode,
             }
         }
         "frames" => {
@@ -501,7 +501,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 count,
                 mut viewpoints,
                 rect,
-                show,
+                view_mode,
             } = take(method, params)?;
             if !dir.is_absolute() {
                 let what = "takes an absolute `dir`, since the game's working directory may not be \
@@ -531,18 +531,18 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             {
                 return Err(bad_params(method, "takes a `rect` with an area"));
             }
-            if let Some(show) = &show {
-                shown(method, show)?;
+            if let Some(view_mode) = &view_mode {
+                checked_view_mode(method, view_mode)?;
             }
             Call::Frames {
                 dir,
                 count,
                 viewpoints,
                 rect,
-                show,
+                view_mode,
             }
         }
-        "look" => Call::Look(look(method, take(method, params)?)?),
+        "viewport" => Call::Viewport(checked_viewport(method, take(method, params)?)?),
         "overlays" => {
             let asked: gg_api::Overlays = take(method, params)?;
             if let Some(problem) = crate::debug_overlays::state::check(&asked) {
@@ -558,15 +558,17 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             let gg_api::Cast { at, exclude } = take(method, params)?;
             Call::Cast(at, exclude.as_deref().map(Subject::of))
         }
-        "project" => match take(method, params)? {
-            gg_api::ProjectPoint {
+        "world_to_screen" => match take(method, params)? {
+            gg_api::WorldToScreen {
                 entity: Some(entity),
                 point: None,
-            } => Call::Project(Projecting::Entity(Subject::of(&entity))),
-            gg_api::ProjectPoint {
+            } => Call::WorldToScreen(Projecting::Entity(Subject::of(&entity))),
+            gg_api::WorldToScreen {
                 entity: None,
                 point: Some(point),
-            } if point.iter().all(|x| x.is_finite()) => Call::Project(Projecting::Point(point)),
+            } if point.iter().all(|x| x.is_finite()) => {
+                Call::WorldToScreen(Projecting::Point(point))
+            }
             _ => {
                 let what = "takes an `entity`, or a finite `point`, `[x, y, z]`, one of them";
                 return Err(bad_params(method, what));

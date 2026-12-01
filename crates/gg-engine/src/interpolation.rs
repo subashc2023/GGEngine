@@ -80,7 +80,7 @@ pub(crate) struct Past {
     /// `None` while there's nothing to draw on from: before the first tick, and after a world was
     /// restored or replaced in a tick.
     found: Option<(u64, u64)>,
-    /// Poses rows draw as instead, by table and row, sorted: see [`instead`](Self::instead).
+    /// Transforms rows draw as instead, by table and row, sorted: see [`instead`](Self::instead).
     instead: Vec<(u32, u32, Transform)>,
 }
 
@@ -247,23 +247,24 @@ impl Past {
         *found = Some(world.version());
     }
 
-    /// Has frames of `world` as it is draw each entity of `poses` (by ID) as its pose says.
+    /// Has frames of `world` as it is draw each entity of `transforms` (by ID) as its transform
+    /// says.
     ///
-    /// The poses hold until others are given. A client draws other players' entities this way,
+    /// The transforms hold until others are given. A client draws other players' entities this way,
     /// where the server's states had them.
-    pub(crate) fn instead(&mut self, world: &World, poses: &[(EntityId, Transform)]) {
+    pub(crate) fn instead(&mut self, world: &World, transforms: &[(EntityId, Transform)]) {
         self.instead.clear();
-        for &(id, pose) in poses {
+        for &(id, transform) in transforms {
             if let Some((table, row)) = world.entity(id).and_then(|entity| world.table_row(entity))
             {
-                self.instead.push((table, row, pose));
+                self.instead.push((table, row, transform));
             }
         }
         self.instead
             .sort_unstable_by_key(|&(table, row, _)| (table, row));
     }
 
-    /// The poses table `table`'s rows draw as instead, with table and row, by row.
+    /// The transforms table `table`'s rows draw as instead, with table and row, by row.
     pub(crate) fn instead_of(&self, table: usize) -> &[(u32, u32, Transform)] {
         let table = u32::try_from(table).expect("fewer than 2^32 tables");
         let start = self.instead.partition_point(|&(of, ..)| of < table);
@@ -472,12 +473,12 @@ mod tests {
         assert_eq!(halfway(&world, &mut past), want);
     }
 
-    /// An entity given a pose to draw as instead draws as the pose says, not between ticks.
+    /// An entity given a transform to draw as instead draws as it says, not between ticks.
     ///
     /// A client draws another player's entity this way. The entity carries its child, beside an
     /// entity drawn halfway.
     #[test]
-    fn an_entity_given_a_pose_draws_as_it_says_carrying_its_children() {
+    fn an_entity_given_a_transform_draws_as_it_says_carrying_its_children() {
         let mut world = World::default();
         let theirs = world.spawn((at(0.0, 0.1), sprite(1.0)));
         let child = world.spawn((at(1.0, 0.05), sprite(2.0)));
@@ -488,14 +489,14 @@ mod tests {
         moved(&mut world, theirs, at(2.0, 0.1));
         moved(&mut world, ours, at(2.0, 0.3));
         let id = |entity: Entity| world.id(entity).expect("alive");
-        let pose = at(10.0, 0.1);
-        past.instead(&world, &[(id(theirs), pose)]);
+        let instead = at(10.0, 0.1);
+        past.instead(&world, &[(id(theirs), instead)]);
         let mut want = Draws::default();
         want.draw_scene();
         for (matrix, n, entity) in [
-            (pose.matrix_from(DVec3::ZERO), 1.0, theirs),
+            (instead.matrix_from(DVec3::ZERO), 1.0, theirs),
             (
-                from_origin(pose.matrix() * at(1.0, 0.05).matrix(), DVec3::ZERO),
+                from_origin(instead.matrix() * at(1.0, 0.05).matrix(), DVec3::ZERO),
                 2.0,
                 child,
             ),

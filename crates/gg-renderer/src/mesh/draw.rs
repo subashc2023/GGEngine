@@ -571,7 +571,7 @@ pub(crate) struct FrameData {
     pub(crate) ambient_occlusion: u32,
     /// What lit shading returns in place of light, by [`Channel::index`](crate::Channel::index); 0
     /// for light.
-    pub(crate) show: u32,
+    pub(crate) view_mode: u32,
     /// The view's height fog ([`FogData`](crate::fog::FogData)).
     pub(crate) fog: crate::fog::FogData,
     /// The atmosphere's haze ([`AerialData`](crate::atmosphere::AerialData)).

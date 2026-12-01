@@ -46,7 +46,7 @@ mod imp {
     use super::super::link::{Linking, Picking};
     use super::super::{Edit, Gesture, Inspector, Pass, Placed, Step, forcing};
     use crate::api::json::{self, Remote as Names};
-    use crate::ecs::Pose;
+    use crate::ecs::GlobalTransform;
     use crate::reflect::{Reflect, Type, Types, Value};
     use crate::{EntityId, Name, Transform};
 
@@ -263,7 +263,7 @@ mod imp {
         children: Vec<EntityId>,
         components: Vec<String>,
         values: Vec<Result<Value, String>>,
-        space: Option<Pose>,
+        space: Option<GlobalTransform>,
         bounds: Option<gg_api::Sphere>,
         instance: Option<gg_api::Instanced>,
     }
@@ -1428,10 +1428,11 @@ mod imp {
         Connection { asks, heard }
     }
 
-    /// The pose `space` of an `entity` answer gives.
+    /// The global transform `space` of an `entity` answer gives.
     ///
-    /// Its floats are read like `names` reads values. `None` unless `space` gives a finite pose.
-    fn space_of(space: &JsonValue, names: &Names) -> Option<Pose> {
+    /// Its floats are read like `names` reads values. `None` unless `space` gives a finite global
+    /// transform.
+    fn space_of(space: &JsonValue, names: &Names) -> Option<GlobalTransform> {
         let matrix = space.get("matrix")?;
         let matrix = json::read(matrix, &Type::Array(Box::new(Type::F64), 16), names).ok()?;
         let Value::List(columns) = matrix else {
@@ -1448,7 +1449,7 @@ mod imp {
             return None;
         };
         let finite = matrix.is_finite() && rotation.is_finite();
-        finite.then_some(Pose { matrix, rotation })
+        finite.then_some(GlobalTransform { matrix, rotation })
     }
 
     /// `json`, an answer's result, as a `T`.
@@ -1674,7 +1675,7 @@ mod imp {
                 translation: DVec3::new(1.0, 2.0, 3.0),
                 ..Transform::IDENTITY
             };
-            let parent = Pose {
+            let parent = GlobalTransform {
                 matrix: DAffine3::from_translation(DVec3::new(4.0, 5.0, 0.0)),
                 rotation: Quat::IDENTITY,
             };

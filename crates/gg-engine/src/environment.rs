@@ -3,15 +3,15 @@
 //! An environment applies from any viewpoint the view sees from. The module also picks which of a
 //! world's environments the view renders with.
 
-use gg_renderer::{AmbientOcclusion, Antialiasing, Fog, Grade, Reflections, Tonemapper};
+use gg_renderer::{AmbientOcclusion, Antialiasing, ColorGrading, Fog, Reflections, Tonemapper};
 use tracing::warn;
 
 use crate::{Component, DepthOfField, Entity, EntityId, Lens, MotionBlur, Reflect, Sky, World};
 
 /// How the game's view shows its world's light, from any viewpoint.
 ///
-/// The editor's and the tool API's looks use it too. A world has one, on an entity of its own. If
-/// a world has several, the view uses the lowest ID and warns (`engine.environment_tie`).
+/// The editor's and the tool API's viewports use it too. A world has one, on an entity of its own.
+/// If a world has several, the view uses the lowest ID and warns (`engine.environment_tie`).
 ///
 /// Without one, a world isn't tonemapped, antialiased, bloomed or graded. So in-range content like
 /// 2D sprites shows as drawn, each pixel what's at its center. Lit shading then exposes like the
@@ -25,11 +25,11 @@ pub struct Environment {
     /// Unlit content (sprites, text, unlit materials) is unaffected.
     #[reflect(default = 15.0)]
     pub exposure: f32,
-    /// How exposure adapts to the view's light, like eyes do ([`Adaptation`]).
+    /// How exposure adapts to the view's light, like eyes do ([`AutoExposure`]).
     ///
     /// The view uses `exposure` until first metered, then moves toward the meter. `None` (default)
     /// keeps `exposure`.
-    pub adaptation: Option<Adaptation>,
+    pub auto_exposure: Option<AutoExposure>,
     /// Maps the view's HDR colors into the shown range. Khronos PBR Neutral by default.
     pub tonemapper: Tonemapper,
     /// How the view antialiases.
@@ -65,7 +65,7 @@ pub struct Environment {
     /// power.
     ///
     /// A game's canvas isn't graded. The default, identity, changes nothing.
-    pub grade: Grade,
+    pub color_grading: ColorGrading,
     /// How nearby geometry darkens the sky's light (never the lights') at each point.
     ///
     /// It uses XeGTAO's ambient occlusion from the view's depth. On by default, at XeGTAO's radius
@@ -99,14 +99,14 @@ impl Default for Environment {
     fn default() -> Self {
         Self {
             exposure: 15.0,
-            adaptation: None,
+            auto_exposure: None,
             tonemapper: Tonemapper::default(),
             antialiasing: Antialiasing::default(),
             sky: Sky::ClearColor,
             sky_luminance: 30_000.0,
             sky_rotation: 0.0,
             bloom: 0.04,
-            grade: Grade::IDENTITY,
+            color_grading: ColorGrading::IDENTITY,
             ambient_occlusion: Some(AmbientOcclusion::default()),
             fog: None,
             reflections: None,
@@ -145,9 +145,9 @@ impl Environment {
     }
 }
 
-/// The renderer's default adaptation, which gives the fields' defaults.
-fn adapted() -> gg_renderer::Adaptation {
-    gg_renderer::Adaptation::default()
+/// The renderer's default auto exposure, which gives the fields' defaults.
+fn renderer_default() -> gg_renderer::AutoExposure {
+    gg_renderer::AutoExposure::default()
 }
 
 /// How an [`Environment`]'s exposure adapts to what the view sees, as eyes do between sunlight and
@@ -165,22 +165,22 @@ fn adapted() -> gg_renderer::Adaptation {
 /// Until a metering returns, two frames later, frames shade at `exposure`. That first metering is
 /// taken at once. A change to the bounds, compensation or speeds shows in the frame it's made, so
 /// a script can ease the compensation each tick. A change to the percentiles waits for a metering
-/// by them, which is taken at once. The tool API's look adapts apart from the game's view. So
+/// by them, which is taken at once. The tool API's viewport adapts apart from the game's view. So
 /// looking round a dark room exposes neither the view nor a capture of it for the room.
 ///
 /// What isn't lit (sprites, text, unlit materials) shows its colors at any exposure. It is still
 /// metered as though lit, brighter at darker exposures, so a view of little else runs to a bound.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
-pub struct Adaptation {
+pub struct AutoExposure {
     /// The lowest exposure value, EV100, it adapts to. A scene calling for lower shows darker.
     ///
     /// It is 0, about a street at night, so a moonlit world shows as dark as it is.
-    #[reflect(default = adapted().min)]
+    #[reflect(default = renderer_default().min)]
     pub min: f32,
     /// The highest exposure value it adapts to. A scene calling for higher shows brighter.
     ///
     /// It is 18, past snow in sunlight.
-    #[reflect(default = adapted().max)]
+    #[reflect(default = renderer_default().max)]
     pub max: f32,
     /// How many stops brighter than the meter calls for the view is exposed.
     ///
@@ -188,25 +188,25 @@ pub struct Adaptation {
     pub compensation: f32,
     /// How fast the exposure rises toward a brighter view's, in stops a second. It is 3, like
     /// Unreal's.
-    #[reflect(min = 0.0, default = adapted().speed_up)]
+    #[reflect(min = 0.0, default = renderer_default().speed_up)]
     pub speed_up: f32,
     /// How fast the exposure falls toward a darker view's, in stops a second. It is 1, slower,
     /// like eyes adapting to the dark.
-    #[reflect(min = 0.0, default = adapted().speed_down)]
+    #[reflect(min = 0.0, default = renderer_default().speed_down)]
     pub speed_down: f32,
     /// The luminance percentile, as a fraction, below which pixels aren't metered. It is 0.1,
     /// leaving out the darkest tenth.
-    #[reflect(min = 0.0, max = 1.0, default = adapted().low_percentile)]
+    #[reflect(min = 0.0, max = 1.0, default = renderer_default().low_percentile)]
     pub low_percentile: f32,
     /// The percentile above which pixels aren't metered. It is 0.9, leaving out the brightest
     /// tenth.
-    #[reflect(min = 0.0, max = 1.0, default = adapted().high_percentile)]
+    #[reflect(min = 0.0, max = 1.0, default = renderer_default().high_percentile)]
     pub high_percentile: f32,
 }
 
-impl Default for Adaptation {
+impl Default for AutoExposure {
     fn default() -> Self {
-        let gg_renderer::Adaptation {
+        let gg_renderer::AutoExposure {
             min,
             max,
             compensation,
@@ -214,7 +214,7 @@ impl Default for Adaptation {
             speed_down,
             low_percentile,
             high_percentile,
-        } = adapted();
+        } = renderer_default();
         Self {
             min,
             max,
@@ -227,9 +227,9 @@ impl Default for Adaptation {
     }
 }
 
-impl Adaptation {
-    /// The adaptation as the renderer takes it.
-    pub(crate) fn rendered(&self) -> gg_renderer::Adaptation {
+impl AutoExposure {
+    /// The auto exposure as the renderer takes it.
+    pub(crate) fn rendered(&self) -> gg_renderer::AutoExposure {
         let &Self {
             min,
             max,
@@ -239,7 +239,7 @@ impl Adaptation {
             low_percentile,
             high_percentile,
         } = self;
-        gg_renderer::Adaptation {
+        gg_renderer::AutoExposure {
             min,
             max,
             compensation,
@@ -327,7 +327,7 @@ mod tests {
                 color: Vec3::new(0.9, 0.95, 1.0),
                 luminance: 500.0,
                 sun: 0.4,
-                sharpness: 0.7,
+                anisotropy: 0.7,
             }),
             ..Environment::default()
         };
@@ -354,7 +354,7 @@ mod tests {
             reflections: Some(Reflections {
                 distance: 30.0,
                 thickness: 0.5,
-                roughness: 0.4,
+                max_roughness: 0.4,
             }),
             ..Environment::default()
         };
@@ -364,22 +364,22 @@ mod tests {
         assert_eq!(plain.expect("made").reflections, None);
     }
 
-    /// An adaptation reflects whole.
+    /// An auto exposure reflects whole.
     ///
     /// Its description's default is the renderer's default, which switching it on takes. An
     /// adapting environment round-trips through its value and hands the renderer each field
     /// unchanged.
     #[test]
-    fn adaptation_reflects_whole() {
+    fn auto_exposure_reflects_whole() {
         use crate::reflect::{Meta, Reflect, Types};
 
         let mut types = Types::default();
-        let described = Adaptation::describe(&mut types).expect("described");
+        let described = AutoExposure::describe(&mut types).expect("described");
         let default = (types.default_value(&described, &Meta::default())).expect("a default");
-        let made = Adaptation::from_value(&default).expect("made");
-        assert_eq!(made, Adaptation::default());
-        assert_eq!(made.rendered(), gg_renderer::Adaptation::default());
-        let adaptation = Adaptation {
+        let made = AutoExposure::from_value(&default).expect("made");
+        assert_eq!(made, AutoExposure::default());
+        assert_eq!(made.rendered(), gg_renderer::AutoExposure::default());
+        let auto_exposure = AutoExposure {
             min: -3.0,
             max: 14.0,
             compensation: 0.5,
@@ -389,12 +389,12 @@ mod tests {
             high_percentile: 0.95,
         };
         let adapting = Environment {
-            adaptation: Some(adaptation),
+            auto_exposure: Some(auto_exposure),
             ..Environment::default()
         };
         let made = Environment::from_value(&adapting.to_value()).expect("made");
         assert_eq!(made, adapting);
-        let rendered = gg_renderer::Adaptation {
+        let rendered = gg_renderer::AutoExposure {
             min: -3.0,
             max: 14.0,
             compensation: 0.5,
@@ -403,8 +403,8 @@ mod tests {
             low_percentile: 0.2,
             high_percentile: 0.95,
         };
-        assert_eq!(adaptation.rendered(), rendered);
-        assert_eq!(Environment::default().adaptation, None);
+        assert_eq!(auto_exposure.rendered(), rendered);
+        assert_eq!(Environment::default().auto_exposure, None);
     }
 
     /// The camera's effects reflect whole.

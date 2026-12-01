@@ -1,6 +1,6 @@
-// Shows an image the frame makes in place of the view's light, a pixel a thread, as src/show.rs
-// plans it, into the view's colors for the tonemap pass. Stretched over the view, each pixel the
-// texel at its center, read by kind as `Shown` in gg-api says a capture reads it:
+// Shows an image the frame makes in place of the view's light, a pixel a thread, as
+// src/view_mode.rs plans it, into the view's colors for the tonemap pass. Stretched over the view,
+// each pixel the texel at its center, read by kind as `ViewMode` in gg-api says a capture reads it:
 // - Colors: as they are.
 // - Depth: `1 + log2(depth) / 24`, white at the near plane (reversed depth 1), a 24th darker per
 //   doubling of distance, black where nothing drew (0).
@@ -9,7 +9,7 @@
 // - Scalars: the value.
 // - No kind, which the frame doesn't make: black.
 //
-// `Push` matches `ShowPush` in src/show.rs field for field.
+// `Push` matches `ViewModePush` in src/view_mode.rs field for field.
 
 #include "common.slang"
 
@@ -18,10 +18,10 @@
 [[vk::binding(0, 0)]] Texture2D<uint2> pairs[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
 
-// Pixels across and down a workgroup: `GROUP` in src/show.rs.
+// Pixels across and down a workgroup: `GROUP` in src/view_mode.rs.
 static const uint GROUP = 8;
 
-// What an image holds, as `kind` in src/show.rs numbers gg-gpu's `ImageKind`.
+// What an image holds, as `kind` in src/view_mode.rs numbers gg-gpu's `ImageKind`.
 static const uint NONE = 0;
 static const uint COLOR = 1;
 static const uint HDR = 2;
@@ -67,7 +67,7 @@ int3 texel_at(uint2 pixel, uint2 texels) {
 
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
-void show_main(uint3 pixel: SV_DispatchThreadID) {
+void view_mode_main(uint3 pixel: SV_DispatchThreadID) {
     if (pixel.x >= push.size.x || pixel.y >= push.size.y) {
         return;
     }

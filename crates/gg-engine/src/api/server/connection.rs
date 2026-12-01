@@ -432,14 +432,14 @@ pub(super) fn needs(call: &Call) -> Vec<Capability> {
             .collect(),
         Call::Frames { .. } => vec![View, Files],
         Call::View(_)
-        | Call::Look(_)
+        | Call::Viewport(_)
         | Call::Overlays(_)
         | Call::Pick(..)
         | Call::Cast(..)
         | Call::Images => vec![View],
-        Call::Project(Projecting::Point(_)) => vec![View],
-        Call::Project(Projecting::Entity(_)) => vec![View, Read(None)],
-        // An aim reads where its entity is, like `project` does.
+        Call::WorldToScreen(Projecting::Point(_)) => vec![View],
+        Call::WorldToScreen(Projecting::Entity(_)) => vec![View, Read(None)],
+        // An aim reads where its entity is, like `world_to_screen` does.
         Call::Input(events, hold) => {
             let runs = (hold.iter()).flat_map(|hold| hold.runs.iter().flat_map(|(_, run)| run));
             let aims = (events.iter().chain(runs)).filter_map(|given| match given {

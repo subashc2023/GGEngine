@@ -2,7 +2,7 @@
 -- Rust's, so their numbers live in one place.
 local Effects = gg.declare("Effects", { logged = 0 })
 
-function Effects.heard(entity, name, event)
+function Effects.received(entity, name, event)
     if name == "FightEnded" then
         print(if event.won then "Fight won" else "Fight lost")
         entity[Effects.logged] = entity[Effects.logged] + 1

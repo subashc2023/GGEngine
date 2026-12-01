@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gg_core::Error;
 use gg_core::math::{Mat4, Vec2, Vec3};
 #[cfg(feature = "dev")]
-use gg_renderer::Grade;
+use gg_renderer::ColorGrading;
 use gg_renderer::{Blend, Mipmaps, Sprite, Texture};
 
 use super::adds::add_sheet;
@@ -56,13 +56,13 @@ fn cut(cx: &mut Context) -> bool {
     handed_off(cx).cut
 }
 
-/// Where the look's grid draws.
+/// Where the viewport's grid draws.
 ///
 /// Each cell that came in draws its cube's twelve edges, and so does each cell refused. Without
 /// the grid, no cell draws.
 #[cfg(feature = "dev")]
 #[test]
-fn the_cells_draw_where_the_look_s_grid_does() {
+fn the_cells_draw_where_the_viewport_s_grid_does() {
     use gg_core::math::IVec3;
 
     let mut cx = Context::seeded(1);
@@ -82,7 +82,7 @@ fn the_cells_draw_where_the_look_s_grid_does() {
         cx.over.len() - before
     };
     assert_eq!(lines(&mut cx), 0, "no grid");
-    cx.dev.look.grid = Some(Plane::XZ);
+    cx.dev.viewport.grid = Some(Plane::XZ);
     assert_eq!(lines(&mut cx), 3 * 12);
 }
 
@@ -90,7 +90,7 @@ fn the_cells_draw_where_the_look_s_grid_does() {
 ///
 /// Once the view is past, the next frame's origin is the view rounded to a multiple of 1,024 per
 /// axis. The frame that went past keeps the old origin. A non-finite view leaves the origin as it
-/// is. A development build's look viewpoint moves the origin as a frame starts.
+/// is. A development build's viewport viewpoint moves the origin as a frame starts.
 #[test]
 fn the_origin_follows_the_view_a_step_of_1024_at_a_time() {
     let x = |x| DVec3::new(x, 0.0, 0.0);
@@ -133,11 +133,11 @@ fn the_origin_follows_the_view_a_step_of_1024_at_a_time() {
     #[cfg(feature = "dev")]
     {
         let looked = DVec3::new(-5000.0, 0.0, 0.0);
-        cx.dev.look.viewpoint = Some(Viewpoint {
+        cx.dev.viewport.viewpoint = Some(Viewpoint {
             position: looked,
             ..far
         });
-        cx.follow_look();
+        cx.follow_viewport();
         assert_eq!(cx.origin(), x(-5120.0));
         assert_eq!(handed_off(&mut cx).origin, x(-5120.0));
     }
@@ -486,15 +486,15 @@ fn the_view_cuts_as_its_viewpoint_comes_from_elsewhere() {
     );
 }
 
-/// The view is cut to the tool API's look when the look is set, its viewpoints change, or it's
-/// cleared.
+/// The view is cut to the tool API's viewport when the viewport is set, its viewpoints change, or
+/// it's cleared.
 ///
-/// The view also cuts to and from a bare frame among the look's. A bare frame sees through the
-/// game's camera, like a look without a viewpoint. Each frame says whether the look shows, for the
-/// exposure.
+/// The view also cuts to and from a bare frame among the viewport's. A bare frame sees through the
+/// game's camera, like a viewport without a viewpoint. Each frame says whether the viewport shows,
+/// for the exposure.
 #[cfg(feature = "dev")]
 #[test]
-fn the_view_cuts_to_and_from_the_tools_look() {
+fn the_view_cuts_to_and_from_the_tools_viewport() {
     let seen = |cx: &mut Context| {
         cx.draw_world(1.0, 0.0, 0);
         let mut frame = Extracted::default();
@@ -503,67 +503,74 @@ fn the_view_cuts_to_and_from_the_tools_look() {
             size: [64, 32],
         };
         cx.extract(&mut frame, view);
-        (frame.cut, frame.looked)
+        (frame.cut, frame.from_viewport)
     };
     let mut cx = Context::seeded(1);
     cx.world_mut().spawn(camera_at(0.0, true));
     seen(&mut cx);
     assert_eq!(seen(&mut cx), (false, false), "the camera");
-    let looked = Viewpoint {
+    let set = Viewpoint {
         position: DVec3::new(1.0, 2.0, 10.0),
         ..Viewpoint::default()
     };
-    cx.dev.look.viewpoint = Some(looked);
-    assert_eq!(seen(&mut cx), (true, true), "the look set");
-    assert_eq!(seen(&mut cx), (false, true), "the look held");
-    cx.dev.look.viewpoint = Some(Viewpoint {
+    cx.dev.viewport.viewpoint = Some(set);
+    assert_eq!(seen(&mut cx), (true, true), "the viewport set");
+    assert_eq!(seen(&mut cx), (false, true), "the viewport held");
+    cx.dev.viewport.viewpoint = Some(Viewpoint {
         position: DVec3::ZERO,
-        ..looked
+        ..set
     });
-    assert_eq!(seen(&mut cx), (true, true), "the look changed");
-    cx.dev.look.bare = true;
+    assert_eq!(seen(&mut cx), (true, true), "the viewport changed");
+    cx.dev.viewport.bare = true;
     assert_eq!(
         seen(&mut cx),
         (true, false),
-        "a bare frame among the look's"
+        "a bare frame among the viewport's"
     );
-    cx.dev.look.bare = false;
-    assert_eq!(seen(&mut cx), (true, true), "the look's frame after it");
-    cx.dev.look.viewpoint = None;
-    assert_eq!(seen(&mut cx), (true, false), "the look cleared");
-    cx.dev.look.bare = true;
-    assert_eq!(seen(&mut cx), (false, false), "a bare frame without a look");
-    cx.dev.look.bare = false;
+    cx.dev.viewport.bare = false;
+    assert_eq!(seen(&mut cx), (true, true), "the viewport's frame after it");
+    cx.dev.viewport.viewpoint = None;
+    assert_eq!(seen(&mut cx), (true, false), "the viewport cleared");
+    cx.dev.viewport.bare = true;
+    assert_eq!(
+        seen(&mut cx),
+        (false, false),
+        "a bare frame without a viewport"
+    );
+    cx.dev.viewport.bare = false;
     assert_eq!(seen(&mut cx), (false, false), "the frame after it");
 }
 
-/// The look's render scale replaces the game's own in the frame while set, except in a bare frame.
+/// The viewport's render scale replaces the game's own in the frame while set, except in a bare
+/// frame.
 ///
 /// The game's own render scale, which a layer reads back, is never changed.
 #[cfg(feature = "dev")]
 #[test]
-fn the_looks_render_scale_replaces_the_games_own_in_the_frame() {
+fn the_viewports_render_scale_replaces_the_games_own_in_the_frame() {
     let mut cx = Context::seeded(1);
     cx.set_render_scale(0.75);
     assert_eq!(handed_off(&mut cx).render_scale, 0.75, "the game's own");
-    cx.dev.look.render_scale = Some(0.5);
-    assert_eq!(handed_off(&mut cx).render_scale, 0.5, "the look's");
-    cx.dev.look.bare = true;
+    cx.dev.viewport.render_scale = Some(0.5);
+    assert_eq!(handed_off(&mut cx).render_scale, 0.5, "the viewport's");
+    cx.dev.viewport.bare = true;
     assert_eq!(handed_off(&mut cx).render_scale, 0.75, "a bare frame");
-    cx.dev.look.bare = false;
+    cx.dev.viewport.bare = false;
     assert_eq!(cx.render_scale(), 0.75, "the game's own still");
-    cx.dev.look.render_scale = None;
+    cx.dev.viewport.render_scale = None;
     assert_eq!(handed_off(&mut cx).render_scale, 0.75, "given back");
 }
 
-/// The look leaves out passes.
+/// The viewport leaves out passes.
 ///
 /// It draws the environment as if the game had none, and the lights without shadows. A bare frame
 /// leaves no pass out. The world stays as it was.
 #[cfg(feature = "dev")]
 #[test]
-fn the_passes_the_look_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
-    use gg_renderer::{Adaptation, AmbientOcclusion, DepthOfField, Lens, MotionBlur, Reflections};
+fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
+    use gg_renderer::{
+        AmbientOcclusion, AutoExposure, DepthOfField, Lens, MotionBlur, Reflections,
+    };
 
     /// Each pass of a frame, in [`gg_api::Pass::ALL`]'s order. Shadows are given by the light's
     /// shadow distance.
@@ -576,9 +583,9 @@ fn the_passes_the_look_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
         Option<DepthOfField>,
         Option<MotionBlur>,
         Antialiasing,
-        Grade,
+        ColorGrading,
         Lens,
-        Option<Adaptation>,
+        Option<AutoExposure>,
     );
 
     fn passes(frame: &Extracted) -> Passes {
@@ -591,19 +598,19 @@ fn the_passes_the_look_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
             frame.depth_of_field,
             frame.motion_blur,
             frame.antialiasing,
-            frame.grade,
+            frame.color_grading,
             frame.lens,
-            frame.adaptation,
+            frame.auto_exposure,
         )
     }
     let mut cx = Context::seeded(1);
     // Every pass on, and none at the value that leaving it out would give.
     let everything = Environment {
-        adaptation: Some(crate::Adaptation::default()),
+        auto_exposure: Some(crate::AutoExposure::default()),
         bloom: 0.5,
-        grade: Grade {
+        color_grading: ColorGrading {
             contrast: 1.5,
-            ..Grade::IDENTITY
+            ..ColorGrading::IDENTITY
         },
         fog: Some(Fog::default()),
         reflections: Some(Reflections::default()),
@@ -629,14 +636,14 @@ fn the_passes_the_look_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
         everything.depth_of_field.map(|focus| focus.rendered()),
         everything.motion_blur.map(|blur| blur.rendered()),
         Antialiasing::Taa,
-        everything.grade,
+        everything.color_grading,
         everything.lens.rendered(),
         everything
-            .adaptation
-            .map(|adaptation| adaptation.rendered()),
+            .auto_exposure
+            .map(|auto_exposure| auto_exposure.rendered()),
     );
     assert_eq!(drawn, game, "the game's own");
-    cx.dev.look.skip = gg_api::Pass::ALL.to_vec();
+    cx.dev.viewport.skip = gg_api::Pass::ALL.to_vec();
     let none = (
         None,
         None,
@@ -646,17 +653,17 @@ fn the_passes_the_look_leaves_out_are_left_out_of_the_frame_but_a_bare_one() {
         None,
         None,
         Antialiasing::None,
-        Grade::IDENTITY,
+        ColorGrading::IDENTITY,
         Lens::NONE,
         None,
     );
     assert_eq!(passes(&handed_off(&mut cx)), none, "every pass left out");
-    cx.dev.look.skip = vec![gg_api::Pass::Reflections];
+    cx.dev.viewport.skip = vec![gg_api::Pass::Reflections];
     let mut reflectionless = game;
     reflectionless.1 = None;
     assert_eq!(passes(&handed_off(&mut cx)), reflectionless, "one left out");
-    cx.dev.look.skip = gg_api::Pass::ALL.to_vec();
-    cx.dev.look.bare = true;
+    cx.dev.viewport.skip = gg_api::Pass::ALL.to_vec();
+    cx.dev.viewport.bare = true;
     assert_eq!(passes(&handed_off(&mut cx)), game, "a bare frame");
     let world = cx.world();
     assert_eq!(world.get::<Environment>(environment), Some(&everything));
@@ -726,7 +733,8 @@ fn a_skinned_part_draws_a_mesh_of_its_own_moved_by_its_joints() {
     assert_eq!((cx.meshes.count(), cx.skins.held()), (meshes, (1, 0)));
 }
 
-/// A joint made a root carrying nothing skins its mesh by where `World::pose` puts it, bit for bit.
+/// A joint made a root carrying nothing skins its mesh by where `World::global_transform` puts it,
+/// bit for bit.
 ///
 /// Placing leaves such a joint to its transform.
 #[test]
@@ -763,9 +771,9 @@ fn a_joint_made_a_root_carrying_nothing_skins_by_its_transform() {
         .x += 3.0;
     cx.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
-    let pose = |entity| cx.world().pose(entity).expect("alive").matrix;
-    let into_mesh = pose(part).inverse();
-    let want = Mat4::from((into_mesh * pose(leaf)).as_affine3a()) * skin.inverse_binds[joint];
+    let global = |entity| cx.world().global_transform(entity).expect("alive").matrix;
+    let into_mesh = global(part).inverse();
+    let want = Mat4::from((into_mesh * global(leaf)).as_affine3a()) * skin.inverse_binds[joint];
     let skins: Vec<Vec<Mat4>> = (cx.draws.skins())
         .map(|(_, joints)| joints.to_vec())
         .collect();
@@ -2842,7 +2850,7 @@ fn decoded(cx: &mut Context) {
         size: [64, 64],
     };
     let until = std::time::Instant::now() + Duration::from_secs(30);
-    while cx.streaming().decoding > 0 {
+    while cx.loading().decoding > 0 {
         assert!(std::time::Instant::now() < until, "the images decode");
         std::thread::sleep(Duration::from_millis(1));
         cx.extract(&mut render_thread::Extracted::default(), view);
@@ -2891,7 +2899,7 @@ fn a_texture_that_reads_but_doesnt_decode_loads_and_warns() {
         (cx.add_model("m", &model)).expect("loaded, as its image's header reads");
         // The texture's image, and, with `dev`, the model's.
         let warned = if cfg!(feature = "dev") { 2 } else { 1 };
-        assert_eq!(cx.streaming().decoding, if threaded { warned } else { 0 });
+        assert_eq!(cx.loading().decoding, if threaded { warned } else { 0 });
         decoded(&mut cx);
         let codes = logged.codes.try_iter();
         let bad = codes.filter(|code| code == "engine.bad_texture");

@@ -55,14 +55,14 @@ fn group(ui: &mut egui::Ui, state: &mut State, group: OverlayGroup) {
 
 /// The view's light or a part of shading in its place, then a box for each pass.
 fn render(ui: &mut egui::Ui, state: &mut State) {
-    let mut channel = state.channel;
-    let tip = "What the view shows in place of its light; the look's `show` wins over it";
+    let mut view_mode = state.view_mode;
+    let tip = "What the view shows in place of its light; the viewport's `view_mode` wins over it";
     ui.label("Show").on_hover_text(tip);
-    ui.radio_value(&mut channel, None, "Light");
+    ui.radio_value(&mut view_mode, None, "Light");
     for (each, name) in CHANNELS {
-        ui.radio_value(&mut channel, Some(each), name);
+        ui.radio_value(&mut view_mode, Some(each), name);
     }
-    state.set_channel(channel);
+    state.set_view_mode(view_mode);
     ui.separator();
     let tip = "The passes the view runs; a pass it doesn't run shows nothing either way";
     ui.label("Passes").on_hover_text(tip);

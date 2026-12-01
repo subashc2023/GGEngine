@@ -53,7 +53,7 @@ pub(crate) use gone::{Gone, Started};
 pub use hash::{Digest, WorldHash};
 pub(crate) use hash::{bytes_digest, text_digest};
 use hierarchy::Links;
-pub use hierarchy::{Parent, Pose};
+pub use hierarchy::{GlobalTransform, Parent};
 pub use id::EntityId;
 use id::IdStream;
 pub(crate) use id::{mix64, splitmix64};

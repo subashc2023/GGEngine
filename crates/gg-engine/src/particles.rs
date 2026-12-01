@@ -7,41 +7,10 @@
 use std::collections::HashMap;
 
 use gg_core::math::{DVec3, Mat4, Vec3, Vec4};
-use gg_renderer::{Births, Bursts, Emission, MAX_PARTICLES, ParticleShape, Particles};
+pub use gg_renderer::EmitterShape;
+use gg_renderer::{Births, Bursts, Emission, MAX_PARTICLES, Particles};
 
 use crate::{Component, EntityId, Reflect, Texture, Tick};
-
-/// Where an emitter's particles are born, and which way they go.
-///
-/// The shape is in its entity's space, so it turns and scales with the entity. Without a rotation,
-/// particles go up, along +Y, like a fountain or fire.
-#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
-pub enum EmitterShape {
-    /// At its entity's origin, any way.
-    Point,
-    /// Anywhere within `radius` of its origin, away from it.
-    Sphere { radius: f32 },
-    /// Anywhere in the box of `half_extents` round its origin, along +Y.
-    Box { half_extents: Vec3 },
-    /// On the disc of `radius` round its origin, in its XZ plane, any way within `angle` of +Y.
-    ///
-    /// `angle` is the cone's half angle, in radians.
-    Cone {
-        #[reflect(degrees)]
-        angle: f32,
-        radius: f32,
-    },
-}
-
-impl Default for EmitterShape {
-    /// A cone 15° about +Y, from a disc a tenth of a unit across.
-    fn default() -> Self {
-        Self::Cone {
-            angle: gg_core::math::to_radians(15.0),
-            radius: 0.05,
-        }
-    }
-}
 
 /// How an emitter's particles go over what's behind them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -61,7 +30,7 @@ pub enum ParticleBlend {
 /// - Births: `rate` a second, evenly. Particle `n` is born `n / rate` seconds of world time after
 ///   the emitter first draws. It is born at the emitter's position then, interpolated between the
 ///   frames around it.
-/// - Bursts: `burst` particles at once each time a tick raises `bursts`.
+/// - Bursts: `burst_size` particles at once each time a tick raises `burst_count`.
 /// - Motion is a closed form of age, so frames between birth and now don't matter. It covers birth
 ///   velocity under `acceleration` and `drag`, and size, color, turn and cell by age over lifetime.
 /// - World time stops while the simulation is paused or stopped, and so do particles. Headless
@@ -76,14 +45,14 @@ pub struct ParticleEmitter {
     #[reflect(min = 0.0, default = 20.0)]
     pub rate: f32,
     /// Particles per burst, at most [`MAX_PARTICLES`].
-    pub burst: u32,
+    pub burst_size: u32,
     /// How many times it has burst.
     ///
     /// A game raises it in a tick to burst. Each frame bursts once per increase. The burst is born
     /// at the latest tick's end, where that tick left the emitter. A rollback or correction that
     /// reruns the tick bursts once. One that lowers the count bursts none. A spawned emitter with a
     /// raised count bursts on its first draw.
-    pub bursts: u32,
+    pub burst_count: u32,
     /// Least and most lifetime in seconds; each particle gets a random value between.
     #[reflect(min = 0.0, default = LIFETIME)]
     pub lifetime: [f32; 2],
@@ -135,8 +104,8 @@ impl Default for ParticleEmitter {
     fn default() -> Self {
         Self {
             rate: 20.0,
-            burst: 0,
-            bursts: 0,
+            burst_size: 0,
+            burst_count: 0,
             lifetime: LIFETIME,
             speed: SPEED,
             shape: EmitterShape::default(),
@@ -155,14 +124,8 @@ impl Default for ParticleEmitter {
 impl ParticleEmitter {
     /// What the renderer takes of the emitter, beside its frame's births and bursts.
     fn emission(&self) -> Emission {
-        let shape = match self.shape {
-            EmitterShape::Point => ParticleShape::Point,
-            EmitterShape::Sphere { radius } => ParticleShape::Sphere { radius },
-            EmitterShape::Box { half_extents } => ParticleShape::Box { half_extents },
-            EmitterShape::Cone { angle, radius } => ParticleShape::Cone { angle, radius },
-        };
         Emission {
-            shape,
+            shape: self.shape,
             speed: self.speed,
             lifetime: self.lifetime,
             spin: self.spin,
@@ -221,8 +184,8 @@ struct Emitting {
     rate: f32,
     /// Births so far, which is the next birth's number.
     emitted: u64,
-    /// The bursts count the frame before saw. It is 0 before any frame drew the emitter.
-    bursts: u32,
+    /// The burst count the frame before saw. It is 0 before any frame drew the emitter.
+    burst_count: u32,
     /// Where the frame before drew the emitter, and that frame's world time in ticks.
     from: Mat4,
     then: f64,
@@ -269,7 +232,7 @@ impl Emitters {
         } else {
             0.0
         };
-        let size = emitter.burst.min(MAX_PARTICLES);
+        let size = emitter.burst_size.min(MAX_PARTICLES);
         let lifetime = emitter.lifetime[0].max(emitter.lifetime[1]).max(0.0);
         let alive = (f64::from(rate) * f64::from(lifetime)).ceil();
         // Saturating: infinity exceeds any count.
@@ -280,7 +243,7 @@ impl Emitters {
             base: 0,
             rate,
             emitted: 0,
-            bursts: 0,
+            burst_count: 0,
             from: drawn,
             then: now,
         };
@@ -290,11 +253,11 @@ impl Emitters {
             started
         });
         // The world's time went back further than the tick a pause's end draws back by, like the
-        // tool API's `stop` does. Births start again as if new. The bursts count is kept.
+        // tool API's `stop` does. Births start again as if new. The burst count is kept.
         if !fresh && now < emitting.then - 1.0 {
             fresh = true;
             *emitting = Emitting {
-                bursts: emitting.bursts,
+                burst_count: emitting.burst_count,
                 ..started
             };
         }
@@ -314,7 +277,7 @@ impl Emitters {
         }
         let limit = most.min(MAX_PARTICLES);
         let births = births(emitting, now, drawn, limit);
-        let bursts = bursts(emitting, emitter.bursts, size, latest, ticked, limit);
+        let bursts = bursts(emitting, emitter.burst_count, size, latest, ticked, limit);
         emitting.from = drawn;
         emitting.then = now;
         Particles {
@@ -386,9 +349,9 @@ fn bursts(
     ticked: Mat4,
     limit: u32,
 ) -> Bursts {
-    let first = emitting.bursts;
+    let first = emitting.burst_count;
     let rise = counter.wrapping_sub(first);
-    emitting.bursts = counter;
+    emitting.burst_count = counter;
     if rise == 0 || rise > u32::MAX / 2 || size == 0 {
         return Bursts::none(ticked);
     }
@@ -549,7 +512,7 @@ mod tests {
         draws.particles().to_vec()
     }
 
-    /// Raising `bursts` in a tick bursts once in the next frame.
+    /// Raising `burst_count` in a tick bursts once in the next frame.
     ///
     /// The burst is at the tick's end, where the tick left the emitter. A rollback rerunning the
     /// tick, or a correction lowering the count, bursts no more. Raising the count again does. A
@@ -560,7 +523,7 @@ mod tests {
         let mut world = World::default();
         let emitter = ParticleEmitter {
             rate: 0.0,
-            burst: 12,
+            burst_size: 12,
             ..ParticleEmitter::default()
         };
         let at = Transform {
@@ -580,7 +543,7 @@ mod tests {
             world
                 .get_mut::<ParticleEmitter>(entity)
                 .expect("alive")
-                .bursts += 1;
+                .burst_count += 1;
             world
                 .get_mut::<Transform>(entity)
                 .expect("alive")
@@ -603,7 +566,7 @@ mod tests {
         assert_eq!(bursts(&drawn(&world, 5, &mut scratch)), (0, 1, 12));
         // Spawned with two bursts counted. There is room for one beside its births, so the newest.
         let counted = ParticleEmitter {
-            bursts: 2,
+            burst_count: 2,
             ..emitter
         };
         world.spawn((at, counted));

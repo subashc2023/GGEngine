@@ -80,7 +80,7 @@ Targets fragment_main(Varyings input) {
         discard;
     }
     Targets out;
-    out.color = unlit_shown(push.frame.show, fogged(input.fog, color));
+    out.color = unlit_in_mode(push.frame.view_mode, fogged(input.fog, color));
     out.id = input.id;
     return out;
 }

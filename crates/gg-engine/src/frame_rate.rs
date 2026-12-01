@@ -1,7 +1,7 @@
 //! Frame-rate caps for windowed runs and embedded ones.
 //!
 //! A windowed run is capped as [`Context::set_max_fps`] says, and an embedded one as a client's
-//! look says. In development builds, the title bar's settings hold the frame rate limits, kept
+//! viewport says. In development builds, the title bar's settings hold the frame rate limits, kept
 //! across runs, above the render scale of a game ([`game_scale`]).
 
 use std::num::NonZeroU32;

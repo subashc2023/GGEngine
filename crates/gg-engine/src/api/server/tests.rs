@@ -709,7 +709,7 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
         ("entities", Value::Null, Some("read")),
         ("capture", Value::Null, None),
         ("capture", json!({ "path": path }), Some("files")),
-        ("look", Value::Null, None),
+        ("viewport", Value::Null, None),
         ("apply", set("Sprite"), None),
         ("apply", set("Transform"), Some("write:Transform")),
         ("apply", delete, Some("write")),
@@ -1017,7 +1017,7 @@ fn a_request_whose_key_is_under_way_gets_that_ones_answer() {
     );
     assert!(take("step", "k", 3).is_none());
     assert!(answers.try_recv().is_ok(), "answered as it was");
-    assert!(take("look", "k", 4).is_some(), "another method's");
+    assert!(take("viewport", "k", 4).is_some(), "another method's");
     for key in 0..gg_api::KEPT_KEYS {
         let reply = take("step", &key.to_string(), 5).expect("not kept yet");
         reply.send(Ok("0".to_owned()));
@@ -2068,8 +2068,9 @@ fn a_scene_emptied_while_a_copy_plays_keeps_the_runs_ticks() {
 
 /// `cells` reads a world's cells.
 ///
-/// It reads those whose files the folder holds, those in, their streamed roots, and the viewers.
-/// The viewers include the look's viewpoint while stopped. A world without `Cells` has none.
+/// It reads those whose files the folder holds, those in, their streamed roots, and the streaming
+/// sources. The streaming sources include the viewport's viewpoint while stopped. A world without
+/// `Cells` has none.
 #[test]
 fn a_client_reads_the_worlds_cells() {
     let (mut api, session) = started("Api Cells");
@@ -2102,8 +2103,8 @@ fn a_client_reads_the_worlds_cells() {
         translation: DVec3::new(5.0, 0.0, 0.0),
         ..Transform::IDENTITY
     };
-    let viewer = world.spawn((at, crate::Viewer { radius: 10.0 }));
-    let ids = [cells, viewer].map(|entity| world.id(entity).expect("alive").to_string());
+    let source = world.spawn((at, crate::StreamingSource { radius: 10.0 }));
+    let ids = [cells, source].map(|entity| world.id(entity).expect("alive").to_string());
     let viewpoint = json!({"position": [35, 0, 0], "rotation": [0, 0, 0, 1],
         "projection": {"Orthographic": {"height": 2, "near": -1, "far": 1}}});
     let client = move |mut client: Client| {
@@ -2117,8 +2118,8 @@ fn a_client_reads_the_worlds_cells() {
                 break list;
             }
         };
-        let look = json!({"viewpoint": viewpoint});
-        client.call_as::<Value>("look", look).expect("looked");
+        let viewport = json!({"viewpoint": viewpoint});
+        client.call_as::<Value>("viewport", viewport).expect("set");
         let all = loop {
             let list = read(&mut client);
             if cells_in(&list) == 4 {
@@ -2161,12 +2162,12 @@ fn a_client_reads_the_worlds_cells() {
     let expected = [cell(0, true), cell(1, true), cell(2, false), cell(3, false)];
     assert_eq!(near.cells, expected);
     let all = all.world.expect("a world of cells");
-    let looked = gg_api::ViewerAt {
+    let viewport = gg_api::ViewerAt {
         entity: None,
         position: [35.0, 0.0, 0.0],
         radius: 512.0,
     };
-    assert_eq!(all.viewers, [viewer, looked]);
+    assert_eq!(all.viewers, [viewer, viewport]);
 }
 
 /// `scene` is refused where it can't work.
@@ -2781,8 +2782,8 @@ fn at_z(z: f32) -> gg_api::Viewpoint {
 ///
 /// Frames draw from the first viewpoint while what's on its way delays them. Then they are read
 /// back in turn, none skipped, from the next viewpoint (the last held). They are cropped to the
-/// rect and written as numbered PNGs. The answer waits for all frames. The look's viewpoint draws
-/// again after.
+/// rect and written as numbered PNGs. The answer waits for all frames. The viewport's viewpoint
+/// draws again after.
 #[test]
 fn frames_are_captured_in_a_row_from_their_viewpoints() {
     let (mut api, session) = started("Api Frames");
@@ -2792,8 +2793,8 @@ fn frames_are_captured_in_a_row_from_their_viewpoints() {
     fs::create_dir_all(&dir.0).expect("a directory");
     let asked = dir.0.clone();
     let client = move |mut client: Client| {
-        let look = json!({"viewpoint": at_z(9.0)});
-        client.call("look", look).expect("a look");
+        let viewport = json!({"viewpoint": at_z(9.0)});
+        client.call("viewport", viewport).expect("a viewport");
         let refused: Vec<String> = [
             json!({"dir": "frames", "count": 3}),
             json!({"dir": asked.join("none"), "count": 3}),
@@ -2825,8 +2826,8 @@ fn frames_are_captured_in_a_row_from_their_viewpoints() {
         session,
         client,
         |api, cx, stepper| {
-            // The last frame comes back, drawn from the look's viewpoint as made. Each pixel is its
-            // place and the frame's number.
+            // The last frame comes back, drawn from the viewport's viewpoint as made. Each pixel is
+            // its place and the frame's number.
             frame.viewpoint = drawn_from;
             if frame.capture {
                 rendered += 1;
@@ -2840,11 +2841,11 @@ fn frames_are_captured_in_a_row_from_their_viewpoints() {
             // What a film's first two frames back showed was on its way.
             let film = api.films.first().filter(|film| !film.started);
             if film.is_some() {
-                waiting.push(cx.dev.look.viewpoint);
+                waiting.push(cx.dev.viewport.viewpoint);
             }
             frame.loading = u32::from(film.is_some() && waiting.len() <= 2);
             api.frame_back(&mut frame, cx, stepper.ticks);
-            drawn_from = cx.dev.look.viewpoint.unwrap_or_default();
+            drawn_from = cx.dev.viewport.viewpoint.unwrap_or_default();
         },
     );
     assert_eq!(refused, ["api.bad_params"; 7]);
@@ -2876,7 +2877,10 @@ fn frames_are_captured_in_a_row_from_their_viewpoints() {
         numbers.windows(2).all(|pair| pair[1] == pair[0] + 1),
         "{numbers:?}"
     );
-    assert_eq!(cx.dev.look.viewpoint, Some(engine_viewpoint(&at_z(9.0))));
+    assert_eq!(
+        cx.dev.viewport.viewpoint,
+        Some(engine_viewpoint(&at_z(9.0)))
+    );
     assert!(!frame.capture, "nothing reads its view back after them");
 }
 
@@ -3090,7 +3094,7 @@ fn a_held_input_lets_go_after_exactly_its_ticks() {
 /// This holds even though each frame owes three ticks. A wait of 0 waits for none. An aim moves
 /// the cursor to where the view shows its entity or point, as its run is handed. An aim the view
 /// doesn't show fails, handing nothing after it, and a hold lets go of what came before. An aim
-/// needs `view` and `read`, like `project`.
+/// needs `view` and `read`, like `world_to_screen`.
 #[test]
 fn waits_hand_each_run_after_its_ticks_and_aims_find_their_entity() {
     use std::f32::consts::FRAC_PI_2;
@@ -3250,7 +3254,7 @@ impl crate::Layer for Controlled {
 /// hold brings a stick back to rest. A gamepad's own events reach the actions too.
 #[test]
 fn actions_are_listed_and_set_by_name_through_their_bindings() {
-    use crate::{Binding, Change, Control, MouseButton, PadButton, Source, Stick, Toward};
+    use crate::{Binding, Change, Control, Direction, MouseButton, PadButton, Source, Stick};
     use gg_api::{ActionKind, ActionList, Pointer, Reads};
     use gg_core::math::Vec2;
 
@@ -3268,7 +3272,7 @@ fn actions_are_listed_and_set_by_name_through_their_bindings() {
     };
     let bound = actions.bind_all([
         (Act::Run, keys(Key::KeyA, Key::KeyD)),
-        (Act::Run, stick(Toward::Left, Toward::Right)),
+        (Act::Run, stick(Direction::Left, Direction::Right)),
         (Act::Jump, Binding::Button(Source::Key(Key::Space))),
         (
             Act::Jump,
@@ -3348,7 +3352,10 @@ fn actions_are_listed_and_set_by_name_through_their_bindings() {
     let stick = |toward| gg_api::Source::PadStick(gg_api::Stick::Left, toward);
     assert_eq!(
         listed.actions[0].bindings[1],
-        [stick(gg_api::Toward::Left), stick(gg_api::Toward::Right)]
+        [
+            stick(gg_api::Direction::Left),
+            stick(gg_api::Direction::Right)
+        ]
     );
     let south = gg_api::Source::PadButton(gg_api::PadButton::South);
     let space = gg_api::Source::Key("Space".to_owned());
@@ -3585,24 +3592,24 @@ fn the_view_is_published_to_the_memory_a_client_names() {
     drop(reader);
 }
 
-/// What [`clients_set_the_look_part_by_part_the_last_setter_winning`]'s clients get.
-struct Looks {
-    read: Looked,
-    set: Looked,
-    again: Looked,
-    theirs: Looked,
-    given_back: Looked,
+/// What [`clients_set_the_viewport_part_by_part_the_last_setter_winning`]'s clients get.
+struct Viewports {
+    read: ViewportState,
+    set: ViewportState,
+    again: ViewportState,
+    theirs: ViewportState,
+    given_back: ViewportState,
     run: u64,
 }
 
-/// Clients set the look part by part.
+/// Clients set the viewport part by part.
 ///
 /// A part stays until a client sets it again: the last setter wins. `null` gives the part back to
-/// the game. A `look` changing no value or setter counts no revision. Frames get the look as
-/// answered.
+/// the game. A `viewport` changing no value or setter counts no revision. Frames get the viewport
+/// as answered.
 #[test]
-fn clients_set_the_look_part_by_part_the_last_setter_winning() {
-    let (mut api, session) = started("Api Looks");
+fn clients_set_the_viewport_part_by_part_the_last_setter_winning() {
+    let (mut api, session) = started("Api Viewports");
     let mut cx = Context::seeded(8);
     let mut stepper = Stepper::default();
     let other = session.clone();
@@ -3610,24 +3617,26 @@ fn clients_set_the_look_part_by_part_the_last_setter_winning() {
         let mut them = Client::connect(&other, "other", DEADLINE).expect("it connects");
         let viewpoint = json!({"position": [0, 0, 5], "rotation": [0, 0, 0, 2],
             "projection": {"Orthographic": {"height": 4, "near": -1, "far": 1}}});
-        let look = |client: &mut Client, params: Value| {
-            client.call_as::<Looked>("look", params).expect("the look")
+        let set = |client: &mut Client, params: Value| {
+            client
+                .call_as::<ViewportState>("viewport", params)
+                .expect("the viewport")
         };
-        Looks {
-            read: look(&mut client, Value::Null),
-            set: look(&mut client, json!({"viewpoint": viewpoint, "grid": "xz"})),
-            again: look(&mut client, json!({"grid": "xz"})),
-            theirs: look(
+        Viewports {
+            read: set(&mut client, Value::Null),
+            set: set(&mut client, json!({"viewpoint": viewpoint, "grid": "xz"})),
+            again: set(&mut client, json!({"grid": "xz"})),
+            theirs: set(
                 &mut them,
                 json!({"grid": "xy", "colliders": true, "max_fps": 30}),
             ),
-            given_back: look(&mut client, json!({"viewpoint": null, "colliders": null})),
+            given_back: set(&mut client, json!({"viewpoint": null, "colliders": null})),
             run: (client.call_as::<LogEvents>("logs", json!({"last": 0})))
                 .expect("the logs")
                 .run,
         }
     };
-    let looks = serving(
+    let viewports = serving(
         &mut api,
         &mut cx,
         &mut Stack::default(),
@@ -3637,12 +3646,15 @@ fn clients_set_the_look_part_by_part_the_last_setter_winning() {
         |_, _, _| {},
     );
     let by = |name: &str| Some(name.to_owned());
-    assert_eq!((looks.read.by, looks.read.revision), (By::default(), 0));
     assert_eq!(
-        looks.read.run, looks.run,
+        (viewports.read.by, viewports.read.revision),
+        (By::default(), 0)
+    );
+    assert_eq!(
+        viewports.read.run, viewports.run,
         "the run's number, as `logs` gives it"
     );
-    assert_eq!(looks.read.seen, None, "before a frame drew");
+    assert_eq!(viewports.read.seen, None, "before a frame drew");
     let viewpoint = gg_api::Viewpoint {
         position: [0.0, 0.0, 5.0],
         rotation: [0.0, 0.0, 0.0, 1.0],
@@ -3652,7 +3664,7 @@ fn clients_set_the_look_part_by_part_the_last_setter_winning() {
             far: 1.0,
         },
     };
-    let set = &looks.set;
+    let set = &viewports.set;
     assert_eq!(set.viewpoint, Some(viewpoint), "its rotation normalized");
     assert_eq!((set.grid, set.colliders), (Some(gg_api::Plane::Xz), None));
     let mine = By {
@@ -3661,8 +3673,11 @@ fn clients_set_the_look_part_by_part_the_last_setter_winning() {
         ..By::default()
     };
     assert_eq!((&set.by, set.revision), (&mine, 1));
-    assert_eq!(looks.again, looks.set, "nothing changed, nor counted");
-    let theirs = &looks.theirs;
+    assert_eq!(
+        viewports.again, viewports.set,
+        "nothing changed, nor counted"
+    );
+    let theirs = &viewports.theirs;
     assert_eq!(
         (theirs.viewpoint, theirs.grid),
         (Some(viewpoint), Some(gg_api::Plane::Xy))
@@ -3683,7 +3698,7 @@ fn clients_set_the_look_part_by_part_the_last_setter_winning() {
         ),
         (&both, Some(true), NonZeroU32::new(30), 2)
     );
-    let back = &looks.given_back;
+    let back = &viewports.given_back;
     assert_eq!(
         (back.viewpoint, back.grid, back.colliders),
         (None, Some(gg_api::Plane::Xy), None)
@@ -3694,46 +3709,47 @@ fn clients_set_the_look_part_by_part_the_last_setter_winning() {
         ..By::default()
     };
     assert_eq!((&back.by, back.revision), (&left, 3));
-    let look = &cx.dev.look;
+    let set = &cx.dev.viewport;
     assert_eq!(
-        (look.viewpoint, look.grid, look.colliders, look.max_fps),
+        (set.viewpoint, set.grid, set.colliders, set.max_fps),
         (None, Some(Plane::XY), None, NonZeroU32::new(30))
     );
-    assert_eq!(look.revision, 3);
+    assert_eq!(set.revision, 3);
 }
 
-/// A look's render scale, from the least to 1, replaces the game's own while set.
+/// A viewport's render scale, from the least to 1, replaces the game's own while set.
 ///
-/// `null` gives it back. A scale outside that range is refused, leaving the look as it was. Frames
-/// get the scale as answered.
+/// `null` gives it back. A scale outside that range is refused, leaving the viewport as it was.
+/// Frames get the scale as answered.
 #[test]
-fn a_looks_render_scale_replaces_the_games_own_until_given_back() {
+fn a_viewports_render_scale_replaces_the_games_own_until_given_back() {
     for scale in [json!(gg_renderer::MIN_RENDER_SCALE), json!(0.5), json!(1)] {
         let params = json!({ "render_scale": scale });
         let request = Request {
             id: 1,
-            method: "look".to_owned(),
+            method: "viewport".to_owned(),
             params,
             key: None,
             again: false,
         };
         let parsed = parse(&request).expect("a scale in range");
-        let Call::Look(look) = parsed else {
-            panic!("a look");
+        let Call::Viewport(settings) = parsed else {
+            panic!("a viewport");
         };
-        assert!(matches!(look.render_scale, Some(Some(_))), "{scale}");
+        assert!(matches!(settings.render_scale, Some(Some(_))), "{scale}");
     }
-    let (mut api, session) = started("Api Look Render Scale");
+    let (mut api, session) = started("Api Viewport Render Scale");
     let mut cx = Context::seeded(8);
     let mut stepper = Stepper::default();
     let client = |mut client: Client| {
-        let mut look =
-            |params: Value| (client.call_as::<Looked>("look", params)).expect("the look");
-        let set = look(json!({"render_scale": 0.5}));
-        let again = look(json!({"render_scale": 0.5}));
-        let refused = client.call("look", json!({"render_scale": 2}));
-        let after = client.call_as::<Looked>("look", Value::Null);
-        let given_back = client.call_as::<Looked>("look", json!({"render_scale": null}));
+        let mut ask = |params: Value| {
+            (client.call_as::<ViewportState>("viewport", params)).expect("the viewport")
+        };
+        let set = ask(json!({"render_scale": 0.5}));
+        let again = ask(json!({"render_scale": 0.5}));
+        let refused = client.call("viewport", json!({"render_scale": 2}));
+        let after = client.call_as::<ViewportState>("viewport", Value::Null);
+        let given_back = client.call_as::<ViewportState>("viewport", json!({"render_scale": null}));
         let given_back = given_back.expect("given back");
         (
             set,
@@ -3757,10 +3773,13 @@ fn a_looks_render_scale_replaces_the_games_own_until_given_back() {
     assert_eq!((&set.by.render_scale, set.revision), (&test, 1));
     assert_eq!(again, set, "nothing changed, nor counted");
     assert_eq!(refused.expect("refused").code, "api.bad_params");
-    assert_eq!(after, set, "the look as it was");
+    assert_eq!(after, set, "the viewport as it was");
     let (scale, by) = (given_back.render_scale, &given_back.by.render_scale);
     assert_eq!((scale, by, given_back.revision), (None, &None, 2));
-    assert_eq!((cx.dev.look.render_scale, cx.dev.look.revision), (None, 2));
+    assert_eq!(
+        (cx.dev.viewport.render_scale, cx.dev.viewport.revision),
+        (None, 2)
+    );
 }
 
 /// `overlays` turns debug overlays on and off by name, in any case.
@@ -3774,7 +3793,7 @@ fn overlays_turn_on_and_off_by_name_and_answer_each() {
     cx.dev.overlays.engine = true;
     let mut stepper = Stepper::default();
     let client = |mut client: Client| {
-        let asked = json!({"on": ["fps", "Enemy_aim"], "channel": "normal", "skip": ["fog"]});
+        let asked = json!({"on": ["fps", "Enemy_aim"], "view_mode": "normal", "skip": ["fog"]});
         let set = client.call_as::<gg_api::Overlaid>("overlays", asked);
         let refused = client.call("overlays", json!({"on": ["fps"], "off": ["FPS"]}));
         let read = client.call_as::<gg_api::Overlaid>("overlays", Value::Null);
@@ -3795,7 +3814,7 @@ fn overlays_turn_on_and_off_by_name_and_answer_each() {
         ["FPS"]
     );
     assert_eq!(set.waiting, ["Enemy_aim"]);
-    assert_eq!(set.channel, Some(gg_api::Shown::Normal));
+    assert_eq!(set.view_mode, Some(gg_api::ViewMode::Normal));
     assert_eq!(set.skip, [gg_api::Pass::Fog]);
     assert!(!set.bar);
     assert_eq!(refused.expect("refused").code, "api.bad_params");
@@ -3806,25 +3825,26 @@ fn overlays_turn_on_and_off_by_name_and_answer_each() {
     );
 }
 
-/// A look's left-out passes are a set.
+/// A viewport's left-out passes are a set.
 ///
 /// Any order or repeats answer once each in [`gg_api::Pass::ALL`]'s order, and the same set again
 /// is no revision. An empty list gives the part back, like `null`. Frames get the set as answered.
 #[test]
-fn the_passes_a_look_leaves_out_are_a_set() {
+fn the_passes_a_viewport_leaves_out_are_a_set() {
     use gg_api::Pass;
 
-    let (mut api, session) = started("Api Look Skips");
+    let (mut api, session) = started("Api Viewport Skips");
     let mut cx = Context::seeded(8);
     let mut stepper = Stepper::default();
     let client = |mut client: Client| {
-        let mut look =
-            |params: Value| (client.call_as::<Looked>("look", params)).expect("the look");
+        let mut ask = |params: Value| {
+            (client.call_as::<ViewportState>("viewport", params)).expect("the viewport")
+        };
         [
-            look(json!({"skip": ["shadows", "reflections", "shadows"]})),
-            look(json!({"skip": ["reflections", "shadows"]})),
-            look(json!({"skip": []})),
-            look(json!({"skip": ["fog"]})),
+            ask(json!({"skip": ["shadows", "reflections", "shadows"]})),
+            ask(json!({"skip": ["reflections", "shadows"]})),
+            ask(json!({"skip": []})),
+            ask(json!({"skip": ["fog"]})),
         ]
     };
     let [set, again, emptied, fog] = serving(
@@ -3848,19 +3868,19 @@ fn the_passes_a_look_leaves_out_are_a_set() {
     assert_eq!(emptied.revision, 2);
     assert_eq!((fog.skip, fog.revision), (Some(vec![Pass::Fog]), 3));
     assert_eq!(
-        (&cx.dev.look.skip, cx.dev.look.revision),
+        (&cx.dev.viewport.skip, cx.dev.viewport.revision),
         (&vec![Pass::Fog], 3)
     );
 }
 
-/// The look draws as a layer that set it would.
+/// The viewport draws as a layer that set it would.
 ///
 /// Its viewpoint and outline replace a layer's, and its colliders' outlines replace the game's. Its
 /// grid draws before the world. Layers' own calls still say they set. A bare frame draws as the
 /// layers set.
 #[test]
-fn the_look_draws_over_what_the_layers_set_but_in_a_bare_frame() {
-    let (mut api, session) = started("Api Look Draws");
+fn the_viewport_draws_over_what_the_layers_set_but_in_a_bare_frame() {
+    let (mut api, session) = started("Api Viewport Draws");
     // A sprite with a collider: over the grid, under the colliders' outlines.
     let world = |seed| {
         let mut cx = Context::seeded(seed);
@@ -3880,7 +3900,7 @@ fn the_look_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     };
     cx.extract(&mut Extracted::default(), view);
     let mut stepper = Stepper::default();
-    let looked = gg_api::Viewpoint {
+    let wanted = gg_api::Viewpoint {
         position: [1.0, 2.0, 10.0],
         rotation: [0.0, 0.0, 0.0, 1.0],
         projection: gg_api::Projection::Perspective {
@@ -3888,15 +3908,17 @@ fn the_look_draws_over_what_the_layers_set_but_in_a_bare_frame() {
             near: 0.1,
         },
     };
-    let look = json!({
-        "viewpoint": looked,
+    let viewport = json!({
+        "viewpoint": wanted,
         "outline": {"ids": [hero.to_string()], "color": [1, 0.5, 0, 1], "width": 3},
         "grid": "xy",
         "colliders": true,
-        "show": {"image": "view depth"},
+        "view_mode": {"image": "view depth"},
     });
     let client = move |mut client: Client| {
-        client.call_as::<Looked>("look", look).expect("the look");
+        client
+            .call_as::<ViewportState>("viewport", viewport)
+            .expect("the viewport");
     };
     serving(
         &mut api,
@@ -3921,8 +3943,8 @@ fn the_look_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     };
     set(&mut cx);
     let frame = drawn(&mut cx);
-    // Like a layer that set the look's parts itself.
-    let viewpoint = engine_viewpoint(&looked);
+    // Like a layer that set the viewport's parts itself.
+    let viewpoint = engine_viewpoint(&wanted);
     let (mut twin, _) = world(9);
     twin.extract(&mut Extracted::default(), view);
     twin.set_viewpoint(viewpoint);
@@ -3935,24 +3957,31 @@ fn the_look_draws_over_what_the_layers_set_but_in_a_bare_frame() {
         (frame.viewpoint, frame.outline),
         (viewpoint, expected.outline)
     );
-    assert_eq!((frame.look, cx.dev.look.seen), (1, Some(viewpoint)));
+    assert_eq!(
+        (frame.viewport_revision, cx.dev.viewport.seen),
+        (1, Some(viewpoint))
+    );
     assert!(!cx.colliders_shown(), "as the layers set");
-    // From the look's viewpoint, whose exposure adapts separately.
-    assert!(frame.looked && !expected.looked);
-    let depth = Shown::Image("view depth".into());
-    assert_eq!(frame.show, Some(depth.clone()), "what the look shows");
-    // What a riding capture shows instead of the look.
-    let rough = Shown::Shading(gg_renderer::Channel::Roughness);
-    cx.dev.look.captured = Some(rough.clone());
+    // From the viewport's viewpoint, whose exposure adapts separately.
+    assert!(frame.from_viewport && !expected.from_viewport);
+    let depth = ViewMode::Image("view depth".into());
+    assert_eq!(
+        frame.view_mode,
+        Some(depth.clone()),
+        "the viewport's view mode"
+    );
+    // What a riding capture shows instead of the viewport's view mode.
+    let rough = ViewMode::Shading(gg_renderer::Channel::Roughness);
+    cx.dev.viewport.captured = Some(rough.clone());
     set(&mut cx);
     assert_eq!(
-        drawn(&mut cx).show,
+        drawn(&mut cx).view_mode,
         Some(rough.clone()),
         "what the capture shows"
     );
-    cx.dev.look.captured = None;
+    cx.dev.viewport.captured = None;
     // Bare, as only the layers set.
-    cx.dev.look.bare = true;
+    cx.dev.viewport.bare = true;
     set(&mut cx);
     let frame = drawn(&mut cx);
     let (mut twin, _) = world(9);
@@ -3961,19 +3990,23 @@ fn the_look_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     let expected = drawn(&mut twin);
     assert_eq!(frame.draws, expected.draws);
     assert_eq!((frame.viewpoint, frame.outline), (theirs, expected.outline));
-    assert!(!frame.looked, "a bare frame is the game's own view");
-    assert_eq!(frame.show, None, "without what the look shows");
+    assert!(!frame.from_viewport, "a bare frame is the game's own view");
+    assert_eq!(frame.view_mode, None, "without the viewport's view mode");
     // Bare, but showing what a capture of the game's own view asks.
-    cx.dev.look.captured = Some(rough.clone());
+    cx.dev.viewport.captured = Some(rough.clone());
     set(&mut cx);
-    assert_eq!(drawn(&mut cx).show, Some(rough), "what the capture shows");
+    assert_eq!(
+        drawn(&mut cx).view_mode,
+        Some(rough),
+        "what the capture shows"
+    );
 }
 
-/// A look's outline of several entity IDs draws the frame's outline over each subtree once, sorted.
-/// A non-entity ID is refused, leaving the look. No IDs outline nothing.
+/// A viewport's outline of several entity IDs draws the frame's outline over each subtree once,
+/// sorted. A non-entity ID is refused, leaving the viewport. No IDs outline nothing.
 #[test]
-fn the_looks_outline_covers_the_subtree_of_each_entity() {
-    let (mut api, session) = started("Api Look Outlines");
+fn the_viewports_outline_covers_the_subtree_of_each_entity() {
+    let (mut api, session) = started("Api Viewport Outlines");
     let mut cx = Context::seeded(11);
     let view = Viewport {
         origin: [0, 0],
@@ -3984,8 +4017,8 @@ fn the_looks_outline_covers_the_subtree_of_each_entity() {
     let [a_id, under_id, b_id, other_id] =
         [a, under_a, b, other].map(|entity| cx.world().id(entity).expect("alive"));
     let mut stepper = Stepper::default();
-    let mut look = |cx: &mut Context, params: Value| {
-        let client = move |mut client: Client| client.call("look", params).is_ok();
+    let mut set = |cx: &mut Context, params: Value| {
+        let client = move |mut client: Client| client.call("viewport", params).is_ok();
         let (api, session) = (&mut api, session.clone());
         serving(
             api,
@@ -4004,7 +4037,7 @@ fn the_looks_outline_covers_the_subtree_of_each_entity() {
     };
     let wanted = [b_id, under_id, a_id].map(|id| id.to_string());
     let params = json!({"outline": {"ids": wanted, "color": [1, 0.5, 0, 1], "width": 3}});
-    assert!(look(&mut cx, params), "an outline of IDs");
+    assert!(set(&mut cx, params), "an outline of IDs");
     let orange = Vec4::new(1.0, 0.5, 0.0, 1.0);
     let mut want = vec![a_id.get(), under_id.get(), b_id.get()];
     want.sort_unstable();
@@ -4013,11 +4046,11 @@ fn the_looks_outline_covers_the_subtree_of_each_entity() {
 
     let refused = json!({"outline": {"ids": [b_id.to_string(), "nope"], "color": [1, 1, 1, 1],
         "width": 1}});
-    assert!(!look(&mut cx, refused), "an ID that doesn't parse");
+    assert!(!set(&mut cx, refused), "an ID that doesn't parse");
     assert_eq!(drawn(&mut cx), (Some((orange, 3.0)), want), "as it was");
 
     let none = json!({"outline": {"ids": [], "color": [1, 0, 0, 1], "width": 2}});
-    assert!(look(&mut cx, none), "no IDs");
+    assert!(set(&mut cx, none), "no IDs");
     let red = Vec4::new(1.0, 0.0, 0.0, 1.0);
     assert_eq!(drawn(&mut cx), (Some((red, 2.0)), vec![]));
 }
@@ -4057,14 +4090,14 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
     let dir = Scratch::new("api-bare-capture");
     fs::create_dir_all(&dir.0).expect("a directory");
     let (to, answers) = mpsc::channel();
-    let rough = Shown::Shading(gg_renderer::Channel::Roughness);
-    for (id, own, show) in [(1, true, None), (2, false, None), (3, false, Some(rough))] {
+    let rough = ViewMode::Shading(gg_renderer::Channel::Roughness);
+    for (id, own, view_mode) in [(1, true, None), (2, false, None), (3, false, Some(rough))] {
         api.asked.push(Capturing {
             reply: reply(id, &to),
             path: Some(dir.0.join(format!("{id}.png"))),
             at: None,
             own,
-            show,
+            view_mode,
             since: Instant::now(),
         });
     }
@@ -4080,7 +4113,7 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
     let mut frames = Vec::new();
     for _ in 0..7 {
         api.serve(&mut cx, &mut Stack::default(), &mut stepper);
-        let (bare, shows) = (cx.dev.look.bare, cx.dev.look.shown().is_some());
+        let (bare, shows) = (cx.dev.viewport.bare, cx.dev.viewport.for_frame().is_some());
         let asked = api.picks[0].ticket.is_some();
         api.frame_back(&mut frame, &cx, stepper.ticks);
         let skip = frame.publish.as_ref().expect("published").skip;
@@ -4155,7 +4188,7 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
             path: Some(dir.0.join(format!("{id}.png"))),
             at: None,
             own: false,
-            show: None,
+            view_mode: None,
             since,
         });
     }
@@ -4217,7 +4250,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
             path: Some(dir.0.join(format!("{id}.png"))),
             at: None,
             own: false,
-            show: Some(Shown::PathTraced),
+            view_mode: Some(ViewMode::PathTraced),
             since,
         });
     }
@@ -4299,7 +4332,7 @@ fn images_ride_with_frames_until_one_brings_them_back() {
 /// It writes no PNG and numbers no engine one. With a path, it writes the PNG too.
 #[test]
 fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
-    let (mut api, _) = started("Api Probes");
+    let (mut api, _) = started("Api Pixel Captures");
     let mut cx = Context::seeded(13);
     let mut stepper = Stepper::default();
     let mut frame = Extracted::default();
@@ -4319,7 +4352,7 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
             path,
             at: Some(at),
             own: false,
-            show: None,
+            view_mode: None,
             since: Instant::now(),
         });
     }
@@ -4448,7 +4481,7 @@ fn a_pick_is_answered_with_the_entity_drawn_there() {
 fn a_cast_hits_the_collider_through_a_pixel_and_a_projection_finds_a_point() {
     use std::f32::consts::FRAC_PI_2;
 
-    use gg_api::{Hit, Projected};
+    use gg_api::{Hit, ScreenPoint};
     use gg_core::math::Quat;
     use gg_renderer::Projection;
 
@@ -4460,7 +4493,9 @@ fn a_cast_hits_the_collider_through_a_pixel_and_a_projection_finds_a_point() {
         .unwrap_err();
     assert_eq!(failed.code, "api.no_view");
     let point = super::parse::Projecting::Point([0.0; 3]);
-    let failed = view::project(&undrawn, point).map(|_| ()).unwrap_err();
+    let failed = view::world_to_screen(&undrawn, point)
+        .map(|_| ())
+        .unwrap_err();
     assert_eq!(failed.code, "api.no_view");
 
     let (mut api, session) = started("Api Casts");
@@ -4510,9 +4545,10 @@ fn a_cast_hits_the_collider_through_a_pixel_and_a_projection_finds_a_point() {
         let connected = Client::connect_granted(&granted, "test", grant, DEADLINE);
         let mut viewer = connected.expect("it connects");
         let unnamed = viewer.call_as::<Hit>("cast", json!({})).expect("an answer");
-        let ungranted = viewer.call_as::<Projected>("project", json!({"entity": "Beside"}));
+        let ungranted =
+            viewer.call_as::<ScreenPoint>("world_to_screen", json!({"entity": "Beside"}));
         let mut project =
-            |params| (client.call_as::<Projected>("project", params)).expect("an answer");
+            |params| (client.call_as::<ScreenPoint>("world_to_screen", params)).expect("an answer");
         let beside = project(json!({"entity": "Beside"}));
         let behind = project(json!({"point": [0, 0, 5]}));
         (hits, unnamed, ungranted.map(|_| ()), beside, behind)
@@ -4869,22 +4905,22 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         path: None,
         at: None,
         own: true,
-        show: None,
+        view_mode: None,
     };
     assert_eq!(parse(&request("capture", json!({"own": true}))), Ok(own));
     let shown = Call::Capture {
         path: None,
         at: None,
         own: false,
-        show: Some(gg_api::Shown::Image("view depth".to_owned())),
+        view_mode: Some(gg_api::ViewMode::Image("view depth".to_owned())),
     };
-    let given = json!({"show": {"image": "view depth"}});
+    let given = json!({"view_mode": {"image": "view depth"}});
     assert_eq!(parse(&request("capture", given)), Ok(shown));
     let probed = Call::Capture {
         path: None,
         at: Some([3.0, 4.5]),
         own: false,
-        show: None,
+        view_mode: None,
     };
     assert_eq!(
         parse(&request("capture", json!({"at": [3, 4.5]}))),
@@ -4902,8 +4938,8 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         parse(&request("cast", cast)),
         Ok(Call::Cast(Some([3.0, 4.5]), hero))
     );
-    let projecting = |given| match parse(&request("project", given)) {
-        Ok(Call::Project(projecting)) => Some(projecting),
+    let projecting = |given| match parse(&request("world_to_screen", given)) {
+        Ok(Call::WorldToScreen(projecting)) => Some(projecting),
         _ => None,
     };
     let entity = super::parse::Projecting::Entity(Subject::Name("Hero".to_owned()));
@@ -4984,17 +5020,21 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         assert_eq!(parse(&request("scene", params.clone())), call, "{params}");
     }
     assert_eq!(
-        parse(&request("look", Value::Null)),
-        Ok(Call::Look(gg_api::Look::default())),
+        parse(&request("viewport", Value::Null)),
+        Ok(Call::Viewport(gg_api::ViewportSettings::default())),
         "reads"
     );
     let viewpoint = |rotation: [f32; 4], projection: Value| json!({"position": [0, 0, 0], "rotation": rotation, "projection": projection});
     let orthographic = json!({"Orthographic": {"height": 2, "near": -1, "far": 1}});
     let turned = viewpoint([0.0, 0.0, 3.0, 4.0], orthographic.clone());
-    let Ok(Call::Look(look)) = parse(&request("look", json!({ "viewpoint": turned }))) else {
-        panic!("a look");
+    let Ok(Call::Viewport(settings)) = parse(&request("viewport", json!({ "viewpoint": turned })))
+    else {
+        panic!("a viewport");
     };
-    let rotation = look.viewpoint.flatten().map(|viewpoint| viewpoint.rotation);
+    let rotation = settings
+        .viewpoint
+        .flatten()
+        .map(|viewpoint| viewpoint.rotation);
     assert_eq!(rotation, Some([0.0, 0.0, 0.6, 0.8]), "normalized");
     let outline = |ids: &[&str], color: [f32; 4], width: f32| json!({"outline": {"ids": ids, "color": color, "width": width}});
     let id = "5f3a9c0e12b47d68";
@@ -5018,11 +5058,15 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         // An image's name, empty or longer than names are.
         (
             "capture",
-            json!({"show": {"image": "x".repeat(gg_api::MOST_IMAGE_NAME + 1)}}),
+            json!({"view_mode": {"image": "x".repeat(gg_api::MOST_IMAGE_NAME + 1)}}),
             "api.bad_params",
         ),
-        ("look", json!({"show": {"image": ""}}), "api.bad_params"),
-        ("look", json!({"show": "albedo"}), "api.bad_params"),
+        (
+            "viewport",
+            json!({"view_mode": {"image": ""}}),
+            "api.bad_params",
+        ),
+        ("viewport", json!({"view_mode": "albedo"}), "api.bad_params"),
         (
             "overlays",
             json!({"on": ["a"], "off": ["A"]}),
@@ -5031,12 +5075,12 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         ("overlays", json!({"on": [""]}), "api.bad_params"),
         (
             "overlays",
-            json!({"channel": "path_traced"}),
+            json!({"view_mode": "path_traced"}),
             "api.bad_params",
         ),
         (
             "overlays",
-            json!({"channel": {"image": "view depth"}}),
+            json!({"view_mode": {"image": "view depth"}}),
             "api.bad_params",
         ),
         ("overlays", json!({"shown": true}), "api.bad_params"),
@@ -5067,49 +5111,57 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         // A viewpoint with a zero-length rotation, a position that isn't three numbers, or that
         // can't project; an outline of no ID, a non-finite color, or no width.
         (
-            "look",
+            "viewport",
             json!({"viewpoint": viewpoint([0.0; 4], orthographic.clone())}),
             "api.bad_params",
         ),
         (
-            "look",
+            "viewport",
             json!({"viewpoint": {"position": [1, 0], "rotation": [0, 0, 0, 1],
                 "projection": orthographic.clone()}}),
             "api.bad_params",
         ),
         (
-            "look",
+            "viewport",
             json!({"viewpoint": viewpoint([0.0, 0.0, 0.0, 1.0],
                 json!({"Perspective": {"fov": 4, "near": 0.1}}))}),
             "api.bad_params",
         ),
         (
-            "look",
+            "viewport",
             outline(&[id, "5F3A9C0E12B47D68"], [1.0; 4], 2.0),
             "api.bad_params",
         ),
         (
-            "look",
+            "viewport",
             json!({"outline": {"ids": [id], "color": [1e39, 0, 0, 1], "width": 2}}),
             "api.bad_params",
         ),
-        ("look", outline(&[id], [1.0; 4], 0.0), "api.bad_params"),
-        ("look", json!({"grid": "xw"}), "api.bad_params"),
+        ("viewport", outline(&[id], [1.0; 4], 0.0), "api.bad_params"),
+        ("viewport", json!({"grid": "xw"}), "api.bad_params"),
         // A render scale under the least, past 1, or not a number.
-        ("look", json!({"render_scale": 0.0}), "api.bad_params"),
-        ("look", json!({"render_scale": 0.24}), "api.bad_params"),
-        ("look", json!({"render_scale": 1.01}), "api.bad_params"),
-        ("look", json!({"render_scale": -0.5}), "api.bad_params"),
-        ("look", json!({"render_scale": 1e39}), "api.bad_params"),
-        ("look", json!({"render_scale": "half"}), "api.bad_params"),
+        ("viewport", json!({"render_scale": 0.0}), "api.bad_params"),
+        ("viewport", json!({"render_scale": 0.24}), "api.bad_params"),
+        ("viewport", json!({"render_scale": 1.01}), "api.bad_params"),
+        ("viewport", json!({"render_scale": -0.5}), "api.bad_params"),
+        ("viewport", json!({"render_scale": 1e39}), "api.bad_params"),
+        (
+            "viewport",
+            json!({"render_scale": "half"}),
+            "api.bad_params",
+        ),
         ("pick", Value::Null, "api.bad_params"),
         ("pick", json!({"at": [1]}), "api.bad_params"),
         ("cast", json!({"at": [1]}), "api.bad_params"),
         ("cast", json!({"within": "Hero"}), "api.bad_params"),
-        ("project", Value::Null, "api.bad_params"),
-        ("project", json!({"point": [1, 2]}), "api.bad_params"),
+        ("world_to_screen", Value::Null, "api.bad_params"),
         (
-            "project",
+            "world_to_screen",
+            json!({"point": [1, 2]}),
+            "api.bad_params",
+        ),
+        (
+            "world_to_screen",
             json!({"entity": "Hero", "point": [1, 2, 3]}),
             "api.bad_params",
         ),

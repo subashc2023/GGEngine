@@ -1,9 +1,9 @@
-//! `gg.send` and the tables `heard` gets (docs/LUAU.md): scripts' side of
+//! `gg.send` and the tables `received` gets (docs/LUAU.md): scripts' side of
 //! [`World::send`](crate::World::send).
 //!
 //! An event's fields go in sorted by name, so its values, their saved text and what scripts make of
 //! them don't depend on Luau's table order. A mod needs `write` of the whole world to send one,
-//! because the game's own scripts hear it.
+//! because the game's own scripts receive it.
 
 use gg_core::math::Vec3;
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
@@ -31,7 +31,7 @@ fn send(_: &Lua, (entity, name, event): (Lua_, Lua_, Lua_)) -> mlua::Result<()> 
         let name = name.to_owned();
         shared.needs(
             || Capability::Write(None),
-            || format!("sending `{name}`, which the game's scripts hear,"),
+            || format!("sending `{name}`, which the game's scripts receive,"),
         )?;
         let event = match event {
             Lua_::Nil => Value::Struct(Vec::new()),
@@ -90,7 +90,7 @@ fn entity_in(data: LightUserData) -> mlua::Result<Entity> {
     })
 }
 
-/// The table `heard` gets for `event`, a struct's value: its fields by name, each as [`lua_of`]
+/// The table `received` gets for `event`, a struct's value: its fields by name, each as [`lua_of`]
 /// makes it.
 pub(super) fn table_of(lua: &Lua, event: &Value) -> mlua::Result<Table> {
     let Value::Struct(fields) = event else {

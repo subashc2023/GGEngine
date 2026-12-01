@@ -43,8 +43,9 @@ use crate::placed::Placed;
 use crate::scene_files::SceneFiles;
 use crate::skins::Skins;
 use crate::{
-    AnimationStates, Animator, App, BoxCollider2D, Flipbook, Input, MeshDraw, ModelNode, ModelRoot,
-    Name, Owner, ParticleEmitter, PrefabRoot, RigidBody2D, Transform, Tweens, World, dirs,
+    AnimationPlayer, AnimationStates, App, BoxCollider2D, Flipbook, Input, MeshDraw, ModelNode,
+    ModelRoot, Name, Owner, ParticleEmitter, PrefabRoot, RigidBody2D, Transform, Tweens, World,
+    dirs,
 };
 
 impl Context {
@@ -221,7 +222,7 @@ impl Context {
             world.register::<Flipbook>()?;
             world.register::<ParticleEmitter>()?;
             world.register::<Tweens>()?;
-            world.register::<Animator>()?;
+            world.register::<AnimationPlayer>()?;
             world.register::<AnimationStates>()?;
             world.register::<ModelRoot>()?;
             world.register::<ModelNode>()?;
@@ -229,7 +230,7 @@ impl Context {
             world.register::<Owner>()?;
             world.register::<PrefabRoot>()?;
             world.register::<crate::Cells>()?;
-            world.register::<crate::Viewer>()?;
+            world.register::<crate::StreamingSource>()?;
             world.register::<crate::Streamed>()?;
             world.register::<crate::Tint>()?;
             world.register::<crate::Emissive>()?;
@@ -390,7 +391,7 @@ impl Context {
     ///
     /// This is like `--host` with only `--relay`. The run becomes player 0 and plays on alone
     /// until a run joins by the code [`session`](Self::session) gives, for the game's UI to show.
-    /// Its peers predict each other's inputs if the app's sessions do ([`App::predicting`]).
+    /// Its peers predict each other's inputs if the app's sessions do ([`App::rollback`]).
     ///
     /// The relay is the one `--relay` names without a session flag, else the project
     /// manifest's (a build without `dev` reads it from its package). Games' sessions use one,
@@ -457,9 +458,9 @@ impl Context {
     /// Starts the session `net` says, keyed by `code`, for the stack to take up next frame.
     fn start_session(&mut self, net: &Net, code: Code) -> Result<()> {
         let own = &self.own;
-        let (predicting, link) = (own.predicting, own.link);
+        let (rollback, link) = (own.rollback, own.link);
         let (app, build, layers) = (own.app, &own.build, &own.layers);
-        let session = Session::begin(net, Some(code), app, build, layers, predicting, link)?;
+        let session = Session::begin(net, Some(code), app, build, layers, rollback, link)?;
         self.asked = Some(Asked::Start(Box::new(session)));
         Ok(())
     }
@@ -619,7 +620,7 @@ impl Context {
     ///   set it and keep it for the user. In an app that embeds a game, they also set
     ///   [`game_max_fps`](Self::game_max_fps).
     /// - Headless runs (as fast as they can, or `--real-time`) ignore it.
-    /// - Embedded runs take their tool's cap ([`gg_api::Look::max_fps`]).
+    /// - Embedded runs take their tool's cap ([`gg_api::ViewportSettings::max_fps`]).
     pub fn set_max_fps(&mut self, max: Option<NonZeroU32>) {
         self.max_fps = max;
     }
@@ -642,7 +643,7 @@ impl Context {
     /// The cap on frames a second that the title bar's settings set on the game an app shows.
     ///
     /// See [`App::embeds_game`](crate::App::embeds_game). The app sends the cap to the game in its
-    /// look ([`gg_api::Look::max_fps`]). `None` while uncapped.
+    /// viewport ([`gg_api::ViewportSettings::max_fps`]). `None` while uncapped.
     #[cfg(feature = "dev")]
     pub fn game_max_fps(&self) -> Option<NonZeroU32> {
         self.dev.game_max_fps
@@ -662,7 +663,7 @@ impl Context {
     /// The render scale that the title bar's settings set on the game an app shows.
     ///
     /// See [`App::embeds_game`](crate::App::embeds_game). The app sends the scale to the game in
-    /// its look ([`gg_api::Look::render_scale`]). `None` for the game's own scale.
+    /// its viewport ([`gg_api::ViewportSettings::render_scale`]). `None` for the game's own scale.
     #[cfg(feature = "dev")]
     pub fn game_render_scale(&self) -> Option<f32> {
         self.dev.game_render_scale
@@ -671,7 +672,7 @@ impl Context {
     /// Sets [`game_render_scale`](Self::game_render_scale), as when another client scales the game.
     ///
     /// A scale outside [`MIN_RENDER_SCALE`](crate::MIN_RENDER_SCALE) to 1 is the game's to refuse,
-    /// like the game refuses the look that carries it.
+    /// like the game refuses the viewport settings that carry it.
     #[cfg(feature = "dev")]
     pub fn set_game_render_scale(&mut self, scale: Option<f32>) {
         self.dev.game_render_scale = scale;

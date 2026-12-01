@@ -28,14 +28,14 @@ type DeclareOptions = { on: string }
 type Tick = (entity: Entity, dt: number) -> ()
 type Added = (entity: Entity) -> ()
 type Removed = (entity: Entity, last: Last) -> ()
-type Heard = (entity: Entity, name: string, event: { [string]: any }) -> ()
+type Received = (entity: Entity, name: string, event: { [string]: any }) -> ()
 
 --- A script's component: its field handles, and the hooks the script assigns.
 type Component = {
     tick: Tick?,
     added: Added?,
     removed: Removed?,
-    heard: Heard?,
+    received: Received?,
     [string]: Field,
 }
 
@@ -77,7 +77,7 @@ declare gg: {
     has: (entity: Entity?, component: string) -> boolean,
     --- The living entity whose `Name` is `name`, or nil.
     find: (name: string) -> Entity?,
-    --- Sends `entity` the event `name`, heard in the next tick.
+    --- Sends `entity` the event `name`, received in the next tick.
     send: (entity: Entity, name: string, event: { [string]: boolean | number | vector | string | Entity }?) -> (),
     --- Rotations, as vectors `(x, y, z, w)`. Angles are in radians.
     quat: {
@@ -101,17 +101,17 @@ declare gg: {
     --- The contacts that started or stopped at the last physics step.
     contact_events: (entity: Entity) -> { ContactEvent },
     --- The first 3D collider a ray hits: entity, point, normal and distance, or nils.
-    cast_ray: (from: vector, toward: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    cast_ray: (origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
     --- A sphere swept along the line, as `gg.cast_ray`.
-    cast_sphere: (radius: number, from: vector, toward: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    cast_sphere: (radius: number, origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
     --- A box of `size`, turned by `rotation`, swept along the line, as `gg.cast_ray`.
-    cast_box: (size: vector, rotation: vector, from: vector, toward: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    cast_box: (size: vector, rotation: vector, origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
     --- A capsule upright along Y, turned by `rotation`, swept along the line, as `gg.cast_ray`.
-    cast_capsule: (height: number, radius: number, rotation: vector, from: vector, toward: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    cast_capsule: (height: number, radius: number, rotation: vector, origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
     --- The corners of the shortest path over the navmesh, or nil.
     find_path: (from: vector, to: vector) -> { vector }?,
-    --- Eases a field from its value to `to` over `seconds`.
-    tween: (entity: Entity, field: Field, to: number | vector, seconds: number, options: TweenOptions?) -> (),
+    --- Eases a field from its value to `to` over `duration` seconds.
+    tween: (entity: Entity, field: Field, to: number | vector, duration: number, options: TweenOptions?) -> (),
     --- Plays the model's clip `clip`, cross-fading over `fade` seconds.
     play: (entity: Entity, clip: string, fade: number?) -> (),
     --- Sets parameter `name` of the entity's `AnimationStates`.

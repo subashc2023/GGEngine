@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use gg_engine::prelude::*;
 use gg_engine::{
-    Camera, Entity, GameUi, PadButton, Physics2D, RigidBody2D, Source, Toward, step_physics,
+    Camera, Direction, Entity, GameUi, PadButton, Physics2D, RigidBody2D, Source, step_physics,
 };
 
 fn main() -> ExitCode {
@@ -159,8 +159,8 @@ impl Game {
             (
                 Act::Run,
                 run(
-                    Source::PadStick(Stick::Left, Toward::Left),
-                    Source::PadStick(Stick::Left, Toward::Right),
+                    Source::PadStick(Stick::Left, Direction::Left),
+                    Source::PadStick(Stick::Left, Direction::Right),
                 ),
             ),
             (Act::Jump, Binding::Button(Source::Key(Key::Space))),

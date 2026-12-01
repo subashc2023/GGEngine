@@ -8,7 +8,7 @@ use rapier3d::prelude::{
 use serde::{Deserialize, Serialize};
 
 use super::{Physics3D, Rapier, vector};
-use crate::draw::Poses;
+use crate::draw::DrawnTransforms;
 use crate::ecs::Writable;
 use crate::physics::{Link, joined, lines_between, warn_unjoined};
 use crate::{Component, Entity, Reflect, World};
@@ -351,14 +351,14 @@ fn recollide(rigid: &RigidBodySet, colliders: &mut ColliderSet, bodies: [RigidBo
 /// query order.
 pub(in crate::physics) fn joint_lines(
     world: &World,
-    poses: &Poses<'_>,
+    drawn_transforms: &DrawnTransforms<'_>,
     each: &mut impl FnMut(Vec3, Vec3, u64),
 ) {
     for (entity, joint) in world.query::<(Entity, &Joint3D)>() {
         let id = world.id(entity).expect("found alive").get();
         let bodies = [joint.body_a, joint.body_b];
         let anchors = [joint.anchor_a, joint.anchor_b];
-        lines_between(world, poses, bodies, anchors, id, each);
+        lines_between(world, drawn_transforms, bodies, anchors, id, each);
     }
 }
 
@@ -967,11 +967,11 @@ mod tests {
         let mut copy = snapshot.clone();
         let bits = |physics: &Physics3D| -> Vec<u64> {
             let bodies = physics.rapier.bodies.iter();
-            let poses = bodies.flat_map(|(_, body)| {
+            let places = bodies.flat_map(|(_, body)| {
                 let (at, turned) = (body.translation(), body.rotation());
                 [at.x, at.y, at.z, turned.x, turned.y, turned.z, turned.w]
             });
-            poses.map(f64::to_bits).collect()
+            places.map(f64::to_bits).collect()
         };
         for tick in 0..20 {
             physics.step_rapier();
@@ -1002,9 +1002,10 @@ mod tests {
         world.despawn(gone).expect("alive");
         let past = Past::default();
         let placed = Placed::of(&world, &past, 1.0);
-        let poses = Poses::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
+        let drawn_transforms =
+            DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
         let mut found = Vec::new();
-        joint_lines(&world, &poses, &mut |from, to, id| {
+        joint_lines(&world, &drawn_transforms, &mut |from, to, id| {
             found.push((from, to, id))
         });
         let id = world.id(jointed).expect("alive").get();

@@ -89,21 +89,21 @@
 //!   handles show while an entity they'd move is a model's node, because the game refuses to change
 //!   one.
 //! - The view's bottom left names what's under the cursor.
-//! - Probe reads what shading took and made at the pixel clicked, through [`probe`](gg_api::probe),
-//!   like `gg probe`. It pauses a playing game for its captures. The numbers show beside the pixel
-//!   until Escape, another probe or another tool.
+//! - Pixel reads what shading took and made at the pixel clicked, through [`pixel`](gg_api::pixel),
+//!   like `gg pixel`. It pauses a playing game for its captures. The numbers show beside the pixel
+//!   until Escape, another reading or another tool.
 //!
-//! # The look and frame rate limits
+//! # The viewport and frame rate limits
 //!
-//! - Some editor state goes to the game as parts of its [`look`](crate::look) as the user changes
-//!   it: the editor's camera, the pick's outline, the grid, the colliders' switch, what the view
-//!   shows in place of its light, and the passes left out. The editor takes the parts another
+//! - Some editor state goes to the game as parts of its [`viewport`](crate::viewport) as the user
+//!   changes it: the editor's camera, the pick's outline, the grid, the colliders' switch, what the
+//!   view shows in place of its light, and the passes left out. The editor takes the parts another
 //!   client, such as an agent, sets.
 //! - The view's list shows the images the game's frame makes, after shading's parts. They come
 //!   from the API's `images`, asked as the list opens.
 //! - The title bar's settings limit the editor's frame rate, at the display's by default. They also
-//!   limit the game's frame rate, as the look's `max_fps`, and set its render scale, as the look's
-//!   `render_scale`. The editor takes both from another client too.
+//!   limit the game's frame rate, as the viewport's `max_fps`, and set its render scale, as the
+//!   viewport's `render_scale`. The editor takes both from another client too.
 //! - The Performance panel shows the game's frames first, as each frame's memory carries them.
 //!
 //! # Drag and drop
@@ -167,14 +167,14 @@ use crate::debugger::Debugger;
 use crate::file::{self, Item, Message};
 use crate::handles::Sight;
 use crate::hub::{self, Hub};
-use crate::look::{Looking, Part};
 use crate::overlay::{self, Toolbar};
 use crate::scenes::{self, Scenes};
 use crate::view::{self, ViewTools};
+use crate::viewport::{Part, ViewportSync};
 use frames::{Measures, Wants, wants};
 use input::in_view;
 use logs::{Level, Logged, show_logs};
-use picks::{Dropping, Found, Probing, along, picked};
+use picks::{Dropping, Found, PixelReading, along, picked};
 use project::{Folders, folders};
 use run::{ENDING, Line, PLACES, RunState, STATUS_EVERY, Talker};
 use scene::{Action, Closing, Request};
@@ -243,13 +243,14 @@ struct Game {
     hovering: Option<u64>,
     /// The latest texture or font let go over the view whose pick waits for its answer.
     dropping: Option<Dropping>,
-    /// The Probe tool's last probe, shown until Escape, another probe or another tool.
-    probing: Option<Probing>,
+    /// The Pixel tool's last reading, shown until Escape, another reading or another tool.
+    pixel_reading: Option<PixelReading>,
     /// The answers to picks that came back since the last update, each with its ticket.
     answered: Vec<(u64, Option<Found>)>,
-    looking: Looking,
-    /// What the editor's wanted parts of the look depended on as the last update left them, and the
-    /// picks that update asked the Inspector for as the look's outline. A pick of none unpicks.
+    viewport_sync: ViewportSync,
+    /// What the editor's wanted parts of the viewport depended on as the last update left them, and
+    /// the picks that update asked the Inspector for as the viewport's outline. A pick of none
+    /// unpicks.
     wants: Wants,
     took_pick: Option<Vec<EntityId>>,
     /// The entity the Entities panel asked to frame, while the link doesn't place it yet.
@@ -399,9 +400,9 @@ impl Game {
             tickets: 0,
             hovering: None,
             dropping: None,
-            probing: None,
+            pixel_reading: None,
             answered: Vec::new(),
-            looking: Looking::new(CLIENT),
+            viewport_sync: ViewportSync::new(CLIENT),
             wants,
             took_pick: None,
             framing: None,
@@ -486,12 +487,12 @@ impl Layer for Game {
         let max_fps = cx.game_max_fps();
         if max_fps != self.max_fps {
             self.max_fps = max_fps;
-            self.looking.change(Part::MaxFps);
+            self.viewport_sync.change(Part::MaxFps);
         }
         let render_scale = cx.game_render_scale();
         if render_scale != self.render_scale {
             self.render_scale = render_scale;
-            self.looking.change(Part::RenderScale);
+            self.viewport_sync.change(Part::RenderScale);
         }
         self.view.settle();
         self.take_answers();
@@ -499,7 +500,7 @@ impl Layer for Game {
         cx.set_game_render_scale(self.render_scale);
         self.debugger.update();
         self.take_picks();
-        self.take_probes();
+        self.take_readings();
         if let Some(view) = cx.view() {
             self.fit(view.size);
         }
@@ -518,8 +519,8 @@ impl Layer for Game {
         self.wants = wants(&self.view);
         if let Some(talker) = &self.talker {
             let wanted = self.wanted(cx.scale() as f32);
-            if let Some(look) = self.looking.ask(&wanted) {
-                talker.ask("look", json!(look));
+            if let Some(settings) = self.viewport_sync.ask(&wanted) {
+                talker.ask("viewport", json!(settings));
             }
         }
         // Ask for the images the game's frame makes as the list of what the view shows opens.
@@ -536,10 +537,10 @@ impl Layer for Game {
             talker.ask("input", json!({ "events": events }));
             self.inputting = true;
         }
-        // Take the frame after sending the look and the input. The game starts its next frame as
-        // the editor takes this one, and draws it with what came before. When they were sent after
-        // the take, a steadily moving camera showed the previous frame's viewpoint in a third of
-        // the game's frames, and twice the step in the next.
+        // Take the frame after sending the viewport and the input. The game starts its next frame
+        // as the editor takes this one, and draws it with what came before. When they were sent
+        // after the take, a steadily moving camera showed the previous frame's viewpoint in a third
+        // of the game's frames, and twice the step in the next.
         self.take_frame(cx);
         let driving = !self.view.toolbar.world_camera;
         self.view.shown = self.seen.filter(|_| driving);
@@ -652,7 +653,7 @@ impl Layer for Game {
             (scene, tip)
         });
         let (paused, serves) = (self.paused, self.talker.is_some());
-        let traced = self.view.toolbar.show == Some(gg_api::Shown::PathTraced);
+        let traced = self.view.toolbar.view_mode == Some(gg_api::ViewMode::PathTraced);
         // None of this shows over the hub, where the bar shows the title.
         let bar = !self.hub_shows();
         let title_bar = |ui: &mut egui::Ui| {
@@ -734,12 +735,12 @@ impl Layer for Game {
         let alt = view::alt_down(cx.input());
         self.view.paint(ui, sight, alt, picked.as_ref(), name);
         if let Some(view) = ui.view() {
-            if let Some(probing) = &self.probing {
+            if let Some(pixel_reading) = &self.pixel_reading {
                 let points = ui.egui().pixels_per_point();
-                let [x, y] = probing.at.map(|axis| axis as f32 / points);
+                let [x, y] = pixel_reading.at.map(|axis| axis as f32 / points);
                 let at = egui::Pos2::new(x, y);
-                let text = overlay::probe_text(probing.answer.as_ref());
-                overlay::probe_readout(ui.egui(), &view, at, text);
+                let text = overlay::pixel_text(pixel_reading.answer.as_ref());
+                overlay::pixel_readout(ui.egui(), &view, at, text);
             }
             // In Play the keys are the game's.
             if self.through() && ui.view_focused() {

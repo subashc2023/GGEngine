@@ -59,7 +59,7 @@
                     field: "translation.x",
                     from: Number(-12.0),
                     to: Number(12.0),
-                    seconds: 8.0,
+                    duration: 8.0,
                     curve: Sine,
                     ease: InOut,
                     playback: PingPong,

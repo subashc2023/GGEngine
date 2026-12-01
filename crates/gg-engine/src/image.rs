@@ -105,14 +105,15 @@ impl Compressed {
 
     /// How the cooker compresses `texels`.
     ///
-    /// Colors become sRGB BC7, a surface map BC7 of values, a normal map BC5, and
+    /// Colors become sRGB BC7, a metallic-roughness map BC7 of values, a normal map BC5, and
     /// high-dynamic-range colors BC6H.
     pub fn of(texels: Texels) -> Self {
         match texels {
-            Texels::Map(Map::Surface)
-            | Texels::MapLevels(Map::Surface)
+            Texels::Map(Map::MetallicRoughness)
+            | Texels::MapLevels(Map::MetallicRoughness)
             | Texels::CompressedMap {
-                map: Map::Surface, ..
+                map: Map::MetallicRoughness,
+                ..
             } => Self::Bc7Unorm,
             Texels::Map(Map::Normal)
             | Texels::MapLevels(Map::Normal)
@@ -929,7 +930,7 @@ pub(crate) mod tests {
             (
                 ktx2::Format::BC7_UNORM_BLOCK,
                 Compressed::Bc7Unorm,
-                Map::Surface,
+                Map::MetallicRoughness,
             ),
             (ktx2::Format::BC5_UNORM_BLOCK, Compressed::Bc5, Map::Normal),
             // A normal map as the cooker keeps a DDS image's.
@@ -959,7 +960,7 @@ pub(crate) mod tests {
         assert_eq!(Compressed::of(Texels::Map(Map::Normal)), Compressed::Bc5);
         let colors = Texels::Color(Mipmaps::Averaged);
         assert!(!Compressed::Bc7Unorm.holds(colors) && !Compressed::Bc5.holds(colors));
-        assert!(!Compressed::Bc5.holds(Texels::Map(Map::Surface)));
+        assert!(!Compressed::Bc5.holds(Texels::Map(Map::MetallicRoughness)));
     }
 
     /// A BC7 DDS file of DXGI `format` (98 values, 99 sRGB).

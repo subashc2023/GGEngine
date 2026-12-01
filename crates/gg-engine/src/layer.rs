@@ -236,6 +236,9 @@ pub trait Layer {
 
 /// A layer's type-erased queue of commands, from [`Layer::commands`].
 ///
+/// The commands are the game's own inputs to its ticks, which recordings, replays and session peers
+/// carry. It is not a buffer of deferred world edits like Bevy's `Commands`.
+///
 /// The engine reads it each tick to record, and fills it to replay, each command as a reflection
 /// [`Value`]. A `Vec` of a [`Reflect`] type, such as an enum that derives it, is a queue.
 pub trait Commands {
@@ -328,7 +331,7 @@ impl Tick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pick(u64);
 
-/// What's still on its way to the GPU: [`Context::streaming`].
+/// What's still on its way to the GPU: [`Context::loading`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Loading {
     /// The textures whose images are decoding off the main thread.
@@ -351,16 +354,16 @@ impl Loading {
     }
 }
 
-/// Where a frame's viewpoint came from: a layer, the tool API's look, the world's primary camera by
-/// ID, or none.
+/// Where a frame's viewpoint came from: a layer, the tool API's viewport, the world's primary
+/// camera by ID, or none.
 ///
-/// Each viewpoint the look sets is a jump. A frame whose source or projection kind differs from the
-/// previous frame's is cut to, as [`gg_renderer::RenderData::cut`] says.
+/// Each viewpoint the viewport sets is a jump. A frame whose source or projection kind differs from
+/// the previous frame's is cut to, as [`gg_renderer::RenderData::cut`] says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Seer {
     Layer,
     #[cfg(feature = "dev")]
-    Look(Viewpoint),
+    Viewport(Viewpoint),
     Camera(EntityId),
     Default,
 }
@@ -371,7 +374,7 @@ impl fmt::Display for Seer {
         match self {
             Self::Layer => f.write_str("a layer's viewpoint"),
             #[cfg(feature = "dev")]
-            Self::Look(_) => f.write_str("the look's viewpoint"),
+            Self::Viewport(_) => f.write_str("the viewport's viewpoint"),
             Self::Camera(id) => write!(f, "camera {id}"),
             Self::Default => f.write_str("the default viewpoint"),
         }
@@ -380,8 +383,8 @@ impl fmt::Display for Seer {
 
 /// Entities to outline in the view, with everything under each, in a color and width.
 ///
-/// The look's outline sets it. A frame turns it into the renderer's outline of IDs. It is kept as
-/// the look sets it, so frames don't rebuild it.
+/// The viewport's outline sets it. A frame turns it into the renderer's outline of IDs. It is kept
+/// as the viewport sets it, so frames don't rebuild it.
 #[cfg(feature = "dev")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Outlining {
@@ -606,8 +609,8 @@ pub(crate) struct OwnSessions {
     pub(crate) relay: Option<String>,
     /// What `--link` has the sessions' links do to what comes.
     pub(crate) link: Option<Conditions>,
-    /// Whether their peers predict each other's inputs ([`App::predicting`]).
-    pub(crate) predicting: bool,
+    /// Whether their peers predict each other's inputs ([`App::rollback`]).
+    pub(crate) rollback: bool,
     /// Whether the run is recorded.
     ///
     /// A recording holds only a run on its own, or a session from its start. So a session started
@@ -631,9 +634,9 @@ pub(crate) struct Dev {
     /// When the frame being made started, by the machine's clock. The frames of a view published to
     /// a tool say it.
     pub(crate) started: std::time::SystemTime,
-    /// The look the tool API's clients set. Frames draw with it over what the layers set.
-    pub(crate) look: crate::api::Look,
-    /// Which debug overlays are on. Frames draw them under the look.
+    /// The viewport the tool API's clients set. Frames draw with it over what the layers set.
+    pub(crate) viewport: crate::api::ViewportSettings,
+    /// Which debug overlays are on. Frames draw them under the viewport.
     pub(crate) overlays: crate::debug_overlays::State,
     /// What the tool API handed the window since egui's last pass, for that pass.
     pub(crate) handed: crate::api::Handed,
@@ -699,7 +702,7 @@ impl Dev {
     pub(crate) fn new() -> Self {
         Self {
             started: std::time::SystemTime::UNIX_EPOCH,
-            look: crate::api::Look::default(),
+            viewport: crate::api::ViewportSettings::default(),
             overlays: crate::debug_overlays::State::default(),
             handed: crate::api::Handed::default(),
             sim: Sim::default(),

@@ -51,14 +51,14 @@
         "5b0c7e1a2f394d68": (
             Environment: (
                 exposure: 14.0,
-                adaptation: None,
+                auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 30000.0,
                 sky_rotation: 0.0,
                 bloom: 0.04,
-                grade: (
+                color_grading: (
                     temperature: 0.0,
                     tint: 0.0,
                     contrast: 1.0,
@@ -105,13 +105,13 @@
             ),
             ModelRoot: ("963ad8b306ccadf8"),
             Name: ("Walker"),
+            StreamingSource: (
+                radius: 128.0,
+            ),
             Transform: (
                 translation: (32.0, 1.5, 32.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.8, 0.9, 0.8),
-            ),
-            Viewer: (
-                radius: 128.0,
             ),
             Walk: (
                 heading: (0.0, 0.0, 0.0),

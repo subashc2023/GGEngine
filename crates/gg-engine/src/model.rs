@@ -103,7 +103,8 @@ impl Component for ModelNode {}
 ///   ([`MeshCollider3D`](crate::MeshCollider3D)). Every copy shares it, so physics tells a model
 ///   read again from the one it made a collider of.
 /// - The skins that move skinned parts' vertices.
-/// - The clips an [`Animator`](crate::Animator) plays. They're shared so ticks needn't copy them.
+/// - The clips an [`AnimationPlayer`](crate::AnimationPlayer) plays. They're shared so ticks
+///   needn't copy them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Nodes {
     pub(crate) parts: Vec<Part>,
@@ -248,8 +249,8 @@ pub(crate) struct Stores<'a> {
 
 /// Adds what model `name` (`imported`, from `path`) draws to `stores`.
 ///
-/// - Images become textures through `loader`, with mip levels per [`texels`]. A surface map's
-///   levels are widened by its normal map's spread ([`spread_source`]).
+/// - Images become textures through `loader`, with mip levels per [`texels`]. A metallic-roughness
+///   map's levels are widened by its normal map's spread ([`spread_source`]).
 /// - Then each primitive's mesh and material are added, drawn through the model shader. The shader
 ///   is added for every alpha mode, so a later material change adds none.
 ///
@@ -285,8 +286,8 @@ pub(crate) fn add(
     let surfaces = Arc::new(packed.iter().map(|(_, mesh)| Surface::of(mesh)).collect());
     let skinned = skinned(&packed);
     shaders.add_model_shaders();
-    // Each surface map's normal map, read only as far as its header. It widens the surface map's
-    // levels.
+    // Each metallic-roughness map's normal map, read only as far as its header. It widens the
+    // metallic-roughness map's levels.
     let normals: Vec<_> = (0..images.len())
         .map(|i| spread_source(&primitives, i).map(|(at, scale)| (images[at].clone(), scale)))
         .collect();
@@ -441,8 +442,8 @@ pub(crate) fn reload(
     let changed = changed.into_iter().filter(|&(changed, _)| changed);
     let changed = changed.map(|(_, what)| what).collect();
     let mut added = Vec::new();
-    // Made before any image's pixels are taken, because a surface map's levels need its normal
-    // map's pixels.
+    // Made before any image's pixels are taken, because a metallic-roughness map's levels need its
+    // normal map's pixels.
     let widened: Vec<_> = (0..images.len())
         .map(|i| widened_levels(&primitives, &images, i))
         .collect();
@@ -667,10 +668,10 @@ fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> Material {
     };
     let white = |slot| sampled(slot).unwrap_or(Sampled::WHITE);
     Material {
-        color: Vec4::from(read.color),
-        color_texture: white(Slot::Color),
+        base_color: Vec4::from(read.base_color),
+        base_color_texture: white(Slot::BaseColor),
         workflow: read.workflow,
-        surface_texture: white(Slot::Surface),
+        metallic_roughness_texture: white(Slot::MetallicRoughness),
         normal_texture: sampled(Slot::Normal),
         normal_scale: read.normal_scale,
         occlusion_texture: white(Slot::Occlusion),
@@ -714,10 +715,10 @@ pub(crate) fn texels(primitives: &[Primitive], image: usize) -> Texels {
     let mut cutoffs = iter::once(first)
         .chain(uses)
         .filter_map(|(slot, material)| match (slot, material.alpha) {
-            (Slot::Color, AlphaMode::Mask { cutoff }) => {
-                Some(cutoff_byte(cutoff, material.color[3]))
+            (Slot::BaseColor, AlphaMode::Mask { cutoff }) => {
+                Some(cutoff_byte(cutoff, material.base_color[3]))
             }
-            (Slot::Color, AlphaMode::Blend) => Some(None),
+            (Slot::BaseColor, AlphaMode::Blend) => Some(None),
             _ => None,
         });
     match cutoffs.next() {
@@ -736,20 +737,21 @@ fn cutoff_byte(cutoff: f32, factor: f32) -> Option<u8> {
     (0..=255).find(|&byte| f32::from(byte) / 255.0 * factor >= cutoff)
 }
 
-/// The normal map and scale whose spread widens surface map `image`'s roughness
+/// The normal map and scale whose spread widens metallic-roughness map `image`'s roughness
 /// ([`widen_by_normals`]).
 ///
 /// They are those of every material sampling the image as its metallic-roughness map, if all such
 /// materials have one and it's the same. A material's textures all read one set of texture
 /// coordinates, so its maps' texels line up.
 pub(crate) fn spread_source(primitives: &[Primitive], image: usize) -> Option<(usize, f32)> {
-    if texels(primitives, image) != Texels::Map(Map::Surface) {
+    if texels(primitives, image) != Texels::Map(Map::MetallicRoughness) {
         return None;
     }
     let mut sources = (primitives.iter())
         .map(|primitive| &primitive.material)
         .filter(|material| {
-            (material.texture(Slot::Surface)).is_some_and(|texture| texture.image == image)
+            (material.texture(Slot::MetallicRoughness))
+                .is_some_and(|texture| texture.image == image)
         })
         .map(|material| {
             let normals = material.texture(Slot::Normal)?;
@@ -810,7 +812,7 @@ pub(crate) mod tests {
 
     fn colored(image: usize) -> gltf::Material {
         let mut material = gltf::Material::default();
-        material.textures[Slot::Color as usize] = Some(gltf::Sampling {
+        material.textures[Slot::BaseColor as usize] = Some(gltf::Sampling {
             image,
             nearest: false,
             wrap: gg_renderer::Wrap::Repeat,
@@ -1093,7 +1095,7 @@ pub(crate) mod tests {
         assert_eq!(changed, ["nodes"]);
         assert_eq!(nodes.parts[0].transform, mirrored(), "taken");
         let mut recolored = imported();
-        recolored.primitives[1].material.color = [0.5; 4];
+        recolored.primitives[1].material.base_color = [0.5; 4];
         // The materials were masked and opaque before, but the engine's blended model shader was
         // added with them.
         recolored.primitives[1].material.alpha = AlphaMode::Blend;
@@ -1126,7 +1128,7 @@ pub(crate) mod tests {
 
         // An image that's a normal map now, whose texture holds colors.
         let mut remapped = imported();
-        let colors = remapped.primitives[1].material.textures[Slot::Color as usize].take();
+        let colors = remapped.primitives[1].material.textures[Slot::BaseColor as usize].take();
         remapped.primitives[1].material.textures[Slot::Normal as usize] = colors;
         for whole in [false, true] {
             let error = again(remapped.clone(), whole).0.expect_err("a map now");
@@ -1156,7 +1158,7 @@ pub(crate) mod tests {
         primitives[1].material.alpha = AlphaMode::Mask { cutoff: 0.25 };
         assert_eq!(texels(&primitives, 0), colors(Mipmaps::AlphaWeighted));
         // A cutoff of 0.5 under a factor's alpha of 0.5 draws from 255, like 1 under 1.
-        primitives[0].material.color[3] = 0.5;
+        primitives[0].material.base_color[3] = 0.5;
         primitives[1].material.alpha = AlphaMode::Mask { cutoff: 1.0 };
         let full = colors(Mipmaps::Coverage { cutoff: 255 });
         assert_eq!(texels(&primitives, 0), full);
@@ -1166,11 +1168,11 @@ pub(crate) mod tests {
         primitives[1].material.alpha = AlphaMode::Blend;
         assert_eq!(texels(&primitives, 1), colors(Mipmaps::AlphaWeighted));
         let textures = &mut primitives[1].material.textures;
-        textures.swap(Slot::Color as usize, Slot::Emissive as usize);
+        textures.swap(Slot::BaseColor as usize, Slot::Emissive as usize);
         assert_eq!(texels(&primitives, 1), colors(Mipmaps::Averaged));
         for (slot, map) in [
-            (Slot::Surface, gg_renderer::Map::Surface),
-            (Slot::Occlusion, gg_renderer::Map::Surface),
+            (Slot::MetallicRoughness, gg_renderer::Map::MetallicRoughness),
+            (Slot::Occlusion, gg_renderer::Map::MetallicRoughness),
             (Slot::Normal, gg_renderer::Map::Normal),
         ] {
             let textures = &mut primitives[1].material.textures;
@@ -1178,14 +1180,14 @@ pub(crate) mod tests {
             textures[slot as usize] = sampled;
             assert_eq!(texels(&primitives, 1), Texels::Map(map), "{slot:?}");
         }
-        // A specular-glossiness material's surface map holds colors.
+        // A specular-glossiness material's metallic-roughness texture holds colors.
         let material = &mut primitives[1].material;
         material.workflow = Workflow::SpecularGlossiness {
             specular: Vec3::ONE,
             glossiness: 1.0,
         };
         let sampled = material.textures.iter_mut().find_map(Option::take);
-        material.textures[Slot::Surface as usize] = sampled;
+        material.textures[Slot::MetallicRoughness as usize] = sampled;
         assert_eq!(texels(&primitives, 1), colors(Mipmaps::Averaged));
     }
 
@@ -1202,7 +1204,7 @@ pub(crate) mod tests {
         for primitive in &mut imported.primitives {
             let material = &mut primitive.material;
             material.textures = [None; 5];
-            material.textures[Slot::Surface as usize] = sampling(0);
+            material.textures[Slot::MetallicRoughness as usize] = sampling(0);
             material.textures[Slot::Normal as usize] = sampling(1);
             material.normal_scale = 0.5;
         }
@@ -1219,7 +1221,7 @@ pub(crate) mod tests {
         assert_eq!(spread_source(&primitives, 0), Some((1, 0.5)));
         assert_eq!(spread_source(&primitives, 1), None, "a normal map has none");
         let textures = &mut primitives[1].material.textures;
-        textures[Slot::Occlusion as usize] = textures[Slot::Surface as usize].take();
+        textures[Slot::Occlusion as usize] = textures[Slot::MetallicRoughness as usize].take();
         textures[Slot::Normal as usize] = None;
         assert_eq!(spread_source(&primitives, 0), Some((1, 0.5)));
         let Imported { primitives, .. } = paired(imported());
@@ -1235,7 +1237,7 @@ pub(crate) mod tests {
             normals.expect("a normal map").image = 2;
         };
         assert_eq!(unshared(other), None);
-        // A specular-glossiness material's surface map holds colors.
+        // A specular-glossiness material's metallic-roughness texture holds colors.
         let glossy = |material: &mut gltf::Material| {
             material.workflow = Workflow::SpecularGlossiness {
                 specular: Vec3::ONE,
@@ -1275,13 +1277,13 @@ pub(crate) mod tests {
         ]
     }
 
-    /// The cooker makes a paired surface map's levels like a run's loader does.
+    /// The cooker makes a paired metallic-roughness map's levels like a run's loader does.
     ///
     /// Roughness is widened by its normal map's spread, here at scale 0.5: 0.2 to 0.53,
     /// (0.2⁴ + 2 / κ)^¼ for r = cos 16°. A normal map whose size doesn't pair leaves the levels
     /// plain.
     #[test]
-    fn a_surface_maps_cooked_levels_widen_by_its_normal_maps_spread() {
+    fn a_metallic_roughness_maps_cooked_levels_widen_by_its_normal_maps_spread() {
         for (side, roughness) in [(4, 135), (3, 51)] {
             let model = Imported {
                 images: bumps(side).into(),
@@ -1315,8 +1317,8 @@ pub(crate) mod tests {
             (Texture::WHITE, Texels::Color(Mipmaps::Averaged)),
         ];
         let made = material(&read, &images);
-        assert_eq!(made.color_texture, Sampled::of(images[1].0));
-        assert_eq!(made.surface_texture, Sampled::WHITE);
+        assert_eq!(made.base_color_texture, Sampled::of(images[1].0));
+        assert_eq!(made.metallic_roughness_texture, Sampled::WHITE);
         assert_eq!(made.normal_texture, None);
         assert_eq!(
             (made.workflow, made.emissive, made.unlit),

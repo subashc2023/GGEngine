@@ -1274,14 +1274,14 @@
         "f3ea1db8c7351271": (
             Environment: (
                 exposure: 14.0,
-                adaptation: None,
+                auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 8000.0,
                 sky_rotation: -2.0800552,
                 bloom: 0.04,
-                grade: (
+                color_grading: (
                     temperature: 0.0,
                     tint: 0.0,
                     contrast: 1.0,

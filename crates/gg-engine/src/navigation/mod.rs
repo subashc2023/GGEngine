@@ -28,7 +28,7 @@ use gg_core::math::{Mat4, Quat, Vec3, Vec4};
 use gg_renderer::{Draws, Line, Shaders};
 use tracing::{info, warn};
 
-use crate::draw::Poses;
+use crate::draw::DrawnTransforms;
 use crate::ecs::mix64;
 use crate::model::{ModelRoot, Surface};
 use crate::{
@@ -51,7 +51,7 @@ use path::Search;
 ///
 /// - a surface no steeper than `max_slope`;
 /// - `agent_height` of room above;
-/// - neighbors joined where the step is at most `agent_climb`.
+/// - neighbors joined where the step is at most `agent_step_height`.
 ///
 /// The area is eroded by `agent_radius`, so a path keeps an agent's middle that far from walls and
 /// edges. Finer cells find narrower ways and bake slower.
@@ -72,7 +72,7 @@ pub struct NavMeshVolume {
     pub agent_height: f32,
     /// The highest step an agent climbs, in units.
     #[reflect(min = 0.0, default = 0.3)]
-    pub agent_climb: f32,
+    pub agent_step_height: f32,
     /// The steepest slope an agent climbs, from level. Steeper slopes aren't walked.
     #[reflect(degrees, min = 0.0, default = FRAC_PI_4)]
     pub max_slope: f32,
@@ -90,7 +90,7 @@ impl Default for NavMeshVolume {
             size: Vec3::new(20.0, 8.0, 20.0),
             agent_radius: 0.5,
             agent_height: 2.0,
-            agent_climb: 0.3,
+            agent_step_height: 0.3,
             max_slope: FRAC_PI_4,
             cell_size: 0.25,
             cell_height: 0.1,
@@ -322,8 +322,8 @@ impl Navigation {
 
     /// The fingerprint of what the navmesh is baked from.
     ///
-    /// It covers the volume's ID, pose and fields, and each static body's ID, transform and
-    /// colliders. A mesh collider counts by its model's triangles' hash. Bodies' hashes are
+    /// It covers the volume's ID, global transform and fields, and each static body's ID, transform
+    /// and colliders. A mesh collider counts by its model's triangles' hash. Bodies' hashes are
     /// summed, so find order counts for nothing. It's never 0, which stands for no navmesh.
     fn fingerprint(&mut self, world: &World, volume: Entity) -> u64 {
         let floats = |mut hash: u64, floats: &[f32]| {
@@ -335,8 +335,10 @@ impl Navigation {
         let id = |entity| world.id(entity).map_or(0, EntityId::get);
         let shape = world.get::<NavMeshVolume>(volume).expect("found with one");
         let placed = world
-            .pose(volume)
-            .map_or(Mat4::IDENTITY, |pose| Mat4::from(pose.matrix.as_affine3a()));
+            .global_transform(volume)
+            .map_or(Mat4::IDENTITY, |global| {
+                Mat4::from(global.matrix.as_affine3a())
+            });
         let mut volume_hash = floats(mix64(id(volume)), &placed.to_cols_array());
         volume_hash = floats(volume_hash, &shape.size.to_array());
         volume_hash = floats(
@@ -344,7 +346,7 @@ impl Navigation {
             &[
                 shape.agent_radius,
                 shape.agent_height,
-                shape.agent_climb,
+                shape.agent_step_height,
                 shape.max_slope,
                 shape.cell_size,
                 shape.cell_height,
@@ -436,8 +438,10 @@ fn bake_from(world: &World, volume: Entity) -> Option<NavMesh> {
     let shape = *world.get::<NavMeshVolume>(volume).expect("found with one");
     // Navigation is in `f32`, which is precise enough within some 16 km of the origin.
     let placed = world
-        .pose(volume)
-        .map_or(Mat4::IDENTITY, |pose| Mat4::from(pose.matrix.as_affine3a()));
+        .global_transform(volume)
+        .map_or(Mat4::IDENTITY, |global| {
+            Mat4::from(global.matrix.as_affine3a())
+        });
     let half = shape.size.abs() * 0.5;
     let corners = (0..8).map(|bits: u32| {
         let sign = |bit: u32| if bits & bit == 0 { -1.0 } else { 1.0 };
@@ -457,7 +461,7 @@ fn bake_from(world: &World, volume: Entity) -> Option<NavMesh> {
         cell_height: shape.cell_height,
         radius: shape.agent_radius,
         height: shape.agent_height,
-        climb: shape.agent_climb,
+        climb: shape.agent_step_height,
         max_slope: shape.max_slope,
     };
     let mut statics: Vec<(EntityId, Entity)> = world
@@ -596,14 +600,14 @@ const MARK: f32 = 0.2;
 /// Draws the navmesh and each agent's path.
 ///
 /// - The navmesh is each polygon's outline along its cells' floors, picked as the volume's entity.
-/// - An agent's path runs from where `poses` has the agent through the corners it has left. Its
-///   destination is marked by a diamond. The path is picked as the agent.
+/// - An agent's path runs from where `drawn_transforms` has the agent through the corners it has
+///   left. Its destination is marked by a diamond. The path is picked as the agent.
 ///
 /// Lines are [`WIDTH`] points wide at `scale` pixels a point, a little above the floor. `shaders`
 /// adds the line shader on first use.
 pub(crate) fn draw_navigation(
     world: &World,
-    poses: &Poses<'_>,
+    drawn_transforms: &DrawnTransforms<'_>,
     scale: f32,
     draws: &mut Draws,
     shaders: &mut Shaders,
@@ -613,7 +617,7 @@ pub(crate) fn draw_navigation(
         return;
     };
     let width = WIDTH * scale;
-    let from_origin = Mat4::from_translation(-poses.origin().as_vec3());
+    let from_origin = Mat4::from_translation(-drawn_transforms.origin().as_vec3());
     let mut line = |from: Vec3, to: Vec3, color: Vec4, id: u64| {
         let line = Line {
             from: from + LIFT,
@@ -653,7 +657,7 @@ pub(crate) fn draw_navigation(
                 continue;
             };
             let id = world.id(entity).expect("a table's rows are alive").get();
-            let (at, _) = poses.pose(index, row);
+            let (at, _) = drawn_transforms.position_rotation(index, row);
             let at = at.as_vec3();
             let floor = mesh.floor_under(at).unwrap_or(first.y);
             let mut from = Vec3::new(at.x, floor, at.z);

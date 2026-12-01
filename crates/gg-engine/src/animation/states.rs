@@ -1,5 +1,5 @@
 //! Animation state machines: states (a clip, or clips blended along a parameter) and transitions
-//! on parameters' values, which drive a model root's [`Animator`] plays.
+//! on parameters' values, which drive a model root's [`AnimationPlayer`] plays.
 
 use std::fmt;
 use std::mem;
@@ -8,27 +8,28 @@ use std::sync::Arc;
 use gg_core::{Error, Result};
 
 use super::Playback;
-use super::animator::{Animator, Play, named};
+use super::player::{AnimationPlayer, Play, named};
 use super::skeleton::Clip;
 use crate::{Component, Entity, EntityId, ModelRoot, Reflect, Tick, World, reflect};
 
-/// A state machine driving a model root's [`Animator`], before the animator steps in
+/// A state machine driving a model root's [`AnimationPlayer`], before the animation player steps in
 /// [`step_animation`](super::step_animation).
 ///
 /// Parameters and transitions on them move between states. Code, scripts and tools set the
 /// parameters. Each state is a clip, or clips blended along a parameter. Each tick, the transitions
 /// from the current state and from any state are checked in order. The first that holds fires, and
-/// the animator cross-fades like [`World::play`]. Then the state's plays take its motion's weights.
-/// Every other play eases to 0 and leaves, so a lone clip plays exactly once its fade is done.
+/// the animation player cross-fades like [`World::play`]. Then the state's plays take its motion's
+/// weights. Every other play eases to 0 and leaves, so a lone clip plays exactly once its fade is
+/// done.
 ///
-/// The state and its seconds are fields here, and the plays' times are the animator's. So a
+/// The state and its seconds are fields here, and the plays' times are the animation player's. So a
 /// snapshot, replay or joining peer continues exactly. An entity without a [`ModelRoot`] steps no
-/// machine. An entity without an animator is given one.
+/// machine. An entity without an animation player is given one.
 ///
-/// On entering a state, each play of its clips the animator holds eases to its weight from where
-/// it is, keeping its time. A state that plays once differs: it starts each clip afresh (from its
-/// end if backward), and held plays ease out with the rest. A clip the animator lacks joins from
-/// its start at weight 0, or at its weight for a fade of 0.
+/// On entering a state, each play of its clips the animation player holds eases to its weight from
+/// where it is, keeping its time. A state that plays once differs: it starts each clip afresh (from
+/// its end if backward), and held plays ease out with the rest. A clip the animation player lacks
+/// joins from its start at weight 0, or at its weight for a fade of 0.
 ///
 /// A blend's clips keep in step at the same fraction of their lengths. The fraction is the heaviest
 /// held clip's (the first in blend order among equals). Each clip plays at the speed that brings it
@@ -162,8 +163,8 @@ pub struct StateTransition {
     /// It's seconds in the state times the size of its speed, over the clip's length or the
     /// blend's length (weighted as [`AnimationStates`] says). Past 1 is more than a loop's round.
     pub exit_time: Option<f32>,
-    /// Seconds the animator takes to cross-fade from the state it leaves, like [`World::play`].
-    /// At 0 it cuts.
+    /// Seconds the animation player takes to cross-fade from the state it leaves, like
+    /// [`World::play`]. At 0 it cuts.
     #[reflect(min = 0.0)]
     pub fade: f32,
 }
@@ -258,7 +259,7 @@ impl AnimationStates {
         self.states.iter().position(|state| state.name == name)
     }
 
-    /// Steps `dt` seconds over the animator's `plays` of a model with `clips`.
+    /// Steps `dt` seconds over the animation player's `plays` of a model with `clips`.
     ///
     /// It fires the first transition that holds, then sets the plays for the state, as
     /// [`AnimationStates`] says. Missing names go to `warnings`.
@@ -620,8 +621,8 @@ fn last_of(plays: &[Play], name: &str) -> Option<usize> {
     plays.iter().rposition(|play| play.clip == name)
 }
 
-/// Whether `play` leaves its animator at this tick's step, as its fields stand. It leaves if its
-/// target is 0 and it has no weight or no fade.
+/// Whether `play` leaves its animation player at this tick's step, as its fields stand. It leaves
+/// if its target is 0 and it has no weight or no fade.
 fn leaves(play: &Play) -> bool {
     let kept = play.target > 0.0 || (play.fade > 0.0 && play.weight > 0.0);
     !kept
@@ -676,7 +677,7 @@ impl Warnings<'_> {
 }
 
 /// Steps each state machine of a model's root one [`Tick::DT`] in query order, giving each root an
-/// animator if it has none.
+/// animation player if it has none.
 pub(super) fn step(world: &mut World) {
     let dt = Tick::DT.as_secs_f32();
     let mut roots = world.take_list();
@@ -694,17 +695,19 @@ pub(super) fn step(world: &mut World) {
         else {
             continue;
         };
-        if world.get::<Animator>(root).is_none() && world.insert(root, Animator::default()).is_err()
+        if world.get::<AnimationPlayer>(root).is_none()
+            && world.insert(root, AnimationPlayer::default()).is_err()
         {
             continue;
         }
-        // The machine is taken out while it steps, then put back, like the animator's plays.
+        // The machine is taken out while it steps, then put back, like the animation player's
+        // plays.
         let machine = world.get_mut::<AnimationStates>(root);
         let mut machine = mem::take(machine.expect("listed with one"));
-        let Animator(plays) = world.get_mut::<Animator>(root).expect("given one");
+        let AnimationPlayer(plays) = world.get_mut::<AnimationPlayer>(root).expect("given one");
         let mut plays = mem::take(plays);
         machine.step(&clips, &mut plays, dt, &mut Warnings { world, id });
-        world.get_mut::<Animator>(root).expect("given one").0 = plays;
+        world.get_mut::<AnimationPlayer>(root).expect("given one").0 = plays;
         *world
             .get_mut::<AnimationStates>(root)
             .expect("listed with one") = machine;
@@ -759,7 +762,7 @@ mod tests {
     use gg_core::math::DVec3;
 
     use super::*;
-    use crate::animation::animator::tests::{at, clips, node, spawned, weights};
+    use crate::animation::player::tests::{at, clips, node, spawned, weights};
     use crate::animation::step_animation;
     use crate::model::tests::added;
     use crate::reflect::Value;
@@ -828,7 +831,7 @@ mod tests {
         }
     }
 
-    /// A root of the animator tests' model with `machine`, and its context.
+    /// A root of the player tests' model with `machine`, and its context.
     fn driven(machine: AnimationStates) -> (Context, Entity) {
         let (mut cx, root) = spawned();
         cx.world_mut().insert(root, machine).expect("alive");
@@ -840,7 +843,10 @@ mod tests {
     }
 
     fn plays_of(world: &World, root: Entity) -> &[Play] {
-        &world.get::<Animator>(root).expect("an animator").0
+        &world
+            .get::<AnimationPlayer>(root)
+            .expect("an animation player")
+            .0
     }
 
     fn run(world: &mut World, ticks: usize) {
@@ -1106,8 +1112,8 @@ mod tests {
         assert_eq!(machine_of(world, root).state, "Rest");
     }
 
-    /// A blend entered while the animator holds its clips at different phases takes the heaviest
-    /// clip's phase.
+    /// A blend entered while the animation player holds its clips at different phases takes the
+    /// heaviest clip's phase.
     ///
     /// Phases differ as a fading-out clip drifts. The heaviest clip goes on where it was, and the
     /// others are brought to it.
@@ -1127,7 +1133,7 @@ mod tests {
             ..Play::new(clip)
         };
         let plays = vec![held("Slide", 0.1, 0.2), held("Lift", 1.0, 0.8)];
-        world.insert(root, Animator(plays)).expect("alive");
+        world.insert(root, AnimationPlayer(plays)).expect("alive");
         run(world, 1);
         // Halfway round Lift's two seconds, plus a tick at the blend's 1.5.
         let phase = 0.5 + 1.0 / 64.0 / 1.5;
@@ -1330,6 +1336,6 @@ mod tests {
             .collect();
         assert_eq!(states, ["Idle"; 4], "each stands again");
         let content = world.hash().content;
-        assert_eq!(content, 0x31aa_474f_5d5e_f2dd, "{content:#018x}");
+        assert_eq!(content, 0x3c46_1f43_cf88_a7f5, "{content:#018x}");
     }
 }

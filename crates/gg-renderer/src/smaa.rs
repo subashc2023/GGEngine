@@ -1,4 +1,4 @@
-//! SMAA 1x (`shaders/smaa.slang`), in TAA's place before bloom, the grade and the canvas.
+//! SMAA 1x (`shaders/smaa.slang`), in TAA's place before bloom, color grading and the canvas.
 //!
 //! It finds edges, measures their lines through `lookup`'s textures, and blends each pixel with its
 //! neighbor across the edge by the share the line cuts off.
@@ -15,7 +15,7 @@ use bytemuck::NoUninit;
 use gg_core::{Result, label};
 use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, PassId, Texture, TextureFormat};
 
-use crate::{Grade, Tonemapper};
+use crate::{ColorGrading, Tonemapper};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/smaa.spv"));
 
@@ -135,8 +135,8 @@ impl SmaaPass {
         }
     }
 
-    /// Records `plan`'s passes, seeing the view's light roughly as `grade`'s slope and `tonemapper`
-    /// will show it, as `shaders/smaa.slang` says.
+    /// Records `plan`'s passes, seeing the view's light roughly as `color_grading`'s slope and
+    /// `tonemapper` will show it, as `shaders/smaa.slang` says.
     ///
     /// # Panics
     ///
@@ -146,13 +146,16 @@ impl SmaaPass {
         frame: &mut Frame<'_>,
         plan: &Plan,
         tonemapper: Tonemapper,
-        grade: &Grade,
+        color_grading: &ColorGrading,
     ) {
         assert!(self.written, "a frame writes SMAA's lookup textures first");
         let [find, weigh, blend] = plan.passes;
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         let size = plan.size;
-        let curve = grade.slope().extend(shoulder(tonemapper)).to_array();
+        let curve = color_grading
+            .slope()
+            .extend(shoulder(tonemapper))
+            .to_array();
         let mut pass = frame.compute(find);
         let push = SmaaPush {
             size,

@@ -1,6 +1,6 @@
 //! The render scale of the game an app embeds, among the title bar's settings, kept across runs.
 //!
-//! The app sends it to the game in its look ([`gg_api::Look::render_scale`]).
+//! The app sends it to the game in its viewport ([`gg_api::ViewportSettings::render_scale`]).
 
 use egui::{Align, ComboBox, Layout};
 use gg_core::{Error, Result};

@@ -3458,7 +3458,7 @@ fn options_turn_on_with_what_they_last_held_or_their_defaults() {
 fn options_holding_structs_keep_within_their_rows() {
     let mut world = World::default();
     let entity = world.spawn(crate::Environment {
-        adaptation: Some(crate::Adaptation::default()),
+        auto_exposure: Some(crate::AutoExposure::default()),
         fog: Some(crate::Fog::default()),
         reflections: Some(crate::Reflections::default()),
         depth_of_field: Some(crate::DepthOfField::default()),
@@ -3474,7 +3474,7 @@ fn options_holding_structs_keep_within_their_rows() {
     }
     let rows = [
         "exposure",
-        "adaptation",
+        "auto_exposure",
         "tonemapper",
         "ambient_occlusion",
         "fog",
@@ -4524,7 +4524,7 @@ mod remote {
         let expected = Placed {
             id: hero_id,
             local: Transform::IDENTITY,
-            space: crate::ecs::Pose::IDENTITY,
+            space: crate::ecs::GlobalTransform::IDENTITY,
             bounds: None,
             node: false,
             generation: 1,
@@ -4681,8 +4681,12 @@ mod remote {
         let name = |game: &Game, id| game.cx.world().get::<Name>(entity(game, id)).cloned();
         let parent = |game: &Game, id| game.cx.world().parent(entity(game, id)).expect("alive");
         let kept = |game: &Game| {
-            let pose = game.cx.world().pose(entity(game, rock)).expect("alive");
-            let at = pose.matrix.translation;
+            let global = game
+                .cx
+                .world()
+                .global_transform(entity(game, rock))
+                .expect("alive");
+            let at = global.matrix.translation;
             at.abs_diff_eq(made.translation, 1e-4)
         };
         let mut operate = |command: Command, done: &dyn Fn(&Game) -> bool| {

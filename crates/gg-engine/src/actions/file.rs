@@ -21,7 +21,7 @@ use serde::Deserialize;
 #[cfg(feature = "dev")]
 use tracing::{info, warn};
 
-use super::{Actions, Binding, Change, Source, Toward};
+use super::{Actions, Binding, Change, Direction, Source};
 use crate::{Context, Key, MouseButton, PadButton, Stick, Trigger};
 
 /// The most bytes an actions file may hold.
@@ -341,7 +341,7 @@ enum ListedSource {
     Key(String),
     Button(ListedButton),
     PadButton(ListedPadButton),
-    PadStick(ListedSide, ListedToward),
+    PadStick(ListedSide, ListedDirection),
     PadTrigger(ListedSide),
 }
 
@@ -364,13 +364,13 @@ impl ListedSource {
                 ListedButton::Other(number) => MouseButton::Other(number),
             }),
             Self::PadButton(button) => Source::PadButton(PadButton::ALL[*button as usize]),
-            Self::PadStick(stick, toward) => Source::PadStick(
+            Self::PadStick(stick, direction) => Source::PadStick(
                 side(stick).0,
-                match toward {
-                    ListedToward::Left => Toward::Left,
-                    ListedToward::Right => Toward::Right,
-                    ListedToward::Down => Toward::Down,
-                    ListedToward::Up => Toward::Up,
+                match direction {
+                    ListedDirection::Left => Direction::Left,
+                    ListedDirection::Right => Direction::Right,
+                    ListedDirection::Down => Direction::Down,
+                    ListedDirection::Up => Direction::Up,
                 },
             ),
             Self::PadTrigger(trigger) => Source::PadTrigger(side(trigger).1),
@@ -425,7 +425,7 @@ enum ListedSide {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ListedToward {
+enum ListedDirection {
     Left,
     Right,
     Down,

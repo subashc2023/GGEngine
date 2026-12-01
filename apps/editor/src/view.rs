@@ -41,9 +41,9 @@ pub struct ViewTools<T, F> {
     /// It's set until the layer asks for the pick and keeps the ticket in `asked`. Ctrl or Shift
     /// toggles what the pick finds in what's picked, instead of picking only that.
     pub picking: Option<([f64; 2], bool)>,
-    /// Where the last Probe press asked to probe, in the main window's pixels, until the layer
+    /// Where the last Pixel press asked to read, in the main window's pixels, until the layer
     /// asks.
-    pub probing: Option<[f64; 2]>,
+    pub pixel_reading: Option<[f64; 2]>,
     /// The latest pick's ticket, until its answer comes back for the Inspector to pick
     /// ([`answer`]).
     ///
@@ -66,7 +66,7 @@ impl<T, F> ViewTools<T, F> {
             link,
             shown: None,
             picking: None,
-            probing: None,
+            pixel_reading: None,
             asked: None,
             toggles: false,
             hover: Hover::default(),
@@ -127,8 +127,8 @@ impl<T, F> ViewTools<T, F> {
             // Kept for the layer to ask, because the layer asks for picks.
             Reply::Pick(at) => self.picking = Some((at, reading.command || reading.shift)),
             // Kept like a pick's spot, and the camera doesn't take the press.
-            Reply::Probe(at) => {
-                self.probing = Some(at);
+            Reply::Pixel(at) => {
+                self.pixel_reading = Some(at);
                 return ControlFlow::Break(());
             }
             Reply::Pass => {}
@@ -191,7 +191,7 @@ impl<T, F> ViewTools<T, F> {
     pub fn frame(&mut self, picked: &Picked) {
         let placed =
             (self.link.along()).unwrap_or_else(|| self.link.placed().into_iter().collect());
-        let origin = |local: &gg_engine::Transform, parent: &gg_engine::ecs::Pose| {
+        let origin = |local: &gg_engine::Transform, parent: &gg_engine::ecs::GlobalTransform| {
             (parent.matrix).transform_point3(local.translation)
         };
         let spheres = placed
@@ -292,7 +292,7 @@ impl<T, F> ViewTools<T, F> {
             Some(Move::Dolly) => Some(CursorIcon::ZoomIn),
             None if hovered => match toolbar.tool {
                 Tool::Select | Tool::Move | Tool::Rotate | Tool::Scale => None,
-                Tool::Probe => Some(CursorIcon::Crosshair),
+                Tool::Pixel => Some(CursorIcon::Crosshair),
                 Tool::Pan => Some(CursorIcon::Move),
                 Tool::Orbit => Some(CursorIcon::Grab),
             },
@@ -446,7 +446,7 @@ mod tests {
 
     use std::f32::consts::FRAC_PI_4;
 
-    use gg_engine::ecs::Pose;
+    use gg_engine::ecs::GlobalTransform;
     use gg_engine::math::{DAffine3, Quat};
     use gg_engine::reflect::Value;
     use gg_engine::{EntityId, Inspector, MouseButton, Pick, Projection, Scroll, Transform};
@@ -473,7 +473,7 @@ mod tests {
             entity: "0123456789abcdef".parse().expect("an ID"),
             serial: 1,
             local: Transform::IDENTITY,
-            parent: Pose::IDENTITY,
+            parent: GlobalTransform::IDENTITY,
             stepped: 0,
             waiting: false,
             moves: true,
@@ -822,17 +822,17 @@ mod tests {
         assert!(moved.x > 0.5 && moved.y == 0.0 && moved.z == 0.0, "{moved}");
     }
 
-    /// With Probe, a left press over the view asks for a probe at the cursor and takes it from the
-    /// camera, picking nothing.
+    /// With Pixel, a left press over the view asks for a reading at the cursor and takes it from
+    /// the camera, picking nothing.
     #[test]
-    fn a_press_with_probe_asks_for_a_probe() {
+    fn a_press_with_pixel_asks_for_a_reading() {
         let off = [200.0, 500.0];
         let mut tools = fresh();
-        tools.toolbar.tool = Tool::Probe;
+        tools.toolbar.tool = Tool::Pixel;
         tools.shown = Some(tools.camera.viewpoint());
         let pressed = press_at(&mut tools, at_the_origin(), off, MouseButton::Left, true);
         assert_eq!(pressed, ControlFlow::Break(()));
-        assert_eq!((tools.probing, tools.picking), (Some(off), None));
+        assert_eq!((tools.pixel_reading, tools.picking), (Some(off), None));
     }
 
     /// A left press off the handles asks for a pick at the cursor with Select, Move, Rotate and

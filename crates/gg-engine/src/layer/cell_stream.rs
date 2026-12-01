@@ -43,9 +43,10 @@ impl Context {
     /// entities' IDs are used by no other entity. The text's digest is noted in the world. The run
     /// doesn't keep the digest, and a recording doesn't hold it; the world's hash checks it.
     ///
-    /// Each tick looks for cells within each viewer's radius plus a cell and a half. It looks in a
-    /// box of at most 32,768 cells round the viewer. A world one cell deep reaches some 90 cells
-    /// either way. The 4,096 nearest cells, a world's most at once, are always among them.
+    /// Each tick looks for cells within each streaming source's radius plus a cell and a half. It
+    /// looks in a box of at most 32,768 cells round the streaming source. A world one cell deep
+    /// reaches some 90 cells either way. The 4,096 nearest cells, a world's most at once, are
+    /// always among them.
     pub fn make_cells(
         &mut self,
         folder: &str,
@@ -67,11 +68,11 @@ impl Context {
 
     /// Takes the world's cells out and finds those coming in.
     ///
-    /// [`Cells`](crate::Cells), [`Viewer`](crate::Viewer) and [`Streamed`](crate::Streamed) say
-    /// which. It runs as each tick ends, after the tick's layers, in a rollback or a SyncTest too.
-    /// It plans only from the world ([`World::plan_cells`]), so every run of the tick does the
-    /// same. Cells go out first, in order, then the roots left in cells that are out. Cells coming
-    /// in are noted in the world. The next tick brings them in
+    /// [`Cells`](crate::Cells), [`StreamingSource`](crate::StreamingSource) and
+    /// [`Streamed`](crate::Streamed) say which. It runs as each tick ends, after the tick's layers,
+    /// in a rollback or a SyncTest too. It plans only from the world ([`World::plan_cells`]), so
+    /// every run of the tick does the same. Cells go out first, in order, then the roots left in
+    /// cells that are out. Cells coming in are noted in the world. The next tick brings them in
     /// ([`enter_coming`](Self::enter_coming)), and waits if they aren't ready.
     ///
     /// Logs `cells.left` at the debug level. A cell whose roots can't be kept as text stays in,
@@ -113,7 +114,7 @@ impl Context {
         self.world
             .plan_cells(size, &listed, made, None, &mut run.plan);
         let plan = mem::take(&mut run.plan);
-        // Drops the prepared cells no viewer is near any more.
+        // Drops the prepared cells no streaming source is near any more.
         (run.preparing.cells).retain(|cell, _| plan.nearby.binary_search(cell).is_ok());
         let size = f64::from(size);
         let unprepared = |prepared: &BTreeMap<Cell, Prep>, &(past, cell): &(f64, Cell)| {
@@ -158,8 +159,8 @@ impl Context {
                 code = "cells.full",
                 folder = &*folder,
                 most,
-                "More cells are near the viewers than the {most} a world holds at once: the \
-                 nearest come in"
+                "More cells are near the streaming sources than the {most} a world holds at once: \
+                 the nearest come in"
             );
         }
         let prepared = &self.cells.preparing.cells;
@@ -179,13 +180,13 @@ impl Context {
     ///
     /// It works like [`stream_cells`](Self::stream_cells), except:
     ///
-    /// - The look's viewpoint is a viewer too. Its radius is the largest of the world's viewers'
-    ///   radii and [`VIEWED_RADIUS`].
+    /// - The viewport's viewpoint is a streaming source too. Its radius is the largest of the
+    ///   world's streaming sources' radii and [`VIEWED_RADIUS`].
     /// - Cells coming in come once all are prepared ([`cells_ready`](Self::cells_ready)).
     /// - A cell that a streamed root is in comes in wherever it is, so a root moved into a cell
     ///   brings the cell's file with it.
-    /// - A cell no viewer is near goes out only if its roots, written as a save would write them
-    ///   ([`World::cell_written`]), equal the file as last applied. It keeps nothing
+    /// - A cell no streaming source is near goes out only if its roots, written as a save would
+    ///   write them ([`World::cell_written`]), equal the file as last applied. It keeps nothing
     ///   ([`World::forget_cell`]) and logs `cells.left` at the debug level.
     ///
     /// So what's edited stays in until saved, and nothing edited is kept as text. A server's client
@@ -212,9 +213,11 @@ impl Context {
             self.enter_coming();
             changed = true;
         }
-        let viewers = self.world.query::<(Entity, &cells::Viewer)>();
-        let radius = viewers.fold(VIEWED_RADIUS, |most, (_, viewer)| most.max(viewer.radius));
-        let viewer = (self.dev.look.viewpoint).map(|seen| {
+        let streaming_sources = self.world.query::<(Entity, &cells::StreamingSource)>();
+        let radius = streaming_sources.fold(VIEWED_RADIUS, |most, (_, streaming_source)| {
+            most.max(streaming_source.radius)
+        });
+        let streaming_source = (self.dev.viewport.viewpoint).map(|seen| {
             let at = seen.position.to_array().map(f64::from);
             (at, f64::from(radius))
         });
@@ -222,7 +225,7 @@ impl Context {
         let made = self.cells.made(&folder).map(|made| (made.from, made.to));
         let mut plan = mem::take(&mut self.cells.plan);
         self.world
-            .plan_cells(size, &listed, made, viewer, &mut plan);
+            .plan_cells(size, &listed, made, streaming_source, &mut plan);
         // Cells with streamed roots come in too, if they're out and neither coming nor refused.
         let mut entering = plan.entering.clone();
         let state = self.world.resource::<CellState>();
@@ -296,29 +299,34 @@ impl Context {
     /// The world's cells for the tool API's `cells`, as edited at `ticks`.
     ///
     /// [`scene_files::unsaved_cells`] finds the cells a save would write. When `stopped`, the
-    /// look's viewpoint is a viewer ([`stream_stopped`](Self::stream_stopped)).
+    /// viewport's viewpoint is a streaming source ([`stream_stopped`](Self::stream_stopped)).
     #[cfg(feature = "dev")]
     pub(crate) fn cells_read(&mut self, stopped: bool, ticks: u64) -> gg_api::CellList {
         let Some((id, cells, _)) = self.world.world_cells() else {
             return gg_api::CellList::default();
         };
         let (entity, folder, size) = (id.to_string(), cells.folder.clone(), cells.size);
-        let mut viewers = Vec::new();
+        let mut streaming_sources = Vec::new();
         let mut radius = VIEWED_RADIUS;
-        for (entity, viewer) in self.world.query::<(Entity, &cells::Viewer)>() {
-            radius = radius.max(viewer.radius);
-            let at = self.world.pose(entity).expect("alive").matrix.translation;
-            viewers.push(gg_api::ViewerAt {
+        for (entity, streaming_source) in self.world.query::<(Entity, &cells::StreamingSource)>() {
+            radius = radius.max(streaming_source.radius);
+            let at = self
+                .world
+                .global_transform(entity)
+                .expect("alive")
+                .matrix
+                .translation;
+            streaming_sources.push(gg_api::ViewerAt {
                 entity: self.world.id(entity).map(|id| id.to_string()),
                 position: at.to_array(),
-                radius: viewer.radius,
+                radius: streaming_source.radius,
             });
         }
         if stopped
             && !self.client
-            && let Some(seen) = self.dev.look.viewpoint
+            && let Some(seen) = self.dev.viewport.viewpoint
         {
-            viewers.push(gg_api::ViewerAt {
+            streaming_sources.push(gg_api::ViewerAt {
                 entity: None,
                 position: seen.position.to_array(),
                 radius,
@@ -363,7 +371,7 @@ impl Context {
             entity,
             folder,
             size,
-            viewers,
+            viewers: streaming_sources,
             cells: cells.collect(),
         };
         gg_api::CellList { world: Some(world) }
@@ -427,9 +435,9 @@ impl Context {
     /// cell in.
     ///
     /// Logs `cells.entered` at the debug level. For a recording, notes the digest of each cell's
-    /// file that came in. A cell that doesn't come in stays out until every viewer has gone, and
-    /// warns `cells.refused` with why. Examples are a cell whose file gives the ID of an entity
-    /// that's alive (`ecs.id_taken`), or names a model that doesn't load.
+    /// file that came in. A cell that doesn't come in stays out until every streaming source has
+    /// gone, and warns `cells.refused` with why. Examples are a cell whose file gives the ID of an
+    /// entity that's alive (`ecs.id_taken`), or names a model that doesn't load.
     pub(crate) fn enter_coming(&mut self) {
         self.cells.came.clear();
         if self.client {
@@ -469,7 +477,7 @@ impl Context {
                             code = "cells.refused",
                             cell = %cell,
                             refused = error.code(),
-                            "{error:#}; the cell stays out until every viewer has gone"
+                            "{error:#}; the cell stays out until every streaming source has gone"
                         );
                     }
                     self.world.refuse_cell(cell);
@@ -875,10 +883,10 @@ impl Context {
     }
 }
 
-/// The least radius of the look's viewpoint as a viewer while the run is stopped
+/// The least radius of the viewport's viewpoint as a streaming source while the run is stopped
 /// ([`Context::stream_stopped`]).
 ///
-/// It's a [`Viewer`](cells::Viewer)'s default radius.
+/// It's a [`StreamingSource`](cells::StreamingSource)'s default radius.
 #[cfg(feature = "dev")]
 const VIEWED_RADIUS: f32 = 512.0;
 

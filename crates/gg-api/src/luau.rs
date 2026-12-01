@@ -46,7 +46,7 @@ pub fn definitions(types: &Types) -> String {
                 "tick: Tick?",
                 "added: Added?",
                 "removed: Removed?",
-                "heard: Heard?",
+                "received: Received?",
             ];
             let all: Vec<String> = fields.into_iter().chain(hooks.map(String::from)).collect();
             declares.push_str(&format!(
@@ -190,8 +190,8 @@ mod tests {
                          & ((name: string) -> Handles),\n";
         assert!(written.contains(component), "{written}");
         let declare = "    declare: ((name: \"Spin\", fields: Defaults, options: DeclareOptions?) \
-                       -> { speed: Field, tick: Tick?, added: Added?, removed: Removed?, heard: \
-                       Heard? })\n        \
+                       -> { speed: Field, tick: Tick?, added: Added?, removed: Removed?, \
+                       received: Received? })\n        \
                        & ((name: string, fields: Defaults, options: DeclareOptions?) -> \
                        Component),\n";
         assert!(written.contains(declare), "{written}");

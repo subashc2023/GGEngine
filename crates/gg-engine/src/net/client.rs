@@ -18,7 +18,7 @@
 //! [`INTERPOLATION`] ticks behind.
 //!
 //! A client's ticks allocate for their inputs' text, the packets and the world's hash. The states
-//! it takes allocate for their text and the other players' poses.
+//! it takes allocate for their text and the other players' transforms.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
@@ -67,7 +67,7 @@ const WINDOW: u64 = 32;
 /// one after.
 const INTERPOLATION: f64 = 5.0;
 
-/// How many of the latest states' poses of the other players' entities the client keeps.
+/// How many of the latest states' transforms of the other players' entities the client keeps.
 const SAMPLES: usize = 16;
 
 /// How many of the latest states still coming the client gathers the parts of at once.
@@ -129,10 +129,10 @@ pub(crate) struct Client {
     pub(super) lead: f64,
     behind: u64,
     caught: Option<u64>,
-    /// The poses of the other players' entities in each of the latest states, oldest first.
+    /// The transforms of the other players' entities in each of the latest states, oldest first.
     ///
     /// `arrived` is when the latest came. `clock` is where among the server's ticks the frames draw
-    /// the poses. `drawn` is what the last frame drew.
+    /// the transforms. `drawn` is what the last frame drew.
     samples: VecDeque<Sample>,
     arrived: Option<Instant>,
     clock: Option<f64>,
@@ -170,10 +170,10 @@ struct Parts {
     come: BTreeMap<usize, Vec<u8>>,
 }
 
-/// The poses of the other players' entities in a state, by ID, and the tick it's after.
+/// The transforms of the other players' entities in a state, by ID, and the tick it's after.
 struct Sample {
     tick: u64,
-    poses: Vec<(EntityId, Transform)>,
+    transforms: Vec<(EntityId, Transform)>,
 }
 
 impl Client {
@@ -610,8 +610,8 @@ impl Client {
     ///
     /// Reads the server's world after the state's tick into the client's copy (of `world`'s
     /// assets). Logs `net.desync` if the copy doesn't hash as the server's did. Such a mismatch
-    /// means the state's text leaves out what the hash reads. Keeps the other players' poses in
-    /// that state.
+    /// means the state's text leaves out what the hash reads. Keeps the other players' transforms
+    /// in that state.
     ///
     /// Returns the tick after the state's, unless the prediction after the state's tick hashes as
     /// the server's. At the returned tick, the client's world is taken back to the server's
@@ -715,8 +715,8 @@ impl Client {
         debug!(tick = from, ticks, "Corrected toward the server");
     }
 
-    /// Keeps the poses, in the server's world after tick `tick`, of the entities of players other
-    /// than the client's ([`Owner`]) and their descendants.
+    /// Keeps the transforms, in the server's world after tick `tick`, of the entities of players
+    /// other than the client's ([`Owner`]) and their descendants.
     fn sample(&mut self, tick: u64) {
         let world = &self.world;
         let mut theirs: Vec<Entity> = (world.query::<(Entity, &Owner)>())
@@ -731,12 +731,12 @@ impl Client {
             }
             at += 1;
         }
-        let poses = theirs
+        let transforms = theirs
             .into_iter()
             .filter_map(|entity| Some((world.id(entity)?, *world.get::<Transform>(entity)?)));
-        let mut poses: Vec<(EntityId, Transform)> = poses.collect();
-        poses.sort_unstable_by_key(|&(id, _)| id);
-        self.samples.push_back(Sample { tick, poses });
+        let mut transforms: Vec<(EntityId, Transform)> = transforms.collect();
+        transforms.sort_unstable_by_key(|&(id, _)| id);
+        self.samples.push_back(Sample { tick, transforms });
         while self.samples.len() > SAMPLES {
             self.samples.pop_front();
         }
@@ -779,16 +779,18 @@ impl Client {
         match (before, samples.get(after)) {
             (Some(from), Some(to)) => {
                 let alpha = ((at - from.tick as f64) / (to.tick - from.tick) as f64) as f32;
-                drawn.extend(to.poses.iter().map(|&(id, pose)| {
-                    let was = from.poses.binary_search_by_key(&id, |&(of, _)| of);
-                    let was = was.map(|was| &from.poses[was].1);
+                drawn.extend(to.transforms.iter().map(|&(id, transform)| {
+                    let was = from.transforms.binary_search_by_key(&id, |&(of, _)| of);
+                    let was = was.map(|was| &from.transforms[was].1);
                     (
                         id,
-                        was.map_or(pose, |was| interpolation::between(was, &pose, alpha)),
+                        was.map_or(transform, |was| {
+                            interpolation::between(was, &transform, alpha)
+                        }),
                     )
                 }));
             }
-            (Some(only), None) | (None, Some(only)) => drawn.extend_from_slice(&only.poses),
+            (Some(only), None) | (None, Some(only)) => drawn.extend_from_slice(&only.transforms),
             (None, None) => {}
         }
         drawn.as_slice()
@@ -1094,10 +1096,10 @@ mod tests {
         let mut world = World::seeded(1);
         let [a, b] = [0.0, 1.0].map(|x| world.spawn(at(x)));
         let [a, b] = [a, b].map(|entity| world.id(entity).expect("alive"));
-        let sample = |tick, poses: &[(EntityId, Transform)]| {
-            let mut poses = poses.to_vec();
-            poses.sort_unstable_by_key(|&(id, _)| id);
-            Sample { tick, poses }
+        let sample = |tick, transforms: &[(EntityId, Transform)]| {
+            let mut transforms = transforms.to_vec();
+            transforms.sort_unstable_by_key(|&(id, _)| id);
+            Sample { tick, transforms }
         };
         // The latest `INTERPOLATION` ticks past 11.
         let samples = [
@@ -1114,7 +1116,10 @@ mod tests {
                 BUILD,
                 &[],
             );
-            client.samples = samples.iter().map(|s| sample(s.tick, &s.poses)).collect();
+            client.samples = samples
+                .iter()
+                .map(|s| sample(s.tick, &s.transforms))
+                .collect();
             client.arrived = Some(Instant::now().checked_sub(ago).expect("an instant"));
             client
         };

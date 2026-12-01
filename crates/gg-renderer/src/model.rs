@@ -183,20 +183,21 @@ pub struct Material {
     /// Linear RGBA, straight alpha, multiplied by its texture's colors and the vertices'.
     ///
     /// For a [`Workflow::SpecularGlossiness`], it is the diffuse color.
-    pub color: Vec4,
-    pub color_texture: Sampled,
-    /// How it reflects, multiplied by its surface texture's texels.
+    pub base_color: Vec4,
+    pub base_color_texture: Sampled,
+    /// How it reflects, multiplied by its metallic-roughness texture's texels.
     pub workflow: Workflow,
-    /// A [`Map::Surface`](crate::Map::Surface), read as stored, for
-    /// [`Workflow::MetallicRoughness`]. sRGB colors for [`Workflow::SpecularGlossiness`].
-    pub surface_texture: Sampled,
+    /// A [`Map::MetallicRoughness`](crate::Map::MetallicRoughness), read as stored, for
+    /// [`Workflow::MetallicRoughness`]. sRGB specular colors and glossiness for
+    /// [`Workflow::SpecularGlossiness`].
+    pub metallic_roughness_texture: Sampled,
     /// A [`Map::Normal`](crate::Map::Normal), X and Y scaled by `normal_scale`.
     ///
     /// Without one, the surface faces as its vertices' normals say.
     pub normal_texture: Option<Sampled>,
     pub normal_scale: f32,
-    /// A [`Map::Surface`](crate::Map::Surface) whose red darkens ambient light by
-    /// `occlusion_strength`.
+    /// A [`Map::MetallicRoughness`](crate::Map::MetallicRoughness) whose red darkens ambient light
+    /// by `occlusion_strength`.
     ///
     /// It doesn't darken the frame's lights. A strength of 0 darkens none, and 1 darkens all.
     pub occlusion_texture: Sampled,
@@ -221,10 +222,10 @@ impl Default for Material {
     /// glTF's default material: white, fully metallic and rough, opaque and single-sided.
     fn default() -> Self {
         Self {
-            color: Vec4::ONE,
-            color_texture: Sampled::WHITE,
+            base_color: Vec4::ONE,
+            base_color_texture: Sampled::WHITE,
             workflow: Workflow::default(),
-            surface_texture: Sampled::WHITE,
+            metallic_roughness_texture: Sampled::WHITE,
             normal_texture: None,
             normal_scale: 1.0,
             occlusion_texture: Sampled::WHITE,
@@ -238,21 +239,21 @@ impl Default for Material {
     }
 }
 
-/// How a material's surface reflects light (its PBR workflow), with the factors its surface
-/// texture's texels multiply.
+/// How a material's surface reflects light (its PBR workflow), with the factors its
+/// metallic-roughness texture's texels multiply.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Workflow {
     /// glTF's metallic-roughness.
     ///
-    /// `metallic` runs from 0 (dielectric) to 1 (metal) and is multiplied by the surface texture's
-    /// blue. `roughness` runs from 0 (mirror) to 1 and is multiplied by its green.
+    /// `metallic` runs from 0 (dielectric) to 1 (metal) and is multiplied by the metallic-roughness
+    /// texture's blue. `roughness` runs from 0 (mirror) to 1 and is multiplied by its green.
     MetallicRoughness { metallic: f32, roughness: f32 },
     /// KHR_materials_pbrSpecularGlossiness.
     ///
-    /// `specular` is the linear RGB reflected head-on, multiplied by the surface texture's colors.
-    /// `glossiness` runs from 0 (rough) to 1 (mirror) and is multiplied by its alpha. The material
-    /// diffuses its base color times 1 less specular's strongest channel. It is shaded by the same
-    /// BRDF, with roughness 1 less glossiness.
+    /// `specular` is the linear RGB reflected head-on, multiplied by the metallic-roughness
+    /// texture's colors. `glossiness` runs from 0 (rough) to 1 (mirror) and is multiplied by its
+    /// alpha. The material diffuses its base color times 1 less specular's strongest channel. It is
+    /// shaded by the same BRDF, with roughness 1 less glossiness.
     SpecularGlossiness { specular: Vec3, glossiness: f32 },
 }
 
@@ -341,7 +342,7 @@ impl Materials {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
 pub(crate) struct Entry {
-    color: Vec4,
+    base_color: Vec4,
     emissive: Vec3,
     /// A [`Workflow::MetallicRoughness`]'s; 0 for the other.
     metallic: f32,
@@ -352,7 +353,8 @@ pub(crate) struct Entry {
     cutoff: f32,
     /// [`UNLIT`], [`NORMAL_MAPPED`] and [`SPECULAR_GLOSSINESS`].
     flags: u32,
-    /// Each texture's index and sampler: base color, surface, normal map, occlusion and emissive.
+    /// Each texture's index and sampler: base color, metallic-roughness, normal map, occlusion and
+    /// emissive.
     textures: [[u32; 2]; 5],
     /// A [`Workflow::SpecularGlossiness`]'s; 0 for the other.
     specular: Vec3,
@@ -388,7 +390,7 @@ impl Entry {
             | (u32::from(specular_glossiness) * SPECULAR_GLOSSINESS);
         let sampled = |sampled: Sampled| [sampled.texture.index, sampled.sampler()];
         Self {
-            color: material.color,
+            base_color: material.base_color,
             emissive: material.emissive,
             metallic,
             roughness,
@@ -399,8 +401,8 @@ impl Entry {
             cutoff,
             flags,
             textures: [
-                sampled(material.color_texture),
-                sampled(material.surface_texture),
+                sampled(material.base_color_texture),
+                sampled(material.metallic_roughness_texture),
                 sampled(material.normal_texture.unwrap_or(Sampled::WHITE)),
                 sampled(material.occlusion_texture),
                 sampled(material.emissive_texture),
@@ -636,7 +638,7 @@ mod tests {
             wrap: Wrap::Clamp,
         };
         let mapped = Material {
-            color_texture: nearest,
+            base_color_texture: nearest,
             normal_texture: Some(Sampled::of(other)),
             unlit: true,
             alpha: AlphaMode::Mask { cutoff: 0.5 },

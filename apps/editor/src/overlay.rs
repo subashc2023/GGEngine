@@ -8,8 +8,8 @@
 
 use std::f32::consts::{PI, TAU};
 
-use gg_api::probe::Probe;
-use gg_api::{Failure, FrameImage, ImageKind, Pass, Shown};
+use gg_api::pixel::Pixel;
+use gg_api::{Failure, FrameImage, ImageKind, Pass, ViewMode};
 use gg_engine::Context;
 use gg_engine::egui::{
     self, Align2, Atom, Button, Color32, CursorIcon, FontId, Frame, Id, Margin, Painter, Popup,
@@ -44,24 +44,24 @@ const INSET: f32 = 8.0;
 /// The list of what the view shows, before its images, with the toolbar's names.
 /// It starts with the game's own light, `None`, then the parts of its shading. Paths traced are the
 /// title bar's Render.
-const CHANNELS: &[(&str, Option<Shown>)] = &[
+const CHANNELS: &[(&str, Option<ViewMode>)] = &[
     ("Lit", None),
-    ("Base color", Some(Shown::BaseColor)),
-    ("Normal", Some(Shown::Normal)),
-    ("Surface normal", Some(Shown::SurfaceNormal)),
-    ("Metallic", Some(Shown::Metallic)),
-    ("Roughness", Some(Shown::Roughness)),
+    ("Base color", Some(ViewMode::BaseColor)),
+    ("Normal", Some(ViewMode::Normal)),
+    ("Vertex normal", Some(ViewMode::VertexNormal)),
+    ("Metallic", Some(ViewMode::Metallic)),
+    ("Roughness", Some(ViewMode::Roughness)),
     // A bare "Occlusion" reads as occlusion culling.
-    ("AO", Some(Shown::Occlusion)),
-    ("Emission", Some(Shown::Emission)),
-    ("Specular color", Some(Shown::SpecularColor)),
-    ("Direct light", Some(Shown::DirectLight)),
-    ("Sky light", Some(Shown::SkyLight)),
-    ("Reflection", Some(Shown::Reflection)),
-    ("Traced reflection", Some(Shown::TracedReflection)),
-    ("Reflection rays", Some(Shown::ReflectionRays)),
-    ("Diffuse light", Some(Shown::DiffuseLight)),
-    ("Specular light", Some(Shown::SpecularLight)),
+    ("AO", Some(ViewMode::Occlusion)),
+    ("Emissive", Some(ViewMode::Emissive)),
+    ("Specular color", Some(ViewMode::SpecularColor)),
+    ("Direct light", Some(ViewMode::DirectLight)),
+    ("Sky light", Some(ViewMode::SkyLight)),
+    ("Reflection", Some(ViewMode::Reflection)),
+    ("Traced reflection", Some(ViewMode::TracedReflection)),
+    ("Reflection rays", Some(ViewMode::ReflectionRays)),
+    ("Diffuse light", Some(ViewMode::DiffuseLight)),
+    ("Specular light", Some(ViewMode::SpecularLight)),
 ];
 
 /// The list's own names for the frame's images, by debug name. The other images go by theirs.
@@ -109,9 +109,9 @@ fn pass_label(pass: Pass) -> &'static str {
         Pass::DepthOfField => "Depth of field",
         Pass::MotionBlur => "Motion blur",
         Pass::Antialiasing => "Antialiasing",
-        Pass::Grade => "Grade",
+        Pass::ColorGrading => "Color grading",
         Pass::Lens => "Lens",
-        Pass::Adaptation => "Exposure adaptation",
+        Pass::AutoExposure => "Auto exposure",
     }
 }
 
@@ -130,7 +130,7 @@ pub struct Toolbar {
     pub colliders: bool,
     /// What the view shows in place of its light, through either camera. `None` shows the game's
     /// own.
-    pub show: Option<Shown>,
+    pub view_mode: Option<ViewMode>,
     /// The images of the game's frame the view can show, as last answered. They're listed after the
     /// parts. Empty until the game answers.
     pub images: Vec<FrameImage>,
@@ -158,7 +158,7 @@ impl Default for Toolbar {
             plane: Plane::XY,
             world_camera: false,
             colliders: false,
-            show: None,
+            view_mode: None,
             images: Vec::new(),
             images_refused: None,
             ask_images: false,
@@ -284,7 +284,7 @@ impl Toolbar {
     /// Draws the toolbar, each control with a tooltip:
     ///
     /// - Its grip ([`place`](Self::place)) and the button that folds and unfolds it.
-    /// - The tools, Probe last. Their tooltips name their keys.
+    /// - The tools, Pixel last. Their tooltips name their keys.
     /// - The space of Move's and Rotate's axes, Local or World. A click or X switches it.
     /// - The camera's projection, the grid's switch and plane, the game's camera's switch, and the
     ///   colliders' switch.
@@ -364,10 +364,10 @@ impl Toolbar {
                             .to_owned(),
                     ),
                     (
-                        Tool::Probe,
-                        Icon::Probe,
-                        "Probe: the left button reads what shading took and made at the pixel \
-                         clicked, as `gg probe` does: its material's values, its normal, its light \
+                        Tool::Pixel,
+                        Icon::Pixel,
+                        "Pixel: the left button reads what shading took and made at the pixel \
+                         clicked, as `gg pixel` does: its material's values, its normal, its light \
                          and its depth, beside it; Escape closes them"
                             .to_owned(),
                     ),
@@ -439,11 +439,11 @@ impl Toolbar {
                 }
                 // An image shows by its label, or its name, whether the list has it or not. An
                 // image another client shows may not be listed. Render's paths aren't listed.
-                let selected = match (CHANNELS.iter()).find(|(_, shown)| *shown == self.show) {
+                let selected = match (CHANNELS.iter()).find(|(_, shown)| *shown == self.view_mode) {
                     Some((label, _)) => (*label).to_owned(),
-                    None => match &self.show {
-                        Some(Shown::Image(name)) => image_label(name).to_owned(),
-                        Some(Shown::PathTraced) => "Path traced".to_owned(),
+                    None => match &self.view_mode {
+                        Some(ViewMode::Image(name)) => image_label(name).to_owned(),
+                        Some(ViewMode::PathTraced) => "Path traced".to_owned(),
                         _ => "Lit".to_owned(),
                     },
                 };
@@ -455,12 +455,12 @@ impl Toolbar {
                 let tall = ctx.content_rect().height();
                 let default_area = ctx.global_style().spacing.default_area_size;
                 ctx.global_style_mut(|style| style.spacing.default_area_size.y = tall);
-                let list = egui::ComboBox::from_id_salt("toolbar show")
+                let list = egui::ComboBox::from_id_salt("toolbar view mode")
                     .selected_text(selected)
                     .height(tall)
                     .show_ui(ui, |ui| {
                         for (label, shown) in CHANNELS {
-                            ui.selectable_value(&mut self.show, shown.clone(), *label);
+                            ui.selectable_value(&mut self.view_mode, shown.clone(), *label);
                         }
                         ui.separator();
                         if self.images.is_empty() {
@@ -470,10 +470,10 @@ impl Toolbar {
                             };
                         }
                         for FrameImage { name, kind, size } in &self.images {
-                            let image = Some(Shown::Image(name.clone()));
+                            let image = Some(ViewMode::Image(name.clone()));
                             let [width, height] = size;
                             let tip = format!("{name}: {}, {width}×{height}", kind_label(*kind));
-                            (ui.selectable_value(&mut self.show, image, image_label(name)))
+                            (ui.selectable_value(&mut self.view_mode, image, image_label(name)))
                                 .on_hover_text(tip);
                         }
                     })
@@ -697,7 +697,7 @@ enum Icon {
     /// A circular arrow.
     Orbit,
     /// A crosshair: a ring with a line in from each side, and a dot at its middle.
-    Probe,
+    Pixel,
     /// Lines across and down.
     Grid,
     /// A film camera: its body, and its lens.
@@ -787,7 +787,7 @@ impl Icon {
                     end - out - along * 0.3,
                 ]);
             }
-            Self::Probe => {
+            Self::Pixel => {
                 painter.circle_stroke(at(8.0, 8.0), 4.5 * scale, line);
                 for [from, to] in [
                     [at(8.0, 0.5), at(8.0, 5.0)],
@@ -1100,16 +1100,16 @@ pub fn label(
     painter.galley(inner.min, galley, color);
 }
 
-/// The Probe panel's text for `probed`, or a note that it waits while `None`.
+/// The Pixel tool's text for `answer`, or a note that it waits while `None`.
 ///
-/// The text has a line per part, named like the view's list names them. Numbers are as [`Probe`]
+/// The text has a line per part, named like the view's list names them. Numbers are as [`Pixel`]
 /// says: values and colors linear, and light as the view's sRGB bytes. It shows `-` outside the
 /// view.
-pub fn probe_text(probed: Option<&Result<Probe, Failure>>) -> String {
-    let probe = match probed {
-        None => return "Probing…".to_owned(),
-        Some(Err(Failure { code, message })) => return format!("Probe failed: [{code}] {message}"),
-        Some(Ok(probe)) => probe,
+pub fn pixel_text(answer: Option<&Result<Pixel, Failure>>) -> String {
+    let read = match answer {
+        None => return "PixelReading…".to_owned(),
+        Some(Err(Failure { code, message })) => return format!("Pixel failed: [{code}] {message}"),
+        Some(Ok(read)) => read,
     };
     let none = || "-".to_owned();
     let color = |color: Option<[f64; 3]>| {
@@ -1118,32 +1118,32 @@ pub fn probe_text(probed: Option<&Result<Probe, Failure>>) -> String {
     let value = |value: Option<f64>| value.map_or_else(none, |value| format!("{value:.3}"));
     let light =
         |light: Option<[u8; 3]>| light.map_or_else(none, |[r, g, b]| format!("{r} {g} {b}"));
-    let entity = match (&probe.entity.name, &probe.entity.id) {
+    let entity = match (&read.entity.name, &read.entity.id) {
         (Some(name), Some(id)) => format!("{name} ({id})"),
         (None, Some(id)) => id.clone(),
         _ => none(),
     };
-    let [x, y] = probe.at;
+    let [x, y] = read.at;
     let lines = [
         ("Pixel", format!("{x:.0} {y:.0}")),
-        ("Base color", color(probe.base_color)),
-        ("Normal", color(probe.normal)),
-        ("Surface normal", color(probe.surface_normal)),
-        ("Metallic", value(probe.metallic)),
-        ("Roughness", value(probe.roughness)),
-        ("AO", value(probe.occlusion)),
-        ("Emission", color(probe.emission)),
-        ("Specular color", color(probe.specular_color)),
-        ("Direct light", light(probe.direct_light)),
-        ("Sky light", light(probe.sky_light)),
-        ("Reflection", light(probe.reflection)),
-        ("Diffuse light", light(probe.diffuse_light)),
-        ("Specular light", light(probe.specular_light)),
+        ("Base color", color(read.base_color)),
+        ("Normal", color(read.normal)),
+        ("Vertex normal", color(read.vertex_normal)),
+        ("Metallic", value(read.metallic)),
+        ("Roughness", value(read.roughness)),
+        ("AO", value(read.occlusion)),
+        ("Emissive", color(read.emissive)),
+        ("Specular color", color(read.specular_color)),
+        ("Direct light", light(read.direct_light)),
+        ("Sky light", light(read.sky_light)),
+        ("Reflection", light(read.reflection)),
+        ("Diffuse light", light(read.diffuse_light)),
+        ("Specular light", light(read.specular_light)),
         (
             "Depth",
-            (probe.depth).map_or_else(none, |depth| format!("{depth:.3e}")),
+            (read.depth).map_or_else(none, |depth| format!("{depth:.3e}")),
         ),
-        ("Distance", value(probe.distance)),
+        ("Distance", value(read.distance)),
         ("Entity", entity),
     ];
     let mut text: String = (lines.iter())
@@ -1153,9 +1153,9 @@ pub fn probe_text(probed: Option<&Result<Probe, Failure>>) -> String {
     text
 }
 
-/// Shows [`probe_text`]'s `text` beside pixel `at`, in points, kept inside `view`.
+/// Shows [`pixel_text`]'s `text` beside pixel `at`, in points, kept inside `view`.
 /// A ring goes round the pixel. Both paint on the view's own layer, like a [`label`].
-pub fn probe_readout(egui: &egui::Context, view: &Response, at: Pos2, text: String) {
+pub fn pixel_readout(egui: &egui::Context, view: &Response, at: Pos2, text: String) {
     let painter = egui.layer_painter(view.layer_id).with_clip_rect(view.rect);
     let global = egui.global_style();
     let color = global.visuals.text_color();
@@ -1602,7 +1602,10 @@ mod tests {
         assert!(text_at(&opened, "Depth").is_some(), "by its label");
         let bloom = text_at(&opened, "bloom 1").expect("by its name");
         click_toolbar(&ctx, &mut toolbar, bloom);
-        assert_eq!(toolbar.show, Some(Shown::Image("bloom 1".to_owned())));
+        assert_eq!(
+            toolbar.view_mode,
+            Some(ViewMode::Image("bloom 1".to_owned()))
+        );
         toolbar.images.clear();
         toolbar.images_refused = Some("[api.unknown_method] no `images`".to_owned());
         let drawn = toolbar_pass(&ctx, &mut toolbar, Vec::new());
@@ -1613,19 +1616,19 @@ mod tests {
         assert!(text_at(&opened, why).is_some(), "says why");
     }
 
-    /// The Probe numbers: waiting, why it failed, or a line per part.
+    /// The Pixel numbers: waiting, why it failed, or a line per part.
     ///
     /// Values and colors show to three places, light as bytes, and depth as an exponent. `-` stands
     /// for none, and the entity shows by name and ID.
     #[test]
-    fn a_probes_numbers_read_as_the_list_names_them() {
-        assert_eq!(probe_text(None), "Probing…");
+    fn a_readings_numbers_read_as_the_list_names_them() {
+        assert_eq!(pixel_text(None), "PixelReading…");
         let failed = Err(Failure::new("api.no_view", "no view"));
         assert_eq!(
-            probe_text(Some(&failed)),
-            "Probe failed: [api.no_view] no view"
+            pixel_text(Some(&failed)),
+            "Pixel failed: [api.no_view] no view"
         );
-        let text = probe_text(Some(&Ok(crate::tests::probe([300.0, 200.0]))));
+        let text = pixel_text(Some(&Ok(crate::tests::pixel([300.0, 200.0]))));
         for line in [
             "Pixel           300 200",
             "Base color      0.500 0.250 1.000",
@@ -1645,15 +1648,15 @@ mod tests {
     #[test]
     fn the_list_names_what_the_view_shows() {
         let ctx = egui::Context::default();
-        for (show, label) in [
-            (Shown::SpecularColor, "Specular color"),
-            (Shown::DiffuseLight, "Diffuse light"),
-            (Shown::SpecularLight, "Specular light"),
-            (Shown::TracedReflection, "Traced reflection"),
-            (Shown::ReflectionRays, "Reflection rays"),
+        for (view_mode, label) in [
+            (ViewMode::SpecularColor, "Specular color"),
+            (ViewMode::DiffuseLight, "Diffuse light"),
+            (ViewMode::SpecularLight, "Specular light"),
+            (ViewMode::TracedReflection, "Traced reflection"),
+            (ViewMode::ReflectionRays, "Reflection rays"),
         ] {
             let mut toolbar = Toolbar {
-                show: Some(show),
+                view_mode: Some(view_mode),
                 ..Toolbar::default()
             };
             let drawn = [(); 2].map(|()| toolbar_pass(&ctx, &mut toolbar, Vec::new()));

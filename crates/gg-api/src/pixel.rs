@@ -1,23 +1,24 @@
-//! A probe: what shading takes and makes at one pixel of a game's view.
+//! A pixel's reading: what shading takes and makes at one pixel of a game's view.
 //!
-//! `gg probe` and the editor's Probe tool use it. A probe reads captures of the pixel, one per part
-//! of shading, then a `pick` and a `look`, all of one world.
+//! `gg pixel` and the editor's Pixel tool use it. A reading takes captures of the pixel, one per
+//! part of shading, then a `pick` and a `viewport`, all of one world.
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::{Captured, Failure, Looked, Picked, Projection, while_paused};
+use crate::{Captured, Failure, Picked, Projection, ViewportState, while_paused};
 
-/// The parts of shading a probe captures, named like a capture's `show` and [`Probe`]'s fields.
+/// The parts of shading a reading captures, named like a capture's `view_mode` and [`Pixel`]'s
+/// fields.
 pub const SHADING: [&str; 13] = [
     "base_color",
     "normal",
-    "surface_normal",
+    "vertex_normal",
     "metallic",
     "roughness",
     "occlusion",
-    "emission",
+    "emissive",
     "direct_light",
     "sky_light",
     "reflection",
@@ -29,18 +30,18 @@ pub const SHADING: [&str; 13] = [
 /// The image whose pixel gives the depth.
 const DEPTH: &str = "view depth";
 
-/// How many captures a probe takes: the view as shown, each part of shading, and the depth.
+/// How many captures a reading takes: the view as shown, each part of shading, and the depth.
 pub const CAPTURES: usize = SHADING.len() + 2;
 
 /// What the answer says about the precision of its numbers.
 const QUANTIZED: &str = "every value is read from an 8-bit pixel, so it's good to about 1/255; \
                          `distance` to about 3%";
 
-/// What shading took and made at a pixel of the view, as [`probe`] answers.
+/// What shading took and made at a pixel of the view, as [`read`] answers.
 ///
 /// Each value is `None` where the pixel is outside the view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Probe {
+pub struct Pixel {
     /// The pixel, `[x, y]` from the view's top left.
     pub at: [f64; 2],
     /// The view's `[width, height]` in pixels.
@@ -55,7 +56,7 @@ pub struct Probe {
     /// bytes, it isn't exactly of unit length.
     pub normal: Option<[f64; 3]>,
     /// Like `normal`, without its normal map.
-    pub surface_normal: Option<[f64; 3]>,
+    pub vertex_normal: Option<[f64; 3]>,
     /// 0 to 1: its byte over 255, read from red.
     pub metallic: Option<f64>,
     /// Like `metallic`, from 0.045, the least shading takes.
@@ -63,7 +64,7 @@ pub struct Probe {
     /// Like `metallic`: the share of the light from all around that reaches the point.
     pub occlusion: Option<f64>,
     /// Like `base_color`.
-    pub emission: Option<[f64; 3]>,
+    pub emissive: Option<[f64; 3]>,
     /// What the point reflects head-on, like `base_color`.
     pub specular_color: Option<[f64; 3]>,
     /// The frame's lights' light as the view shows it, exposed and tonemapped.
@@ -96,18 +97,18 @@ pub struct Probe {
     pub quantized: String,
 }
 
-/// Probes pixel `at` of the game's view as shown, or its own with `own`, through `call`.
+/// Reads pixel `at` of the game's view as shown, or its own with `own`, through `call`.
 ///
 /// It pauses a playing game meanwhile ([`while_paused`]), so everything it reads is of one world.
 /// It takes a frame per capture: the view as shown, each of [`SHADING`] and the depth. Then it
-/// calls `pick` and `look`.
+/// calls `pick` and `viewport`.
 ///
 /// Fails as the calls fail. Fails with `api.protocol` for an answer that isn't what the API says.
-pub fn probe(
+pub fn read(
     call: impl FnMut(&str, Value) -> Result<Box<RawValue>, Failure>,
     at: [f64; 2],
     own: bool,
-) -> Result<Probe, Failure> {
+) -> Result<Pixel, Failure> {
     let unread = |method: &str, error: serde_json::Error| {
         Failure::new("api.protocol", format!("`{method}` answered {error}"))
     };
@@ -115,52 +116,53 @@ pub fn probe(
     if own {
         params["own"] = json!(true);
     }
-    let shows = (SHADING.iter())
+    let modes = (SHADING.iter())
         .map(|name| json!(name))
         .chain([json!({"image": DEPTH})]);
-    let shows: Vec<Value> = shows.collect();
-    let (captured, picked, looked) = while_paused(call, |call| {
+    let modes: Vec<Value> = modes.collect();
+    let (captured, picked, viewport) = while_paused(call, |call| {
         let mut captured = Vec::with_capacity(CAPTURES);
         let view = call("capture", params.clone())?;
         captured
             .push(serde_json::from_str::<Captured>(view.get()).map_err(|e| unread("capture", e))?);
-        for show in &shows {
-            let mut shown = params.clone();
-            shown["show"] = show.clone();
-            let taken = call("capture", shown)?;
+        for mode in &modes {
+            let mut moded = params.clone();
+            moded["view_mode"] = mode.clone();
+            let taken = call("capture", moded)?;
             let taken = serde_json::from_str(taken.get()).map_err(|e| unread("capture", e))?;
             captured.push(taken);
         }
         let picked = call("pick", json!({"at": at}))?;
         let picked = serde_json::from_str::<Picked>(picked.get()).map_err(|e| unread("pick", e))?;
-        let looked = call("look", Value::Null)?;
-        let looked = serde_json::from_str::<Looked>(looked.get()).map_err(|e| unread("look", e))?;
-        Ok((captured, picked, looked))
+        let viewport = call("viewport", Value::Null)?;
+        let viewport = serde_json::from_str::<ViewportState>(viewport.get())
+            .map_err(|e| unread("viewport", e))?;
+        Ok((captured, picked, viewport))
     })?;
     let captured: [Captured; CAPTURES] = captured
         .try_into()
         .expect("a capture of the view, of each part of shading and of the depth");
-    Ok(decode(&captured, at, &picked, &looked))
+    Ok(decode(&captured, at, &picked, &viewport))
 }
 
-/// The probe of pixel `at`, from its captures' answers, its `pick` and its `look`.
+/// The reading of pixel `at`, from its captures' answers, its `pick` and its `viewport`.
 ///
 /// `captured` holds the view as shown, each of [`SHADING`], then the depth.
 pub fn decode(
     captured: &[Captured; CAPTURES],
     at: [f64; 2],
     picked: &Picked,
-    looked: &Looked,
-) -> Probe {
+    viewport: &ViewportState,
+) -> Pixel {
     let [view, shading @ .., depth] = captured;
     let [
         base_color,
         normal,
-        surface_normal,
+        vertex_normal,
         metallic,
         roughness,
         occlusion,
-        emission,
+        emissive,
         direct_light,
         sky_light,
         reflection,
@@ -172,21 +174,21 @@ pub fn decode(
     let read = |captured: &Captured, read: fn(u8) -> f64| bytes(captured).map(|rgb| rgb.map(read));
     let value = |captured: &Captured| captured.pixel.map(|[red, ..]| unit(red));
     let reversed = captured_depth(depth);
-    let near = match looked.seen.map(|seen| seen.projection) {
+    let near = match viewport.seen.map(|seen| seen.projection) {
         Some(Projection::Perspective { near, .. }) => Some(f64::from(near)),
         _ => None,
     };
-    Probe {
+    Pixel {
         at,
         size: [view.width, view.height],
         ticks: view.ticks,
         base_color: read(base_color, linear),
         normal: read(normal, signed),
-        surface_normal: read(surface_normal, signed),
+        vertex_normal: read(vertex_normal, signed),
         metallic: value(metallic),
         roughness: value(roughness),
         occlusion: value(occlusion),
-        emission: read(emission, linear),
+        emissive: read(emissive, linear),
         specular_color: read(specular_color, linear),
         direct_light: bytes(direct_light),
         sky_light: bytes(sky_light),

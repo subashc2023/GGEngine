@@ -70,7 +70,7 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
         indices: Vec::new(),
         mesh: Some(mesh),
         material: Material {
-            color: [1.0, 0.5, 0.25, 1.0],
+            base_color: [1.0, 0.5, 0.25, 1.0],
             workflow: Workflow::MetallicRoughness {
                 metallic: 0.25,
                 roughness: 0.75,
@@ -252,7 +252,7 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
     ));
     cases.push((
         "a material of an infinite color",
-        edited(&|imported| imported.primitives[0].material.color[0] = f32::INFINITY),
+        edited(&|imported| imported.primitives[0].material.base_color[0] = f32::INFINITY),
     ));
     cases.push((
         "a material of a NaN glossiness",

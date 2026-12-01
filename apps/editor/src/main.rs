@@ -9,11 +9,11 @@ mod file;
 mod game;
 mod handles;
 mod hub;
-mod look;
 mod overlay;
 mod scenes;
 mod shortcuts;
 mod view;
+mod viewport;
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -141,22 +141,22 @@ mod tests {
         }
     }
 
-    /// A probe's answer at pixel `at` of an 800 by 600 view.
+    /// A reading's answer at pixel `at` of an 800 by 600 view.
     ///
     /// It holds a material's light as shown, on entity Crate. It has depth but no distance, like an
     /// orthographic view's answer.
-    pub(crate) fn probe(at: [f64; 2]) -> gg_api::probe::Probe {
-        gg_api::probe::Probe {
+    pub(crate) fn pixel(at: [f64; 2]) -> gg_api::pixel::Pixel {
+        gg_api::pixel::Pixel {
             at,
             size: [800, 600],
             ticks: 9,
             base_color: Some([0.5, 0.25, 1.0]),
             normal: Some([0.0, 0.0, 1.0]),
-            surface_normal: Some([0.0, 0.0, 1.0]),
+            vertex_normal: Some([0.0, 0.0, 1.0]),
             metallic: Some(0.25),
             roughness: Some(0.75),
             occlusion: Some(1.0),
-            emission: Some([0.0; 3]),
+            emissive: Some([0.0; 3]),
             specular_color: Some([0.155, 0.0925, 0.28]),
             direct_light: Some([12, 30, 40]),
             sky_light: Some([1, 2, 3]),

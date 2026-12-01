@@ -32,7 +32,7 @@ use crate::model;
 use crate::package;
 use crate::perf;
 #[cfg(doc)]
-use crate::{Animator, MeshDraw, ModelRoot, PrefabRoot, World};
+use crate::{AnimationPlayer, MeshDraw, ModelRoot, PrefabRoot, World};
 use crate::{Model, Prefab, Shape, prefab};
 
 impl Context {
@@ -111,7 +111,7 @@ impl Context {
     ///
     /// Adding reads the file and its header, which gives the size, and hands out the handle.
     /// Pixels decode off the main thread, and frames stream them to the GPU within their budget.
-    /// Until then the texture samples white (see [`streaming`](Self::streaming)). A file whose
+    /// Until then the texture samples white (see [`loading`](Self::loading)). A file whose
     /// header reads but whose pixels don't decode loads anyway: it warns `engine.bad_texture` as
     /// it decodes, and samples white. A run from a game's package reads the cooker's BC7
     /// compression.
@@ -231,7 +231,7 @@ impl Context {
     /// What's still on its way to the GPU (see [`Loading`]).
     ///
     /// A loading screen shows until it's empty, like a test runs frames until it's empty.
-    pub fn streaming(&self) -> Loading {
+    pub fn loading(&self) -> Loading {
         Loading {
             decoding: self.loader.pending(),
             streaming: self.streamed,
@@ -240,11 +240,11 @@ impl Context {
 
     /// When the engine started, given only the first time it's asked once loading is done.
     ///
-    /// Loading is done once the layers have attached and [`streaming`](Self::streaming) is empty.
+    /// Loading is done once the layers have attached and [`loading`](Self::loading) is empty.
     /// The run then logs `engine.loaded`. Returns `None` before and after, and in a test's or
     /// replay's context.
     pub(crate) fn take_loaded(&mut self) -> Option<Instant> {
-        if self.load_started.is_none() || !self.attached || !self.streaming().is_empty() {
+        if self.load_started.is_none() || !self.attached || !self.loading().is_empty() {
             return None;
         }
         self.load_started.take()
@@ -317,7 +317,8 @@ impl Context {
     ///   Formats are told apart by their bytes, not the declared types.
     /// - Skins, which move skinned primitives' vertices by their first four joints (JOINTS_0,
     ///   WEIGHTS_0). Joints are nodes in the scene. Animations: clips of linear, stepped or
-    ///   cubic-spline translations, rotations and scales, played by an [`Animator`] on a root.
+    ///   cubic-spline translations, rotations and scales, played by an [`AnimationPlayer`] on a
+    ///   root.
     ///
     /// # What it ignores
     ///

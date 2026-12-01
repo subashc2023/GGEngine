@@ -46,7 +46,7 @@ const MOST_LEVELS: usize = 12;
 ///
 /// The last level's texels are 64 pixels a side. They blur a point by about 45 pixels (a standard
 /// deviation), as wide as shading blurs a reflection. A wider lobe takes the sky's light, by
-/// [`Reflections::roughness`].
+/// [`Reflections::max_roughness`].
 const LEVELS: u32 = 7;
 
 /// The reflections' images' size at a view of `size`: its sides rounded up to the last level's
@@ -82,7 +82,7 @@ pub struct Reflections {
     ///
     /// 0.6 by default. Past that, a reflection would blur wider than shading blurs it. If it isn't
     /// positive and finite, nothing reflects, and none of it runs.
-    pub roughness: f32,
+    pub max_roughness: f32,
 }
 
 impl Default for Reflections {
@@ -90,16 +90,16 @@ impl Default for Reflections {
         Self {
             distance: 100.0,
             thickness: 0.25,
-            roughness: 0.6,
+            max_roughness: 0.6,
         }
     }
 }
 
 impl Reflections {
-    /// Whether distance, thickness and roughness are all positive and finite.
+    /// Whether distance, thickness and the most roughness are all positive and finite.
     pub(crate) fn reflects(&self) -> bool {
         let positive = |value: f32| value.is_finite() && value > 0.0;
-        positive(self.distance) && positive(self.thickness) && positive(self.roughness)
+        positive(self.distance) && positive(self.thickness) && positive(self.max_roughness)
     }
 }
 
@@ -110,7 +110,7 @@ impl Reflections {
 pub(crate) struct ReflectionData {
     colors: u32,
     surfaces: u32,
-    roughness: f32,
+    max_roughness: f32,
     unused: u32,
 }
 
@@ -332,7 +332,7 @@ impl Plan {
         ReflectionData {
             colors: sampled(self.reflected),
             surfaces: sampled(self.surfaces),
-            roughness: settings.roughness,
+            max_roughness: settings.max_roughness,
             unused: 0,
         }
     }
@@ -659,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_positive_finite_distance_thickness_and_roughness_reflect() {
+    fn only_a_positive_finite_distance_thickness_and_max_roughness_reflect() {
         assert!(Reflections::default().reflects());
         let base = Reflections::default();
         for broken in [
@@ -680,7 +680,7 @@ mod tests {
                 ..base
             },
             Reflections {
-                roughness: 0.0,
+                max_roughness: 0.0,
                 ..base
             },
         ] {

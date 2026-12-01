@@ -9,7 +9,7 @@ use rapier2d::prelude::{
 use serde::{Deserialize, Serialize};
 
 use super::{Physics2D, Rapier, vector};
-use crate::draw::Poses;
+use crate::draw::DrawnTransforms;
 use crate::ecs::Writable;
 use crate::physics::{Link, joined, lines_between, warn_unjoined};
 use crate::{Component, Entity, Reflect, World};
@@ -343,14 +343,14 @@ fn recollide(rigid: &RigidBodySet, colliders: &mut ColliderSet, bodies: [RigidBo
 /// query order.
 pub(in crate::physics) fn joint_lines(
     world: &World,
-    poses: &Poses<'_>,
+    drawn_transforms: &DrawnTransforms<'_>,
     each: &mut impl FnMut(Vec3, Vec3, u64),
 ) {
     for (entity, joint) in world.query::<(Entity, &Joint2D)>() {
         let id = world.id(entity).expect("found alive").get();
         let bodies = [joint.body_a, joint.body_b];
         let anchors = [joint.anchor_a.extend(0.0), joint.anchor_b.extend(0.0)];
-        lines_between(world, poses, bodies, anchors, id, each);
+        lines_between(world, drawn_transforms, bodies, anchors, id, each);
     }
 }
 

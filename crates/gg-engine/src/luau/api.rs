@@ -18,7 +18,7 @@ use super::{Shared, denied, entities, shared};
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
-    Cast, Curve, Ease, Hit3D, ParamValue, Place, Playback, Shape3D, Tween, TweenValue, World,
+    CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Tween, TweenValue, World,
 };
 
 /// The most bytes of a printed line. A longer line is cut, saying so.
@@ -116,8 +116,8 @@ pub(super) fn written(lua: &Lua, luau: &Function, value: Lua_) -> mlua::Result<L
     }
 }
 
-/// The tail of each cast's arguments: from, toward, distance and the entity whose colliders the
-/// cast passes through.
+/// The tail of each cast's arguments: origin, direction, distance and the entity whose colliders
+/// the cast passes through.
 ///
 /// No distance means no end. `gg.entity` or no entity means no one.
 type CastArgs = (Vector, Vector, Option<f64>, Option<LightUserData>);
@@ -126,47 +126,48 @@ type CastArgs = (Vector, Vector, Option<f64>, Option<LightUserData>);
 /// four nils for no hit.
 type CastHit = (Lua_, Lua_, Lua_, Lua_);
 
-/// `gg.cast_ray(from, toward, distance, exclude)`: [`World::cast_ray`].
+/// `gg.cast_ray(origin, direction, distance, exclude)`: [`World::cast_ray`].
 pub(super) fn cast_ray(_: &Lua, args: CastArgs) -> mlua::Result<CastHit> {
-    cast(args, |world, cast| world.cast_ray(cast))
+    cast(args, |world, ray| world.cast_ray(ray))
 }
 
-/// `gg.cast_sphere(radius, from, toward, distance, exclude)`: [`World::cast_shape`] of a sphere.
+/// `gg.cast_sphere(radius, origin, direction, distance, exclude)`: [`World::cast_shape`] of a
+/// sphere.
 pub(super) fn cast_sphere(_: &Lua, (radius, args): (f64, CastArgs)) -> mlua::Result<CastHit> {
-    let shape = Shape3D::Sphere {
+    let shape = CastShape::Sphere {
         radius: radius as f32,
     };
-    cast(args, |world, cast| {
-        world.cast_shape(shape, Quat::IDENTITY, cast)
+    cast(args, |world, ray| {
+        world.cast_shape(shape, Quat::IDENTITY, ray)
     })
 }
 
-/// `gg.cast_box(size, rotation, from, toward, distance, exclude)`: [`World::cast_shape`] of a
+/// `gg.cast_box(size, rotation, origin, direction, distance, exclude)`: [`World::cast_shape`] of a
 /// turned box.
 pub(super) fn cast_box(
     _: &Lua,
     (size, rotation, args): (Vector, Vector, CastArgs),
 ) -> mlua::Result<CastHit> {
-    let shape = Shape3D::Box {
+    let shape = CastShape::Box {
         size: vec3_of(size),
     };
-    cast(args, |world, cast| {
-        world.cast_shape(shape, quat_of(rotation), cast)
+    cast(args, |world, ray| {
+        world.cast_shape(shape, quat_of(rotation), ray)
     })
 }
 
-/// `gg.cast_capsule(height, radius, rotation, from, toward, distance, exclude)`:
+/// `gg.cast_capsule(height, radius, rotation, origin, direction, distance, exclude)`:
 /// [`World::cast_shape`] of a capsule upright along its Y, turned.
 pub(super) fn cast_capsule(
     _: &Lua,
     (height, radius, rotation, args): (f64, f64, Vector, CastArgs),
 ) -> mlua::Result<CastHit> {
-    let shape = Shape3D::Capsule {
+    let shape = CastShape::Capsule {
         height: height as f32,
         radius: radius as f32,
     };
-    cast(args, |world, cast| {
-        world.cast_shape(shape, quat_of(rotation), cast)
+    cast(args, |world, ray| {
+        world.cast_shape(shape, quat_of(rotation), ray)
     })
 }
 
@@ -175,23 +176,23 @@ pub(super) fn cast_capsule(
 /// A mod needs `read` of the whole world, because where each collider is tells of every entity
 /// with one.
 fn cast(
-    (from, toward, distance, exclude): CastArgs,
-    run: impl FnOnce(&World, Cast) -> Option<Hit3D>,
+    (origin, direction, distance, exclude): CastArgs,
+    run: impl FnOnce(&World, Ray) -> Option<Hit3D>,
 ) -> mlua::Result<CastHit> {
     shared(|shared| {
         shared.needs(
             || Capability::Read(None),
             || "a cast, which reads where every collider is,".to_owned(),
         )?;
-        let mut cast = Cast::new(vec3_of(from).as_dvec3(), vec3_of(toward));
+        let mut ray = Ray::new(vec3_of(origin).as_dvec3(), vec3_of(direction));
         if let Some(distance) = distance {
-            cast = cast.within(distance as f32);
+            ray = ray.within(distance as f32);
         }
         if let Some(exclude) = exclude.filter(|&data| bits(data) != 0) {
-            cast = cast.excluding(entity_of(exclude)?);
+            ray = ray.excluding(entity_of(exclude)?);
         }
         let world = shared.world.borrow();
-        Ok(match run(&world, cast) {
+        Ok(match run(&world, ray) {
             Some(hit) => (
                 Lua_::LightUserData(handle(hit.entity.to_bits())),
                 Lua_::Vector(vector3_of(hit.point.as_vec3())),
@@ -250,12 +251,12 @@ pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result
     })
 }
 
-/// What a script gives `gg.tween`: the entity, its field's handle, the target, the seconds and
-/// the options table, if any.
+/// What a script gives `gg.tween`: the entity, its field's handle, the target, the duration in
+/// seconds and the options table, if any.
 type TweenArgs = (LightUserData, Lua_, Lua_, f64, Option<Table>);
 
-/// `gg.tween(entity, field, to, seconds, options)`: docs/LUAU.md.
-pub(super) fn tween(_: &Lua, (entity, key, to, seconds, options): TweenArgs) -> mlua::Result<()> {
+/// `gg.tween(entity, field, to, duration, options)`: docs/LUAU.md.
+pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) -> mlua::Result<()> {
     shared(|shared| {
         entities::ticking(shared, "starts tweens")?;
         let entity = entity_of(entity)?;
@@ -299,7 +300,7 @@ pub(super) fn tween(_: &Lua, (entity, key, to, seconds, options): TweenArgs) -> 
                 return Err(mlua::Error::runtime(message));
             }
         };
-        let mut tween = Tween::new(component, name, from, to, seconds as f32);
+        let mut tween = Tween::new(component, name, from, to, duration as f32);
         if let Some(options) = options {
             for pair in options.pairs::<Lua_, Lua_>() {
                 let (key, value) = pair?;
@@ -359,8 +360,8 @@ pub(super) fn play(
         entities::ticking(shared, "plays clips")?;
         let entity = entity_of(entity)?;
         shared.needs(
-            || Capability::Write(Some("Animator".to_owned())),
-            || format!("playing clip {clip:?}, which its root's `Animator` holds,"),
+            || Capability::Write(Some("AnimationPlayer".to_owned())),
+            || format!("playing clip {clip:?}, which its root's `AnimationPlayer` holds,"),
         )?;
         let mut world = shared.world.borrow_mut();
         let played = world.play(entity, &clip, fade.unwrap_or(0.0) as f32);

@@ -64,12 +64,12 @@ Lifecycle, in order:
    | `tick(entity, dt)` | Once per entity with the component each tick. `dt` is the fixed step, 1/64 s. |
    | `added(entity)` | Once per entity, as the script first comes to it, just before that entity's first `tick`. |
    | `removed(entity, last)` | Once per entity the script came to, after the component leaves it, at the script's next pass. |
-   | `heard(entity, name, event)` | Once per event sent to an entity with the component, in the tick after the send ([Events](#events)). |
+   | `received(entity, name, event)` | Once per event sent to an entity with the component, in the tick after the send ([Events](#events)). |
 
    - A script's pass runs each tick, before physics; the layer's tick chooses where. Scripts run in
      their components' name order.
    - A pass runs `removed` first, for each component that left since the last pass, in the order
-     they left. Then `heard`, for each event in the order sent, with `added` first if the script
+     they left. Then `received`, for each event in the order sent, with `added` first if the script
      hasn't come to its entity. Then it comes to each entity with the component, ordered as a query
      lists them: `added` if it hasn't before, then `tick`.
    - Each pass runs over the entities listed as it starts. It skips any entity despawned or without
@@ -170,7 +170,7 @@ entity by its `Name` (`gg.find`).
 | Call | Returns | Does |
 | :- | :- | :- |
 | `gg.component(name)` | table | Returns a read-only table of type `name`'s field handles, by field name (`Shard.angle`). A tuple struct's fields are named `0`, `1` and so on (`Tint["0"]`). Fields of kinds scripts can't reach are nil. Call it once, in the chunk. An unknown name fails without a code, naming the types. In a mod, a type the mod may neither read nor write fails with `mod.ungranted`. |
-| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type: each entity with one gets this component, at its defaults, before the tick. Returns the table of its handles (`Spin`), which the script assigns its hooks to. `script.bad` for a default of another kind, a field named `tick`, `added`, `removed` or `heard`, a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
+| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type: each entity with one gets this component, at its defaults, before the tick. Returns the table of its handles (`Spin`), which the script assigns its hooks to. `script.bad` for a default of another kind, a field named `tick`, `added`, `removed` or `received`, a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
 | `gg.entity` | | Not a function: the entity-valued "none". Use it as a field's default, or as a cast's `exclude` for none. `gg.alive` says it's dead. `gg.despawn` refuses it (`ecs.no_entity`). |
 
 `entity[handle]` reads that field of that entity, and `entity[handle] = value` writes it. A write
@@ -248,17 +248,17 @@ end
 ## Events
 
 An event is a name and values sent to an entity. In the next tick, each script whose component the
-entity has then hears it with its `heard` hook. Rust code sends one with `World::send`.
+entity has then receives it in its `received` hook. Rust code sends one with `World::send`.
 
 | Call | Returns | Does |
 | :- | :- | :- |
 | `gg.send(entity, name, event?)` | | Sends `entity` the event `name`. `event` is a table of fields: booleans, numbers, vectors, strings and entities. Another kind is `script.bad_argument`, and a despawned entity is `ecs.no_entity`. |
 
-- Each event is heard once, in the tick after it's sent, in the order sent. That holds for
-  scripts' sends and Rust's alike, so the order scripts run in doesn't change what they hear. One
-  sent between ticks is heard in the next tick.
-- An entity despawned, or without the component by the script's pass, doesn't hear it.
-- In `heard(entity, name, event)`, `event` is a new table each call. A Rust event's struct fields
+- Each event is received once, in the tick after it's sent, in the order sent. That holds for
+  scripts' sends and Rust's alike, so the order scripts run in doesn't change what they receive.
+  One sent between ticks is received in the next tick.
+- An entity despawned, or without the component by the script's pass, doesn't receive it.
+- In `received(entity, name, event)`, `event` is a new table each call. A Rust event's struct fields
   are its keys. Numbers are numbers, vectors and quaternions vectors, an option its value or nil,
   a list an array, and an enum's variant its name. Rust's `World::send` of a value that isn't a
   struct puts it under `value`.
@@ -266,7 +266,7 @@ entity has then hears it with its `heard` hook. Rust code sends one with `World:
 
 ```lua
 -- Rust sent it: world.send(fight, "FightEnded", &FightEnded { won: true })
-function Effects.heard(entity, name, event)
+function Effects.received(entity, name, event)
     if name == "FightEnded" then
         print(if event.won then "Fight won" else "Fight lost")
     end
@@ -314,10 +314,10 @@ These calls need 2D or 3D physics to have stepped. They read the world as the la
 | :- | :- | :- |
 | `gg.contacts(entity)` | `{ { other = entity, sensor = bool }, ... }` | The entities whose colliders touch `entity`'s, 2D's then 3D's, ordered by ID. `sensor` is true where either collider is a sensor (an overlap, not a push). Allocates its tables. |
 | `gg.contact_events(entity)` | `{ { other, sensor, started = bool }, ... }` | The contacts that started (`started` true) or stopped at the last step. Scripts run before physics, so a tick reads them the tick after. An entity gone since then is in the events of its contacts stopping. |
-| `gg.cast_ray(from, toward, distance?, exclude?)` | entity, point, normal, distance | The first 3D collider a ray hits, except sensors. Returns the entity, the point, the surface's normal there, and the distance along the ray; four nils for no hit. `toward` is any length except zero. A nil `distance` has no end. `exclude` is an entity whose colliders the ray passes through (`gg.entity` or nil for none). A ray that starts inside a collider hits it at distance 0. |
-| `gg.cast_sphere(radius, from, toward, distance?, exclude?)` | as `gg.cast_ray` | A sphere swept along the line. |
-| `gg.cast_box(size, rotation, from, toward, distance?, exclude?)` | as `gg.cast_ray` | A box as wide, tall and deep as `size` (a vector), turned by `rotation`, swept. |
-| `gg.cast_capsule(height, radius, rotation, from, toward, distance?, exclude?)` | as `gg.cast_ray` | A capsule upright along Y, turned by `rotation`, swept. |
+| `gg.cast_ray(origin, direction, distance?, exclude?)` | entity, point, normal, distance | The first 3D collider a ray hits, except sensors. Returns the entity, the point, the surface's normal there, and the distance along the ray; four nils for no hit. `direction` is any length except zero. A nil `distance` has no end. `exclude` is an entity whose colliders the ray passes through (`gg.entity` or nil for none). A ray that starts inside a collider hits it at distance 0. |
+| `gg.cast_sphere(radius, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A sphere swept along the line. |
+| `gg.cast_box(size, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A box as wide, tall and deep as `size` (a vector), turned by `rotation`, swept. |
+| `gg.cast_capsule(height, radius, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A capsule upright along Y, turned by `rotation`, swept. |
 
 ```lua
 for _, event in gg.contact_events(entity) do
@@ -345,7 +345,7 @@ scripts. A game `gg new` made runs it. Where no layer ever has, the scripts' nex
 
 | Call | Returns | Does |
 | :- | :- | :- |
-| `gg.tween(entity, field, to, seconds, options?)` | | Eases a field from its value to `to` over `seconds`. `field` is the field's handle. It replaces any tween of that field. The field is a number, a vector or a rotation, and `to` is of its kind. `options`: `curve` (`"Linear"`, `"Sine"`, `"Quad"`, `"Cubic"`, `"Back"`, `"Elastic"`, `"Bounce"`), `ease` (`"In"`, `"Out"`, `"InOut"`), `playback` (`"Once"`, `"Loop"`, `"PingPong"`), and `delay`, seconds before it starts. |
+| `gg.tween(entity, field, to, duration, options?)` | | Eases a field from its value to `to` over `duration` seconds. `field` is the field's handle. It replaces any tween of that field. The field is a number, a vector or a rotation, and `to` is of its kind. `options`: `curve` (`"Linear"`, `"Sine"`, `"Quad"`, `"Cubic"`, `"Back"`, `"Elastic"`, `"Bounce"`), `ease` (`"In"`, `"Out"`, `"InOut"`), `playback` (`"Once"`, `"Loop"`, `"PingPong"`), and `delay`, seconds before it starts. |
 | `gg.play(entity, clip, fade?)` | | Plays the clip named `clip` of the model whose root is `entity`. It cross-fades from what it plays over `fade` seconds, or cuts to the clip without `fade`. A clip the model hasn't fails with `animation.no_clip`, naming the model's clips. |
 | `gg.set_param(entity, name, value)` | | Sets parameter `name` of the entity's `AnimationStates`. A number sets a float. A boolean sets a bool or a trigger; a transition that fires on a trigger consumes it. Allocates nothing once its VM has been given `name`, if it's among the first 64 names the VM is given. |
 
@@ -572,7 +572,7 @@ What a mod's scripts need:
 | `gg.add`, `gg.remove` of `T` | `write:T` |
 | `gg.spawn` | `write` of some type, and of each type it gives; with no components, under a `parent`, or of a `prefab`, `write` of the whole world |
 | `gg.despawn` | `write` of the whole world |
-| `gg.send` | `write` of the whole world, because the game's scripts hear it |
+| `gg.send` | `write` of the whole world, because the game's scripts receive it |
 | `gg.cast_ray`, `gg.cast_sphere`, `gg.cast_box`, `gg.cast_capsule`, `gg.find_path`, `gg.contacts`, `gg.contact_events` | `read` of the whole world |
 | `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
 | `gg.find` | `read:Name` |
@@ -581,7 +581,7 @@ What a mod's scripts need:
 | `gg.action.held`, `gg.action.axis`, `gg.action.axis2`, `gg.action.pressed`, `gg.action.released` | refused: no grant reaches the game's input |
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
-| `gg.play` | `write:Animator` |
+| `gg.play` | `write:AnimationPlayer` |
 | `gg.set_param` | `write:AnimationStates` |
 
 A call without what it needs fails with `mod.ungranted`, naming the capability.

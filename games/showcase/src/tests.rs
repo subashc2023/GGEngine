@@ -674,13 +674,13 @@ fn a_burster_bursts_its_emitter_every_so_often() {
     let mut counted = 0;
     for number in 0..160 {
         showcase.tick(world, Tick { number });
-        let bursts = world
+        let burst_count = world
             .get::<ParticleEmitter>(sparks)
             .expect("its emitter")
-            .bursts;
-        if bursts != counted {
-            assert_eq!(bursts, counted + 1, "once at a time");
-            counted = bursts;
+            .burst_count;
+        if burst_count != counted {
+            assert_eq!(burst_count, counted + 1, "once at a time");
+            counted = burst_count;
             raised.push(number);
         }
     }
@@ -946,7 +946,7 @@ fn a_jukebox_plays_the_music_while_its_there() {
 /// - At its look it stands and plays Look once, before it walks on.
 #[test]
 fn the_states_scene_walks_its_fox_through_its_states() {
-    use gg_engine::{AnimationStates, Animator, Text};
+    use gg_engine::{AnimationPlayer, AnimationStates, Text};
 
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("states.ron");
@@ -969,7 +969,7 @@ fn the_states_scene_walks_its_fox_through_its_states() {
         machine.state.clone()
     };
     let plays = |world: &World| -> Vec<(String, f32)> {
-        let Animator(plays) = world.get::<Animator>(fox).expect("playing");
+        let AnimationPlayer(plays) = world.get::<AnimationPlayer>(fox).expect("playing");
         plays
             .iter()
             .map(|play| (play.clip.clone(), play.weight))
@@ -1000,7 +1000,7 @@ fn the_states_scene_walks_its_fox_through_its_states() {
     let weights: Vec<f32> = jogging.iter().map(|(_, weight)| *weight).collect();
     assert_eq!(jogging.len(), 2, "{jogging:?}");
     assert!((weights[0] + weights[1] - 1.0).abs() < 1e-6, "{jogging:?}");
-    let Animator(played) = world.get::<Animator>(fox).expect("playing");
+    let AnimationPlayer(played) = world.get::<AnimationPlayer>(fox).expect("playing");
     let lengths = |clip: &str| {
         if clip == "Walk" {
             0.708_333_3
@@ -1027,7 +1027,9 @@ fn a_mood_cross_fades_its_fox_to_its_next_clip() {
     let moody = world.entities(Some("Moods")).expect("declared").next();
     let fox = moody.expect("a fox with moods");
     let plays = |world: &World| -> Vec<(String, f32)> {
-        let gg_engine::Animator(plays) = world.get::<gg_engine::Animator>(fox).expect("playing");
+        let gg_engine::AnimationPlayer(plays) = world
+            .get::<gg_engine::AnimationPlayer>(fox)
+            .expect("playing");
         plays
             .iter()
             .map(|play| (play.clip.clone(), play.weight))

@@ -17,7 +17,7 @@
 //!   paths round each other.
 //! - Animation has flipbooks and tweens. The frames emit and own particle emitters' particles.
 //! - Scenes and prefabs hold entities as canonical text. Worlds of cells, each cell a scene file,
-//!   come in around viewers and go out as text as each tick ends.
+//!   come in around streaming sources and go out as text as each tick ends.
 //! - Operations are authoring changes with inverses, in a log that undoes and redoes them.
 //! - Recordings hold a run's tick commands. They replay without a GPU to the same world, and name
 //!   where a replay diverges.
@@ -247,19 +247,19 @@ use tracing::{debug, error, info, warn};
 use package::{Files, Package};
 
 pub use actions::{
-    ActionFile, ActionName, Actions, Binding, Change, Control, Controls, Source, Toward,
+    ActionFile, ActionName, Actions, Binding, Change, Control, Controls, Direction, Source,
 };
 pub use animation::{
-    AnimationParam, AnimationState, AnimationStates, Animator, BlendPoint, Curve, Ease, Flipbook,
-    ParamCondition, ParamTest, ParamValue, Play, Playback, StateMotion, StateTransition, Tween,
-    TweenValue, Tweens, step_animation,
+    AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BlendPoint, Curve, Ease,
+    Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, StateMotion, StateTransition,
+    Tween, TweenValue, Tweens, step_animation,
 };
 pub use audio::{Bus, Music, Place, Sound};
 pub use camera::{
     Camera, CameraAction, FlyAction, FlyCameraController, OrthographicCameraController,
 };
 pub use canvas::{CANVAS_HEIGHT, Canvas};
-pub use cells::{Cell, Cells, Streamed, Viewer};
+pub use cells::{Cell, Cells, Streamed, StreamingSource};
 pub use debug_overlays::DebugOverlays;
 #[doc(inline)]
 pub use dock::Ui;
@@ -268,7 +268,7 @@ pub use ecs::{Bundle, Component, Entity, EntityId, Parent, Query, Resource, Worl
 /// The UI library [`Layer::ui`] draws with. Apps use it from here to share the engine's version.
 /// A build without `dev` has no UI but keeps egui for its types.
 pub use egui;
-pub use environment::{Adaptation, Environment};
+pub use environment::{AutoExposure, Environment};
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
 pub use font::{Align, Font, Text, TextStyle};
 pub use game_ui::{GameUi, UiEvent, UiValue};
@@ -289,13 +289,14 @@ pub use gg_renderer::MeshDraw;
 /// - What layers add and draw: sprites, sprite sheets, circles, meshes, shaders for their vertex
 ///   types (each added with its blend), textures and samplers.
 /// - The view's viewpoint and projection (a [`Camera`] has one too) and its place in the window.
-/// - An [`Environment`]'s tonemapper, antialiasing, grade, ambient occlusion, fog and reflections.
+/// - An [`Environment`]'s tonemapper, antialiasing, color grading, ambient occlusion, fog and
+///   reflections.
 /// - The least render scale ([`Context::set_render_scale`]).
-/// - What's still streaming to the GPU ([`Context::streaming`]).
+/// - What's still streaming to the GPU ([`Context::loading`]).
 pub use gg_renderer::{
-    AmbientOcclusion, Antialiasing, Blend, Circle, Fog, Grade, MIN_RENDER_SCALE, Mesh, Projection,
-    Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming, Texture, Tonemapper, Viewpoint,
-    Viewport,
+    AmbientOcclusion, Antialiasing, Blend, Circle, ColorGrading, Fog, MIN_RENDER_SCALE, Mesh,
+    Projection, Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming, Texture, Tonemapper,
+    Viewpoint, Viewport,
 };
 #[doc(inline)]
 pub use grant::Grant;
@@ -316,9 +317,9 @@ pub use owner::Owner;
 pub use particles::{EmitterShape, ParticleBlend, ParticleEmitter};
 pub use perf::PerfPanel;
 pub use physics::{
-    BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, Cast, CharacterController3D,
+    BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController3D,
     CircleCollider2D, Contact, ContactEvent, Hit3D, Joint2D, Joint3D, JointKind2D, JointKind3D,
-    MeshCollider3D, Physics2D, Physics3D, RigidBody2D, RigidBody3D, Shape3D, SphereCollider3D,
+    MeshCollider3D, Physics2D, Physics3D, Ray, RigidBody2D, RigidBody3D, SphereCollider3D,
     step_physics,
 };
 pub use prefab::{Prefab, PrefabRoot};
@@ -343,12 +344,12 @@ pub mod prelude {
     pub use crate::math::{Mat4, Quat, Vec2, Vec2Swizzles, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
     pub use crate::tracing::{debug, error, info, warn};
     pub use crate::{
-        ActionFile, ActionName, Actions, Align, App, Binding, Blend, Bus, Camera, Cast, Change,
-        Circle, Commands, Component, Context, Control, Controls, Emissive, Entity, Error, Event,
+        ActionFile, ActionName, Actions, Align, App, Binding, Blend, Bus, Camera, Change, Circle,
+        Commands, Component, Context, Control, Controls, Direction, Emissive, Entity, Error, Event,
         Font, GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name, NavAgent, PadButton,
-        Place, Projection, Reflect, Rng, Scripts, Shader, Shape, Sound, Source, Sprite, Stick,
-        TextStyle, Tick, Tint, Toward, Transform, UiEvent, UiFolder, UiValue, World,
-        step_animation, step_navigation, step_physics,
+        Place, Projection, Ray, Reflect, Rng, Scripts, Shader, Shape, Sound, Source, Sprite, Stick,
+        TextStyle, Tick, Tint, Transform, UiEvent, UiFolder, UiValue, World, step_animation,
+        step_navigation, step_physics,
     };
 }
 
@@ -399,7 +400,7 @@ pub struct App {
     started: Option<Instant>,
     /// How sessions the layers host and join start ([`Context::host`]).
     ///
-    /// The run's arguments fill it in, except [`predicting`](Self::predicting).
+    /// The run's arguments fill it in, except [`rollback`](Self::rollback).
     own_sessions: layer::OwnSessions,
     /// Set by [`embeds_game`](Self::embeds_game).
     embeds_game: bool,
@@ -481,8 +482,8 @@ impl App {
     /// for a session the run's flags start. Both runs of one build agree, as a session's peers
     /// must. Without it, the sessions go in lockstep.
     #[must_use]
-    pub fn predicting(mut self) -> Self {
-        self.own_sessions.predicting = true;
+    pub fn rollback(mut self) -> Self {
+        self.own_sessions.rollback = true;
         self
     }
 

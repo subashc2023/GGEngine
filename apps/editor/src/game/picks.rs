@@ -1,11 +1,11 @@
-//! What the view picks, probes and has dropped on it, as the game's view finds it.
+//! What the view picks, reads at a pixel and has dropped on it, as the game's view finds it.
 
 use std::ffi::OsStr;
 use std::path::Path;
 
 use gg_api::Failure;
 use gg_api::asset::{AssetKind, Meta};
-use gg_api::probe::Probe;
+use gg_api::pixel::Pixel;
 use gg_engine::egui::{self, Response};
 use gg_engine::grid::{self};
 use gg_engine::inspector::InspectorLink;
@@ -23,12 +23,12 @@ use super::{Game, Level, in_view};
 #[cfg(doc)]
 use gg_engine::Layer;
 
-/// The Probe tool's probe: its ticket, its pixel in the main window's pixels, and its answer once
+/// The Pixel tool's reading: its ticket, its pixel in the main window's pixels, and its answer once
 /// the answer has come.
-pub(super) struct Probing {
+pub(super) struct PixelReading {
     pub(super) ticket: u64,
     pub(super) at: [f64; 2],
-    pub(super) answer: Option<Result<Probe, Failure>>,
+    pub(super) answer: Option<Result<Pixel, Failure>>,
 }
 
 /// A texture or font let go over the view.
@@ -256,28 +256,28 @@ impl Game {
         Some(met.unwrap_or_else(|| self.view.camera.under(at, screen)))
     }
 
-    /// Takes the answer to the Probe tool's probe if it's come.
+    /// Takes the answer to the Pixel tool's reading if it's come.
     ///
-    /// Drops the answers of replaced probes. Closes the probe's numbers once another tool is
+    /// Drops the answers of replaced readings. Closes the reading's numbers once another tool is
     /// picked.
-    pub(super) fn take_probes(&mut self) {
-        if self.view.toolbar.tool != Tool::Probe {
-            self.probing = None;
+    pub(super) fn take_readings(&mut self) {
+        if self.view.toolbar.tool != Tool::Pixel {
+            self.pixel_reading = None;
         }
         let Some(talker) = &self.talker else {
             return;
         };
-        let answers: Vec<_> = talker.probed.try_iter().collect();
+        let answers: Vec<_> = talker.pixels_read.try_iter().collect();
         for (ticket, answer) in answers {
             if let Err(Failure { code, message }) = &answer {
-                self.log(Level::Error, format!("`probe`: [{code}] {message}"));
+                self.log(Level::Error, format!("`pixel`: [{code}] {message}"));
             }
-            if let Some(probing) = self
-                .probing
+            if let Some(pixel_reading) = self
+                .pixel_reading
                 .as_mut()
-                .filter(|probing| probing.ticket == ticket)
+                .filter(|pixel_reading| pixel_reading.ticket == ticket)
             {
-                probing.answer = Some(answer);
+                pixel_reading.answer = Some(answer);
             }
         }
     }

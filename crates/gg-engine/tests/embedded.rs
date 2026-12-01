@@ -2,7 +2,8 @@
 //!
 //! - Once a client has the view published to memory it made, a frame comes as the client takes
 //!   the last.
-//! - Each frame is at the size the client asks for, with the viewpoint and look it was drawn with.
+//! - Each frame is at the size the client asks for, with the viewpoint and viewport revision it was
+//!   drawn with.
 //! - The client's input reaches the layers until the client asks the run to end.
 //! - A layer's exit while a copy of the world as edited plays stops the copy instead.
 //!
@@ -17,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gg_api::view::{Frame, Reader};
-use gg_api::{Captured, Client, Looked, Session, Status};
+use gg_api::{Captured, Client, Session, Status, ViewportState};
 use gg_engine::{App, Context, Event, Key, Layer, Tick};
 use serde_json::{Value, json};
 
@@ -146,14 +147,16 @@ fn check(client: &mut Client) {
     let waited = |frame: &Frame, _: &[u8]| frame.times.is_some_and(|t| t.limit >= 30_000_000);
     take_until(&mut reader, waited);
 
-    // Frames drawn with a look carry its viewpoint and revision. A capture of the game's own view
-    // still comes, though that view's frame isn't published.
+    // Frames drawn with a viewport carry its viewpoint and revision. A capture of the game's own
+    // view still comes, though that view's frame isn't published.
     let viewpoint = json!({"position": [0, 0, 5], "rotation": [0, 0, 0, 1],
         "projection": {"Perspective": {"fov": 1.0, "near": 0.1}}});
-    let looked: Looked =
-        (client.call_as("look", json!({ "viewpoint": viewpoint }))).expect("the look");
-    let (frame, _) = take_until(&mut reader, |frame, _| frame.look == looked.revision);
-    assert_eq!(Some(frame.viewpoint), looked.viewpoint);
+    let set: ViewportState =
+        (client.call_as("viewport", json!({ "viewpoint": viewpoint }))).expect("the viewport");
+    let (frame, _) = take_until(&mut reader, |frame, _| {
+        frame.viewport_revision == set.revision
+    });
+    assert_eq!(Some(frame.viewpoint), set.viewpoint);
     let path = std::env::temp_dir().join(format!("gg-embedded-{}.png", std::process::id()));
     let own = json!({"own": true, "path": path});
     let captured: Captured = client.call_as("capture", own).expect("a capture");
@@ -174,10 +177,12 @@ fn check(client: &mut Client) {
         "frames {paused:?} apart at the least paused, {playing:?} playing"
     );
 
-    // A look's cap spaces frames out, like a window's frame rate limit does. Once the cap is given
-    // back, frames come as the client takes them again.
-    client.call("look", json!({"max_fps": 10})).expect("capped");
-    // Takes the frame that took the look, and the first capped frame, which is due at once.
+    // A viewport's cap spaces frames out, like a window's frame rate limit does. Once the cap is
+    // given back, frames come as the client takes them again.
+    client
+        .call("viewport", json!({"max_fps": 10}))
+        .expect("capped");
+    // Takes the frame that took the viewport, and the first capped frame, which is due at once.
     for _ in 0..2 {
         take_until(&mut reader, |_, _| true);
     }
@@ -187,7 +192,7 @@ fn check(client: &mut Client) {
         "{capped:?} apart capped"
     );
     client
-        .call("look", json!({"max_fps": null}))
+        .call("viewport", json!({"max_fps": null}))
         .expect("uncapped");
     let uncapped = shortest_apart(&mut reader);
     assert!(uncapped < playing + Tick::DT, "{uncapped:?} apart uncapped");

@@ -18,14 +18,14 @@
         "07559a52a4d5ee8e": (
             Environment: (
                 exposure: 4.0,
-                adaptation: None,
+                auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: ClearColor,
                 sky_luminance: 30000.0,
                 sky_rotation: 0.0,
                 bloom: 0.04,
-                grade: (
+                color_grading: (
                     temperature: 0.0,
                     tint: 0.0,
                     contrast: 1.0,
@@ -186,8 +186,8 @@
             Name: ("Sparks"),
             ParticleEmitter: (
                 rate: 90.0,
-                burst: 0,
-                bursts: 0,
+                burst_size: 0,
+                burst_count: 0,
                 lifetime: [
                     0.6,
                     1.1,

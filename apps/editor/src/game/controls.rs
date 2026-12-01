@@ -2,7 +2,7 @@
 //!
 //! The controls are Play, Simulate, Stop and Step, then Render.
 
-use gg_api::{InputEvent, Shown};
+use gg_api::{InputEvent, ViewMode};
 use serde_json::Value;
 
 use crate::overlay::{self, Mode};
@@ -34,8 +34,8 @@ impl Game {
     ///
     /// The click runs or steps the game, as [`run`](Self::run) and [`step`](Self::step) say, or
     /// pauses or resumes it. Render sets what the view shows, and that goes to the game with the
-    /// look. Returns whether the view gets the keys. It gets them for Play, and for Resume in Play.
-    /// Those also grab again what Shift+F1 let go of.
+    /// viewport. Returns whether the view gets the keys. It gets them for Play, and for Resume in
+    /// Play. Those also grab again what Shift+F1 let go of.
     pub(super) fn click(&mut self, clicked: overlay::Clicked) -> bool {
         let resumes_play = clicked == overlay::Clicked::Resume && self.mode() == Mode::Play;
         let plays = clicked == overlay::Clicked::To(Mode::Play) || resumes_play;
@@ -48,7 +48,7 @@ impl Game {
             overlay::Clicked::Resume => self.ask("resume"),
             overlay::Clicked::Step => self.step(),
             overlay::Clicked::Render(traced) => {
-                self.view.toolbar.show = traced.then_some(Shown::PathTraced);
+                self.view.toolbar.view_mode = traced.then_some(ViewMode::PathTraced);
             }
         }
         plays

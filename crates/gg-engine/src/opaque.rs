@@ -309,7 +309,7 @@ mod tests {
             .translation
             .y = 1.0;
         assert_eq!(frame(&mut world, &mut state, still, &mut held), [slot(b)]);
-        let carried = world.pose(b).expect("alive").matrix;
+        let carried = world.global_transform(b).expect("alive").matrix;
         assert_eq!(held, want(&world, at(1.0).matrix(), carried));
 
         world.insert(a, draw(false)).expect("alive");
@@ -473,8 +473,8 @@ mod tests {
         assert_eq!(hold(&mut world, first), []);
         let moved = first + DVec3::new(1024.0, 0.0, 0.0);
         let place = |entity: Entity| {
-            let pose = world.pose(entity).expect("alive");
-            (entity.slot() as u32, from_origin(pose.matrix, moved))
+            let global = world.global_transform(entity).expect("alive");
+            (entity.slot() as u32, from_origin(global.matrix, moved))
         };
         let mut want = vec![place(a), place(b)];
         want.sort_by_key(|&(slot, _)| slot);

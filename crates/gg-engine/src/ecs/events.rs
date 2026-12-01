@@ -1,4 +1,4 @@
-//! Events sent to entities, which scripts' `heard` hears the tick after ([`Events`]).
+//! Events sent to entities, which scripts' `received` hook gets the tick after ([`Events`]).
 //!
 //! Events are a saved resource, so rollback, snapshots and lockstep joiners keep them. The hash
 //! reads them only through what scripts make of them.
@@ -11,14 +11,14 @@ use super::{Entity, Saved, World};
 use crate::recording::text::{self, Text};
 use crate::reflect::{Ident, Reflect, Value};
 
-/// The events sent this tick, and those sent the tick before, which scripts hear in this one.
+/// The events sent this tick, and those sent the tick before, which scripts receive in this one.
 ///
-/// A tick's start ([`World::hear`]) turns this tick's into the tick before's, so each is heard in
-/// one tick: the one after its send. Events sent between ticks are heard in the next tick.
+/// A tick's start ([`World::hear`]) turns this tick's into the tick before's, so each is received
+/// in one tick: the one after its send. Events sent between ticks are received in the next tick.
 #[derive(Clone, Default)]
 pub(crate) struct Events {
     sending: Vec<Sent>,
-    heard: Vec<Sent>,
+    received: Vec<Sent>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,8 +32,8 @@ struct Sent {
 impl World {
     /// Sends `entity` the event `name`, with `event`'s values.
     ///
-    /// In the next tick, each script whose component the entity has then hears it with its
-    /// `heard` hook (docs/LUAU.md). Its table holds a struct's fields by name; any other value is
+    /// In the next tick, each script whose component the entity has then receives it in its
+    /// `received` hook (docs/LUAU.md). Its table holds a struct's fields by name; any other value is
     /// its `value`. Rust code sends events only in a tick, like any change to the simulation.
     ///
     /// # Errors
@@ -65,21 +65,21 @@ impl World {
         Ok(())
     }
 
-    /// Event `at` of those scripts hear in this tick, in the order they were sent: its entity,
+    /// Event `at` of those scripts receive in this tick, in the order they were sent: its entity,
     /// name and values. None past the last.
     ///
     /// Events sent in this tick don't change them, so a pass reads them by place.
-    pub(crate) fn heard_event(&self, at: usize) -> Option<(Entity, &str, &Value)> {
-        let sent = self.resource::<Events>()?.heard.get(at)?;
+    pub(crate) fn received_event(&self, at: usize) -> Option<(Entity, &str, &Value)> {
+        let sent = self.resource::<Events>()?.received.get(at)?;
         Some((sent.to, &sent.name, &sent.event))
     }
 
-    /// Turns the events sent since the last tick began into the ones scripts hear, as a tick
+    /// Turns the events sent since the last tick began into the ones scripts receive, as a tick
     /// begins. Allocates nothing once the world has held as many.
     pub(crate) fn turn_events(&mut self) {
         if let Some(events) = self.resource_mut::<Events>() {
-            events.heard.clear();
-            mem::swap(&mut events.heard, &mut events.sending);
+            events.received.clear();
+            mem::swap(&mut events.received, &mut events.sending);
         }
     }
 
@@ -87,7 +87,7 @@ impl World {
     pub(super) fn forget_events(&mut self) {
         if let Some(events) = self.resource_mut::<Events>() {
             events.sending.clear();
-            events.heard.clear();
+            events.received.clear();
         }
     }
 }
@@ -95,7 +95,7 @@ impl World {
 impl Saved for Events {
     const NAME: &'static str = "events";
 
-    /// Writes `(sending: [..], heard: [..])`, each event as `(to, name, event)`. An entity is its
+    /// Writes `(sending: [..], received: [..])`, each event as `(to, name, event)`. An entity is its
     /// ID, or `Dead`, like a recording writes it.
     fn save(&self, world: &World) -> Result<String> {
         let list = |sent: &[Sent]| {
@@ -110,7 +110,7 @@ impl Saved for Events {
         };
         let value = Value::Struct(vec![
             (Ident::Borrowed("sending"), list(&self.sending)),
-            (Ident::Borrowed("heard"), list(&self.heard)),
+            (Ident::Borrowed("received"), list(&self.received)),
         ]);
         let mut out = String::new();
         text::write(&mut out, &value, world);
@@ -142,7 +142,7 @@ impl Saved for Events {
         };
         Ok(Self {
             sending: list("sending")?,
-            heard: list("heard")?,
+            received: list("received")?,
         })
     }
 }

@@ -28,6 +28,7 @@
             ),
         ),
         "5a7e1c93b2d04f68": (
+            AnimationPlayer: ([]),
             AnimationStates: (
                 params: [
                     (
@@ -131,7 +132,6 @@
                 state: "",
                 time: 0.0,
             ),
-            Animator: ([]),
             ModelRoot: ("9c6d44d54cacfc0c"),
             Name: ("Fox"),
             Pace: (
@@ -170,14 +170,14 @@
         "9b31f0d6a2c8e475": (
             Environment: (
                 exposure: 14.0,
-                adaptation: None,
+                auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 8000.0,
                 sky_rotation: -2.0800552,
                 bloom: 0.04,
-                grade: (
+                color_grading: (
                     temperature: 0.0,
                     tint: 0.0,
                     contrast: 1.0,

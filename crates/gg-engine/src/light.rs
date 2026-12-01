@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use gg_core::math::{DVec3, Vec3};
 
-use crate::draw::Poses;
+use crate::draw::DrawnTransforms;
 use crate::interpolation::Past;
 use crate::placed::Placed;
 use crate::{Component, Parent, Reflect, Transform, World};
@@ -221,7 +221,7 @@ pub(crate) fn lights(
     else {
         return;
     };
-    let Some(poses) = Poses::new(world, past, placed, alpha, origin) else {
+    let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, origin) else {
         return;
     };
     for (index, table) in world.tables().iter().enumerate() {
@@ -230,7 +230,7 @@ pub(crate) fn lights(
         }
         let lights = table.column::<Light>(light).unwrap_or_default();
         for (row, light) in lights.iter().enumerate() {
-            let (position, rotation) = poses.pose(index, row);
+            let (position, rotation) = drawn_transforms.position_rotation(index, row);
             lit.push(light.lit((position - origin).as_vec3(), rotation * Vec3::NEG_Z));
         }
     }

@@ -27,7 +27,7 @@ use std::process::ExitCode;
 use gg_engine::math::DVec3;
 use gg_engine::prelude::*;
 use gg_engine::{
-    Camera, Cast, CharacterController3D, EmitterShape, Hit3D, ParticleBlend, ParticleEmitter,
+    Camera, CharacterController3D, EmitterShape, Hit3D, ParticleBlend, ParticleEmitter, Ray,
     RigidBody3D, Tint,
 };
 
@@ -368,18 +368,18 @@ fn fire(world: &mut World) {
                 player.clock = 0.0;
             }
             let eye = at.translation + DVec3::Y * f64::from(player.eye);
-            let cast = Cast {
-                from: eye,
-                toward: player.look() * Vec3::NEG_Z,
+            let ray = Ray {
+                origin: eye,
+                direction: player.look() * Vec3::NEG_Z,
                 max_distance: RANGE,
                 exclude: Some(entity),
             };
-            Some((entity, cast))
+            Some((entity, ray))
         });
-    let Some((shooter, cast)) = shot else {
+    let Some((shooter, ray)) = shot else {
         return;
     };
-    let hit = world.cast_ray(cast);
+    let hit = world.cast_ray(ray);
     let target = hit.filter(|hit| world.get::<Target>(hit.entity).is_some());
     if let Some(hit) = target {
         hit_target(world, hit);
@@ -427,8 +427,8 @@ fn spawn_sparks(world: &mut World, hit: Hit3D) {
     };
     let emitter = ParticleEmitter {
         rate: 0.0,
-        burst: 24,
-        bursts: 1,
+        burst_size: 24,
+        burst_count: 1,
         lifetime: [0.15, 0.4],
         speed: [3.0, 7.0],
         shape: EmitterShape::Cone {

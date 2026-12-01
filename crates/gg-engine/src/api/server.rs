@@ -10,7 +10,7 @@
 //!
 //! As a frame starts, before its ticks, the main loop answers the requests that came before the
 //! frame started. So a `patch` applies between ticks, a `play`, `stop` or `scene` holds from the
-//! frame's ticks, and a `look` reaches the frame. Some requests are answered later:
+//! frame's ticks, and a `viewport` reaches the frame. Some requests are answered later:
 //!
 //! - `step`: once its ticks have run.
 //! - `capture`: once a frame that rendered brings its view back; a thread writes the PNG.
@@ -18,9 +18,9 @@
 //! - `snapshot`: once a thread has written the copy of the world the main thread took.
 //!
 //! A capture of the game's own view rides with a bare frame. A bare frame is drawn without the
-//! look, is not published to a view's memory, and leaves the picks to the next non-bare frame. So
-//! no pick reads a view a client isn't shown. A windowed game shows bare frames in its window for a
-//! frame or two.
+//! viewport, is not published to a view's memory, and leaves the picks to the next non-bare frame.
+//! So no pick reads a view a client isn't shown. A windowed game shows bare frames in its window
+//! for a frame or two.
 
 mod actions;
 mod connection;
@@ -46,15 +46,15 @@ use std::time::{Duration, Instant};
 
 use gg_api::view::{Pacer, Writer};
 use gg_api::{
-    Aimed, Authored, By, CellCounts, Failure, Hash, History, InputEvent, Looked, Scene,
-    SceneAction, Session, Status, Welcome,
+    Aimed, Authored, By, CellCounts, Failure, Hash, History, InputEvent, Scene, SceneAction,
+    Session, Status, ViewportState, Welcome,
 };
 use gg_core::log::Events;
 use gg_core::{Error, Result};
 use gg_renderer::MAX_PICKS;
 use tracing::{info, warn};
 
-use super::{Shown, json};
+use super::{ViewMode, json};
 use crate::ecs::Operation;
 use crate::edits::{Done, Edit};
 use crate::layer::Stack;
@@ -105,14 +105,14 @@ impl Holding {
 /// Each event is added to `handed`. The layers get what egui doesn't keep
 /// ([`Handed::hand`](crate::api::Handed::hand)).
 ///
-/// - An aim is a move of the cursor to where the view shows its entity or point, like `project`
-///   answers it.
+/// - An aim is a move of the cursor to where the view shows its entity or point, like
+///   `world_to_screen` answers it.
 /// - An action is the events of the binding that gives its value ([`actions::events`]), read as
 ///   the action is handed.
 ///
 /// At a failure, no event after the failing one is handed. Fails:
 ///
-/// - at an aim, like `project` does, or with `api.unseen` where the view doesn't show its
+/// - at an aim, like `world_to_screen` does, or with `api.unseen` where the view doesn't show its
 ///   entity's point;
 /// - at an action, like `actions::events` does.
 fn hand(
@@ -130,11 +130,11 @@ fn hand(
                     Aimed::Entity(name) => (Projecting::Entity(Subject::of(name)), name.as_str()),
                     Aimed::Point(point) => (Projecting::Point(*point), "the point"),
                 };
-                let projected = view::project(cx, projecting)?;
+                let projected = view::world_to_screen(cx, projecting)?;
                 let at = projected.at.ok_or_else(|| {
                     let message = format!(
                         "the view doesn't show {what} at {:?}: it's outside the view or behind \
-                         the camera, as `project` says",
+                         the camera, as `world_to_screen` says",
                         projected.point
                     );
                     Failure::new("api.unseen", message)
@@ -208,7 +208,7 @@ pub(crate) struct Api {
     ///
     /// - `film_frame`: the frame being made is the first's, drawn from its viewpoint if it gives
     ///   them.
-    /// - `film_viewpoint`: the last frame drew from a film's viewpoint, not the look's.
+    /// - `film_viewpoint`: the last frame drew from a film's viewpoint, not the viewport's.
     films: Vec<Filming>,
     film_frame: bool,
     film_viewpoint: bool,
@@ -217,10 +217,10 @@ pub(crate) struct Api {
     /// Both are decided as the frame started, from the film capturing, else from the oldest
     /// capture waiting. A bare frame is apart, not published.
     bare: bool,
-    shown: Option<Shown>,
-    /// The look as clients set it. Each part is `None` where it's the game's own. `seen` is filled
-    /// in as the look is answered.
-    look: Looked,
+    view_mode: Option<ViewMode>,
+    /// The viewport as clients set it. Each part is `None` where it's the game's own. `seen` is
+    /// filled in as the viewport is answered.
+    viewport: ViewportState,
     picks: Vec<Picking>,
     /// `images` waiting for a frame handed off, and `images` riding with frames handed off since.
     /// They wait until a frame that rendered brings its images back.
@@ -412,13 +412,13 @@ impl Api {
             film_frame: false,
             film_viewpoint: false,
             bare: false,
-            shown: None,
-            look: Looked {
+            view_mode: None,
+            viewport: ViewportState {
                 viewpoint: None,
                 outline: None,
                 grid: None,
                 colliders: None,
-                show: None,
+                view_mode: None,
                 skip: None,
                 max_fps: None,
                 render_scale: None,
@@ -483,7 +483,7 @@ impl Api {
     /// Only those requests are answered, so clients that keep sending can't hold the frame back.
     /// The `step`s whose ticks have run go first, then the rest in order of arrival.
     ///
-    /// - `look`s set the look the frame draws with.
+    /// - `viewport`s set the viewport the frame draws with.
     /// - `capture`s and `pick`s wait for a frame that rendered the view
     ///   ([`frame_back`](Self::frame_back)).
     /// - `snapshot`s wait for their files. They are refused before the first tick of a run playing
@@ -493,7 +493,7 @@ impl Api {
     /// frame may not render. Else the frame is of the film with frames to capture, else of the
     /// oldest capture asked. A frame of the game's own view is bare. A film's frame draws from the
     /// film's viewpoint, if it gives them ([`Filming::viewpoint`]). The next frame that isn't a
-    /// film's gets the look back. A bare frame reads no picks. Any other frame asks the waiting
+    /// film's gets the viewport back. A bare frame reads no picks. Any other frame asks the waiting
     /// picks, at most [`MOST_PICKS`], and the rest wait.
     ///
     /// Returns whether a request asked the run to end.
@@ -509,20 +509,20 @@ impl Api {
         let film = (self.films.first()).filter(|film| film.handed.len() < film.count as usize);
         let kind = match (self.riding.first(), film, self.asked.first()) {
             (Some(capturing), ..) | (None, None, Some(capturing)) => {
-                Some((capturing.own, capturing.show.clone()))
+                Some((capturing.own, capturing.view_mode.clone()))
             }
-            (None, Some(film), _) => Some((false, film.show.clone())),
+            (None, Some(film), _) => Some((false, film.view_mode.clone())),
             (None, None, None) => None,
         };
-        (self.bare, self.shown) = kind.unwrap_or_default();
-        cx.dev.look.bare = self.bare;
-        cx.dev.look.captured = self.shown.clone();
-        let filming = film.filter(|film| !self.bare && self.shown == film.show);
+        (self.bare, self.view_mode) = kind.unwrap_or_default();
+        cx.dev.viewport.bare = self.bare;
+        cx.dev.viewport.captured = self.view_mode.clone();
+        let filming = film.filter(|film| !self.bare && self.view_mode == film.view_mode);
         let filmed = filming.and_then(Filming::viewpoint);
         if let Some(viewpoint) = filmed {
-            cx.dev.look.viewpoint = Some(viewpoint);
+            cx.dev.viewport.viewpoint = Some(viewpoint);
         } else if self.film_viewpoint {
-            cx.dev.look.viewpoint = self.look.viewpoint.as_ref().map(engine_viewpoint);
+            cx.dev.viewport.viewpoint = self.viewport.viewpoint.as_ref().map(engine_viewpoint);
         }
         self.film_frame = filming.is_some();
         self.film_viewpoint = filmed.is_some();
@@ -700,11 +700,11 @@ impl Api {
                 | Call::View(_)
                 | Call::Input(_, None)
                 | Call::Actions
-                | Call::Look(_)
+                | Call::Viewport(_)
                 | Call::Overlays(_)
                 | Call::Pick(..)
                 | Call::Cast(..)
-                | Call::Project(_)
+                | Call::WorldToScreen(_)
                 | Call::Images => self.answer_view(cx, stack, call, &client, names, reply),
                 Call::Entities { .. }
                 | Call::Entity(_)
@@ -893,13 +893,13 @@ impl Api {
                 path,
                 at,
                 own,
-                show,
+                view_mode,
             } => self.asked.push(Capturing {
                 reply,
                 path,
                 at,
                 own,
-                show: show.as_ref().map(Shown::of),
+                view_mode: view_mode.as_ref().map(ViewMode::of),
                 since: Instant::now(),
             }),
             Call::Frames {
@@ -907,7 +907,7 @@ impl Api {
                 count,
                 viewpoints,
                 rect,
-                show,
+                view_mode,
             } => {
                 // A view of no area, or none, fails when the frames come back.
                 let size = (rect.map(|[_, _, width, height]| [width, height]))
@@ -931,7 +931,7 @@ impl Api {
                         count,
                         viewpoints: viewpoints.iter().map(engine_viewpoint).collect(),
                         rect,
-                        show: show.as_ref().map(Shown::of),
+                        view_mode: view_mode.as_ref().map(ViewMode::of),
                         since: Instant::now(),
                         started: false,
                         handed: Vec::new(),
@@ -983,12 +983,12 @@ impl Api {
                 cx.dev.overlays.apply(&asked);
                 reply.result(&cx.dev.overlays.report());
             }
-            Call::Look(given) => {
-                self.set_look(cx, given, client);
-                let seen = cx.dev.look.seen.as_ref().map(api_viewpoint);
+            Call::Viewport(given) => {
+                self.set_viewport(cx, given, client);
+                let seen = cx.dev.viewport.seen.as_ref().map(api_viewpoint);
                 // The game's own camera may use non-finite numbers, which JSON can't carry.
-                self.look.seen = seen.filter(gg_api::Viewpoint::is_finite);
-                reply.result(&self.look);
+                self.viewport.seen = seen.filter(gg_api::Viewpoint::is_finite);
+                reply.result(&self.viewport);
             }
             Call::Pick(at, within) => {
                 let within = within.map(|within| within.resolve(cx.world()));
@@ -1007,7 +1007,7 @@ impl Api {
                 Ok(hit) => reply.result(&hit),
                 Err(error) => reply.send(Err(error)),
             },
-            Call::Project(projecting) => match view::project(cx, projecting) {
+            Call::WorldToScreen(projecting) => match view::world_to_screen(cx, projecting) {
                 Ok(projected) => reply.result(&projected),
                 Err(error) => reply.send(Err(error)),
             },

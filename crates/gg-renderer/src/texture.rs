@@ -90,14 +90,14 @@ pub enum Texels {
     /// A map like [`Map`](Self::Map)'s, with its full chain made already by the engine's loader,
     /// off the main thread.
     ///
-    /// A surface map's chain may be widened by its normal map's spread ([`widen_by_normals`]). A
-    /// frame makes none.
+    /// A metallic-roughness map's chain may be widened by its normal map's spread
+    /// ([`widen_by_normals`]). A frame makes none.
     MapLevels(Map),
     /// A compressed map, with blocks like [`Bc7`](Self::Bc7)'s.
     ///
     /// It's BC5 if `bc5` (a [`Map::Normal`]'s X and Y, as the cooker makes them). Otherwise it's
-    /// BC7 (the cooker's [`Map::Surface`], or any map in a model's DDS). There's one level, or if
-    /// `mipmapped`, the full chain. A frame makes none.
+    /// BC7 (the cooker's [`Map::MetallicRoughness`], or any map in a model's DDS). There's one
+    /// level, or if `mipmapped`, the full chain. A frame makes none.
     CompressedMap {
         map: Map,
         bc5: bool,
@@ -118,10 +118,10 @@ pub enum Texels {
 /// What a material's map holds. It picks the map's stand-in and how the cooker compresses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Map {
-    /// A value per channel, like glTF's metallic-roughness map holds roughness in green and
-    /// metallic in blue, and its occlusion map holds occlusion in red. White stands in, leaving a
+    /// A value per channel, like glTF's metallic-roughness map: roughness in green and metallic in
+    /// blue. An occlusion map is one too, with occlusion in red. White stands in, leaving a
     /// material's factors as they are. Compressed as BC7.
-    Surface,
+    MetallicRoughness,
     /// A normal map: the tangent-space normal's X and Y in red and green, 0 to 1 for -1 to 1.
     ///
     /// Shaders make Z and ignore blue. A flat normal stands in. The cooker compresses it as BC5,
@@ -131,8 +131,8 @@ pub enum Map {
 
 /// What a texture's texels stand for.
 ///
-/// Replacements keep to it. It picks the stand-in the texture's slot shows until its image
-/// arrives: white for colors and surface maps, zeros for data, a flat normal for normal maps.
+/// Replacements keep to it. It picks the stand-in the texture's slot shows until its image arrives:
+/// white for colors and metallic-roughness maps, zeros for data, a flat normal for normal maps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Color,
@@ -378,7 +378,8 @@ impl Textures {
     /// # Panics
     ///
     /// - If `texture` isn't one of these textures (another `Textures`' handles can be past them).
-    /// - If `texels` change its kind, like data for colors or a normal map for a surface map.
+    /// - If `texels` change its kind, like data for colors or a normal map for a metallic-roughness
+    ///   map.
     pub fn replace<'a>(
         &mut self,
         name: &str,
@@ -626,10 +627,10 @@ pub fn add_map_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2]) {
 
 /// Widens the roughness (green) of `pixels` by the spread of the normals under each texel.
 ///
-/// `pixels` is a `size` surface map's full chain, as [`add_map_mipmaps`] makes it. The normals are
-/// those of `normals`, a `normals_size` normal map's RGBA8 first level, with X and Y times
-/// `normal_scale`, built like shaders build them. Returns false, changing nothing, unless the sizes
-/// have one aspect and are equal or a power of two apart.
+/// `pixels` is a `size` metallic-roughness map's full chain, as [`add_map_mipmaps`] makes it. The
+/// normals are those of `normals`, a `normals_size` normal map's RGBA8 first level, with X and Y
+/// times `normal_scale`, built like shaders build them. Returns false, changing nothing, unless the
+/// sizes have one aspect and are equal or a power of two apart.
 ///
 /// The spread is the length r of the normals' mean (Toksvig). A von Mises-Fisher lobe of
 /// κ = (3r - r³) / (1 - r²) fits them. That lobe adds 2 / κ to GGX's alpha squared (Neubelt and
@@ -653,7 +654,7 @@ pub fn widen_by_normals(
         (0..u32::BITS)
             .find(|&up| [u64::from(width) << up, u64::from(height) << up] == larger.map(u64::from))
     };
-    // The normal map's level as large as the surface map's first.
+    // The normal map's level as large as the metallic-roughness map's first.
     let first = match (above(size, normals_size), above(normals_size, size)) {
         (Some(up), _) => i64::from(up),
         (None, Some(down)) => -i64::from(down),
@@ -1195,7 +1196,7 @@ mod tests {
         let mut textures = Textures::default();
         let normals = textures.add("n", [1, 1], &[0; 4], Texels::Map(Map::Normal));
         let normals = normals.expect("a normal map");
-        let surface = Texels::Map(Map::Surface);
+        let surface = Texels::Map(Map::MetallicRoughness);
         let _ = textures.replace("n", normals, [1, 1], &[0; 4], surface);
     }
 
@@ -1212,11 +1213,11 @@ mod tests {
         let color = levels(&pixels, [2, 1], Mipmaps::Averaged);
         assert_eq!(color, [188, 188, 188, 128]);
         assert_eq!(
-            Texels::Map(Map::Surface).with_levels(),
-            Texels::MapLevels(Map::Surface)
+            Texels::Map(Map::MetallicRoughness).with_levels(),
+            Texels::MapLevels(Map::MetallicRoughness)
         );
         let surface = Texels::CompressedMap {
-            map: Map::Surface,
+            map: Map::MetallicRoughness,
             bc5: false,
             mipmapped: true,
         };
@@ -1344,13 +1345,13 @@ mod tests {
         assert_eq!(kept_colors, plain_colors);
     }
 
-    /// A surface map's roughness widens by the spread of the normals under each texel.
+    /// A metallic-roughness map's roughness widens by the spread of the normals under each texel.
     ///
     /// Under normals tilted ±30° in a checker, 0.2 becomes 0.71 where a texel covers both: (0.2⁴ +
     /// 2 / κ)^¼ for r = cos 30°. A flat normal map changes nothing, nor does one whose size doesn't
     /// pair.
     #[test]
-    fn surface_levels_widen_by_their_normals_spread() {
+    fn metallic_roughness_levels_widen_by_their_normals_spread() {
         let surface = |roughness: u8| {
             let mut pixels = [255, roughness, 0, 128].repeat(16);
             add_map_mipmaps(&mut pixels, [4, 4]);

@@ -149,7 +149,7 @@ bool covers(Material* materials, uint instance, uint primitive, float2 weights) 
     float2 uv = w.x * a.uv + w.y * b.uv + w.z * c.uv;
     float alpha = w.x * a.color.a + w.y * b.color.a + w.z * c.color.a;
     Material material = materials[traced.material];
-    alpha *= sampled_at(material, 0, uv).a * material.color.a * tint_of(traced).a;
+    alpha *= sampled_at(material, 0, uv).a * material.base_color.a * tint_of(traced).a;
     return alpha >= material.cutoff;
 }
 
@@ -410,7 +410,7 @@ float3 path(Frame frame, RaytracingAccelerationStructure tlas, float3 origin, fl
         }
         Found at = found(frame.materials, hit, direction);
         Material material = at.material;
-        float4 color = sampled_at(material, 0, at.uv) * material.color * at.color;
+        float4 color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
         if ((material.flags & UNLIT) != 0) {
             if (shown) {
                 light += throughput * color.rgb / frame.exposure;

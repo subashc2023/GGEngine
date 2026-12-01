@@ -1736,14 +1736,18 @@ fn a_hook_that_isn_t_a_function_or_a_field_named_as_one_is_refused() {
             "hook-field",
             "return gg.declare(\"Hooked\", { removed = 1 })",
         ),
-        ("hook-heard", "return gg.declare(\"Hooked\", { heard = 1 })"),
+        (
+            "hook-received",
+            "return gg.declare(\"Hooked\", { received = 1 })",
+        ),
     ] {
         assert_eq!(refused(name, text).code(), "script.bad", "{name}");
     }
 }
 
-/// Counts on the tally what it hears: `Paid` adds up its `amount` and keeps its `at` and `flag`.
-/// `Echo` sends `Paid` to its `back`. `told` is 10 from `added`, plus one for each `Paid` heard.
+/// Counts on the tally what it receives: `Paid` adds up its `amount` and keeps its `at` and
+/// `flag`. `Echo` sends `Paid` to its `back`. `told` is 10 from `added`, plus one for each `Paid`
+/// received.
 const EAR: &str = r#"
 local Tally = gg.component("Tally")
 local Ear = gg.declare("Ear", { told = 0 })
@@ -1758,7 +1762,7 @@ function Ear.added(entity)
     entity[Ear.told] = 10
 end
 
-function Ear.heard(entity, name, event)
+function Ear.received(entity, name, event)
     if name == "Paid" then
         local tally = tally()
         tally[Tally.ends] = tally[Tally.ends] + 1
@@ -1791,7 +1795,7 @@ fn told(world: &World, entity: Entity) -> Value {
 }
 
 #[test]
-fn an_event_sent_to_an_entity_is_heard_once_by_its_scripts_in_the_next_tick() {
+fn an_event_sent_to_an_entity_is_received_once_by_its_scripts_in_the_next_tick() {
     let dir = Scratch::new("luau-events");
     let scripts = [("scripts/tally.luau", TALLY), ("scripts/ear.luau", EAR)];
     let (mut cx, mut host) = loaded(&dir, &scripts);
@@ -1821,9 +1825,9 @@ fn an_event_sent_to_an_entity_is_heard_once_by_its_scripts_in_the_next_tick() {
     assert_eq!(at, Value::Vec3(Vec3::new(4.0, 5.0, 6.0)));
     assert_eq!(told(world, ear), Value::F64(11.0));
     tick_with(&mut cx, &mut host, |_| {});
-    assert_eq!(tallied(cx.world()), [1.0, 1.0, 5.0], "heard in one tick");
+    assert_eq!(tallied(cx.world()), [1.0, 1.0, 5.0], "received in one tick");
 
-    // A script's send is heard in the tick after it too.
+    // A script's send is received in the tick after it too.
     tick_with(&mut cx, &mut host, |world| {
         world.send(ear, "Echo", &Echo { back: ear }).expect("alive");
     });
@@ -1841,10 +1845,14 @@ fn an_event_sent_to_an_entity_is_heard_once_by_its_scripts_in_the_next_tick() {
     world.add_default(new, "Ear").expect("added");
     world.send(new, "Paid", &paid).expect("alive");
     tick_with(&mut cx, &mut host, |_| {});
-    assert_eq!(told(cx.world(), new), Value::F64(11.0), "added, then heard");
+    assert_eq!(
+        told(cx.world(), new),
+        Value::F64(11.0),
+        "added, then received"
+    );
     assert_eq!(tallied(cx.world()), [2.0, 3.0, 110.0]);
 
-    // Sent to an entity that loses the component, or is despawned, before the pass: unheard.
+    // Sent to an entity that loses the component, or is despawned, before the pass: not received.
     tick_with(&mut cx, &mut host, |world| {
         world.send(new, "Paid", &paid).expect("alive");
         world.send(ear, "Paid", &paid).expect("alive");
@@ -1859,7 +1867,7 @@ fn an_event_sent_to_an_entity_is_heard_once_by_its_scripts_in_the_next_tick() {
 }
 
 #[test]
-fn events_waiting_to_be_heard_are_kept_by_copies_and_saves() {
+fn events_waiting_to_be_received_are_kept_by_copies_and_saves() {
     let dir = Scratch::new("luau-events-saved");
     let scripts = [("scripts/tally.luau", TALLY), ("scripts/ear.luau", EAR)];
     let (mut cx, mut host) = loaded(&dir, &scripts);
@@ -1889,7 +1897,7 @@ fn events_waiting_to_be_heard_are_kept_by_copies_and_saves() {
     for world in [cx.world_mut(), &mut copy, &mut loaded] {
         world.hear(&mut Vec::new());
         host.run(world);
-        assert_eq!(tallied(world), [1.0, 1.0, 7.0], "heard once");
+        assert_eq!(tallied(world), [1.0, 1.0, 7.0], "received once");
     }
 }
 

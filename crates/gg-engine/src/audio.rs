@@ -170,9 +170,12 @@ impl Spot {
 
 /// Where `entity` is in `world`, as the latest tick left it, if alive.
 fn position(world: &World, entity: Entity) -> Option<DVec3> {
-    // Checked first, because a pose of a gone entity makes an error, and the error allocates.
-    let pose = world.contains(entity).then(|| world.pose(entity).ok())??;
-    Some(pose.matrix.translation)
+    // Checked first, because the global transform of a gone entity is an error, and the error
+    // allocates.
+    let global = world
+        .contains(entity)
+        .then(|| world.global_transform(entity).ok())??;
+    Some(global.matrix.translation)
 }
 
 /// The sounds a world's ticks queued.

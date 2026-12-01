@@ -20,7 +20,7 @@ pub enum Source {
     Key(Key),
     Button(MouseButton),
     PadButton(PadButton),
-    PadStick(Stick, Toward),
+    PadStick(Stick, Direction),
     PadTrigger(Trigger),
 }
 
@@ -31,9 +31,9 @@ impl Source {
     }
 }
 
-/// A stick direction.
+/// A stick direction: left, right, down or up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Toward {
+pub enum Direction {
     Left,
     Right,
     Down,
@@ -90,12 +90,12 @@ impl Binding {
     pub const fn stick(stick: Stick) -> Self {
         Self::Axis2 {
             x: [
-                Source::PadStick(stick, Toward::Left),
-                Source::PadStick(stick, Toward::Right),
+                Source::PadStick(stick, Direction::Left),
+                Source::PadStick(stick, Direction::Right),
             ],
             y: [
-                Source::PadStick(stick, Toward::Down),
-                Source::PadStick(stick, Toward::Up),
+                Source::PadStick(stick, Direction::Down),
+                Source::PadStick(stick, Direction::Up),
             ],
         }
     }
@@ -338,15 +338,15 @@ impl<A: Copy + Eq + Debug> Actions<A> {
                 pressed,
             } => self.hold(Source::PadButton(button), Some(pad), level(pressed)),
             Event::PadStick { pad, stick, value } => [
-                (Toward::Left, -value.x),
-                (Toward::Right, value.x),
-                (Toward::Down, -value.y),
-                (Toward::Up, value.y),
+                (Direction::Left, -value.x),
+                (Direction::Right, value.x),
+                (Direction::Down, -value.y),
+                (Direction::Up, value.y),
             ]
             .into_iter()
-            .fold(false, |moved, (toward, way)| {
+            .fold(false, |moved, (direction, way)| {
                 let way = if way > 0.0 { way } else { 0.0 };
-                self.hold(Source::PadStick(stick, toward), Some(pad), way) | moved
+                self.hold(Source::PadStick(stick, direction), Some(pad), way) | moved
             }),
             Event::PadTrigger {
                 pad,
@@ -877,8 +877,8 @@ mod tests {
     fn a_stick_away_from_rest_as_it_is_bound_counts_once_it_has_rested() {
         let mut actions = Actions::default();
         let right = Binding::Axis {
-            negative: Source::PadStick(Stick::Left, Toward::Left),
-            positive: Source::PadStick(Stick::Left, Toward::Right),
+            negative: Source::PadStick(Stick::Left, Direction::Left),
+            positive: Source::PadStick(Stick::Left, Direction::Right),
         };
         actions.bind(Act::Walk, right).expect("bound");
         let half = Vec2::new(0.5, 0.0);
@@ -930,7 +930,7 @@ mod tests {
             // Sticks and triggers go part of the way.
             (
                 Act::Walk,
-                Binding::Button(Source::PadStick(Stick::Left, Toward::Up)),
+                Binding::Button(Source::PadStick(Stick::Left, Direction::Up)),
             ),
             (
                 Act::Move,

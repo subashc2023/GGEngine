@@ -24,7 +24,6 @@ use crate::particles::{ParticlePass, ParticlePlan};
 use crate::pick::Picks;
 use crate::reflections::{ReflectionData, ReflectionPass};
 use crate::shadow::{self, CASCADES, Cascades, MAP_SIZE, OUTLINE, ShadowData};
-use crate::show::ShowPass;
 use crate::skin::{SkinPlan, Skinning};
 use crate::sky::{SkyData, SkyPass, Source};
 use crate::smaa::SmaaPass;
@@ -33,11 +32,12 @@ use crate::tonemap::TonemapPass;
 use crate::trace::{self, TracePass};
 use crate::upscale::{self, UpscalePass};
 use crate::view::{OutlinePass, OutlinePlan};
+use crate::view_mode::ViewModePass;
 use crate::{
     AmbientOcclusion, Antialiasing, Channel, DrawCounts, Fog, FrameImage, Light, LightKind,
     MotionBlur, OFFSCREEN, Outline, Output, Pixels, Projection, Reflections, RenderData, Renderer,
-    Show, Tonemapper, Ui, Viewport, ao, atmosphere, bloom, depth_of_field, exposure, fog, lens,
-    mesh, motion_blur, reflections, show, sky, smaa, taa, ui,
+    Tonemapper, Ui, ViewMode, Viewport, ao, atmosphere, bloom, depth_of_field, exposure, fog, lens,
+    mesh, motion_blur, reflections, sky, smaa, taa, ui, view_mode,
 };
 
 /// Warns that the view shows image `name`, unless the frame makes it (`found`).
@@ -114,12 +114,12 @@ struct ViewPasses {
     /// Draws the canvas in its own pass, if the view isn't upscaled and something follows the
     /// view's last pass.
     ///
-    /// That something is antialiasing, keeping for reflections, metering, blurs, bloom, the grade
-    /// or a lens. Otherwise the view's last pass, or the upscale's, draws the canvas.
+    /// That something is antialiasing, keeping for reflections, metering, blurs, bloom, color
+    /// grading or a lens. Otherwise the view's last pass, or the upscale's, draws the canvas.
     canvas: Option<PassId>,
     /// Shows an image the frame makes in the view's place, or black for paths traced without ray
     /// queries.
-    show: Option<show::Plan>,
+    view_mode: Option<view_mode::Plan>,
     /// Traces paths in the view's place.
     trace: Option<trace::Plan>,
     /// What the tonemap pass samples: the view after all its passes, with its canvas, or an image
@@ -256,7 +256,7 @@ struct Recorder<'a> {
     taa: &'a mut TaaPass,
     smaa: &'a Option<SmaaPass>,
     upscale: &'a Option<UpscalePass>,
-    show: &'a Option<ShowPass>,
+    view_mode: &'a Option<ViewModePass>,
     trace: &'a mut Option<TracePass>,
     sky: &'a Option<SkyPass>,
     atmosphere: &'a Option<AtmospherePass>,
@@ -317,7 +317,7 @@ impl Renderer {
         windows: &mut [(u64, Ui<'_>)],
     ) -> Result<bool> {
         let _zone = gg_core::zone!();
-        let data = show::showing(data);
+        let data = view_mode::adjusted(data);
         // From here on, the world is relative to the frame's origin. So are its draws, the
         // viewpoint and fog's height. Only the atmosphere reads the viewpoint's altitude, which is
         // the world's.
@@ -392,20 +392,20 @@ impl Renderer {
         if smaa && self.smaa.is_none() {
             self.smaa = Some(SmaaPass::new(&self.device)?);
         }
-        let image_shown = match data.show {
-            Some(Show::Image(name)) if renders_view => Some(name),
+        let image_shown = match data.view_mode {
+            Some(ViewMode::Image(name)) if renders_view => Some(name),
             _ => None,
         };
-        if image_shown.is_some() && self.show.is_none() {
-            self.show = Some(ShowPass::new(&self.device)?);
+        if image_shown.is_some() && self.view_mode.is_none() {
+            self.view_mode = Some(ViewModePass::new(&self.device)?);
         }
         if image_shown.is_none() {
             self.missing = None;
         }
         // Paths are traced on a device with ray queries. Otherwise the view shows black, warned of
         // once while frames ask.
-        let samples = match data.show {
-            Some(Show::PathTraced { samples }) if renders_view => Some(samples),
+        let samples = match data.view_mode {
+            Some(ViewMode::PathTraced { samples }) if renders_view => Some(samples),
             _ => None,
         };
         let ray_query = self.device.ray_query();
@@ -419,8 +419,8 @@ impl Renderer {
                 );
                 self.no_ray_query = true;
             }
-            if self.show.is_none() {
-                self.show = Some(ShowPass::new(&self.device)?);
+            if self.view_mode.is_none() {
+                self.view_mode = Some(ViewModePass::new(&self.device)?);
             }
         } else {
             self.no_ray_query = false;
@@ -653,7 +653,7 @@ impl Renderer {
             }
         }
         // Reads what the meter found in that frame, for the view it metered: the game's or a
-        // look's. Then finds what lit shading multiplies light by in this frame, as its view's
+        // viewport's. Then finds what lit shading multiplies light by in this frame, as its view's
         // exposure adapts.
         for (adapting, name) in self.adapting.iter_mut().zip(exposure::METERED) {
             if let Some((metered, mean)) = exposure::metered(frame.buffer_read(name)) {
@@ -664,8 +664,8 @@ impl Renderer {
         if let (Some(sun), Some((_, luminance))) = (self.sky_sun.read(&frame), sky) {
             sky::report(sun, luminance, data.lights);
         }
-        let adapting = &mut self.adapting[usize::from(data.looked)];
-        let exposure = adapting.step(data.adaptation, data.exposure, number, data.time);
+        let adapting = &mut self.adapting[usize::from(data.from_viewport)];
+        let exposure = adapting.step(data.auto_exposure, data.exposure, number, data.time);
         self.exposed = exposure;
         debug_assert_eq!(number, frame.number(), "the frame begun is the one planned");
         self.meshes.upload(&mut frame, data.uploads)?;
@@ -735,7 +735,7 @@ impl Renderer {
                     taa: &mut self.taa,
                     smaa: &self.smaa,
                     upscale: &self.upscale,
-                    show: &self.show,
+                    view_mode: &self.view_mode,
                     trace: &mut self.trace,
                     sky: &self.sky,
                     atmosphere: &self.atmosphere,
@@ -841,7 +841,7 @@ impl Renderer {
         if keeps {
             self.reflected
                 .kept(number, rendered, unjittered, self.exposed);
-        } else if data.show.is_some() && traced.is_some() {
+        } else if data.view_mode.is_some() && traced.is_some() {
             self.reflected.carry(number);
         }
         if accumulates {
@@ -901,7 +901,7 @@ fn plan_view(
     let skin_plan = skinning.plan(graph, data.draws, meshes);
     let skin = skin_plan.as_ref();
     let particle_plan = particles.plan(graph, data.draws);
-    let born = (particle_plan.as_ref()).filter(|_| !show::shading(data.show));
+    let born = (particle_plan.as_ref()).filter(|_| !view_mode::shading(data.view_mode));
     let aspect = data.viewport.aspect();
     // Shadows are cast from the lights as they shine, an image sky's sun among them. Under a risen
     // atmosphere they're cast from the lights before dimming instead. So the atmosphere's sun casts
@@ -1113,13 +1113,13 @@ fn plan_view(
     //   colors of its own, with no history.
     // - Depth of field: those colors. Motion blur and the lens: their own, because they read the
     //   pixels round each.
-    // - Bloom and the grade: the colors the view shows.
+    // - Bloom and color grading: the colors the view shows.
     // - The canvas: its own pass over what the view shows, unless the view's last pass draws it.
     //
     // Reflections keep the colors before all of these, so a reflection holds none of them. Depth of
     // field and motion blur come before bloom, like Unreal orders them.
     let blooms = bloom::blooms(data.bloom, size);
-    let grades = !data.grade.is_identity();
+    let grades = !data.color_grading.is_identity();
     let circle = (data.depth_of_field)
         .and_then(|focus| depth_of_field::Circle::new(focus, &data.viewpoint, size));
     let blur = data.motion_blur.filter(MotionBlur::blurs);
@@ -1130,8 +1130,8 @@ fn plan_view(
     let unlisted_from = data.list_images.then(|| graph.images().count());
     let taa = antialiased.then(|| {
         // The resolve writes apart when what follows writes the resolved colors in place. That's
-        // depth of field, or bloom, the grade or the canvas, unless motion blur or the lens wrote
-        // colors of their own before them.
+        // depth of field, or bloom, color grading or the canvas, unless motion blur or the lens
+        // wrote colors of their own before them.
         let over = blooms || grades || (!lensed && !upscaled && !data.canvas.is_empty());
         let apart = circle.is_some() || (blur.is_none() && over);
         let drawn = [hdr, depth, motion];
@@ -1144,14 +1144,14 @@ fn plan_view(
     // A frame showing something in place of the view's light keeps nothing. The next reflects what
     // the last frame showing that light kept.
     let keep = (reflected)
-        .filter(|_| data.show.is_none())
+        .filter(|_| data.view_mode.is_none())
         .map(|_| ReflectionPass::plan_keep(graph, reflections_first, shown, size));
     // The view is metered as resolved, before the camera's passes, bloom and the canvas. The
     // reasons: the canvas's UI isn't lit, blurring keeps about the mean of what it blurs, and a
     // lens's vignette and grain shouldn't move the exposure.
-    let looked = data.looked;
-    let metered = data.adaptation.is_some() && data.show.is_none();
-    let exposure = metered.then(|| ExposurePass::plan(graph, shown, size, looked));
+    let from_viewport = data.from_viewport;
+    let metered = data.auto_exposure.is_some() && data.view_mode.is_none();
+    let exposure = metered.then(|| ExposurePass::plan(graph, shown, size, from_viewport));
     let focus = circle.map(|circle| DepthOfFieldPass::plan(graph, circle, shown, depth, size));
     let blur = blur.map(|blur| MotionBlurPass::plan(graph, blur, [shown, depth, motion], size));
     let shown = blur.as_ref().map_or(shown, motion_blur::Plan::blurred);
@@ -1196,25 +1196,25 @@ fn plan_view(
         (canvas.keep(shown).keep(ids).keep(motion).keep(depth)).add()
     });
     if data.list_images {
-        show::list(images, graph, unlisted);
+        view_mode::list(images, graph, unlisted);
     }
     // In place of all that, the view may show an image the frame makes: the last of its name added
     // so far. Or it shows paths traced, sampling the sky's light where the frame prefilters it, or
     // black without ray queries.
-    let show = match (image_shown, path_traced) {
+    let view_mode = match (image_shown, path_traced) {
         (Some(name), _) => {
             let found = graph.image_named(name);
             show_missing(missing, name, found.is_some());
-            Some(ShowPass::plan(graph, found, view_size))
+            Some(ViewModePass::plan(graph, found, view_size))
         }
-        (None, Some(false)) => Some(ShowPass::plan(graph, None, view_size)),
+        (None, Some(false)) => Some(ViewModePass::plan(graph, None, view_size)),
         (None, _) => None,
     };
     let trace = (path_traced == Some(true)).then(|| {
         let sky = plan.iter().flat_map(sky::Plan::sampled);
         TracePass::plan(graph, view_size, sky)
     });
-    let (shown, tonemapper) = match (&show, &trace) {
+    let (shown, tonemapper) = match (&view_mode, &trace) {
         (Some(plan), _) => (plan.shown(), plan.tonemapper(data.tonemapper)),
         (None, Some(plan)) => (plan.shown(), data.tonemapper),
         (None, None) => (shown, data.tonemapper),
@@ -1255,7 +1255,7 @@ fn plan_view(
         lens,
         upscale,
         canvas,
-        show,
+        view_mode,
         trace,
         shown,
         tonemap,
@@ -1308,7 +1308,7 @@ impl Recorder<'_> {
         // Facing the view, along its right and its up.
         let facing = data.viewpoint.rotation;
         let (right, up) = (facing * Vec3::X, facing * Vec3::Y);
-        let born = (emitted.filter(|_| !show::shading(data.show)))
+        let born = (emitted.filter(|_| !view_mode::shading(data.view_mode)))
             .map(|emitted| self.particles.draws(emitted, right, up));
         let born = born.as_ref();
         // Every pass's instances, copied once, culled for the view and the cascades.
@@ -1366,8 +1366,8 @@ impl Recorder<'_> {
             shadows: ShadowData::default(),
             clusters: ClusterData::default(),
             ambient_occlusion: 0,
-            show: match data.show {
-                Some(Show::Shading(channel)) => channel.index(),
+            view_mode: match data.view_mode {
+                Some(ViewMode::Shading(channel)) => channel.index(),
                 _ => 0,
             },
             fog: FogData::default(),
@@ -1464,7 +1464,10 @@ impl Recorder<'_> {
                     kept_clip_from_world,
                     kept_scale: exposure::rescale(exposure, kept),
                     settings,
-                    rays: matches!(data.show, Some(Show::Shading(Channel::ReflectionRays))),
+                    rays: matches!(
+                        data.view_mode,
+                        Some(ViewMode::Shading(Channel::ReflectionRays))
+                    ),
                 },
             );
         // Records the occlusion and reflections `early` has, as the frame's next passes.
@@ -1619,7 +1622,7 @@ impl Recorder<'_> {
         // Draws the atmosphere's sky or the image sky behind everything, in place of the clear
         // color, unless the view shows a part of shading.
         let aspect = data.viewport.aspect();
-        let draws_sky = !show::shading(data.show);
+        let draws_sky = !view_mode::shading(data.view_mode);
         if draws_sky && let (Some(seen), Some(tables), Some(air)) = (&atmosphere, &tables, air) {
             let made = self
                 .atmosphere
@@ -1718,7 +1721,7 @@ impl Recorder<'_> {
             && view.fog.is_none()
             && frame_data.aerial == AerialData::default()
             && frame_data.reflections == ReflectionData::default()
-            && frame_data.show == 0
+            && frame_data.view_mode == 0
         {
             shared
         } else {
@@ -1727,7 +1730,7 @@ impl Recorder<'_> {
                 fog: FogData::default(),
                 aerial: AerialData::default(),
                 reflections: ReflectionData::default(),
-                show: 0,
+                view_mode: 0,
                 ..frame_data
             };
             pass.upload(bytemuck::bytes_of(&unoccluded))?.address()
@@ -1771,13 +1774,13 @@ impl Recorder<'_> {
                 .smaa
                 .as_ref()
                 .expect("made by the frame that planned it");
-            smaa.record(frame, plan, data.tonemapper, &data.grade);
+            smaa.record(frame, plan, data.tonemapper, &data.color_grading);
         }
         if let Some(keep) = &view.keep {
             self.reflections.keep(frame, keep);
         }
-        if let (Some(plan), Some(adaptation)) = (&view.exposure, &data.adaptation) {
-            self.exposure.record(frame, plan, exposure, adaptation)?;
+        if let (Some(plan), Some(auto_exposure)) = (&view.exposure, &data.auto_exposure) {
+            self.exposure.record(frame, plan, exposure, auto_exposure)?;
         }
         if let Some(plan) = &view.focus {
             self.depth_of_field.record(frame, plan);
@@ -1786,7 +1789,8 @@ impl Recorder<'_> {
             self.motion_blur.record(frame, plan, drawn, data.cut)?;
         }
         if let Some(plan) = &view.bloom {
-            self.bloom.record(frame, plan, data.bloom, &data.grade);
+            self.bloom
+                .record(frame, plan, data.bloom, &data.color_grading);
         }
         if let Some(plan) = &view.lens {
             self.lens.record(frame, plan);
@@ -1808,9 +1812,9 @@ impl Recorder<'_> {
             let mut pass = (frame.render(canvas)).expect("the graph's own images are always there");
             counts += draw_canvas(&mut pass)?;
         }
-        if let Some(plan) = &view.show {
+        if let Some(plan) = &view.view_mode {
             let pass = self
-                .show
+                .view_mode
                 .as_ref()
                 .expect("made by the frame that planned it");
             pass.record(frame, plan);

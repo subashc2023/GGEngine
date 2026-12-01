@@ -10,8 +10,8 @@ use crate::{Context, Layer, Tick};
 /// A command of [`Walker`]'s.
 #[derive(Clone, Copy, Debug, Reflect)]
 pub(crate) enum Walk {
-    /// Puts the viewer at this x.
-    Viewer(f32),
+    /// Puts the streaming source at this x.
+    StreamingSource(f32),
     /// Puts cell 1's entity at this x, if it's in.
     Crate(f32),
 }
@@ -28,13 +28,19 @@ impl Layer for Walker {
             folder: "cells".to_owned(),
             size: 10.0,
         });
-        world.spawn((at(5.0), Viewer { radius: 10.0 }));
+        world.spawn((at(5.0), StreamingSource { radius: 10.0 }));
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
         for walk in self.0.drain(..) {
             let (moved, x) = match walk {
-                Walk::Viewer(x) => (world.query::<(Entity, &Viewer)>().next().map(|(e, _)| e), x),
+                Walk::StreamingSource(x) => (
+                    world
+                        .query::<(Entity, &StreamingSource)>()
+                        .next()
+                        .map(|(e, _)| e),
+                    x,
+                ),
                 Walk::Crate(x) => (world.entity(id_of(1)), x),
             };
             if let Some(moved) = moved {
@@ -53,11 +59,11 @@ impl Layer for Walker {
 /// goes out to cell 3, moves cell 1's entity, goes away from all cells and comes back.
 pub(crate) const WALK: [Option<Walk>; 7] = [
     None,
-    Some(Walk::Viewer(25.0)),
+    Some(Walk::StreamingSource(25.0)),
     Some(Walk::Crate(12.0)),
-    Some(Walk::Viewer(100.0)),
+    Some(Walk::StreamingSource(100.0)),
     None,
-    Some(Walk::Viewer(5.0)),
+    Some(Walk::StreamingSource(5.0)),
     None,
 ];
 
@@ -92,7 +98,7 @@ pub(crate) fn project(dir: &Path) -> PathBuf {
 }
 
 /// A context over asset root `root` whose world has `Cells` of `folder`, 10 units a side, and a
-/// viewer of radius 10 at x 5, which it returns.
+/// streaming source of radius 10 at x 5, which it returns.
 fn streaming(root: &Path, folder: &str) -> (Context, Entity) {
     let mut cx = Context::seeded(1).root(root.to_owned());
     let world = cx.world_mut();
@@ -100,8 +106,8 @@ fn streaming(root: &Path, folder: &str) -> (Context, Entity) {
         folder: folder.to_owned(),
         size: 10.0,
     });
-    let viewer = world.spawn((at(5.0), Viewer { radius: 10.0 }));
-    (cx, viewer)
+    let source = world.spawn((at(5.0), StreamingSource { radius: 10.0 }));
+    (cx, source)
 }
 
 fn at(x: f32) -> Transform {
@@ -204,7 +210,8 @@ fn a_point_is_in_the_cell_of_its_floor_over_the_size() {
     assert_eq!(world.cell_at(DVec3::ZERO), None);
 }
 
-/// Cells come in as a viewer comes within its radius, and go out past its radius plus half a cell.
+/// Cells come in as a streaming source comes within its radius, and go out past its radius plus
+/// half a cell.
 ///
 /// They come in with their files' streaming entities, and go out keeping their entities as they
 /// were:
@@ -212,15 +219,15 @@ fn a_point_is_in_the_cell_of_its_floor_over_the_size() {
 /// - One moved within its cell returns where it was left, not where the file has it.
 /// - One moved into a cell that's out goes out at once and returns with that cell.
 /// - A cell that goes out as it came keeps nothing and returns from its file.
-/// - What doesn't stream, or holds a viewer, stays.
+/// - What doesn't stream, or holds a streaming source, stays.
 ///
 /// A file whose name isn't a cell's counts for nothing.
 #[test]
-fn cells_come_in_near_a_viewer_and_go_out_keeping_what_they_held() {
+fn cells_come_in_near_a_streaming_source_and_go_out_keeping_what_they_held() {
     let logged = crate::testing::logged();
     let dir = Scratch::new("cells-come-and-go");
     let root = project(&dir.0);
-    let (mut cx, viewer) = streaming(&root, "cells");
+    let (mut cx, source) = streaming(&root, "cells");
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0, 1], "within 10 of x 5");
     assert_eq!(found(&cx, id_of(0)), Some((5.0, true)));
@@ -232,7 +239,7 @@ fn cells_come_in_near_a_viewer_and_go_out_keeping_what_they_held() {
             .is_none()
     );
 
-    move_to(&mut cx, viewer, 25.0);
+    move_to(&mut cx, source, 25.0);
     step(&mut cx);
     assert_eq!(
         cells_in(&cx),
@@ -247,7 +254,7 @@ fn cells_come_in_near_a_viewer_and_go_out_keeping_what_they_held() {
     let world = cx.world_mut();
     let unmarked = world.spawn(at(35.0));
     let holder = world.spawn((at(35.0), Streamed));
-    let far = world.spawn((at(-135.0), Viewer { radius: 0.0 }));
+    let far = world.spawn((at(-135.0), StreamingSource { radius: 0.0 }));
     world.set_parent(far, Some(holder)).expect("no cycle");
     step(&mut cx);
     assert_eq!(found(&cx, id_of(3)), None, "gone out at once");
@@ -258,18 +265,21 @@ fn cells_come_in_near_a_viewer_and_go_out_keeping_what_they_held() {
         "it has no file"
     );
 
-    move_to(&mut cx, viewer, 26.0);
+    move_to(&mut cx, source, 26.0);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [1, 2, 3], "cell 0 is 16 away");
     assert_eq!(found(&cx, id_of(0)), None);
 
-    move_to(&mut cx, viewer, 100.0);
+    move_to(&mut cx, source, 100.0);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0; 0]);
     assert_eq!(found(&cx, id_of(1)), None);
     let world = cx.world();
     assert!(world.get::<Transform>(unmarked).is_some(), "doesn't stream");
-    assert!(world.get::<Transform>(holder).is_some(), "holds a viewer");
+    assert!(
+        world.get::<Transform>(holder).is_some(),
+        "holds a streaming source"
+    );
     let kept: Vec<i32> = state(&cx).kept.keys().map(|cell| cell.0.x).collect();
     assert_eq!(
         kept,
@@ -279,7 +289,7 @@ fn cells_come_in_near_a_viewer_and_go_out_keeping_what_they_held() {
     let files: Vec<i32> = state(&cx).files.keys().map(|cell| cell.0.x).collect();
     assert_eq!(files, [1, 3], "so their files don't come again");
 
-    move_to(&mut cx, viewer, 5.0);
+    move_to(&mut cx, source, 5.0);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [-1, 0, 1]);
     assert_eq!(
@@ -333,16 +343,16 @@ fn a_cell_going_out_with_a_despawned_target_keeps_none_and_warns() {
 /// A cell that goes out as it came from its file keeps nothing, and returns from its file.
 ///
 /// Its file is no longer noted as come in. So the world holds only cells in and changed, not those
-/// a viewer crossed. A changed cell keeps what it holds. It keeps it again as it goes out as it
-/// came back, because its file no longer stands for it.
+/// a streaming source crossed. A changed cell keeps what it holds. It keeps it again as it goes out
+/// as it came back, because its file no longer stands for it.
 #[test]
 fn a_cell_going_out_as_it_came_keeps_nothing() {
     let dir = Scratch::new("cells-as-they-came");
     let root = project(&dir.0);
-    let (mut cx, viewer) = streaming(&root, "cells");
+    let (mut cx, source) = streaming(&root, "cells");
     let keys = |cells: &mut dyn Iterator<Item = &Cell>| cells.map(|cell| cell.0.x).collect();
     for x in [5.0, 15.0, 25.0, 35.0, 100.0] {
-        move_to(&mut cx, viewer, x);
+        move_to(&mut cx, source, x);
         step(&mut cx);
     }
     assert_eq!(
@@ -351,25 +361,25 @@ fn a_cell_going_out_as_it_came_keeps_nothing() {
         "crossed, holding nothing"
     );
 
-    move_to(&mut cx, viewer, 5.0);
+    move_to(&mut cx, source, 5.0);
     step(&mut cx);
     let came: Vec<i32> = keys(&mut state(&cx).came_as.keys());
     assert_eq!(came, [0, 1]);
     let zero = cx.world().entity(id_of(0)).expect("in from its file");
     move_to(&mut cx, zero, 6.0);
-    move_to(&mut cx, viewer, 100.0);
+    move_to(&mut cx, source, 100.0);
     step(&mut cx);
     let kept: Vec<i32> = keys(&mut state(&cx).kept.keys());
     assert_eq!(kept, [0]);
     let files: Vec<i32> = keys(&mut state(&cx).files.keys());
     assert_eq!(files, [0], "so its file doesn't come again");
 
-    move_to(&mut cx, viewer, 5.0);
+    move_to(&mut cx, source, 5.0);
     step(&mut cx);
     assert_eq!(found(&cx, id_of(0)), Some((6.0, true)));
     let came: Vec<i32> = keys(&mut state(&cx).came_as.keys());
     assert_eq!(came, [1], "cell 0 came as it kept");
-    move_to(&mut cx, viewer, 100.0);
+    move_to(&mut cx, source, 100.0);
     step(&mut cx);
     let kept: Vec<i32> = keys(&mut state(&cx).kept.keys());
     assert_eq!(kept, [0], "kept again");
@@ -383,7 +393,7 @@ fn a_cell_going_out_as_it_came_keeps_nothing() {
 fn a_cell_whose_file_changed_since_it_came_keeps_what_it_holds() {
     let dir = Scratch::new("cells-file-changed");
     let root = project(&dir.0);
-    let (mut cx, viewer) = streaming(&root, "cells");
+    let (mut cx, source) = streaming(&root, "cells");
     step(&mut cx);
     let path = "cells/0_0_0.ron".to_owned();
     let text = scene(&[(id_of(0).get(), 6.0)]);
@@ -391,11 +401,11 @@ fn a_cell_whose_file_changed_since_it_came_keeps_what_it_holds() {
     cx.apply_edit(edit).expect("kept");
     let came: Vec<i32> = state(&cx).came_as.keys().map(|cell| cell.0.x).collect();
     assert_eq!(came, [1]);
-    move_to(&mut cx, viewer, 100.0);
+    move_to(&mut cx, source, 100.0);
     step(&mut cx);
     let kept: Vec<i32> = state(&cx).kept.keys().map(|cell| cell.0.x).collect();
     assert_eq!(kept, [0]);
-    move_to(&mut cx, viewer, 5.0);
+    move_to(&mut cx, source, 5.0);
     step(&mut cx);
     assert_eq!(
         found(&cx, id_of(0)),
@@ -429,17 +439,18 @@ fn made_id(x: i32) -> EntityId {
     EntityId::new((0x100 + x) as u64).expect("an ID")
 }
 
-/// Made cells come in around a viewer like file cells, from the game's making.
+/// Made cells come in around a streaming source like file cells, from the game's making.
 ///
 /// - A file replaces the making for its cell.
 /// - None comes in outside what's made.
 /// - The run keeps none of their texts.
-/// - Each goes out as it came, keeping nothing, so a viewer crossing them leaves nothing behind.
+/// - Each goes out as it came, keeping nothing, so a streaming source crossing them leaves nothing
+///   behind.
 #[test]
 fn the_cells_a_game_makes_come_in_as_those_of_files_do() {
     let dir = Scratch::new("cells-made");
     let root = project(&dir.0);
-    let (mut cx, viewer) = streaming(&root, "cells");
+    let (mut cx, source) = streaming(&root, "cells");
     make(&mut cx);
     // Steps like a run's ticks, taking what preparing finished.
     let step = |cx: &mut Context| {
@@ -453,11 +464,11 @@ fn the_cells_a_game_makes_come_in_as_those_of_files_do() {
     assert_eq!(found(&cx, id_of(0)), Some((5.0, true)), "its file's");
     assert_eq!(found(&cx, made_id(0)), None, "its file stands for it");
 
-    move_to(&mut cx, viewer, 45.0);
+    move_to(&mut cx, source, 45.0);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [3, 4, 5]);
     assert_eq!(found(&cx, made_id(5)), Some((55.0, true)));
-    move_to(&mut cx, viewer, 80.0);
+    move_to(&mut cx, source, 80.0);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0; 0], "cells 7 and 8 aren't made");
     assert_eq!(
@@ -471,30 +482,30 @@ fn the_cells_a_game_makes_come_in_as_those_of_files_do() {
     assert!(!cx.scenes.cached.iter().any(made), "made again, not kept");
 
     // A changed one keeps what it holds, like a file's cell.
-    move_to(&mut cx, viewer, 55.0);
+    move_to(&mut cx, source, 55.0);
     step(&mut cx);
     let five = cx.world().entity(made_id(5)).expect("in");
     move_to(&mut cx, five, 56.0);
-    move_to(&mut cx, viewer, 100.0);
+    move_to(&mut cx, source, 100.0);
     step(&mut cx);
     let kept: Vec<i32> = state(&cx).kept.keys().map(|cell| cell.0.x).collect();
     assert_eq!(kept, [5]);
-    move_to(&mut cx, viewer, 55.0);
+    move_to(&mut cx, source, 55.0);
     step(&mut cx);
     assert_eq!(found(&cx, made_id(5)), Some((56.0, true)), "as it was left");
 }
 
-/// Cells within a viewer's radius plus a cell are prepared ahead as a tick ends, and come in from
-/// that.
+/// Cells within a streaming source's radius plus a cell are prepared ahead as a tick ends, and come
+/// in from that.
 ///
 /// A tick whose cells coming in aren't prepared waits, runs once they are, and logs how long it
-/// waited. What's prepared of cells no viewer is near any more is dropped.
+/// waited. What's prepared of cells no streaming source is near any more is dropped.
 #[test]
 fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     let logged = crate::testing::logged();
     let dir = Scratch::new("cells-prepared");
     let root = project(&dir.0);
-    let (mut cx, viewer) = streaming(&root, "cells");
+    let (mut cx, source) = streaming(&root, "cells");
     cx.stream_cells();
     assert_eq!(coming(&cx), [0, 1]);
     assert_eq!(prepared(&cx), [0; 0], "on their way");
@@ -520,7 +531,7 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     };
     let digest = prepared.file.expect("its file's");
     prepared.entering.file = Some((digest, parsed));
-    move_to(&mut cx, viewer, 15.0);
+    move_to(&mut cx, source, 15.0);
     cx.stream_cells();
     cx.prepare_cells();
     cx.enter_coming();
@@ -538,7 +549,7 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     let digest = prepared.file.expect("its file's") ^ 1;
     prepared.file = Some(digest);
     prepared.entering.file = Some((digest, parsed));
-    move_to(&mut cx, viewer, 25.0);
+    move_to(&mut cx, source, 25.0);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0, 1, 2, 3]);
     assert_eq!(
@@ -547,7 +558,7 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
         "as its file has it"
     );
     // Cells 0 to 2 go out, and cell 2, 20 away, is prepared ahead again from the tick after.
-    move_to(&mut cx, viewer, 50.0);
+    move_to(&mut cx, source, 50.0);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [3]);
     assert!(
@@ -556,7 +567,7 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     );
     step(&mut cx);
     assert!(cx.cells.preparing.cells.contains_key(&two));
-    move_to(&mut cx, viewer, 100.0);
+    move_to(&mut cx, source, 100.0);
     step(&mut cx);
     assert!(cx.cells.preparing.cells.is_empty(), "none near");
     let codes: Vec<String> = logged.codes.try_iter().collect();
@@ -657,13 +668,14 @@ fn a_server_s_client_brings_no_cells_in() {
 }
 
 /// A cell whose file gives an ID that's alive is refused, warning once, and stays out without
-/// retrying while a viewer stays near. Once every viewer has gone, it retries as one returns.
+/// retrying while a streaming source stays near. Once every streaming source has gone, it retries
+/// as one returns.
 #[test]
-fn a_cell_refused_stays_out_until_its_viewers_go() {
+fn a_cell_refused_stays_out_until_its_streaming_sources_go() {
     let logged = crate::testing::logged();
     let dir = Scratch::new("cells-refused");
     let root = project(&dir.0);
-    let (mut cx, viewer) = streaming(&root, "cells");
+    let (mut cx, source) = streaming(&root, "cells");
     let taken = cx
         .world_mut()
         .load_scene(&scene(&[(id_of(0).get(), 500.0)]));
@@ -673,15 +685,19 @@ fn a_cell_refused_stays_out_until_its_viewers_go() {
     assert_eq!(state(&cx).refused, BTreeSet::from([Cell(IVec3::ZERO)]));
     cx.world_mut().despawn(taken).expect("alive");
     step(&mut cx);
-    assert_eq!(cells_in(&cx), [1], "not again while the viewer is near");
+    assert_eq!(
+        cells_in(&cx),
+        [1],
+        "not again while the streaming source is near"
+    );
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let refused = codes.iter().filter(|code| *code == "cells.refused");
     assert_eq!(refused.count(), 1, "{codes:?}");
 
-    move_to(&mut cx, viewer, 100.0);
+    move_to(&mut cx, source, 100.0);
     step(&mut cx);
     assert!(state(&cx).refused.is_empty(), "forgotten");
-    move_to(&mut cx, viewer, 5.0);
+    move_to(&mut cx, source, 5.0);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0, 1]);
     assert_eq!(found(&cx, id_of(0)), Some((5.0, true)));
@@ -697,11 +713,11 @@ fn a_scene_change_empties_the_cells_and_what_cells_keep_is_hashed() {
     fs::create_dir_all(root.join("scenes")).expect("a directory");
     fs::write(root.join("scenes/plain.ron"), scene(&[(1, 0.0)])).expect("a scene");
     let kept = |x: f32| {
-        let (mut cx, viewer) = streaming(&root, "cells");
+        let (mut cx, source) = streaming(&root, "cells");
         step(&mut cx);
         let zero = cx.world().entity(id_of(0)).expect("in");
         move_to(&mut cx, zero, x);
-        move_to(&mut cx, viewer, 100.0);
+        move_to(&mut cx, source, 100.0);
         step(&mut cx);
         cx
     };
@@ -748,13 +764,13 @@ fn a_scene_change_empties_the_cells_and_what_cells_keep_is_hashed() {
 fn a_world_s_text_holds_what_its_cells_keep() {
     let dir = Scratch::new("cells-saved");
     let root = project(&dir.0);
-    let (mut cx, viewer) = streaming(&root, "cells");
+    let (mut cx, source) = streaming(&root, "cells");
     step(&mut cx);
     let zero = cx.world().entity(id_of(0)).expect("in");
     move_to(&mut cx, zero, 6.0);
-    move_to(&mut cx, viewer, 25.0);
+    move_to(&mut cx, source, 25.0);
     step(&mut cx);
-    move_to(&mut cx, viewer, 26.0);
+    move_to(&mut cx, source, 26.0);
     step(&mut cx);
     assert_eq!(state(&cx).kept.len(), 1);
     assert_eq!(state(&cx).came_as.len(), 3, "cells 1 to 3, in as they came");
@@ -790,11 +806,11 @@ struct Aim(Entity);
 fn a_client_s_view_loads_as_it_hashes() {
     let dir = Scratch::new("cells-seen");
     let root = project(&dir.0);
-    let (mut cx, viewer) = streaming(&root, "cells");
+    let (mut cx, source) = streaming(&root, "cells");
     let world = cx.world_mut();
-    world.insert(viewer, Owner { player: 0 }).expect("alive");
-    // A viewer no player owns, so no client's, keeping cells 2 and 3 in.
-    world.spawn((at(35.0), Viewer { radius: 10.0 }));
+    world.insert(source, Owner { player: 0 }).expect("alive");
+    // A streaming source no player owns, so no client's, keeping cells 2 and 3 in.
+    world.spawn((at(35.0), StreamingSource { radius: 10.0 }));
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0, 1, 2, 3]);
     let world = cx.world_mut();
@@ -851,17 +867,17 @@ fn a_client_s_view_loads_as_it_hashes() {
     assert_eq!(world.hash_seen(Some(&seen)), world.hash());
 }
 
-/// A server's client sees the cells in within its own viewers' radius.
+/// A server's client sees the cells in within its own streaming sources' radius.
 ///
-/// - A viewer is its own if it or an ancestor is its player's, per `Owner`.
+/// - A streaming source is its own if it or an ancestor is its player's, per `Owner`.
 /// - It keeps a cell it saw out to the radius plus half a cell, like the cells' step.
-/// - It sees none through a viewer no player owns, or without a viewer.
-/// - No view hides a streamed root holding the client's own viewer.
+/// - It sees none through a streaming source no player owns, or without a streaming source.
+/// - No view hides a streamed root holding the client's own streaming source.
 #[test]
-fn a_client_sees_the_cells_near_its_own_viewers() {
+fn a_client_sees_the_cells_near_its_own_streaming_sources() {
     let dir = Scratch::new("cells-seen-by");
     let root = project(&dir.0);
-    // A viewer no player owns, at x 5, keeping cells 0 and 1 in.
+    // A streaming source no player owns, at x 5, keeping cells 0 and 1 in.
     let (mut cx, _) = streaming(&root, "cells");
     step(&mut cx);
     // What `player` sees, given `had`, and the cells in whose roots it hides.
@@ -879,18 +895,22 @@ fn a_client_sees_the_cells_near_its_own_viewers() {
     assert_eq!(
         seen(&cx, 0, &[]),
         (vec![], vec![0, 1]),
-        "no player's viewer"
+        "no player's streaming source"
     );
 
     let world = cx.world_mut();
     let body = world.spawn((at(24.0), Owner { player: 0 }));
-    let eye = world.spawn((Transform::IDENTITY, Viewer { radius: 10.0 }));
+    let eye = world.spawn((Transform::IDENTITY, StreamingSource { radius: 10.0 }));
     world.set_parent(eye, Some(body)).expect("no cycle");
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0, 1, 2, 3]);
     assert_eq!(seen(&cx, 0, &[]), (vec![1, 2, 3], vec![0]));
     assert_eq!(seen(&cx, 0, &[0]), (vec![0, 1, 2, 3], vec![]), "kept");
-    assert_eq!(seen(&cx, 1, &[0]), (vec![], vec![0, 1, 2, 3]), "no viewer");
+    assert_eq!(
+        seen(&cx, 1, &[0]),
+        (vec![], vec![0, 1, 2, 3]),
+        "no streaming source"
+    );
     move_to(&mut cx, body, 26.0);
     assert_eq!(
         seen(&cx, 0, &[0]),
@@ -907,7 +927,7 @@ fn a_client_sees_the_cells_near_its_own_viewers() {
     assert_ne!(
         view.hidden.get(body.slot()),
         Some(&true),
-        "its own viewer's root"
+        "its own streaming source's root"
     );
 }
 
@@ -918,7 +938,7 @@ fn a_client_sees_the_cells_near_its_own_viewers() {
 fn past_the_most_cells_the_nearest_come_in() {
     let mut cx = Context::seeded(1);
     let world = cx.world_mut();
-    world.spawn((at(2500.5), Viewer { radius: 5000.0 }));
+    world.spawn((at(2500.5), StreamingSource { radius: 5000.0 }));
     let listed: Vec<Cell> = (0..5000).map(|x| Cell(IVec3::new(x, 0, 0))).collect();
     let mut plan = Plan::default();
     cx.world().plan_cells(1.0, &listed, None, None, &mut plan);
@@ -1116,10 +1136,10 @@ fn a_made_world_needs_no_folder() {
 fn a_run_of_made_cells_replays_naming_no_made_cell() {
     const WALK: [Option<Walk>; 6] = [
         None,
-        Some(Walk::Viewer(25.0)),
-        Some(Walk::Viewer(100.0)),
+        Some(Walk::StreamingSource(25.0)),
+        Some(Walk::StreamingSource(100.0)),
         None,
-        Some(Walk::Viewer(5.0)),
+        Some(Walk::StreamingSource(5.0)),
         None,
     ];
     use crate::App;
@@ -1180,21 +1200,21 @@ fn a_run_of_made_cells_replays_naming_no_made_cell() {
     );
 }
 
-/// Puts the look's viewpoint (the editor's camera) at x `x`.
+/// Puts the viewport's viewpoint (the editor's camera) at x `x`.
 #[cfg(feature = "dev")]
 pub(crate) fn look_at(cx: &mut Context, x: f32) {
-    cx.dev.look.viewpoint = Some(gg_renderer::Viewpoint {
+    cx.dev.viewport.viewpoint = Some(gg_renderer::Viewpoint {
         position: DVec3::new(f64::from(x), 0.0, 0.0),
         ..Default::default()
     });
 }
 
-/// While the run is stopped and a world edited, cells come in around the look's viewpoint as
+/// While the run is stopped and a world edited, cells come in around the viewport's viewpoint as
 /// they're prepared.
 ///
-/// They come in 512 across, unless a viewer's radius is larger. As the viewpoint leaves, an edited
-/// cell stays in. Cells as their files have them go, keeping nothing, and return from their files.
-/// A root moved into a cell out brings the cell's file in with it.
+/// They come in 512 across, unless a streaming source's radius is larger. As the viewpoint leaves,
+/// an edited cell stays in. Cells as their files have them go, keeping nothing, and return from
+/// their files. A root moved into a cell out brings the cell's file in with it.
 #[cfg(feature = "dev")]
 #[test]
 fn stopped_cells_come_and_go_around_the_look_s_viewpoint() {
@@ -1211,7 +1231,7 @@ fn stopped_cells_come_and_go_around_the_look_s_viewpoint() {
         cx.stream_stopped();
     };
     frames(&mut cx);
-    assert!(cells_in(&cx).is_empty(), "no viewer");
+    assert!(cells_in(&cx).is_empty(), "no streaming source");
     // Cell 0 is 507 away, cell 1 517.
     look_at(&mut cx, -507.0);
     frames(&mut cx);

@@ -2,9 +2,9 @@ use std::fs;
 use std::time::SystemTime;
 
 use gg_api::asset::{AssetKind, Meta};
-use gg_api::probe::Probe;
+use gg_api::pixel::Pixel;
 use gg_api::view::Writer;
-use gg_api::{By, Failure, Look, Looked, Outline, Scene, SceneAction, Status};
+use gg_api::{By, Failure, Outline, Scene, SceneAction, Status, ViewportSettings, ViewportState};
 use gg_engine::Key;
 use gg_engine::grid::Plane;
 use gg_engine::math::{DVec2, Quat};
@@ -19,10 +19,10 @@ use crate::assets::tests::{Scratch, find, texts};
 use crate::camera::{Move, Tool};
 use crate::file::Choice;
 use crate::handles::Reading;
-use crate::look::Parts;
 use crate::overlay::Mode;
 use crate::tests::{SCALE, VIEW, reading};
 use crate::view::{OUTLINE, OUTLINE_WIDTH};
+use crate::viewport::Parts;
 use gg_engine::api::api_viewpoint;
 
 /// The game runs embedded and starts stopped either way; `--release-game` adds `--release` before
@@ -43,8 +43,8 @@ struct Ends {
     answer: Sender<(String, Result<Value, Failure>)>,
     picks: Receiver<(u64, [f64; 2], Option<EntityId>)>,
     found: Sender<(u64, Result<gg_api::Picked, Failure>)>,
-    probes: Receiver<(u64, [f64; 2])>,
-    read: Sender<(u64, Result<Probe, Failure>)>,
+    pixel_asks: Receiver<(u64, [f64; 2])>,
+    read: Sender<(u64, Result<Pixel, Failure>)>,
 }
 
 /// A layer with a game serving, and the game's ends.
@@ -57,16 +57,16 @@ fn serving() -> (Game, Ends) {
     let (_, logged) = mpsc::channel();
     let (picks, picking) = mpsc::channel();
     let (found, picked) = mpsc::channel();
-    let (probes, probing) = mpsc::channel();
-    let (read, probed) = mpsc::channel();
+    let (pixel_asks, pixel_reading) = mpsc::channel();
+    let (read, pixels_read) = mpsc::channel();
     game.talker = Some(Talker {
         asks,
         answers,
         logged,
         picks,
         picked,
-        probes,
-        probed,
+        pixel_asks,
+        pixels_read,
     });
     game.run_state = RunState::Running;
     (game.stopped, game.told, game.served) = (false, true, true);
@@ -75,7 +75,7 @@ fn serving() -> (Game, Ends) {
         answer,
         picks: picking,
         found,
-        probes: probing,
+        pixel_asks: pixel_reading,
         read,
     };
     (game, ends)
@@ -145,10 +145,13 @@ fn methods(ends: &Ends) -> Vec<String> {
     ends.asked.try_iter().map(|(method, _)| method).collect()
 }
 
-fn looks(ends: &Ends) -> Vec<Look> {
-    let asked = ends.asked.try_iter().filter(|(method, _)| method == "look");
-    let looks = asked.map(|(_, look)| serde_json::from_value(look).expect("a look"));
-    looks.collect()
+fn viewports(ends: &Ends) -> Vec<ViewportSettings> {
+    let asked = ends
+        .asked
+        .try_iter()
+        .filter(|(method, _)| method == "viewport");
+    let sent = asked.map(|(_, sent)| serde_json::from_value(sent).expect("viewport settings"));
+    sent.collect()
 }
 
 /// In Play, all the view gets goes to the game, at any tool.
@@ -379,14 +382,14 @@ fn the_controls_pause_resume_and_step_the_game() {
 
 /// Render has the view show paths traced in place of what the list showed, and its light again.
 ///
-/// It asks the game for nothing except the look.
+/// It asks the game for nothing except the viewport.
 #[test]
 fn render_traces_the_view_and_lights_it_again() {
     let (mut game, ends) = serving();
-    game.view.toolbar.show = Some(gg_api::Shown::Normal);
-    for (traced, shown) in [(true, Some(gg_api::Shown::PathTraced)), (false, None)] {
+    game.view.toolbar.view_mode = Some(gg_api::ViewMode::Normal);
+    for (traced, shown) in [(true, Some(gg_api::ViewMode::PathTraced)), (false, None)] {
         assert!(!game.click(overlay::Clicked::Render(traced)), "no keys");
-        assert_eq!(game.wanted(1.0).show, shown);
+        assert_eq!(game.wanted(1.0).view_mode, shown);
     }
     assert_eq!(methods(&ends), [] as [&str; 0]);
 }
@@ -396,8 +399,8 @@ fn render_traces_the_view_and_lights_it_again() {
 /// - Playing: Play or Simulate lights as the camera switch says. In Play, the view's input goes
 ///   to the game.
 /// - Stopped: the view turns to the editor's camera. Unsent input is dropped, and the game lets go
-///   of what's held. The next look sets the editor's viewpoint and the grid, though the user
-///   didn't turn the view.
+///   of what's held. The next `viewport` request sets the editor's viewpoint and the grid, though
+///   the user didn't turn the view.
 /// - A game answering stopped as it starts leaves the view as it was.
 #[test]
 fn another_clients_play_and_stop_reach_the_view() {
@@ -450,13 +453,13 @@ fn another_clients_play_and_stop_reach_the_view() {
     let events: Vec<InputEvent> =
         serde_json::from_value(asked("input")["events"].clone()).expect("events");
     assert_eq!(events, [InputEvent::Focused(false)], "the W not sent going");
-    let look: Look = serde_json::from_value(asked("look")).expect("a look");
-    let expected = Look {
+    let settings: ViewportSettings = serde_json::from_value(asked("viewport")).expect("settings");
+    let expected = ViewportSettings {
         viewpoint: Some(Some(api_viewpoint(&game.view.camera.viewpoint()))),
         grid: Some(Some(gg_api::Plane::Xy)),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
-    assert_eq!(look, expected);
+    assert_eq!(settings, expected);
 }
 
 /// A stop the game answers drops the unsent input meant for the game.
@@ -915,8 +918,8 @@ fn nothing_goes_while_the_inspector_has_edits_waiting() {
 ///
 /// - It holds for one that stopped a copy playing, though the stop turns the view to the editor's
 ///   camera like another client's `stop` does.
-/// - It holds for one from the editor's camera, where a Stop leaves the view. The next look gives
-///   the viewpoint and the grid back to the game.
+/// - It holds for one from the editor's camera, where a Stop leaves the view. The next `viewport`
+///   request gives the viewpoint and the grid back to the game.
 /// - It doesn't hold for one refused, nor for one answered before a Simulate clicked since.
 ///
 /// The title bar names the open scene's file once a game has served. It says Untitled after a New,
@@ -954,23 +957,23 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
     assert_eq!(game.mode(), Mode::Edit);
     assert!(game.view.toolbar.world_camera, "the game's camera");
     assert_eq!(game.scene_label().as_deref(), Some("Untitled"));
-    // Through the editor's camera, whose switch the test sets. The game's look holds the
+    // Through the editor's camera, whose switch the test sets. The game's viewport holds the
     // editor's viewpoint and the grid.
     game.view.toolbar.world_camera = false;
     game.update(&mut cx, Duration::ZERO);
-    let sent = looks(&ends);
+    let sent = viewports(&ends);
     let [sent] = &sent[..] else {
-        panic!("a look: {sent:?}");
+        panic!("a viewport request: {sent:?}");
     };
     let (Some(viewpoint), Some(grid)) = (sent.viewpoint.flatten(), sent.grid.flatten()) else {
         panic!("the editor's viewpoint and grid: {sent:?}");
     };
-    let held = Looked {
+    let held = ViewportState {
         viewpoint: Some(viewpoint),
         outline: None,
         grid: Some(grid),
         colliders: None,
-        show: None,
+        view_mode: None,
         skip: None,
         max_fps: None,
         render_scale: None,
@@ -979,7 +982,7 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
             outline: None,
             grid: Some(CLIENT.to_owned()),
             colliders: None,
-            show: None,
+            view_mode: None,
             skip: None,
             max_fps: None,
             render_scale: None,
@@ -989,7 +992,7 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
         seen: None,
     };
     ends.answer
-        .send(("look".to_owned(), Ok(json!(held))))
+        .send(("viewport".to_owned(), Ok(json!(held))))
         .expect("sent");
     let level = PathBuf::from("scenes/level2.ron");
     let opened = || {
@@ -1022,18 +1025,18 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
         .send(("stop".to_owned(), status(true, false)))
         .expect("sent");
     game.update(&mut cx, Duration::ZERO);
-    let _ = looks(&ends);
+    let _ = viewports(&ends);
     game.open(level);
     game.update(&mut cx, Duration::ZERO);
     ends.answer.send(opened()).expect("sent");
     game.update(&mut cx, Duration::ZERO);
     assert!(game.view.toolbar.world_camera, "the game's camera");
-    let back = Look {
+    let back = ViewportSettings {
         viewpoint: Some(None),
         grid: Some(None),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
-    assert_eq!(looks(&ends), [back]);
+    assert_eq!(viewports(&ends), [back]);
 }
 
 /// The game's camera only frames the scene. The view sees through it at start and after a New or
@@ -1061,15 +1064,15 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
             far: 40.0,
         },
     };
-    let mut frame = |viewpoint, look| {
-        let published = writer.publish([4, 4], 0, SystemTime::now(), viewpoint, look, |_| {});
+    let mut frame = |viewpoint, revision| {
+        let published = writer.publish([4, 4], 0, SystemTime::now(), viewpoint, revision, |_| {});
         published.expect("published");
     };
     // The game answers a look at `revision`, with the viewpoint and grid the editor set, or else
     // the game's own.
     let answer = |parts: Parts, revision| {
         let mine = |set: bool| set.then(|| CLIENT.to_owned());
-        let looked = Looked {
+        let state = ViewportState {
             by: By {
                 viewpoint: mine(parts.viewpoint.is_some()),
                 grid: mine(parts.grid.is_some()),
@@ -1079,7 +1082,7 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
             outline: None,
             grid: parts.grid,
             colliders: None,
-            show: None,
+            view_mode: None,
             skip: None,
             max_fps: None,
             render_scale: None,
@@ -1087,7 +1090,7 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
             run: 1,
             seen: None,
         };
-        let answer = ("look".to_owned(), Ok(json!(looked)));
+        let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
     };
     let mut cx = Context::seeded(1);
@@ -1104,12 +1107,12 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
         grid: Some(gg_api::Plane::Xy),
         ..Parts::default()
     };
-    let sent = Look {
+    let sent = ViewportSettings {
         viewpoint: Some(mine.viewpoint),
         grid: Some(mine.grid),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
-    assert_eq!(looks(&ends), [sent]);
+    assert_eq!(viewports(&ends), [sent]);
     answer(mine.clone(), 1);
     update(&mut game);
     // An Open, done as a frame comes that was drawn from the editor's viewpoint.
@@ -1125,7 +1128,7 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
         game.view.toolbar.world_camera,
         "until the game gives it back"
     );
-    let _ = looks(&ends);
+    let _ = viewports(&ends);
     answer(Parts::default(), 2);
     frame(orthographic([-3.0, 1.0, 4.0]), 2);
     update(&mut game);
@@ -1133,7 +1136,7 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
     let seen = game.view.camera.viewpoint();
     assert_eq!(seen.position.truncate(), DVec2::new(-3.0, 1.0), "as it saw");
     update(&mut game);
-    assert_eq!(looks(&ends).len(), 1, "its viewpoint and the grid");
+    assert_eq!(viewports(&ends).len(), 1, "its viewpoint and the grid");
     answer(mine, 3);
     update(&mut game);
     // The toolbar's switch, for which a test sets the field.
@@ -1266,7 +1269,7 @@ fn another_project_opens_as_a_close_goes() {
     assert_eq!(game.event(&mut cx, &close), ControlFlow::Continue(()));
 }
 
-/// A look's part goes to the game only as the user changes it.
+/// A viewport's part goes to the game only as the user changes it.
 ///
 /// - It doesn't go as the editor's camera adopts the frames' viewpoints through the game's camera,
 ///   after the toolbar's switch turned the view there.
@@ -1298,21 +1301,22 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
             far: 40.0,
         },
     };
-    let mut frame = |viewpoint, look| {
-        let published = writer.publish([4, 4], 0, SystemTime::now(), viewpoint, look, |_| {});
+    let mut frame = |viewpoint, revision| {
+        let published = writer.publish([4, 4], 0, SystemTime::now(), viewpoint, revision, |_| {});
         published.expect("published");
     };
     let mut cx = Context::seeded(1);
     let mut update = |game: &mut Game| game.update(&mut cx, Duration::ZERO);
-    // The game answers a look with `parts`, each set by the client `by` names, at `revision`.
+    // The game answers a `viewport` request with `parts`, each set by the client `by` names, at
+    // `revision`.
     let answer = |parts: Parts, by: [Option<&str>; 3], revision| {
         let [viewpoint, outline, grid] = by.map(|by| by.map(str::to_owned));
-        let looked = Looked {
+        let state = ViewportState {
             viewpoint: parts.viewpoint,
             outline: parts.outline,
             grid: parts.grid,
             colliders: None,
-            show: None,
+            view_mode: None,
             skip: None,
             max_fps: None,
             render_scale: None,
@@ -1321,7 +1325,7 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
                 outline,
                 grid,
                 colliders: None,
-                show: None,
+                view_mode: None,
                 skip: None,
                 max_fps: None,
                 render_scale: None,
@@ -1330,14 +1334,14 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
             run: 1,
             seen: None,
         };
-        let answer = ("look".to_owned(), Ok(json!(looked)));
+        let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
     };
     for _ in 0..2 {
         frame(orthographic([1.0, 2.0, 5.0]), 0);
         update(&mut game);
     }
-    assert_eq!(looks(&ends), [], "the frames' viewpoints");
+    assert_eq!(viewports(&ends), [], "the frames' viewpoints");
     let wheel = Event::Scroll(Scroll::Lines { x: 0.0, y: 1.0 });
     let _ = game.route(&wheel, &reading([300.0, 200.0]), Some(VIEW));
     update(&mut game);
@@ -1352,14 +1356,14 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
         grid: Some(gg_api::Plane::Xy),
         ..Parts::default()
     };
-    let sent = Look {
+    let sent = ViewportSettings {
         viewpoint: Some(mine.viewpoint),
         grid: Some(mine.grid),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
-    assert_eq!(looks(&ends), [sent]);
+    assert_eq!(viewports(&ends), [sent]);
     // An agent sets the viewpoint and an outline, and a frame draws with them. The editor reads
-    // the look and takes them.
+    // the viewport and takes them.
     answer(mine.clone(), [Some(CLIENT), None, Some(CLIENT)], 1);
     let agents = orthographic([-3.0, 1.0, 4.0]);
     frame(agents, 2);
@@ -1367,7 +1371,7 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
     for _ in 0..2 {
         update(&mut game);
     }
-    assert_eq!(looks(&ends), [Look::default()], "a read");
+    assert_eq!(viewports(&ends), [ViewportSettings::default()], "a read");
     let x: EntityId = "0123456789abcdef".parse().expect("an ID");
     let outline = Outline {
         ids: vec![x.to_string()],
@@ -1385,16 +1389,16 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
     }
     let seen = game.view.camera.viewpoint();
     assert_eq!(seen.position.truncate(), DVec2::new(-3.0, 1.0), "taken");
-    assert_eq!(looks(&ends), [], "taken, and settled");
+    assert_eq!(viewports(&ends), [], "taken, and settled");
     // Back to the game's camera with the toolbar's switch, whose field the test sets.
     game.view.toolbar.world_camera = true;
     update(&mut game);
-    let back = Look {
+    let back = ViewportSettings {
         viewpoint: Some(None),
         grid: Some(None),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
-    assert_eq!(looks(&ends), [back]);
+    assert_eq!(viewports(&ends), [back]);
     let outlined = Parts {
         outline: Some(outline.clone()),
         ..Parts::default()
@@ -1413,9 +1417,9 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
     };
     game.wants = was.clone();
     for (picks, sends) in [(vec![x], false), (vec![], false), (vec![users], true)] {
-        game.take_look(Look {
+        game.take_viewport(ViewportSettings {
             outline: Some(Some(outline.clone())),
-            ..Look::default()
+            ..ViewportSettings::default()
         });
         game.changes(Wants {
             picks: picks.clone(),
@@ -1429,11 +1433,11 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
             }),
             ..Parts::default()
         };
-        let sent = sends.then(|| Look {
+        let sent = sends.then(|| ViewportSettings {
             outline: Some(wanted.outline.clone()),
-            ..Look::default()
+            ..ViewportSettings::default()
         });
-        assert_eq!(game.looking.ask(&wanted), sent, "{picks:?}");
+        assert_eq!(game.viewport_sync.ask(&wanted), sent, "{picks:?}");
     }
 }
 
@@ -1460,7 +1464,7 @@ fn the_switch_to_the_editors_camera_sends_its_viewpoint() {
     published.expect("published");
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [], "the frame's viewpoint");
+    assert_eq!(viewports(&ends), [], "the frame's viewpoint");
     // The switch, whose field the test sets because it can't run `ui`.
     game.view.toolbar.world_camera = false;
     game.update(&mut cx, Duration::ZERO);
@@ -1470,12 +1474,12 @@ fn the_switch_to_the_editors_camera_sends_its_viewpoint() {
         DVec2::new(1.0, 2.0),
         "the frame's"
     );
-    let sent = Look {
+    let sent = ViewportSettings {
         viewpoint: Some(Some(api_viewpoint(&seen))),
         grid: Some(Some(gg_api::Plane::Xy)),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
-    assert_eq!(looks(&ends), [sent]);
+    assert_eq!(viewports(&ends), [sent]);
 }
 
 /// Another client's viewpoint turns the view to the editor's camera and sends the toolbar's grid,
@@ -1488,7 +1492,7 @@ fn the_grid_follows_a_turn_another_clients_viewpoint_makes() {
     let (mut game, ends) = serving();
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [], "all the game's own");
+    assert_eq!(viewports(&ends), [], "all the game's own");
     let agents = gg_api::Viewpoint {
         position: [-3.0, 1.0, 4.0],
         rotation: [0.0, 0.0, 0.0, 1.0],
@@ -1498,16 +1502,17 @@ fn the_grid_follows_a_turn_another_clients_viewpoint_makes() {
             far: 40.0,
         },
     };
-    // The game answers a look of `viewpoint` and `grid` at `revision`, each set by the client
-    // `by` names. Returns the looks the editor asks for in the update that takes the answer.
+    // The game answers a `viewport` request of `viewpoint` and `grid` at `revision`, each set by
+    // the client `by` names. Returns the `viewport` requests the editor asks for in the update that
+    // takes the answer.
     let mut answer = |viewpoint, grid, by: [Option<&str>; 2], revision| {
         let [viewpoint_by, grid_by] = by.map(|by| by.map(str::to_owned));
-        let looked = Looked {
+        let state = ViewportState {
             viewpoint,
             outline: None,
             grid,
             colliders: None,
-            show: None,
+            view_mode: None,
             skip: None,
             max_fps: None,
             render_scale: None,
@@ -1516,7 +1521,7 @@ fn the_grid_follows_a_turn_another_clients_viewpoint_makes() {
                 outline: None,
                 grid: grid_by,
                 colliders: None,
-                show: None,
+                view_mode: None,
                 skip: None,
                 max_fps: None,
                 render_scale: None,
@@ -1525,14 +1530,14 @@ fn the_grid_follows_a_turn_another_clients_viewpoint_makes() {
             run: 1,
             seen: None,
         };
-        let answer = ("look".to_owned(), Ok(json!(looked)));
+        let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
         game.update(&mut cx, Duration::ZERO);
-        looks(&ends)
+        viewports(&ends)
     };
-    let grid = |grid| Look {
+    let grid = |grid| ViewportSettings {
         grid: Some(grid),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
     let (xy, xz) = (gg_api::Plane::Xy, gg_api::Plane::Xz);
     let agent = Some("agent");
@@ -1560,16 +1565,16 @@ fn the_passes_left_out_go_to_the_game_and_are_taken_from_other_clients() {
     let (mut game, ends) = serving();
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [], "all the game's own");
+    assert_eq!(viewports(&ends), [], "all the game's own");
     // The game answers a look at `revision` whose passes left out are `skip`, set by `by`.
-    // Returns the looks the editor asks for in the update that takes the answer.
+    // Returns the `viewport` requests the editor asks for in the update that takes the answer.
     let answer = |game: &mut Game, cx: &mut Context, skip, by: Option<&str>, revision| {
-        let looked = Looked {
+        let state = ViewportState {
             viewpoint: None,
             outline: None,
             grid: None,
             colliders: None,
-            show: None,
+            view_mode: None,
             skip,
             max_fps: None,
             render_scale: None,
@@ -1581,19 +1586,19 @@ fn the_passes_left_out_go_to_the_game_and_are_taken_from_other_clients() {
             run: 1,
             seen: None,
         };
-        let answer = ("look".to_owned(), Ok(json!(looked)));
+        let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
         game.update(cx, Duration::ZERO);
-        looks(&ends)
+        viewports(&ends)
     };
-    let skips = |skip| Look {
+    let skips = |skip| ViewportSettings {
         skip: Some(skip),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
     // The list's ticks, whose field the test sets because it can't run `ui`.
     game.view.toolbar.skip = vec![Pass::Reflections];
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [skips(Some(vec![Pass::Reflections]))]);
+    assert_eq!(viewports(&ends), [skips(Some(vec![Pass::Reflections]))]);
     let mine = Some(vec![Pass::Reflections]);
     assert_eq!(answer(&mut game, &mut cx, mine, Some(CLIENT), 1), []);
     let theirs = vec![Pass::Shadows, Pass::Fog];
@@ -1608,12 +1613,12 @@ fn the_passes_left_out_go_to_the_game_and_are_taken_from_other_clients() {
     assert_eq!(game.view.toolbar.skip, [], "all drawn again");
     game.view.toolbar.skip = vec![Pass::Lens];
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [skips(Some(vec![Pass::Lens]))]);
+    assert_eq!(viewports(&ends), [skips(Some(vec![Pass::Lens]))]);
     let mine = Some(vec![Pass::Lens]);
     assert_eq!(answer(&mut game, &mut cx, mine, Some(CLIENT), 4), []);
     game.view.toolbar.skip.clear();
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [skips(None)], "the user's null");
+    assert_eq!(viewports(&ends), [skips(None)], "the user's null");
 }
 
 /// The settings' frame rate limit caps the game.
@@ -1625,16 +1630,16 @@ fn the_settings_frame_rate_limit_caps_the_game() {
     let (mut game, ends) = serving();
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [], "all the game's own");
+    assert_eq!(viewports(&ends), [], "all the game's own");
     // The game answers a look at `revision` capped at `max_fps`, set by `by`. Returns the looks
     // the editor asks for in the update that takes the answer.
     let answer = |game: &mut Game, cx: &mut Context, max_fps, by: Option<&str>, revision| {
-        let looked = Looked {
+        let state = ViewportState {
             viewpoint: None,
             outline: None,
             grid: None,
             colliders: None,
-            show: None,
+            view_mode: None,
             skip: None,
             max_fps,
             render_scale: None,
@@ -1646,35 +1651,35 @@ fn the_settings_frame_rate_limit_caps_the_game() {
             run: 1,
             seen: None,
         };
-        let answer = ("look".to_owned(), Ok(json!(looked)));
+        let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
         game.update(cx, Duration::ZERO);
-        looks(&ends)
+        viewports(&ends)
     };
-    let caps = |max_fps| Look {
+    let caps = |max_fps| ViewportSettings {
         max_fps: Some(max_fps),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
     let (thirty, five) = (NonZeroU32::new(30), NonZeroU32::new(5));
     // The settings' choice, which the test sets because it can't run `ui`.
     cx.set_game_max_fps(thirty);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [caps(thirty)]);
+    assert_eq!(viewports(&ends), [caps(thirty)]);
     assert_eq!(answer(&mut game, &mut cx, thirty, Some(CLIENT), 1), []);
     let sent = answer(&mut game, &mut cx, five, Some("agent"), 2);
     assert_eq!((sent, cx.game_max_fps()), (vec![], five), "the agent's");
     cx.set_game_max_fps(None);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [caps(None)], "the user's null");
+    assert_eq!(viewports(&ends), [caps(None)], "the user's null");
     assert_eq!(answer(&mut game, &mut cx, None, None, 3), []);
     cx.set_game_max_fps(thirty);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [caps(thirty)]);
+    assert_eq!(viewports(&ends), [caps(thirty)]);
     assert_eq!(answer(&mut game, &mut cx, thirty, Some(CLIENT), 4), []);
     // As a game serves anew.
-    game.looking.reset();
+    game.viewport_sync.reset();
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [caps(thirty)], "served anew");
+    assert_eq!(viewports(&ends), [caps(thirty)], "served anew");
 }
 
 /// The settings' game render scale scales the game.
@@ -1686,16 +1691,16 @@ fn the_settings_game_render_scale_scales_the_game() {
     let (mut game, ends) = serving();
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [], "all the game's own");
+    assert_eq!(viewports(&ends), [], "all the game's own");
     // The game answers a look at `revision` scaled to `render_scale`, set by `by`. Returns the
-    // looks the editor asks for in the update that takes the answer.
+    // `viewport` requests the editor asks for in the update that takes the answer.
     let answer = |game: &mut Game, cx: &mut Context, render_scale, by: Option<&str>, revision| {
-        let looked = Looked {
+        let state = ViewportState {
             viewpoint: None,
             outline: None,
             grid: None,
             colliders: None,
-            show: None,
+            view_mode: None,
             skip: None,
             max_fps: None,
             render_scale,
@@ -1707,20 +1712,20 @@ fn the_settings_game_render_scale_scales_the_game() {
             run: 1,
             seen: None,
         };
-        let answer = ("look".to_owned(), Ok(json!(looked)));
+        let answer = ("viewport".to_owned(), Ok(json!(state)));
         ends.answer.send(answer).expect("sent");
         game.update(cx, Duration::ZERO);
-        looks(&ends)
+        viewports(&ends)
     };
-    let scales = |render_scale| Look {
+    let scales = |render_scale| ViewportSettings {
         render_scale: Some(render_scale),
-        ..Look::default()
+        ..ViewportSettings::default()
     };
     let (half, quarter) = (Some(0.5), Some(0.25));
     // The settings' choice, which the test sets because it can't run `ui`.
     cx.set_game_render_scale(half);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [scales(half)]);
+    assert_eq!(viewports(&ends), [scales(half)]);
     assert_eq!(answer(&mut game, &mut cx, half, Some(CLIENT), 1), []);
     let sent = answer(&mut game, &mut cx, quarter, Some("agent"), 2);
     assert_eq!(
@@ -1730,74 +1735,74 @@ fn the_settings_game_render_scale_scales_the_game() {
     );
     cx.set_game_render_scale(None);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [scales(None)], "the user's null");
+    assert_eq!(viewports(&ends), [scales(None)], "the user's null");
     assert_eq!(answer(&mut game, &mut cx, None, None, 3), []);
     cx.set_game_render_scale(half);
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [scales(half)]);
+    assert_eq!(viewports(&ends), [scales(half)]);
     assert_eq!(answer(&mut game, &mut cx, half, Some(CLIENT), 4), []);
     // As a game serves anew.
-    game.looking.reset();
+    game.viewport_sync.reset();
     game.update(&mut cx, Duration::ZERO);
-    assert_eq!(looks(&ends), [scales(half)], "served anew");
+    assert_eq!(viewports(&ends), [scales(half)], "served anew");
 }
 
-/// A Probe press asks the game for a probe of its pixel, in the view's pixels.
+/// A Pixel press asks the game for a reading of its pixel, in the view's pixels.
 ///
-/// The press is taken from the camera. The answer fills the numbers beside the pixel. An
-/// answer to a probe that another replaced is dropped. Escape, or another tool, closes the numbers.
+/// The press is taken from the camera. The answer fills the numbers beside the pixel. An answer
+/// to a reading that another replaced is dropped. Escape, or another tool, closes the numbers.
 #[test]
-fn a_probe_is_asked_and_its_numbers_shown_until_escape_or_another_tool() {
+fn a_reading_is_asked_and_its_numbers_shown_until_escape_or_another_tool() {
     let (mut game, ends) = serving();
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
     // Through the editor's camera, as in Simulate, the tools take the view's input.
     game.view.toolbar.world_camera = false;
-    game.view.toolbar.tool = Tool::Probe;
+    game.view.toolbar.tool = Tool::Pixel;
     // [`VIEW`]'s top left is at (100, 50).
     let (at, in_game) = ([300.0, 200.0], [200.0, 150.0]);
     let press = Event::MouseButton {
         button: MouseButton::Left,
         pressed: true,
     };
-    let probed = |game: &mut Game| {
+    let pixels_read = |game: &mut Game| {
         let routed = game.route(&press, &reading(at), Some(VIEW));
         assert_eq!(routed, ControlFlow::Break(()), "the camera's not");
-        let asked: Vec<_> = ends.probes.try_iter().collect();
+        let asked: Vec<_> = ends.pixel_asks.try_iter().collect();
         let [(ticket, pixel)] = asked[..] else {
-            panic!("one probe asked: {asked:?}");
+            panic!("one reading asked: {asked:?}");
         };
         assert_eq!(pixel, in_game);
         ticket
     };
-    let first = probed(&mut game);
-    let waiting = game.probing.as_ref().expect("probing");
+    let first = pixels_read(&mut game);
+    let waiting = game.pixel_reading.as_ref().expect("pixel_reading");
     assert_eq!((waiting.at, waiting.answer.is_none()), (at, true));
-    let second = probed(&mut game);
-    let answer = |ticket| (ticket, Ok(crate::tests::probe(in_game)));
+    let second = pixels_read(&mut game);
+    let answer = |ticket| (ticket, Ok(crate::tests::pixel(in_game)));
     ends.read.send(answer(first)).expect("sent");
     game.update(&mut cx, Duration::ZERO);
-    let probing = game.probing.as_ref().expect("probing");
-    assert!(probing.answer.is_none(), "the first's dropped");
+    let pixel_reading = game.pixel_reading.as_ref().expect("pixel_reading");
+    assert!(pixel_reading.answer.is_none(), "the first's dropped");
     ends.read.send(answer(second)).expect("sent");
     game.update(&mut cx, Duration::ZERO);
-    let probing = game.probing.as_ref().expect("probing");
-    let shown = probing
+    let pixel_reading = game.pixel_reading.as_ref().expect("pixel_reading");
+    let shown = pixel_reading
         .answer
         .as_ref()
         .and_then(|answer| answer.as_ref().ok());
-    assert_eq!(shown, Some(&crate::tests::probe(in_game)));
+    assert_eq!(shown, Some(&crate::tests::pixel(in_game)));
     let escape = Event::Key {
         key: Key::Escape,
         pressed: true,
         repeat: false,
     };
     let _ = game.route(&escape, &reading(at), Some(VIEW));
-    assert!(game.probing.is_none(), "closed by Escape");
-    probed(&mut game);
+    assert!(game.pixel_reading.is_none(), "closed by Escape");
+    pixels_read(&mut game);
     game.view.toolbar.tool = Tool::Select;
     game.update(&mut cx, Duration::ZERO);
-    assert!(game.probing.is_none(), "closed by another tool");
+    assert!(game.pixel_reading.is_none(), "closed by another tool");
 }
 
 /// The images the game's frame makes are asked for as the list of what the view shows opens.
@@ -2197,16 +2202,16 @@ fn the_games_events_reach_the_logs_with_their_codes_and_fields() {
     let (log, logged) = mpsc::channel();
     let (picks, _) = mpsc::channel();
     let (_, picked) = mpsc::channel();
-    let (probes, _) = mpsc::channel();
-    let (_, probed) = mpsc::channel();
+    let (pixel_asks, _) = mpsc::channel();
+    let (_, pixels_read) = mpsc::channel();
     game.talker = Some(Talker {
         asks,
         answers,
         logged,
         picks,
         picked,
-        probes,
-        probed,
+        pixel_asks,
+        pixels_read,
     });
     let warned = r#"{"timestamp":"2026-10-30T12:00:00.000000Z","level":"WARN",
             "code":"asset.missing","path":"assets/hero sprite.png","tries":2,"empty":"",

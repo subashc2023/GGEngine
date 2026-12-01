@@ -94,7 +94,7 @@ const COMPUTE: [(&str, &[&str]); 23] = [
             "keep_main",
         ],
     ),
-    ("show", &["show_main"]),
+    ("view_mode", &["view_mode_main"]),
     ("skin", &["skin_main"]),
     ("smaa", &["edges_main", "weights_main", "blend_main"]),
     ("taa", &["resolve_main"]),

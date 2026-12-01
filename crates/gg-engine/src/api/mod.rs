@@ -31,21 +31,20 @@ pub use server::{api_viewpoint, engine_viewpoint};
 #[cfg(not(feature = "dev"))]
 pub(crate) enum Api {}
 
-/// The look the API's clients set. [`Api`] updates it as it answers, and a frame draws with it.
+/// The viewport the API's clients set. [`Api`] updates it as it answers, and a frame draws with it.
 ///
 /// Each part replaces the game's own where set. `revision` is what a published frame reports.
-/// A `bare` frame ignores the look, `skip` included. A capture of the game's own view asks for a
-/// bare frame. `captured` is what a capture asks the frame to show instead of the view's light. It
-/// takes the place of what the look shows. `seen` is the viewpoint the last handed-off frame drew
-/// from.
+/// A `bare` frame ignores the viewport, `skip` included. A capture of the game's own view asks for
+/// a bare frame. `captured` is the view mode a capture asks the frame for. It takes the place of
+/// the viewport's. `seen` is the viewpoint the last handed-off frame drew from.
 #[cfg(feature = "dev")]
 #[derive(Default)]
-pub(crate) struct Look {
+pub(crate) struct ViewportSettings {
     pub(crate) viewpoint: Option<gg_renderer::Viewpoint>,
     pub(crate) outline: Option<crate::layer::Outlining>,
     pub(crate) grid: Option<crate::grid::Plane>,
     pub(crate) colliders: Option<bool>,
-    pub(crate) show: Option<Shown>,
+    pub(crate) view_mode: Option<ViewMode>,
     /// The passes the frames leave out, empty for none.
     pub(crate) skip: Vec<gg_api::Pass>,
     /// The cap on an embedded run's frames ([`max_fps`]).
@@ -54,21 +53,21 @@ pub(crate) struct Look {
     pub(crate) render_scale: Option<f32>,
     pub(crate) revision: u64,
     pub(crate) bare: bool,
-    pub(crate) captured: Option<Shown>,
+    pub(crate) captured: Option<ViewMode>,
     pub(crate) seen: Option<gg_renderer::Viewpoint>,
 }
 
 #[cfg(feature = "dev")]
-impl Look {
-    /// What the frame shows instead of the view's light. It's the capture's ask if any. Else it's
-    /// the look's, unless the frame is bare.
-    pub(crate) fn shown(&self) -> Option<Shown> {
-        let look = self.show.as_ref().filter(|_| !self.bare);
-        self.captured.as_ref().or(look).cloned()
+impl ViewportSettings {
+    /// The view mode the frame draws in. It's the capture's ask if any. Else it's the viewport's,
+    /// unless the frame is bare.
+    pub(crate) fn for_frame(&self) -> Option<ViewMode> {
+        let set = self.view_mode.as_ref().filter(|_| !self.bare);
+        self.captured.as_ref().or(set).cloned()
     }
 
-    /// Turns off each pass the look leaves out in `frame`, unless the frame is bare. `frame` is as
-    /// extracted from the game's environment and lights. See [`gg_api::Pass`].
+    /// Turns off each pass the viewport leaves out in `frame`, unless the frame is bare. `frame` is
+    /// as extracted from the game's environment and lights. See [`gg_api::Pass`].
     pub(crate) fn leave_out(&self, frame: &mut crate::render_thread::Extracted) {
         if !self.bare {
             leave_out(&self.skip, frame);
@@ -95,38 +94,38 @@ pub(crate) fn leave_out(skip: &[gg_api::Pass], frame: &mut crate::render_thread:
             Pass::DepthOfField => frame.depth_of_field = None,
             Pass::MotionBlur => frame.motion_blur = None,
             Pass::Antialiasing => frame.antialiasing = gg_renderer::Antialiasing::None,
-            Pass::Grade => frame.grade = gg_renderer::Grade::IDENTITY,
+            Pass::ColorGrading => frame.color_grading = gg_renderer::ColorGrading::IDENTITY,
             Pass::Lens => frame.lens = gg_renderer::Lens::NONE,
-            Pass::Adaptation => frame.adaptation = None,
+            Pass::AutoExposure => frame.auto_exposure = None,
         }
     }
 }
 
-/// Like [`gg_renderer::Show`], with an owned image name so frames take it without allocating.
+/// Like [`gg_renderer::ViewMode`], with an owned image name so frames take it without allocating.
 #[cfg(feature = "dev")]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Shown {
+pub(crate) enum ViewMode {
     Shading(gg_renderer::Channel),
     PathTraced,
     Image(std::sync::Arc<str>),
 }
 
 #[cfg(feature = "dev")]
-impl Shown {
-    /// From the tool API's `shown`.
-    pub(crate) fn of(shown: &gg_api::Shown) -> Self {
-        use gg_api::Shown as Api;
+impl ViewMode {
+    /// From the tool API's.
+    pub(crate) fn of(view_mode: &gg_api::ViewMode) -> Self {
+        use gg_api::ViewMode as Api;
         use gg_renderer::Channel;
-        let channel = match shown {
+        let channel = match view_mode {
             Api::Image(name) => return Self::Image(name.as_str().into()),
             Api::PathTraced => return Self::PathTraced,
             Api::BaseColor => Channel::BaseColor,
             Api::Normal => Channel::Normal,
-            Api::SurfaceNormal => Channel::SurfaceNormal,
+            Api::VertexNormal => Channel::VertexNormal,
             Api::Metallic => Channel::Metallic,
             Api::Roughness => Channel::Roughness,
             Api::Occlusion => Channel::Occlusion,
-            Api::Emission => Channel::Emission,
+            Api::Emissive => Channel::Emissive,
             Api::SpecularColor => Channel::SpecularColor,
             Api::DirectLight => Channel::DirectLight,
             Api::SkyLight => Channel::SkyLight,
@@ -140,13 +139,13 @@ impl Shown {
     }
 
     /// As the renderer takes it.
-    pub(crate) fn show(&self) -> gg_renderer::Show<'_> {
+    pub(crate) fn renderer(&self) -> gg_renderer::ViewMode<'_> {
         match self {
-            Self::Shading(channel) => gg_renderer::Show::Shading(*channel),
-            Self::PathTraced => gg_renderer::Show::PathTraced {
+            Self::Shading(channel) => gg_renderer::ViewMode::Shading(*channel),
+            Self::PathTraced => gg_renderer::ViewMode::PathTraced {
                 samples: gg_api::PATH_SAMPLES,
             },
-            Self::Image(name) => gg_renderer::Show::Image(name),
+            Self::Image(name) => gg_renderer::ViewMode::Image(name),
         }
     }
 }
@@ -378,11 +377,11 @@ pub(crate) fn pace(api: &Option<Api>, handed: u64) -> Duration {
     Duration::ZERO
 }
 
-/// The most frames a second a client's look caps the run at
-/// ([`gg_api::Look::max_fps`]). `None` means uncapped.
+/// The most frames a second a client's viewport caps the run at
+/// ([`gg_api::ViewportSettings::max_fps`]). `None` means uncapped.
 pub(crate) fn max_fps(cx: &Context) -> Option<std::num::NonZeroU32> {
     #[cfg(feature = "dev")]
-    return cx.dev.look.max_fps;
+    return cx.dev.viewport.max_fps;
     #[cfg(not(feature = "dev"))]
     {
         let _ = cx;

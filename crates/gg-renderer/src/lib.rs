@@ -34,13 +34,13 @@ mod atmosphere;
 mod bloom;
 mod circle;
 mod cluster;
+mod color_grading;
 mod data;
 mod depth_of_field;
 mod draws;
 mod exposure;
 mod fog;
 mod frame;
-mod grade;
 mod grid;
 mod lens;
 mod light;
@@ -55,7 +55,6 @@ mod pick;
 mod reflections;
 mod shader;
 mod shadow;
-mod show;
 mod skin;
 mod sky;
 mod smaa;
@@ -68,6 +67,7 @@ mod trace;
 mod ui;
 mod upscale;
 mod view;
+mod view_mode;
 mod viewpoint;
 
 use std::num::NonZeroU64;
@@ -86,18 +86,18 @@ use tracing::info;
 pub use ao::AmbientOcclusion;
 pub use atmosphere::Atmosphere;
 pub use circle::Circle;
+pub use color_grading::ColorGrading;
 pub use data::{
     DEFAULT_UPLOAD_BUDGET, DrawCounts, Pixels, RenderData, Settings, Streaming, Uploads, Viewport,
 };
 pub use depth_of_field::DepthOfField;
 pub use draws::Draws;
-pub use exposure::{Adaptation, light_scale};
+pub use exposure::{AutoExposure, light_scale};
 pub use fog::Fog;
 pub use gg_gpu::{
     Arenas, Blend, ImageKind, ImageRead, MAX_TEXTURE_SIZE, MemoryBudget, Sampler, UploadPath,
     Validation, Window, Wrap, mip_sizes,
 };
-pub use grade::Grade;
 pub use grid::{Grid, GridLines};
 pub use lens::Lens;
 pub use light::{Light, LightKind};
@@ -111,11 +111,10 @@ pub use packed::{
     MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Meshlet, Meshlets, ModelMesh, PackedVertex,
     Packing, SkinVertex,
 };
-pub use particles::{Births, Bursts, Emission, MAX_PARTICLES, ParticleShape, Particles};
+pub use particles::{Births, Bursts, Emission, EmitterShape, MAX_PARTICLES, Particles};
 pub use pick::{MAX_PICKS, Pick};
 pub use reflections::Reflections;
 pub use shader::{Compiled, Shader, ShaderSource, Shaders, compile_shader};
-pub use show::{Channel, FrameImage, Show};
 pub use sky::Sky;
 pub use sprite::{Sprite, SpriteSheet};
 pub use taa::Antialiasing;
@@ -127,6 +126,7 @@ pub use tonemap::Tonemapper;
 pub use ui::Ui;
 pub use upscale::MIN_RENDER_SCALE;
 pub use view::{Outline, ViewCallback};
+pub use view_mode::{Channel, FrameImage, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
 
 use ao::AoPass;
@@ -142,7 +142,6 @@ use motion_blur::MotionBlurPass;
 use particles::ParticlePass;
 use pick::Picks;
 use reflections::ReflectionPass;
-use show::ShowPass;
 use skin::Skinning;
 use sky::{SkyLight, SkyPass, SkySun};
 use smaa::SmaaPass;
@@ -152,6 +151,7 @@ use trace::TracePass;
 use ui::UiPass;
 use upscale::UpscalePass;
 use view::{OutlinePass, ViewPass};
+use view_mode::ViewModePass;
 
 /// A headless renderer's image's debug name.
 const OFFSCREEN: &str = "offscreen color";
@@ -185,7 +185,7 @@ pub struct Renderer {
     upscale: Option<UpscalePass>,
     /// Made by the first frame that shows an image. `missing` is the last name the frame couldn't
     /// find and warned of.
-    show: Option<ShowPass>,
+    view_mode: Option<ViewModePass>,
     missing: Option<String>,
     /// Made by the first frame that traces paths. `traced` is the paths a pixel took in the last
     /// frame, if it traced. `no_ray_query` is whether frames asking to trace without ray queries
@@ -252,8 +252,8 @@ pub struct Renderer {
     reflections: ReflectionPass,
     reflected: reflections::Images,
     /// Meters the view. `adapting` holds the game's view's exposure and a tool's look's, adapted
-    /// apart ([`RenderData::looked`]). `exposed` is what lit shading multiplied light by in the
-    /// last frame, 0 before the first.
+    /// apart ([`RenderData::from_viewport`]). `exposed` is what lit shading multiplied light by in
+    /// the last frame, 0 before the first.
     exposure: ExposurePass,
     adapting: [Adapting; 2],
     exposed: f32,
@@ -404,7 +404,7 @@ impl Renderer {
                 history: taa::History::default(),
                 smaa: None,
                 upscale: None,
-                show: None,
+                view_mode: None,
                 missing: None,
                 trace: None,
                 traced: None,
@@ -639,7 +639,7 @@ impl Renderer {
     }
 
     /// What lit shading multiplied light by in the last frame: [`RenderData::exposure`], or what
-    /// [`RenderData::adaptation`] adapted it to. 0 before the first.
+    /// [`RenderData::auto_exposure`] adapted it to. 0 before the first.
     pub fn exposure(&self) -> f32 {
         self.exposed
     }
@@ -662,8 +662,8 @@ impl Renderer {
         self.picks.answered()
     }
 
-    /// The images [`Show::Image`] finds, made by the last frame that [`RenderData::list_images`]
-    /// asked.
+    /// The images [`ViewMode::Image`] finds, made by the last frame that
+    /// [`RenderData::list_images`] asked.
     ///
     /// They're the graph's own images before the show's pass, except the antialiasing's, which a
     /// frame showing an image skips. They're in the order made, each name once, as its last image,
@@ -673,11 +673,11 @@ impl Renderer {
         &self.images
     }
 
-    /// How many paths each pixel of the last frame took, if it showed [`Show::PathTraced`] on a
+    /// How many paths each pixel of the last frame took, if it showed [`ViewMode::PathTraced`] on a
     /// GPU with ray queries.
     ///
     /// It rises by up to a few each frame to the samples asked for. It starts over as what the
-    /// paths read changes, as `Show::PathTraced` says.
+    /// paths read changes, as `ViewMode::PathTraced` says.
     pub fn path_traced(&self) -> Option<u32> {
         self.traced
     }

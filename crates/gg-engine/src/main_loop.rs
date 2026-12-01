@@ -42,9 +42,9 @@ use crate::{App, BUILD};
 ///
 /// Embedded (`--embedded`), the run also steps in real time, with no UI, playing sound and keeping
 /// the pipeline cache. Its view fills its image at the size its client asks for. Each frame waits
-/// for the client to take it ([`api::pace`]). No frame comes faster than a client's look caps it
-/// ([`api::max_fps`]). Until one has it published, frames come a tick apart or more. A layer's exit
-/// while a copy plays stops the copy ([`api::stop_at_exit`]).
+/// for the client to take it ([`api::pace`]). No frame comes faster than a client's viewport caps
+/// it ([`api::max_fps`]). Until one has it published, frames come a tick apart or more. A layer's
+/// exit while a copy plays stops the copy ([`api::stop_at_exit`]).
 pub(crate) fn run_headless(
     app: &mut App,
     args: &Args,
@@ -529,7 +529,7 @@ pub(crate) fn run_frame(
     {
         cx.dev.sim = stepper.sim();
     }
-    // In a world edited while no tick runs, cells come and go around the look's viewpoint.
+    // In a world edited while no tick runs, cells come and go around the viewport's viewpoint.
     if stepper.stopped() {
         cx.stream_stopped();
     }
@@ -538,7 +538,7 @@ pub(crate) fn run_frame(
         cx.paused = true;
     }
     let ticked = Instant::now();
-    cx.follow_look();
+    cx.follow_viewport();
     stack.update(cx, dt);
     stack.interpolate(cx, dt);
     let alpha = stepper.alpha();
@@ -642,7 +642,7 @@ pub(crate) fn tessellate(
 ///
 /// The frame is measured with this frame's `tessellated` time. Gives `cx` the answers to picks
 /// that came in meanwhile, replacing the last answers. Also gives `cx` what was left streaming to
-/// the GPU ([`Context::streaming`]), and logs `engine.loaded` once nothing is ([`loaded`]). Returns
+/// the GPU ([`Context::loading`]), and logs `engine.loaded` once nothing is ([`loaded`]). Returns
 /// whether that frame presented, or `None` if none was rendering.
 pub(crate) fn take_back<R: Render>(
     render: &mut RenderThread<R>,
@@ -1619,8 +1619,8 @@ pub(crate) mod tests {
         assert_eq!(cx.dev.net, None);
     }
 
-    /// A stopped run's frames bring a world's cells in around the look's viewpoint, as the editor's
-    /// camera is.
+    /// A stopped run's frames bring a world's cells in around the viewport's viewpoint, as the
+    /// editor's camera is.
     #[cfg(feature = "dev")]
     #[test]
     fn a_stopped_runs_frames_bring_cells_in_around_the_look() {

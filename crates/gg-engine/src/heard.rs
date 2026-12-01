@@ -193,7 +193,7 @@ impl World {
     /// Takes `inputs` as the tick's input, after any it holds, and empties `inputs`.
     ///
     /// It's called as each tick begins, so it also makes the events sent since the last tick began
-    /// the ones scripts hear in this one ([`World::turn_events`]).
+    /// the ones scripts receive in this one ([`World::turn_events`]).
     ///
     /// Each action's change applies to [`Acting`] as it comes. Once the world has held as many
     /// inputs and actions, it allocates nothing.

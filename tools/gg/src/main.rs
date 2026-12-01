@@ -16,7 +16,7 @@ mod luau;
 mod mcp;
 mod new;
 mod patch;
-mod probe;
+mod pixel;
 mod reach;
 mod run;
 mod runs;
@@ -481,19 +481,20 @@ scene.
             },
             Help {
                 name: "capture",
-                usage: "capture [--own] [--show <NAME>[,<NAME>...]]... [PATH]",
+                usage: "capture [--own] [--view-mode <NAME>[,<NAME>...]]... [PATH]",
                 summary: "Write its view as a PNG, or a part of its shading or an image in place of its light",
                 details: "\
-Writes the view as it's shown, the look included, at PATH, or in `captures` beside the game, which
-keeps the newest 32.
-  --own        As the game shows it on its own
-  --show NAME  That capture alone shows NAME in place of the view's light, as the look's `show`
-               does, each pixel's bytes as gg-api's `Shown` says: a part of shading, or else an
-               image's debug name (`--show \"view depth\"`). Several, as `--show base_color,normal`
-               or repeated, are captured in order from one world, pausing the game for them if it
-               plays, and print an array of the answers; PATH refuses them
-Parts of shading: `base_color`, `normal`, `surface_normal`, `metallic`, `roughness`, `occlusion`,
-`emission`, `specular_color` (what it reflects head-on), `direct_light`, `sky_light`, `reflection`,
+Writes the view as it's shown, the viewport included, at PATH, or in `captures` beside the game,
+which keeps the newest 32.
+  --own              As the game shows it on its own
+  --view-mode NAME   That capture alone shows view mode NAME in place of the view's light, as the
+                     viewport's `view_mode` does, each pixel's bytes as gg-api's `ViewMode` says: a
+                     part of shading, or else an image's debug name (`--view-mode \"view depth\"`).
+                     Several, as `--view-mode base_color,normal` or repeated, are captured in order
+                     from one world, pausing the game for them if it plays, and print an array of
+                     the answers; PATH refuses them
+Parts of shading: `base_color`, `normal`, `vertex_normal`, `metallic`, `roughness`, `occlusion`,
+`emissive`, `specular_color` (what it reflects head-on), `direct_light`, `sky_light`, `reflection`,
 `traced_reflection` (before its blur, at any roughness, black where its ray found nothing),
 `reflection_rays` (why each ray found what it did: green trusted, red passed behind what's there,
 orange out of the last frame's view, magenta from behind a surface no back face bounds, gray
@@ -507,35 +508,36 @@ them.
             },
             Help {
                 name: "frames",
-                usage: "frames <N> [--viewpoints <FILE>] [--rect X,Y,W,H] [--show <NAME>] <DIR>",
+                usage: "frames <N> [--viewpoints <FILE>] [--rect X,Y,W,H] [--view-mode <NAME>] <DIR>",
                 summary: "Write its next N frames in a row, none skipped, as PNGs in DIR",
                 details: "\
 Writes `frame-0001.png` on, from the first frame with nothing on its way to the GPU. N is 1 to
 1000, holding at most 1 GiB of pixels. Prints each frame's PNG, size, ticks and viewpoint. Pause the
 game to see the view alone change.
   --viewpoints <FILE>  Draw each frame from the next viewpoint in FILE, a JSON array of them as
-                       `look` takes its `viewpoint`, the last held for the frames after it; else as
-                       the view's shown
+                       `viewport` takes its `viewpoint`, the last held for the frames after it; else
+                       as the view's shown
   --rect X,Y,W,H       Crop each frame to this rectangle of pixels from the view's top left
-  --show <NAME>        Show NAME, as `capture --show` does
+  --view-mode <NAME>   Show view mode NAME, as `capture --view-mode` does
 ",
             },
             Help {
-                name: "look",
-                usage: "look [<LOOK>]",
-                summary: "Read or set its look: viewpoint, outline, grid, colliders, show, skip, max_fps, render_scale",
+                name: "viewport",
+                usage: "viewport [<SETTINGS>]",
+                summary: "Read or set its viewport: viewpoint, outline, grid, colliders, view_mode, skip, max_fps, render_scale",
                 details: "\
-The look is the view's settings, which any client sets; the last to set a part wins. LOOK is a JSON
-object of parts, as the API's `look` takes them, set before the look is printed; `null` gives a part
-back to the game:
+The viewport is the view's settings, which any client sets; the last to set a part wins. SETTINGS
+is a JSON object of parts, as the API's `viewport` takes them, set before the viewport is printed;
+`null` gives a part back to the game:
 - `viewpoint`, `grid`, `colliders`;
 - `outline`, round entities and every entity under each: a band `width` pixels wide and a glow as
   far again, {\"outline\":{\"ids\":[ID,ID],\"color\":[1,0.5,0,1],\"width\":3}};
-- `show`, what the view shows in place of its light, a name as `capture --show` takes it:
-  {\"show\":\"roughness\"} or {\"show\":{\"image\":\"view depth\"}};
+- `view_mode`, what the view shows in place of its light, a name as `capture --view-mode` takes it:
+  {\"view_mode\":\"roughness\"} or {\"view_mode\":{\"image\":\"view depth\"}};
 - `skip`, the passes the view leaves out, to narrow down which one makes what it shows:
-  {\"skip\":[\"reflections\",\"shadows\"]}, of `ambient_occlusion`, `reflections`, `shadows`, `fog`,
-  `bloom`, `depth_of_field`, `motion_blur`, `antialiasing`, `grade`, `lens` and `adaptation`;
+  {\"skip\":[\"reflections\",\"shadows\"]}, of `ambient_occlusion`, `reflections`, `shadows`,
+  `fog`, `bloom`, `depth_of_field`, `motion_blur`, `antialiasing`, `color_grading`, `lens` and
+  `auto_exposure`;
 - `max_fps`, the most frames a second a game embedded in a tool renders, as the editor's game frame
   rate limit sets it: {\"max_fps\":10};
 - `render_scale`, the share of the view's pixels rendered across and down, 0.25 to 1, in place of
@@ -544,23 +546,23 @@ back to the game:
             },
             Help {
                 name: "overlays",
-                usage: "overlays [--on <LIST>] [--off <LIST>] [--only] [--channel <NAME>] [--skip <LIST>] [--bar | --no-bar]",
+                usage: "overlays [--on <LIST>] [--off <LIST>] [--only] [--view-mode <NAME>] [--skip <LIST>] [--bar | --no-bar]",
                 summary: "Read or set its debug overlays: stats, panels, lines in the world, a part of shading, passes",
                 details: "\
 A game shows them with `App::debug_overlays`, in a development build; the key below Esc opens their
 bar, and `input` reaches its menus and panels as a person's clicks do. Prints each overlay's name,
 group (stats, inspect, world, game), whether it's on and, for a World overlay on, the lines and
 labels it `drew` in the last frame, 0 when it found nothing to show; then the names on that no
-overlay has yet (`waiting`), the channel, the passes left out and whether the bar shows. A LIST is
+overlay has yet (`waiting`), the view mode, the passes left out and whether the bar shows. A LIST is
 names separated by commas, in any case, `_` or `-` for a space. Which are on is kept for the game's
 next runs, unless it starts with `-- --overlays <LIST>`.
-  --on <LIST>       Turn these on; a name no overlay has yet waits for the game's own of that name
-  --off <LIST>      Turn these off
-  --only            Turn every overlay off first
-  --channel <NAME>  Show a part of shading in place of the light, named as `capture --show` names
-                    it, or `light`; the look's `show` wins over it
-  --skip <LIST>     Leave out these passes, named as the look's `skip` names them, or `none`
-  --bar, --no-bar   Show or hide the bar
+  --on <LIST>         Turn these on; a name no overlay has yet waits for the game's own of that name
+  --off <LIST>        Turn these off
+  --only              Turn every overlay off first
+  --view-mode <NAME>  Show a part of shading in place of the light, named as `capture --view-mode`
+                      names it, or `light`; the viewport's `view_mode` wins over it
+  --skip <LIST>       Leave out these passes, named as the viewport's `skip` names them, or `none`
+  --bar, --no-bar     Show or hide the bar
 Stats, numbers over the view: `fps`, `frame`, `memory`, `rendering`, `simulation`, `input`,
 `network`, `log`. Inspect, panels: `performance`, `entities`, `inspector`. Game: the game's own, as
 it names them. Stats and panels are UI, which `capture` doesn't show. World, lines and labels drawn
@@ -578,7 +580,7 @@ with the world, which `capture` shows; a shape round a first-person view's eye i
   lights      Point lights' ranges, spot lights' cones, a directional light's arrow ahead
   sounds      Where sounds play, with circles as far as they're heard
 Passes, for `--skip`: `ambient_occlusion`, `reflections`, `shadows`, `fog`, `bloom`,
-`depth_of_field`, `motion_blur`, `antialiasing`, `grade`, `lens`, `adaptation`.
+`depth_of_field`, `motion_blur`, `antialiasing`, `color_grading`, `lens`, `auto_exposure`.
 ",
             },
             Help {
@@ -587,7 +589,7 @@ Passes, for `--skip`: `ambient_occlusion`, `reflections`, `shadows`, `fog`, `blo
                 summary: "The entity its view shows at pixel X, Y",
                 details: "\
 Prints its ID and name, then its `parent` and `parent_name`, as a unit's for its shape; `null`s for
-none. X, Y are from the view's top left, as a capture has it, the look included. A model's node
+none. X, Y are from the view's top left, as a capture has it, the viewport included. A model's node
 gives the model's root, but `--within` the root or one of its nodes gives the node itself, as the
 editor picks parts. ENTITY is an ID or a name, as `entity` takes it. What the game draws over the
 world shows on top: a crosshair or HUD gives `null`. `cast` says what a shot through the pixel would
@@ -610,8 +612,8 @@ shows rather than what's solid.
 ",
             },
             Help {
-                name: "project",
-                usage: "project <ENTITY | X Y Z>",
+                name: "world-to-screen",
+                usage: "world-to-screen <ENTITY | X Y Z>",
                 summary: "Where its view shows an entity or a world point, and how far to turn to face it",
                 details: "\
 Prints `at`, the view's pixel [x, y] as `pick` takes it, or `null` outside the view or behind the
@@ -621,29 +623,30 @@ An entity's point is the middle of what it draws, as `entity`'s `bounds`, else i
 an ID or a name. `input`'s {\"aim\":ENTITY} or {\"aim\":[X,Y,Z]} moves the cursor to `at`. To aim a game that
 turns its camera by mouse motion, move the mouse by `turn` divided by the game's sensitivity in
 radians per pixel, sign as the game reads it; a camera that orbits its player moves as it turns,
-so `project` again.
+so `world-to-screen` again.
 ",
             },
             Help {
                 name: "images",
                 usage: "images",
-                summary: "The images its next frame makes that `--show` and the look's `show` name",
+                summary: "The images its next frame makes that `--view-mode` and the viewport's `view_mode` name",
                 details: "\
 Each one's debug name (as `bloom 1` or `view depth`), what it holds and its size, in the order the
 frame makes them. A frame showing a part of shading makes none after the view's passes.
 ",
             },
             Help {
-                name: "probe",
-                usage: "probe <X> <Y> [--own]",
+                name: "pixel",
+                usage: "pixel <X> <Y> [--own]",
                 summary: "What shading took and made at a pixel, as numbers",
                 details: "\
 To find what's wrong at a pixel: its material's values, its normal, and which light reaches it.
 Captures pixel X, Y, from the view's top left, not negative, as each part of shading, writing no PNG,
-with a pick and a look, from one world, pausing the game for them if it plays. The view is as the
-look shows it, or with `--own`, as the game shows it on its own. Prints one JSON object:
-- `base_color`, `emission`, `specular_color` (what it reflects head-on): linear RGB, from 0;
-- `normal` (with its normal map), `surface_normal` (without): [x, y, z] in the world, -1 to 1;
+with a pick and a read of the viewport, from one world, pausing the game for them if it plays. The
+view is as the viewport shows it, or with `--own`, as the game shows it on its own. Prints one JSON
+object:
+- `base_color`, `emissive`, `specular_color` (what it reflects head-on): linear RGB, from 0;
+- `normal` (with its normal map), `vertex_normal` (without): [x, y, z] in the world, -1 to 1;
 - `metallic`, `roughness` (from 0.045), `occlusion` (the share of the light from all around that
   reaches the point): 0 to 1;
 - `direct_light`, `sky_light`, `reflection`, `diffuse_light`, `specular_light`, `shown` (the view's
@@ -672,7 +675,7 @@ EVENTS is a JSON array of the API's input events, handed over in order as a fram
 - a scroll: {\"scroll\":{\"lines\":[0,1]}};
 - the keys' focus: {\"focused\":true};
 - N ticks before the events after it, 0 for none: {\"wait\":N};
-- the cursor at the pixel `project` gives an entity, by ID or name, or a point of the world:
+- the cursor at the pixel `world-to-screen` gives an entity, by ID or name, or a point of the world:
   {\"aim\":\"Enemy 1\"}, {\"aim\":[26,0,-26]}. It's read as it's handed, after the waits before
   it, so a moving target is aimed at where it is then. It fails with `api.unseen` where the view
   doesn't show it, handing nothing after it;
@@ -828,7 +831,8 @@ misspelt field is an error in a `--!strict` script. `gg run` writes the file as 
                 summary: "Its world's cells, in a world of cells",
                 details: "\
 Those in, coming, kept, refused or filed; the streamed roots in each; which a scene save would
-write; and the viewers they come in around, the look's viewpoint among them while it's stopped.
+write; and the streaming sources they come in around, the viewport's viewpoint among them while
+it's stopped.
 ",
             },
             Help {
@@ -1096,14 +1100,14 @@ enum Command {
         /// ([`KEPT`]).
         note: Option<&'static str>,
     },
-    /// Captures of several shows of one world. `params` are `capture`'s, except `show`.
+    /// Captures of several view modes of one world. `params` are `capture`'s, except `view_mode`.
     Capture {
         pick: Pick,
         params: Value,
-        shows: Vec<Value>,
+        view_modes: Vec<Value>,
     },
     /// A pixel's shading, in the view as shown, or with `own`, in the game's own view.
-    Probe {
+    Pixel {
         pick: Pick,
         at: [f64; 2],
         own: bool,
@@ -1173,13 +1177,13 @@ fn main() -> ExitCode {
         Command::Capture {
             pick,
             params,
-            shows,
-        } => game::captures(&pick, params, &shows).map(|taken| {
+            view_modes,
+        } => game::captures(&pick, params, &view_modes).map(|taken| {
             print(&game::joined(&taken));
             true
         }),
-        Command::Probe { pick, at, own } => probe::run(&pick, at, own).map(|probe| {
-            print(&probe.to_string());
+        Command::Pixel { pick, at, own } => pixel::run(&pick, at, own).map(|read| {
+            print(&read.to_string());
             true
         }),
         Command::Mcp(pick) => mcp::serve(pick).map(|()| true),
@@ -1258,7 +1262,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 29] = [
+const VALUED: [&str; 28] = [
     "--engine",
     "--viewpoints",
     "--rect",
@@ -1278,7 +1282,7 @@ const VALUED: [&str; 29] = [
     "--take",
     "--level",
     "--wait",
-    "--show",
+    "--view-mode",
     "--within",
     "--exclude",
     "--hold",
@@ -1287,7 +1291,6 @@ const VALUED: [&str; 29] = [
     "--ticks",
     "--on",
     "--off",
-    "--channel",
 ];
 
 /// The arguments after a command's name. What follows `--` is for the game.
@@ -1513,8 +1516,8 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         "run" | "check" | "ship" => build_args(name, &mut parsed)?,
         "fetch" | "new" => project_args(name, &mut parsed)?,
         "wait" | "rebuild" | "step" | "scene" | "snapshot" => control_args(name, &mut parsed)?,
-        "input" | "press" | "capture" | "frames" | "look" | "overlays" | "pick" | "cast"
-        | "project" | "probe" => view_args(name, &mut parsed)?,
+        "input" | "press" | "capture" | "frames" | "viewport" | "overlays" | "pick" | "cast"
+        | "world-to-screen" | "pixel" => view_args(name, &mut parsed)?,
         "sessions" | "logs" | "entities" | "assets" | "entity" | "get" => {
             read_args(name, &mut parsed)?
         }
@@ -1786,7 +1789,7 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             call(parsed, "press", serde_json::to_value(press).expect("JSON"))?
         }
         "capture" => {
-            let usage = "capture [--own] [--show <NAME>[,<NAME>...]]... [PATH]";
+            let usage = "capture [--own] [--view-mode <NAME>[,<NAME>...]]... [PATH]";
             let path = parsed.positional(0, 1, usage)?;
             let mut params = json!({});
             if let Some(path) = path.first() {
@@ -1795,33 +1798,35 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             if parsed.switch("--own") {
                 params["own"] = json!(true);
             }
-            let given = parsed.values("--show");
-            let shows = (given.iter().flat_map(|names| names.split(',')))
+            let given = parsed.values("--view-mode");
+            let view_modes = (given.iter().flat_map(|names| names.split(',')))
                 .map(|name| {
-                    game::shown(&json!(name.trim())).map_err(|failure| bad(failure.message))
+                    game::view_mode(&json!(name.trim())).map_err(|failure| bad(failure.message))
                 })
                 .collect::<Result<Vec<Value>, Failure>>()?;
-            match shows.as_slice() {
+            match view_modes.as_slice() {
                 [] => call(parsed, "capture", params)?,
-                [show] => {
-                    params["show"] = show.clone();
+                [view_mode] => {
+                    params["view_mode"] = view_mode.clone();
                     call(parsed, "capture", params)?
                 }
                 _ if !path.is_empty() => {
                     return Err(bad(
-                        "a PATH holds one PNG, so `gg capture` takes it with one `--show` at most"
+                        "a PATH holds one PNG, so `gg capture` takes it with one `--view-mode` at \
+                         most"
                             .to_owned(),
                     ));
                 }
                 _ => Command::Capture {
                     pick: parsed.pick()?,
                     params,
-                    shows,
+                    view_modes,
                 },
             }
         }
         "frames" => {
-            let usage = "frames <N> [--viewpoints <FILE>] [--rect X,Y,W,H] [--show <NAME>] <DIR>";
+            let usage =
+                "frames <N> [--viewpoints <FILE>] [--rect X,Y,W,H] [--view-mode <NAME>] <DIR>";
             let given = parsed.positional(2, 2, usage)?;
             let count = given[0].parse::<u32>().map_err(|_| {
                 let what = &given[0];
@@ -1840,7 +1845,7 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 });
                 params["viewpoints"] = viewpoints.map_err(|error| {
                     bad(format!(
-                        "`{file}` holds a JSON array of viewpoints, as `look` takes its \
+                        "`{file}` holds a JSON array of viewpoints, as `viewport` takes its \
                          `viewpoint`: {error}"
                     ))
                 })?;
@@ -1856,26 +1861,28 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                     ))
                 })?);
             }
-            if let Some(name) = parsed.value("--show") {
-                params["show"] =
-                    game::shown(&json!(name.trim())).map_err(|failure| bad(failure.message))?;
+            if let Some(name) = parsed.value("--view-mode") {
+                params["view_mode"] =
+                    game::view_mode(&json!(name.trim())).map_err(|failure| bad(failure.message))?;
             }
             call(parsed, "frames", params)?
         }
-        "look" => {
-            let given = parsed.positional(0, 1, "look [<LOOK>]")?;
-            let look: Value = match given.first() {
-                Some(look) => serde_json::from_str(look)
-                    .map_err(|error| bad(format!("LOOK isn't JSON: {error}")))?,
+        "viewport" => {
+            let given = parsed.positional(0, 1, "viewport [<SETTINGS>]")?;
+            let settings: Value = match given.first() {
+                Some(settings) => serde_json::from_str(settings)
+                    .map_err(|error| bad(format!("SETTINGS isn't JSON: {error}")))?,
                 None => json!({}),
             };
-            if !look.is_object() {
-                return Err(bad("LOOK is a JSON object of the look's parts".to_owned()));
+            if !settings.is_object() {
+                return Err(bad(
+                    "SETTINGS is a JSON object of the viewport's parts".to_owned()
+                ));
             }
-            call(parsed, "look", look)?
+            call(parsed, "viewport", settings)?
         }
         "overlays" => {
-            let usage = "overlays [--on <LIST>] [--off <LIST>] [--only] [--channel <NAME>] \
+            let usage = "overlays [--on <LIST>] [--off <LIST>] [--only] [--view-mode <NAME>] \
                          [--skip <LIST>] [--bar | --no-bar]";
             parsed.positional(0, 0, usage)?;
             let names = |given: Vec<String>| -> Vec<String> {
@@ -1897,10 +1904,10 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             if parsed.switch("--only") {
                 params["only"] = json!(true);
             }
-            if let Some(channel) = parsed.value("--channel") {
-                params["channel"] = match channel.trim() {
+            if let Some(view_mode) = parsed.value("--view-mode") {
+                params["view_mode"] = match view_mode.trim() {
                     "light" => Value::Null,
-                    channel => json!(channel),
+                    view_mode => json!(view_mode),
                 };
             }
             if let Some(skip) = parsed.value("--skip") {
@@ -1942,38 +1949,39 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             let cast = serde_json::to_value(gg_api::Cast { at, exclude }).expect("JSON");
             call(parsed, "cast", cast)?
         }
-        "project" => {
-            let given = parsed.positional(1, 3, "project <ENTITY | X Y Z>")?;
-            let project = match &given[..] {
-                [entity] => gg_api::ProjectPoint {
+        "world-to-screen" => {
+            let given = parsed.positional(1, 3, "world-to-screen <ENTITY | X Y Z>")?;
+            let asked = match &given[..] {
+                [entity] => gg_api::WorldToScreen {
                     entity: Some(entity.clone()),
                     point: None,
                 },
                 [x, y, z] => {
-                    let coordinate = |given: &str| number("project", "a point's X, Y and Z", given);
-                    gg_api::ProjectPoint {
+                    let coordinate =
+                        |given: &str| number("world-to-screen", "a point's X, Y and Z", given);
+                    gg_api::WorldToScreen {
                         entity: None,
                         point: Some([coordinate(x)?, coordinate(y)?, coordinate(z)?]),
                     }
                 }
                 _ => {
                     return Err(bad(
-                        "`gg project` takes an entity, or a point's X, Y and Z".to_owned()
+                        "`gg world-to-screen` takes an entity, or a point's X, Y and Z".to_owned(),
                     ));
                 }
             };
             call(
                 parsed,
-                "project",
-                serde_json::to_value(project).expect("JSON"),
+                "world_to_screen",
+                serde_json::to_value(asked).expect("JSON"),
             )?
         }
-        "probe" => {
-            let given = parsed.positional(2, 2, "probe <X> <Y> [--own]")?;
+        "pixel" => {
+            let given = parsed.positional(2, 2, "pixel <X> <Y> [--own]")?;
             let at = given.iter().map(|given| {
                 given.parse::<f64>().map_err(|_| {
                     bad(format!(
-                        "`gg probe` takes a pixel's X and Y, numbers, not `{given}`"
+                        "`gg pixel` takes a pixel's X and Y, numbers, not `{given}`"
                     ))
                 })
             });
@@ -1981,8 +1989,8 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 .collect::<Result<Vec<f64>, Failure>>()?
                 .try_into()
                 .expect("two numbers, as many as `positional` took");
-            Command::Probe {
-                at: probe::pixel(at).map_err(|failure| bad(failure.message))?,
+            Command::Pixel {
+                at: pixel::checked(at).map_err(|failure| bad(failure.message))?,
                 own: parsed.switch("--own"),
                 pick: parsed.pick()?,
             }
@@ -2242,21 +2250,21 @@ mod tests {
     }
 
     #[test]
-    fn looks_help_names_every_pass() {
-        let look = section("look").expect("a `look` section");
+    fn viewports_help_names_every_pass() {
+        let viewport = section("viewport").expect("a `viewport` section");
         for pass in gg_api::Pass::ALL {
             let name = serde_json::to_value(pass).expect("a name");
             let name = name.as_str().expect("a string");
-            assert!(look.contains(&format!("`{name}`")), "{name}");
+            assert!(viewport.contains(&format!("`{name}`")), "{name}");
         }
     }
 
     #[test]
     fn the_help_names_every_part_of_shading() {
         let capture = section("capture").expect("a `capture` section");
-        let probing = section("probe").expect("a `probe` section");
-        for name in probe::SHADING {
-            for help in [&capture, &probing] {
+        let pixel = section("pixel").expect("a `pixel` section");
+        for name in pixel::SHADING {
+            for help in [&capture, &pixel] {
                 assert!(help.contains(&format!("`{name}`")), "{name}: {help}");
             }
         }
@@ -2602,12 +2610,12 @@ mod tests {
                 json!({"path": png, "own": true}),
             ),
             (
-                &["capture", "--show", "roughness"],
-                json!({"show": "roughness"}),
+                &["capture", "--view-mode", "roughness"],
+                json!({"view_mode": "roughness"}),
             ),
             (
-                &["capture", "--show", "view depth", "--own", "view.png"],
-                json!({"path": png, "own": true, "show": {"image": "view depth"}}),
+                &["capture", "--view-mode", "view depth", "--own", "view.png"],
+                json!({"path": png, "own": true, "view_mode": {"image": "view depth"}}),
             ),
             (
                 &["frames", "8", "frames"],
@@ -2619,23 +2627,23 @@ mod tests {
                     "3",
                     "--rect",
                     "1, 2,3,4",
-                    "--show=view depth",
+                    "--view-mode=view depth",
                     "frames",
                 ],
                 json!({"dir": frames, "count": 3, "rect": [1, 2, 3, 4],
-                    "show": {"image": "view depth"}}),
+                    "view_mode": {"image": "view depth"}}),
             ),
-            (&["look"], json!({})),
+            (&["viewport"], json!({})),
             (
-                &["look", r#"{"grid":"xz","outline":null}"#],
+                &["viewport", r#"{"grid":"xz","outline":null}"#],
                 json!({"grid": "xz", "outline": null}),
             ),
             (
-                &["look", r#"{"show":{"image":"view depth"}}"#],
-                json!({"show": {"image": "view depth"}}),
+                &["viewport", r#"{"view_mode":{"image":"view depth"}}"#],
+                json!({"view_mode": {"image": "view depth"}}),
             ),
             (
-                &["look", r#"{"skip":["fog","shadows"]}"#],
+                &["viewport", r#"{"skip":["fog","shadows"]}"#],
                 json!({"skip": ["fog", "shadows"]}),
             ),
             (&["overlays"], json!({})),
@@ -2654,24 +2662,24 @@ mod tests {
                 &[
                     "overlays",
                     "--only",
-                    "--channel",
+                    "--view-mode",
                     "normal",
                     "--skip",
                     "fog,bloom",
                     "--bar",
                 ],
-                json!({"only": true, "channel": "normal", "skip": ["fog", "bloom"], "bar": true}),
+                json!({"only": true, "view_mode": "normal", "skip": ["fog", "bloom"], "bar": true}),
             ),
             (
                 &[
                     "overlays",
-                    "--channel",
+                    "--view-mode",
                     "light",
                     "--skip",
                     "none",
                     "--no-bar",
                 ],
-                json!({"channel": null, "skip": [], "bar": false}),
+                json!({"view_mode": null, "skip": [], "bar": false}),
             ),
             // A pixel outside the view is taken too, and the game answers none.
             (&["pick", "3", "-4.5"], json!({"at": [3.0, -4.5]})),
@@ -2680,9 +2688,9 @@ mod tests {
                 &["cast", "480", "254.5", "--exclude", "Player"],
                 json!({"at": [480.0, 254.5], "exclude": "Player"}),
             ),
-            (&["project", "Target"], json!({"entity": "Target"})),
+            (&["world-to-screen", "Target"], json!({"entity": "Target"})),
             (
-                &["project", "1", "-2.5", "3"],
+                &["world-to-screen", "1", "-2.5", "3"],
                 json!({"point": [1.0, -2.5, 3.0]}),
             ),
             (
@@ -2730,37 +2738,47 @@ mod tests {
             let Ok(Command::Call { method, params, .. }) = parsed(args) else {
                 panic!("a call");
             };
-            assert_eq!((method.as_str(), params), (args[0], want), "{args:?}");
+            // A command's `-` is its method's `_`: `world-to-screen` is `world_to_screen`.
+            let named = args[0].replace('-', "_");
+            assert_eq!(
+                (method.as_str(), params),
+                (named.as_str(), want),
+                "{args:?}"
+            );
         }
         for args in [
             &[
                 "capture",
-                "--show",
+                "--view-mode",
                 "base_color,normal",
-                "--show",
+                "--view-mode",
                 "view depth",
             ][..],
             &[
                 "capture",
-                "--show=base_color",
-                "--show",
+                "--view-mode=base_color",
+                "--view-mode",
                 "normal,view depth",
             ],
         ] {
-            let Ok(Command::Capture { params, shows, .. }) = parsed(args) else {
+            let Ok(Command::Capture {
+                params, view_modes, ..
+            }) = parsed(args)
+            else {
                 panic!("captures");
             };
             let want = [json!("base_color"), json!("normal")];
-            assert_eq!(shows[..2], want, "{args:?}");
-            assert_eq!(shows[2], json!({"image": "view depth"}), "{args:?}");
+            assert_eq!(view_modes[..2], want, "{args:?}");
+            assert_eq!(view_modes[2], json!({"image": "view depth"}), "{args:?}");
             assert_eq!(params, json!({}));
         }
-        let Ok(Command::Capture { params, shows, .. }) =
-            parsed(&["capture", "--own", "--show", "normal,roughness"])
+        let Ok(Command::Capture {
+            params, view_modes, ..
+        }) = parsed(&["capture", "--own", "--view-mode", "normal,roughness"])
         else {
             panic!("captures");
         };
-        assert_eq!((params, shows.len()), (json!({"own": true}), 2));
+        assert_eq!((params, view_modes.len()), (json!({"own": true}), 2));
         let file = std::env::temp_dir().join(format!("gg-viewpoints-{}.json", std::process::id()));
         let viewpoint = json!({"position": [0.0, 1.0, 2.0], "rotation": [0.0, 0.0, 0.0, 1.0],
             "projection": {"Perspective": {"fov": 1.0, "near": 0.1}}});
@@ -2779,11 +2797,11 @@ mod tests {
             Some("gg.args")
         );
         for (args, want_own) in [
-            (&["probe", "3", "4.5"][..], false),
-            (&["probe", "--own", "3", "4.5"], true),
+            (&["pixel", "3", "4.5"][..], false),
+            (&["pixel", "--own", "3", "4.5"], true),
         ] {
-            let Ok(Command::Probe { at, own, .. }) = parsed(args) else {
-                panic!("a probe");
+            let Ok(Command::Pixel { at, own, .. }) = parsed(args) else {
+                panic!("a pixel");
             };
             assert_eq!((at, own), ([3.0, 4.5], want_own), "{args:?}");
         }
@@ -2853,16 +2871,16 @@ mod tests {
             &["scene", "save", "a.ron", "b.ron"],
             &["capture", "a", "b"],
             &["capture", "--own=yes"],
-            &["capture", "--show"],
-            &["capture", "--show", ""],
-            &["capture", "--show", "normal,"],
+            &["capture", "--view-mode"],
+            &["capture", "--view-mode", ""],
+            &["capture", "--view-mode", "normal,"],
             // A PATH holds one PNG.
-            &["capture", "--show", "normal,roughness", "view.png"],
+            &["capture", "--view-mode", "normal,roughness", "view.png"],
             &[
                 "capture",
-                "--show",
+                "--view-mode",
                 "normal",
-                "--show",
+                "--view-mode",
                 "roughness",
                 "view.png",
             ],
@@ -2872,11 +2890,11 @@ mod tests {
             &["frames", "3", "frames", "more"],
             &["frames", "3", "frames", "--rect", "1,2,3"],
             &["frames", "3", "frames", "--rect", "1,2,3,a"],
-            &["frames", "3", "frames", "--show", ""],
+            &["frames", "3", "frames", "--view-mode", ""],
             &["frames", "3", "frames", "--viewpoints", "no such file.json"],
-            &["look", "{not json"],
-            &["look", "[]"],
-            &["look", "{}", "{}"],
+            &["viewport", "{not json"],
+            &["viewport", "[]"],
+            &["viewport", "{}", "{}"],
             &["overlays", "fps"],
             &["overlays", "--bar", "--no-bar"],
             &["overlays", "--on"],
@@ -2887,19 +2905,19 @@ mod tests {
             &["cast", "1"],
             &["cast", "1", "2", "3"],
             &["cast", "left", "2"],
-            &["project"],
-            &["project", "1", "2"],
-            &["project", "1", "2", "z"],
-            &["project", "1", "2", "3", "4"],
-            &["probe"],
-            &["probe", "1"],
-            &["probe", "1", "2", "3"],
-            &["probe", "left", "2"],
-            &["probe", "1", "NaN"],
+            &["world-to-screen"],
+            &["world-to-screen", "1", "2"],
+            &["world-to-screen", "1", "2", "z"],
+            &["world-to-screen", "1", "2", "3", "4"],
+            &["pixel"],
+            &["pixel", "1"],
+            &["pixel", "1", "2", "3"],
+            &["pixel", "left", "2"],
+            &["pixel", "1", "NaN"],
             // Pixels count from the view's top left, never negative.
-            &["probe", "-1", "2"],
-            &["probe", "1", "2", "--show", "normal"],
-            &["probe", "1", "2", "--own=yes"],
+            &["pixel", "-1", "2"],
+            &["pixel", "1", "2", "--view-mode", "normal"],
+            &["pixel", "1", "2", "--own=yes"],
             &["types", "Sprite"],
             &["input"],
             &["input", "{not json"],

@@ -8,7 +8,7 @@ use super::layout::Rect;
 use super::{Caret, Kind, Open, Press, State, UiEvent, UiValue, Widget, widgets};
 use crate::canvas::CANVAS_HEIGHT;
 use crate::font::Fonts;
-use crate::{Event, Input, Key, MouseButton, PadButton, Stick, Toward};
+use crate::{Direction, Event, Input, Key, MouseButton, PadButton, Stick};
 
 impl State {
     /// See [`GameUi::event`]. `cursor` is in canvas units from the view's top left.
@@ -42,10 +42,10 @@ impl State {
                     return edited;
                 }
                 match key {
-                    Key::ArrowLeft => self.arrow(Toward::Left),
-                    Key::ArrowRight => self.arrow(Toward::Right),
-                    Key::ArrowUp => self.arrow(Toward::Up),
-                    Key::ArrowDown => self.arrow(Toward::Down),
+                    Key::ArrowLeft => self.arrow(Direction::Left),
+                    Key::ArrowRight => self.arrow(Direction::Right),
+                    Key::ArrowUp => self.arrow(Direction::Up),
+                    Key::ArrowDown => self.arrow(Direction::Down),
                     Key::Home | Key::End => {
                         let slider = self
                             .focused()
@@ -79,10 +79,10 @@ impl State {
                 pressed: true,
                 ..
             } => match button {
-                PadButton::DPadLeft => self.arrow(Toward::Left),
-                PadButton::DPadRight => self.arrow(Toward::Right),
-                PadButton::DPadUp => self.arrow(Toward::Up),
-                PadButton::DPadDown => self.arrow(Toward::Down),
+                PadButton::DPadLeft => self.arrow(Direction::Left),
+                PadButton::DPadRight => self.arrow(Direction::Right),
+                PadButton::DPadUp => self.arrow(Direction::Up),
+                PadButton::DPadDown => self.arrow(Direction::Down),
                 PadButton::South => self.activate(Press::Pad),
                 PadButton::East => Some(UiEvent::Back),
                 _ => None,
@@ -97,8 +97,8 @@ impl State {
                 value,
                 ..
             } => {
-                let toward = self.push(value)?;
-                self.arrow(toward)
+                let direction = self.push(value)?;
+                self.arrow(direction)
             }
             Event::CursorMoved { .. } => {
                 if let Some((held, Press::Mouse)) = self.pressed {
@@ -234,9 +234,9 @@ impl State {
                 value,
                 ..
             } => match self.push(value)? {
-                Toward::Up => self.light(-1),
-                Toward::Down => self.light(1),
-                Toward::Left | Toward::Right => None,
+                Direction::Up => self.light(-1),
+                Direction::Down => self.light(1),
+                Direction::Left | Direction::Right => None,
             },
             Event::CursorMoved { .. } => {
                 if let Some(option) = cursor.and_then(|at| self.option_at(open.node, at)) {
@@ -284,7 +284,7 @@ impl State {
     }
 
     /// Which way the left stick at `value` steps, once per push. See [`GameUi::event`].
-    fn push(&mut self, value: Vec2) -> Option<Toward> {
+    fn push(&mut self, value: Vec2) -> Option<Direction> {
         let length = value.length();
         if length < STICK_RESTS {
             self.pushed = false;
@@ -295,25 +295,25 @@ impl State {
         }
         self.pushed = true;
         Some(match value.x.abs() > value.y.abs() {
-            true if value.x < 0.0 => Toward::Left,
-            true => Toward::Right,
-            false if value.y < 0.0 => Toward::Down,
-            false => Toward::Up,
+            true if value.x < 0.0 => Direction::Left,
+            true => Direction::Right,
+            false if value.y < 0.0 => Direction::Down,
+            false => Direction::Up,
         })
     }
 
-    /// Handles an arrow, D-pad or stick move `toward` a way.
+    /// Handles an arrow, D-pad or stick move in `direction`.
     ///
     /// Left and right step the focused slider's value or drop-down's choice, or move a text
     /// field's caret. Otherwise each way [steps](Self::step) the focus.
-    fn arrow(&mut self, toward: Toward) -> Option<UiEvent> {
-        let by = match toward {
-            Toward::Left => -1,
-            Toward::Right => 1,
-            Toward::Up | Toward::Down => return self.step(toward),
+    fn arrow(&mut self, direction: Direction) -> Option<UiEvent> {
+        let by = match direction {
+            Direction::Left => -1,
+            Direction::Right => 1,
+            Direction::Up | Direction::Down => return self.step(direction),
         };
         let Some(focused) = self.focused() else {
-            return self.step(toward);
+            return self.step(direction);
         };
         match self.nodes[focused].kind {
             Kind::Slider => self.slide(focused, by > 0),
@@ -322,7 +322,7 @@ impl State {
                 self.move_caret(focused, by, false);
                 None
             }
-            _ => self.step(toward),
+            _ => self.step(direction),
         }
     }
 
@@ -722,21 +722,21 @@ impl State {
         self.focus_to(first?)
     }
 
-    /// Moves the focus `toward` a way, to the nearest focusable node that way, scrolled into view.
+    /// Moves the focus in `direction`, to the nearest focusable node that way, scrolled into view.
     ///
     /// A candidate's middle must lie that way of the focused node's middle. Nodes level with the
     /// focused node across the way (a row's, going left or right) win by distance along the way.
     /// Other nodes rank by distance along plus twice the sideways offset. With no node focused, it
     /// calls [`focus_first`](Self::focus_first).
-    fn step(&mut self, toward: Toward) -> Option<UiEvent> {
+    fn step(&mut self, direction: Direction) -> Option<UiEvent> {
         let Some(from) = self.focused() else {
             return self.focus_first();
         };
-        let (way, aside) = match toward {
-            Toward::Left => (Vec2::NEG_X, 1),
-            Toward::Right => (Vec2::X, 1),
-            Toward::Up => (Vec2::NEG_Y, 0),
-            Toward::Down => (Vec2::Y, 0),
+        let (way, aside) = match direction {
+            Direction::Left => (Vec2::NEG_X, 1),
+            Direction::Right => (Vec2::X, 1),
+            Direction::Up => (Vec2::NEG_Y, 0),
+            Direction::Down => (Vec2::Y, 0),
         };
         let here = self.laid.rects[from];
         let mut nearest: Option<(usize, (bool, f32))> = None;

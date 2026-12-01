@@ -53,26 +53,38 @@ const DISC: u32 = u32::MAX;
 /// So the frame that grows the pool declares both names and copies one into the other.
 const POOLS: [&str; 2] = ["particle pool a", "particle pool b"];
 
-/// Where particles are born in the emitter's space, and which way they go.
+/// Where an emitter's particles are born, and which way they go.
 ///
-/// Unrotated, they go up +Y.
+/// The shape is in the emitter's space, so it turns and scales with the emitter. Without a
+/// rotation, particles go up, along +Y, like a fountain or fire.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ParticleShape {
-    /// At its origin, any way.
+pub enum EmitterShape {
+    /// At the emitter's origin, any way.
     Point,
-    /// Within `radius`, outward.
+    /// Anywhere within `radius` of its origin, away from it.
     Sphere { radius: f32 },
-    /// In the box, along +Y.
+    /// Anywhere in the box of `half_extents` round its origin, along +Y.
     Box { half_extents: Vec3 },
-    /// On the disc of `radius` in the XZ plane, within `angle` of +Y (the cone's half angle, in
-    /// radians).
+    /// On the disc of `radius` round its origin, in its XZ plane, any way within `angle` of +Y.
+    ///
+    /// `angle` is the cone's half angle, in radians.
     Cone { angle: f32, radius: f32 },
+}
+
+impl Default for EmitterShape {
+    /// A cone 15° about +Y, from a disc a tenth of a unit across.
+    fn default() -> Self {
+        Self::Cone {
+            angle: gg_core::math::to_radians(15.0),
+            radius: 0.05,
+        }
+    }
 }
 
 /// The emitter's own part of [`Particles`]: how they're born, move and look.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Emission {
-    pub shape: ParticleShape,
+    pub shape: EmitterShape,
     /// Least and most speed at birth, in world units a second, at any emitter scale.
     ///
     /// Each particle picks at random between them. Lifetime and spin are picked the same way.
@@ -654,10 +666,10 @@ fn gpu_emitter(drawn: &Particles, planned: &Planned) -> GpuEmitter {
     } = drawn;
     let (now_tick, now_fraction) = split(*now);
     let (shape_kind, shape) = match emission.shape {
-        ParticleShape::Point => (0, Vec4::ZERO),
-        ParticleShape::Sphere { radius } => (1, Vec4::new(radius, 0.0, 0.0, 0.0)),
-        ParticleShape::Box { half_extents } => (2, half_extents.extend(0.0)),
-        ParticleShape::Cone { angle, radius } => (3, Vec4::new(angle, radius, 0.0, 0.0)),
+        EmitterShape::Point => (0, Vec4::ZERO),
+        EmitterShape::Sphere { radius } => (1, Vec4::new(radius, 0.0, 0.0, 0.0)),
+        EmitterShape::Box { half_extents } => (2, half_extents.extend(0.0)),
+        EmitterShape::Cone { angle, radius } => (3, Vec4::new(angle, radius, 0.0, 0.0)),
     };
     let dropped = planned.dropped;
     let first = births.first.wrapping_add(u64::from(dropped));
@@ -1011,7 +1023,7 @@ mod tests {
                 ..Bursts::none(Mat4::IDENTITY)
             },
             emission: Emission {
-                shape: ParticleShape::Point,
+                shape: EmitterShape::Point,
                 speed: [1.0; 2],
                 lifetime: [1.0; 2],
                 spin: [0.0; 2],

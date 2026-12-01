@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gg_api::{Client, Failure, LogEvents, Pulse, Session, Shown, while_paused};
+use gg_api::{Client, Failure, LogEvents, Pulse, Session, ViewMode, while_paused};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
@@ -387,7 +387,7 @@ pub(crate) fn retry(pick: &Pick) -> Result<Box<RawValue>, Failure> {
     answered.map_err(|failure| waits(pick, &kept.method, failure))
 }
 
-/// The API's `Shown` for `given`.
+/// The API's `ViewMode` for `given`.
 ///
 /// - A unit variant's name, like `roughness`, stays a string.
 /// - Any other string is an image's debug name, like `view depth`, and becomes `{"image": NAME}`.
@@ -395,16 +395,16 @@ pub(crate) fn retry(pick: &Pick) -> Result<Box<RawValue>, Failure> {
 ///
 /// Fails with `gg.args` for an empty name, one over [`gg_api::MOST_IMAGE_NAME`] bytes, or
 /// anything else.
-pub(crate) fn shown(given: &Value) -> Result<Value, Failure> {
+pub(crate) fn view_mode(given: &Value) -> Result<Value, Failure> {
     let args = |message: String| Failure::new("gg.args", message);
-    let name = match (given, serde_json::from_value::<Shown>(given.clone())) {
+    let name = match (given, serde_json::from_value::<ViewMode>(given.clone())) {
         (Value::String(_), Ok(_)) => return Ok(given.clone()),
         (Value::String(name), Err(_)) => name.clone(),
-        (Value::Object(_), Ok(Shown::Image(name))) => name,
+        (Value::Object(_), Ok(ViewMode::Image(name))) => name,
         _ => {
             return Err(args(format!(
-                "`show` is a name, as `roughness` or `view depth`, or `{{\"image\": NAME}}`, not \
-                 {given}"
+                "`view_mode` is a name, as `roughness` or `view depth`, or \
+                 `{{\"image\": NAME}}`, not {given}"
             )));
         }
     };
@@ -417,7 +417,8 @@ pub(crate) fn shown(given: &Value) -> Result<Value, Failure> {
     Ok(json!({"image": name}))
 }
 
-/// Captures with `params` once per show of `shows` ([`shown`]'s). Each answer is a `Captured`.
+/// Captures with `params` once per view mode of `view_modes` ([`view_mode`]'s). Each answer is a
+/// `Captured`.
 ///
 /// Several captures are all of one world: they share one connection, and the game is paused if it
 /// plays and resumed after.
@@ -427,12 +428,12 @@ pub(crate) fn shown(given: &Value) -> Result<Value, Failure> {
 pub(crate) fn captures(
     pick: &Pick,
     params: Value,
-    shows: &[Value],
+    view_modes: &[Value],
 ) -> Result<Vec<Box<RawValue>>, Failure> {
-    match shows {
+    match view_modes {
         [] => call(pick, "capture", params).map(|taken| vec![taken]),
-        [show] => {
-            let params = with_show(&params, show);
+        [view_mode] => {
+            let params = with_view_mode(&params, view_mode);
             call(pick, "capture", params).map(|taken| vec![taken])
         }
         _ => {
@@ -440,25 +441,25 @@ pub(crate) fn captures(
             let call = |method: &str, params: Value| {
                 (client.call(method, params)).map_err(|failure| waits(pick, method, failure))
             };
-            captured_together(call, &params, shows)
+            captured_together(call, &params, view_modes)
         }
     }
 }
 
-fn with_show(params: &Value, show: &Value) -> Value {
+fn with_view_mode(params: &Value, view_mode: &Value) -> Value {
     let mut params = params.clone();
-    params["show"] = show.clone();
+    params["view_mode"] = view_mode.clone();
     params
 }
 
 fn captured_together(
     call: impl FnMut(&str, Value) -> Result<Box<RawValue>, Failure>,
     params: &Value,
-    shows: &[Value],
+    view_modes: &[Value],
 ) -> Result<Vec<Box<RawValue>>, Failure> {
     while_paused(call, |call| {
-        (shows.iter())
-            .map(|show| call("capture", with_show(params, show)))
+        (view_modes.iter())
+            .map(|view_mode| call("capture", with_view_mode(params, view_mode)))
             .collect()
     })
 }
@@ -895,10 +896,10 @@ mod tests {
     /// A variant's name stays a string, and any other name is an image's. An empty or long name,
     /// or a non-name, is refused.
     #[test]
-    fn a_show_is_a_variant_or_an_images_name() {
+    fn a_view_mode_is_a_variant_or_an_images_name() {
         for (given, want) in [
             (json!("roughness"), json!("roughness")),
-            (json!("surface_normal"), json!("surface_normal")),
+            (json!("vertex_normal"), json!("vertex_normal")),
             (json!("view depth"), json!({"image": "view depth"})),
             // The newtype variant's own name is a name, not a variant.
             (json!("image"), json!({"image": "image"})),
@@ -907,7 +908,7 @@ mod tests {
                 json!({"image": "view depth"}),
             ),
         ] {
-            assert_eq!(shown(&given).expect("a show"), want, "{given}");
+            assert_eq!(view_mode(&given).expect("a view mode"), want, "{given}");
         }
         let long = "x".repeat(gg_api::MOST_IMAGE_NAME + 1);
         for given in [
@@ -920,7 +921,7 @@ mod tests {
             json!(null),
             json!(["roughness"]),
         ] {
-            let refused = shown(&given).err().map(|failure| failure.code);
+            let refused = view_mode(&given).err().map(|failure| failure.code);
             assert_eq!(refused.as_deref(), Some("gg.args"), "{given}");
         }
     }
@@ -934,11 +935,13 @@ mod tests {
         let mut got = Vec::new();
         let result = captured_together(
             |method, params| {
-                got.push(match params.get("show") {
-                    Some(show) => format!("{method} {show}"),
+                got.push(match params.get("view_mode") {
+                    Some(view_mode) => format!("{method} {view_mode}"),
                     None => method.to_owned(),
                 });
-                if method == "capture" && fail.is_some_and(|show| params["show"] == show) {
+                if method == "capture"
+                    && fail.is_some_and(|view_mode| params["view_mode"] == view_mode)
+                {
                     return Err(Failure::new("renderer.no_image", "no such image"));
                 }
                 let answer = match method {

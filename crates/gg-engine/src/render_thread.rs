@@ -49,15 +49,15 @@ pub(crate) struct Extracted {
     pub(crate) render_scale: f32,
     /// See [`RenderData::exposure`].
     pub(crate) exposure: f32,
-    pub(crate) adaptation: Option<gg_renderer::Adaptation>,
-    /// See [`RenderData::looked`]; never without `dev`.
-    pub(crate) looked: bool,
+    pub(crate) auto_exposure: Option<gg_renderer::AutoExposure>,
+    /// See [`RenderData::from_viewport`]; never without `dev`.
+    pub(crate) from_viewport: bool,
     /// Keeps its memory.
     pub(crate) lights: Vec<gg_renderer::Light>,
     /// This field and those after it, through `lens`, come from the world's environment.
     pub(crate) sky: Option<gg_renderer::Sky>,
     pub(crate) bloom: f32,
-    pub(crate) grade: gg_renderer::Grade,
+    pub(crate) color_grading: gg_renderer::ColorGrading,
     pub(crate) ambient_occlusion: Option<gg_renderer::AmbientOcclusion>,
     pub(crate) fog: Option<gg_renderer::Fog>,
     pub(crate) reflections: Option<gg_renderer::Reflections>,
@@ -119,18 +119,18 @@ pub(crate) struct Extracted {
     /// The client the view is published to, as the tool API's `view` asked.
     #[cfg(feature = "dev")]
     pub(crate) publish: Option<Publish>,
-    /// The revision of the tool API's look the frame drew with.
+    /// The revision of the tool API's viewport the frame drew with.
     #[cfg(feature = "dev")]
-    pub(crate) look: u64,
-    /// Whether the frame is drawn without the look, for a capture of the game's own view.
+    pub(crate) viewport_revision: u64,
+    /// Whether the frame is drawn without the viewport, for a capture of the game's own view.
     ///
     /// A bare frame reads no picks, leaving them for the next frame that isn't bare.
     #[cfg(feature = "dev")]
     pub(crate) bare: bool,
-    /// What the view shows in place of its light, if the look or a capture asks.
+    /// The view mode, if the viewport or a capture asks for one.
     #[cfg(feature = "dev")]
-    pub(crate) show: Option<crate::api::Shown>,
-    /// Whether the frame lists the images a show finds, for the tool API's `images`.
+    pub(crate) view_mode: Option<crate::api::ViewMode>,
+    /// Whether the frame lists the images a view mode finds, for the tool API's `images`.
     #[cfg(feature = "dev")]
     pub(crate) list_images: bool,
     /// The images listed ([`Renderer::images`]).
@@ -170,12 +170,12 @@ impl Default for Extracted {
             antialiasing: Antialiasing::None,
             render_scale: 1.0,
             exposure: 1.0,
-            adaptation: None,
-            looked: false,
+            auto_exposure: None,
+            from_viewport: false,
             lights: Vec::new(),
             sky: None,
             bloom: 0.0,
-            grade: gg_renderer::Grade::IDENTITY,
+            color_grading: gg_renderer::ColorGrading::IDENTITY,
             ambient_occlusion: None,
             fog: None,
             reflections: None,
@@ -216,11 +216,11 @@ impl Default for Extracted {
             #[cfg(feature = "dev")]
             publish: None,
             #[cfg(feature = "dev")]
-            look: 0,
+            viewport_revision: 0,
             #[cfg(feature = "dev")]
             bare: false,
             #[cfg(feature = "dev")]
-            show: None,
+            view_mode: None,
             #[cfg(feature = "dev")]
             list_images: false,
             #[cfg(feature = "dev")]
@@ -286,9 +286,9 @@ impl Render for Renderer {
         #[cfg(not(feature = "dev"))]
         let read_picks = true;
         #[cfg(feature = "dev")]
-        let show = frame.show.as_ref().map(crate::api::Shown::show);
+        let view_mode = frame.view_mode.as_ref().map(crate::api::ViewMode::renderer);
         #[cfg(not(feature = "dev"))]
-        let show = None;
+        let view_mode = None;
         #[cfg(feature = "dev")]
         let list_images = frame.list_images;
         #[cfg(not(feature = "dev"))]
@@ -305,13 +305,13 @@ impl Render for Renderer {
             antialiasing: frame.antialiasing,
             render_scale: frame.render_scale,
             exposure: frame.exposure,
-            adaptation: frame.adaptation,
-            looked: frame.looked,
+            auto_exposure: frame.auto_exposure,
+            from_viewport: frame.from_viewport,
             time: frame.time,
             lights: &frame.lights,
             sky: frame.sky,
             bloom: frame.bloom,
-            grade: frame.grade,
+            color_grading: frame.color_grading,
             ambient_occlusion: frame.ambient_occlusion,
             fog: frame.fog,
             reflections: frame.reflections,
@@ -336,7 +336,7 @@ impl Render for Renderer {
             read_view,
             list_images,
             pixels,
-            show,
+            view_mode,
         };
         let ui = gg_renderer::Ui {
             primitives: &frame.primitives,
@@ -396,8 +396,8 @@ impl Extracted {
     /// Waits for the GPU and takes the view, once the frame has rendered and read the view back.
     ///
     /// Captures get a copy of the view, or the error. Unless publishing is skipped, the client's
-    /// memory gets the view with the viewpoint and look it was drawn with. If the view can't be
-    /// published, the reason why is kept.
+    /// memory gets the view with the viewpoint and viewport revision it was drawn with. If the view
+    /// can't be published, the reason why is kept.
     ///
     /// Returns the GPU wait and the copy into the client's memory.
     fn take_view(&mut self, renderer: &Renderer) -> (Duration, Duration) {
@@ -438,7 +438,14 @@ impl Extracted {
         let mut copied = Ok(());
         let (ticks, started) = (publish.ticks, publish.started);
         let fill = |pixels: &mut [u8]| copied = read.read_into(pixels);
-        let published = (publish.writer).publish(size, ticks, started, viewpoint, self.look, fill);
+        let published = (publish.writer).publish(
+            size,
+            ticks,
+            started,
+            viewpoint,
+            self.viewport_revision,
+            fill,
+        );
         let failed = match (published, copied) {
             (Err(error), _) => Some(Error::new("api.view", error.to_string())),
             (Ok(_), Err(error)) => Some(error),

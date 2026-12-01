@@ -21,15 +21,15 @@ use bytemuck::NoUninit;
 use gg_core::math::{self, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
-    Adaptation, AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, Births, Blend, Bursts,
-    Channel, Circle, DEFAULT_UPLOAD_BUDGET, DepthOfField, DrawCounts, Draws, Emission, Fog,
-    FrameImage, Glyph, Grade, Grid, GridLines, ImageKind, Lens, Light, LightKind, Line, Lod, Lods,
-    MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw, Meshes,
-    Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex,
-    ParticleShape, Particles, Pick, Pixels, Projection, Reflections, RenderData, Renderer, Sampled,
-    Sampler, Scene, Settings, Shader, Shaders, Show, SkinVertex, Sky, Sprite, SpriteSheet, Texels,
-    Texture, Textures, Tonemapper, Ui, UploadPath, Uploads, ViewCallback, Viewpoint, Viewport,
-    Workflow, Wrap,
+    AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Births, Blend, Bursts,
+    Channel, Circle, ColorGrading, DEFAULT_UPLOAD_BUDGET, DepthOfField, DrawCounts, Draws,
+    Emission, EmitterShape, Fog, FrameImage, Glyph, Grid, GridLines, ImageKind, Lens, Light,
+    LightKind, Line, Lod, Lods, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Material,
+    Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex,
+    MotionBlur, Outline, PackedVertex, Particles, Pick, Pixels, Projection, Reflections,
+    RenderData, Renderer, Sampled, Sampler, Scene, Settings, Shader, Shaders, SkinVertex, Sky,
+    Sprite, SpriteSheet, Texels, Texture, Textures, Tonemapper, Ui, UploadPath, Uploads,
+    ViewCallback, ViewMode, Viewpoint, Viewport, Workflow, Wrap,
 };
 
 /// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
@@ -67,13 +67,13 @@ fn main() -> ExitCode {
         colors_past_a_half_float_show_as_its_brightest,
         bloom_spreads_light_round_what_is_bright_and_no_further,
         a_lone_bright_pixel_blooms_less_than_a_square_of_its_light,
-        grades_transform_as_they_say,
+        color_grading_transforms_as_it_says,
         dithering_keeps_a_gradients_mean_and_breaks_its_bands,
         exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one,
         exposure_meters_between_its_percentiles,
-        a_looks_exposure_adapts_apart_from_the_games_own,
+        a_viewports_exposure_adapts_apart_from_the_games_own,
         an_exposure_jump_under_antialiasing_leaves_no_ghost,
-        adapted_frames_match_their_reference,
+        auto_exposed_frames_match_their_reference,
         depth_of_field_blurs_what_is_off_its_focus,
         motion_blur_smears_what_moves_and_the_turning_camera,
         lenses_vignette_fringe_and_grain_the_view,
@@ -223,7 +223,7 @@ fn main() -> ExitCode {
         fog_dims_and_lights_as_its_integral_says,
         fog_of_no_density_or_opacity_changes_nothing,
         fogged_scenes_match_their_reference,
-        adapted_frames_match_their_reference,
+        auto_exposed_frames_match_their_reference,
         surfaces_cast_no_shadows_on_themselves,
         shadowed_models_match_their_reference,
         models_match_their_reference,
@@ -386,14 +386,14 @@ impl Stores {
             antialiasing: Antialiasing::None,
             render_scale: 1.0,
             exposure: 1.0,
-            adaptation: None,
-            looked: false,
+            auto_exposure: None,
+            from_viewport: false,
             time: 0.0,
             lights,
             sky: *sky,
             atmosphere: *atmosphere,
             bloom: 0.0,
-            grade: Grade::IDENTITY,
+            color_grading: ColorGrading::IDENTITY,
             ambient_occlusion: *ambient_occlusion,
             fog: None,
             reflections: *reflections,
@@ -413,7 +413,7 @@ impl Stores {
             read_view: false,
             list_images: false,
             pixels: None,
-            show: None,
+            view_mode: None,
         }
     }
 }
@@ -3052,7 +3052,7 @@ fn models_match_their_reference() {
         .add("cutout", [2, 2], cutout.as_flattened(), Mipmaps::None)
         .expect("a texture");
     let material = |color: [f32; 4], alpha, double_sided| Material {
-        color: Vec4::from(color),
+        base_color: Vec4::from(color),
         alpha,
         double_sided,
         ..Material::default()
@@ -3072,7 +3072,7 @@ fn models_match_their_reference() {
     let white = opaque([0.9, 0.9, 0.9, 1.0], true);
     let cyan = opaque([0.1, 0.7, 0.8, 1.0], false);
     let masked = Material {
-        color_texture: Sampled {
+        base_color_texture: Sampled {
             texture: cutout,
             nearest: true,
             wrap: Wrap::Clamp,
@@ -3312,7 +3312,7 @@ fn emissive_draws_add_to_their_emission_when_drawn_and_traced() {
     let mut stores = Stores::default();
     let square = model_square(&mut stores.meshes);
     let black = Material {
-        color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
         workflow: metallic(0.0, 1.0),
         ..Material::default()
     };
@@ -3438,7 +3438,7 @@ fn skinned_meshes_move_with_their_joints() {
     let copies = ["bent strip", "slid strip", "straight strip"]
         .map(|name| stores.meshes.add_model(name, &strip).expect("a mesh"));
     let material = Material {
-        color: Vec4::new(0.9, 0.5, 0.1, 1.0),
+        base_color: Vec4::new(0.9, 0.5, 0.1, 1.0),
         unlit: true,
         double_sided: true,
         ..Material::default()
@@ -3506,7 +3506,7 @@ fn particles_match_their_reference() {
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &squares);
     let disc = Emission {
-        shape: ParticleShape::Point,
+        shape: EmitterShape::Point,
         speed: [0.0; 2],
         lifetime: [1.0; 2],
         spin: [0.0; 2],
@@ -3519,7 +3519,7 @@ fn particles_match_their_reference() {
         additive: false,
     };
     let fountain = Emission {
-        shape: ParticleShape::Cone {
+        shape: EmitterShape::Cone {
             angle: 0.35,
             radius: 0.05,
         },
@@ -3532,7 +3532,7 @@ fn particles_match_their_reference() {
         ..disc
     };
     let fire = Emission {
-        shape: ParticleShape::Sphere { radius: 0.15 },
+        shape: EmitterShape::Sphere { radius: 0.15 },
         speed: [0.1, 0.4],
         lifetime: [0.5, 0.9],
         acceleration: Vec3::new(0.0, 3.0, 0.0),
@@ -3680,7 +3680,7 @@ fn mixed_textures_match_their_reference() {
     ];
     let square = model_square(&mut stores.meshes);
     let nearest = Material {
-        color_texture: Sampled {
+        base_color_texture: Sampled {
             texture: quadrants,
             nearest: true,
             wrap: Wrap::Clamp,
@@ -3688,7 +3688,7 @@ fn mixed_textures_match_their_reference() {
         ..Material::default()
     };
     let linear = Material {
-        color_texture: Sampled {
+        base_color_texture: Sampled {
             wrap: Wrap::Clamp,
             ..Sampled::of(checker)
         },
@@ -4720,11 +4720,11 @@ fn a_lone_bright_pixel_blooms_less_than_a_square_of_its_light() {
     );
 }
 
-/// Grades without a tonemapper, against their reference.
+/// Color grading without a tonemapper, against its reference.
 ///
-/// Each channel is within a step of `Grade::graded`, which `grade.rs` checks. The identity and a
-/// grade a hair off change nothing. The canvas isn't graded.
-fn grades_transform_as_they_say() {
+/// Each channel is within a step of `ColorGrading::graded`, which `color_grading.rs` checks. The
+/// identity and a color grading a hair off change nothing. The canvas isn't graded.
+fn color_grading_transforms_as_it_says() {
     const WIDTH: u32 = 128;
     const HEIGHT: u32 = 8;
     const COLORS: [Vec3; 16] = [
@@ -4783,9 +4783,9 @@ fn grades_transform_as_they_say() {
     );
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let mut graded = |grade: Grade, canvas: &Draws| {
+    let mut graded = |color_grading: ColorGrading, canvas: &Draws| {
         let data = RenderData {
-            grade,
+            color_grading,
             canvas,
             ..stores.data(viewport, viewpoint, &draws)
         };
@@ -4799,57 +4799,57 @@ fn grades_transform_as_they_say() {
             .map(|i| pixel_at(pixels, WIDTH, [i * 8 + 4, 4]))
             .collect()
     };
-    // Each square within a step of what `grade` makes of it on the CPU.
-    let shows = |pixels: &[u8], what: &str, grade: Grade| {
+    // Each square within a step of what `color_grading` makes of it on the CPU.
+    let shows = |pixels: &[u8], what: &str, color_grading: ColorGrading| {
         for (got, color) in middles(pixels).into_iter().zip(COLORS) {
-            let want = grade.graded(color).to_array().map(encoded);
+            let want = color_grading.graded(color).to_array().map(encoded);
             let near = (got.iter().zip(want)).all(|(&g, w)| g.abs_diff(w) <= 1);
             assert!(near, "{what} shows {color} as {got:?}, not {want:?}");
         }
     };
     let mut rows = Vec::new();
     let grades = [
-        ("the identity", Grade::IDENTITY),
+        ("the identity", ColorGrading::IDENTITY),
         (
             "saturation 0",
-            Grade {
+            ColorGrading {
                 saturation: 0.0,
-                ..Grade::IDENTITY
+                ..ColorGrading::IDENTITY
             },
         ),
         (
             "saturation 2",
-            Grade {
+            ColorGrading {
                 saturation: 2.0,
-                ..Grade::IDENTITY
+                ..ColorGrading::IDENTITY
             },
         ),
         (
             "a slope of a half",
-            Grade {
+            ColorGrading {
                 slope: Vec3::splat(0.5),
-                ..Grade::IDENTITY
+                ..ColorGrading::IDENTITY
             },
         ),
         (
             "contrast 1.5",
-            Grade {
+            ColorGrading {
                 contrast: 1.5,
-                ..Grade::IDENTITY
+                ..ColorGrading::IDENTITY
             },
         ),
         (
             "ASC CDL",
-            Grade {
+            ColorGrading {
                 slope: Vec3::new(0.8, 1.1, 0.9),
                 offset: Vec3::new(0.05, 0.0, 0.02),
                 power: Vec3::new(1.2, 0.9, 1.0),
-                ..Grade::IDENTITY
+                ..ColorGrading::IDENTITY
             },
         ),
         (
             "a golden hour",
-            Grade {
+            ColorGrading {
                 temperature: 0.35,
                 tint: 0.05,
                 contrast: 1.15,
@@ -4861,23 +4861,23 @@ fn grades_transform_as_they_say() {
         ),
         (
             "the coolest and greenest white balance",
-            Grade {
+            ColorGrading {
                 temperature: -1.0,
                 tint: -1.0,
-                ..Grade::IDENTITY
+                ..ColorGrading::IDENTITY
             },
         ),
         (
             "a warmer white balance",
-            Grade {
+            ColorGrading {
                 temperature: 0.5,
-                ..Grade::IDENTITY
+                ..ColorGrading::IDENTITY
             },
         ),
     ];
-    for (what, grade) in grades {
-        let pixels = graded(grade, &none);
-        shows(&pixels, what, grade);
+    for (what, color_grading) in grades {
+        let pixels = graded(color_grading, &none);
+        shows(&pixels, what, color_grading);
         rows.push(pixels);
     }
     let ungraded = &rows[0];
@@ -4895,9 +4895,9 @@ fn grades_transform_as_they_say() {
         "a warmer white balance makes mid gray {r} red and {b} blue"
     );
     let nearly = graded(
-        Grade {
+        ColorGrading {
             contrast: 1.0 + 1.0e-6,
-            ..Grade::IDENTITY
+            ..ColorGrading::IDENTITY
         },
         &none,
     );
@@ -4905,12 +4905,12 @@ fn grades_transform_as_they_say() {
     assert_eq!(
         differs.count(),
         0,
-        "a grade a hair from the identity changes the view"
+        "color grading a hair from the identity changes the view"
     );
     let gray_under_canvas = graded(
-        Grade {
+        ColorGrading {
             saturation: 0.0,
-            ..Grade::IDENTITY
+            ..ColorGrading::IDENTITY
         },
         &canvas,
     );
@@ -4924,7 +4924,12 @@ fn grades_transform_as_they_say() {
     let [r, g, b, _] = middles(&gray_under_canvas)[0];
     assert!(r == g && g == b, "the world under the canvas isn't graded");
     shut_down(renderer);
-    compare("grades", WIDTH, HEIGHT * rows.len() as u32, &rows.concat());
+    compare(
+        "color_grading",
+        WIDTH,
+        HEIGHT * rows.len() as u32,
+        &rows.concat(),
+    );
 }
 
 /// PBR Neutral's dither breaks a gradient's bands and keeps its mean.
@@ -5045,7 +5050,7 @@ fn dithering_keeps_a_gradients_mean_and_breaks_its_bands() {
 ///   the exposure value 3 stops past the luminance's log2.
 /// - The exposure value moves down 2 stops a second and up 4.
 /// - Compensation takes effect in its own frame.
-/// - With adaptation off, the exposure is the one given.
+/// - With auto exposure off, the exposure is the one given.
 ///
 /// Each frame's sky shows its luminance times the exposure.
 fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
@@ -5069,7 +5074,7 @@ fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
     let viewpoint = Viewpoint::default();
     let draws = Draws::default();
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let adaptation = Adaptation {
+    let auto_exposure = AutoExposure {
         min: -6.0,
         max: 22.0,
         compensation: 0.0,
@@ -5081,11 +5086,11 @@ fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
     let given = gg_renderer::light_scale(10.0);
     let mut time = 0.0;
     // Checks a frame's exposure value against `expected`, and its sky against 2^`shown` times it.
-    let mut frame = |stores: &mut Stores, adaptation, shown: f32, expected: f32| {
+    let mut frame = |stores: &mut Stores, auto_exposure, shown: f32, expected: f32| {
         time += DT;
         let data = RenderData {
             exposure: given,
-            adaptation,
+            auto_exposure,
             time,
             ..stores.data(viewport, viewpoint, &draws)
         };
@@ -5106,7 +5111,7 @@ fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
             "at {time}s, the sky shows {pixel:?}, not {expected}"
         );
     };
-    let on = Some(adaptation);
+    let on = Some(auto_exposure);
     for _ in 0..2 {
         frame(&mut stores, on, BRIGHT, 10.0);
     }
@@ -5121,7 +5126,7 @@ fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
     let dark = DARK + 3.0;
     let mut expected = bright;
     while expected > dark {
-        expected = (expected - adaptation.speed_down * DT).max(dark);
+        expected = (expected - auto_exposure.speed_down * DT).max(dark);
         frame(&mut stores, on, DARK, expected);
     }
     frame(&mut stores, on, DARK, dark);
@@ -5130,19 +5135,19 @@ fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
         frame(&mut stores, on, BRIGHT, dark);
     }
     while expected < bright {
-        expected = (expected + adaptation.speed_up * DT).min(bright);
+        expected = (expected + auto_exposure.speed_up * DT).min(bright);
         frame(&mut stores, on, BRIGHT, expected);
     }
-    let brighter = Some(Adaptation {
+    let brighter = Some(AutoExposure {
         compensation: 1.0,
-        ..adaptation
+        ..auto_exposure
     });
     for _ in 0..3 {
         frame(&mut stores, brighter, BRIGHT, bright - 1.0);
     }
-    let narrower = Some(Adaptation {
+    let narrower = Some(AutoExposure {
         low_percentile: 0.3,
-        ..adaptation
+        ..auto_exposure
     });
     frame(&mut stores, narrower, BRIGHT, bright);
     frame(&mut stores, None, BRIGHT, 10.0);
@@ -5195,22 +5200,22 @@ fn exposure_meters_between_its_percentiles() {
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     shown(&mut stores, halves);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let instant = Adaptation {
+    let instant = AutoExposure {
         min: -6.0,
         max: 22.0,
         speed_up: 1000.0,
         speed_down: 1000.0,
-        ..Adaptation::default()
+        ..AutoExposure::default()
     };
     let mut time = 0.0;
     let none = Draws::default();
     // The third frame's exposure value, which the first's metering sets, and its middle pixel.
     let mut metered =
-        |stores: &mut Stores, adaptation: Adaptation, canvas: &Draws, antialiasing| {
+        |stores: &mut Stores, auto_exposure: AutoExposure, canvas: &Draws, antialiasing| {
             for _ in 0..3 {
                 time += 0.1;
                 let data = RenderData {
-                    adaptation: Some(adaptation),
+                    auto_exposure: Some(auto_exposure),
                     time,
                     canvas,
                     antialiasing,
@@ -5228,12 +5233,12 @@ fn exposure_meters_between_its_percentiles() {
         (0.0, 0.4, DARK),
     ];
     for (low_percentile, high_percentile, mean) in cases {
-        let adaptation = Adaptation {
+        let auto_exposure = AutoExposure {
             low_percentile,
             high_percentile,
             ..instant
         };
-        let (ev100, _) = metered(&mut stores, adaptation, &none, Antialiasing::None);
+        let (ev100, _) = metered(&mut stores, auto_exposure, &none, Antialiasing::None);
         assert!(
             (ev100 - (mean + 3.0)).abs() < 1e-3,
             "between {low_percentile} and {high_percentile}, {ev100}, not {}",
@@ -5280,12 +5285,13 @@ fn exposure_meters_between_its_percentiles() {
     shut_down(renderer);
 }
 
-/// A look's exposure adapts apart from the game's own.
+/// A viewport's exposure adapts apart from the game's own.
 ///
-/// The game's view sees a bright sky and a tool's look sees a dark one, both adapting at once. Each
-/// settles at its own sky's exposure. A frame of the game's view during the look, like a capture,
-/// takes the game's exposure. That frame's metering, two frames later, leaves the look's alone.
-fn a_looks_exposure_adapts_apart_from_the_games_own() {
+/// The game's view sees a bright sky and a tool's viewport sees a dark one, both adapting at once.
+/// Each settles at its own sky's exposure. A frame of the game's view during the viewport's, like a
+/// capture, takes the game's exposure. That frame's metering, two frames later, leaves the
+/// viewport's alone.
+fn a_viewports_exposure_adapts_apart_from_the_games_own() {
     const SIZE: u32 = 32;
     // The middles of two of the meter's bins, 8 stops apart.
     const BRIGHT: f32 = 12.0625;
@@ -5310,22 +5316,22 @@ fn a_looks_exposure_adapts_apart_from_the_games_own() {
         Viewpoint::default(),
         &draws,
     );
-    let instant = Adaptation {
+    let instant = AutoExposure {
         min: -6.0,
         max: 22.0,
         speed_up: 1000.0,
         speed_down: 1000.0,
-        ..Adaptation::default()
+        ..AutoExposure::default()
     };
     let mut time = 0.0;
-    // A frame's exposure value and sky pixel, the look's if `looked`.
-    let mut frame = |stores: &mut Stores, looked: bool| {
+    // A frame's exposure value and sky pixel, the viewport's if `from_viewport`.
+    let mut frame = |stores: &mut Stores, from_viewport: bool| {
         time += 0.1;
-        lit(stores, if looked { DARK } else { BRIGHT });
+        lit(stores, if from_viewport { DARK } else { BRIGHT });
         let data = RenderData {
             exposure: gg_renderer::light_scale(10.0),
-            adaptation: Some(instant),
-            looked,
+            auto_exposure: Some(instant),
+            from_viewport,
             time,
             ..stores.data(viewport, Viewpoint::default(), &draws)
         };
@@ -5346,8 +5352,8 @@ fn a_looks_exposure_adapts_apart_from_the_games_own() {
     for _ in 0..4 {
         frame(&mut stores, true);
     }
-    let (looked, _) = frame(&mut stores, true);
-    assert!(near(looked, DARK + 3.0), "the look settles at {looked}");
+    let (viewed, _) = frame(&mut stores, true);
+    assert!(near(viewed, DARK + 3.0), "the viewport settles at {viewed}");
     let (captured, pixel) = frame(&mut stores, false);
     assert!(
         near(captured, own),
@@ -5360,8 +5366,8 @@ fn a_looks_exposure_adapts_apart_from_the_games_own() {
     for i in 0..3 {
         let (after, _) = frame(&mut stores, true);
         assert!(
-            near(after, looked),
-            "{i} frames on, the look takes {after}, not {looked}"
+            near(after, viewed),
+            "{i} frames on, the viewport takes {after}, not {viewed}"
         );
     }
     shut_down(renderer);
@@ -5397,19 +5403,19 @@ fn an_exposure_jump_under_antialiasing_leaves_no_ghost() {
     let draws = Draws::default();
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let mut time = 0.0;
-    let mut frame = |stores: &mut Stores, exposure: f32, adaptation: Option<Adaptation>| {
+    let mut frame = |stores: &mut Stores, exposure: f32, auto_exposure: Option<AutoExposure>| {
         time += 0.1;
         let data = RenderData {
             antialiasing: Antialiasing::Taa,
             exposure,
-            adaptation,
+            auto_exposure,
             time,
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
         (frame_pixels(&mut renderer), renderer.exposure())
     };
-    let adapting = Some(Adaptation::default());
+    let adapting = Some(AutoExposure::default());
     let given = gg_renderer::light_scale(12.0);
     let mut last = frame(&mut stores, given, adapting);
     let mut before = last.clone();
@@ -5450,7 +5456,7 @@ fn an_exposure_jump_under_antialiasing_leaves_no_ghost() {
 /// - settled again, within a step of 8 bits of the first.
 ///
 /// The unlit square never changes. A frame at the settled exposure, not adapting, matches.
-fn adapted_frames_match_their_reference() {
+fn auto_exposed_frames_match_their_reference() {
     const SIZE: u32 = 64;
     const DT: f32 = 0.1;
     let mut renderer = renderer(SIZE, SIZE);
@@ -5480,7 +5486,7 @@ fn adapted_frames_match_their_reference() {
     let mut draws = Draws::default();
     let mut drawn = |stores: &mut Stores, mesh, color: Vec4, unlit, at: Mat4| {
         let material = stores.materials.add(&Material {
-            color,
+            base_color: color,
             workflow: metallic(0.0, 0.6),
             unlit,
             ..Material::default()
@@ -5521,9 +5527,9 @@ fn adapted_frames_match_their_reference() {
         },
     };
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let adaptation = Adaptation {
+    let auto_exposure = AutoExposure {
         speed_down: 4.0,
-        ..Adaptation::default()
+        ..AutoExposure::default()
     };
     let mut time = 0.0;
     let mut frame = |stores: &mut Stores| {
@@ -5531,7 +5537,7 @@ fn adapted_frames_match_their_reference() {
         let data = RenderData {
             tonemapper: Tonemapper::PbrNeutral,
             exposure: gg_renderer::light_scale(15.0),
-            adaptation: Some(adaptation),
+            auto_exposure: Some(auto_exposure),
             time,
             ..stores.data(viewport, viewpoint, &draws)
         };
@@ -5579,7 +5585,7 @@ fn adapted_frames_match_their_reference() {
     );
     let frames = side_by_side(&[&bright, &first, &second, &dark], SIZE);
     shut_down(renderer);
-    compare("adapted", SIZE * 4, SIZE, &frames);
+    compare("auto_exposure", SIZE * 4, SIZE, &frames);
 }
 
 /// Renders `frame` until its exposure settles, and returns that frame.
@@ -5950,7 +5956,7 @@ fn motion_blur_smears_what_moves_and_the_turning_camera() {
     let square = square(&mut stores.meshes);
     let plate = model_square(&mut stores.meshes);
     let material = stores.materials.add(&Material {
-        color: Vec4::new(0.95, 0.75, 0.2, 1.0),
+        base_color: Vec4::new(0.95, 0.75, 0.2, 1.0),
         workflow: metallic(0.0, 0.7),
         ..Material::default()
     });
@@ -6412,7 +6418,7 @@ fn shaders_read_the_frames_data() {
         let data = RenderData {
             time: 0.4,
             exposure: 0.6,
-            adaptation: Some(Adaptation::default()),
+            auto_exposure: Some(AutoExposure::default()),
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -6434,8 +6440,8 @@ fn shaders_read_the_frames_data() {
 /// Under `E` = π lux and roughness 1 (GGX lobe 1/π, visibility 1/(4 cos)), a surface of diffuse
 /// color `c` shows `0.96 c cos + f0 / 4`. To that adds what its microsurface scatters more than
 /// once: 0.154 for the metal, by trace.slang's walk run offline, and under a byte for the
-/// dielectric. The squares cover unlit, emission, normal and surface maps in each format, and maps
-/// never filled.
+/// dielectric. The squares cover unlit, emission, normal and metallic-roughness maps in each
+/// format, and maps never filled.
 ///
 /// - A point of 4π candela 2 above lights the first square as the sun did.
 /// - With a range, the point does so by KHR_lights_punctual's window.
@@ -6465,7 +6471,7 @@ fn lights_shade_as_gltf_defines() {
         Sampled::of(added.expect("a map"))
     };
     let normals = map("normals", tilted, Map::Normal);
-    let dielectric_surface = map("surface", [0, 255, 0, 255], Map::Surface);
+    let dielectric_surface = map("surface", [0, 255, 0, 255], Map::MetallicRoughness);
     // BC5's two channels, each a block of its endpoints and every index 0.
     let mut bc5 = [0; 16];
     bc5[..2].fill(tilted[0]);
@@ -6489,7 +6495,7 @@ fn lights_shade_as_gltf_defines() {
     let bc7_normals = Sampled::of(bc7_normals.expect("a BC7 normal map"));
     // And metallic 1/255.
     let surface_map = Texels::CompressedMap {
-        map: Map::Surface,
+        map: Map::MetallicRoughness,
         bc5: false,
         mipmapped: false,
     };
@@ -6501,9 +6507,9 @@ fn lights_shade_as_gltf_defines() {
         Sampled::of(reserved.expect("a slot"))
     };
     let unfilled_normals = reserve(textures, "unfilled normals", Map::Normal);
-    let unfilled_surface = reserve(textures, "unfilled surface", Map::Surface);
+    let unfilled_surface = reserve(textures, "unfilled surface", Map::MetallicRoughness);
     let gray = Material {
-        color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+        base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
         workflow: metallic(0.0, 1.0),
         ..Material::default()
     };
@@ -6518,7 +6524,7 @@ fn lights_shade_as_gltf_defines() {
             ..gray
         },
         Material {
-            color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
             emissive: Vec3::splat(0.25),
             ..metal
         },
@@ -6535,15 +6541,15 @@ fn lights_shade_as_gltf_defines() {
             ..gray
         },
         Material {
-            surface_texture: dielectric_surface,
+            metallic_roughness_texture: dielectric_surface,
             ..metal
         },
         Material {
-            surface_texture: compressed_surface,
+            metallic_roughness_texture: compressed_surface,
             ..metal
         },
         Material {
-            surface_texture: unfilled_surface,
+            metallic_roughness_texture: unfilled_surface,
             ..metal
         },
         Material {
@@ -6658,7 +6664,7 @@ fn lights_shade_as_gltf_defines() {
             );
         }
     }
-    // Outside the spot's outer cone, the dielectric of the surface map shows nothing.
+    // Outside the spot's outer cone, the dielectric of the metallic-roughness map shows nothing.
     assert!(close(shown(&mut renderer, 6), [0, 0, 0, 255]));
     shut_down(renderer);
 }
@@ -6705,7 +6711,7 @@ fn back_faces_flip_their_normal_maps() {
     let mut draws = Draws::default();
     for (normals, double_sided, transform) in squares {
         let material = stores.materials.add(&Material {
-            color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
             workflow: metallic(0.0, 1.0),
             double_sided,
             normal_texture: Some(normals),
@@ -6813,7 +6819,7 @@ fn lit_spheres_match_their_reference() {
     for row in 0..STEPS {
         for column in 0..STEPS {
             let material = Material {
-                color: Vec4::new(0.9, 0.45, 0.2, 1.0),
+                base_color: Vec4::new(0.9, 0.45, 0.2, 1.0),
                 workflow: metallic(step(row), step(column)),
                 ..Material::default()
             };
@@ -6860,7 +6866,7 @@ fn many_lights_match_their_reference() {
         ..Material::default()
     };
     let shiny = Material {
-        color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
         workflow: metallic(0.0, 0.4),
         ..Material::default()
     };
@@ -7007,12 +7013,12 @@ fn a_uniform_sky_lights_white_as_itself() {
         "occlusion",
         [4, 4],
         [[128, 255, 255, 255]; 16].as_flattened(),
-        Texels::Map(Map::Surface),
+        Texels::Map(Map::MetallicRoughness),
     );
     let half_occluded = Sampled::of(half_occluded.expect("an occlusion map"));
     let square = model_square(&mut stores.meshes);
     let white = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(0.0, 1.0),
         ..Material::default()
     };
@@ -7032,7 +7038,7 @@ fn a_uniform_sky_lights_white_as_itself() {
             ..white
         },
         Material {
-            color: tint,
+            base_color: tint,
             workflow: metallic(1.0, 0.0),
             ..white
         },
@@ -7041,7 +7047,7 @@ fn a_uniform_sky_lights_white_as_itself() {
             ..white
         },
         Material {
-            color: Vec4::new(0.3, 0.3, 0.3, 1.0),
+            base_color: Vec4::new(0.3, 0.3, 0.3, 1.0),
             unlit: true,
             ..white
         },
@@ -7250,7 +7256,7 @@ fn sky_lit_spheres_match_their_reference() {
     for row in 0..STEPS {
         for column in 0..STEPS {
             let material = Material {
-                color: Vec4::new(0.9, 0.45, 0.2, 1.0),
+                base_color: Vec4::new(0.9, 0.45, 0.2, 1.0),
                 workflow: metallic(step(row), step(column)),
                 ..Material::default()
             };
@@ -7302,7 +7308,7 @@ fn traced(
 ) -> Vec<u8> {
     for _ in 0..=samples {
         let data = RenderData {
-            show: Some(Show::PathTraced { samples }),
+            view_mode: Some(ViewMode::PathTraced { samples }),
             ..stores.data(viewport, viewpoint, draws)
         };
         render_without_ui(renderer, data);
@@ -7368,13 +7374,13 @@ fn path_traced_metal_reflects_all_of_a_furnace() {
     for i in 0..SPHERES {
         let material = if i + 1 < SPHERES {
             Material {
-                color: Vec4::ONE,
+                base_color: Vec4::ONE,
                 workflow: metallic(1.0, 0.1 + 0.9 * i as f32 / (SPHERES - 2) as f32),
                 ..Material::default()
             }
         } else {
             Material {
-                color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
                 workflow: metallic(0.0, 1.0),
                 ..Material::default()
             }
@@ -7419,7 +7425,7 @@ fn path_traced_rough_metal_scatters_as_its_microsurface() {
     let mut stores = Stores::default();
     let square = model_square(&mut stores.meshes);
     let metal = Material {
-        color: Vec4::new(0.9, 0.8, 0.6, 1.0),
+        base_color: Vec4::new(0.9, 0.8, 0.6, 1.0),
         workflow: metallic(1.0, 1.0),
         ..Material::default()
     };
@@ -7488,7 +7494,7 @@ fn path_traced_half_metal_shades_as_gltf_mixes_it() {
     let mut stores = Stores::default();
     let square = model_square(&mut stores.meshes);
     let half_metal = Material {
-        color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
         workflow: metallic(0.5, 0.5),
         ..Material::default()
     };
@@ -7556,7 +7562,7 @@ fn path_traced_light_bounces_until_it_leaves_a_box_of_white_metal() {
     });
     let square = model_square(&mut stores.meshes);
     let white_metal = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(1.0, 1.0),
         ..Material::default()
     };
@@ -7606,7 +7612,7 @@ fn path_traced_sunlight_matches_the_rasters() {
     let mut stores = Stores::default();
     let square = model_square(&mut stores.meshes);
     let gray = Material {
-        color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+        base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
         workflow: metallic(0.0, 0.5),
         ..Material::default()
     };
@@ -7664,7 +7670,7 @@ fn the_rasters_sky_light_matches_paths_traced() {
     for (row, z) in [(0, 1.5), (1, -1.5)] {
         for i in 0..STRIPS {
             let material = Material {
-                color: if row == 0 {
+                base_color: if row == 0 {
                     Vec4::new(0.9, 0.8, 0.6, 1.0)
                 } else {
                     Vec4::new(0.5, 0.5, 0.5, 1.0)
@@ -7772,7 +7778,7 @@ fn the_rasters_sky_light_matches_paths_traced_at_grazing() {
     let roughness = |i: u32| i as f32 / (STRIPS - 1) as f32;
     for i in 0..STRIPS {
         let material = Material {
-            color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
             workflow: metallic(0.0, roughness(i)),
             ..Material::default()
         };
@@ -7851,7 +7857,7 @@ fn the_rasters_lights_match_paths_traced() {
     let mut draws = Draws::default();
     for (i, roughness) in ROUGHNESS.into_iter().enumerate() {
         let material = Material {
-            color: Vec4::new(0.9, 0.8, 0.6, 1.0),
+            base_color: Vec4::new(0.9, 0.8, 0.6, 1.0),
             workflow: metallic(1.0, roughness),
             ..Material::default()
         };
@@ -7946,7 +7952,7 @@ fn path_traced_light_leaves_the_rasters_passes_alone() {
         };
         let square = model_square(&mut stores.meshes);
         let gray = Material {
-            color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
             workflow: metallic(0.0, 0.5),
             ..Material::default()
         };
@@ -8010,7 +8016,7 @@ fn path_traced_light_accumulates_until_the_view_moves() {
     let square = model_square(&mut stores.meshes);
     // Only diffuse: a specular color of 0 reflects nothing.
     let white = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: Workflow::SpecularGlossiness {
             specular: Vec3::ZERO,
             glossiness: 0.0,
@@ -8038,7 +8044,7 @@ fn path_traced_light_accumulates_until_the_view_moves() {
     );
     let moved = looking_down(Vec3::new(0.1, 2.0, 0.0), 4.0, 4.0);
     let data = RenderData {
-        show: Some(Show::PathTraced { samples: 256 }),
+        view_mode: Some(ViewMode::PathTraced { samples: 256 }),
         ..stores.data(viewport, moved, &draws)
     };
     render_without_ui(&mut renderer, data);
@@ -8076,7 +8082,7 @@ fn path_traced_masks_cover_as_the_raster_draws_them() {
         .collect();
     let bars = (stores.textures).add("bars", [2 * BARS, 1], &texels, Texels::Color(Mipmaps::None));
     let fence = Material {
-        color_texture: Sampled {
+        base_color_texture: Sampled {
             texture: bars.expect("a texture"),
             nearest: true,
             wrap: Wrap::Clamp,
@@ -8147,7 +8153,7 @@ fn path_traced_emission_shows_but_lights_nothing() {
     let materials = [
         // A black metal reflects nothing, so it shows only its emission.
         Material {
-            color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
             workflow: metallic(1.0, 1.0),
             emissive: Vec3::splat(GLOW),
             double_sided: true,
@@ -8155,7 +8161,7 @@ fn path_traced_emission_shows_but_lights_nothing() {
         },
         // Only diffuse: a specular color of 0 reflects nothing.
         Material {
-            color: Vec4::ONE,
+            base_color: Vec4::ONE,
             workflow: Workflow::SpecularGlossiness {
                 specular: Vec3::ZERO,
                 glossiness: 0.0,
@@ -8219,7 +8225,7 @@ fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view() {
     let texels = Texels::Map(Map::Normal);
     let added = (stores.textures).add("tilted", [4, 4], pixels.as_flattened(), texels);
     let white = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(0.0, 0.5),
         normal_texture: Some(Sampled::of(added.expect("a map"))),
         ..Material::default()
@@ -8273,7 +8279,7 @@ fn path_traced_light_is_even_off_a_mirror_after_a_rough_bounce() {
         let square = model_square(&mut stores.meshes);
         let [floor, mirror] = [workflow, metallic(1.0, 0.05)].map(|workflow| {
             let material = Material {
-                color: Vec4::ONE,
+                base_color: Vec4::ONE,
                 workflow,
                 ..Material::default()
             };
@@ -8340,7 +8346,7 @@ fn path_traced_without_ray_queries_shows_black(log: &Path) {
     let before = warned();
     for _ in 0..3 {
         let data = RenderData {
-            show: Some(Show::PathTraced { samples: 4 }),
+            view_mode: Some(ViewMode::PathTraced { samples: 4 }),
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -8423,7 +8429,7 @@ fn occlusion_scene(stores: &mut Stores) -> OcclusionScene {
     let strip = strip.expect("a mesh");
     let add = |materials: &mut Materials, material: Material| materials.add(&material);
     let gray = |color: f32, roughness: f32| Material {
-        color: Vec4::new(color, color, color, 1.0),
+        base_color: Vec4::new(color, color, color, 1.0),
         workflow: metallic(0.0, roughness),
         ..Material::default()
     };
@@ -8431,7 +8437,7 @@ fn occlusion_scene(stores: &mut Stores) -> OcclusionScene {
     let walls = add(&mut stores.materials, gray(0.7, 1.0));
     let round = add(&mut stores.materials, gray(0.8, 0.5));
     let panel = Material {
-        color_texture: holed,
+        base_color_texture: holed,
         alpha: AlphaMode::Mask { cutoff: 0.5 },
         ..gray(0.6, 1.0)
     };
@@ -8891,7 +8897,7 @@ fn floor_and_ball(stores: &mut Stores) -> (MeshDraw, MeshDraw) {
     let model = model_square(&mut stores.meshes);
     let ball = sphere(&mut stores.meshes, 1.0, 24, 48);
     let gray = Material {
-        color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
         workflow: metallic(0.0, 1.0),
         ..Material::default()
     };
@@ -9238,7 +9244,7 @@ fn reflection_scene(
     let ball = sphere(&mut stores.meshes, 0.5, 24, 48);
     let add = |materials: &mut Materials, color: Vec4, workflow| {
         materials.add(&Material {
-            color,
+            base_color: color,
             workflow,
             ..Material::default()
         })
@@ -9247,7 +9253,7 @@ fn reflection_scene(
     let turned = Quat::from_rotation_x(-FRAC_PI_2);
     for (i, roughness) in (0..).zip(roughness) {
         let floor = stores.materials.add(&Material {
-            color: Vec4::new(0.9, 0.9, 0.9, 1.0),
+            base_color: Vec4::new(0.9, 0.9, 0.9, 1.0),
             workflow: metallic(1.0, roughness),
             normal_texture: normals,
             ..Material::default()
@@ -9429,18 +9435,18 @@ fn reflections_follow_an_exposures_jump() {
     let (viewpoint, draws) = (scene.viewpoint, &scene.draws);
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
-    let instant = Adaptation {
+    let instant = AutoExposure {
         speed_up: 1000.0,
         speed_down: 1000.0,
-        ..Adaptation::default()
+        ..AutoExposure::default()
     };
     let mirrored = pixel_of(viewpoint, [WIDTH, HEIGHT], scene.mirrored);
     let mut time = 0.0;
-    let mut frame = |stores: &mut Stores, adaptation| {
+    let mut frame = |stores: &mut Stores, auto_exposure| {
         time += 0.1;
         let data = RenderData {
             reflections: Some(Reflections::default()),
-            adaptation,
+            auto_exposure,
             time,
             ..stores.data(viewport, viewpoint, draws)
         };
@@ -9521,8 +9527,8 @@ fn reflections_mirror_what_lights_light_under_a_dark_sky() {
 
 /// [`reflection_scene`] renders alike with reflections and without in three cases.
 ///
-/// - Every surface is rougher than their roughness (strips 0.8, shapes 0.4 and 0.5, against 0.3).
-///   Such surfaces take only the sky's light.
+/// - Every surface is rougher than their `max_roughness` (strips 0.8, shapes 0.4 and 0.5, against
+///   0.3). Such surfaces take only the sky's light.
 /// - Under an orthographic projection, which reflections don't take.
 /// - Without a sky, whose specular light they'd replace.
 fn reflections_leave_what_they_dont_take_as_it_is() {
@@ -9532,7 +9538,7 @@ fn reflections_leave_what_they_dont_take_as_it_is() {
     let mut stores = Stores::default();
     let scene = reflection_scene(&mut stores, [0.8; 3], None);
     let reflections = Reflections {
-        roughness: 0.3,
+        max_roughness: 0.3,
         ..Reflections::default()
     };
     let draws = &scene.draws;
@@ -9745,7 +9751,7 @@ fn backdrop_scene(
         draws.push_draw(transform, &draw, 0);
     };
     let floor = Material {
-        color: Vec4::new(0.9, 0.9, 0.9, 1.0),
+        base_color: Vec4::new(0.9, 0.9, 0.9, 1.0),
         workflow: metallic(1.0, roughness),
         ..Material::default()
     };
@@ -9754,7 +9760,7 @@ fn backdrop_scene(
     let floor_at = Mat4::from_scale_rotation_translation(Vec3::new(12.0, 14.0, 1.0), flat, under);
     add(stores, &floor, floor_at);
     let unlit = |color| Material {
-        color,
+        base_color: color,
         unlit: true,
         ..Material::default()
     };
@@ -9788,10 +9794,10 @@ fn reflection_alone(
     draws: &Draws,
     channel: Channel,
 ) -> Vec<[f32; 3]> {
-    for show in [None, Some(Show::Shading(channel))] {
+    for view_mode in [None, Some(ViewMode::Shading(channel))] {
         let data = RenderData {
             reflections: Some(Reflections::default()),
-            show,
+            view_mode,
             ..stores.data(viewport, viewpoint, draws)
         };
         render_without_ui(renderer, data);
@@ -9901,12 +9907,12 @@ fn a_rough_balls_reflection_holds_still_as_the_view_turns() {
     });
     let center = Vec3::new(0.0, 0.5, 1.5);
     let metal = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(1.0, 0.5),
         ..Material::default()
     };
     let white = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         unlit: true,
         ..Material::default()
     };
@@ -10039,10 +10045,10 @@ fn normals_images_show_as_normals() {
         "opaque normals"
     };
     // The first frame keeps the colors the second traces against. The tracing makes the normals.
-    for show in [None, Some(Show::Image(name))] {
+    for view_mode in [None, Some(ViewMode::Image(name))] {
         let data = RenderData {
             reflections: Some(Reflections::default()),
-            show,
+            view_mode,
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -10064,9 +10070,9 @@ fn normals_images_show_as_normals() {
 /// The back depth holds closed meshes' far sides.
 ///
 /// [`backdrop_scene`]'s floor and wall lie under two balls 0.5 in radius, the right one drawn
-/// mirrored. They show in the depth of what's opaque and of its back faces, like [`Show::Image`]
-/// shows depth. At each ball's middle, the depths are as far as its front and its back. The floor
-/// and wall hide nothing facing away, so they have no back depth.
+/// mirrored. They show in the depth of what's opaque and of its back faces, like
+/// [`ViewMode::Image`] shows depth. At each ball's middle, the depths are as far as its front and
+/// its back. The floor and wall hide nothing facing away, so they have no back depth.
 fn the_back_depth_holds_closed_meshes_far_sides() {
     const WIDTH: u32 = 96;
     const HEIGHT: u32 = 64;
@@ -10079,7 +10085,7 @@ fn the_back_depth_holds_closed_meshes_far_sides() {
     let (mut draws, viewpoint) = backdrop_scene(&mut stores, 0.1, gray, at, size, gray);
     let ball = sphere(&mut stores.meshes, RADIUS, 24, 48);
     let white = stores.materials.add(&Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         unlit: true,
         ..Material::default()
     });
@@ -10094,10 +10100,10 @@ fn the_back_depth_holds_closed_meshes_far_sides() {
     // The first frame keeps the colors the second traces against. The tracing frame draws the back
     // faces.
     let mut shown = |name| {
-        for show in [None, Some(Show::Image(name))] {
+        for view_mode in [None, Some(ViewMode::Image(name))] {
             let data = RenderData {
                 reflections: Some(Reflections::default()),
-                show,
+                view_mode,
                 ..stores.data(viewport, viewpoint, &draws)
             };
             render_without_ui(&mut renderer, data);
@@ -10207,7 +10213,7 @@ fn ball_on_mirror(balls: &[(f32, Vec3, Vec4)], double_sided: bool) -> ([Vec<u8>;
     for &(radius, at, color) in balls {
         let ball = sphere(&mut stores.meshes, radius, 48, 96);
         let material = stores.materials.add(&Material {
-            color,
+            base_color: color,
             unlit: true,
             double_sided,
             ..Material::default()
@@ -10217,10 +10223,10 @@ fn ball_on_mirror(balls: &[(f32, Vec3, Vec4)], double_sided: bool) -> ([Vec<u8>;
     }
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let shown = [Channel::TracedReflection, Channel::ReflectionRays].map(|channel| {
-        for show in [None, Some(Show::Shading(channel))] {
+        for view_mode in [None, Some(ViewMode::Shading(channel))] {
             let data = RenderData {
                 reflections: Some(Reflections::default()),
-                show,
+                view_mode,
                 ..stores.data(viewport, viewpoint, &draws)
             };
             render_without_ui(&mut renderer, data);
@@ -10350,10 +10356,10 @@ fn reflection_rays_tell_why_a_ray_misses() {
     let (draws, viewpoint) = backdrop_scene(&mut stores, 0.1, gray, at, size, gray);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     // The first frame keeps the colors the second's trace reads.
-    for show in [None, Some(Show::Shading(Channel::ReflectionRays))] {
+    for view_mode in [None, Some(ViewMode::Shading(Channel::ReflectionRays))] {
         let data = RenderData {
             reflections: Some(Reflections::default()),
-            show,
+            view_mode,
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -10408,12 +10414,12 @@ fn specular_occlusion_dims_the_skys_reflection_by_the_way_to_the_eye() {
         "occlusion",
         [4, 4],
         [[128, 255, 255, 255]; 16].as_flattened(),
-        Texels::Map(Map::Surface),
+        Texels::Map(Map::MetallicRoughness),
     );
     let half = Sampled::of(half.expect("an occlusion map"));
     let square = model_square(&mut stores.meshes);
     let occluded = |workflow| Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow,
         occlusion_texture: half,
         ..Material::default()
@@ -10423,7 +10429,7 @@ fn specular_occlusion_dims_the_skys_reflection_by_the_way_to_the_eye() {
     let grazing = 0.25_f32;
     let turned = Quat::from_rotation_x(math::libm::acosf(grazing));
     let black = Material {
-        color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
         workflow: metallic(0.0, 0.0),
         ..Material::default()
     };
@@ -10525,18 +10531,18 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
     let color = Vec4::new(0.5, 0.25, 1.0, 1.0);
     let squares = [
         Material {
-            color,
+            base_color: color,
             workflow: metallic(0.25, 0.75),
             emissive: Vec3::new(0.5, 0.0, 0.0),
             ..Material::default()
         },
         Material {
-            color,
+            base_color: color,
             unlit: true,
             ..Material::default()
         },
         Material {
-            color,
+            base_color: color,
             workflow: Workflow::SpecularGlossiness {
                 specular: Vec3::splat(0.04),
                 glossiness: 0.5,
@@ -10555,9 +10561,9 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
     }
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let mut frame = |show| {
+    let mut frame = |view_mode| {
         let data = RenderData {
-            show,
+            view_mode,
             antialiasing: Antialiasing::Taa,
             bloom: 1.0,
             lens: Lens {
@@ -10587,14 +10593,14 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
             [encoded_color, encoded_color, encoded_color],
         ),
         (Channel::Normal, [up, [0; 3], up]),
-        (Channel::SurfaceNormal, [up, [0; 3], up]),
+        (Channel::VertexNormal, [up, [0; 3], up]),
         (Channel::Metallic, [[value(0.25); 3], [0; 3], [0; 3]]),
         (
             Channel::Roughness,
             [[value(0.75); 3], [0; 3], [value(0.5); 3]],
         ),
         (Channel::Occlusion, [[255; 3], [0; 3], [255; 3]]),
-        (Channel::Emission, [[encoded(0.5), 0, 0], [0; 3], [0; 3]]),
+        (Channel::Emissive, [[encoded(0.5), 0, 0], [0; 3], [0; 3]]),
         // 0.04 mixed with the color by how metallic it is, and the specular color.
         (
             Channel::SpecularColor,
@@ -10606,7 +10612,7 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
         ),
     ];
     for (channel, expected) in parts {
-        let shown = frame(Some(Show::Shading(channel)));
+        let shown = frame(Some(ViewMode::Shading(channel)));
         for (i, expected) in (0..).zip(expected) {
             let got = square(&shown, i);
             assert!(
@@ -10618,18 +10624,18 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
     }
     // Light, which the lit square takes and the unlit one doesn't.
     for channel in [Channel::DirectLight, Channel::SkyLight] {
-        let shown = frame(Some(Show::Shading(channel)));
+        let shown = frame(Some(ViewMode::Shading(channel)));
         let [lit_square, unlit] = [square(&shown, 0), square(&shown, 1)];
         assert!(
             lit_square[..3].iter().any(|&channel| channel > 8) && unlit == [0, 0, 0, 255],
             "{channel:?} shows the lit square as {lit_square:?} and the unlit one as {unlit:?}"
         );
     }
-    let depth = frame(Some(Show::Image("view depth")));
+    let depth = frame(Some(ViewMode::Image("view depth")));
     let [r, g, b, _] = square(&depth, 0);
     assert!(r > 0 && r == g && g == b, "the depth shows {:?}", [r, g, b]);
     assert_eq!(above(&depth), [0, 0, 0, 255], "where nothing drew");
-    let ids = frame(Some(Show::Image("view ids")));
+    let ids = frame(Some(ViewMode::Image("view ids")));
     let colors = [0, 1, 2].map(|i| square(&ids, i));
     assert!(
         colors[0] != colors[1] && colors[1] != colors[2] && colors.iter().all(|c| c[..3] != [0; 3]),
@@ -10639,7 +10645,7 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
     // Images of the passes after the view's, drawn without antialiasing, at the middle square.
     // The vignette leaves the middle square bright.
     for name in ["bloom 1", "view lensed"] {
-        let shown = frame(Some(Show::Image(name)));
+        let shown = frame(Some(ViewMode::Image(name)));
         let got = square(&shown, 1);
         assert!(
             got[..3].iter().any(|&channel| channel > 8),
@@ -10647,14 +10653,14 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
         );
     }
     // And the sky behind, in the colors as drawn: its gray of luminance 0.25, not the clear color.
-    let colors = frame(Some(Show::Image("view colors")));
+    let colors = frame(Some(ViewMode::Image("view colors")));
     let [r, g, b, _] = above(&colors);
     assert!(
         r == g && g == b && r > 100,
         "the sky shows behind the colors as {:?}",
         [r, g, b]
     );
-    let missing = frame(Some(Show::Image("no such image")));
+    let missing = frame(Some(ViewMode::Image("no such image")));
     assert!(
         missing.chunks(4).all(|pixel| pixel == [0, 0, 0, 255]),
         "an image the frame doesn't make shows black"
@@ -10671,9 +10677,9 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
     // The images a show finds, each name once. Showing an image finds the game's frame's images
     // except the show's own. Showing shading finds none after the view's passes. An antialiased
     // frame finds none of antialiasing's.
-    let mut listed = |show, antialiasing| {
+    let mut listed = |view_mode, antialiasing| {
         let data = RenderData {
-            show,
+            view_mode,
             antialiasing,
             bloom: 1.0,
             lens: Lens {
@@ -10688,7 +10694,7 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
     };
     let named =
         |listed: &[FrameImage], name| listed.iter().find(|image| image.name == name).copied();
-    let images = listed(Some(Show::Image("view depth")), Antialiasing::Taa);
+    let images = listed(Some(ViewMode::Image("view depth")), Antialiasing::Taa);
     let depth = FrameImage {
         name: "view depth",
         kind: ImageKind::Depth,
@@ -10707,7 +10713,10 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), count, "each once: {images:?}");
-    let shading = listed(Some(Show::Shading(Channel::Roughness)), Antialiasing::Taa);
+    let shading = listed(
+        Some(ViewMode::Shading(Channel::Roughness)),
+        Antialiasing::Taa,
+    );
     assert!(named(&shading, "view depth").is_some(), "{shading:?}");
     assert!(named(&shading, "bloom 1").is_none(), "{shading:?}");
     for antialiasing in [Antialiasing::Taa, Antialiasing::Smaa] {
@@ -10762,7 +10771,7 @@ fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
     }];
     let square = model_square(&mut stores.meshes);
     let lit = Material {
-        color: Vec4::new(0.5, 0.25, 1.0, 1.0),
+        base_color: Vec4::new(0.5, 0.25, 1.0, 1.0),
         workflow: metallic(0.25, 0.75),
         ..Material::default()
     };
@@ -10802,7 +10811,7 @@ fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
     draws.extend_glyphs(&mut stores.shaders, std::iter::once((placed(2), glyph, 0)));
     let at = placed(3);
     let emission = Emission {
-        shape: ParticleShape::Point,
+        shape: EmitterShape::Point,
         speed: [0.0; 2],
         lifetime: [10.0; 2],
         spin: [0.0; 2],
@@ -10848,9 +10857,9 @@ fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
     );
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let mut frame = |show| {
+    let mut frame = |view_mode| {
         let data = RenderData {
-            show,
+            view_mode,
             canvas: &canvas,
             ..stores.data(viewport, viewpoint, &draws)
         };
@@ -10875,7 +10884,7 @@ fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
         (Channel::BaseColor, colors.map(rgb), square_color),
         (Channel::Normal, [[0; 3]; 3], up),
     ] {
-        let shown = frame(Some(Show::Shading(channel)));
+        let shown = frame(Some(ViewMode::Shading(channel)));
         for (i, expected) in (0..).zip(unlit) {
             let got = top(&shown, i);
             assert!(
@@ -10931,17 +10940,17 @@ fn the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect() {
     // A dielectric, a metal and an unlit square.
     let squares = [
         Material {
-            color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
             workflow: metallic(0.0, 0.5),
             ..Material::default()
         },
         Material {
-            color: Vec4::new(0.4, 0.4, 0.4, 1.0),
+            base_color: Vec4::new(0.4, 0.4, 0.4, 1.0),
             workflow: metallic(1.0, 0.5),
             ..Material::default()
         },
         Material {
-            color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
             unlit: true,
             ..Material::default()
         },
@@ -10960,7 +10969,7 @@ fn the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect() {
     // Each square's linear light in `channel`, untonemapped.
     let mut light = |channel| {
         let data = RenderData {
-            show: Some(Show::Shading(channel)),
+            view_mode: Some(ViewMode::Shading(channel)),
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -11037,7 +11046,7 @@ fn a_small_smooth_balls_highlight_holds_as_it_moves_within_a_pixel() {
     };
     let ball = sphere(&mut stores.meshes, 0.25, 24, 48);
     let material = stores.materials.add(&Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(1.0, 0.0),
         ..Material::default()
     });
@@ -11059,7 +11068,7 @@ fn a_small_smooth_balls_highlight_holds_as_it_moves_within_a_pixel() {
         draws.push_draw(Mat4::from_translation(at), &draw, 1);
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
         let data = RenderData {
-            show: Some(Show::Shading(Channel::SpecularLight)),
+            view_mode: Some(ViewMode::Shading(Channel::SpecularLight)),
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -11113,7 +11122,7 @@ fn a_masked_textures_coverage_holds_as_it_shrinks() {
         .textures
         .add("leaves", [SIZE, SIZE], &leaves, mipmaps);
     let material = stores.materials.add(&Material {
-        color_texture: Sampled::of(leaves.expect("a texture")),
+        base_color_texture: Sampled::of(leaves.expect("a texture")),
         alpha: AlphaMode::Mask { cutoff: 0.5 },
         unlit: true,
         ..Material::default()
@@ -11148,7 +11157,7 @@ fn a_masked_textures_coverage_holds_as_it_shrinks() {
 /// A bumpy plane's highlight keeps its brightness at 16 pixels across as at 256.
 ///
 /// The plane is lit and seen head on. 16 pixels is its normal map's fifth level, and 256 its first.
-/// The surface map's levels are widened by the normals' spread under each texel
+/// The metallic-roughness map's levels are widened by the normals' spread under each texel
 /// ([`gg_renderer::widen_by_normals`]). Unwidened, the averaged normals are flat, and the small
 /// plane's highlight is several times brighter. Seen orthographically, only the levels differ.
 fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
@@ -11191,12 +11200,12 @@ fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
         "rough",
         [SIZE; 2],
         &surface,
-        Texels::MapLevels(Map::Surface),
+        Texels::MapLevels(Map::MetallicRoughness),
     );
     let material = stores.materials.add(&Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(1.0, 1.0),
-        surface_texture: Sampled::of(surface.expect("a texture")),
+        metallic_roughness_texture: Sampled::of(surface.expect("a texture")),
         normal_texture: Some(Sampled::of(normals.expect("a texture"))),
         ..Material::default()
     });
@@ -11218,7 +11227,7 @@ fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
         draws.push_draw(Mat4::from_scale(scale), &draw, 1);
         settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
         let data = RenderData {
-            show: Some(Show::Shading(Channel::SpecularLight)),
+            view_mode: Some(ViewMode::Shading(Channel::SpecularLight)),
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -11298,7 +11307,7 @@ fn specular_glossiness_shades_as_its_metallic_roughness_equal() {
     let map = Sampled::of(map.expect("a map"));
     let color = Vec4::new(0.9, 0.45, 0.2, 1.0);
     let glossy = |color: Vec4, specular: Vec3, glossiness: f32| Material {
-        color,
+        base_color: color,
         workflow: Workflow::SpecularGlossiness {
             specular,
             glossiness,
@@ -11306,7 +11315,7 @@ fn specular_glossiness_shades_as_its_metallic_roughness_equal() {
         ..Material::default()
     };
     let rough = |metallic_: f32, roughness: f32| Material {
-        color,
+        base_color: color,
         workflow: metallic(metallic_, roughness),
         ..Material::default()
     };
@@ -11320,7 +11329,7 @@ fn specular_glossiness_shades_as_its_metallic_roughness_equal() {
         (
             glossy(color, Vec3::splat(specular), glossiness),
             Material {
-                surface_texture: map,
+                metallic_roughness_texture: map,
                 ..glossy(color, Vec3::ONE, 1.0)
             },
         ),
@@ -11406,7 +11415,7 @@ fn a_skys_sun_lights_once() {
     // -X, and the other light a unit along -Z.
     let square = model_square(&mut stores.meshes);
     let white = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(0.0, 1.0),
         ..Material::default()
     };
@@ -11523,7 +11532,7 @@ fn a_skys_bright_cloud_isnt_its_sun() {
     }];
     let square = model_square(&mut stores.meshes);
     let white = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(0.0, 1.0),
         ..Material::default()
     };
@@ -11587,7 +11596,7 @@ fn a_turned_sky_shows_and_lights_as_its_image_turned() {
     let square = model_square(&mut stores.meshes);
     let ball = sphere(&mut stores.meshes, 0.5, 24, 48);
     let white = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(0.0, 1.0),
         ..Material::default()
     };
@@ -11771,7 +11780,7 @@ fn assert_fogged(
             }
         };
         let sunlight = sun.map_or(Vec3::ZERO, |(light, to_sun)| {
-            light * fog.sun * henyey_greenstein(fog.sharpness, way.dot(to_sun))
+            light * fog.sun * henyey_greenstein(fog.anisotropy, way.dot(to_sun))
         });
         let light = fog.color * (fog.luminance + sunlight);
         let fogged = |distance: Option<f32>, color: Vec3| {
@@ -11843,7 +11852,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
     let mut stores = Stores::default();
     let square = model_square(&mut stores.meshes);
     let black = Material {
-        color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
         unlit: true,
         ..Material::default()
     };
@@ -11921,7 +11930,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
         if particle {
             let at = Mat4::from_translation(quads[3]);
             let emission = Emission {
-                shape: ParticleShape::Point,
+                shape: EmitterShape::Point,
                 speed: [0.0; 2],
                 lifetime: [10.0; 2],
                 spin: [0.0; 2],
@@ -11986,7 +11995,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
         color: Vec3::new(1.0, 0.8, 0.6),
         luminance: 0.25,
         sun: 1.0,
-        sharpness: 0.5,
+        anisotropy: 0.5,
     };
     let to_sun = Vec3::new(1.0, 0.2, -1.0).normalize();
     let sun_light = Light {
@@ -12106,7 +12115,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
         color: Vec3::ONE,
         luminance: 1.0,
         sun: 1.0,
-        sharpness: 0.0,
+        anisotropy: 0.0,
     };
     let mut draws = Draws::default();
     draws.push_draw(floor, &model, 0);
@@ -12183,7 +12192,7 @@ impl FoggedScene {
         };
         let square = model_square(&mut stores.meshes);
         let ground = Material {
-            color: Vec4::new(0.5, 0.48, 0.45, 1.0),
+            base_color: Vec4::new(0.5, 0.48, 0.45, 1.0),
             workflow: metallic(0.0, 0.9),
             ..Material::default()
         };
@@ -12198,7 +12207,7 @@ impl FoggedScene {
         ];
         for i in 0..8 {
             let material = Material {
-                color: colors[i % colors.len()],
+                base_color: colors[i % colors.len()],
                 workflow: metallic(0.0, 0.4),
                 ..Material::default()
             };
@@ -12207,7 +12216,7 @@ impl FoggedScene {
             model(&mut stores, ball, &material, at, 2 + i as u64);
         }
         let glass = Material {
-            color: Vec4::new(0.6, 0.8, 1.0, 0.35),
+            base_color: Vec4::new(0.6, 0.8, 1.0, 0.35),
             workflow: metallic(0.0, 0.1),
             alpha: AlphaMode::Blend,
             double_sided: true,
@@ -12251,7 +12260,7 @@ impl FoggedScene {
         draws.push_circle(&mut stores.shaders, far, circle);
         let at = Mat4::from_translation(Vec3::new(-0.2, 0.2, -2.5));
         let disc = Emission {
-            shape: ParticleShape::Cone {
+            shape: EmitterShape::Cone {
                 angle: 0.3,
                 radius: 0.05,
             },
@@ -12405,7 +12414,7 @@ fn fogged_scenes_match_their_reference() {
         color: Vec3::ONE,
         luminance: 1.0,
         sun: 1.0,
-        sharpness: 0.65,
+        anisotropy: 0.65,
     };
     scene.render(Some(fog));
     check(scene.renderer, "fog", WIDTH, HEIGHT);
@@ -12444,7 +12453,7 @@ fn atmospheres_match_their_references() {
     ]
     .map(|(color, metal, roughness)| {
         stores.materials.add(&Material {
-            color,
+            base_color: color,
             workflow: metallic(metal, roughness),
             ..Material::default()
         })
@@ -12666,14 +12675,14 @@ fn the_haze_dims_and_lights_what_is_far() {
     let square = model_square(&mut stores.meshes);
     let [glowing, black] = [
         Material {
-            color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
             workflow: metallic(0.0, 1.0),
             emissive: Vec3::ONE,
             ..Material::default()
         },
         // A black metal reflects nothing either way.
         Material {
-            color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
             workflow: metallic(1.0, 1.0),
             ..Material::default()
         },
@@ -12763,7 +12772,7 @@ fn the_skys_light_falls_smoothly_through_dusk() {
     };
     let square = model_square(&mut stores.meshes);
     let white = stores.materials.add(&Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(0.0, 1.0),
         ..Material::default()
     });
@@ -12856,7 +12865,7 @@ fn an_image_sky_renders_as_it_did_before_an_atmosphere() {
     }];
     let sphere = sphere(&mut stores.meshes, 0.6, 16, 32);
     let white = Material {
-        color: Vec4::ONE,
+        base_color: Vec4::ONE,
         workflow: metallic(0.0, 0.5),
         ..Material::default()
     };
@@ -12952,7 +12961,7 @@ fn floor_and_plates(stores: &mut Stores, plates: usize) -> Draws {
             ..white
         },
         Material {
-            color: Vec4::new(1.0, 1.0, 1.0, 0.0),
+            base_color: Vec4::new(1.0, 1.0, 1.0, 0.0),
             alpha: masked,
             ..white
         },
@@ -13069,7 +13078,7 @@ fn culling_keeps_what_each_view_sees() {
         ..Material::default()
     };
     let red = Material {
-        color: Vec4::new(1.0, 0.0, 0.0, 1.0),
+        base_color: Vec4::new(1.0, 0.0, 0.0, 1.0),
         ..white
     };
     let mut draw = |mesh, material: &Material| {
@@ -13181,7 +13190,7 @@ fn the_scene_draws_as_draws_do() {
             ..Material::default()
         };
         let red = Material {
-            color: Vec4::new(1.0, 0.0, 0.0, 1.0),
+            base_color: Vec4::new(1.0, 0.0, 0.0, 1.0),
             ..white
         };
         let mut draw = |mesh, material: &Material| {
@@ -13658,17 +13667,17 @@ fn meshlets_draw_as_their_indices_do(mesh_shaders: bool) {
             MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders)
         };
         let gray = Material {
-            color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+            base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
             workflow: metallic(0.0, 0.8),
             ..Material::default()
         };
         let blue = Material {
-            color: Vec4::new(0.2, 0.4, 0.9, 1.0),
+            base_color: Vec4::new(0.2, 0.4, 0.9, 1.0),
             workflow: metallic(0.0, 0.3),
             ..gray
         };
         let masked = Material {
-            color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+            base_color: Vec4::new(0.9, 0.4, 0.1, 1.0),
             alpha: AlphaMode::Mask { cutoff: 0.5 },
             ..blue
         };
@@ -13756,17 +13765,17 @@ fn shadowed_models_match_their_reference() {
         MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders)
     };
     let gray = Material {
-        color: Vec4::new(0.7, 0.7, 0.7, 1.0),
+        base_color: Vec4::new(0.7, 0.7, 0.7, 1.0),
         workflow: metallic(0.0, 0.8),
         ..Material::default()
     };
     let orange = Material {
-        color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+        base_color: Vec4::new(0.9, 0.4, 0.1, 1.0),
         workflow: metallic(0.0, 0.5),
         ..gray
     };
     let blue = Material {
-        color: Vec4::new(0.2, 0.4, 0.9, 1.0),
+        base_color: Vec4::new(0.2, 0.4, 0.9, 1.0),
         workflow: metallic(0.0, 0.3),
         ..gray
     };
@@ -13924,7 +13933,7 @@ fn edges_seen(scale: u32, antialiasing: Antialiasing, frames: usize) -> Vec<Vec<
     let square = square(&mut stores.meshes);
     let sphere = sphere(&mut stores.meshes, 0.6, 24, 48);
     let material = stores.materials.add(&Material {
-        color: Vec4::new(0.9, 0.45, 0.2, 1.0),
+        base_color: Vec4::new(0.9, 0.45, 0.2, 1.0),
         workflow: metallic(0.0, 0.5),
         ..Material::default()
     });
@@ -14024,7 +14033,7 @@ impl Moved {
                 }
                 let mesh = stores.meshes.add_model("sphere", &packed).expect("a mesh");
                 let material = stores.materials.add(&Material {
-                    color: Vec4::new(0.9, 0.45, 0.2, 1.0),
+                    base_color: Vec4::new(0.9, 0.45, 0.2, 1.0),
                     workflow: metallic(0.0, 0.5),
                     ..Material::default()
                 });
@@ -14108,7 +14117,7 @@ fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
     const FRAMES: u32 = 12;
     const MOVED_AT: u32 = 6;
     let fire = Emission {
-        shape: ParticleShape::Sphere { radius: 0.15 },
+        shape: EmitterShape::Sphere { radius: 0.15 },
         speed: [0.1, 0.4],
         lifetime: [0.5, 0.9],
         spin: [0.0; 2],
@@ -14287,7 +14296,7 @@ fn antialiasing_leaves_no_trail() {
         let mut stores = Stores::default();
         let plate = model_square(&mut stores.meshes);
         let material = stores.materials.add(&Material {
-            color: Vec4::new(0.95, 0.9, 0.6, 1.0),
+            base_color: Vec4::new(0.95, 0.9, 0.6, 1.0),
             workflow: metallic(0.0, 0.7),
             ..Material::default()
         });
@@ -15102,9 +15111,9 @@ fn smaa_blends_by_how_much_of_each_pixel_the_edge_covers() {
                     clear_color: [0.0, 0.0, 0.0, 1.0],
                     tonemapper,
                     antialiasing,
-                    grade: Grade {
+                    color_grading: ColorGrading {
                         slope: Vec3::splat(slope),
-                        ..Grade::IDENTITY
+                        ..ColorGrading::IDENTITY
                     },
                     ..stores.data(viewport, viewpoint, &draws)
                 };
@@ -15334,9 +15343,9 @@ fn smaa_blends_light_up_to_a_half_floats_brightest() {
         let data = RenderData {
             clear_color: [BRIGHTEST, BRIGHTEST, BRIGHTEST, 1.0],
             antialiasing,
-            grade: Grade {
+            color_grading: ColorGrading {
                 offset: Vec3::new(-65470.0, 0.0, 0.0),
-                ..Grade::IDENTITY
+                ..ColorGrading::IDENTITY
             },
             ..stores.data(viewport, viewpoint, &draws)
         };

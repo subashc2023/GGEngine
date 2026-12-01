@@ -13,7 +13,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use crate::game::{self, Pick};
-use crate::{probe, runs};
+use crate::{pixel, runs};
 
 /// The MCP versions served, latest first.
 ///
@@ -24,12 +24,12 @@ const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 /// The last events `logs` gives without `from`.
 const MOST_LOG_LINES: usize = 200;
 
-/// The tools' `show`, as gg-api's `Shown` says.
-const SHOWN: &str = "\
+/// The tools' `view_mode`, as gg-api's `ViewMode` says.
+const VIEW_MODE: &str = "\
 A part of lit shading by name: `base_color` (sRGB, as a texture stores it), `normal` (which way \
 the point faces in the world, with its normal map: each axis -1 to 1 as byte / 255 * 2 - 1, X red, \
-Y green, Z blue), `surface_normal` (the same without the map), `metallic`, `roughness` (0.045 to \
-1) and `occlusion` (each 0 to 1 as byte / 255, gray), `emission` (as `base_color`, past 1 shown as \
+Y green, Z blue), `vertex_normal` (the same without the map), `metallic`, `roughness` (0.045 to \
+1) and `occlusion` (each 0 to 1 as byte / 255, gray), `emissive` (as `base_color`, past 1 shown as \
 1), `specular_color` (what it reflects head-on, as `base_color`), `direct_light` (the frame's \
 lights', shadows and all), `sky_light`, `reflection`, `traced_reflection` (before its blur, at any \
 roughness, black where its ray found nothing), `reflection_rays` (why each ray found what it did: \
@@ -48,7 +48,8 @@ an image the frame makes, by debug name: any other string, as `view depth`, or `
 IDs and visibility a color per value (black for 0), motion and normals as `normal`, a float as its \
 value. An \
 image the frame doesn't make shows black, warning `renderer.no_image`. A part of shading is drawn \
-without antialiasing, fog, depth of field, motion blur, bloom, grade, lens, exposure or sky (black); \
+without antialiasing, fog, depth of field, motion blur, bloom, color grading, lens, exposure or \
+sky (black); \
 an image, from a frame drawn as the game's but without antialiasing, so every other pass's images \
 are there, as `bloom 1` or `depth of field near`.";
 
@@ -66,13 +67,14 @@ edits. `scene` saves the open scene, the scene file `status` names, from the wor
 not what play did; `unsaved` says whether it differs from the file, and `edited` whether you or \
 another author edited it since. It writes its entities, never those \
 the game's code made; or opens another scene file in its place, or empties it, neither of which \
-can be undone. `look` sets parts of the view's look, its viewpoint, an outline round entities, a \
-grid, whether colliders' outlines show, and `show`, which part of the lit shading or which image \
-the frame makes the view shows in place of its light, which the editor and any other client set \
-too, the last to set a part winning; give back, as null, what you set when you're done. `capture` \
-shows the view with the look, or with its own `show`, for that capture alone, which an agent \
-reads for what shading made of a pixel; several, taken together from one world, are an array; and \
-`pick` names the entity at a pixel of it, as a capture's PNG has it; `probe` reads the numbers of \
+can be undone. `viewport` sets parts of the view's settings, its viewpoint, an outline round \
+entities, a grid, whether colliders' outlines show, and `view_mode`, which part of the lit shading \
+or which image the frame makes the view shows in place of its light, which the editor and any \
+other client set too, the last to set a part winning; give back, as null, what you set when you're \
+done. `capture` shows the view with the viewport's settings, or with its own `view_mode`, for that \
+capture alone, which an agent reads for what shading made of a pixel; several, taken together from \
+one world, are an array; and `pick` names the entity at a pixel of it, as a capture's PNG has it; \
+`pixel` reads the numbers of \
 what shading took and made at one pixel, which is the way to find what's wrong there. \
 Textures, models, fonts, prefabs and UIs have IDs, 16 hex digits, which `assets` lists with their \
 paths: the game, but a lockstep session's joiner, whose host does, writes each one's in an ID file \
@@ -371,20 +373,20 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "capture",
         description: "Writes the game's view as a PNG once a frame renders it, as it's shown, the \
-                      look included, without the game's UI; and answers its `path`, which a tool \
-                      that reads images opens. The game keeps its newest 32 captures.",
+                      viewport included, without the game's UI; and answers its `path`, which a \
+                      tool that reads images opens. The game keeps its newest 32 captures.",
         properties: || {
             json!({
                 "own": {"type": "boolean", "default": false,
                         "description": "As the game shows it on its own: through its own \
-                                        viewpoint, without the look"},
-                "show": {
-                    "anyOf": [shown(), {"type": "array", "minItems": 1, "items": shown()}],
+                                        viewpoint, without the viewport"},
+                "view_mode": {
+                    "anyOf": [view_mode(), {"type": "array", "minItems": 1, "items": view_mode()}],
                     "description": format!("What this capture alone shows in place of the \
-                                            view's light, the look unchanged, in a frame that \
+                                            view's light, the viewport unchanged, in a frame that \
                                             isn't published. An array is taken in order from \
                                             one world, the game paused for it if it plays, and \
-                                            answers an array of captures. {SHOWN}"),
+                                            answers an array of captures. {VIEW_MODE}"),
                 },
                 "inline": {"type": "boolean", "default": false,
                            "description": "Whether the answer holds each PNG too, which a large \
@@ -415,9 +417,9 @@ const TOOLS: &[Tool] = &[
                         "properties": viewpoint(),
                         "required": ["position", "rotation", "projection"],
                     },
-                    "description": "Each frame's viewpoint in turn, as `look`'s, the last held \
-                                    for the frames after it; without them, the view as it's \
-                                    shown, the look included",
+                    "description": "Each frame's viewpoint in turn, as `viewport`'s, the last \
+                                    held for the frames after it; without them, the view as it's \
+                                    shown, the viewport included",
                 },
                 "rect": {
                     "type": "array",
@@ -428,19 +430,19 @@ const TOOLS: &[Tool] = &[
                                     pixels from the view's top left: the frames hold at most \
                                     1 GiB of pixels",
                 },
-                "show": {
-                    "anyOf": [shown(), {"type": "null"}],
+                "view_mode": {
+                    "anyOf": [view_mode(), {"type": "null"}],
                     "description": "What to show in place of the view's light, a name as \
-                                    `capture`'s `show` takes it",
+                                    `capture`'s `view_mode` takes it",
                 },
             })
         },
         required: &["dir", "count"],
     },
     Tool {
-        name: "look",
-        description: "Sets parts of the view's look, which any client (such as the editor) sets, \
-                      the last to set a part winning, until a client changes it or the game \
+        name: "viewport",
+        description: "Sets parts of the view's settings, which any client (such as the editor) \
+                      sets, the last to set a part winning, until a client changes it or the game \
                       restarts. Leave a part out to keep it; null gives it back to the game, as \
                       you should what you set when done. Answers each part (null where it's the \
                       game's own), `by` (the client that set each), `revision` (changes in the \
@@ -489,11 +491,11 @@ const TOOLS: &[Tool] = &[
                     "description": "Whether colliders' outlines show, in place of whether the \
                                     game shows them",
                 },
-                "show": {
-                    "anyOf": [shown(), {"type": "null"}],
+                "view_mode": {
+                    "anyOf": [view_mode(), {"type": "null"}],
                     "description": format!("What the view shows in place of its light, to see \
                                             how it's made, and which any capture without its own \
-                                            `show` shows: {SHOWN}"),
+                                            `view_mode` shows: {VIEW_MODE}"),
                 },
                 "skip": {
                     "type": ["array", "null"],
@@ -516,7 +518,7 @@ const TOOLS: &[Tool] = &[
                       overlay's `name`, `group` (stats, inspect, world, game), whether it's \
                       `on` and, for a World overlay on, the lines and labels it `drew` in the last \
                       frame (0: nothing to show), the names on that no overlay has yet \
-                      (`waiting`), the `channel`, the \
+                      (`waiting`), the `view_mode`, the \
                       passes left out (`skip`) and whether the `bar` shows. World overlays \
                       (colliders, contacts, velocities, navigation, cells, bounds, axes, names, \
                       skeletons, cameras, lights, sounds) draw with the world, so `capture` shows \
@@ -541,21 +543,21 @@ const TOOLS: &[Tool] = &[
                     "type": "boolean",
                     "description": "Turn every overlay off before `on` and `off` apply",
                 },
-                "channel": {
+                "view_mode": {
                     "type": ["string", "null"],
-                    "enum": ["base_color", "normal", "surface_normal", "metallic", "roughness",
-                             "occlusion", "emission", "specular_color", "direct_light",
+                    "enum": ["base_color", "normal", "vertex_normal", "metallic", "roughness",
+                             "occlusion", "emissive", "specular_color", "direct_light",
                              "sky_light", "reflection", "diffuse_light", "specular_light",
                              "traced_reflection", "reflection_rays", null],
                     "description": "The part of shading the view shows in place of its light, as \
-                                    the bar's Render menu picks it; null for the light. The look's \
-                                    `show` wins over it",
+                                    the bar's Render menu picks it; null for the light. The \
+                                    viewport's `view_mode` wins over it",
                 },
                 "skip": {
                     "type": "array",
                     "items": {"enum": passes()},
                     "description": "The passes the view leaves out, in place of those before, \
-                                    with the look's own; `[]` for none",
+                                    with the viewport's own; `[]` for none",
                 },
                 "bar": {
                     "type": "boolean",
@@ -567,8 +569,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "pick",
-        description: "The entity the view shows at a pixel, as it's shown, the look included: its \
-                      ID and name, then its `parent` and `parent_name`, as a unit's for its \
+        description: "The entity the view shows at a pixel, as it's shown, the viewport included: \
+                      its ID and name, then its `parent` and `parent_name`, as a unit's for its \
                       shape; all null outside the view or where none draws. A model's node gives \
                       the model's root, which tools change in its place. Answers about four \
                       frames on, and fails while the game runs no frames, as while its window is \
@@ -608,14 +610,14 @@ const TOOLS: &[Tool] = &[
         required: &[],
     },
     Tool {
-        name: "project",
+        name: "world_to_screen",
         description: "Where the view shows an entity, by the middle of what it draws, else its \
                       origin, or a world point, from the camera the last frame drew: `at`, the \
                       pixel as `pick` takes it, null outside the view or behind the camera; `turn`, \
                       the radians [right, up] the camera turns to face it, about its own axes, \
                       null without perspective; `distance` from the camera. Hidden or not. To aim \
                       a camera turned by mouse motion, move by `turn` over the game's sensitivity; \
-                      a camera orbiting its player moves as it turns, so project again.",
+                      a camera orbiting its player moves as it turns, so ask again.",
         properties: || {
             json!({
                 "entity": {"type": "string", "description": "An entity's ID or name"},
@@ -626,26 +628,27 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "images",
-        description: "The images the next frame makes that a `show` (of `capture` or `look`) \
-                      names, in the order made, each once: its debug name (`view depth`, `ambient \
-                      occlusion`, `bloom 1`), what it holds (`color`, `hdr`, `ids`, `motion`, \
-                      `visibility`, `depth` or `scalar`, which says how a show reads it) and its \
-                      [width, height]. A frame showing a part of shading makes none after the \
+        description: "The images the next frame makes that a `view_mode` (of `capture` or \
+                      `viewport`) names, in the order made, each once: its debug name (`view \
+                      depth`, `ambient occlusion`, `bloom 1`), what it holds (`color`, `hdr`, \
+                      `ids`, `motion`, `visibility`, `depth` or `scalar`, which says how a view \
+                      mode reads it) and its [width, height]. A frame showing a part of shading \
+                      makes none after the \
                       view's passes, such as bloom's. Answers once a frame renders; fails while \
                       the game runs no frames, as while its window is minimized.",
         properties: || json!({}),
         required: &[],
     },
     Tool {
-        name: "probe",
+        name: "pixel",
         description: "What shading took and made at one pixel of the view, as numbers: the way to \
                       find what's wrong there (its material, its normal, which light reaches it), \
                       rather than reading a PNG by eye. Captures the pixel as each part of \
-                      shading, writing no PNG, with a `pick` and a `look`, from one world, the \
+                      shading, writing no PNG, with a `pick` and a `viewport`, from one world, the \
                       game paused for them if it plays. Answers `at`, `size` (the view's [width, \
-                      height]), `ticks`; `base_color`, `emission`, `specular_color` (reflected \
+                      height]), `ticks`; `base_color`, `emissive`, `specular_color` (reflected \
                       head-on): linear RGB from 0; `normal` (with its normal map), \
-                      `surface_normal` (without): [x, y, z] in the world, -1 to 1; `metallic`, \
+                      `vertex_normal` (without): [x, y, z] in the world, -1 to 1; `metallic`, \
                       `roughness` (from 0.045), `occlusion` (the share of the light from all \
                       around that reaches it): 0 to 1; `direct_light` (the frame's lights', \
                       shadows and all), `sky_light` (from all around, darkened by occlusion), \
@@ -663,8 +666,8 @@ const TOOLS: &[Tool] = &[
                 "at": numbers(2, "The pixel, [x, y] from the view's top left, not negative, as a \
                                   capture's PNG has it"),
                 "own": {"type": "boolean", "default": false,
-                        "description": "Whether to probe the view as the game shows it on its \
-                                        own, through its own viewpoint, without the look"},
+                        "description": "Whether to read the view as the game shows it on its \
+                                        own, through its own viewpoint, without the viewport"},
             })
         },
         required: &["at"],
@@ -816,12 +819,12 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "cells",
         description: "The world's cells, where `Cells` cuts it into scene files that come in \
-                      around its viewers: its `Cells` entity, folder and cell size; its viewers, \
-                      each where it is and its radius (the look's viewpoint among them while \
-                      stopped, as the editor's camera is); and each cell in, coming, keeping what \
-                      it held, refused, holding a streamed root or filed, with its streamed roots' \
-                      count and whether a scene save would write it. `world` is null without \
-                      cells.",
+                      around its streaming sources: its `Cells` entity, folder and cell size; \
+                      its streaming sources, each where it is and its radius (the viewport's \
+                      viewpoint among them while stopped, as the editor's camera is); and each \
+                      cell in, coming, keeping what it held, refused, holding a streamed root or \
+                      filed, with its streamed roots' count and whether a scene save would write \
+                      it. `world` is null without cells.",
         properties: || json!({}),
         required: &[],
     },
@@ -1132,7 +1135,7 @@ fn variant(name: &str, value: Value) -> Value {
     })
 }
 
-fn shown() -> Value {
+fn view_mode() -> Value {
     json!({"anyOf": [
         {"type": "string", "minLength": 1, "maxLength": 64},
         variant("image", json!({"type": "string", "minLength": 1, "maxLength": 64})),
@@ -1241,8 +1244,9 @@ fn input() -> Value {
                     {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                 ],
                 "description": "The ID or name of an entity, or a point of the world's [x, y, z], \
-                                to move the cursor to, at the pixel `project` answers for it, read \
-                                as the event is handed so a moving target is aimed at where it is \
+                                to move the cursor to, at the pixel `world_to_screen` answers for \
+                                it, read as the event is handed so a moving target is aimed at \
+                                where it is \
                                 then. Fails with api.unseen, handing nothing after it, where the \
                                 view doesn't show it",
             })),
@@ -1367,15 +1371,15 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         }
         _ if crate::NO_PARAMETERS.contains(&name) || name == "snapshot" => call(name, Value::Null),
         // `scene`'s and `save_prefab`'s paths stay as given: from the asset root.
-        "step" | "scene" | "pick" | "cast" | "project" | "input" | "press" | "entities"
+        "step" | "scene" | "pick" | "cast" | "world_to_screen" | "input" | "press" | "entities"
         | "entity" | "get" | "apply" | "save_prefab" | "undo" | "redo" | "edits" | "assets"
         | "debug" | "overlays" => call(name, Value::Object(arguments)),
-        "look" | "frames" => {
+        "viewport" | "frames" => {
             // A name that isn't a variant's names an image, like in `capture`.
-            if let Some(show) = arguments.get_mut("show")
-                && !show.is_null()
+            if let Some(view_mode) = arguments.get_mut("view_mode")
+                && !view_mode.is_null()
             {
-                *show = game::shown(show)?;
+                *view_mode = game::view_mode(view_mode)?;
             }
             call(name, Value::Object(arguments))
         }
@@ -1402,25 +1406,25 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                 None | Some(Value::Null) => json!({}),
                 Some(own) => json!({"own": own}),
             };
-            // An array of shows answers an array, even of one.
-            let (shows, listed) = match arguments.remove("show") {
+            // An array of view modes answers an array, even of one.
+            let (view_modes, listed) = match arguments.remove("view_mode") {
                 None | Some(Value::Null) => (Vec::new(), false),
                 Some(Value::Array(given)) if given.is_empty() => {
-                    let message = "`show` is a name, or an array of at least one";
+                    let message = "`view_mode` is a name, or an array of at least one";
                     return Err(Failure::new("gg.args", message));
                 }
-                Some(Value::Array(given)) => (shows_of(&given)?, true),
-                Some(given) => (shows_of(&[given])?, false),
+                Some(Value::Array(given)) => (view_modes_of(&given)?, true),
+                Some(given) => (view_modes_of(&[given])?, false),
             };
-            let taken = game::captures(pick, params, &shows)?;
+            let taken = game::captures(pick, params, &view_modes)?;
             captured_as(&taken, listed, inline)
         }
-        "probe" => {
+        "pixel" => {
             let bad = |message: String| Failure::new("gg.args", message);
             let at = arguments.get("at").and_then(Value::as_array);
             let at = match at.map(|at| at.iter().map(Value::as_f64).collect::<Vec<_>>()) {
                 Some(at) => match at[..] {
-                    [Some(x), Some(y)] => probe::pixel([x, y])?,
+                    [Some(x), Some(y)] => pixel::checked([x, y])?,
                     _ => return Err(bad("`at` is [x, y], two numbers".to_owned())),
                 },
                 None => return Err(bad("`at` is [x, y], two numbers".to_owned())),
@@ -1430,7 +1434,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                 Some(Value::Bool(own)) => *own,
                 Some(given) => return Err(bad(format!("`own` is true or false, not {given}"))),
             };
-            probe::run(pick, at, own).map(|probe| Ran::Json(probe.to_string()))
+            pixel::run(pick, at, own).map(|read| Ran::Json(read.to_string()))
         }
         "wait" | "rebuild" => {
             let timeout = match arguments.get("timeout_s") {
@@ -1503,9 +1507,9 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
     }
 }
 
-/// Fails with `gg.args` for a show that isn't a name or an image's.
-fn shows_of(given: &[Value]) -> Result<Vec<Value>, Failure> {
-    given.iter().map(game::shown).collect()
+/// Fails with `gg.args` for a view mode that isn't a name or an image's.
+fn view_modes_of(given: &[Value]) -> Result<Vec<Value>, Failure> {
+    given.iter().map(game::view_mode).collect()
 }
 
 /// The answers, naming each PNG's path so an agent's context needn't hold every capture.
@@ -1583,7 +1587,7 @@ mod tests {
         assert!(matches!(named, Ok(Ran::Json(answer)) if answer == captured));
         assert!(matches!(inlined, Ok(Ran::Image(answer, pngs))
             if answer == captured && pngs == [b"a png"]));
-        // A listed show answers an array, even of one.
+        // A listed view mode answers an array, even of one.
         assert!(matches!(listed, Ok(Ran::Image(answer, pngs))
             if answer == format!("[{captured}]") && pngs.len() == 1));
         let gone = captured_as(&taken, true, true)
@@ -1618,43 +1622,44 @@ mod tests {
         assert_eq!(pngs, want);
     }
 
-    /// `capture`'s and `look`'s `show` take a name or an image's (spaces allowed). `capture`'s
-    /// `show` also takes an array.
+    /// `capture`'s and `viewport`'s `view_mode` take a name or an image's (spaces allowed).
+    /// `capture`'s `view_mode` also takes an array.
     #[test]
-    fn show_is_listed_for_capture_and_look_and_read_as_the_apis_shown() {
-        use gg_api::Shown;
+    fn view_mode_is_listed_for_capture_and_viewport_and_read_as_the_apis() {
+        use gg_api::ViewMode;
 
         let listed = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
         let listed = answer(&mut pick(), listed).expect("answered");
         let tools = listed["result"]["tools"].as_array().expect("tools");
-        let show = |name: &str| {
+        let view_mode = |name: &str| {
             let tool = tools.iter().find(|tool| tool["name"] == name);
-            tool.unwrap_or_else(|| panic!("a `{name}` tool"))["inputSchema"]["properties"]["show"]
+            tool.unwrap_or_else(|| panic!("a `{name}` tool"))["inputSchema"]["properties"]
+                ["view_mode"]
                 .clone()
         };
-        let (capture, look) = (show("capture"), show("look"));
+        let (capture, viewport) = (view_mode("capture"), view_mode("viewport"));
         assert!(capture["anyOf"][1]["type"] == "array", "{capture}");
-        assert!(look["anyOf"][1]["type"] == "null", "{look}");
+        assert!(viewport["anyOf"][1]["type"] == "null", "{viewport}");
         // Both descriptions name each of the API's variants.
         let variants = [
-            Shown::BaseColor,
-            Shown::Normal,
-            Shown::SurfaceNormal,
-            Shown::Metallic,
-            Shown::Roughness,
-            Shown::Occlusion,
-            Shown::Emission,
-            Shown::SpecularColor,
-            Shown::DirectLight,
-            Shown::SkyLight,
-            Shown::Reflection,
-            Shown::DiffuseLight,
-            Shown::SpecularLight,
-            Shown::TracedReflection,
-            Shown::ReflectionRays,
-            Shown::PathTraced,
+            ViewMode::BaseColor,
+            ViewMode::Normal,
+            ViewMode::VertexNormal,
+            ViewMode::Metallic,
+            ViewMode::Roughness,
+            ViewMode::Occlusion,
+            ViewMode::Emissive,
+            ViewMode::SpecularColor,
+            ViewMode::DirectLight,
+            ViewMode::SkyLight,
+            ViewMode::Reflection,
+            ViewMode::DiffuseLight,
+            ViewMode::SpecularLight,
+            ViewMode::TracedReflection,
+            ViewMode::ReflectionRays,
+            ViewMode::PathTraced,
         ];
-        for description in [&capture["description"], &look["description"]] {
+        for description in [&capture["description"], &viewport["description"]] {
             let description = description.as_str().expect("described");
             for variant in &variants {
                 let name = serde_json::to_value(variant).expect("a name");
@@ -1662,7 +1667,7 @@ mod tests {
                 assert!(description.contains(&format!("`{name}`")), "{name}");
             }
         }
-        let shows = shows_of(&[
+        let view_modes = view_modes_of(&[
             json!("roughness"),
             json!("view depth"),
             json!({"image": "id"}),
@@ -1672,17 +1677,17 @@ mod tests {
             json!({"image": "view depth"}),
             json!({"image": "id"}),
         ];
-        assert_eq!(shows.expect("shows"), want);
-        assert!(shows_of(&[json!(3)]).is_err());
+        assert_eq!(view_modes.expect("view modes"), want);
+        assert!(view_modes_of(&[json!(3)]).is_err());
     }
 
     #[test]
-    fn skip_is_listed_for_look_by_the_apis_names() {
+    fn skip_is_listed_for_viewport_by_the_apis_names() {
         let listed = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
         let listed = answer(&mut pick(), listed).expect("answered");
         let tools = listed["result"]["tools"].as_array().expect("tools");
-        let look = tools.iter().find(|tool| tool["name"] == "look");
-        let skip = &look.expect("a `look` tool")["inputSchema"]["properties"]["skip"];
+        let viewport = tools.iter().find(|tool| tool["name"] == "viewport");
+        let skip = &viewport.expect("a `viewport` tool")["inputSchema"]["properties"]["skip"];
         assert_eq!(skip["type"], json!(["array", "null"]));
         let names = gg_api::Pass::ALL.map(|pass| serde_json::to_value(pass).expect("a name"));
         assert_eq!(skip["items"]["enum"], json!(names));
@@ -1751,24 +1756,24 @@ mod tests {
 
     /// Bad `at` or `own` fail with `gg.args` before any game is reached.
     #[test]
-    fn probe_is_listed_with_its_fields_and_refuses_odd_arguments() {
+    fn pixel_is_listed_with_its_fields_and_refuses_odd_arguments() {
         let listed = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
         let listed = answer(&mut pick(), listed).expect("answered");
         let tools = listed["result"]["tools"].as_array().expect("tools");
-        let probe = tools.iter().find(|tool| tool["name"] == "probe");
-        let probe = probe.expect("a `probe` tool");
-        assert_eq!(probe["inputSchema"]["required"], json!(["at"]));
-        assert_eq!(probe["inputSchema"]["properties"]["at"]["minItems"], 2);
-        assert_eq!(probe["inputSchema"]["properties"]["own"]["type"], "boolean");
-        let description = probe["description"].as_str().expect("described");
+        let pixel = tools.iter().find(|tool| tool["name"] == "pixel");
+        let pixel = pixel.expect("a `pixel` tool");
+        assert_eq!(pixel["inputSchema"]["required"], json!(["at"]));
+        assert_eq!(pixel["inputSchema"]["properties"]["at"]["minItems"], 2);
+        assert_eq!(pixel["inputSchema"]["properties"]["own"]["type"], "boolean");
+        let description = pixel["description"].as_str().expect("described");
         for field in [
             "at",
             "size",
             "ticks",
             "base_color",
-            "emission",
+            "emissive",
             "normal",
-            "surface_normal",
+            "vertex_normal",
             "metallic",
             "roughness",
             "occlusion",
@@ -1791,7 +1796,7 @@ mod tests {
             r#"{"at":[1,2],"own":"yes"}"#,
         ] {
             let call = format!(
-                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"probe","arguments":{arguments}}}}}"#
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pixel","arguments":{arguments}}}}}"#
             );
             let answer = answer(&mut pick(), &call).expect("answered");
             assert_eq!(answer["result"]["isError"], true, "{arguments}");
@@ -1937,12 +1942,12 @@ mod tests {
             r#"{"from":"later"}"#,
             r#"{"from":3}"#,
             r#"{"inline":"yes"}"#,
-            r#"{"show":""}"#,
-            r#"{"show":[]}"#,
-            r#"{"show":["normal",3]}"#,
-            r#"{"show":{"other":"x"}}"#,
+            r#"{"view_mode":""}"#,
+            r#"{"view_mode":[]}"#,
+            r#"{"view_mode":["normal",3]}"#,
+            r#"{"view_mode":{"other":"x"}}"#,
         ] {
-            let name = if arguments.contains("inline") || arguments.contains("show") {
+            let name = if arguments.contains("inline") || arguments.contains("view_mode") {
                 "capture"
             } else {
                 "logs"

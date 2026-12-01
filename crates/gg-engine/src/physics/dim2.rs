@@ -22,7 +22,7 @@ use super::contacts::{Contacts, SavedContacts};
 use super::{
     BodyType, Contact, ContactEvent, Finite, Link, Links, Outline, kept, kept_collider, unfinite,
 };
-use crate::draw::Poses;
+use crate::draw::DrawnTransforms;
 use crate::ecs::Saved;
 use crate::recording::text;
 use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, Transform, World};
@@ -695,7 +695,7 @@ impl World {
     /// The entity whose 2D collider holds `point`, in the XY plane 2D physics lies in.
     ///
     /// This is what's under a 2D game's cursor, where [`Context::ray`](crate::Context::ray) meets
-    /// z = 0 ([`Cast::meets_plane`](crate::Cast::meets_plane)).
+    /// z = 0 ([`Ray::meets_plane`](crate::Ray::meets_plane)).
     ///
     /// It skips sensors, `exclude`'s colliders and the colliders of entities gone. Of several
     /// entities, it returns the one of the lowest ID. It returns nothing for a world that has never
@@ -914,10 +914,15 @@ fn replace(
 /// Gives `each` the outline and entity ID of each [`BoxCollider2D`] and [`CircleCollider2D`] on an
 /// entity with a [`Transform`], by table, then row.
 ///
-/// An outline sits where the entity draws this frame per `poses`: between ticks, carried by
-/// ancestors. It is shaped like physics shapes the collider. A collider is outlined whether or not
-/// physics moves the entity (no [`RigidBody2D`], or under a parent), so what's being made shows.
-pub(super) fn outlines(world: &World, poses: &Poses<'_>, each: &mut impl FnMut(Outline, u64)) {
+/// An outline sits where the entity draws this frame per `drawn_transforms`: between ticks, carried
+/// by ancestors. It is shaped like physics shapes the collider. A collider is outlined whether or
+/// not physics moves the entity (no [`RigidBody2D`], or under a parent), so what's being made
+/// shows.
+pub(super) fn outlines(
+    world: &World,
+    drawn_transforms: &DrawnTransforms<'_>,
+    each: &mut impl FnMut(Outline, u64),
+) {
     let (Some(transform), boxed, round) = (
         world.component::<Transform>(),
         world.component::<BoxCollider2D>(),
@@ -932,7 +937,7 @@ pub(super) fn outlines(world: &World, poses: &Poses<'_>, each: &mut impl FnMut(O
             continue;
         }
         for (row, &entity) in table.entities().iter().enumerate() {
-            let matrix = poses.matrix(index, row);
+            let matrix = drawn_transforms.matrix(index, row);
             let id = world.id(entity).expect("a table's rows are alive").get();
             if let Some(boxes) = boxes {
                 let BoxCollider2D { offset, size, .. } = boxes[row];
@@ -1601,9 +1606,12 @@ mod tests {
         world.spawn(boxed);
         let past = Past::default();
         let placed = Placed::of(&world, &past, 1.0);
-        let poses = Poses::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
+        let drawn_transforms =
+            DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
         let mut found = Vec::new();
-        outlines(&world, &poses, &mut |outline, id| found.push((outline, id)));
+        outlines(&world, &drawn_transforms, &mut |outline, id| {
+            found.push((outline, id))
+        });
         let id = |entity| world.id(entity).expect("alive").get();
         let [
             (Outline::Rect(boxy), first),
