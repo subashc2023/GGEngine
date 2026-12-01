@@ -700,10 +700,22 @@ impl Handler<'_> {
     }
 
     /// Asks the layers whether to close the main window, and exits unless one handles it.
+    ///
+    /// A layer that handles it keeps the window open to ask something in frames, such as whether
+    /// to save. So the window is restored if minimized, because a minimized window runs no frames.
+    /// It also comes to the front, as after a close from the taskbar.
     fn close(&mut self, event_loop: &ActiveEventLoop) {
         if self.dispatch(&Event::CloseRequested).is_continue() {
             debug!("Window closed");
             event_loop.exit();
+            return;
+        }
+        if let Some(window) = &self.window {
+            if self.minimized || window.is_minimized() == Some(true) {
+                debug!("Window restored, because a layer kept it open as it was asked to close");
+                window.set_minimized(false);
+            }
+            window.focus_window();
         }
     }
 

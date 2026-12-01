@@ -380,6 +380,62 @@ fn agents_head_on_keep_apart_and_arrive() {
     }
 }
 
+/// An agent on a path of more corners than it keeps holds the path's first, and plans on as it
+/// heads for the last kept, until it arrives.
+///
+/// Its corners never outgrow their first room. The path is a slalom round walls from alternate
+/// sides.
+#[test]
+fn an_agent_keeps_its_paths_first_corners_and_plans_on_from_the_last() {
+    let mut world = World::seeded(13);
+    let solid_at = |world: &mut World, x: f32, z: f32| {
+        let size = Vec3::new(0.5, 2.0, 7.0);
+        solid(world, Vec3::new(x, 1.0, z), size, Quat::IDENTITY)
+    };
+    let floor_size = Vec3::new(44.0, 1.0, 12.0);
+    solid(
+        &mut world,
+        Vec3::new(0.0, -0.5, 0.0),
+        floor_size,
+        Quat::IDENTITY,
+    );
+    for wall in 0..20 {
+        let side = if wall % 2 == 0 { 2.5 } else { -2.5 };
+        solid_at(&mut world, -19.0 + 2.0 * wall as f32, side);
+    }
+    volume(&mut world, Vec3::ZERO, Vec3::new(46.0, 4.0, 14.0));
+    let (from, to) = (Vec3::new(-20.5, 0.0, 0.0), Vec3::new(20.5, 0.0, 0.0));
+    let whole = world.find_path(from, to).expect("round the walls");
+    assert!(whole.len() > 2 * agents::CORNERS, "{} corners", whole.len());
+    let agent = walker(&mut world, from, to);
+    step_navigation(&mut world);
+    let first = world.get::<NavAgent>(agent).expect("an agent");
+    assert_eq!(first.corners, whole[..agents::CORNERS]);
+    let room = first.corners.as_ptr();
+    let mut plans = 1;
+    let mut last = first.corners[agents::CORNERS - 1];
+    for _ in 0..6000 {
+        step_navigation(&mut world);
+        let walked = world.get::<NavAgent>(agent).expect("an agent");
+        assert!(walked.corners.len() <= agents::CORNERS, "{walked:?}");
+        assert_eq!(walked.corners.as_ptr(), room, "in its first room");
+        if walked.corners.last() != Some(&last) {
+            plans += 1;
+            last = *walked.corners.last().expect("a path");
+        }
+        if walked.arrived {
+            break;
+        }
+    }
+    let walked = world.get::<NavAgent>(agent).expect("an agent");
+    assert!(walked.arrived, "{walked:?}");
+    assert!(plans >= 3, "planned {plans} times");
+    assert_eq!(
+        *walked.corners.last().expect("a path"),
+        *whole.last().expect("a path")
+    );
+}
+
 /// The navmesh's polygons and agents' paths draw while shown, not while hidden (as at first).
 ///
 /// What draws is each polygon's outline, each agent's way through its corners left, and its
@@ -481,6 +537,91 @@ fn moving_a_collider_bakes_again_and_replans() {
     world.remove_resource::<Navigation>();
     let again = baked(&mut world);
     assert_eq!(*again, *mesh, "baked alike from the same entities");
+}
+
+/// The static bodies' hashes are kept while no static body changes, and taken again when one does.
+///
+/// A dynamic body sharing the statics' table moves without a retake. A static body moved, made
+/// dynamic or despawned changes the fingerprint, even within the tick the hashes were taken.
+#[test]
+fn the_fingerprint_is_taken_again_only_once_a_static_body_changes() {
+    let taken = |world: &World| {
+        let navigation = world.resource::<Navigation>().expect("stepped");
+        (navigation.statics.seen, navigation.fingerprint)
+    };
+    let mut world = World::seeded(11);
+    floor(&mut world, 10.0);
+    let size = Vec3::new(0.5, 2.0, 7.0);
+    let wall = solid(&mut world, Vec3::new(0.0, 1.0, -1.5), size, Quat::IDENTITY);
+    let crate_at = Vec3::new(3.0, 0.5, 3.0);
+    let moving = solid(&mut world, crate_at, Vec3::ONE, Quat::IDENTITY);
+    world
+        .get_mut::<RigidBody3D>(moving)
+        .expect("alive")
+        .body_type = BodyType::Dynamic;
+    volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
+    let (from, to) = (Vec3::new(-3.0, 1.0, -3.0), Vec3::new(3.0, 1.0, -3.0));
+    step_navigation(&mut world);
+    let first = taken(&world);
+    world.advance();
+    let body = world.get_mut::<RigidBody3D>(moving).expect("alive");
+    body.velocity = Vec3::X;
+    world
+        .get_mut::<Transform>(moving)
+        .expect("alive")
+        .translation
+        .x = 2.0;
+    step_navigation(&mut world);
+    world.find_path(from, to).expect("round the wall");
+    assert_eq!(taken(&world), first, "kept while only a dynamic body moved");
+
+    world.advance();
+    world
+        .get_mut::<Transform>(wall)
+        .expect("alive")
+        .translation
+        .z = 1.5;
+    world.find_path(from, to).expect("round the wall");
+    let moved = taken(&world);
+    assert_ne!(moved.0, first.0, "taken again");
+    assert_ne!(moved.1, first.1);
+    // Changed again within the tick the hashes were taken at.
+    world
+        .get_mut::<Transform>(wall)
+        .expect("alive")
+        .translation
+        .z = -1.5;
+    world.find_path(from, to).expect("round the wall");
+    assert_eq!(taken(&world).1, first.1, "back where it was");
+
+    let fixed = world.get_mut::<RigidBody3D>(moving).expect("alive");
+    fixed.body_type = BodyType::Static;
+    step_navigation(&mut world);
+    let with_crate = taken(&world).1;
+    assert_ne!(with_crate, first.1, "a body made static counts");
+    world
+        .get_mut::<RigidBody3D>(moving)
+        .expect("alive")
+        .body_type = BodyType::Dynamic;
+    step_navigation(&mut world);
+    assert_eq!(
+        taken(&world).1,
+        first.1,
+        "a body made dynamic counts no more"
+    );
+
+    let mut copy = world.clone();
+    step_navigation(&mut copy);
+    assert_eq!(taken(&copy).1, first.1, "a copy takes its own");
+    assert_ne!(taken(&copy).0, taken(&world).0);
+
+    world.despawn(wall).expect("alive");
+    step_navigation(&mut world);
+    assert_ne!(
+        taken(&world).1,
+        first.1,
+        "a static body despawned counts no more"
+    );
 }
 
 /// The reference world, where eight characters each cross to the far side.

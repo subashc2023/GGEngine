@@ -6,12 +6,24 @@
 //! Under `--supervised`, stdin's end also ends any run except a replay, windowed runs included. A
 //! supervisor that holds stdin (such as `gg run`) closes it however it ends, even when killed. So
 //! no game it ran (possibly embedded out of sight) outlives it.
+//!
+//! A run ends cleanly at stdin's end as its next frame starts. A run whose main thread doesn't get
+//! there within [`GRACE`] ends at once: a hung frame, or a modal loop such as a file dialog or
+//! Windows' window menu. This works alike on every OS, without a job object or
+//! `PR_SET_PDEATHSIG`.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
-use tracing::warn;
+use tracing::{error, warn};
+
+/// How long a run has after stdin's end to end cleanly, before the process ends at once.
+///
+/// A clean end takes well under a second: a frame starts within a frame's time, and the run then
+/// drops its layers and the GPU.
+const GRACE: Duration = Duration::from_secs(3);
 
 /// Set once Ctrl+C has been pressed.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -21,7 +33,9 @@ static ORPHANED: AtomicBool = AtomicBool::new(false);
 
 /// Reads stdin to its end on a thread, then sets [`orphaned`] and calls `wake`.
 ///
-/// `wake` wakes a loop that waits for events. Warns `engine.supervised` if the thread can't start.
+/// `wake` wakes a loop that waits for events. If the process still runs [`GRACE`] later, the thread
+/// logs `engine.orphan_hung` and ends it with status 1. Warns `engine.supervised` if the thread
+/// can't start.
 pub(crate) fn watch_stdin(wake: impl FnOnce() + Send + 'static) {
     let watching = thread::Builder::new()
         .name("gg-stdin".to_owned())
@@ -30,12 +44,50 @@ pub(crate) fn watch_stdin(wake: impl FnOnce() + Send + 'static) {
             let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
             ORPHANED.store(true, Ordering::Relaxed);
             wake();
+            // A clean end returns from `main` meanwhile, which ends this thread with the process.
+            thread::sleep(GRACE);
+            error!(
+                code = "engine.orphan_hung",
+                grace_s = GRACE.as_secs(),
+                "Ending the process, as the run didn't end within {} s of stdin's end with its \
+                 supervisor; a frame may be hung, or a modal loop holds the main thread",
+                GRACE.as_secs()
+            );
+            // The JSON log writes each line as it comes, so the line is kept.
+            end_now(1);
         });
     if let Err(error) = watching {
         warn!(
             code = "engine.supervised",
             "Can't watch stdin, so the run outlives its supervisor: {error}"
         );
+    }
+}
+
+/// Ends the process at once with `status`, running no exit handlers.
+///
+/// `process::exit` would run them: C's `atexit` handlers on Unix, and DLLs' detach on Windows. A
+/// driver's handler may wait for a lock that the hung main thread holds, and then the process
+/// never ends.
+fn end_now(status: u8) -> ! {
+    #[cfg(unix)]
+    {
+        // SAFETY: `_exit` takes any status and ends the process without running handlers or
+        // destructors.
+        unsafe { libc::_exit(i32::from(status)) }
+    }
+    #[cfg(not(unix))]
+    {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+
+            // SAFETY: `GetCurrentProcess` gives a pseudo-handle that needs no closing, and
+            // `TerminateProcess` takes it. On success the call doesn't return.
+            unsafe { TerminateProcess(GetCurrentProcess(), u32::from(status)) };
+        }
+        // Where the OS's call failed, or there is none.
+        std::process::exit(i32::from(status))
     }
 }
 

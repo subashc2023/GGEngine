@@ -346,6 +346,18 @@ pub(crate) fn asked<R: Render>(render: &RenderThread<R>) -> Option<[u32; 2]> {
     None
 }
 
+/// The client's pixels per point while the view is published, if the client says. An embedded run
+/// sizes what it draws in points by it ([`Context::scale`]). Call with the renderer back from a
+/// frame.
+pub(crate) fn scale<R: Render>(render: &RenderThread<R>) -> Option<f32> {
+    #[cfg(feature = "dev")]
+    if let Some(publish) = &render.frame().publish {
+        return publish.writer.scale();
+    }
+    let _ = render;
+    None
+}
+
 /// How long an embedded run waits for its client to take a frame before running on. Ticks keep
 /// time while the client takes no frame, such as when its window is minimized.
 #[cfg(feature = "dev")]

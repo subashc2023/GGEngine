@@ -43,7 +43,7 @@ pub use device::{Device, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
 pub use frame::{
     Arenas, BufferId, Compute, ComputePass, Frame, Frames, Graph, ImageId, ImageKind, ImageRead,
     Indices, MAX_BUFFER_READ, MAX_BUFFER_READS, MAX_READS, Pass, PassId, RenderPass, Target,
-    Upload,
+    UNDECLARED_FRAMES, Upload,
 };
 pub use image::ColorImage;
 pub use instance::{Instance, InstanceDesc, Validation};

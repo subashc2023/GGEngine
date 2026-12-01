@@ -5,8 +5,8 @@
 //!
 //! A thread accepts connections. Each connection has a thread that reads its requests, at most
 //! [`gg_api::MOST_IN_FLIGHT`] ahead of the answers written. That thread answers `hello`, `ping`,
-//! `logs` and `note` itself. Once the connection's `hello` is granted, a second thread writes its
-//! answers. The other requests go to the main loop.
+//! `logs` and `note` itself. Once the connection's client has proved it holds the token (gg-api's
+//! Hello), a second thread writes its answers. The other requests go to the main loop.
 //!
 //! As a frame starts, before its ticks, the main loop answers the requests that came before the
 //! frame started. So a `patch` applies between ticks, a `play`, `stop` or `scene` holds from the

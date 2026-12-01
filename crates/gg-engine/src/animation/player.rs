@@ -10,7 +10,7 @@ use gg_core::{Error, Result};
 use super::Playback;
 use super::skeleton::{Channel, Clip, Path};
 use crate::ecs::node_id;
-use crate::{Component, Entity, ModelRoot, Reflect, Tick, Transform, World};
+use crate::{AnimationStates, Component, Entity, ModelRoot, Reflect, Tick, Transform, World};
 
 /// What a model's root plays on its parts: clips of its model, each at a weight.
 ///
@@ -121,6 +121,71 @@ impl Play {
     }
 }
 
+/// Names for the plays state machines add, kept between ticks so adding a play allocates none.
+///
+/// So a blend's clip coming back from weight 0, or a state fading in, allocates no name once the
+/// machines have run a tick. It's a [`Resource`](crate::Resource) that
+/// [`step_animation`](super::step_animation) keeps.
+///
+/// - Each machine needs names for twice the clips of its largest state: those of the state it's in,
+///   and of one it fades from. Names and machines' plays together are kept to that many.
+/// - A machine's plays that leave give their names back. Other plays' names are dropped.
+/// - Spares are made as long as the machines' longest clip name, so any name fits.
+///
+/// What it holds changes nothing played, so a copy starts without any and a restore keeps its own.
+#[derive(Debug, Default)]
+pub(super) struct SpareNames {
+    names: Vec<String>,
+    /// The names the machines need, and their longest clip name's bytes, as last stepped.
+    need: usize,
+    longest: usize,
+}
+
+impl Clone for SpareNames {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+
+    fn clone_from(&mut self, _: &Self) {}
+}
+
+impl SpareNames {
+    /// Counts a machine that needs `names`, whose longest clip name is `longest` bytes.
+    pub(super) fn need(&mut self, names: usize, longest: usize) {
+        self.need += names;
+        self.longest = self.longest.max(longest);
+    }
+
+    /// A string holding `name`: a spare with room for it, else any spare, else a new one.
+    pub(super) fn named(&mut self, name: &str) -> String {
+        let roomy = self
+            .names
+            .iter()
+            .rposition(|spare| spare.capacity() >= name.len());
+        let at = roomy.or_else(|| self.names.len().checked_sub(1));
+        let mut spare = at.map_or_else(
+            || String::with_capacity(self.longest.max(name.len())),
+            |at| self.names.swap_remove(at),
+        );
+        spare.clear();
+        spare.push_str(name);
+        spare
+    }
+
+    /// Keeps as many spares as the machines need beyond the `held` plays they hold, with room for
+    /// as many as they need. Then counts the machines afresh.
+    fn settle(&mut self, held: usize) {
+        let wanted = self.need.saturating_sub(held);
+        self.names.truncate(wanted);
+        self.names
+            .reserve(self.need.saturating_sub(self.names.len()));
+        while self.names.len() < wanted {
+            self.names.push(String::with_capacity(self.longest));
+        }
+        (self.need, self.longest) = (0, 0);
+    }
+}
+
 /// The first clip named `name`.
 pub(super) fn named<'c>(clips: &'c [Clip], name: &str) -> Option<&'c Clip> {
     clips.iter().find(|clip| clip.name == name)
@@ -139,9 +204,12 @@ fn moving(clip: &Clip, part: u32, path: Path) -> Option<&Channel> {
 /// Then each part a play moves takes the plays' poses blended by weight. Translation or scale is
 /// their weighted mean. Rotation is their normalized sum, each the same way round as the first.
 /// A part is written only where it changed. Its node is found by the ID [`node_id`] mixes from the
-/// root's ID, without a map, so a tick allocates nothing.
-pub(super) fn step(world: &mut World) {
+/// root's ID, without a map, so a tick allocates nothing. A state machine's plays that leave give
+/// their names to `spare`.
+pub(super) fn step(world: &mut World, spare: &mut SpareNames) {
     let dt = Tick::DT.as_secs_f32();
+    // The plays state machines' players hold after the step.
+    let mut held = 0;
     let mut roots = world.take_list();
     roots
         .extend((world.query::<(Entity, &AnimationPlayer, &ModelRoot)>()).map(|(root, _, _)| root));
@@ -161,10 +229,15 @@ pub(super) fn step(world: &mut World) {
             Some(player) => mem::take(&mut player.0),
             None => continue,
         };
+        let machine = world.get::<AnimationStates>(root).is_some();
         plays.retain_mut(|play| match named(&clips, &play.clip) {
             Some(clip) => {
                 play.advance(clip.duration, dt);
-                play.weight > 0.0 || play.target > 0.0
+                let stays = play.weight > 0.0 || play.target > 0.0;
+                if !stays && machine {
+                    spare.names.push(mem::take(&mut play.clip));
+                }
+                stays
             }
             None => {
                 tracing::warn!(
@@ -178,6 +251,9 @@ pub(super) fn step(world: &mut World) {
                 false
             }
         });
+        if machine {
+            held += plays.len();
+        }
         let shown = |play: &Play| play.weight > 0.0;
         for (i, play) in plays.iter().enumerate().filter(|(_, play)| shown(play)) {
             let clip = named(&clips, &play.clip).expect("kept for its clip");
@@ -213,6 +289,7 @@ pub(super) fn step(world: &mut World) {
         }
     }
     world.keep_list(roots);
+    spare.settle(held);
 }
 
 /// The pose of `part`'s `path`, blended by weight from the `plays` whose clips move it.

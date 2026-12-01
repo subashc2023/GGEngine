@@ -6,6 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The nonces and proofs of `hello`'s challenge: the OS's secure randomness, and HMAC-SHA-256.
+getrandom.workspace = true
+gg-sha256.workspace = true
 # Reads projects' manifests and assets' ID files.
 ron.workspace = true
 serde.workspace = true

@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(feature = "dev")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use gg_api::asset::{AssetId, AssetKind};
@@ -12,6 +14,14 @@ use crate::Prefab;
 use crate::asset_watch::AssetWatch;
 use crate::assets::{self, Catalog, Prints};
 use crate::hot_reload::HotReload;
+
+/// How many times a context's asset database has changed in this process.
+///
+/// It's the process's rather than a context's, so that it only grows across a restart in place,
+/// whose new context scans afresh. A client of the view lists the assets again as it moves
+/// ([`gg_api::view::Writer::set_asset_changes`]).
+#[cfg(feature = "dev")]
+static CATALOG_CHANGES: AtomicU64 = AtomicU64::new(0);
 
 impl Context {
     /// Scans the assets under the app's root ([`assets::scan`]) for the worlds to share.
@@ -50,6 +60,7 @@ impl Context {
     #[cfg(feature = "dev")]
     fn set_catalog(&mut self, catalog: Catalog) {
         self.add_assets(|assets| assets.set_catalog(catalog));
+        CATALOG_CHANGES.fetch_add(1, Ordering::Relaxed);
         let catalog = self.assets.catalog();
         self.uis.follow(|asset| {
             let id = asset
@@ -147,6 +158,14 @@ impl Context {
             .map_or(u64::MAX, AssetWatch::answered)
     }
 
+    /// How many times an asset database has changed in this process ([`CATALOG_CHANGES`]).
+    ///
+    /// Each scan that changed the database counts, and each asset bound as it's written.
+    #[cfg(feature = "dev")]
+    pub(crate) fn asset_changes(&self) -> u64 {
+        CATALOG_CHANGES.load(Ordering::Relaxed)
+    }
+
     /// The asset database, as the last scan left it.
     #[cfg(feature = "dev")]
     pub(crate) fn catalog(&self) -> &Catalog {
@@ -160,6 +179,7 @@ impl Context {
     #[cfg(feature = "dev")]
     pub(crate) fn bind_asset(&mut self, path: Arc<str>, kind: AssetKind, id: AssetId) {
         self.add_assets(|assets| assets.bind(path, kind, id));
+        CATALOG_CHANGES.fetch_add(1, Ordering::Relaxed);
         self.ask_assets();
     }
 

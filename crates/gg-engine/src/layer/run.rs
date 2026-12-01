@@ -503,9 +503,29 @@ impl Context {
         self.window.as_ref()
     }
 
-    /// The window's physical pixels per logical pixel ([`Window::scale`]); 1 in a headless run.
+    /// The window's physical pixels per logical pixel ([`Window::scale`]).
+    ///
+    /// An embedded run takes its client's, as the view's memory says, such as the editor's on a
+    /// high-density display. Other headless runs take 1.
     pub fn scale(&self) -> f64 {
-        self.window.as_ref().map_or(1.0, Window::scale)
+        if let Some(window) = &self.window {
+            return window.scale();
+        }
+        #[cfg(feature = "dev")]
+        if let Some(scale) = self.dev.client_scale {
+            return f64::from(scale);
+        }
+        1.0
+    }
+
+    /// Sets the client's pixels per point, which [`scale`](Self::scale) gives in a run without a
+    /// window. `None` gives 1.
+    pub(crate) fn set_client_scale(&mut self, scale: Option<f32>) {
+        #[cfg(feature = "dev")]
+        {
+            self.dev.client_scale = scale;
+        }
+        let _ = scale;
     }
 
     /// What [`save_state`](Self::save_state) last saved as file `name`, such as settings.

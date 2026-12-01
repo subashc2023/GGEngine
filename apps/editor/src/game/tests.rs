@@ -550,7 +550,8 @@ fn the_game_is_asked_how_it_runs_a_status_at_a_time() {
     assert_eq!(asks(&mut game), 1);
 }
 
-/// The editor lists the game's assets a page at a time, every second, one page waiting at a time.
+/// The editor lists the game's assets a page at a time, one page waiting at a time. Without a view's
+/// memory to say when they change, it lists them every second.
 ///
 /// Once the listing is whole, the Assets panel takes the ID files with problems. A refusal ends the
 /// listings until another game serves.
@@ -605,6 +606,44 @@ fn the_games_assets_are_listed_a_page_at_a_time_every_second() {
     let at = &mut game.listing.at;
     *at = at.and_then(|at| at.checked_sub(listing::ASSETS_EVERY));
     assert!(asked(&mut game).is_empty(), "refused");
+}
+
+/// Once the view's memory says how often the game's assets changed, the editor lists them only
+/// after a change, however long it waits.
+#[test]
+fn the_games_assets_are_listed_again_only_once_they_change() {
+    let (mut game, ends) = serving();
+    let reader = Reader::create(4, 4).expect("memory");
+    let writer = Writer::open(reader.name()).expect("opened");
+    game.reader = Some(reader);
+    let mut cx = Context::seeded(1);
+    let mut asks = |game: &mut Game| {
+        game.update(&mut cx, Duration::ZERO);
+        let asked = ends.asked.try_iter();
+        asked.filter(|(method, _)| method == "assets").count()
+    };
+    let empty = || {
+        let list = gg_api::AssetList {
+            total: 0,
+            assets: Vec::new(),
+            orphans: Vec::new(),
+        };
+        ("assets".to_owned(), Ok(json!(list)))
+    };
+    let ago = |game: &mut Game| {
+        let at = &mut game.listing.at;
+        *at = at.and_then(|at| at.checked_sub(listing::ASSETS_EVERY));
+    };
+    writer.set_asset_changes(4);
+    assert_eq!(asks(&mut game), 1, "as the game serves");
+    ends.answer.send(empty()).expect("sent");
+    assert_eq!(asks(&mut game), 0);
+    ago(&mut game);
+    assert_eq!(asks(&mut game), 0, "a second on, unchanged");
+    writer.set_asset_changes(5);
+    assert_eq!(asks(&mut game), 1, "changed");
+    ends.answer.send(empty()).expect("sent");
+    assert_eq!(asks(&mut game), 0);
 }
 
 /// An Open goes at once while the last status said no unsaved edits.

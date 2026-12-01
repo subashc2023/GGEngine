@@ -18,6 +18,7 @@ crates/
   gg-engine/      what games use: main loop, window, input, scene, assets, hot reload, tool API
   gg-macros/      the derives gg-engine re-exports
   gg-api/         the tool API's protocol, a game's shared view, manifests, asset ID files
+  gg-sha256/      SHA-256 and HMAC-SHA-256, optimized in development builds
   gg-relay/       the relay that sessions behind routers meet through
 apps/             sandbox (up to 100,000 sprites), editor, player (a package's scenes and scripts,
                   no game code), relay (the relay's executable)

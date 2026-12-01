@@ -136,7 +136,7 @@ fn check_frames(panic: &str) {
 /// prints the lines kept, and panics.
 fn log_and_panic(dir: &Path) -> ! {
     let console = std::env::var_os(QUIET).is_none();
-    let log = gg_core::log::init("logging test", dir, console).expect("the JSON log");
+    let log = gg_core::log::init("logging test", Some(dir), console).expect("the JSON log");
     println!("{}", log.display());
     tracing::info!(target: "game", "{}", EVENTS[0]);
     tracing::trace!(target: "gg_gpu::test", "{}", EVENTS[1]);

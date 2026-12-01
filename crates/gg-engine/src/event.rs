@@ -11,6 +11,10 @@ use winit::keyboard::{KeyCode, ModifiersKeyState, PhysicalKey};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event<'a> {
     /// The user asked to close the window. Unless a layer handles it, the app exits.
+    ///
+    /// A layer that handles it, such as to ask whether to save, gets the window restored from
+    /// minimized and brought to the front. What the layer shows runs in frames, which a minimized
+    /// window doesn't run.
     CloseRequested,
     /// The drawable area changed size. A minimized window gets [`Event::Minimized`], not size 0.
     Resized { width: u32, height: u32 },

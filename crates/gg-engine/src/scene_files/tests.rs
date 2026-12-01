@@ -44,6 +44,7 @@ pub(crate) fn project(dir: &Path, count: usize) -> (World, Vec<EntityId>) {
         start: "scenes/main.ron".to_owned(),
         relay: None,
         icon: None,
+        textures: Vec::new(),
     };
     fs::write(dir.join(gg_api::Project::FILE), project.text()).expect("written");
     let mut file = World::seeded(1);
@@ -145,6 +146,7 @@ fn the_start_scene_loads_as_a_scene_file_of_its_project() {
         start: "scenes/main.ron".to_owned(),
         relay: None,
         icon: None,
+        textures: Vec::new(),
     };
     fs::write(dir.0.join(gg_api::Project::FILE), project.text()).expect("written");
     let mut file = crate::World::seeded(1);

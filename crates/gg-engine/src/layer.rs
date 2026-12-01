@@ -697,6 +697,8 @@ pub(crate) struct Dev {
     pub(crate) game_matches_monitor: bool,
     /// The window's monitor's refresh rate, in whole frames a second, if the system says.
     pub(crate) refresh_rate: Option<std::num::NonZeroU32>,
+    /// The pixels per point of the client an embedded run shows in, as the view's memory says.
+    pub(crate) client_scale: Option<f32>,
 }
 
 #[cfg(feature = "dev")]
@@ -726,6 +728,7 @@ impl Dev {
             game_render_scale: None,
             game_matches_monitor: false,
             refresh_rate: None,
+            client_scale: None,
         }
     }
 

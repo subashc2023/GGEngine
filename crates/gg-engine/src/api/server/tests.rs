@@ -8,7 +8,7 @@ use std::time::Instant;
 use gg_api::asset::AssetKind;
 use gg_api::{
     Applied, AssetList, Captured, Client, EntityList, Framed, ListedOrphan, LogEvents, Picked,
-    Pulse, Request, SavedPrefab, Session, Snapshotted,
+    Pulse, Request, SavedPrefab, Session, Side, Snapshotted,
 };
 use gg_core::math::{DVec3, Mat4, Vec3, Vec4};
 use gg_renderer::{Streaming, Viewpoint};
@@ -20,7 +20,6 @@ use super::*;
 
 use super::connection::{
     Answer, HELLO_TIMEOUT, InFlight, Keyed, MOST_SAYING_HELLO, granted, needs, note, read_hello,
-    same_token,
 };
 use super::files::{engine_named, prune};
 use super::parse::{METHODS, MOST_STEPS, parse};
@@ -127,16 +126,46 @@ fn reply(id: u64, to: &Sender<Answer>) -> Reply {
 
 /// A connection to `session`'s API, past hello, as raw lines.
 fn said_hello(session: &Session) -> (TcpStream, BufReader<TcpStream>) {
+    let (stream, mut reader, ours, challenge) = challenged(session, json!({}));
+    let proof = gg_api::proof(&session.token, Side::Client, &ours, &challenge.nonce);
+    let welcome = said(&stream, &mut reader, "prove", json!({ "proof": proof }));
+    assert_eq!((welcome.id, welcome.error), (1, None));
+    (stream, reader)
+}
+
+/// A connection to `session`'s API that said `hello` with a nonce and `params`' other fields, the
+/// nonce, and the game's challenge.
+fn challenged(
+    session: &Session,
+    mut params: Value,
+) -> (TcpStream, BufReader<TcpStream>, String, gg_api::Challenge) {
     let stream = TcpStream::connect(session.address).expect("it connects");
     stream.set_read_timeout(Some(DEADLINE)).expect("a timeout");
-    let hello = json!({"id": 0, "method": "hello", "params": {"token": session.token}});
-    (&stream)
-        .write_all(format!("{hello}\n").as_bytes())
-        .expect("written");
     let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
-    let welcome = gg_api::read_line(&mut reader).expect("an answer");
-    assert!(welcome.is_some_and(|line| line.contains("\"result\"")));
-    (stream, reader)
+    let ours = gg_api::nonce().expect("a nonce");
+    params["nonce"] = json!(ours);
+    let answer = said(&stream, &mut reader, "hello", params);
+    let challenge = answer.result.expect("a challenge");
+    let challenge = serde_json::from_str(challenge.get()).expect("a challenge");
+    (stream, reader, ours, challenge)
+}
+
+/// The answer to `method` with `params`, said on `stream` with the ID 0 for `hello` and 1 for
+/// any other.
+fn said(
+    stream: &TcpStream,
+    reader: &mut BufReader<TcpStream>,
+    method: &str,
+    params: Value,
+) -> gg_api::Answer {
+    let id = u64::from(method != "hello");
+    let request = json!({"id": id, "method": method, "params": params});
+    let mut writer = stream;
+    writer
+        .write_all(format!("{request}\n").as_bytes())
+        .expect("written");
+    let answer = gg_api::read_line(reader).expect("an answer");
+    serde_json::from_str(&answer.expect("a line")).expect("JSON")
 }
 
 /// Runs `client` against `session`'s API on its own thread, then returns `client`'s result.
@@ -418,8 +447,8 @@ fn waits() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The first request is `hello` with the token. The connection's thread answers `ping` while no
-/// frame serves.
+/// A connection opens with hello's challenge. A client under another token finds the game's proof
+/// fails. The connection's thread answers `ping` while no frame serves.
 #[test]
 fn a_connection_says_hello_with_the_token_and_pings_without_frames() {
     let _waits = waits();
@@ -431,7 +460,7 @@ fn a_connection_says_hello_with_the_token_and_pings_without_frames() {
     };
     let refused = Client::connect(&wrong, "test", DEADLINE).err();
     let refused = refused.map(|failure| failure.code);
-    assert_eq!(refused.as_deref(), Some("api.unauthorized"));
+    assert_eq!(refused.as_deref(), Some("api.unproven"));
     let mut client = Client::connect(&session, "test", DEADLINE).expect("it connects");
     assert_eq!(client.welcome().app, "Api Hello");
     let pulse: Pulse = client.call_as("ping", ()).expect("a pulse");
@@ -460,6 +489,53 @@ fn ping_says_loading_while_a_load_is_under_way() {
     let pulse: Pulse = client.call_as("ping", ()).expect("a pulse");
     assert_eq!(pulse.waiting.as_deref(), Some("menu"));
     drop((menu, loads));
+}
+
+/// The game proves it holds the token, and refuses a client that doesn't prove it.
+///
+/// - The game's proof checks under the session's token and the client's nonce.
+/// - A wrong proof, or the game's own handed back, is refused with `api.unauthorized` and the
+///   connection closes.
+/// - An older client's `hello` with the token is refused with `api.unauthorized`, saying to
+///   rebuild. A malformed nonce is refused with `api.bad_request`.
+#[test]
+fn a_connection_proves_each_side_holds_the_token() {
+    let (_api, session) = started("Api Challenge");
+    let (_stream, _reader, ours, challenge) = challenged(&session, json!({}));
+    let (token, theirs) = (&session.token, &challenge.nonce);
+    assert!(gg_api::is_nonce(theirs) && *theirs != ours);
+    assert!(gg_api::proves(
+        token,
+        Side::Game,
+        &ours,
+        theirs,
+        &challenge.proof
+    ));
+    let wrong = gg_api::proof(&"0".repeat(32), Side::Client, &ours, theirs);
+    for proof in [wrong, challenge.proof.clone()] {
+        let (mut stream, mut reader, _, _) = challenged(&session, json!({}));
+        let refused = said(&stream, &mut reader, "prove", json!({ "proof": proof }));
+        let refused = refused.error.map(|failure| failure.code);
+        assert_eq!(refused.as_deref(), Some("api.unauthorized"));
+        assert!(
+            closed(&mut stream),
+            "the game kept a connection that didn't prove itself"
+        );
+    }
+    let mut stream = TcpStream::connect(session.address).expect("it connects");
+    stream.set_read_timeout(Some(DEADLINE)).expect("a timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
+    let old = said(&stream, &mut reader, "hello", json!({"token": token}));
+    let old = old.error.expect("refused");
+    assert_eq!(old.code, "api.unauthorized");
+    assert!(old.message.contains("rebuild"), "{}", old.message);
+    assert!(closed(&mut stream));
+    let stream = TcpStream::connect(session.address).expect("it connects");
+    stream.set_read_timeout(Some(DEADLINE)).expect("a timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
+    let short = said(&stream, &mut reader, "hello", json!({"nonce": "00"}));
+    let short = short.error.map(|failure| failure.code);
+    assert_eq!(short.as_deref(), Some("api.bad_request"));
 }
 
 /// `hello` grants a connection its capabilities. The connection's thread refuses requests beyond
@@ -512,8 +588,9 @@ fn closed(stream: &mut TcpStream) -> bool {
 #[test]
 fn a_hello_longer_than_its_bound_is_refused_unread() {
     let (_api, session) = started("Api Long Hello");
+    let nonce = gg_api::nonce().expect("a nonce");
     let hello = |client: &str| {
-        let params = json!({"token": session.token, "client": client});
+        let params = json!({"nonce": nonce, "client": client});
         json!({"id": 7, "method": "hello", "params": params}).to_string()
     };
     let longest = hello(&"a".repeat(gg_api::MAX_HELLO - hello("").len()));
@@ -1033,24 +1110,6 @@ fn a_request_whose_key_is_under_way_gets_that_ones_answer() {
     assert!(take("step", "k", 7).is_some(), "forgotten, so done anew");
     assert!(take("step", "w", 7).is_none(), "still under way");
     drop(waiting);
-}
-
-/// A token matches only if every byte does. It doesn't match with a differing first or last byte,
-/// a prefix, extra bytes or nothing.
-#[test]
-fn a_token_given_is_the_token_only_if_every_byte_is() {
-    let token = "0123456789abcdef0123456789abcdef";
-    assert!(same_token(token, token));
-    let longer = format!("{token}0");
-    for given in [
-        "f123456789abcdef0123456789abcdef",
-        "0123456789abcdef0123456789abcdee",
-        "0123456789abcdef",
-        &longer,
-        "",
-    ] {
-        assert!(!same_token(given, token), "{given:?}");
-    }
 }
 
 /// The `n` of each event `read` read.
@@ -3565,6 +3624,12 @@ fn the_view_is_published_to_the_memory_a_client_names() {
     assert_eq!(refused, "api.view");
     let publish = frame.publish.as_ref().expect("the view published");
     assert_eq!(publish.writer.asked(), Some([8, 4]));
+    // So the client lists the assets again only once they change.
+    let changes = reader.asset_changes();
+    assert!(
+        changes.is_some(),
+        "the frame back says how often the assets changed"
+    );
     assert_eq!(
         api.handing(),
         Some(1),
@@ -5181,6 +5246,7 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         ("patch", extra, "api.bad_params"),
         ("patch", half, "api.bad_params"),
         ("hello", json!({"token": "x"}), "api.bad_request"),
+        ("prove", json!({"proof": "x"}), "api.bad_request"),
         ("bogus", Value::Null, "api.unknown_method"),
     ] {
         let refused = parse(&request(method, params)).err();

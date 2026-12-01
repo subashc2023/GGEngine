@@ -7,7 +7,8 @@
 //! and the latest published slot. The game swaps its slot for the latest as it publishes. The
 //! client swaps its own slot for the latest as it takes a frame. Each swap is one atomic exchange,
 //! so neither end touches a slot the other has. A header before the slots holds what both ends
-//! read: the size the client asks for, the frames published and taken, and each slot's frame.
+//! read: the size and the scale the client asks for, the frames published and taken, each slot's
+//! frame, and how often the game's asset database has changed.
 //!
 //! On Windows the memory is a named file mapping backed by the paging file. The mapping goes away
 //! with its last handle. Elsewhere the memory is a POSIX shared memory object. The client removes
@@ -78,6 +79,18 @@ struct Header {
     ///
     /// They come after `grab` for the same reason. Zeroed memory reads as none.
     times: [[AtomicU64; TIMES_WORDS]; SLOTS as usize],
+    /// The client's pixels per point, such as 2 on a high-density display, as an `f32`'s bits. The
+    /// client writes it.
+    ///
+    /// It comes after `times` for the same reason. 0, as zeroed memory and an older client give,
+    /// says none.
+    scale: AtomicU64,
+    /// 1 more than how many times the game's asset database has changed in its process: assets
+    /// found, gone or renamed, and their ID files' problems found or cleared. The game writes it.
+    ///
+    /// It comes after `scale` for the same reason. 0, as zeroed memory and an older game give, says
+    /// the game doesn't count.
+    assets: AtomicU64,
 }
 
 /// A slot's frame, in the header.
@@ -286,6 +299,25 @@ impl Reader {
         unpack(self.memory.header().asked.load(Ordering::Relaxed))
     }
 
+    /// Says the client's pixels per point, such as 2 on a high-density display.
+    ///
+    /// The game sizes what it draws in points by it ([`Writer::scale`]). Until this is called, the
+    /// game takes none.
+    pub fn set_scale(&self, scale: f32) {
+        let word = &self.memory.header().scale;
+        word.store(u64::from(scale.to_bits()), Ordering::Relaxed);
+    }
+
+    /// How many times the game's asset database has changed, as [`Writer::set_asset_changes`] last
+    /// said.
+    ///
+    /// A client lists the game's assets again only once this moves. `None` from a game that doesn't
+    /// count, such as one of an older engine, or before the game says.
+    pub fn asset_changes(&self) -> Option<u64> {
+        let word = self.memory.header().assets.load(Ordering::Relaxed);
+        word.checked_sub(1)
+    }
+
     /// Takes the latest frame published since the last one taken, for [`read`](Self::read).
     ///
     /// The frame replaces the one taken before. Returns `None` if there's no new frame, or if the
@@ -452,6 +484,24 @@ impl Writer {
     pub fn asked(&self) -> Option<[u32; 2]> {
         let size = unpack(self.memory.header().asked.load(Ordering::Relaxed));
         (fits_sides(size) && bytes(size) <= self.memory.capacity).then_some(size)
+    }
+
+    /// The client's pixels per point, as [`Reader::set_scale`] last said.
+    ///
+    /// `None` before the client says, and for a scale that isn't finite and positive, which only a
+    /// client that wrote over the header could give.
+    pub fn scale(&self) -> Option<f32> {
+        let word = self.memory.header().scale.load(Ordering::Relaxed);
+        let scale = f32::from_bits(word as u32);
+        (scale.is_finite() && scale > 0.0).then_some(scale)
+    }
+
+    /// Says how many times the game's asset database has changed in its process.
+    ///
+    /// [`Reader::asset_changes`] reads it.
+    pub fn set_asset_changes(&self, changes: u64) {
+        let word = &self.memory.header().assets;
+        word.store(changes.saturating_add(1), Ordering::Relaxed);
     }
 
     /// Says whether the game's layers want the cursor grabbed, for mouse look.
@@ -1171,6 +1221,33 @@ mod tests {
         assert!(reader.cursor_grabbed());
         writer.set_cursor_grabbed(false);
         assert!(!reader.cursor_grabbed());
+    }
+
+    /// The game reads the scale the client last said, and none before or of a scale that can't be.
+    #[test]
+    fn the_game_reads_the_clients_scale() {
+        let reader = Reader::create(1, 1).expect("memory for a view");
+        let writer = Writer::open(reader.name()).expect("the memory");
+        assert_eq!(writer.scale(), None, "before the client says");
+        reader.set_scale(2.0);
+        assert_eq!(writer.scale(), Some(2.0));
+        for refused in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            reader.set_scale(refused);
+            assert_eq!(writer.scale(), None, "{refused}");
+        }
+    }
+
+    /// The client reads the game's count of its asset database's changes, from 0, and none before
+    /// the game says.
+    #[test]
+    fn the_client_reads_how_often_the_games_assets_changed() {
+        let reader = Reader::create(1, 1).expect("memory for a view");
+        let writer = Writer::open(reader.name()).expect("the memory");
+        assert_eq!(reader.asset_changes(), None, "before the game says");
+        writer.set_asset_changes(0);
+        assert_eq!(reader.asset_changes(), Some(0));
+        writer.set_asset_changes(3);
+        assert_eq!(reader.asset_changes(), Some(3));
     }
 
     /// Frames like a game publishes when it writes over the header, or when its camera is at no

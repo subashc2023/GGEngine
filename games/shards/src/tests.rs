@@ -586,7 +586,9 @@ fn the_live_recording_replays_from_the_games_package() {
     let dir = std::env::temp_dir().join(format!("shards-package-{}", std::process::id()));
     let package = dir.join("gg-shards.ggpk");
     let game = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let cooked = cook::cook(game, &package).unwrap_or_else(|error| panic!("{error:#}"));
+    let cook = cook::cook(game, &package).unwrap_or_else(|error| panic!("{error:#}"));
+    assert!(cook.left_out.is_empty(), "{:?}", cook.left_out);
+    let cooked = cook.cooked;
     let held: Vec<(&str, Kind, bool)> = (cooked.iter())
         .map(|cooked| (&*cooked.path, cooked.kind, cooked.id.is_some()))
         .collect();

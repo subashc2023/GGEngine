@@ -247,6 +247,7 @@ pub(crate) fn run_headless(
                     [width, height] = asked;
                     render.renderer().resize(width, height);
                 }
+                cx.set_client_scale(api::scale(&render));
                 view = Viewport {
                     origin: [0, 0],
                     size: [width, height],
@@ -985,7 +986,9 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         vsync: args.vsync || app.embeds_game,
         uploads: None,
         mesh_shaders: None,
-        ray_query: None,
+        // Only development views trace. A device opened with ray queries takes about 10 MiB more
+        // of the GPU's memory, so a shipped game's opens without them.
+        ray_query: (!cfg!(feature = "dev")).then_some(false),
         visibility_buffer: true,
         half_size_occlusion: None,
         upload_budget: gg_renderer::DEFAULT_UPLOAD_BUDGET,

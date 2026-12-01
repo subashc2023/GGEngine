@@ -206,8 +206,10 @@ impl Api {
             });
         }
         if let Some(publish) = &mut frame.publish {
-            // The client grabs its own cursor for the game, and shows its frame times.
+            // The client grabs its own cursor for the game, and shows its frame times. It lists
+            // the assets again as their database changes.
             publish.writer.set_cursor_grabbed(cx.cursor_grabbed());
+            publish.writer.set_asset_changes(cx.asset_changes());
             if let Some(times) = cx.perf.times() {
                 publish.writer.time(times);
             }

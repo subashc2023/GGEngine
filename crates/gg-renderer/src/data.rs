@@ -364,7 +364,8 @@ pub struct Settings<'a> {
     /// `shaders/model.slang` says how. Mesh shaders the GPU lacks keep the renderer from starting
     /// (`gpu.no_mesh_shaders`).
     pub mesh_shaders: Option<bool>,
-    /// Trace rays through ray queries or not, rather than as the GPU can, to test each.
+    /// Trace rays through ray queries or not, rather than as the GPU can, to test each, or to save
+    /// the ~10 MiB of GPU memory a device with them takes.
     ///
     /// [`ViewMode::PathTraced`] needs ray queries. Ray queries the GPU lacks keep the renderer from
     /// starting (`gpu.no_ray_query`).

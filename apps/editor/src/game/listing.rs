@@ -1,18 +1,25 @@
-//! The game's assets, as the API's `assets` lists them every second.
+//! The game's assets, as the API's `assets` lists them after each change.
 //!
 //! The Inspector shows an asset by the path listed for its ID. The Assets panel shows the ID file
 //! of each asset listed with a problem.
+//!
+//! A listing reads the game's whole asset database on its main thread. So the editor lists once as
+//! a game serves, then only once the view's memory says the database changed
+//! ([`Reader::asset_changes`]). Before the memory says, as before the view is shared or from an
+//! older game, it lists every second.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use gg_api::view::Reader;
 use gg_api::{AssetList, ListedAsset};
 use serde_json::{Value, json};
 
 use super::Game;
 use super::logs::Level;
 
-/// How often the assets are listed, as often as the Assets panel lists its folder.
+/// How often the assets are listed while the game doesn't say when they change, as often as the
+/// Assets panel lists its folder.
 pub(super) const ASSETS_EVERY: Duration = Duration::from_secs(1);
 
 /// The most assets a page asks for, which is the most `assets` lists.
@@ -25,8 +32,9 @@ pub(super) struct Listing {
     reading: Option<Vec<ListedAsset>>,
     /// Whether an `assets` waits for its answer. Only one waits at a time.
     asking: bool,
-    /// When the last listing began.
+    /// When the last listing began, and the game's count of its asset changes then, if it said.
     pub(super) at: Option<Instant>,
+    changes: Option<u64>,
     /// Whether the game refused `assets`. The editor asks it no more until another game serves.
     refused: bool,
 }
@@ -34,8 +42,9 @@ pub(super) struct Listing {
 impl Game {
     /// Asks the game for a page of its assets, while one serves and no page waits.
     ///
-    /// The page is the next of the listing under way, or the first of one [`ASSETS_EVERY`] after
-    /// the last began.
+    /// The page is the next of the listing under way, or the first of a new one. A new one begins
+    /// as the game serves, and then once the game's count of its asset changes moves. While the
+    /// game doesn't say the count, one begins [`ASSETS_EVERY`] after the last began.
     pub(super) fn ask_assets(&mut self) {
         let listing = &mut self.listing;
         let Some(talker) = &self.talker else {
@@ -44,10 +53,16 @@ impl Game {
         if listing.asking || listing.refused {
             return;
         }
+        let changes = self.reader.as_ref().and_then(Reader::asset_changes);
+        let due = match (listing.at, changes) {
+            (None, _) => true,
+            (Some(_), Some(changes)) => listing.changes != Some(changes),
+            (Some(at), None) => at.elapsed() >= ASSETS_EVERY,
+        };
         let skip = match &listing.reading {
             Some(read) => read.len(),
-            None if listing.at.is_none_or(|at| at.elapsed() >= ASSETS_EVERY) => {
-                listing.at = Some(Instant::now());
+            None if due => {
+                (listing.at, listing.changes) = (Some(Instant::now()), changes);
                 listing.reading = Some(Vec::new());
                 0
             }

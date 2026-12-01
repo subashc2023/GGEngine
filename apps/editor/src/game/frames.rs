@@ -35,15 +35,19 @@ pub(super) struct Wants {
 }
 
 impl Game {
-    /// Has the game render its view at `size`, the Viewport's size in pixels.
+    /// Has the game render its view at `size`, the Viewport's size in pixels, and size what it
+    /// draws in points by `scale`, the editor's pixels per point.
     ///
     /// The game renders in the shared memory if the view fits. Otherwise it renders in new memory a
     /// bit larger, so a drag that grows the view makes few new memories. A `view` asks the game to
     /// share the view through the new memory, once the last `view` asked is answered.
-    pub(super) fn fit(&mut self, size: [u32; 2]) {
+    pub(super) fn fit(&mut self, size: [u32; 2], scale: f32) {
         let Some(talker) = &self.talker else {
             return;
         };
+        for reader in [&self.reader, &self.asked].into_iter().flatten() {
+            reader.set_scale(scale);
+        }
         // Past the largest side a frame has, the view shows as much as a frame does.
         let size = size.map(|side| side.min(gg_api::view::MAX_SIDE));
         let fits = self.reader.as_ref().is_some_and(|reader| reader.ask(size));
@@ -54,6 +58,7 @@ impl Game {
         match Reader::create(roomy[0], roomy[1]) {
             Ok(reader) => {
                 let fits = reader.ask(size);
+                reader.set_scale(scale);
                 debug_assert!(fits, "the memory is as large as the frames asked");
                 talker.ask("view", json!({"memory": reader.name()}));
                 self.asked = Some(reader);

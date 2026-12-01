@@ -805,10 +805,10 @@ pub(super) mod tests {
         teleport(&mut world, dropped, Vec3::new(11.0, 1.0, 1.0));
         assert_eq!(touching(&world, stander), [(ledge, false)]);
         assert_eq!(touching(&world, dropped), [(ledge, false)]);
-        assert_eq!(
-            touching(&world, ledge),
-            [(stander, false), (dropped, false)]
-        );
+        // In ID order, which an unseeded world draws at random.
+        let mut on_ledge = [(stander, false), (dropped, false)];
+        on_ledge.sort_by_key(|&(it, _)| world.id(it));
+        assert_eq!(touching(&world, ledge), on_ledge);
         assert_eq!(touching(&world, ground), []);
         step(&mut world, 1);
         assert_eq!(touching(&world, stander), [(ledge, false)]);

@@ -18,8 +18,9 @@ use super::world::Subject;
 use crate::Key;
 
 /// Listed by `api.unknown_method`.
-pub(super) const METHODS: [&str; 40] = [
+pub(super) const METHODS: [&str; 41] = [
     "hello",
+    "prove",
     "ping",
     "status",
     "pause",
@@ -692,8 +693,8 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 path,
             }
         }
-        "hello" => {
-            let message = "`hello` comes once, as a connection's first request";
+        "hello" | "prove" => {
+            let message = "`hello` and `prove` come once, as a connection's first two requests";
             return Err(Failure::new("api.bad_request", message));
         }
         _ => {

@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gg_api::{Aimed, Failure, Hello, InputEvent, Pulse, Request};
+use gg_api::{Aimed, Challenge, Failure, Hello, InputEvent, Prove, Pulse, Request, Side};
 use serde::Serialize;
 use serde_json::Value;
 use tracing::{Level, debug, info, warn};
@@ -280,8 +280,8 @@ impl Drop for Flight {
 
 /// Serves connection `stream`, which holds `place` among those saying hello until it has said it.
 ///
-/// - The first request must be `hello` with `token` ([`hello`], within [`HELLO_TIMEOUT`]). It's
-///   answered with `welcome`.
+/// - The first two requests must be `hello` and `prove`, proving the client holds `token`
+///   ([`hello`], within [`HELLO_TIMEOUT`]). The `prove` is answered with `welcome`.
 /// - `ping`, `logs`, `note` and `debug` are answered here. The rest go to the main loop through
 ///   `to_main`, waking it.
 /// - A thread started once the `hello` is granted writes the answers as they come.
@@ -505,19 +505,6 @@ pub(super) fn granted(grant: &Grant, method: &str, needs: &[Capability]) -> Resu
     }
 }
 
-/// Whether `given` is `token`, in time independent of where they first differ.
-///
-/// So refusal timing can't leak the token. Only a length mismatch returns early, and the length,
-/// 32, is no secret. `black_box` keeps the compiler from ending the loop early, as far as std's
-/// best effort goes.
-pub(super) fn same_token(given: &str, token: &str) -> bool {
-    let (given, token) = (given.as_bytes(), token.as_bytes());
-    given.len() == token.len()
-        && (given.iter().zip(token))
-            .fold(0, |differ, (a, b)| std::hint::black_box(differ | (a ^ b)))
-            == 0
-}
-
 /// Answers `logs` (see gg-api's docs) from `shared`'s events, on the connection's thread. A wait
 /// holds that thread.
 ///
@@ -696,45 +683,93 @@ fn is_code(code: &str) -> bool {
     code.contains('.') && code.split('.').all(name)
 }
 
-/// The ID, client and grant of the `hello` read from `reader` by `deadline` ([`read_hello`]), if it
-/// gives `token`.
+/// The `prove`'s ID, and the client and grant of the `hello` before it, read from `reader` by
+/// `deadline` ([`read_hello`]), once the client proves it holds `token` (gg-api's Hello).
 ///
-/// Otherwise it answers the failure and returns `None`. A failure is a request that isn't a
-/// `hello`, or a grant naming an unknown capability.
+/// It answers the `hello` with the game's challenge, which proves the game holds `token`.
+/// Otherwise it answers the failure and returns `None`. A failure is:
+///
+/// - `api.unauthorized`: a first request that isn't a `hello` with a nonce, such as an older
+///   client's `hello` with the token; or a second that isn't a `prove` with the client's proof;
+/// - `api.bad_request`: a nonce that isn't one;
+/// - `grant.unknown`: a grant naming an unknown capability;
+/// - `api.no_random`: the OS gives no random numbers for the game's nonce.
 fn hello(
     reader: &mut BufReader<TcpStream>,
     token: &str,
     deadline: Instant,
 ) -> Option<(u64, Arc<str>, Grant)> {
+    // The lines are written here, because no writer thread exists until the client has proved
+    // itself. Each line is short: the hello's bound keeps a failure to tens of KiB even escaped.
+    // So loopback buffers take it without the client reading. The timeout covers buffers that
+    // don't, so a client that never reads can't keep its place among those saying hello.
+    let write = |reader: &BufReader<TcpStream>, line: String| {
+        let _ = reader.get_ref().set_write_timeout(Some(HELLO_TIMEOUT));
+        reader.get_ref().write_all(line.as_bytes()).is_ok()
+    };
+    let refuse = |reader: &BufReader<TcpStream>, id, failure: Failure| {
+        debug!(code = %failure.code, "A tool's hello is refused: {}", failure.message);
+        write(reader, gg_api::answer_line(id, Err(&failure)));
+        None
+    };
     let hello = read_hello(reader, deadline)?;
+    let token_given = hello.params.get("token").is_some();
     let given = (hello.method == "hello")
         .then(|| serde_json::from_value::<Hello>(hello.params).ok())
         .flatten();
-    let granted = match given.filter(|given| same_token(&given.token, token)) {
-        None => {
-            let message = "a connection's first request is `hello`, with the session file's token";
-            Err(Failure::new("api.unauthorized", message))
-        }
-        Some(Hello { client, grant, .. }) => match grant.map(Grant::parse) {
-            None => Ok((client, Grant::all())),
-            Some(Ok(grant)) => Ok((client, grant)),
-            Some(Err(error)) => Err(Failure::new(error.code(), format!("{error:#}"))),
-        },
+    let Some(Hello {
+        nonce,
+        client,
+        grant,
+    }) = given
+    else {
+        let message = if token_given {
+            "a connection's first request is `hello` with a nonce, a challenge that never sends \
+             the token; this client sends the token, so it's older than the game's engine: \
+             rebuild it against this engine"
+        } else {
+            "a connection's first request is `hello` with a nonce (gg-api's Hello)"
+        };
+        return refuse(reader, hello.id, Failure::new("api.unauthorized", message));
     };
-    match granted {
-        Ok((client, grant)) => Some((hello.id, client.as_deref().unwrap_or(UNNAMED).into(), grant)),
-        Err(failure) => {
-            // The failure is written here, because no writer thread exists until the `hello` is
-            // granted. The line is short: the hello's bound keeps it to tens of KiB even escaped.
-            // So loopback buffers take it without the client reading. The timeout covers buffers
-            // that don't, so a client that never reads can't keep its place among those saying
-            // hello.
-            let line = gg_api::answer_line(hello.id, Err(&failure));
-            let _ = reader.get_ref().set_write_timeout(Some(HELLO_TIMEOUT));
-            let _ = reader.get_ref().write_all(line.as_bytes());
-            None
-        }
+    if !gg_api::is_nonce(&nonce) {
+        let message = "`hello`'s nonce isn't 64 lowercase hex digits";
+        return refuse(reader, hello.id, Failure::new("api.bad_request", message));
     }
+    let grant = match grant.map(Grant::parse) {
+        None => Grant::all(),
+        Some(Ok(grant)) => grant,
+        Some(Err(error)) => {
+            let failure = Failure::new(error.code(), format!("{error:#}"));
+            return refuse(reader, hello.id, failure);
+        }
+    };
+    let challenge = match Challenge::new(token, &nonce) {
+        Ok(challenge) => challenge,
+        Err(error) => {
+            let message = format!("the game can't draw its nonce: {error}");
+            return refuse(reader, hello.id, Failure::new("api.no_random", message));
+        }
+    };
+    let answer = serde_json::to_string(&challenge).expect("a challenge serializes");
+    if !write(reader, gg_api::answer_line(hello.id, Ok(&answer))) {
+        return None;
+    }
+    let prove = read_hello(reader, deadline)?;
+    let proof = (prove.method == "prove")
+        .then(|| serde_json::from_value::<Prove>(prove.params).ok())
+        .flatten();
+    let proved = proof.is_some_and(|Prove { proof }| {
+        gg_api::proves(token, Side::Client, &nonce, &challenge.nonce, &proof)
+    });
+    if !proved {
+        let message = "a connection's second request is `prove`, with the proof that the client \
+                       holds the session file's token";
+        return refuse(reader, prove.id, Failure::new("api.unauthorized", message));
+    }
+    // The writer thread's answers may take long to write to a slow client.
+    let _ = reader.get_ref().set_write_timeout(None);
+    Some((prove.id, client.as_deref().unwrap_or(UNNAMED).into(), grant))
 }
 
 /// The `hello`: `reader`'s first line, at most [`gg_api::MAX_HELLO`] bytes (line break aside),

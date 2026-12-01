@@ -873,6 +873,7 @@ fn new_project(name: &str) -> Result<(), String> {
         start: "scenes/main.ron".to_owned(),
         relay: None,
         icon: None,
+        textures: Vec::new(),
     };
     project.check().map_err(|failure| failure.message)
 }
@@ -955,6 +956,7 @@ mod tests {
             start: "scenes/main.ron".to_owned(),
             relay: None,
             icon: None,
+            textures: Vec::new(),
         };
         fs::write(dir.join(Project::FILE), manifest.text()).expect("written");
         fs::write(dir.join("Cargo.toml"), "").expect("written");

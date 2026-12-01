@@ -155,18 +155,19 @@ impl NavMesh {
         Vec3::new(at.x, self.floor_in(portal.to, at), at.y)
     }
 
-    /// Replaces `corners` with those of the shortest path over the mesh from `from` to `to`.
+    /// Replaces `corners` with the first `most` of those of the shortest path over the mesh from
+    /// `from` to `to`.
     ///
-    /// The corners are points on the mesh, past `from`. The last is `to`. Each end is on the mesh
-    /// where it is, else snapped to its nearest point within the agent's height
-    /// ([`nearest`](Self::nearest)). Returns whether a path joins the ends. If not, `corners` is
-    /// empty.
+    /// The corners are points on the mesh, past `from`. The last is `to`, unless the path has more
+    /// than `most`. Each end is on the mesh where it is, else snapped to its nearest point within
+    /// the agent's height ([`nearest`](Self::nearest)). Returns whether a path joins the ends. If
+    /// not, `corners` is empty.
     pub(super) fn find_path(
         &self,
         search: &mut Search,
-        from: Vec3,
-        to: Vec3,
+        (from, to): (Vec3, Vec3),
         corners: &mut Vec<Vec3>,
+        most: usize,
     ) -> bool {
         corners.clear();
         let (Some((start, from)), Some((goal, to))) = (
@@ -178,7 +179,7 @@ impl NavMesh {
         if !self.search(search, start, from, goal, to) {
             return false;
         }
-        self.funnel(search, start, from, goal, to, corners);
+        self.funnel(search, (start, from), (goal, to), corners, most);
         true
     }
 
@@ -253,21 +254,21 @@ impl NavMesh {
         true
     }
 
-    /// Pulls taut the path the search's chain of portals makes, and writes its corners after
-    /// `from` into `corners`.
+    /// Pulls taut the path the search's chain of portals makes, and writes its first `most` corners
+    /// after `from` into `corners`.
     ///
     /// The path runs from `from` in polygon `start` to `to` in polygon `goal`. This is Mikko
     /// Mononen's "Simple Stupid Funnel Algorithm" (2010). Each portal's ends are taken left and
     /// right as seen from the middle of the polygon it leads out of. Each corner is at the floor of
-    /// the polygon past its portal. The last corner is `to`.
+    /// the polygon past its portal. The last corner is `to`. A corner, once followed by another, is
+    /// final, so the first `most` are the whole path's.
     fn funnel(
         &self,
         search: &mut Search,
-        start: u32,
-        from: Vec3,
-        goal: u32,
-        to: Vec3,
+        (start, from): (u32, Vec3),
+        (goal, to): (u32, Vec3),
         corners: &mut Vec<Vec3>,
+        most: usize,
     ) {
         let gates = &mut search.gates;
         gates.clear();
@@ -297,11 +298,17 @@ impl NavMesh {
             right: to_across,
             polygon: goal,
         });
+        // Pushes a corner. Returns false for a corner past the first `most`, which isn't pushed.
         let mut push = |corner: Vec2, polygon: u32| {
             let at = Vec3::new(corner.x, self.floor_in(polygon, corner), corner.y);
-            if corners.last() != Some(&at) {
+            if corners.last() == Some(&at) {
+                return true;
+            }
+            let room = corners.len() < most;
+            if room {
                 corners.push(at);
             }
+            room
         };
         let mut apex = from_across;
         let (mut left, mut right) = (from_across, from_across);
@@ -315,7 +322,9 @@ impl NavMesh {
                     right_at = i;
                 } else {
                     // The right side crossed the left, so the left is a corner. Restart from it.
-                    push(left, gates[left_at].polygon);
+                    if !push(left, gates[left_at].polygon) {
+                        return;
+                    }
                     apex = left;
                     right = left;
                     right_at = left_at;
@@ -328,7 +337,9 @@ impl NavMesh {
                     left = gate.left;
                     left_at = i;
                 } else {
-                    push(right, gates[right_at].polygon);
+                    if !push(right, gates[right_at].polygon) {
+                        return;
+                    }
                     apex = right;
                     left = right;
                     left_at = right_at;
@@ -344,6 +355,8 @@ impl NavMesh {
         {
             corners.pop();
         }
-        corners.push(to);
+        if corners.len() < most {
+            corners.push(to);
+        }
     }
 }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gg_core::{Error, Result};
 
 use super::Playback;
-use super::player::{AnimationPlayer, Play, named};
+use super::player::{AnimationPlayer, Play, SpareNames, named};
 use super::skeleton::Clip;
 use crate::{Component, Entity, EntityId, ModelRoot, Reflect, Tick, World, reflect};
 
@@ -254,6 +254,20 @@ impl AnimationStates {
         Ok(())
     }
 
+    /// The most clips a state has, and the bytes of the longest clip name.
+    fn clips(&self) -> (usize, usize) {
+        let sizes = self.states.iter().map(|state| match &state.motion {
+            StateMotion::Clip(clip) => (1, clip.len()),
+            StateMotion::Blend { points, .. } => {
+                let longest = points.iter().map(|point| point.clip.len()).max();
+                (points.len(), longest.unwrap_or(0))
+            }
+        });
+        sizes.fold((0, 0), |(most, longest), (clips, name)| {
+            (most.max(clips), longest.max(name))
+        })
+    }
+
     /// The index of state `name`.
     fn position(&self, name: &str) -> Option<usize> {
         self.states.iter().position(|state| state.name == name)
@@ -262,8 +276,15 @@ impl AnimationStates {
     /// Steps `dt` seconds over the animation player's `plays` of a model with `clips`.
     ///
     /// It fires the first transition that holds, then sets the plays for the state, as
-    /// [`AnimationStates`] says. Missing names go to `warnings`.
-    fn step(&mut self, clips: &[Clip], plays: &mut Vec<Play>, dt: f32, warnings: &mut Warnings) {
+    /// [`AnimationStates`] says. Missing names go to `warnings`. Plays that join take names from
+    /// `spare`.
+    fn step(
+        &mut self,
+        (clips, plays): (&[Clip], &mut Vec<Play>),
+        dt: f32,
+        spare: &mut SpareNames,
+        warnings: &mut Warnings,
+    ) {
         if self.states.is_empty() {
             return;
         }
@@ -291,7 +312,7 @@ impl AnimationStates {
             self.state.clone_from(&self.states[at].name);
             self.time = 0.0;
         }
-        self.drive(at, clips, plays, entered, warnings);
+        self.drive(at, (clips, plays), entered, spare, warnings);
         self.time += dt;
     }
 
@@ -442,16 +463,16 @@ impl AnimationStates {
     /// and a blend's step. It also takes a fade that's done once the state's time passes it. Every
     /// other play goes to weight 0.
     ///
-    /// A tick that enters no state and brings back no blend clip that left at weight 0 allocates
-    /// nothing. Otherwise it allocates each added clip's name, and the plays' room beyond what they
-    /// held. It doesn't allocate where an added play replaces one leaving this tick, as a cut
-    /// leaves each play.
+    /// An added play takes the name of a play leaving this tick, as a cut leaves each play. Else
+    /// it takes a spare name from `spare`, and allocates only without one. So once the machine
+    /// has run, a blend clip coming back from weight 0, or a state fading in, allocates nothing
+    /// beyond the plays' room.
     fn drive(
         &self,
         at: usize,
-        clips: &[Clip],
-        plays: &mut Vec<Play>,
+        (clips, plays): (&[Clip], &mut Vec<Play>),
         entered: Option<f32>,
+        spare: &mut SpareNames,
         warnings: &mut Warnings,
     ) {
         let state = &self.states[at];
@@ -553,7 +574,7 @@ impl AnimationStates {
                         target: weight,
                         fade,
                     };
-                    add(plays, name, play);
+                    add(plays, name, play, spare);
                 }
                 None => {}
             }
@@ -632,12 +653,18 @@ fn leaves(play: &Play) -> bool {
 /// Adds `play`, as a play of clip `name`, after `plays`.
 ///
 /// It reuses the name's allocation of a play that leaves this tick, if any. That play is at weight
-/// 0 and can't show, so sampling goes as if the new play were added after them all.
-fn add(plays: &mut Vec<Play>, name: &str, play: Play) {
-    let leaving = plays.iter().position(leaves);
-    let mut clip = leaving.map_or_else(String::new, |at| plays.remove(at).clip);
-    clip.clear();
-    clip.push_str(name);
+/// 0 and can't show, so sampling goes as if the new play were added after them all. Else it takes
+/// a name from `spare`.
+fn add(plays: &mut Vec<Play>, name: &str, play: Play, spare: &mut SpareNames) {
+    let clip = match plays.iter().position(leaves) {
+        Some(at) => {
+            let mut clip = plays.remove(at).clip;
+            clip.clear();
+            clip.push_str(name);
+            clip
+        }
+        None => spare.named(name),
+    };
     plays.push(Play { clip, ..play });
 }
 
@@ -679,7 +706,9 @@ impl Warnings<'_> {
 
 /// Steps each state machine of a model's root one [`Tick::DT`] in query order, giving each root an
 /// animation player if it has none.
-pub(super) fn step(world: &mut World) {
+///
+/// Plays that join take names from `spare`.
+pub(super) fn step(world: &mut World, spare: &mut SpareNames) {
     let dt = Tick::DT.as_secs_f32();
     let mut roots = world.take_list();
     let machines = world.query::<(Entity, &AnimationStates, &ModelRoot)>();
@@ -707,7 +736,10 @@ pub(super) fn step(world: &mut World) {
         let mut machine = mem::take(machine.expect("listed with one"));
         let AnimationPlayer(plays) = world.get_mut::<AnimationPlayer>(root).expect("given one");
         let mut plays = mem::take(plays);
-        machine.step(&clips, &mut plays, dt, &mut Warnings { world, id });
+        let (most, longest) = machine.clips();
+        spare.need(2 * most, longest);
+        let warnings = &mut Warnings { world, id };
+        machine.step((&clips, &mut plays), dt, spare, warnings);
         world.get_mut::<AnimationPlayer>(root).expect("given one").0 = plays;
         *world
             .get_mut::<AnimationStates>(root)

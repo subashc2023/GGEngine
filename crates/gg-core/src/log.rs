@@ -46,10 +46,10 @@ pub static EVENTS: Events = Events::new();
 
 /// Starts this process's logging and returns the log file's path.
 ///
-/// Returns `None` if the log file can't be made, and warns why.
+/// Returns `None` without `dir`. Returns `None` too if the log file can't be made, and warns why.
 ///
-/// Lines go as JSON to [`EVENTS`] and to a file in `dir`. The file is named by `name`, the time and
-/// the process ID. If `console`, lines also go colored to stderr.
+/// Lines go as JSON to [`EVENTS`] and, given `dir`, to a file in it. The file is named by `name`,
+/// the time and the process ID. If `console`, lines also go colored to stderr.
 ///
 /// Without `console`, nothing reaches stderr. An embedded game's tool reads both its stderr and its
 /// events, so it would show each event twice.
@@ -64,7 +64,7 @@ pub static EVENTS: Events = Events::new();
 /// # Panics
 ///
 /// - If logging has already started.
-pub fn init(name: &str, dir: &Path, console: bool) -> Option<PathBuf> {
+pub fn init(name: &str, dir: Option<&Path>, console: bool) -> Option<PathBuf> {
     let start = Instant::now();
     let rust_log = std::env::var("RUST_LOG").ok();
     let (filter, bad_filter) = filter(rust_log.as_deref());
@@ -75,9 +75,10 @@ pub fn init(name: &str, dir: &Path, console: bool) -> Option<PathBuf> {
             .with_ansi(false)
             .with_writer(io::stderr)
     });
-    let (file, created) = match create(name, dir) {
-        Ok((path, file)) => (Some(Mutex::new(file)), Ok(path)),
-        Err(failure) => (None, Err(failure)),
+    let (file, created) = match dir.map(|dir| create(name, dir)) {
+        Some(Ok((path, file))) => (Some(Mutex::new(file)), Some(Ok(path))),
+        Some(Err(failure)) => (None, Some(Err(failure))),
+        None => (None, None),
     };
     let json = tracing_subscriber::fmt::layer()
         .json()
@@ -105,7 +106,7 @@ pub fn init(name: &str, dir: &Path, console: bool) -> Option<PathBuf> {
             "RUST_LOG isn't a filter, so the default applies; it takes the form `debug` or `info,gg_gpu=trace`"
         );
     }
-    match created {
+    match created? {
         Ok(path) => Some(path),
         Err((path, error)) => {
             warn!(

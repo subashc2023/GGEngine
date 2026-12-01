@@ -600,6 +600,7 @@ fn a_relay_s_arguments() {
         listen: LISTEN.to_owned(),
         limits: Limits::default(),
         logs: None,
+        journal: false,
     };
     assert_eq!(parsed(&[]), Ok(Some(default)));
     let given = parsed(&[
@@ -619,8 +620,16 @@ fn a_relay_s_arguments() {
             ..Limits::default()
         },
         logs: Some(PathBuf::from("/var/log/gg-relay")),
+        journal: false,
     };
     assert_eq!(given, Ok(Some(expected)));
+    let journal = Options {
+        listen: LISTEN.to_owned(),
+        limits: Limits::default(),
+        logs: None,
+        journal: true,
+    };
+    assert_eq!(parsed(&["--journal"]), Ok(Some(journal)));
     assert_eq!(parsed(&["--help"]), Ok(None));
     for bad in [
         &["--most", "0"][..],
@@ -629,6 +638,8 @@ fn a_relay_s_arguments() {
         &["--per-address", "some"],
         &["--logs", ""],
         &["--logs"],
+        &["--journal", "--logs", "/var/log/gg-relay"],
+        &["--journal=yes"],
         &["--listen"],
         &["--port", "1"],
     ] {

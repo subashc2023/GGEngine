@@ -60,7 +60,7 @@ The open milestones' checks still run.
 sandbox  editor   player       apps/: executables          gg  tools/: tools
        \    |    /                                         |
         gg-engine - gg-macros  crates/: libraries          |
-            |  \  \_______________________________________ gg-api
+            |  \  \_______________________________________ gg-api - gg-sha256
             |   \_____________ gg-relay - relay
        gg-renderer
             |
@@ -83,10 +83,13 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   Rust requires it. Games use them through `gg-engine`'s re-exports.
 - **`gg-api`:** the [tool API](#agents-and-tools)'s protocol and client, and the text of projects'
   manifests and assets' ID files ([Project state](#project-state)).
-  - `gg-api` depends on no `gg-*` crate, so tools build without the engine.
+  - Of the `gg-*` crates, `gg-api` uses only `gg-sha256`. So tools build without the engine.
   - `gg-engine`'s code uses `gg-api` only in development builds. So only development builds read a
     manifest or an ID file. Shipping builds start from cooked data.
   - `gg-engine`'s build script uses `gg-api` in every build, to check Luau's C++ flags.
+- **`gg-sha256`:** SHA-256 and HMAC-SHA-256, for `gg`'s downloads and `hello`'s proofs.
+  - It's a crate of its own so that development builds can optimize the hash without optimizing
+    its users.
 - **`gg-relay`:** the relay that a session's runs meet through when they can't connect directly
   ([Networking](#networking)).
   - It holds both ends of the relay's protocol, and the relay that the `relay` app runs.
@@ -109,8 +112,6 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   - In the engine's workspace, it is `cargo gg`, through its alias.
   - In a game's own workspace, it is an installed `gg`.
   - It isn't installed as `cargo-gg`, because the alias would shadow that name.
-  - Its SHA-256 is a crate of its own (`tools/gg/sha256`), so development builds can optimize the
-    hash without optimizing all of gg.
 - **`tools/cook`:** `gg-cook`, the offline cooker of a game's [package](#project-state). It reuses
   `gg-engine`'s code to make each asset, so a package holds what a run would make.
 
@@ -137,13 +138,13 @@ Shards. The showcase has a scene for each feature and grows with the engine.
 Checks enforce some rules, and review checks the rest:
 
 - Cargo's cycle check enforces rule 1.
-- Cargo's cycle check enforces rule 2, except for `gg-macros` and `gg-api`, which depend on no
-  `gg-*` crate.
+- Cargo's cycle check enforces rule 2, except for `gg-macros`, `gg-api` and `gg-sha256`, which
+  don't depend on `gg-core`.
 - Cargo's cycle check doesn't see skip-level edges, such as `gg-engine` → `gg-gpu`.
 - [deny.toml](deny.toml) bans skip-level edges, `gg-macros` outside `gg-engine`, and a library's
   use outside the crate that owns it.
-- Review checks rule 4, that `gg-core` doesn't use `gg-api`, and how a crate uses its
-  dependencies.
+- Review checks rule 4, that `gg-core` doesn't use `gg-api` or `gg-sha256`, and how a crate uses
+  its dependencies.
 
 ### Builds
 
@@ -392,7 +393,11 @@ port the OS picks. Clients can:
 - **Trust.** Only the user's own processes can reach the game.
   - A run writes a session file beside its executable, holding its port and a token. Only the user
     can read the file.
-  - A connection's `hello` must give the token, which is compared in constant time.
+  - A connection opens with a mutual challenge: each side proves it holds the token with
+    HMAC-SHA-256 over both sides' nonces. The token never crosses the socket.
+  - The client sends nothing more until the game has proved itself. So a process that takes a
+    crashed game's port gets neither the token nor a request.
+  - Proofs are compared in constant time.
   - A `hello` can limit its connection to some capabilities. A request outside them fails with
     `api.ungranted`.
   - The limit restrains only a client that can't read the session file, such as a sandboxed agent.
@@ -439,6 +444,9 @@ port the OS picks. Clients can:
     another's window, and the embedding process can't draw over it.
   - An embedded run (`--embedded`) renders at the client's size. It renders a frame once the client
     has taken the last one, and no faster than the viewport's cap.
+  - The memory's header carries the client's scale, which an embedded run sizes its points by. It
+    also carries the game's count of its asset database's changes. The editor lists the assets only
+    once the count moves, because a listing reads the whole database on the game's main thread.
   - The editor takes one frame per display refresh by default (`App::embeds_game`). The editor's
     game limit sets the cap.
   - Clients share one viewport, part by part. The last setter of each part wins. The parts are:
@@ -470,7 +478,8 @@ port the OS picks. Clients can:
   - It patches or rebuilds the game as its code changes ([Game code](#game-code)).
   - It snapshots the game every few seconds.
   - It starts the game again from the last snapshot after a crash, a hang or a rebuild.
-  - `--supervised` ends each game when gg ends, however gg ends.
+  - `--supervised` ends each game when gg ends, however gg ends. A game that doesn't end cleanly
+    within 3 s, such as a hung one, ends at once.
 
 ### Headless runs
 
@@ -496,7 +505,8 @@ lines.
 - **Projects.** A game's project is its crate's directory.
   - Its manifest, `project.ron`, names the package, asset root, scenes folders and start scene
     ([project.rs](crates/gg-api/src/project.rs)).
-  - The manifest may also name the relay its sessions meet through, and its icon.
+  - The manifest may also name the relay its sessions meet through, its icon, and the images its
+    code loads as textures by path (`textures`).
   - Tools never rewrite the manifest.
   - A `CREDITS.txt` beside the manifest heads a shipped folder's notices.
   - Its fetch list, `fetch.ron`, pins files the repository can't hold by URL and SHA-256
@@ -509,6 +519,12 @@ lines.
   - It holds the manifest's asset root, start scene and relay, and what runs load.
   - Anything a load would make is cooked: font fields, SPIR-V, compressed textures, optimized
     meshes. So a shipped run needs no slangc and decodes no PNG.
+  - A model holds its images cooked, so the package leaves out an image that only models name.
+    - Text that names the image keeps it as a texture: a scene, prefab, UI or script, by its ID or
+      path.
+    - So does the manifest's `textures`, because the cooker can't see what code loads.
+    - A shipped run that loads a left-out image fails as for any missing file. The cooker lists
+      what it left out (`cook.model_images`).
   - A run finds its files by exact path, so a package runs the same wherever it's copied.
   - The cooker refuses ID files that a development run would warn of. So a package names assets the
     same way and replays recordings to every hash.
@@ -1143,6 +1159,8 @@ promises the same bits on every platform.
 - **The navmesh follows the world.**
   - It bakes again when a fingerprint of what it's baked from changes.
   - Every step and search brings it up to date first.
+  - The fingerprint's static bodies' part is kept until a static body changes. The world's change
+    ticks tell that, so a step or search with none changed costs a look over the bodies' tables.
   - The bake is deterministic, so snapshot files don't hold the navmesh. A restored world bakes the
     same one, and its agents' paths hold.
 - **Agents steer round each other by ORCA**, like RVO2 does.
@@ -1275,6 +1293,9 @@ nothing.
 ### The graph and the GPU
 
 - The graph's own images last a frame and share memory where their uses don't overlap.
+  - Their memory is kept for later frames that declare them alike. An image left undeclared for
+    gg-gpu's `UNDECLARED_FRAMES` (60) frames in a row frees its memory, like shadow maps once
+    shadows stop.
 - The graph's buffers last from frame to frame by name and start as zeros. The culling's record of
   what was unhidden is one.
 - Compute-queue passes run on a compute queue when the device has a compute family separate from
@@ -1398,6 +1419,8 @@ A path tracer over the scene the raster draws is the reference for the raster's 
 it by numbers. It's not a mode games ship with.
 
 - It uses ray queries in a compute pass, on devices that have them.
+  - Only builds with `dev` open the device with ray queries. A device with them takes about 10 MiB
+    more of the GPU's memory, and a shipped game never traces.
   - The TLAS is reached by address, like buffers are, so nothing is bound. That needs `shaderInt64`.
 - Each model mesh's level 0 has a BLAS, which reads its packed vertices in place, as counts.
   - Each instance's transform unpacks them.

@@ -55,7 +55,7 @@ pub unsafe fn begin(name: &str, dir: &Path) -> Option<PathBuf> {
             std::env::set_var("RUST_LOG", "warn,gg_gpu::vulkan::general=error");
         }
     }
-    Some(gg_core::log::init(name, dir, true).expect("the tests read the JSON log"))
+    Some(gg_core::log::init(name, Some(dir), true).expect("the tests read the JSON log"))
 }
 
 /// An instance under validation for the tests to share.

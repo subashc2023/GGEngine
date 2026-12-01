@@ -1886,6 +1886,7 @@ fn an_unknown_id_the_fetch_list_gives_names_what_fetches_it() {
         start: "content/scenes/main.ron".to_owned(),
         relay: None,
         icon: None,
+        textures: Vec::new(),
     };
     std::fs::write(dir.join(gg_api::Project::FILE), project.text()).expect("written");
     let (id, hash) = (
@@ -3726,4 +3727,16 @@ fn a_file_dialog_without_a_window_picks_nothing() {
     };
     assert_eq!(cx.pick_file(&dialog), None);
     assert!(!cx.paused);
+}
+
+/// A run without a window takes its client's scale while the client says one, and 1 otherwise.
+#[cfg(feature = "dev")]
+#[test]
+fn a_run_without_a_window_takes_its_clients_scale() {
+    let mut cx = Context::seeded(1);
+    assert_eq!(cx.scale(), 1.0);
+    cx.set_client_scale(Some(2.0));
+    assert_eq!(cx.scale(), 2.0);
+    cx.set_client_scale(None);
+    assert_eq!(cx.scale(), 1.0);
 }

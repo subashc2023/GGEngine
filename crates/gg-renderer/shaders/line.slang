@@ -2,7 +2,8 @@
 // along the line as the view shows it, `width` view pixels wide at any distance. Ends are squared
 // off half a width past the points, so a rectangle's sides meet. Edges are smoothed over a pixel;
 // thinner than a pixel draws a pixel wide, as much fainter. Cut at the near plane, as what's
-// behind the camera would show mirrored. An instance per line, with its own transform, ID and
+// behind the camera would show mirrored. Brought nearer the camera by its width, so faces it lies
+// on don't hide it (`nearer`). An instance per line, with its own transform, ID and
 // parameters, drawn by its alpha. `Line` matches `Params` in src/line.rs byte for byte.
 
 #include "mesh.slang"
@@ -31,6 +32,29 @@ struct Varyings {
 
 // How far past the reach the quad goes, in pixels, to fit the smoothed edges.
 static const float MARGIN = 1.0;
+
+// The steepest face a line lies on that hides none of it: its distance from the camera changes by
+// this many times the width it spans across the view. That is a face 76 degrees from facing the
+// camera, like ground seen from 14 degrees above it.
+static const float SLOPE = 4.0;
+
+// How far toward the camera, in clip space's z at `position`, a line's depth moves so that a face
+// it lies on hides none of its `reach` pixels each side.
+//
+// A line's quad keeps the line's depth across its width, while a face sloping across it comes
+// nearer on one side. So the line comes nearer by as much as a face of `SLOPE` does over `reach`
+// pixels: along its view ray, so it shows where it did. Both projections run depth from 1 at the
+// near plane, so nearer is more.
+float nearer(float4 position, float reach) {
+    float4x4 clip = push.clip_from_world;
+    // Depth's change per world unit at the point, which is depth over distance with perspective
+    // and constant without: the gradient of z / w.
+    float per_unit = length(clip[2].xyz * position.w - clip[3].xyz * position.z)
+        / (position.w * position.w);
+    // A pixel's world height at the point. Row 1's scale is the projection's along y.
+    float pixel = 2.0 * position.w / (push.view.y * length(clip[1].xyz));
+    return per_unit * pixel * SLOPE * reach * position.w;
+}
 
 [shader("vertex")]
 Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID) {
@@ -74,6 +98,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     float2 offset = (forward * way + sideways * side) * (half_width + MARGIN);
     // Moved in clip space by the offset in pixels, at the end's own depth.
     position.xy += offset / half_view * position.w;
+    position.z = min(position.z + nearer(position, half_width + 0.5), position.w);
     out.position = position;
     out.at = float2(way, side) * (out.reach + MARGIN);
     return out;

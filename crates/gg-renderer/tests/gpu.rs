@@ -154,6 +154,7 @@ fn main() -> ExitCode {
         surfaces_cast_no_shadows_on_themselves,
         shadowed_models_match_their_reference,
         lines_match_their_reference,
+        lines_show_whole_over_faces_they_lie_on,
         grids_match_their_reference,
         views_match_their_reference,
         views_read_back_as_they_render,
@@ -1489,6 +1490,65 @@ fn lines_match_their_reference() {
         &draws,
     );
     check(renderer, "lines", WIDTH, HEIGHT);
+}
+
+/// A line lying on a face that slopes across it shows its whole width.
+///
+/// A gray square, turned 70 degrees from facing the camera, slopes across a red line 8 pixels wide
+/// drawn on it. Unbiased, the half of the line where the face comes nearer would be gray.
+fn lines_show_whole_over_faces_they_lie_on() {
+    const WIDTH: u32 = 240;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 4.0),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.5,
+        },
+        ..Viewpoint::default()
+    };
+    let flat = (stores.shaders)
+        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
+        .expect("a shader");
+    let square = square(&mut stores.meshes);
+    // 70 degrees.
+    let turned = Mat4::from_rotation_y(PI * 7.0 / 18.0);
+    let mut draws = Draws::default();
+    let face = turned * Mat4::from_scale(Vec3::splat(3.0));
+    draws.push(square, flat, face, Vec4::new(0.5, 0.5, 0.5, 1.0));
+    let line = Line {
+        from: Vec3::new(0.0, -1.0, 0.0),
+        to: Vec3::new(0.0, 1.0, 0.0),
+        color: Vec4::new(0.9, 0.1, 0.1, 1.0),
+        width: 8.0,
+    };
+    draws.push_line(&mut stores.shaders, turned, line, 0);
+    settle(
+        &mut renderer,
+        &mut stores,
+        filling([WIDTH, HEIGHT]),
+        viewpoint,
+        &draws,
+    );
+    let pixels = frame_pixels(&mut renderer);
+    let at = |x: u32| {
+        let i = ((HEIGHT / 2 * WIDTH + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    // The line covers the 8 pixels about the view's middle, 116 to 123.
+    for x in 116..124 {
+        let [r, g, _] = at(x);
+        assert!(r > 2 * g, "pixel {x} of the line shows {:?}", at(x));
+    }
+    // The face shows gray a few pixels beside it, on both sides.
+    for x in [110, 129] {
+        let [r, g, b] = at(x);
+        let gray = r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2 && r > 64;
+        assert!(gray, "pixel {x} of the face shows {:?}", at(x));
+    }
+    shut_down(renderer);
 }
 
 /// Three runs, each one instanced draw, against their reference.

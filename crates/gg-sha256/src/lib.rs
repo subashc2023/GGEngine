@@ -1,10 +1,43 @@
-//! SHA-256 (FIPS 180-4), for `gg fetch` and `gg setup` to check what they download and keep.
+//! SHA-256 (FIPS 180-4) and HMAC-SHA-256 (RFC 2104).
+//!
+//! `gg fetch` and `gg setup` check what they download and keep with the hash. The tool API's
+//! `hello` proves each side holds the session's token with the HMAC (gg-api's root).
 //!
 //! It's a crate of its own so that development builds compile it optimized, as the workspace's
 //! `.cargo/config.toml` says why. A package's optimization level can't be set for one module.
 
+/// SHA-256's block, in bytes.
+const BLOCK: usize = 64;
+
 /// The SHA-256 of `data` (FIPS 180-4), in lowercase hex.
 pub fn sha256(data: &[u8]) -> String {
+    hex(&digest(data))
+}
+
+/// The HMAC-SHA-256 of `message` under `key` (RFC 2104).
+///
+/// A key longer than a block is hashed first, and a shorter one padded with zeros.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut block = [0; BLOCK];
+    if key.len() > BLOCK {
+        block[..32].copy_from_slice(&digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner: Vec<u8> = block.iter().map(|byte| byte ^ 0x36).collect();
+    inner.extend_from_slice(message);
+    let mut outer: Vec<u8> = block.iter().map(|byte| byte ^ 0x5c).collect();
+    outer.extend_from_slice(&digest(&inner));
+    digest(&outer)
+}
+
+/// `bytes` in lowercase hex.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The SHA-256 of `data` (FIPS 180-4).
+pub fn digest(data: &[u8]) -> [u8; 32] {
     /// The first 32 bits of the fractional parts of the cube roots of the first 64 primes.
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -24,15 +57,15 @@ pub fn sha256(data: &[u8]) -> String {
         0x5be0cd19,
     ];
     // The whole blocks, then the rest padded: a 1 bit, 0s, the message's length in bits (64).
-    let (blocks, rest) = data.as_chunks::<64>();
+    let (blocks, rest) = data.as_chunks::<BLOCK>();
     let mut last = rest.to_vec();
     last.push(0x80);
-    while last.len() % 64 != 56 {
+    while last.len() % BLOCK != 56 {
         last.push(0);
     }
     let bits = u64::try_from(data.len()).expect("fewer than 2^64 bytes") * 8;
     last.extend(bits.to_be_bytes());
-    for block in blocks.iter().chain(last.as_chunks::<64>().0) {
+    for block in blocks.iter().chain(last.as_chunks::<BLOCK>().0) {
         let mut w = [0u32; 64];
         for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
             *word = u32::from_be_bytes(*bytes);
@@ -67,7 +100,11 @@ pub fn sha256(data: &[u8]) -> String {
             *word = word.wrapping_add(add);
         }
     }
-    hash.iter().map(|word| format!("{word:08x}")).collect()
+    let mut digest = [0; 32];
+    for (bytes, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(hash) {
+        *bytes = word.to_be_bytes();
+    }
+    digest
 }
 
 #[cfg(test)]
@@ -105,5 +142,55 @@ mod tests {
             sha256(&million),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    /// RFC 4231's test cases give RFC 4231's MACs. They cover keys shorter than a block and
+    /// longer, and a message longer than a block. Case 5's MAC is cut to 128 bits.
+    #[test]
+    fn hmac_sha256_is_rfc_4231s() {
+        let key_4: Vec<u8> = (1..=25).collect();
+        let long = vec![0xaa; 131];
+        let cases: [(&[u8], &[u8], &str); 7] = [
+            (
+                &[0x0b; 20],
+                b"Hi There",
+                "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+            ),
+            (
+                b"Jefe",
+                b"what do ya want for nothing?",
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+            ),
+            (
+                &[0xaa; 20],
+                &[0xdd; 50],
+                "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
+            ),
+            (
+                &key_4,
+                &[0xcd; 50],
+                "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+            ),
+            (
+                &[0x0c; 20],
+                b"Test With Truncation",
+                "a3b6167473100ee06e0c796c2955552b",
+            ),
+            (
+                &long,
+                b"Test Using Larger Than Block-Size Key - Hash Key First",
+                "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+            ),
+            (
+                &long,
+                b"This is a test using a larger than block-size key and a larger than block-size \
+                  data. The key needs to be hashed before being used by the HMAC algorithm.",
+                "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+            ),
+        ];
+        for (number, (key, message, mac)) in cases.into_iter().enumerate() {
+            let whole = hex(&hmac_sha256(key, message));
+            assert_eq!(&whole[..mac.len()], mac, "case {}", number + 1);
+        }
     }
 }

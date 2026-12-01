@@ -18,6 +18,11 @@ pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/line.
 /// shows darker where they overlap, though. Its edges are smoothed over a pixel. It blends by
 /// straight alpha over what's drawn before it, and tests depth without writing depth. It's cut at
 /// the near plane.
+///
+/// It tests depth as if nearer the camera by what a face it lies on comes nearer across its width.
+/// So a face sloping up to 76 degrees from facing the camera hides none of it. Something in front
+/// of it by less than that still shows it: 0.6% of the distance for 2 pixels wide in a 1080
+/// pixel high view of 60 degrees.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
     pub from: Vec3,

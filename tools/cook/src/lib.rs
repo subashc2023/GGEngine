@@ -17,6 +17,16 @@ use gg_api::{Fetch, Project};
 use gg_engine::cook::{self, Compressed, Kind, Lod, Texels, UiAsset, Writer};
 use gg_engine::{Error, Result};
 
+/// What [`cook()`] wrote.
+#[derive(Debug, PartialEq)]
+pub struct Cook {
+    /// What the package holds, in path order.
+    pub cooked: Vec<Cooked>,
+    /// The images it left out because only models name them, by their paths from the asset root,
+    /// in path order. Each model holds its images cooked.
+    pub left_out: Vec<String>,
+}
+
 /// A file a package holds, as [`cook()`] cooked it.
 #[derive(Debug, PartialEq)]
 pub struct Cooked {
@@ -63,7 +73,8 @@ impl Take {
 }
 
 /// Cooks the project whose `project.ron` is in `dir` into the package at `out`, written whole.
-/// Returns what it holds, in path order. Cooking the same project again gives the same bytes.
+/// Returns what it holds and the images it left out. Cooking the same project again gives the same
+/// bytes.
 ///
 /// The package holds the files runs load under the asset root, in the folders gg-api's scan goes
 /// through. It leaves out:
@@ -71,7 +82,10 @@ impl Take {
 /// - a mod's folder, holding a `mod.ron`, because mods are the player's;
 /// - the manifest;
 /// - the icon the manifest names, because the game's build compiles it in;
-/// - the fetch list.
+/// - the fetch list;
+/// - an image that only models name, because each model holds its images cooked. A scene, prefab,
+///   UI, script or other `.ron` file that names the image keeps it, by its ID or its path from the
+///   asset root. So does the manifest's `textures`, for code that loads the image by path.
 ///
 /// Textures go to one level of BC7, or of BC6H for a Radiance HDR, like a layer's texture. Models
 /// are optimized and their images compressed, as `model` says. Fonts are baked into their fields.
@@ -89,7 +103,7 @@ impl Take {
 /// - `cook.uncompressed` for a texture that doesn't compress;
 /// - `cook.no_start` if the start scene isn't among what it holds, as in a folder the scan skips;
 /// - `package.unwritten` if the package can't be written.
-pub fn cook(dir: &Path, out: &Path) -> Result<Vec<Cooked>> {
+pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     let project = Project::read(dir).map_err(|failure| {
         let code = match failure.code.as_str() {
             "project.read" => "project.read",
@@ -134,6 +148,15 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Vec<Cooked>> {
         ),
         cooked: BTreeMap::new(),
     };
+    // An image only models name is left out before anything is made, so it's never compressed.
+    let named = Named::new(&root, &ids, &taken);
+    let (left_out, taken): (Vec<_>, Vec<_>) = (taken.into_iter()).partition(|(found, take)| {
+        *take == Take::Texture
+            && named.model_only(&found.path)
+            && !project.loads_texture(&found.path)
+    });
+    let left_out = (left_out.into_iter()).map(|(found, _)| found.path.clone());
+    let left_out = left_out.collect();
     // Files are made on the job system's threads, then added as a cook of one file at a time would
     // add them. Shaders go last, and each kind goes in the scan's order, so the cook fails where
     // that cook would fail first.
@@ -188,7 +211,99 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Vec<Cooked>> {
         return Err(Error::new("cook.no_start", message));
     }
     package.writer.write(out)?;
-    Ok(package.cooked.into_values().collect())
+    let cooked = package.cooked.into_values().collect();
+    Ok(Cook { cooked, left_out })
+}
+
+/// What models and text name, which tells the images only models name.
+struct Named {
+    /// The image files that models read, by their paths from the asset root.
+    modeled: BTreeSet<String>,
+    /// The images that text names, by their paths from the asset root.
+    named: BTreeSet<String>,
+}
+
+impl Named {
+    /// What `taken`'s models and text name, under asset root `root`, where `ids` holds the assets'
+    /// IDs by their paths.
+    ///
+    /// - A model names the image files it reads. Its images aren't decoded here.
+    /// - Text is a scene, prefab, UI, script or other `.ron` file. It names an image by a word that
+    ///   is the image's ID or its path from the root, as scenes, prefabs and UIs name textures. A
+    ///   word lies between quotes, whitespace and RON's or Luau's punctuation.
+    /// - A model's image named by the model and its index, `<model>#<index>`, names the model,
+    ///   which holds the image.
+    ///
+    /// A model or text that can't be read names nothing here. Making it fails later, in the
+    /// scan's order.
+    fn new(root: &Path, ids: &HashMap<String, u64>, taken: &[(&Found, Take)]) -> Self {
+        let read: Vec<(&Found, Take)> = (taken.iter().copied())
+            .filter(|&(found, take)| take == Take::Model || names_assets(&found.path))
+            .collect();
+        let read = cook::in_order(read, &|(Found { path, file }, take)| match take {
+            Take::Model => cook::model_files(path, file).ok().map(Read::Model),
+            _ => fs::read(file).ok().map(Read::Text),
+        });
+        let paths: HashMap<u64, &str> = ids.iter().map(|(path, &id)| (id, &**path)).collect();
+        let mut named = BTreeSet::new();
+        let mut modeled = BTreeSet::new();
+        for read in read.into_iter().flatten() {
+            match read {
+                // The model's own file comes first.
+                Read::Model(files) => {
+                    let images = (files.iter().skip(1)).filter_map(|file| from_root(root, file));
+                    modeled.extend(images);
+                }
+                Read::Text(text) => {
+                    let text = String::from_utf8_lossy(&text);
+                    let apart = |c: char| c.is_whitespace() || "\"'`()[]{},:;=#".contains(c);
+                    for word in text.split(apart) {
+                        let path = if cook::is_id(word) {
+                            let id = u64::from_str_radix(word, 16).ok();
+                            id.and_then(|id| paths.get(&id))
+                                .map(|&path| path.to_owned())
+                        } else if Take::of(word) == Some(Take::Texture) {
+                            cook::within(root, word)
+                        } else {
+                            None
+                        };
+                        named.extend(path);
+                    }
+                }
+            }
+        }
+        Self { modeled, named }
+    }
+
+    /// Whether models name the image at `path` from the asset root, and no text does.
+    fn model_only(&self, path: &str) -> bool {
+        self.modeled.contains(path) && !self.named.contains(path)
+    }
+}
+
+/// Whether a file at `path` is text that may name assets: a scene, prefab, UI, script or other
+/// `.ron` file.
+fn names_assets(path: &str) -> bool {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str());
+    let extension = extension.map(str::to_ascii_lowercase);
+    matches!(extension.as_deref(), Some("ron" | "prefab" | "ui" | "luau"))
+}
+
+/// `file`'s path from `root`, with `/` between its parts, and `.` and `..` resolved as written.
+/// `None` outside the root.
+fn from_root(root: &Path, file: &Path) -> Option<String> {
+    let parts = file.strip_prefix(root).ok()?.components();
+    let parts = parts.map(|part| part.as_os_str().to_str());
+    cook::within(root, &parts.collect::<Option<Vec<_>>>()?.join("/"))
+}
+
+/// What [`Named::new`] reads of a model or text.
+enum Read {
+    /// The files the model reads, its own first.
+    Model(Vec<PathBuf>),
+    Text(Vec<u8>),
 }
 
 /// What [`cook()`] makes of a file, or why it can't, to add to the package.
@@ -578,7 +693,9 @@ Targets fragment_main(Varyings input) {
         let crate_model = fs::read(test_model("crate.gltf")).unwrap();
         fixture.write("models/crate.gltf", &crate_model);
         let out = fixture.0.join("target/game.ggpk");
-        let cooked = cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{error:#}"));
+        let cooked = cook(&fixture.0, &out)
+            .unwrap_or_else(|error| panic!("{error:#}"))
+            .cooked;
         let held: Vec<(&str, Kind, Option<u64>)> = (cooked.iter())
             .map(|cooked| (&*cooked.path, cooked.kind, cooked.id))
             .collect();
@@ -623,9 +740,88 @@ Targets fragment_main(Varyings input) {
         let files = [("project.ron", PROJECT), ("scenes/main.ron", &*scene)];
         let fixture = Fixture::new("shape", &files);
         let out = fixture.0.join("target/game.ggpk");
-        let cooked = cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{error:#}"));
+        let cooked = cook(&fixture.0, &out)
+            .unwrap_or_else(|error| panic!("{error:#}"))
+            .cooked;
         let held: Vec<&str> = cooked.iter().map(|cooked| &*cooked.path).collect();
         assert_eq!(held, ["scenes/main.ron"]);
+    }
+
+    /// An image that only a model names is left out, because the cooked model holds it.
+    ///
+    /// Text that names the image by its ID or its path keeps it: a scene, prefab, UI or script. So
+    /// does the manifest's `textures`, by the file or its folder. A UI naming the model's image by
+    /// the model and its index doesn't keep it.
+    #[test]
+    fn an_image_only_models_name_is_left_out() {
+        let image = "models/fox/Texture.png";
+        let id = id_file("a9a6512a3982da6c");
+        let textures = |textures: &str| PROJECT.replace(")\n", &format!("    {textures}\n)\n"));
+        let by_folder = textures("textures: [\"models/fox\"],");
+        let by_file = textures("textures: [\"models/fox/Texture.png\"],");
+        let sprite = SCENE.replace(
+            "{}",
+            "{\n        \"0000000000000100\": (\n            Sprite: (texture: \
+             Some(\"a9a6512a3982da6c\")),\n        ),\n    }",
+        );
+        let prefab = SCENE.replace(
+            "{}",
+            "{ \"0000000000000100\": (Sprite: (texture: Some(\"models/./fox/Texture.png\"))) }",
+        );
+        // A case's name, the files it adds or replaces, and whether the image is kept.
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+        let cases: [Case; 8] = [
+            ("alone", &[], false),
+            (
+                "by_model",
+                &[(
+                    "ui/hud.ui",
+                    "(nodes: [Image(texture: \"models/fox/Fox.gltf#0\")])",
+                )],
+                false,
+            ),
+            ("scene_id", &[("scenes/main.ron", &sprite)], true),
+            ("prefab_path", &[("prefabs/fox.prefab", &prefab)], true),
+            (
+                "ui_path",
+                &[(
+                    "ui/hud.ui",
+                    "(nodes: [Image(texture: \"models/fox/Texture.png\")])",
+                )],
+                true,
+            ),
+            (
+                "script_path",
+                &[("scripts/fox.luau", "local fox = 'models/fox/Texture.png'\n")],
+                true,
+            ),
+            ("manifest_folder", &[("project.ron", &by_folder)], true),
+            ("manifest_file", &[("project.ron", &by_file)], true),
+        ];
+        for (name, files, kept) in cases {
+            let mut files = files.to_vec();
+            for (path, text) in [
+                ("project.ron", PROJECT),
+                ("scenes/main.ron", SCENE),
+                ("models/fox/Texture.png.meta", &id),
+            ] {
+                if !files.iter().any(|(given, _)| *given == path) {
+                    files.push((path, text));
+                }
+            }
+            let fixture = Fixture::new(&format!("model_only_{name}"), &files);
+            for file in ["Fox.gltf", "Fox.bin", "Texture.png"] {
+                let bytes = fs::read(test_model(&format!("fox/{file}"))).unwrap();
+                fixture.write(&format!("models/fox/{file}"), &bytes);
+            }
+            let out = fixture.0.join("target/game.ggpk");
+            let cook = cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{name}: {error:#}"));
+            let held = |path: &str| cook.cooked.iter().any(|cooked| cooked.path == path);
+            assert!(held("models/fox/Fox.gltf"), "{name}");
+            assert_eq!(held(image), kept, "{name}");
+            let left_out: &[&str] = if kept { &[] } else { &[image] };
+            assert_eq!(cook.left_out, left_out, "{name}");
+        }
     }
 
     /// A model cooks to what a run reads.

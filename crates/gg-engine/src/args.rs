@@ -187,7 +187,8 @@ Options:
   --embedded          For the tool that started it, such as the editor: offscreen in real time, a
                       frame once the tool took the last through the API's `view`, input by `input`
   --supervised        End as the tool API's `quit` does once stdin ends, as when the supervisor
-                      holding it (`gg run`) ends, however it ends; a replay ends at its end alone
+                      holding it (`gg run`) ends, however it ends; a run still going 3 s later,
+                      hung, ends at once; a replay ends at its end alone
   --real-time         With --headless, a tick's time a frame: a watched game, or peers over --link,
                       play as windowed ones do; --frames and --capture count frames as they come
   --frames <N>        Exit after N frames

@@ -545,7 +545,8 @@ impl App {
     ///
     /// A build without `dev` reads no manifest. Shipping builds run from cooked data: the game's
     /// package, which `tools/cook` writes. The package holds the asset root's files and names the
-    /// start scene. The package is `<executable>.ggpk` beside the executable, or in a macOS
+    /// start scene. It leaves out an image that only models name, unless the manifest's `textures`
+    /// lists it for code to load by path. The package is `<executable>.ggpk` beside the executable, or in a macOS
     /// bundle's `Contents/Resources`, or `--package`'s. A development build can run from
     /// `--package`'s too.
     #[must_use]
@@ -947,7 +948,7 @@ fn run_args(
 
     // An embedded run's tool reads events through the tool API's `logs`, so stderr would show each
     // event twice.
-    let log = gg_core::log::init(app.name, &log_dir(app.name), !args.embedded);
+    let log = gg_core::log::init(app.name, Some(&log_dir(app.name)), !args.embedded);
     info!(
         version = env!("CARGO_PKG_VERSION"),
         app = app.name,
@@ -1308,6 +1309,7 @@ mod tests {
             start: "scenes/main.ron".to_owned(),
             relay: Some("manifest.example.com:7800".to_owned()),
             icon: None,
+            textures: Vec::new(),
         };
         std::fs::write(dir.join(gg_api::Project::FILE), project.text()).expect("written");
         let app = App::new("Relayed").project(dir);

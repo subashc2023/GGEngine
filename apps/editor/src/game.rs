@@ -17,7 +17,7 @@
 //!
 //! - Entities and Inspector show and edit the game's world through the API, as a remote
 //!   [`Inspector`]. The Inspector shows an asset by the path the API's `assets` lists for its ID,
-//!   listed every second ([`listing`]).
+//!   listed again as the game's asset database changes ([`listing`]).
 //! - Logs shows `gg run`'s events, build errors among them; the game's events, as the API's `logs`
 //!   follows them; and what the game and the build print.
 //! - Assets shows the asset root's files, and the ID files that `assets` lists with a problem.
@@ -498,7 +498,7 @@ impl Layer for Game {
         self.take_picks();
         self.take_readings();
         if let Some(view) = cx.view() {
-            self.fit(view.size);
+            self.fit(view.size, cx.scale() as f32);
         }
         // The game's grab, only in Play: Stop or Simulate end what Shift+F1 did. Also the editor's
         // camera's grab.

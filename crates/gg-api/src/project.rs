@@ -50,6 +50,14 @@ pub struct Project {
     /// bundle. `None`, left out of the manifest, for no icon. The game's package doesn't hold it.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Images that the game's code loads as textures by path, as files or folders by their paths
+    /// from `assets`, such as `models/sponza`.
+    ///
+    /// The cooker keeps each in the package as a texture. Without this, it leaves out an image that
+    /// a model names and no scene, prefab, UI or script names: the cooked model holds that image.
+    /// Empty, left out of the manifest, by default.
+    #[serde(default)]
+    pub textures: Vec<String>,
 }
 
 impl Project {
@@ -100,6 +108,7 @@ impl Project {
     /// - `relay`, if any: `host:port`, its host letters, digits, `.` and `-`, or an IPv6 address
     ///   in brackets, and its port 1 to 65535;
     /// - `icon`, if any: a relative path ending in `.png`;
+    /// - `textures`: each path relative, and each once;
     /// - every string printable ASCII without `"` or `\`.
     ///
     /// Fails with `project.bad`, naming the field.
@@ -109,7 +118,9 @@ impl Project {
         let strings = strings.chain(self.scenes.iter().map(|scene| ("scenes", scene)));
         let strings = strings.chain([("start", &self.start)]);
         let strings = strings.chain(self.relay.iter().map(|relay| ("relay", relay)));
-        for (field, value) in strings.chain(self.icon.iter().map(|icon| ("icon", icon))) {
+        let strings = strings.chain(self.icon.iter().map(|icon| ("icon", icon)));
+        let strings = strings.chain(self.textures.iter().map(|texture| ("textures", texture)));
+        for (field, value) in strings {
             if let Some(c) =
                 (value.chars()).find(|&c| !(' '..='~').contains(&c) || "\"\\".contains(c))
             {
@@ -172,6 +183,12 @@ impl Project {
                 return bad(format!("`icon` is `{icon}`, which isn't a `.png` file"));
             }
         }
+        for (index, texture) in self.textures.iter().enumerate() {
+            relative("textures", texture)?;
+            if self.textures[..index].contains(texture) {
+                return bad(format!("`textures` holds `{texture}` twice"));
+            }
+        }
         Ok(())
     }
 
@@ -188,7 +205,7 @@ impl Project {
     ///
     /// For a project [`check`](Self::check) passes, the text reads back unchanged. It has a part to
     /// a line, four spaces to a level, a comma after each part, and lines ending in `\n`. It has no
-    /// line for a relay or an icon the project doesn't have.
+    /// line for a relay, an icon or textures the project doesn't have.
     pub fn text(&self) -> String {
         let (game, assets, start) = (&self.game, &self.assets, &self.start);
         let mut text =
@@ -202,6 +219,13 @@ impl Project {
         }
         if let Some(icon) = &self.icon {
             let _ = writeln!(text, "    icon: Some(\"{icon}\"),");
+        }
+        if !self.textures.is_empty() {
+            text.push_str("    textures: [\n");
+            for texture in &self.textures {
+                let _ = writeln!(text, "        \"{texture}\",");
+            }
+            text.push_str("    ],\n");
         }
         text.push_str(")\n");
         text
@@ -236,6 +260,11 @@ impl Project {
     /// The icon's path, if any, for the manifest in `dir`.
     pub fn icon_path(&self, dir: &Path) -> Option<PathBuf> {
         self.icon.as_deref().map(|icon| under(dir, icon))
+    }
+
+    /// Whether `textures` holds `path`, a path from the asset root, or a folder it's inside.
+    pub fn loads_texture(&self, path: &str) -> bool {
+        (self.textures.iter()).any(|texture| path == texture || inside(path, texture))
     }
 }
 
@@ -358,6 +387,7 @@ mod tests {
             start: "scenes/arena.ron".to_owned(),
             relay: None,
             icon: None,
+            textures: Vec::new(),
         }
     }
 
@@ -372,6 +402,7 @@ mod tests {
             start: "content/menus/title/main.ron".to_owned(),
             relay: None,
             icon: None,
+            textures: Vec::new(),
         };
         assert_eq!(Project::parse(&nested.text()), Ok(nested));
         // A relay, its line after the start scene's.
@@ -403,6 +434,29 @@ mod tests {
         };
         assert_eq!(project.text(), iconic);
         assert_eq!(Project::parse(&iconic), Ok(project));
+        // Textures code loads, their lines after the icon's.
+        let loaded = iconic.replace(
+            ")\n",
+            "    textures: [\n        \"models/sponza\",\n        \"art/sky.png\",\n    ],\n)\n",
+        );
+        let project = Project {
+            textures: vec!["models/sponza".to_owned(), "art/sky.png".to_owned()],
+            relay: Some("relay.example.com:7800".to_owned()),
+            icon: Some("art/icon.png".to_owned()),
+            ..shards()
+        };
+        assert_eq!(project.text(), loaded);
+        assert_eq!(Project::parse(&loaded), Ok(project.clone()));
+        for (path, loads) in [
+            ("models/sponza/a.png", true),
+            ("models/sponza/textures/b.jpg", true),
+            ("art/sky.png", true),
+            ("models/sponza.png", false),
+            ("models/sponzas/a.png", false),
+            ("art/sky.png.meta", false),
+        ] {
+            assert_eq!(project.loads_texture(path), loads, "{path}");
+        }
         let alone = SHARDS.replace(")\n", "    icon: Some(\"icon.png\"),\n)\n");
         assert_eq!(
             Project::parse(&alone).map(|project| project.icon),
@@ -441,7 +495,13 @@ mod tests {
             change(&mut project);
             project
         };
-        let cases: [(Change, &str); 30] = [
+        let cases: [(Change, &str); 33] = [
+            (|p| p.textures = vec!["../art".to_owned()], "textures"),
+            (|p| p.textures = vec!["/art".to_owned()], "textures"),
+            (
+                |p| p.textures = vec!["art".to_owned(), "art".to_owned()],
+                "textures",
+            ),
             (|p| p.icon = Some("/icon.png".to_owned()), "icon"),
             (|p| p.icon = Some("../icon.png".to_owned()), "icon"),
             (|p| p.icon = Some("art/../icon.png".to_owned()), "icon"),

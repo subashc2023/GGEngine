@@ -616,7 +616,7 @@ mod tests {
     use std::net::{SocketAddr, TcpListener};
     use std::thread;
 
-    use gg_api::Request;
+    use gg_api::{Challenge, Request};
 
     use super::*;
 
@@ -815,7 +815,8 @@ mod tests {
         );
     }
 
-    /// Serves `hello` on the loopback. It refuses any token except `token` with `api.unauthorized`.
+    /// Serves `hello` and `prove` on the loopback, proving it holds `token`. A client under
+    /// another token finds the proof fails, and sends no `prove`.
     fn serving(token: &'static str) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = listener.local_addr().expect("its address");
@@ -826,14 +827,14 @@ mod tests {
                     let mut reader = BufReader::new(stream);
                     while let Ok(Some(line)) = gg_api::read_line(&mut reader) {
                         let request: Request = serde_json::from_str(&line).expect("a request");
-                        let welcome = r#"{"app":"Sandbox","pid":1,"engine":"0.1.0","log":null}"#;
-                        let refused = Failure::new("api.unauthorized", "another game's token");
-                        let answer = if request.params["token"] == token {
-                            Ok(welcome)
+                        let answer = if request.method == "hello" {
+                            let nonce = request.params["nonce"].as_str().expect("a nonce");
+                            let challenge = Challenge::new(token, nonce).expect("a challenge");
+                            serde_json::to_string(&challenge).expect("JSON")
                         } else {
-                            Err(&refused)
+                            r#"{"app":"Sandbox","pid":1,"engine":"0.1.0","log":null}"#.to_owned()
                         };
-                        let line = gg_api::answer_line(request.id, answer);
+                        let line = gg_api::answer_line(request.id, Ok(&answer));
                         if writer.write_all(line.as_bytes()).is_err() {
                             return;
                         }
@@ -889,7 +890,7 @@ mod tests {
         assert_eq!(pids(answered), [1]);
         assert_eq!(left, [true, true, false]);
         let refused = refused.map(|failure| failure.code);
-        assert_eq!(refused.as_deref(), Some("api.unauthorized"));
+        assert_eq!(refused.as_deref(), Some("api.unproven"));
         assert!(none.is_empty());
     }
 

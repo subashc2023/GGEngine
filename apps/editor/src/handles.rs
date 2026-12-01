@@ -1,7 +1,8 @@
 //! The editor's transform handles: Move's, Rotate's and Scale's.
 //!
 //! They sit at the origin of the entity the Inspector picked last. They point along the entity's
-//! own axes or the world's, as the toolbar's space says. They keep their size on screen.
+//! own axes as drawn, flipped by a negative scale, or along the world's, as the toolbar's space
+//! says. They keep their size on screen.
 //!
 //! The left button drags them to move, turn or scale the entity and the others picked with it, by
 //! the same change. A drag is one Inspector edit. A press off them asks for a pick.
@@ -604,8 +605,8 @@ enum Change {
     Move(Vec3),
     /// A turn by `angle` about each entity's own origin.
     ///
-    /// The turn is about the world's axis `about`, or about each entity's own axis, X to Z, like
-    /// Local's rings turn.
+    /// The turn is about the world's axis `about`, or about each entity's own rotation's axis, X to
+    /// Z, like Local's rings turn. The latter is before its own scale's signs flip the axis.
     Turn { about: About, angle: f32 },
     /// A scale by these factors along each entity's own axes.
     Scale(Vec3),
@@ -807,12 +808,20 @@ impl Drag {
                 } else {
                     angle
                 };
-                let about = match self.placed.space {
-                    Space::Local => About::Own(i),
-                    Space::World => About::World(axis),
-                };
                 let turned = self.placed.turn(self.start.rotation, axis, angle);
-                Some((Field::Rotation(turned), Change::Turn { about, angle }))
+                // A ring of axes flipped by the entity's own scale turns it about its rotation's
+                // axis the other way.
+                let change = match self.placed.space {
+                    Space::Local => Change::Turn {
+                        about: About::Own(i),
+                        angle: self.placed.signs[i] * angle,
+                    },
+                    Space::World => Change::Turn {
+                        about: About::World(axis),
+                        angle,
+                    },
+                };
+                Some((Field::Rotation(turned), change))
             }
             (Tool::Rotate, Handle::Outer, Grab::Screen) => {
                 let [from, to] = [self.press, cursor].map(|at| {
@@ -1044,10 +1053,14 @@ struct Placed {
     center: Vec2,
     /// Its axes, X to Z, a unit long and square to each other, as [`place`] places them.
     ///
-    /// `handed` is 1 where they're right-handed and -1 where they're left-handed, such as under a
-    /// parent that mirrors. It's the sign a turn of the entity's own about one of the axes takes to
-    /// turn the entity the same way in the world.
+    /// `signs` are what the axes are flipped by from its rotation's: its own scale's signs in
+    /// [`Space::Local`], and ones in [`Space::World`].
+    ///
+    /// `handed` is 1 where its rotation's axes as carried are right-handed, and -1 where they're
+    /// left-handed, such as under a parent that mirrors. It's the sign a turn of the entity's own
+    /// about one of its rotation's axes takes to turn the entity the same way in the world.
     axes: [Vec3; 3],
+    signs: Vec3,
     handed: f32,
     /// Which axes they are: the entity's own, or the world's, which Move's and Rotate's can be.
     ///
@@ -1067,8 +1080,8 @@ struct Placed {
 /// The handles about an entity at `local` under `parent`, as `sight` sees them.
 ///
 /// They sit at the entity's origin. They point along the world's axes in [`Space::World`], or else
-/// along the entity's own as drawn ([`carry`]). They're as long in the world as [`LENGTH`] points
-/// along the camera's right there.
+/// along the entity's own as drawn ([`carry`]), flipped by its own scale's signs. They're as long
+/// in the world as [`LENGTH`] points along the camera's right there.
 ///
 /// Under a parent scaling unevenly, a turned entity's drawn axes aren't square, and the handles
 /// take the nearest axes that are. `None` while the origin isn't past the near plane, or the
@@ -1085,10 +1098,15 @@ fn place(
         Some(_) => carry * Mat3::from_quat(local.rotation.normalize()),
         None => Mat3::from_quat((parent.rotation * local.rotation).normalize()),
     };
+    let signs = match space {
+        Space::Local => signs(local.scale),
+        Space::World => Vec3::ONE,
+    };
     let axes = match space {
-        Space::Local => [frame.x_axis, frame.y_axis, frame.z_axis].map(Vec3::normalize),
+        Space::Local => [frame.x_axis, frame.y_axis, frame.z_axis],
         Space::World => [Vec3::X, Vec3::Y, Vec3::Z],
     };
+    let axes = [0, 1, 2].map(|i| axes[i].normalize() * signs[i]);
     let handed = frame.determinant().signum();
     let center = sight.project(origin)?;
     let right = sight.viewpoint.rotation * Vec3::X;
@@ -1109,6 +1127,7 @@ fn place(
         origin,
         center,
         axes,
+        signs,
         handed,
         space,
         carry,
@@ -1117,6 +1136,12 @@ fn place(
         axis,
         plane,
     })
+}
+
+/// The signs of `scale`, which flip an entity's axes as drawn: -1 for a negative component, and 1
+/// for a positive one or a zero of either sign.
+fn signs(scale: Vec3) -> Vec3 {
+    scale.map(|side| if side < 0.0 { -1.0 } else { 1.0 })
 }
 
 /// The parent's 3x3, in f64, or `None` for a flat parent, whose 3x3 has no inverse.
@@ -1183,13 +1208,16 @@ impl Placed {
     /// viewer. Let F be the matrix that carries the entity's own axes, whose determinant's sign is
     /// `handed`. For an orthogonal F, F q(n, a) F^T is q(F n, a det F). So a turn of the entity's
     /// own about F^T `about` is the turn in the world, the other way where the axes are
-    /// left-handed. Under the world's axes, the same turn is made before the entity's rotation.
-    /// With P the parent's factor, `carry`, P^T q(n, a) P is q(P^T n, a det P), and the entity's
-    /// rotation R becomes that times R.
+    /// left-handed. Its own scale's signs S, which drawing applies after its rotation, stay as they
+    /// are, so F^T `about` is taken along its rotation's axes: the axes' components times S. Under
+    /// the world's axes, the same turn is made before the entity's rotation. With P the parent's
+    /// factor, `carry`, P^T q(n, a) P is q(P^T n, a det P), and the entity's rotation R becomes
+    /// that times R.
     fn turn(&self, start: Quat, about: Vec3, angle: f32) -> Quat {
         let turned = match self.space {
             Space::Local => {
-                let own = Vec3::from_array(self.axes.map(|axis| axis.dot(about))).normalize();
+                let own = Vec3::from_array(self.axes.map(|axis| axis.dot(about))) * self.signs;
+                let own = own.normalize();
                 start * Quat::from_axis_angle(own, self.handed * angle)
             }
             Space::World => {
@@ -2401,6 +2429,128 @@ mod tests {
                         scaled.abs_diff_eq(expected, 1e-4),
                         "{parent:?}, {i}: {scaled}, not {expected}"
                     );
+                }
+            }
+        }
+    }
+
+    /// An entity flipped by its own negative scale shows its handles along its axes as drawn, and
+    /// drags go the way they point.
+    ///
+    /// A move along an arrow keeps the grabbed point under the cursor. A scale along an axis
+    /// doubles that component, keeping its sign. A ring turns the entity as drawn the way the
+    /// cursor goes, and another picked entity like it by the same turn. This holds under a parent
+    /// that mirrors or not, in either projection.
+    #[test]
+    fn an_entity_flipped_by_its_own_scale_drags_the_way_its_handles_point() {
+        let parents = [GlobalTransform::IDENTITY, flipping()[0], flipping()[3]];
+        let scales = [
+            Vec3::new(-2.0, 1.0, 0.5),
+            Vec3::new(-1.0, -1.0, 1.0),
+            Vec3::new(1.5, 1.0, -0.5),
+        ];
+        // The 3x3 that draws an entity under `parent`, but for its own scale's sizes.
+        let drawn = |parent: &GlobalTransform, rotation: Quat, scale: Vec3| {
+            drawn(parent, rotation) * Mat3::from_diagonal(signs(scale))
+        };
+        for perspective in [false, true] {
+            for parent in parents {
+                for scale in scales {
+                    let local = Transform { scale, ..turned() };
+                    let picked = picked(local, parent);
+                    let frame = drawn(&parent, local.rotation, scale);
+                    let world = parent.matrix.transform_point3(local.translation);
+
+                    let viewpoint = aside(world.as_vec3(), perspective);
+                    let sight = sight(viewpoint);
+                    let origin = (world - sight.eye).as_vec3();
+                    let placed = place(&sight, Space::Local, &parent, &local).expect("in view");
+                    let length = placed.length;
+                    let at = |point: Vec3| sight.project(point).expect("in view");
+                    for (i, axis) in placed.axes.into_iter().enumerate() {
+                        let expected = frame.col(i).normalize();
+                        assert!(
+                            axis.abs_diff_eq(expected, 1e-5),
+                            "{parent:?}, {scale}, {i}: {axis}, not {expected}"
+                        );
+                        // Past Move's squares, which can hide the arrow's near part on screen.
+                        let grabbed = origin + axis * length * 0.9;
+                        assert_eq!(
+                            placed.hit(&sight, Tool::Move, at(grabbed)),
+                            Some(Handle::Axis(i)),
+                            "{parent:?}, {scale}"
+                        );
+                        let to = at(grabbed + axis * 1.5);
+                        let moving = aim(Tool::Move, viewpoint, picked);
+                        let replies =
+                            drag(&mut Handles::default(), &moving, at(grabbed), &[to], false);
+                        let Field::Translation(moved) = set(&replies) else {
+                            panic!("{replies:?}");
+                        };
+                        let now = parent.matrix.transform_point3(moved);
+                        let expected = sight.eye + (origin + axis * 1.5).as_dvec3();
+                        assert!(
+                            now.abs_diff_eq(expected, 1e-3),
+                            "{parent:?}, {scale}, {i}: {now}, not {expected}"
+                        );
+                        let end = origin + axis * length;
+                        let to = at(end + axis * length);
+                        let scaling = aim(Tool::Scale, viewpoint, picked);
+                        let replies =
+                            drag(&mut Handles::default(), &scaling, at(end), &[to], false);
+                        let Field::Scale(scaled) = set(&replies) else {
+                            panic!("{replies:?}");
+                        };
+                        let mut expected = scale;
+                        expected[i] *= 2.0;
+                        assert!(
+                            scaled.abs_diff_eq(expected, 1e-4),
+                            "{parent:?}, {scale}, {i}: {scaled}, not {expected}"
+                        );
+                    }
+
+                    // As the ring test above sees it, from where no ring is edge-on here.
+                    let viewpoint = camera(world.as_vec3(), [0.5, -0.9, 0.0], 40.0, perspective);
+                    let sight = self::sight(viewpoint);
+                    let origin = (world - sight.eye).as_vec3();
+                    let placed = place(&sight, Space::Local, &parent, &local).expect("in view");
+                    let at = |point: Vec3| sight.project(point).expect("in view");
+                    let along = [Along {
+                        entity: "fedcba9876543210".parse().expect("an ID"),
+                        local,
+                        parent,
+                    }];
+                    let turning = Aim {
+                        along: &along,
+                        ..aim(Tool::Rotate, viewpoint, picked)
+                    };
+                    for (i, axis) in placed.axes.into_iter().enumerate() {
+                        let turn = Quat::from_axis_angle(axis, 0.6);
+                        let grabbed = facing(axis, placed.toward) * placed.length;
+                        let (from, to) = (at(origin + grabbed), at(origin + turn * grabbed));
+                        let mut handles = Handles::default();
+                        handles.event(&moved(from), &reading(from), &turning);
+                        assert_eq!(
+                            handles.event(&left(true), &reading(from), &turning),
+                            Reply::Take,
+                            "{parent:?}, {scale}, {i}"
+                        );
+                        handles.event(&moved(to), &reading(to), &turning);
+                        let sets = handles.sets();
+                        assert_eq!(sets.len(), 2, "{sets:?}");
+                        let expected = Mat3::from_quat(turn) * frame;
+                        let tolerance = 1e-3 * expected.x_axis.length();
+                        for (entity, field) in sets {
+                            let Field::Rotation(dragged) = field else {
+                                panic!("{field:?}");
+                            };
+                            let now = drawn(&parent, dragged, scale);
+                            assert!(
+                                now.abs_diff_eq(expected, tolerance),
+                                "{parent:?}, {scale}, {i}, {entity:?}: {now}, not {expected}"
+                            );
+                        }
+                    }
                 }
             }
         }

@@ -7,8 +7,8 @@
 //! - Hash the world.
 //!
 //! They also run scripts that respawn their entities, a Luau script, flipbooks and tweens, skinned
-//! foxes' state machines (blending and cutting), and agents planning and steering paths round a
-//! wall's ends over a navmesh.
+//! foxes' state machines (blending, with clips crossing weight 0, and cutting), and agents planning
+//! and steering paths round a wall's ends over a navmesh.
 //!
 //! This holds before the job system's threads start, like in a run on one thread. It holds after
 //! too, once each thread has waited for jobs and slept (it allocates the first time).
@@ -136,7 +136,10 @@ end
 return Drift
 "#;
 
-/// Foxes blending Walk and Run along a speed, and foxes cutting from a walk to a hop.
+/// Foxes blending Survey, Walk and Run along a speed, and foxes cutting from a walk to a hop.
+///
+/// The speeds cross Walk's point and Run's, where Survey's weight and Walk's cross 0. Each clip
+/// that comes back at weight 0 joins the animation player again.
 ///
 /// The layer sets half the speeds, and a Luau script the other half. The hop is Run once, at a
 /// trigger pulled every `HOPS` ticks.
@@ -190,7 +193,7 @@ fn cut(
 }
 
 fn blending() -> AnimationStates {
-    let points = [("Walk", 1.6), ("Run", 5.0)].map(|(clip, at)| BlendPoint {
+    let points = [("Survey", 1.6), ("Walk", 2.8), ("Run", 4.0)].map(|(clip, at)| BlendPoint {
         clip: clip.to_owned(),
         at,
     });

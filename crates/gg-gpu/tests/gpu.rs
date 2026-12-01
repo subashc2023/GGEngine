@@ -20,7 +20,7 @@ use gg_gpu::{
     Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ComputePipeline, Device, Format, Frame, Frames,
     GpuBuffer, Graph, GraphicsDesc, Instance, InstanceDesc, MAX_READS, PLACED_TEXTURES, Pass,
     PassId, Pipeline, Sampler, StorageImage, Target, Texture, TextureFormat, Tlas, TlasInstance,
-    Triangles, UploadPath, mip_sizes,
+    Triangles, UNDECLARED_FRAMES, UploadPath, mip_sizes,
 };
 
 /// Runs each test through `tests` by its name, with the arguments written after it, if any.
@@ -56,6 +56,7 @@ fn main() -> ExitCode {
         ids_read_back_two_frames_later,
         the_graphs_own_images_share_memory_where_their_uses_dont_overlap,
         depth_and_colors_take_turns_in_memory,
+        images_left_undeclared_free_their_memory,
         frames_time_their_passes_on_the_gpu,
         streamed_textures_can_be_written_over_on_every_path,
         bc7_textures_stream_and_decode_on_every_path,
@@ -1844,6 +1845,74 @@ fn depth_and_colors_take_turns_in_memory() {
     assert_eq!(pixels, [0, 0, 255, 255].repeat(2), "the blue image sampled");
 
     drop((frames, image, pipeline, device, instance));
+    check(&validation);
+}
+
+/// A graph's own image that frames stop declaring frees its memory after [`UNDECLARED_FRAMES`].
+///
+/// Two images, sampled together, each take memory of their own. Once frames declare only one,
+/// both stay for [`UNDECLARED_FRAMES`] frames less one, then the other's memory goes. Declared
+/// every other frame, both images stay. Synchronization validation sees the remade images' first
+/// uses follow the retired ones'.
+fn images_left_undeclared_free_their_memory() {
+    let instance = instance();
+    let validation = instance.validation();
+    let device = device(&instance);
+    let mut image = ColorImage::new(&device, 2, 1, "undeclared test target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    // Clears "kept", and "dropped" if `both`, then samples them while clearing the target.
+    let graph_of = |both: bool| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let kept = graph.color("kept", [64, 64]);
+        let mut passes = vec![graph.render(label!("kept")).clear(kept, [1.0; 4]).add()];
+        let dropped = both.then(|| graph.color("dropped", [64, 64]));
+        if let Some(dropped) = dropped {
+            passes.push(
+                graph
+                    .render(label!("dropped"))
+                    .clear(dropped, [1.0; 4])
+                    .add(),
+            );
+        }
+        let mut sampling = (graph.render(label!("sample")))
+            .clear(target, [0.0; 4])
+            .sample(kept);
+        if let Some(dropped) = dropped {
+            sampling = sampling.sample(dropped);
+        }
+        passes.push(sampling.add());
+        (graph, passes)
+    };
+    let (both, one) = (graph_of(true), graph_of(false));
+    let mut run = |(graph, passes): &(Graph, Vec<PassId>)| {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        for &pass in passes {
+            drop(frame.render(pass));
+        }
+        frame.submit().expect("the frame's submission");
+        frames.transient_bytes()
+    };
+    run(&both);
+    let together = run(&both);
+    for frame in 1..UNDECLARED_FRAMES {
+        assert_eq!(run(&one), together, "undeclared for {frame} frames");
+    }
+    let alone = run(&one);
+    assert!(
+        0 < alone && alone < together,
+        "one image holds {alone} bytes, and two used together {together}"
+    );
+    assert_eq!(run(&both), together, "the image declared again");
+    for frame in 0..UNDECLARED_FRAMES * 2 {
+        let graph = if frame % 2 == 0 { &one } else { &both };
+        assert_eq!(run(graph), together, "toggled for {frame} frames");
+    }
+
+    drop((frames, image, device, instance));
     check(&validation);
 }
 

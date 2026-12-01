@@ -56,6 +56,7 @@ pub use graph::{
     RenderPass,
 };
 pub use pass::{Indices, Pass};
+pub use transients::UNDECLARED_FRAMES;
 pub use upload::Upload;
 
 /// How many frames the GPU works on at once.

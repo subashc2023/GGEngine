@@ -185,17 +185,18 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
     }
 }
 
-/// How many corners each agent's path has room for when first planned.
+/// The most corners an agent keeps, and the room its corners get when first planned.
 ///
-/// Steady ticks planning paths of no more corners allocate nothing. A longer path grows its vector
-/// once.
-const ROOM: usize = 16;
+/// A longer path keeps its first corners. The agent plans on from the last kept as it heads for it,
+/// like Detour's corridor. So ticks allocate nothing once an agent has planned.
+pub(super) const CORNERS: usize = 16;
 
 /// Plans `agent`'s path from where `mover` is, and gives its preferred velocity.
 ///
 /// It plans if the agent's destination or the navmesh (`fingerprint`) changed. It also plans each
 /// tick while the agent has a destination but no path, at the cost of a search a tick. Such an
-/// agent started off the navmesh, falling or knocked off.
+/// agent started off the navmesh, falling or knocked off. It plans on from where it is as it heads
+/// for the last of [`CORNERS`] corners short of its destination.
 ///
 /// It moves the agent past each corner from which the next corner is in sight on its floor. It
 /// also moves it past each corner within reach while it stands on the corner's floor. Reach is its
@@ -221,13 +222,8 @@ fn head(
     if planned != agent.planned || unplanned {
         let afresh = planned != agent.planned;
         agent.planned = planned;
-        agent.corner = 0;
-        agent.corners.clear();
-        agent.corners.reserve(ROOM);
-        if let (Some(to), Some(mesh)) = (agent.destination, mesh)
-            && !mesh.find_path(search, mover.position, to, &mut agent.corners)
-            && afresh
-        {
+        let found = plan(agent, mover.position, mesh, search);
+        if let (Some(false), true, Some(to)) = (found, afresh, agent.destination) {
             let id = mover.id;
             debug!(
                 code = "navigation.no_path",
@@ -236,32 +232,24 @@ fn head(
             );
         }
     }
-    let Some(last) = agent.corners.len().checked_sub(1) else {
-        agent.arrived = false;
-        return Vec2::ZERO;
-    };
     let dt = Tick::DT.as_secs_f32();
-    let here = across(mover.position);
     let reach = if mover.radius > mover.speed * dt {
         mover.radius
     } else {
         mover.speed * dt
     };
+    let mut corner = pass(agent, mover, mesh, reach);
+    if corner + 1 == CORNERS && cut_short(agent, mesh) {
+        plan(agent, mover.position, mesh, search);
+        corner = pass(agent, mover, mesh, reach);
+    }
+    let Some(last) = agent.corners.len().checked_sub(1) else {
+        agent.arrived = false;
+        return Vec2::ZERO;
+    };
+    let here = across(mover.position);
     // Whether the agent stands on a corner's floor. It always does without a navmesh.
     let on = |corner: Vec3| mesh.is_none_or(|mesh| mesh.stands(mover.position, corner.y));
-    let mut corner = (agent.corner as usize).min(last);
-    let floor = mesh.and_then(|mesh| Some((mesh, mesh.floor_under(mover.position)?)));
-    while corner < last {
-        let at = agent.corners[corner];
-        let reached = here.distance(across(at)) <= reach && on(at);
-        let next = agent.corners[corner + 1];
-        let seen = floor.is_some_and(|(mesh, floor)| mesh.in_sight(here, floor, next));
-        if !(reached || seen) {
-            break;
-        }
-        corner += 1;
-    }
-    agent.corner = corner as u32;
     let target = agent.corners[corner];
     let way = across(target) - here;
     let distance = way.length();
@@ -283,6 +271,61 @@ fn head(
         mover.speed
     };
     way * (speed / distance)
+}
+
+/// Replans `agent`'s corners from `from` to its destination, at most [`CORNERS`] of them.
+///
+/// Returns whether a path joins them, or `None` without a destination or `mesh`.
+fn plan(
+    agent: &mut NavAgent,
+    from: Vec3,
+    mesh: Option<&NavMesh>,
+    search: &mut Search,
+) -> Option<bool> {
+    agent.corner = 0;
+    agent.corners.clear();
+    agent.corners.reserve(CORNERS);
+    let (to, mesh) = (agent.destination?, mesh?);
+    Some(mesh.find_path(search, (from, to), &mut agent.corners, CORNERS))
+}
+
+/// Moves `agent` past the corners it needs no more, as [`head`] says, and gives the one it heads
+/// for. That's 0 without corners.
+///
+/// It passes a corner from which the next corner is in sight on its floor, or one within `reach`
+/// while it stands on the corner's floor.
+fn pass(agent: &mut NavAgent, mover: &Mover, mesh: Option<&NavMesh>, reach: f32) -> usize {
+    let Some(last) = agent.corners.len().checked_sub(1) else {
+        return 0;
+    };
+    let here = across(mover.position);
+    let on = |corner: Vec3| mesh.is_none_or(|mesh| mesh.stands(mover.position, corner.y));
+    let mut corner = (agent.corner as usize).min(last);
+    let floor = mesh.and_then(|mesh| Some((mesh, mesh.floor_under(mover.position)?)));
+    while corner < last {
+        let at = agent.corners[corner];
+        let reached = here.distance(across(at)) <= reach && on(at);
+        let next = agent.corners[corner + 1];
+        let seen = floor.is_some_and(|(mesh, floor)| mesh.in_sight(here, floor, next));
+        if !(reached || seen) {
+            break;
+        }
+        corner += 1;
+    }
+    agent.corner = corner as u32;
+    corner
+}
+
+/// Whether `agent` keeps [`CORNERS`] corners, the last short of its destination snapped to `mesh`.
+///
+/// Its path then had more corners than it keeps.
+fn cut_short(agent: &NavAgent, mesh: Option<&NavMesh>) -> bool {
+    let (Some(to), Some(mesh), Some(&last)) = (agent.destination, mesh, agent.corners.last())
+    else {
+        return false;
+    };
+    let snapped = mesh.nearest(to, mesh.height);
+    agent.corners.len() == CORNERS && snapped.is_none_or(|(_, to)| to != last)
 }
 
 /// Gives the velocity `mover` chose, across, to its [`NavAgent::velocity`] and to what moves it.

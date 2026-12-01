@@ -14,7 +14,7 @@
 //! - A request is `{"id":1,"method":"step","params":{"ticks":2}}`. `params` is left out for none.
 //! - Its answer is `{"id":1,"result":...}` or `{"id":1,"error":{"code":...,"message":...}}`
 //!   ([`Failure`]). Codes are stable dotted names, such as `ecs.no_entity`.
-//! - The first request is [`Hello`].
+//! - The first two requests are `hello` and `prove`, a mutual challenge ([Hello](#hello)).
 //! - The session file names the protocol's revision, [`PROTOCOL`].
 //! - A request given a `key` ([`Request::key`]) is done once. Sent again with that key, as after
 //!   `api.timeout`, it gets the first request's answer. It fails with `api.forgotten` if the game
@@ -34,13 +34,45 @@
 //!
 //! The IDs a request makes (`create`'s `id`, `duplicate`'s `copies`) are only IDs.
 //!
+//! # Hello
+//!
+//! A connection opens with a mutual challenge: each side proves it holds the session file's token
+//! ([`Session::token`]), and the token never crosses the socket.
+//!
+//! 1. The client sends `hello` ([`Hello`]) with a fresh nonce of its own.
+//! 2. The game answers ([`Challenge`]) with a fresh nonce of its own and the game's proof.
+//! 3. The client checks the game's proof. Only if it checks does the client send `prove`
+//!    ([`Prove`]) with the client's proof. Otherwise it sends nothing more.
+//! 4. The game checks the client's proof and answers [`Welcome`]. It refuses any other proof with
+//!    `api.unauthorized` and closes the connection.
+//!
+//! The wire:
+//!
+//! - A nonce is 32 bytes from the OS's secure source, as 64 lowercase hex digits ([`nonce`]).
+//! - A proof is HMAC-SHA-256 (RFC 2104) keyed by the token's text, as 64 lowercase hex digits
+//!   ([`proof`]). Its message is `gg-api <side> <client nonce> <game nonce>`, with `<side>` `game`
+//!   for the game's proof and `client` for the client's.
+//! - The side keeps one side's proof from serving as the other's. Without it, a client could hand
+//!   the game's proof back as its own.
+//! - Both nonces are fresh, so no proof serves twice.
+//! - Each line is at most [`MAX_HELLO`] bytes, and both must come within the game's deadline of
+//!   10 s.
+//!
+//! The game's proof matters after a crash: the session file outlives the game, and another process
+//! may then listen on its port. That process learns neither the token nor any request.
+//!
+//! A game whose engine predates the challenge refuses `hello` with `api.unauthorized`. The client
+//! then fails with `api.old_engine` and never falls back to sending the token. A game refuses a
+//! `hello` that gives the token, an older client's, with `api.unauthorized` too.
+//!
 //! # Methods
 //!
 //! `-` is none; `needs` is a [grant](#grants)'s capability. Notes follow the table.
 //!
 //! | method | params | result | needs |
 //! |---|---|---|---|
-//! | `hello` | [`Hello`] | [`Welcome`] | - |
+//! | `hello` | [`Hello`] | [`Challenge`] | - |
+//! | `prove` | [`Prove`] | [`Welcome`] | - |
 //! | `ping` | - | [`Pulse`] | - |
 //! | `status` | - | [`Status`] | - |
 //! | `pause`, `resume`, `play`, `stop` | - | [`Status`] | `play` |
@@ -452,10 +484,11 @@ pub const MAX_LINE: usize = 16 << 20;
 /// time.
 pub const MOST_IN_FLIGHT: usize = 16;
 
-/// The most bytes of a connection's first line, its `hello`, not counting the line break.
+/// The most bytes of each of a connection's first two lines, its `hello` and `prove`, not counting
+/// the line break.
 ///
 /// Past it, the game closes the connection unanswered. The request's fields with the largest `id`
-/// take under 100, the token 32, and a grant of every capability by name under 100. Over 3.8 KiB is
+/// take under 100, the nonce 64, and a grant of every capability by name under 100. Over 3.7 KiB is
 /// left for the client's name and the component types a grant names.
 pub const MAX_HELLO: usize = 4 << 10;
 
@@ -473,7 +506,7 @@ pub const MAX_HELLO: usize = 4 << 10;
 /// - a change to the flags `gg` starts a game with, or to the snapshot files it reads.
 ///
 /// Adding a method or an optional field needs no bump.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// A running game's session file: where it serves the API.
 ///
@@ -488,7 +521,7 @@ pub struct Session {
     pub pid: u32,
     /// On the loopback.
     pub address: SocketAddr,
-    /// What `hello` gives.
+    /// The key of `hello`'s proofs ([Hello](crate#hello)). It never crosses the socket.
     ///
     /// Only processes that can read the file, the user's own, can then talk to the game.
     pub token: String,
@@ -690,14 +723,15 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// What `hello` takes.
+/// What `hello` takes: a connection's first request ([Hello](crate#hello)).
 ///
-/// Any other first request, or another token, is refused with `api.unauthorized`, and the
-/// connection closes.
+/// The game refuses any other first request with `api.unauthorized`, and a malformed nonce with
+/// `api.bad_request`, and closes the connection.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
-    pub token: String,
+    /// The client's nonce ([`nonce`]), fresh for the connection.
+    pub nonce: String,
     /// The client: the author of the connection's edits, which its `undo` and `redo` step through.
     ///
     /// It's `api` without one. Connections of one name share their edits, so a client undoes its
@@ -714,7 +748,93 @@ pub struct Hello {
     pub grant: Option<Vec<String>>,
 }
 
-/// What `hello` answers: the game the connection reaches.
+/// What `hello` answers: the game's nonce, and its proof that it holds the token
+/// ([Hello](crate#hello)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Challenge {
+    /// The game's nonce ([`nonce`]), fresh for the connection.
+    pub nonce: String,
+    /// The game's proof ([`proof`] with [`Side::Game`]).
+    pub proof: String,
+}
+
+impl Challenge {
+    /// The game's answer to a `hello` with the client's nonce `client`, under `token`.
+    ///
+    /// It draws the game's nonce.
+    ///
+    /// # Errors
+    ///
+    /// - The OS gives no random numbers.
+    pub fn new(token: &str, client: &str) -> io::Result<Self> {
+        let nonce = nonce()?;
+        let proof = proof(token, Side::Game, client, &nonce);
+        Ok(Self { nonce, proof })
+    }
+}
+
+/// What `prove` takes: a connection's second request, the client's proof
+/// ([Hello](crate#hello)).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prove {
+    /// The client's proof ([`proof`] with [`Side::Client`]).
+    pub proof: String,
+}
+
+/// The side of a connection that proves it holds the token ([Hello](crate#hello)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Game,
+    Client,
+}
+
+/// `side`'s proof that it holds `token`, on a connection of nonces `client` and `game`
+/// ([Hello](crate#hello)).
+pub fn proof(token: &str, side: Side, client: &str, game: &str) -> String {
+    let side = match side {
+        Side::Game => "game",
+        Side::Client => "client",
+    };
+    let message = format!("gg-api {side} {client} {game}");
+    gg_sha256::hex(&gg_sha256::hmac_sha256(
+        token.as_bytes(),
+        message.as_bytes(),
+    ))
+}
+
+/// Whether `given` is `side`'s [`proof`], in time independent of where they first differ.
+///
+/// So a refusal's timing can't leak the proof. Only a length mismatch returns early, and the
+/// length, 64, is no secret. `black_box` keeps the compiler from ending the loop early, as far as
+/// std's best effort goes.
+pub fn proves(token: &str, side: Side, client: &str, game: &str, given: &str) -> bool {
+    let proof = proof(token, side, client, game);
+    let (given, proof) = (given.as_bytes(), proof.as_bytes());
+    given.len() == proof.len()
+        && (given.iter().zip(proof))
+            .fold(0, |differ, (a, b)| std::hint::black_box(differ | (a ^ b)))
+            == 0
+}
+
+/// A fresh nonce: 32 bytes from the OS's secure source, as 64 lowercase hex digits.
+///
+/// # Errors
+///
+/// - The OS gives no random numbers.
+pub fn nonce() -> io::Result<String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| io::Error::other(format!("the OS gave no random numbers: {error}")))?;
+    Ok(gg_sha256::hex(&bytes))
+}
+
+/// Whether `text` has a [`nonce`]'s shape: 64 lowercase hex digits.
+pub fn is_nonce(text: &str) -> bool {
+    text.len() == 64 && (text.bytes()).all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// What `prove` answers: the game the connection reaches.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Welcome {
     pub app: String,
@@ -3010,10 +3130,16 @@ impl Client {
     /// Connects to the game `session` names and says hello as client `name`, the author of its
     /// edits, waiting at most `timeout` to connect and for each answer.
     ///
+    /// Hello is a mutual challenge ([Hello](crate#hello)). No request goes to the game until it
+    /// proves it holds the session's token.
+    ///
     /// Fails with:
     ///
-    /// - `api.connect` if nothing listens there, as once the game has ended;
-    /// - `api.unauthorized` if the session's token isn't the game's;
+    /// - `api.connect` if nothing listens there, as once the game has ended, or if the OS gives no
+    ///   random numbers;
+    /// - `api.unproven` if what listens doesn't prove it holds the session's token, as when the
+    ///   game ended and another process took its port;
+    /// - `api.old_engine` if the game's engine predates the challenge;
     /// - and the codes [`call`](Self::call) fails with.
     pub fn connect(session: &Session, name: &str, timeout: Duration) -> Result<Self, Failure> {
         Self::connect_granted(session, name, None, timeout)
@@ -3022,11 +3148,6 @@ impl Client {
     /// Like [`connect`](Self::connect), kept to the capabilities `grant` names ([`Hello::grant`]),
     /// or every one for `None`.
     ///
-    /// A game that refuses the `hello` with `api.unauthorized` gets one more, on a new connection,
-    /// without the name. A game built before `hello` named clients refuses any `hello` with a name
-    /// that way. Its connection's edits are then the unnamed client's. If the second `hello` fails
-    /// too, the first refusal is the error.
-    ///
     /// Fails as `connect` does, and with `grant.unknown` for an unknown capability.
     pub fn connect_granted(
         session: &Session,
@@ -3034,21 +3155,46 @@ impl Client {
         grant: Option<Vec<String>>,
         timeout: Duration,
     ) -> Result<Self, Failure> {
-        let hello = |client| Hello {
-            token: session.token.clone(),
-            client,
-            grant: grant.clone(),
+        let ours = nonce().map_err(|error| {
+            Failure::new("api.connect", format!("can't draw hello's nonce: {error}"))
+        })?;
+        let mut client = Self::open(session, timeout)?;
+        let hello = Hello {
+            nonce: ours.clone(),
+            client: Some(name.to_owned()),
+            grant,
         };
-        match Self::open(session, hello(Some(name.to_owned())), timeout) {
+        // A game that predates the challenge refuses any `hello` without a token this way. Sending
+        // the token instead would hand it to whatever listens.
+        let challenge: Challenge = match client.call_as("hello", hello) {
             Err(refused) if refused.code == "api.unauthorized" => {
-                Self::open(session, hello(None), timeout).map_err(|_| refused)
+                let message = format!(
+                    "{} (process {}) refused hello's challenge, so its engine is older than this \
+                     tool's; rebuild the game against this engine ({})",
+                    session.app, session.pid, refused.message
+                );
+                return Err(Failure::new("api.old_engine", message));
             }
-            opened => opened,
+            challenge => challenge?,
+        };
+        let token = &session.token;
+        let theirs = &challenge.nonce;
+        if !(is_nonce(theirs) && proves(token, Side::Game, &ours, theirs, &challenge.proof)) {
+            let message = format!(
+                "what listens at {} doesn't prove it holds {} (process {})'s token, so it was sent \
+                 nothing more; the session file may be stale, its game ended and its port taken by \
+                 another process",
+                session.address, session.app, session.pid
+            );
+            return Err(Failure::new("api.unproven", message));
         }
+        let proof = proof(token, Side::Client, &ours, theirs);
+        client.welcome = client.call_as("prove", Prove { proof })?;
+        Ok(client)
     }
 
-    /// Connects to the game `session` names and says `hello`, as [`connect`](Self::connect) does.
-    fn open(session: &Session, hello: Hello, timeout: Duration) -> Result<Self, Failure> {
+    /// Connects to the game `session` names, before hello.
+    fn open(session: &Session, timeout: Duration) -> Result<Self, Failure> {
         let stream = TcpStream::connect_timeout(&session.address, timeout).map_err(|error| {
             let message = format!(
                 "can't connect to {} (process {}) at {}: {error}; it has ended, unless it's still \
@@ -3061,7 +3207,7 @@ impl Client {
         stream.set_nodelay(true).map_err(io)?;
         stream.set_read_timeout(Some(timeout)).map_err(io)?;
         let writer = stream.try_clone().map_err(io)?;
-        let mut client = Self {
+        Ok(Self {
             reader: BufReader::new(stream),
             writer,
             next: 0,
@@ -3073,9 +3219,7 @@ impl Client {
                 keys: false,
             },
             broken: false,
-        };
-        client.welcome = client.call_as("hello", hello)?;
-        Ok(client)
+        })
     }
 
     /// What the game said as the connection opened.
@@ -3264,8 +3408,6 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
     use std::thread;
-
-    use serde_json::json;
 
     use super::*;
 
@@ -4093,15 +4235,19 @@ mod tests {
         }
     }
 
-    /// Answers `hello` with the token `secret`, `status` with an object whose keys aren't in order,
-    /// `slow`, `apply` and `hash` late, and anything else with an error; `close` closes the
-    /// connection.
+    /// Answers `hello` with a challenge under the token `secret`, `prove` with a welcome, `status`
+    /// with an object whose keys aren't in order, `slow`, `apply` and `hash` late, and anything
+    /// else with an error; `close` closes the connection.
     fn game(request: Request) -> Option<String> {
         let answer = match request.method.as_str() {
-            "hello" if request.params["token"] == "secret" => {
+            "hello" => {
+                let nonce = request.params["nonce"].as_str().unwrap();
+                let challenge = Challenge::new("secret", nonce).unwrap();
+                Ok(serde_json::to_string(&challenge).unwrap())
+            }
+            "prove" => {
                 Ok(r#"{"app":"Sandbox","pid":1,"engine":"0.1.0 debug","log":null}"#.to_owned())
             }
-            "hello" => Err(Failure::new("api.unauthorized", "not the token")),
             "status" => Ok(r#"{"zebra":1,"apple":2}"#.to_owned()),
             "slow" | "apply" | "hash" => {
                 thread::sleep(Duration::from_millis(500));
@@ -4129,59 +4275,89 @@ mod tests {
         assert_eq!(after.code, "api.closed");
     }
 
-    /// A game built before `hello` named clients refuses a named `hello`, as it refuses any field
-    /// it doesn't know. The client says `hello` once more, without the name, and is let in. With
-    /// another token, the second `hello` is refused too, and the first refusal is the error.
+    /// The client proves the token only to a game that proved it first. A game under another
+    /// token, as after a crash's port is taken, gets only the `hello`, which holds no token. A game
+    /// that predates the challenge gets only the `hello` too: the client doesn't fall back to
+    /// sending the token.
     #[test]
-    fn a_client_says_hello_again_without_its_name_to_a_game_that_names_none() {
-        let hellos = Arc::new(Mutex::new(Vec::new()));
-        let old = |hellos: Arc<Mutex<Vec<Value>>>| {
+    fn a_client_proves_itself_only_to_a_game_that_proves_the_token() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let hearing = |answer: fn(Request) -> Option<String>| {
+            let heard = Arc::clone(&heard);
             move |request: Request| {
-                hellos.lock().unwrap().push(request.params.clone());
-                let known = (request.params.as_object())
-                    .is_some_and(|params| params.keys().all(|key| key == "token"));
-                let refused = Failure::new("api.unauthorized", "not the token");
-                let answer = if known && request.params["token"] == "secret" {
-                    Ok(r#"{"app":"Old","pid":1,"engine":"0.1.0 debug","log":null}"#)
-                } else {
-                    Err(&refused)
-                };
-                Some(answer_line(request.id, answer))
+                heard
+                    .lock()
+                    .unwrap()
+                    .push((request.method.clone(), request.params.clone()));
+                answer(request)
             }
         };
-        let session = serve(old(Arc::clone(&hellos)));
+        let session = serve(hearing(game));
         let client = Client::connect(&session, "test", Duration::from_secs(10)).unwrap();
-        assert_eq!(client.welcome().app, "Old");
-        let said = std::mem::take(&mut *hellos.lock().unwrap());
-        assert_eq!(
-            said,
-            [
-                json!({"token": "secret", "client": "test"}),
-                json!({"token": "secret"})
-            ]
+        assert_eq!(client.welcome().app, "Sandbox");
+        let said = std::mem::take(&mut *heard.lock().unwrap());
+        let methods: Vec<&str> = said.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(methods, ["hello", "prove"]);
+        let (hello, prove) = (&said[0].1, &said[1].1);
+        let ours = hello["nonce"].as_str().unwrap();
+        assert!(is_nonce(ours), "{ours}");
+        assert_eq!(hello["client"], "test");
+        assert!(hello.get("token").is_none());
+        assert!(
+            prove["proof"]
+                .as_str()
+                .is_some_and(|proof| proof.len() == 64)
         );
         drop(client);
 
-        let mut wrong = serve(old(Arc::clone(&hellos)));
-        wrong.token = "guess".to_owned();
-        let error = Client::connect(&wrong, "test", Duration::from_secs(10)).err();
+        let mut impostor = serve(hearing(game));
+        impostor.token = "guess".to_owned();
+        let error = Client::connect(&impostor, "test", Duration::from_secs(10)).err();
         assert_eq!(
-            error,
-            Some(Failure::new("api.unauthorized", "not the token"))
+            error.map(|error| error.code).as_deref(),
+            Some("api.unproven")
         );
-        assert_eq!(hellos.lock().unwrap().len(), 2);
+        let said = std::mem::take(&mut *heard.lock().unwrap());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(!said[0].1.to_string().contains("guess"));
+
+        let old = |request: Request| {
+            let refused = Failure::new("api.unauthorized", "not the token");
+            Some(answer_line(request.id, Err(&refused)))
+        };
+        let session = serve(hearing(old));
+        let error = Client::connect(&session, "test", Duration::from_secs(10)).err();
+        assert_eq!(
+            error.map(|error| error.code).as_deref(),
+            Some("api.old_engine")
+        );
+        assert_eq!(heard.lock().unwrap().len(), 1);
+    }
+
+    /// A side's proof checks only as that side's, under that token and those nonces. So a game's
+    /// proof handed back isn't a client's. A proof differing in a byte, or cut short, doesn't
+    /// check.
+    #[test]
+    fn a_proof_checks_only_for_its_side_token_and_nonces() {
+        let (client, game) = (nonce().unwrap(), nonce().unwrap());
+        assert!(is_nonce(&client) && client != game);
+        let token = "0123456789abcdef0123456789abcdef";
+        let theirs = proof(token, Side::Game, &client, &game);
+        assert!(proves(token, Side::Game, &client, &game, &theirs));
+        assert!(!proves(token, Side::Client, &client, &game, &theirs));
+        assert!(!proves("another", Side::Game, &client, &game, &theirs));
+        assert!(!proves(token, Side::Game, &game, &client, &theirs));
+        let mut flipped = theirs.clone().into_bytes();
+        flipped[63] = if flipped[63] == b'0' { b'1' } else { b'0' };
+        let flipped = String::from_utf8(flipped).unwrap();
+        for given in [&flipped, &theirs[..63], "", &format!("{theirs}0")] {
+            assert!(!proves(token, Side::Game, &client, &game, given), "{given}");
+        }
+        assert!(!is_nonce(&client.to_uppercase()) && !is_nonce(&client[1..]));
     }
 
     #[test]
-    fn a_client_is_refused_without_the_token_and_gives_up_on_slow_answers() {
-        let mut wrong = serve(game);
-        wrong.token = "guess".to_owned();
-        let error = Client::connect(&wrong, "test", Duration::from_secs(10)).err();
-        assert_eq!(
-            error.map(|error| error.code).as_deref(),
-            Some("api.unauthorized")
-        );
-
+    fn a_client_gives_up_on_slow_answers() {
         let session = serve(game);
         let mut client = Client::connect(&session, "test", Duration::from_secs(10)).unwrap();
         client.set_timeout(Some(Duration::from_millis(50))).unwrap();

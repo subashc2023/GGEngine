@@ -12,9 +12,9 @@
 #     systemctl enable --now gg-relay
 #
 # and let TCP and UDP to port 7800 through the server's firewall and its provider's. It logs to the
-# journal, `journalctl -u gg-relay`, and its JSON log, a file each time it starts, in
-# /var/log/gg-relay. `systemctl stop gg-relay` stops it, ending every session through it; an update
-# is the install again and `systemctl restart gg-relay`, which ends them too.
+# journal alone (`--journal`), `journalctl -u gg-relay`, which journald rotates; it writes no JSON
+# log. `systemctl stop gg-relay` stops it, ending every session through it; an update is the
+# install again and `systemctl restart gg-relay`, which ends them too.
 
 [Unit]
 Description=gg-relay, the relay a game's sessions meet through
@@ -22,7 +22,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/gg-relay --listen [::]:7800 --logs /var/log/gg-relay
+ExecStart=/usr/local/bin/gg-relay --listen [::]:7800 --journal
 Restart=always
 RestartSec=2
 
@@ -31,10 +31,9 @@ RestartSec=2
 LimitNOFILE=16384
 TasksMax=8192
 
-# A user of its own, made as it starts, which can write nothing but its logs: port 7800 needs no
-# capability, and it speaks IPv4 and IPv6 alone.
+# A user of its own, made as it starts, which can write nothing: port 7800 needs no capability, and
+# it speaks IPv4 and IPv6 alone.
 DynamicUser=yes
-LogsDirectory=gg-relay
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes

@@ -2,10 +2,14 @@
 //!
 //! Images are made from the kinds and sizes the passes declare. Each image sits at the start of a
 //! block of memory, shared by images whose uses in a frame don't overlap. Images are kept for later
-//! frames that declare them alike, while uses within a block still don't overlap. A block
-//! remembers what the last use of any image in it left. The first use of another image, in the
-//! frame or the next, waits for that. Each image also remembers what its own last use left, and
-//! its next use waits for that too.
+//! frames that declare them alike, while uses within a block still don't overlap. An image no frame
+//! has declared for [`UNDECLARED_FRAMES`] frames in a row is retired, with every other, and the
+//! frame's images are made anew. So turning a pass off frees its images, and toggling it doesn't
+//! remake them each time.
+//!
+//! A block remembers what the last use of any image in it left. The first use of another image, in
+//! the frame or the next, waits for that. Each image also remembers what its own last use left,
+//! and its next use waits for that too.
 //!
 //! Each buffer has memory of its own. A buffer is kept for later frames that declare one of its
 //! name no larger, and is filled with zeros before its first use. Each buffer remembers what its
@@ -27,6 +31,11 @@ use crate::buffer::Buffer;
 use crate::device::Retired;
 use crate::image::{check_size, image_info, image_view};
 use crate::vma::{Allocation, Memory};
+
+/// How many frames in a row a graph's own image can go undeclared before frames free its memory.
+///
+/// About a second at 60 fps. Fewer would remake every image each time a pass is toggled.
+pub const UNDECLARED_FRAMES: u32 = 60;
 
 /// The images and buffers made for the graphs' own, and the blocks of memory the images are in.
 pub(crate) struct Transients {
@@ -95,6 +104,8 @@ pub(crate) struct Made {
     /// that used the block since is only that image's barrier. It leaves this image's own writes (a
     /// depth image's at the fragment tests) unwaited for, as synchronization validation finds.
     hazard: Hazard,
+    /// How many frames in a row have begun without declaring it: 0 if the last one did.
+    undeclared: u32,
 }
 
 /// Memory that images are made in.
@@ -123,10 +134,11 @@ impl Transients {
 
     /// Readies the images for `graph`'s own.
     ///
-    /// Images made for an earlier frame are kept if each was made by name, kind and size, and the
-    /// uses of images sharing a block don't overlap. Otherwise new images are made in new blocks.
-    /// The old ones retire until the frames using them have finished. Each image is undefined
-    /// until a pass of the frame writes it.
+    /// Images made for an earlier frame are kept if each was made by name, kind and size, the
+    /// uses of images sharing a block don't overlap, and no kept image has gone undeclared for
+    /// [`UNDECLARED_FRAMES`] frames. Otherwise new images are made in new blocks. The old ones
+    /// retire until the frames using them have finished. Each image is undefined until a pass of
+    /// the frame writes it.
     pub(crate) fn prepare(&mut self, graph: &Graph) -> Result<()> {
         let _zone = gg_core::zone!();
         self.lifetimes.clear();
@@ -149,7 +161,19 @@ impl Transients {
             matched &= found.is_some();
             self.of.push(found);
         }
-        if !matched || self.overlap() {
+        let mut stale = false;
+        for (made, &taken) in self.made.iter_mut().zip(&self.taken) {
+            made.undeclared = if taken {
+                0
+            } else {
+                made.undeclared.saturating_add(1)
+            };
+            if made.undeclared >= UNDECLARED_FRAMES {
+                stale = true;
+                trace!(name = made.name, "Transient image left undeclared retires");
+            }
+        }
+        if !matched || stale || self.overlap() {
             self.make(graph)?;
         }
         for made in &mut self.made {
@@ -320,6 +344,7 @@ impl Transients {
                 block,
                 layout: vk::ImageLayout::UNDEFINED,
                 hazard: Hazard::default(),
+                undeclared: 0,
             });
             self.of[i] = Some(self.made.len() - 1);
         }

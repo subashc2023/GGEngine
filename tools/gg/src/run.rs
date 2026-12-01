@@ -2068,6 +2068,12 @@ mod tests {
                         let refused = Failure::new("api.not_ticked", "it hasn't ticked");
                         let answer = match method {
                             "hello" => {
+                                let nonce = params["nonce"].as_str().expect("a nonce");
+                                let challenge =
+                                    gg_api::Challenge::new("t", nonce).expect("a challenge");
+                                Ok(serde_json::to_string(&challenge).expect("JSON"))
+                            }
+                            "prove" => {
                                 Ok(r#"{"app":"Sandbox","pid":1,"engine":"0.1.0","log":null}"#
                                     .to_owned())
                             }
@@ -2120,10 +2126,11 @@ mod tests {
         (session, asked)
     }
 
-    /// The methods asked, except `hello`, each with whether it asked to quit.
+    /// The methods asked, except `hello` and `prove`, each with whether it asked to quit.
     fn methods(asked: &Asked) -> Vec<(String, bool)> {
         let asked = asked.lock().expect("noted");
-        let asked = asked.iter().filter(|(method, _)| method != "hello");
+        let asked =
+            (asked.iter()).filter(|(method, _)| !matches!(method.as_str(), "hello" | "prove"));
         let quits = |params: &Value| params["quit"].as_bool().unwrap_or(false);
         asked
             .map(|(method, params)| (method.clone(), quits(params)))

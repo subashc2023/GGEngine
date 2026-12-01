@@ -316,8 +316,9 @@ impl Context {
     /// A line thinner than a pixel draws a pixel wide and fainter by as much. Its ends are squared
     /// off half its width past its points. `color` is linear RGBA, alpha not multiplied in.
     ///
-    /// It draws over everything else except a nearer opaque mesh, as debugging wants. It's of no
-    /// entity: [picks](Self::pick) find none there.
+    /// It draws over everything else except a nearer opaque mesh, as debugging wants. A face it lies
+    /// on hides none of it, unless the face is more than 76 degrees from facing the camera. It's of
+    /// no entity: [picks](Self::pick) find none there.
     pub fn draw_line(&mut self, from: Vec3, to: Vec3, color: Vec4, width: f32) {
         let origin = self.origin.as_vec3();
         let line = Line {

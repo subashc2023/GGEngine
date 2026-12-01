@@ -6,7 +6,7 @@
 //! - fonts, shaders, textures, models and mip levels made, and cooked models read, as a run does;
 //! - [`in_order`], to make them on the job system's threads.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gg_core::Result;
 pub use gg_renderer::{
@@ -123,6 +123,17 @@ pub fn read_model(name: &str, path: &Path) -> Result<Imported> {
     let (mut imported, _) = crate::gltf::read_listing(name, path, &Files::default())?;
     imported.decode_images(name, path)?;
     Ok(imported)
+}
+
+/// The files model `name`'s file at `path` names, as [`read_model`] reads them, without decoding
+/// its images.
+///
+/// The files are `path` first, then each buffer and image file once, as `path`'s folder joined to
+/// its URI. A path may hold `..`. A data URI or a GLB's own chunk names no file.
+///
+/// Fails as `read_model` does for an unreadable model.
+pub fn model_files(name: &str, path: &Path) -> Result<Vec<PathBuf>> {
+    Ok(crate::gltf::read_listing(name, path, &Files::default())?.1)
 }
 
 /// What image `image` of `model` holds. That decides its mips and compression, as in a run.

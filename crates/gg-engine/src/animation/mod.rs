@@ -20,6 +20,10 @@ pub use states::{
 };
 pub use tween::{Curve, Ease, Tween, TweenValue, Tweens};
 
+use std::mem;
+
+use player::SpareNames;
+
 use crate::{Reflect, World};
 
 /// How an animation goes on once it reaches its end.
@@ -53,8 +57,14 @@ pub fn step_animation(world: &mut World) {
     }
     flipbook::step(world);
     tween::step(world);
-    states::step(world);
-    player::step(world);
+    let spare = world.resource_mut::<SpareNames>().map(mem::take);
+    let mut spare = spare.unwrap_or_default();
+    states::step(world, &mut spare);
+    player::step(world, &mut spare);
+    match world.resource_mut::<SpareNames>() {
+        Some(kept) => *kept = spare,
+        None => drop(world.insert_resource(spare)),
+    }
 }
 
 /// Takes `dt` seconds from `delay`, and returns those of `dt` past it: all of `dt` without a delay,

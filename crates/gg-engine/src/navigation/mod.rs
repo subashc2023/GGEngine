@@ -30,7 +30,7 @@ use tracing::{info, warn};
 
 use crate::draw::DrawnTransforms;
 use crate::ecs::mix64;
-use crate::model::{ModelRoot, Surface};
+use crate::model::{Model, ModelRoot, Surface};
 use crate::{
     BodyType, BoxCollider3D, CapsuleCollider3D, Component, Entity, EntityId, MeshCollider3D,
     RigidBody3D, SphereCollider3D, Transform, World,
@@ -106,6 +106,8 @@ impl Default for NavMeshVolume {
 /// - It heads for the next corner. It passes each corner once within its radius of it on its
 ///   floor, or once the next corner is in sight over the navmesh. Coming over a corner on another
 ///   floor, it plans again.
+/// - It keeps at most 16 corners. Heading for the last of 16 short of its destination, it plans on
+///   from where it is.
 /// - It slows to stop within `stopping_distance` of the last corner, on its floor, and returns if
 ///   pushed off.
 /// - It steers round near agents by ORCA, each giving way half as much as two need.
@@ -141,8 +143,9 @@ pub struct NavAgent {
     pub arrived: bool,
     /// The velocity it chose at the last step, across, in units a second.
     pub velocity: Vec3,
-    /// The corners of its path, points on the navmesh. The last is its destination snapped to the
-    /// navmesh. Empty without a destination or a path to it.
+    /// The corners of its path, points on the navmesh: at most 16, the path's first. The last is its
+    /// destination snapped to the navmesh, unless the path has more. Empty without a destination
+    /// or a path to it.
     pub corners: Vec<Vec3>,
     /// The index in `corners` it heads for.
     pub corner: u32,
@@ -168,9 +171,10 @@ impl Default for NavAgent {
 }
 
 impl Clone for NavAgent {
+    /// Copies the agent, its corners given room for as many as it keeps.
     fn clone(&self) -> Self {
         let mut agent = Self {
-            corners: Vec::new(),
+            corners: Vec::with_capacity(agents::CORNERS),
             ..*self
         };
         agent.corners.clone_from(&self.corners);
@@ -193,7 +197,7 @@ impl Clone for NavAgent {
 /// A world with a [`NavMeshVolume`] or a [`NavAgent`] gets it. It holds the navmesh and a
 /// fingerprint of what the navmesh was baked from: the volume and each static body's transform and
 /// colliders, by entity ID. A changed fingerprint bakes again. Agents' paths are planned on the
-/// fingerprint.
+/// fingerprint. The static bodies' part is kept while no static body changed.
 ///
 /// Snapshots share the navmesh with their world. Snapshot files don't hold it, because the same
 /// entities and assets bake the same navmesh, bit for bit. So a restored run bakes it at its first
@@ -207,6 +211,7 @@ pub struct Navigation {
     /// The surfaces of the models mesh colliders were made of, as last seen. Each has its
     /// triangles' hash, which the fingerprint takes.
     surfaces: Vec<(Arc<Vec<Surface>>, u64, bool)>,
+    statics: Statics,
     /// The agents under a parent, warned of once each.
     children: Vec<Entity>,
     /// Whether it warned of destinations with no volume since it last had a volume, and whether it
@@ -226,6 +231,7 @@ impl Clone for Navigation {
             fingerprint: self.fingerprint,
             volume: self.volume,
             surfaces: self.surfaces.clone(),
+            statics: Statics::default(),
             children: self.children.clone(),
             alone: self.alone,
             volumes: self.volumes,
@@ -235,11 +241,14 @@ impl Clone for Navigation {
     }
 
     /// Copies `source` into this navigation's memory, keeping its own workspaces.
+    ///
+    /// The copy takes its static bodies' hashes again, because its world is a copy or a rewind.
     fn clone_from(&mut self, source: &Self) {
         self.mesh.clone_from(&source.mesh);
         self.fingerprint = source.fingerprint;
         self.volume = source.volume;
         self.surfaces.clone_from(&source.surfaces);
+        self.statics.seen = None;
         self.children.clone_from(&source.children);
         self.alone = source.alone;
         self.volumes = source.volumes;
@@ -276,14 +285,122 @@ pub(crate) fn refresh(world: &mut World) {
         }
         world.insert_resource(Navigation::default());
     }
-    world.resource_scope(|world, navigation: &mut Navigation| navigation.refresh(world));
+    let took = world.resource_scope(|world, navigation: &mut Navigation| navigation.refresh(world));
+    if took == Some(true) {
+        // Marks from here on are past the tick the static bodies were taken at.
+        world.advance();
+    }
+}
+
+/// The static bodies' part of the navmesh's fingerprint, kept while no static body changed.
+///
+/// A refresh takes it again unless all of these hold:
+///
+/// - the world's serial is the same, so it's no copy, restore or replacement;
+/// - each table with [`RigidBody3D`] and [`Transform`] has the same rows and as many static bodies;
+/// - no row joined such a table since the change tick it was taken at;
+/// - no static body's row changed in a column the fingerprint reads, or might have;
+/// - each mesh collider's model has the surfaces it had.
+///
+/// A rewind keeps the serial but marks every row changed, so it takes them again too. Taking them
+/// moves the world's change tick on, so marks made later in the same tick are past it.
+#[derive(Default)]
+struct Statics {
+    /// The world's serial and change tick as they were taken; `None` before they first are.
+    seen: Option<(u64, u64)>,
+    /// The static bodies' summed hashes.
+    sum: u64,
+    /// Each table with bodies and transforms, in order: its index, rows and static bodies.
+    tables: Vec<(u32, u32, u32)>,
+    /// The models of mesh colliders, with the surfaces each had.
+    models: Vec<(Model, Option<Arc<Vec<Surface>>>)>,
+}
+
+impl Statics {
+    /// Whether `world`'s static bodies hash as they did when taken (see [`Statics`]).
+    fn hold(&self, world: &World) -> bool {
+        let Some((serial, tick)) = self.seen else {
+            return false;
+        };
+        if serial != world.serial() {
+            return false;
+        }
+        let assets = world.assets();
+        for (model, had) in &self.models {
+            let has = assets.nodes(*model).map(|nodes| &nodes.surfaces);
+            let same = match (has, had) {
+                (Some(has), Some(had)) => Arc::ptr_eq(has, had),
+                (has, had) => has.is_none() && had.is_none(),
+            };
+            if !same {
+                return false;
+            }
+        }
+        let (Some(body), Some(transform)) = (
+            world.component::<RigidBody3D>(),
+            world.component::<Transform>(),
+        ) else {
+            return self.tables.is_empty();
+        };
+        let read = [
+            Some(body),
+            Some(transform),
+            world.component::<BoxCollider3D>(),
+            world.component::<SphereCollider3D>(),
+            world.component::<CapsuleCollider3D>(),
+            world.component::<MeshCollider3D>(),
+            world.component::<ModelRoot>(),
+        ];
+        let mut kept = self.tables.iter();
+        for (index, table) in world.tables().iter().enumerate() {
+            let Some(bodies) = table.column::<RigidBody3D>(body) else {
+                continue;
+            };
+            if !table.has(transform) {
+                continue;
+            }
+            let Some(&(at, rows, statics)) = kept.next() else {
+                return false;
+            };
+            if at as usize != index || rows as usize != bodies.len() || table.joined().since(tick) {
+                return false;
+            }
+            let fixed = |row: &usize| bodies[*row].body_type == BodyType::Static;
+            for marks in read
+                .into_iter()
+                .flatten()
+                .filter_map(|id| table.changed(id))
+            {
+                let mut rows = (0..bodies.len()).filter(|&row| marks.row(row) > tick);
+                if marks.since(tick) && rows.any(|row| fixed(&row)) {
+                    return false;
+                }
+            }
+            // A body made dynamic leaves no static row marked, only one static body fewer.
+            let body_marks = table.changed(body).expect("it has bodies");
+            if body_marks.since(tick) && (0..bodies.len()).filter(fixed).count() != statics as usize
+            {
+                return false;
+            }
+        }
+        kept.next().is_none()
+    }
 }
 
 impl Navigation {
     /// Bakes again where what the navmesh is baked from changed.
-    fn refresh(&mut self, world: &World) {
+    ///
+    /// Returns whether it took the static bodies' hashes again.
+    fn refresh(&mut self, world: &World) -> bool {
         let volume = self.volume_of(world);
-        let fingerprint = volume.map_or(0, |volume| self.fingerprint(world, volume));
+        let mut took = false;
+        let fingerprint = volume.map_or(0, |volume| {
+            if !self.statics.hold(world) {
+                self.take_statics(world);
+                took = true;
+            }
+            mix64(volume_hash(world, volume) ^ self.statics.sum).max(1)
+        });
         if fingerprint != self.fingerprint {
             self.fingerprint = fingerprint;
             self.volume = volume.and_then(|volume| world.id(volume));
@@ -292,6 +409,7 @@ impl Navigation {
                 self.search.fit(mesh);
             }
         }
+        took
     }
 
     /// The world's volume, the one of the least ID. Warns once while there's another.
@@ -320,38 +438,14 @@ impl Navigation {
         Some(chosen.1)
     }
 
-    /// The fingerprint of what the navmesh is baked from.
+    /// Takes the static bodies' part of the navmesh's fingerprint, and what tells whether it holds.
     ///
-    /// It covers the volume's ID, global transform and fields, and each static body's ID, transform
-    /// and colliders. A mesh collider counts by its model's triangles' hash. Bodies' hashes are
-    /// summed, so find order counts for nothing. It's never 0, which stands for no navmesh.
-    fn fingerprint(&mut self, world: &World, volume: Entity) -> u64 {
-        let floats = |mut hash: u64, floats: &[f32]| {
-            for float in floats {
-                hash = mix64(hash ^ u64::from(float.to_bits()));
-            }
-            hash
-        };
+    /// It covers each static body's ID, transform and colliders. A mesh collider counts by its
+    /// model's triangles' hash. Bodies' hashes are summed, so find order counts for nothing.
+    fn take_statics(&mut self, world: &World) {
         let id = |entity| world.id(entity).map_or(0, EntityId::get);
-        let shape = world.get::<NavMeshVolume>(volume).expect("found with one");
-        let placed = world
-            .global_transform(volume)
-            .map_or(Mat4::IDENTITY, |global| {
-                Mat4::from(global.matrix.as_affine3a())
-            });
-        let mut volume_hash = floats(mix64(id(volume)), &placed.to_cols_array());
-        volume_hash = floats(volume_hash, &shape.size.to_array());
-        volume_hash = floats(
-            volume_hash,
-            &[
-                shape.agent_radius,
-                shape.agent_height,
-                shape.agent_step_height,
-                shape.max_slope,
-                shape.cell_size,
-                shape.cell_height,
-            ],
-        );
+        self.statics.seen = Some((world.serial(), world.change_tick()));
+        self.statics.models.clear();
         let mut statics = 0u64;
         for (entity, body, transform) in world.query::<(Entity, &RigidBody3D, &Transform)>() {
             if body.body_type != BodyType::Static || !matches!(world.parent(entity), Ok(None)) {
@@ -383,7 +477,25 @@ impl Navigation {
         }
         self.surfaces
             .retain_mut(|(_, _, seen)| std::mem::take(seen));
-        mix64(volume_hash ^ statics).max(1)
+        self.statics.sum = statics;
+        self.statics.tables.clear();
+        let (Some(body), Some(transform)) = (
+            world.component::<RigidBody3D>(),
+            world.component::<Transform>(),
+        ) else {
+            return;
+        };
+        for (index, table) in world.tables().iter().enumerate() {
+            if let Some(bodies) = table.column::<RigidBody3D>(body)
+                && table.has(transform)
+            {
+                let fixed = bodies
+                    .iter()
+                    .filter(|body| body.body_type == BodyType::Static);
+                let entry = (index as u32, bodies.len() as u32, fixed.count() as u32);
+                self.statics.tables.push(entry);
+            }
+        }
     }
 
     /// The hash of the triangles of `entity`'s [`ModelRoot`]'s model as they are now, or 0 for
@@ -392,7 +504,14 @@ impl Navigation {
     /// The triangles are hashed once per read of the surfaces.
     fn surface_hash(&mut self, world: &World, entity: Entity) -> u64 {
         let model = world.get::<ModelRoot>(entity).map(|root| root.0);
-        let Some(nodes) = model.and_then(|model| world.assets().nodes(model)) else {
+        let nodes = model.and_then(|model| world.assets().nodes(model));
+        let models = &mut self.statics.models;
+        if let Some(model) = model
+            && !models.iter().any(|(seen, _)| *seen == model)
+        {
+            models.push((model, nodes.map(|nodes| Arc::clone(&nodes.surfaces))));
+        }
+        let Some(nodes) = nodes else {
             return 0;
         };
         let same = |(surfaces, ..): &&mut (Arc<Vec<Surface>>, u64, bool)| {
@@ -417,6 +536,41 @@ impl Navigation {
             .push((Arc::clone(&nodes.surfaces), hash, true));
         hash
     }
+}
+
+/// `hash` mixed with each of `floats`' bits in turn.
+fn floats(mut hash: u64, floats: &[f32]) -> u64 {
+    for float in floats {
+        hash = mix64(hash ^ u64::from(float.to_bits()));
+    }
+    hash
+}
+
+/// The volume's part of the navmesh's fingerprint: its ID, global transform and fields.
+///
+/// The fingerprint mixes it with the static bodies' part ([`Statics`]). The fingerprint is never 0,
+/// which stands for no navmesh.
+fn volume_hash(world: &World, volume: Entity) -> u64 {
+    let id = world.id(volume).map_or(0, EntityId::get);
+    let shape = world.get::<NavMeshVolume>(volume).expect("found with one");
+    let placed = world
+        .global_transform(volume)
+        .map_or(Mat4::IDENTITY, |global| {
+            Mat4::from(global.matrix.as_affine3a())
+        });
+    let mut hash = floats(mix64(id), &placed.to_cols_array());
+    hash = floats(hash, &shape.size.to_array());
+    floats(
+        hash,
+        &[
+            shape.agent_radius,
+            shape.agent_height,
+            shape.agent_step_height,
+            shape.max_slope,
+            shape.cell_size,
+            shape.cell_height,
+        ],
+    )
 }
 
 /// `rotation` normalized like physics normalizes bodies', so shapes keep their sizes.
@@ -559,7 +713,8 @@ impl World {
     ///
     /// The navmesh is brought up to date first, so a search sees what the static colliders give
     /// now. That holds even in a world restored from a snapshot file before navigation stepped. It
-    /// costs a fingerprint per search, and a bake if the colliders changed.
+    /// costs a look over the static bodies' tables per search, a fingerprint if a static body
+    /// changed, and a bake if the fingerprint did. It takes the world mutably for those.
     ///
     /// Gives nothing for a world without a volume, an end farther off the navmesh, or no path.
     pub fn find_path(&mut self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
@@ -568,7 +723,7 @@ impl World {
             let mesh = Arc::clone(navigation.mesh.as_ref()?);
             let mut corners = Vec::new();
             let search = &mut navigation.search;
-            mesh.find_path(search, from, to, &mut corners)
+            mesh.find_path(search, (from, to), &mut corners, usize::MAX)
                 .then_some(corners)
         });
         found.flatten()

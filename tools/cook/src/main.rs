@@ -18,8 +18,10 @@ at PACKAGE, which a build of the game without `dev` runs from as `<executable>.g
 executable, or as `--package <PATH>` names it: the files under its asset root that its runs load,
 textures compressed to BC7, models' meshes optimized with levels of detail and their images
 compressed, fonts baked into their fields, shaders compiled to SPIR-V, the rest as they are, and
-each asset's ID. Prints a line of JSON for each file the package holds, its path, kind, ID and
-size, then one for the package; and an error as a line of JSON on stderr.
+each asset's ID. It leaves out an image that only models name, unless the manifest's `textures`
+names it for code that loads it by path. Prints a line of JSON for each file the package holds,
+its path, kind, ID and size; one, `cook.model_images`, for the images it left out; then one for
+the package; and an error as a line of JSON on stderr.
 
 Exits 0 once the package is written, 1 on an error, and 2 on bad arguments.";
 
@@ -39,8 +41,8 @@ fn main() -> ExitCode {
     // Files cook on the job system's threads, and fonts bake there as a run's do.
     let threads = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     let cooked = gg_engine::jobs::start(threads).and_then(|()| cook::cook(&project, &package));
-    let cooked = match cooked {
-        Ok(cooked) => cooked,
+    let cook::Cook { cooked, left_out } = match cooked {
+        Ok(cook) => cook,
         Err(error) => {
             let error = json!({"error": {"code": error.code(), "message": format!("{error:#}")}});
             let _ = writeln!(std::io::stderr().lock(), "{error}");
@@ -60,6 +62,19 @@ fn main() -> ExitCode {
         let id = cooked.id.map(|id| format!("{id:016x}"));
         let line = json!({"cooked": cooked.path, "kind": kind, "id": id, "bytes": cooked.bytes});
         print(&line.to_string());
+    }
+    if !left_out.is_empty() {
+        let images = match left_out.len() {
+            1 => "1 image".to_owned(),
+            n => format!("{n} images"),
+        };
+        let message = format!(
+            "left out {images} that only models name, because each model holds its images. Code \
+             that loads one by path fails to find it; the manifest's `textures` keeps it"
+        );
+        let info =
+            json!({"info": {"code": "cook.model_images", "message": message, "paths": left_out}});
+        print(&info.to_string());
     }
     let ms = start.elapsed().as_millis() as u64;
     let line = json!({"package": package, "files": cooked.len(), "bytes": bytes, "ms": ms});

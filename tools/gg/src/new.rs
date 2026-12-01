@@ -456,6 +456,7 @@ pub(crate) fn project(name: &str) -> Project {
         start: "scenes/main.ron".to_owned(),
         relay: None,
         icon: None,
+        textures: Vec::new(),
     }
 }
 

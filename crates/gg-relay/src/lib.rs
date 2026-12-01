@@ -560,6 +560,8 @@ Options:
   --per-address <N>    Hold at most N of them from one address, rather than {PER_ADDRESS}, an IPv6
                        address's /64 counting as one
   --logs <DIR>         Write its JSON log in DIR, rather than in `logs` beside its executable
+  --journal            Log to the console alone, for a service's journal, and write no JSON log,
+                       which nothing would rotate
   -h, --help           Print this help
 
 Each end of a pair may send, a second and in a burst:
@@ -582,12 +584,16 @@ struct Options {
     limits: Limits,
     /// The JSON log's folder. `None` means `logs` beside the executable.
     logs: Option<PathBuf>,
+    /// The relay logs to the console alone, which a service's journal keeps and rotates.
+    ///
+    /// A JSON log grows by some 600 bytes a pair, and a service runs for months.
+    journal: bool,
 }
 
 /// Runs a relay like the `gg-relay` executable does, by `args`.
 ///
-/// `args` are the arguments after the executable's name. It logs to the console and a JSON log,
-/// and relays until the process ends.
+/// `args` are the arguments after the executable's name. It logs to the console, and to a JSON log
+/// unless `--journal`, and relays until the process ends.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let program = std::env::current_exe()
         .ok()
@@ -597,6 +603,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         listen,
         limits,
         logs,
+        journal,
     } = match parse(args) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => {
@@ -614,7 +621,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             .and_then(|exe| Some(exe.parent()?.join("logs")))
             .unwrap_or_else(|| PathBuf::from("logs"))
     });
-    gg_core::log::init("relay", &logs, true);
+    gg_core::log::init("relay", (!journal).then_some(logs.as_path()), true);
     match serve(&listen, limits) {
         Ok(relay) => {
             relay.wait();
@@ -633,6 +640,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
         listen: LISTEN.to_owned(),
         limits: Limits::default(),
         logs: None,
+        journal: false,
     };
     let connections = |flag: &str, given: String| {
         given
@@ -650,6 +658,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
             _ => (arg.as_str(), None),
         };
+        // A switch takes no value.
+        let switch = value.is_none();
         let mut value = || {
             value
                 .clone()
@@ -668,8 +678,12 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
                 }
                 options.logs = Some(PathBuf::from(given));
             }
+            "--journal" if switch => options.journal = true,
             _ => return Err(format!("unknown argument `{arg}`")),
         }
+    }
+    if options.journal && options.logs.is_some() {
+        return Err("`--journal` writes no JSON log, so it takes no `--logs`".to_owned());
     }
     Ok(Some(options))
 }
