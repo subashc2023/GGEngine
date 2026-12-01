@@ -2,9 +2,9 @@
 //! (ARCHITECTURE.md's Agents and tools).
 //!
 //! Also here: the session file ([`Session`]), the view's shared memory ([`view`]), a [`Client`],
-//! the project manifest ([`Project`]), assets' ID files ([`asset`]), the fetch list ([`Fetch`]) and
-//! a game's source digest ([`build`]). No engine crate is a dependency, so tools and build scripts
-//! build without the GPU's toolchain.
+//! the project manifest ([`Project`]), assets' ID files ([`asset`]), the fetch list ([`Fetch`]), a
+//! game's source digest ([`build`]) and the Luau API's definitions for editors ([`luau`]). No
+//! engine crate is a dependency, so tools and build scripts build without the GPU's toolchain.
 //!
 //! # Wire
 //!
@@ -415,6 +415,7 @@
 pub mod asset;
 pub mod build;
 pub mod fetch;
+pub mod luau;
 pub mod probe;
 mod project;
 // It maps memory another process shares, which only unsafe code reaches.

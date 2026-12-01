@@ -864,6 +864,12 @@ impl Supervisor<'_> {
                 }
                 event(&serving);
                 game::warn_protocol(&file, &session);
+                if peer == 0
+                    && let Some(manifest) = session.project.clone()
+                {
+                    let session = session.clone();
+                    thread::spawn(move || write_luau(&session, &manifest));
+                }
                 game.session = Some(session);
                 self.served = true;
             }
@@ -1333,6 +1339,17 @@ pub(crate) fn retrying(mut what: impl FnMut() -> io::Result<()>) -> io::Result<(
 
 /// Has the game write a snapshot at `path`, through a connection that waits [`SNAPSHOT`]. Ends
 /// the game once the snapshot is written, if `quit`.
+/// Writes the Luau definitions of `session`'s game beside its project's `manifest`, as `gg types
+/// --luau` does, telling only a failure.
+fn write_luau(session: &Session, manifest: &Path) {
+    let written = Client::connect(session, "gg", SNAPSHOT)
+        .and_then(|mut client| crate::luau::write(&mut client, manifest));
+    if let Err(error) = written {
+        let error = json!({"code": error.code, "message": error.message});
+        event(&json!({"event": "luau_failed", "pid": session.pid, "error": error}));
+    }
+}
+
 fn snapshot(session: &Session, path: &Path, quit: bool) -> Result<Snapshotted, Failure> {
     let path = Some(path.to_owned());
     Client::connect(session, "gg", SNAPSHOT)?.call_as("snapshot", Snapshot { path, quit })

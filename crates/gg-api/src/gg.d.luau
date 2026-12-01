@@ -1,0 +1,169 @@
+--- GGEngine's Luau API, for luau-lsp: docs/LUAU.md is the reference.
+---
+--- `gg types --luau` writes a game's copy, which types `gg.component` and `gg.declare` by the
+--- game's component types. luau-lsp checks fields' names only in `--!strict` files.
+
+--- A field's handle, from a `gg.component` or `gg.declare` table: a key of `entity[...]`.
+declare extern type Field with
+end
+
+--- An entity: `entity[handle]` reads and writes its fields. `gg.entity` is no entity.
+---
+--- It is light userdata, typed as a table because luau-lsp's checks pass an extern type's indexer
+--- to no function that indexes its argument.
+type Entity = { [Field]: any }
+
+--- A component's field handles, by field name.
+type Handles = { [string]: Field }
+
+--- What a script's `removed` hook gets: the fields as they were, and where the entity was.
+type Last = { position: vector, [Field]: any }
+
+--- A component's field defaults, by field name: a number, a boolean, a vector or `gg.entity`.
+type Defaults = { [string]: number | boolean | vector | Entity }
+
+--- `gg.declare`'s options: `on` rides the component on that type.
+type DeclareOptions = { on: string }
+
+type Tick = (entity: Entity, dt: number) -> ()
+type Added = (entity: Entity) -> ()
+type Removed = (entity: Entity, last: Last) -> ()
+type Heard = (entity: Entity, name: string, event: { [string]: any }) -> ()
+
+--- A script's component: its field handles, and the hooks the script assigns.
+type Component = {
+    tick: Tick?,
+    added: Added?,
+    removed: Removed?,
+    heard: Heard?,
+    [string]: Field,
+}
+
+--- A contact, as `gg.contacts` lists it.
+type Contact = { other: Entity, sensor: boolean }
+
+--- A contact that started or stopped, as `gg.contact_events` lists it.
+type ContactEvent = { other: Entity, sensor: boolean, started: boolean }
+
+--- `gg.tween`'s options.
+type TweenOptions = {
+    curve: ("Linear" | "Sine" | "Quad" | "Cubic" | "Back" | "Elastic" | "Bounce")?,
+    ease: ("In" | "Out" | "InOut")?,
+    playback: ("Once" | "Loop" | "PingPong")?,
+    delay: number?,
+}
+
+--- The engine's calls.
+declare gg: {
+    --- A read-only table of component type `name`'s field handles.
+    component: (name: string) -> Handles,
+    --- Declares this script's component, in its chunk, and returns its handles.
+    declare: (name: string, fields: Defaults, options: DeclareOptions?) -> Component,
+    --- No entity: a field's default, or a cast's `exclude` for none.
+    entity: Entity,
+    --- Spawns an entity with `components`, by type name. `options`: `parent`, `prefab`.
+    spawn: (components: { [string]: any }?, options: { parent: Entity?, prefab: string? }?) -> Entity,
+    --- Despawns `entity` and its descendants.
+    despawn: (entity: Entity) -> (),
+    --- Gives `entity` a component it doesn't have.
+    add: (entity: Entity, component: string, fields: any?) -> (),
+    --- Takes the component away from `entity`.
+    remove: (entity: Entity, component: string) -> (),
+    --- Whether `entity` is still in the world.
+    alive: (entity: Entity?) -> boolean,
+    --- The living entities with component type `component`, ordered by ID.
+    each: (component: string) -> { Entity },
+    --- Whether `entity` has component type `component`.
+    has: (entity: Entity?, component: string) -> boolean,
+    --- The living entity whose `Name` is `name`, or nil.
+    find: (name: string) -> Entity?,
+    --- Sends `entity` the event `name`, heard in the next tick.
+    send: (entity: Entity, name: string, event: { [string]: boolean | number | vector | string | Entity }?) -> (),
+    --- Rotations, as vectors `(x, y, z, w)`. Angles are in radians.
+    quat: {
+        --- The identity, `(0, 0, 0, 1)`.
+        identity: vector,
+        --- A rotation about X.
+        from_rotation_x: (angle: number) -> vector,
+        --- A rotation about Y.
+        from_rotation_y: (angle: number) -> vector,
+        --- A rotation about Z.
+        from_rotation_z: (angle: number) -> vector,
+        --- A rotation about `axis`, of any length but zero.
+        from_axis_angle: (axis: vector, angle: number) -> vector,
+        --- The rotation that does `b`, then `a`.
+        mul: (a: vector, b: vector) -> vector,
+        --- `v` turned by `q`.
+        rotate: (q: vector, v: vector) -> vector,
+    },
+    --- The entities whose colliders touch `entity`'s.
+    contacts: (entity: Entity) -> { Contact },
+    --- The contacts that started or stopped at the last physics step.
+    contact_events: (entity: Entity) -> { ContactEvent },
+    --- The first 3D collider a ray hits: entity, point, normal and distance, or nils.
+    cast_ray: (from: vector, toward: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    --- A sphere swept along the line, as `gg.cast_ray`.
+    cast_sphere: (radius: number, from: vector, toward: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    --- A box of `size`, turned by `rotation`, swept along the line, as `gg.cast_ray`.
+    cast_box: (size: vector, rotation: vector, from: vector, toward: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    --- A capsule upright along Y, turned by `rotation`, swept along the line, as `gg.cast_ray`.
+    cast_capsule: (height: number, radius: number, rotation: vector, from: vector, toward: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    --- The corners of the shortest path over the navmesh, or nil.
+    find_path: (from: vector, to: vector) -> { vector }?,
+    --- Eases a field from its value to `to` over `seconds`.
+    tween: (entity: Entity, field: Field, to: number | vector, seconds: number, options: TweenOptions?) -> (),
+    --- Plays the model's clip `clip`, cross-fading over `fade` seconds.
+    play: (entity: Entity, clip: string, fade: number?) -> (),
+    --- Sets parameter `name` of the entity's `AnimationStates`.
+    set_param: (entity: Entity, name: string, value: number | boolean) -> (),
+    --- Plays the sound added as `name`, from an entity, a point, or nowhere.
+    play_sound: (name: string, at: (Entity | vector)?) -> (),
+    --- What a game's UIs show, and what players press and change in them.
+    ui: {
+        --- Has a text, button, toggle or text field say `text`.
+        set_text: (ui: string, node: string, text: string) -> (),
+        --- Shows or hides a node and what's under it.
+        set_visible: (ui: string, node: string, visible: boolean) -> (),
+        --- Disables or enables a button or widget.
+        set_disabled: (ui: string, node: string, disabled: boolean) -> (),
+        --- Sets what a widget holds.
+        set_value: (ui: string, node: string, value: number | boolean | string) -> (),
+        --- The player who pressed the button since the last tick, or nil.
+        pressed: (ui: string, node: string) -> number?,
+        --- What a widget holds after changes since the last tick, and who made the last; or nil.
+        changed: (ui: string, node: string) -> (number | boolean | string | nil, number?),
+    },
+    --- What players do with the game's actions.
+    action: {
+        --- Whether the player's action is away from rest.
+        held: (action: string, player: number?) -> boolean,
+        --- An axis's value from -1 to 1, or a button's 1 or 0.
+        axis: (action: string, player: number?) -> number,
+        --- A pair of axes' value: across in `x`, up in `y`.
+        axis2: (action: string, player: number?) -> vector,
+        --- The player who moved the action from rest since the last tick, or nil.
+        pressed: (action: string) -> number?,
+        --- The player who brought the action back to rest since the last tick, or nil.
+        released: (action: string) -> number?,
+    },
+}
+
+--- Luau's `vector` library as the engine has it: four-wide, and without `vector.angle`.
+declare vector: {
+    --- A vector of `x`, `y`, `z` and `w`, each 0 if left out.
+    create: (x: number, y: number, z: number?, w: number?) -> vector,
+    magnitude: (v: vector) -> number,
+    normalize: (v: vector) -> vector,
+    cross: (a: vector, b: vector) -> vector,
+    dot: (a: vector, b: vector) -> number,
+    floor: (v: vector) -> vector,
+    ceil: (v: vector) -> vector,
+    abs: (v: vector) -> vector,
+    sign: (v: vector) -> vector,
+    clamp: (v: vector, min: vector, max: vector) -> vector,
+    max: (v: vector, ...vector) -> vector,
+    min: (v: vector, ...vector) -> vector,
+    lerp: (a: vector, b: vector, t: number) -> vector,
+    zero: vector,
+    one: vector,
+}

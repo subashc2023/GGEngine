@@ -1,1 +1,4 @@
 /target
+# Written by `gg run` and `gg types --luau`: a game's own, and the engine's games'.
+/gg.d.luau
+/games/*/gg.d.luau

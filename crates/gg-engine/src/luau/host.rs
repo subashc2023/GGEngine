@@ -936,6 +936,8 @@ fn returns(path: &str, component: &str) -> Error {
 
 /// The doc of the component type the script at `path` declares. A mod's doc (`held`) names the
 /// mod.
+///
+/// gg-api's `luau::definitions` tells a game's script's type by how this doc starts.
 pub(super) fn doc(held: Option<&Held>, path: &str) -> String {
     match held {
         Some(held) => format!("Declared by mod `{}`'s `{path}`.", held.name),

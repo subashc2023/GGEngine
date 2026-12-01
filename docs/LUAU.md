@@ -593,6 +593,28 @@ A mod reaches the game's entities through its own component riding on the game's
 whole into snapshots and recordings, each granted no more than its game grants. A mod's limits are
 in [the sandbox](#the-sandbox).
 
+## Editors
+
+luau-lsp, Luau's language server, types scripts by
+[gg-api's definitions](../crates/gg-api/src/gg.d.luau) of the calls on this page.
+
+- `gg run` writes a game's copy, `gg.d.luau` beside its `project.ron`, as the game starts. `gg types
+  --luau` writes it again, as after a script declares a new component. Git ignores it.
+- The copy types `gg.component("Shard")` by the fields of `Shard`, any component type the game
+  has. It types `gg.declare("Spin", ...)` by the fields and hooks of `Spin`, a type a game's script
+  declared. Another name gets a table of any handles.
+- A game's `.luaurc` makes its scripts `strict`, where a misspelt field or hook is an error. A
+  `nonstrict` script doesn't check them.
+- A game's `.vscode/settings.json` sets VS Code's luau-lsp: standard Luau, typed by `gg.d.luau`.
+  `gg new` writes all three files.
+- `entity[handle]` reads as `any`: a handle doesn't carry its field's kind. An entity is typed as a
+  table keyed by handles.
+- `vector` is four-wide and has no `angle`, as the engine's. luau-lsp still knows the libraries
+  the sandbox removes, such as `os`.
+
+The unit test `luau::reference` checks that the definitions declare each key of `gg` and `vector`
+the VM has, and no other.
+
 ## Diagnostics
 
 Each has a stable `code` and names its subject. The scripts' own:

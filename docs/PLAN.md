@@ -73,6 +73,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Script modules**: scripts share code through `require`, and a module's save reloads the
   scripts that require it; a restart loads a script whose file fails as its snapshot held it
   (2026-12-01)
+- **Scripts typed in editors**: luau-lsp types the engine's calls and a game's components, so a
+  misspelt field is an error in a strict script; `gg run` and `gg new` set it up (2026-12-01)
 
 ## Open
 
@@ -252,7 +254,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Scripts: reading strings, a machine's state; a mod's grant to set or hear its game's UIs, or read its actions | A script needs it |
 | Rust hearing the events scripts send; calls into a script that return an answer | A game's Rust code needs what a script decided |
 | A tick's budget for all of a game's script calls, or one by time in development builds | A runaway script's crawl gets in the way |
-| luau-lsp type definitions, and debugging over DAP (`gg dap`) | Someone works on scripts in a code editor |
+| Debugging over DAP (`gg dap`) | Someone debugs scripts in a code editor |
+| Field reads typed by their kind, by typed handles in place of `entity[handle]`'s `any` | Scripts' type errors cost time |
 | Debugger: watches, expressions, conditions, logpoints, stops on errors, chunk breakpoints, stepping from a pause, keys | Someone debugs at length |
 | Mods: a menu to turn on and approve them, assets of their own, dependencies, settings, migrations, live reloads and debugging | Players install mods |
 

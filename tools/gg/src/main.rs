@@ -12,6 +12,7 @@ mod dx;
 mod fetch;
 mod game;
 mod hotpatch;
+mod luau;
 mod mcp;
 mod new;
 mod patch;
@@ -140,6 +141,9 @@ tool API, with the `ms` since its launch; on macOS, a `hint` once if that was sl
 `exited`, `crashed` or `hung`, with the errors its log holds. `hung` gives
 the file its threads' stacks were sampled into before it was ended, as `stacks`: by `sample` on
 macOS, `gdb` on Linux if it's installed and may attach; `null` where neither could.
+
+As a project's game starts serving, gg writes its Luau definitions to `gg.d.luau` beside the
+project's `project.ron`, as `gg types --luau` does. `luau_failed` says why it couldn't.
 
 Restarts, from the last snapshot: after a crash or a hang; after a rebuild (`rebuilt`), from a
 snapshot taken in the same request as the quit, so no edit is lost between them; and at once
@@ -800,11 +804,15 @@ ENTITY is an ID or a name, as `entity` takes it. PATH follows its component's ty
             },
             Help {
                 name: "types",
-                usage: "types",
+                usage: "types [--luau]",
                 summary: "Its world's component types, their defaults and the types they hold",
                 details: "\
 Each with the value `add` gives it without one, and the descriptions of the types they hold, by
 which values are read and written.
+
+`--luau` writes them as Luau definitions for luau-lsp instead, to `gg.d.luau` beside the project's
+`project.ron`. Then `gg.component(\"Shard\")` returns the handles of `Shard`'s fields, and a
+misspelt field is an error in a `--!strict` script. `gg run` writes the file as its game starts.
 ",
             },
             Help {
@@ -1100,6 +1108,11 @@ enum Command {
         own: bool,
     },
     Mcp(Pick),
+    /// Writes the picked game's Luau definitions beside the project's manifest.
+    LuauTypes {
+        pick: Pick,
+        manifest: PathBuf,
+    },
     /// Waits until the picked `gg run` runs the saved edits' code, at most the time given.
     Wait(Pick, Duration),
     /// Sends again the last unanswered call that changes the game, with its key.
@@ -1169,6 +1182,12 @@ fn main() -> ExitCode {
             true
         }),
         Command::Mcp(pick) => mcp::serve(pick).map(|()| true),
+        Command::LuauTypes { pick, manifest } => game::connect(&pick)
+            .and_then(|mut client| luau::write(&mut client, &manifest))
+            .map(|written| {
+                print(&written.to_string());
+                true
+            }),
         Command::Retry(pick) => game::retry(&pick).map(|result| {
             print(result.get());
             true
@@ -1512,6 +1531,16 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         }
         "mcp" => mcp_args(&mut parsed)?,
         "call" => call_args(&mut parsed)?,
+        "types" if parsed.switch("--luau") => {
+            parsed.positional(0, 0, "types [--luau]")?;
+            let pick = parsed.pick()?;
+            let Some(manifest) = pick.project.clone() else {
+                let message = "`types --luau` writes beside a project's `project.ron`: run it in \
+                               the project, or give `--project`";
+                return Err(bad(message.to_owned()));
+            };
+            Command::LuauTypes { pick, manifest }
+        }
         method if NO_PARAMETERS.contains(&method) || method == "quit" => {
             parsed.positional(0, 0, method)?;
             call(&mut parsed, method, Value::Null)?
@@ -2496,6 +2525,18 @@ mod tests {
             panic!("a call");
         };
         assert_eq!(pick.project.as_ref(), Some(&manifest));
+        // `types --luau` writes beside the project's manifest, so it needs a project.
+        let Ok(Command::LuauTypes {
+            manifest: beside, ..
+        }) = parsed(&["types", "--luau", "--project", at])
+        else {
+            panic!("Luau's types");
+        };
+        assert_eq!(beside, manifest);
+        let outside = parsed(&["types", "--luau"])
+            .err()
+            .map(|failure| failure.code);
+        assert_eq!(outside.as_deref(), Some("gg.args"));
         let Ok(Command::Ship(ship)) = parsed(&["ship", "shards"]) else {
             panic!("a ship");
         };

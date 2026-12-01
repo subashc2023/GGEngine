@@ -309,6 +309,12 @@ const SCENE: &str = r#"(
 )
 "#;
 
+/// Luau's settings for luau-lsp: scripts are checked strictly, so a misspelt field is an error.
+const LUAURC: &str = include_str!("../../../games/showcase/.luaurc");
+
+/// VS Code's settings for luau-lsp: standard Luau, typed by the game's definitions.
+const VSCODE: &str = include_str!("../../../games/showcase/.vscode/settings.json");
+
 /// The AGENTS.md of a game outside the engine's workspace; `{engine}` and `{install}` come from
 /// [`Source`].
 const AGENTS: &str = r#"# {name}
@@ -378,6 +384,9 @@ game's doesn't yet.
 - A new action, key or button is an edit to `actions.ron`, which binds again as it's saved.
   Scripts read actions by name (`gg.action`). Rust acts only on `Steer`, by its name.
 - A script hears a UI's presses and changes itself (`gg.ui.pressed`, `gg.ui.changed`).
+- An editor with luau-lsp types the scripts by `gg.d.luau`, which `gg run` writes as the game
+  starts. `.luaurc` makes them strict, so a misspelt field is an error, and
+  `.vscode/settings.json` sets VS Code up. `docs/LUAU.md`'s Editors says more.
 
 ## `gg`
 
@@ -672,6 +681,9 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
         ("actions.ron", ACTIONS.to_owned()),
         ("scenes/main.ron", SCENE.to_owned()),
         ("src/main.rs", MAIN.replace("{name}", name)),
+        (crate::luau::FILE, gg_api::luau::DEFINITIONS.to_owned()),
+        (".luaurc", LUAURC.to_owned()),
+        (".vscode/settings.json", VSCODE.to_owned()),
     ]
 }
 
@@ -787,6 +799,7 @@ mod tests {
             read("src/main.rs"),
         );
         let project = Project::read(&dir);
+        let editor = [crate::luau::FILE, ".luaurc", ".vscode/settings.json"].map(read);
         // A directory that's there gets nothing.
         let there = games.join("there");
         fs::create_dir_all(&there).expect("a directory");
@@ -795,8 +808,13 @@ mod tests {
             .map(|failure| failure.code);
         let empty = fs::read_dir(&there).expect("there").next().is_none();
         let _ = fs::remove_dir_all(&games);
-        assert_eq!(files.len(), 6);
+        assert_eq!(files.len(), 9);
         assert_eq!(project, Ok(super::project("probe")));
+        // An editor's luau-lsp types the scripts by the engine's definitions until `gg run`
+        // writes the game's.
+        assert_eq!(editor[0], gg_api::luau::DEFINITIONS);
+        assert!(editor[1].contains("\"strict\""), "{}", editor[1]);
+        assert!(editor[2].contains("\"gg\": \"gg.d.luau\""), "{}", editor[2]);
         assert!(manifest.contains("name = \"gg-probe\""), "{manifest}");
         // Sessions name the build by its source, which the build script digests.
         assert!(
@@ -857,7 +875,7 @@ mod tests {
         let project = Project::read(&dir);
         let _ = fs::remove_dir_all(&here);
         let engine = |file: &str| fs::read_to_string(root().join(file)).expect("the engine's");
-        assert_eq!(written.expect("an engine").expect("written").len(), 15);
+        assert_eq!(written.expect("an engine").expect("written").len(), 18);
         assert_eq!(project, Ok(super::project("probe")));
         assert!(manifest.starts_with(WORKSPACE.split("{engine}").next().expect("a head")));
         assert!(manifest.ends_with(&MANIFEST.replace("{name}", "probe")));
