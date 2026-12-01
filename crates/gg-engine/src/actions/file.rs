@@ -194,6 +194,7 @@ impl ActionFile {
         actions.others = std::mem::take(&mut self.actions.others);
         self.actions = actions;
         info!(
+            code = "actions.bound",
             path = %watch.path.display(),
             actions = self.actions.actions.len(),
             "Bound the actions again, from their saved file"

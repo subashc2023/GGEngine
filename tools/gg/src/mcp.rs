@@ -232,7 +232,9 @@ const TOOLS: &[Tool] = &[
                       its `timestamp`: \
                       `scene.applied`, `Script reloaded`, `ui.reloaded`, `prefab.reloaded`, \
                       `shader.reloaded`, `texture.reloaded`, `model.reloaded`, `font.reloaded`, \
-                      a warning why one didn't apply, a script's error. `warnings` lists the \
+                      `sound.reloaded`, `music.reloaded`, a UI or sound added from its folder \
+                      (`ui.added`, `sound.added`), the actions' file bound again \
+                      (`actions.bound`), a warning why one didn't apply, a script's error. `warnings` lists the \
                       warnings the game logged since the last `wait` answered, and those the \
                       restarted games logged after each rebuild listed (`code`, `message`, \
                       `count` if repeated, at most 20, `warnings_more` more), as a restore's \

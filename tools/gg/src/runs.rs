@@ -47,7 +47,7 @@ const MOST_RELOADS: usize = 10;
 const FILE_EVENTS_READ: usize = 1_000;
 
 /// The fields `wait` lists of an event about a file, where the event has them.
-const FILE_FIELDS: [&str; 13] = [
+const FILE_FIELDS: [&str; 15] = [
     "timestamp",
     "level",
     "code",
@@ -60,18 +60,29 @@ const FILE_FIELDS: [&str; 13] = [
     "texture",
     "model",
     "font",
+    "sound",
+    "music",
     "operations",
 ];
 
-/// The codes of asset reloads `wait` lists, each with its asset's field. A shader's is `path`.
-const RELOADED: [(&str, &str); 6] = [
+/// The codes of assets reloaded, or added from a folder, that `wait` lists, each with its asset's
+/// field. A shader's is `path`.
+const RELOADED: [(&str, &str); 10] = [
     ("ui.reloaded", "ui"),
+    ("ui.added", "ui"),
     ("prefab.reloaded", "prefab"),
     ("shader.reloaded", "path"),
     ("texture.reloaded", "texture"),
     ("model.reloaded", "model"),
     ("font.reloaded", "font"),
+    ("sound.reloaded", "sound"),
+    ("sound.added", "sound"),
+    ("music.reloaded", "music"),
 ];
+
+/// The codes of events that name their file by `path`, besides a scene's (`scene.`): the actions'
+/// file bound again, or not.
+const BY_PATH: [&str; 2] = ["actions.bound", "engine.bad_actions"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct State {
@@ -957,8 +968,9 @@ fn told_warnings(mut listed: Tally, most: usize) -> (Vec<Value>, usize) {
 
 /// The last of `events` about each scene, script and asset file, in the order of those events.
 ///
-/// An event names its file by its `script`, a scene event's `path`, an asset reload's field
-/// ([`RELOADED`]), a warning's `ui`, `prefab`, `texture`, `model` or `font`, or a shader's `path`.
+/// An event names its file by its `script`, a scene or actions event's `path` ([`BY_PATH`]), an
+/// asset reload's or add's field ([`RELOADED`]), a warning's `ui`, `prefab`, `texture`, `model`,
+/// `font`, `sound` or `music`, or a shader's `path`.
 /// Returns at most [`MOST_FILE_EVENTS`] files' events, the latest, each with [`FILE_FIELDS`].
 fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
     let events = events.iter();
@@ -966,13 +978,14 @@ fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
     let mut listed: Vec<(String, Value)> = Vec::new();
     for event in events {
         let code = event["code"].as_str().unwrap_or_default();
-        let scene = code.starts_with("scene.");
+        let by_path = code.starts_with("scene.") || BY_PATH.contains(&code);
         let reloaded = RELOADED.iter().find(|(reload, _)| *reload == code);
         let severe = event["level"].as_str().is_some_and(|level| {
             level.eq_ignore_ascii_case("warn") || level.eq_ignore_ascii_case("error")
         });
         let warned = || {
-            let fields = ["ui", "prefab", "texture", "model", "font"].into_iter();
+            let fields = ["ui", "prefab", "texture", "model", "font", "sound", "music"];
+            let fields = fields.into_iter();
             let asset = fields.filter_map(|field| event[field].as_str()).next();
             asset.or_else(|| event["shader"].as_str().and(event["path"].as_str()))
         };
@@ -983,7 +996,7 @@ fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
         };
         let file = match (event["script"].as_str(), event["path"].as_str(), asset) {
             (Some(script), ..) => script,
-            (None, Some(path), _) if scene => path,
+            (None, Some(path), _) if by_path => path,
             (None, _, Some(asset)) => asset,
             _ => continue,
         };
@@ -1367,6 +1380,59 @@ mod tests {
                        "prefab": "prefabs/ship.prefab"}),
                 json!({"level": "WARN", "code": "ui.parse", "message": "expected a node",
                        "ui": "ui/hud.ui"}),
+            ]
+        );
+    }
+
+    /// A wait lists UIs and sounds added from their folders, sounds and music reloaded, and the
+    /// actions' file bound again or refused, each as one file's latest event.
+    #[test]
+    fn a_wait_lists_added_files_sounds_and_actions() {
+        let line = |event: Value| serde_json::value::to_raw_value(&event).expect("JSON");
+        let actions = "/game/actions.ron";
+        let events = vec![
+            line(
+                json!({"level": "INFO", "code": "ui.added", "ui": "ui/over.ui", "name": "over",
+                        "message": "Added a UI saved to its folder"}),
+            ),
+            line(
+                json!({"level": "INFO", "code": "sound.added", "sound": "sounds/dash.wav",
+                        "message": "Added a sound saved to its folder"}),
+            ),
+            line(
+                json!({"level": "INFO", "code": "sound.reloaded", "sound": "sounds/dash.wav",
+                        "message": "Sound reloaded"}),
+            ),
+            line(
+                json!({"level": "INFO", "code": "music.reloaded", "music": "music/day.ogg",
+                        "message": "Music reloaded"}),
+            ),
+            line(
+                json!({"level": "WARN", "code": "audio.decode", "sound": "sounds/bad.wav",
+                        "message": "doesn't decode"}),
+            ),
+            line(
+                json!({"level": "WARN", "code": "engine.bad_actions", "path": actions,
+                        "message": "unknown key"}),
+            ),
+            line(
+                json!({"level": "INFO", "code": "actions.bound", "path": actions,
+                        "message": "Bound the actions again"}),
+            ),
+        ];
+        assert_eq!(
+            about_files(&events),
+            [
+                json!({"level": "INFO", "code": "ui.added", "ui": "ui/over.ui",
+                       "message": "Added a UI saved to its folder"}),
+                json!({"level": "INFO", "code": "sound.reloaded", "sound": "sounds/dash.wav",
+                       "message": "Sound reloaded"}),
+                json!({"level": "INFO", "code": "music.reloaded", "music": "music/day.ogg",
+                       "message": "Music reloaded"}),
+                json!({"level": "WARN", "code": "audio.decode", "sound": "sounds/bad.wav",
+                       "message": "doesn't decode"}),
+                json!({"level": "INFO", "code": "actions.bound", "path": actions,
+                       "message": "Bound the actions again"}),
             ]
         );
     }

@@ -376,7 +376,9 @@ looked at them all. `files` has the last event it logged of each file since the 
 answered, at most 20 files', with its `timestamp`: a scene's `scene.applied`, a script's `Script
 reloaded`, a UI's `ui.reloaded`, a prefab's `prefab.reloaded`, a shader's `shader.reloaded` (by
 its `path`), a texture's, model's or font's `texture.reloaded`, `model.reloaded` or
-`font.reloaded`, a warning why one didn't apply, a script's error. The first `wait` of a run lists
+`font.reloaded`, a sound's or music's `sound.reloaded` or `music.reloaded`, a UI or sound added
+from its folder (`ui.added`, `sound.added`), the actions' file bound again (`actions.bound`, by its
+`path`), a warning why one didn't apply, a script's error. The first `wait` of a run lists
 the latest 20.
 `warnings` lists the warnings and errors the game logged since the last `wait` answered, and those
 the restarted games logged after each rebuild or restart in place listed, as a restore's

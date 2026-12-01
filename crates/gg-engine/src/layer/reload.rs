@@ -81,7 +81,12 @@ impl Context {
                     let named = assets::name_of(self.root.as_deref(), &path);
                     let frames = data.num_frames();
                     self.audio.replace(sound, *data);
-                    info!(sound = &*named, frames, "Sound reloaded");
+                    info!(
+                        code = "sound.reloaded",
+                        sound = &*named,
+                        frames,
+                        "Sound reloaded"
+                    );
                 }
                 Reloaded::Music {
                     music,
@@ -91,7 +96,12 @@ impl Context {
                     let named = assets::name_of(self.root.as_deref(), &path);
                     let frames = encoded.frames;
                     self.audio.replace_music(music, encoded);
-                    info!(music = &*named, frames, "Music reloaded");
+                    info!(
+                        code = "music.reloaded",
+                        music = &*named,
+                        frames,
+                        "Music reloaded"
+                    );
                 }
             }
         }

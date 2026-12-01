@@ -10,7 +10,7 @@ use mlua::chunk::ChunkMode;
 use mlua::{
     Function, LightUserData, Lua, LuaOptions, StdLib, Table, Value as Lua_, Variadic, Vector,
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::api::{
     cast_box, cast_capsule, cast_ray, cast_sphere, find_path, play, play_sound, print, set_param,
@@ -498,7 +498,7 @@ impl Host {
             }
             let (path, component) = (&script.path, &script.component);
             let fields = script.fields.clone();
-            if let Err(error) = redeclare(world, held, path, id, component, fields) {
+            if let Err(error) = redeclare(world, held, path, id, component, fields, false) {
                 warn!(code = error.code(), script = path, "{error:#}");
             }
         }
@@ -595,7 +595,7 @@ impl Host {
         settle(&self.lua, path, &env, &table)?;
         if changed {
             let held = self.shared.held.as_ref();
-            redeclare(world, held, path, id, &component, fields.clone())?;
+            redeclare(world, held, path, id, &component, fields.clone(), true)?;
         }
         Ok(Chunk {
             component,
@@ -831,7 +831,8 @@ pub(super) fn doc(held: Option<&Held>, path: &str) -> String {
 /// Declares `component` (type `id`, from the script at `path`) again with `fields`; see
 /// [`Scripts`].
 ///
-/// Logs fields added and dropped. Warns `script.field_reset` of kinds changed.
+/// Logs fields added and dropped, at `info` for a `reload` and at `debug` for another world's
+/// migration, which follows a reload that told them. Warns `script.field_reset` of kinds changed.
 ///
 /// Fails like [`World::redeclare`] does, changing nothing.
 fn redeclare(
@@ -841,6 +842,7 @@ fn redeclare(
     id: ComponentId,
     component: &str,
     fields: Vec<(Ident, Kind, Value)>,
+    reload: bool,
 ) -> Result<()> {
     let known = world.declared(id).expect("a type a script declared");
     let kind = |name: &Ident| {
@@ -857,13 +859,23 @@ fn redeclare(
         .collect();
     let reset = (!reset.is_empty()).then(|| list(reset));
     world.redeclare(id, &doc(held, path), fields)?;
-    info!(
-        script = path,
-        component,
-        added,
-        dropped,
-        "Each `{component}` holds its fields as the script declares them now"
-    );
+    if reload {
+        info!(
+            script = path,
+            component,
+            added,
+            dropped,
+            "Each `{component}` holds its fields as the script declares them now"
+        );
+    } else {
+        debug!(
+            script = path,
+            component,
+            added,
+            dropped,
+            "Each `{component}` holds its fields as the script declares them now"
+        );
+    }
     if let Some(reset) = reset {
         warn!(
             code = "script.field_reset",

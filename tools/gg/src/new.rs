@@ -324,11 +324,14 @@ A game made with GGEngine. It is a workspace of its own, and it builds against
 - `src/main.rs` registers `Player`. At each tick it moves the square by the commands `Steer`
   queues, runs the scripts, then steps animation (`step_animation`), which moves scripts' tweens and clips.
 - `scripts/` holds the game's Luau scripts, `ui/` its UI files and `sounds/` its sounds. `gg new`
-  makes none, so each folder comes with its first file.
+  makes none of the three folders. A missing folder holds nothing, so save the first file at its
+  path, folder and all, and it loads as it's saved.
 - The layer adds each UI file and sound by its name within its folder, without the extension
   (`Context::add_uis`, `Context::add_sounds`). So scripts name `ui/hud.ui` as `"hud"`
   (`gg.ui.set_text("hud", ...)`) and `sounds/coin.wav` as `"coin"` (`gg.play_sound("coin")`). The
-  layer draws the UIs and passes them input, so their buttons and widgets work (`UiFolder`).
+  layer draws the UIs and passes them input, so their buttons and widgets work (`UiFolder`). A
+  shown UI's buttons take keys the actions bind as well: the arrows move its focus, and Enter,
+  Space and a pad's South press the focused button. A hidden button takes nothing.
 - `gg actions` lists the game's actions with what each does, in the words of `actions.ron`'s
   `does`. Keep those words true as controls change.
 - Scripts read the actions by name, such as `gg.action.axis2("Steer")`, because the layer feeds

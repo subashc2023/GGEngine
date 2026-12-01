@@ -68,6 +68,8 @@ Each phase's milestones, and what each deferred, are in git history.
   actions from `actions.ron` and steps animation, so its scripts show UIs, play sounds, tween and
   read new keys; a tween nothing steps warns; UI files and sounds added to their folders load as
   they're saved (2026-11-30)
+- **A game grown from files alone**: a survival game grown by five requests under `gg run` with no
+  Rust edit; `gg wait` lists UIs and sounds added, sounds reloaded and actions bound (2026-12-01)
 
 ## Open
 
@@ -246,6 +248,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | Scripts: reading strings, a machine's state; a mod's grant to set or hear its game's UIs, or read its actions | A script needs it |
 | Rust hearing the events scripts send; calls into a script that return an answer | A game's Rust code needs what a script decided |
+| Scripts sharing code: a module scripts `require`, reloading those that use it | A game's rules outgrow one script, as the files-only trial's did |
 | A tick's budget for all of a game's script calls, or one by time in development builds | A runaway script's crawl gets in the way |
 | luau-lsp type definitions, and debugging over DAP (`gg dap`) | Someone works on scripts in a code editor |
 | Debugger: watches, expressions, conditions, logpoints, stops on errors, chunk breakpoints, stepping from a pause, keys | Someone debugs at length |

@@ -212,16 +212,24 @@ impl Context {
         for watch in &mut watches {
             for path in watch.added.added(is_ui) {
                 let name = named_within(&watch.added.folder, &path);
+                // By its path, as `ui.reloaded` names it, so `gg wait` lists both as one file's.
+                let file = assets::name_of(self.root.as_deref(), &path);
                 match self.add_ui(&name, &path) {
                     Ok(ui) => {
                         let key = assets::name_of(Some(&watch.added.folder), &path);
                         watch.uis.push((key, ui));
-                        info!(ui = name, "Added a UI saved to its folder");
+                        info!(
+                            code = "ui.added",
+                            ui = &*file,
+                            name,
+                            "Added a UI saved to its folder"
+                        );
                     }
                     Err(error) => {
                         warn!(
                             code = error.code(),
-                            ui = name,
+                            ui = &*file,
+                            name,
                             "{error:#}; the UI is added once it's saved and reads"
                         );
                         watch.added.failed(path);
@@ -234,12 +242,19 @@ impl Context {
         for watch in &mut watches {
             for path in watch.added(is_audio) {
                 let name = named_within(&watch.folder, &path);
+                let file = assets::name_of(self.root.as_deref(), &path);
                 match self.add_sound(&name, &path) {
-                    Ok(_) => info!(sound = name, "Added a sound saved to its folder"),
+                    Ok(_) => info!(
+                        code = "sound.added",
+                        sound = &*file,
+                        name,
+                        "Added a sound saved to its folder"
+                    ),
                     Err(error) => {
                         warn!(
                             code = error.code(),
-                            sound = name,
+                            sound = &*file,
+                            name,
                             "{error:#}; the sound is added once it's saved and decodes"
                         );
                         watch.failed(path);
