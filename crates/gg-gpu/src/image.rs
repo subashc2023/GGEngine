@@ -42,7 +42,7 @@ impl ColorImage {
     /// An image of `width` by `height` pixels, with `name` as its debug name.
     ///
     /// It takes a free bindless slot past the placed ones. Fails with `gpu.image_too_large` if a
-    /// side is past the device's most.
+    /// side is past the device's most for an image rendered into.
     ///
     /// # Panics
     ///
@@ -52,11 +52,11 @@ impl ColorImage {
             width > 0 && height > 0,
             "a {width}x{height} image, but an image has an area"
         );
-        check_size(device, [width, height], name)?;
         let format = Self::FORMAT.color;
         let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
             | vk::ImageUsageFlags::SAMPLED
             | vk::ImageUsageFlags::TRANSFER_SRC;
+        check_size(device, [width, height], usage, name)?;
         let info = image_info([width, height], format, usage);
         let (raw, allocation) = device.allocator().create_image(&info, Memory::Gpu, name)?;
         let shape = vk::ImageViewType::TYPE_2D;
@@ -193,24 +193,59 @@ impl Drop for ColorImage {
     }
 }
 
-/// Checks that a one-layer 2D image `name` of `size` pixels fits `device`'s limits.
+/// Checks that a one-layer 2D image `name` of `size` pixels, made for `usage`, fits `device`'s
+/// limits.
 ///
-/// It fails with `gpu.image_too_large` before Vulkan is asked to make the image
-/// (VUID-VkImageCreateInfo-extent-02252 and -02253).
-pub(crate) fn check_size(device: &Device, size: [u32; 2], name: &str) -> Result<()> {
-    let most = device.limits().max_image_dimension2_d;
+/// It fails with `gpu.image_too_large` before Vulkan is asked to make the image. The limits are
+/// [`most_size`]'s.
+pub(crate) fn check_size(
+    device: &Device,
+    size: [u32; 2],
+    usage: vk::ImageUsageFlags,
+    name: &str,
+) -> Result<()> {
     let [width, height] = size;
-    if width <= most && height <= most {
+    let limits = device.limits();
+    let [most_width, most_height] = most_size(limits, usage);
+    if width <= most_width && height <= most_height {
         return Ok(());
     }
-    Err(Error::new(
-        "gpu.image_too_large",
+    let gpu = device.name();
+    let most = limits.max_image_dimension2_d;
+    let message = if [most_width, most_height] == [most; 2] {
         format!(
-            "image {name:?} is {width}x{height}, but device {:?} makes 2D images of at most {most} \
-             pixels a side",
-            device.name()
-        ),
-    ))
+            "image {name:?} is {width}x{height}, but device {gpu:?} makes 2D images of at most \
+             {most} pixels a side"
+        )
+    } else {
+        format!(
+            "image {name:?} is {width}x{height}, but device {gpu:?} renders into images of at most \
+             {most_width}x{most_height} pixels"
+        )
+    };
+    Err(Error::new("gpu.image_too_large", message))
+}
+
+/// The largest one-layer 2D image made for `usage` on a device of `limits`, in pixels across and
+/// down.
+///
+/// - Every image: `maxImageDimension2D` a side (VUID-VkImageCreateInfo-extent-02252 and -02253).
+/// - An image rendered into: also `maxFramebufferWidth` across and `maxFramebufferHeight` down
+///   (VUID-VkImageCreateInfo-usage-00964 and -00965).
+fn most_size(limits: &vk::PhysicalDeviceLimits, usage: vk::ImageUsageFlags) -> [u32; 2] {
+    let most = limits.max_image_dimension2_d;
+    let rendered_into = vk::ImageUsageFlags::COLOR_ATTACHMENT
+        | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+        | vk::ImageUsageFlags::INPUT_ATTACHMENT
+        | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT;
+    if usage.intersects(rendered_into) {
+        [
+            most.min(limits.max_framebuffer_width),
+            most.min(limits.max_framebuffer_height),
+        ]
+    } else {
+        [most; 2]
+    }
 }
 
 /// The create info of an image of `size` pixels, `format` and `usage`.
@@ -264,4 +299,42 @@ pub(crate) fn image_view(
         device.set_name(view, name);
     }
     Ok(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An image rendered into is held to the framebuffer's limits too, each side to its own.
+    #[test]
+    fn images_rendered_into_fit_the_framebuffer_too() {
+        let limits = vk::PhysicalDeviceLimits {
+            max_image_dimension2_d: 16384,
+            max_framebuffer_width: 8192,
+            max_framebuffer_height: 4096,
+            ..vk::PhysicalDeviceLimits::default()
+        };
+        let sampled = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE;
+        assert_eq!(most_size(&limits, sampled), [16384; 2]);
+        for attachment in [
+            vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            vk::ImageUsageFlags::INPUT_ATTACHMENT,
+            vk::ImageUsageFlags::TRANSIENT_ATTACHMENT,
+        ] {
+            let usage = sampled | attachment;
+            assert_eq!(most_size(&limits, usage), [8192, 4096], "{attachment:?}");
+        }
+        let larger = vk::PhysicalDeviceLimits {
+            max_framebuffer_width: 32768,
+            max_framebuffer_height: 32768,
+            ..limits
+        };
+        let color = vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        assert_eq!(
+            most_size(&larger, color),
+            [16384; 2],
+            "the image's own limit holds"
+        );
+    }
 }

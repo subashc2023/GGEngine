@@ -124,7 +124,13 @@ pub struct Toolbar {
     pub plane: Plane,
     /// Whether the view sees through the game's own camera, showing neither the grid nor the gizmo.
     /// While the game plays, this is Play instead of Simulate.
-    pub world_camera: bool,
+    world_camera: bool,
+    /// Whether the view sees through the game's camera only for the editor's camera to adopt its
+    /// viewpoint ([`adopt_world_camera`](Self::adopt_world_camera)).
+    ///
+    /// It holds only while `world_camera` does. Every turn ends it, so a turn away and back
+    /// between two frames ends it too.
+    adopting: bool,
     /// Whether the game's colliders' outlines show, over everything except a nearer opaque mesh,
     /// through either camera.
     pub colliders: bool,
@@ -157,6 +163,7 @@ impl Default for Toolbar {
             grid: true,
             plane: Plane::XY,
             world_camera: false,
+            adopting: false,
             colliders: false,
             view_mode: None,
             images: Vec::new(),
@@ -225,6 +232,35 @@ pub enum Mode {
 }
 
 impl Toolbar {
+    /// Whether the view sees through the game's own camera.
+    pub fn world_camera(&self) -> bool {
+        self.world_camera
+    }
+
+    /// Turns the view to the game's camera (`true`) or the editor's, and ends an adoption.
+    ///
+    /// The switch, the editor's camera, Play and Simulate, a stop and another client turn the view
+    /// this way.
+    pub fn set_world_camera(&mut self, world_camera: bool) {
+        self.world_camera = world_camera;
+        self.adopting = false;
+    }
+
+    /// Turns the view to the game's camera only for the editor's camera to adopt its viewpoint.
+    ///
+    /// This happens at start and after a New or an Open, so the view frames the game's scene. In
+    /// Edit, the first frame drawn through the game's camera turns the view to the editor's camera.
+    pub fn adopt_world_camera(&mut self) {
+        self.world_camera = true;
+        self.adopting = true;
+    }
+
+    /// Whether the view sees through the game's camera only to adopt its viewpoint, as
+    /// [`adopt_world_camera`](Self::adopt_world_camera) turned it, with no turn since.
+    pub fn adopting(&self) -> bool {
+        self.adopting
+    }
+
     /// Reads the toolbar's [`Placement`], kept per user. Warns `editor.toolbar` if it can't. The
     /// toolbar then starts at the view's top left, unfolded.
     pub fn read(&mut self, cx: &Context) {
@@ -426,7 +462,7 @@ impl Toolbar {
                     )
                     .clicked()
                 {
-                    self.world_camera = !self.world_camera;
+                    self.set_world_camera(!self.world_camera);
                 }
                 if icon_button(ui, Icon::Colliders, self.colliders)
                     .on_hover_text(

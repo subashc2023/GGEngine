@@ -76,16 +76,16 @@ impl Game {
     /// - The cap sets the settings' game frame rate limit, as the next update hands it on.
     pub(super) fn take_viewport(&mut self, taken: gg_api::ViewportSettings) {
         let toolbar = &mut self.view.toolbar;
-        let through = toolbar.world_camera;
+        let through = toolbar.world_camera();
         match taken.viewpoint {
             Some(Some(viewpoint)) => {
                 self.view.camera.adopt(&engine_viewpoint(&viewpoint));
-                toolbar.world_camera = false;
+                toolbar.set_world_camera(false);
             }
-            Some(None) => toolbar.world_camera = true,
+            Some(None) => toolbar.set_world_camera(true),
             None => {}
         }
-        if toolbar.world_camera != through {
+        if toolbar.world_camera() != through {
             self.viewport_sync.follow(Part::Grid);
         }
         if let Some(outline) = taken.outline {
@@ -125,8 +125,6 @@ impl Game {
     ///   to the editor's camera once a frame drew through the game's.
     /// - The viewport the frame drew with may have changed since the editor last read it.
     pub(super) fn take_frame(&mut self, cx: &mut Context) {
-        // Another turn of the view ends the adoption.
-        self.adopting &= self.view.toolbar.world_camera;
         let Some(reader) = &mut self.reader else {
             return;
         };
@@ -144,19 +142,18 @@ impl Game {
         let seen = engine_viewpoint(&frame.viewpoint);
         self.seen = seen.projection.projects().then_some(seen);
         self.size = Some(frame.size);
-        if self.view.toolbar.world_camera
+        if self.view.toolbar.world_camera()
             && let Some(seen) = self.seen
         {
             self.view.camera.adopt(&seen);
             let edit = self.mode() == Mode::Edit && self.playing == 0;
-            if self.adopting
+            if self.view.toolbar.adopting()
                 && edit
                 && self
                     .viewport_sync
                     .through_games_camera(frame.viewport_revision)
             {
-                self.view.toolbar.world_camera = false;
-                self.adopting = false;
+                self.view.toolbar.set_world_camera(false);
             }
         }
         self.viewport_sync.drew(frame.viewport_revision);
@@ -250,7 +247,7 @@ impl Game {
             link,
             ..
         } = &self.view;
-        let driving = !toolbar.world_camera;
+        let driving = !toolbar.world_camera();
         let picks = link.picks();
         let outline = (!picks.is_empty()).then(|| gg_api::Outline {
             ids: picks.iter().map(EntityId::to_string).collect(),
@@ -273,7 +270,7 @@ impl Game {
 /// What the wanted parts of the viewport depend on, as `view`'s tools have them.
 pub(super) fn wants<T, F>(view: &ViewTools<T, F>) -> Wants {
     Wants {
-        through: view.toolbar.world_camera,
+        through: view.toolbar.world_camera(),
         viewpoint: view.camera.viewpoint(),
         picks: view.link.picks(),
         grid: view.toolbar.grid,

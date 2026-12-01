@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read as _};
 use std::mem;
-use std::net::{SocketAddr, TcpStream};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use tracing_subscriber::layer::SubscriberExt;
 #[cfg(feature = "dev")]
 use gg_core::math::DVec3;
 
-use super::handshake::{Answer, executable, preferred, resolve};
+use super::handshake::{Answer, executable};
 use super::link::{DIRECT, KEEP, Trip, read_line};
 use super::lockstep::LOCKSTEP;
 #[cfg(feature = "dev")]
@@ -2142,19 +2142,40 @@ fn a_run_starts_a_session_of_its_own_only_where_it_can() {
     });
 }
 
-/// A name's first IPv4 address is taken wherever its resolver lists it, else its first address.
+/// A host on IPv4 and a joiner on IPv6 play through one relay at `[::]`.
+///
+/// Their packets cross between the families through the relay, because none goes direct. Skipped
+/// where the loopback has no IPv6.
 #[test]
-fn a_name_s_ipv4_address_is_taken_first() {
-    let at = |text: &str| text.parse::<SocketAddr>().expect("an address");
-    let (v6, v4) = (at("[2001:db8::7]:7800"), at("203.0.113.7:7800"));
-    let other = at("[2001:db8::8]:7800");
-    assert_eq!(preferred(&[v6, v4, at("198.51.100.1:7800")]), Some(v4));
-    assert_eq!(preferred(&[v6, other]), Some(v6));
-    assert_eq!(preferred(&[]), None);
-    assert_eq!(
-        resolve("127.0.0.1:7800").expect("resolved"),
-        at("127.0.0.1:7800")
-    );
+fn peers_of_both_families_play_through_a_relay_at_both() {
+    let _real_time = crate::testing::real_time();
+    if std::net::UdpSocket::bind("[::1]:0").is_err() {
+        return;
+    }
+    let _unpunched = Unpunched::new();
+    let relay = gg_relay::serve("[::]:0", gg_relay::Limits::default()).expect("a relay");
+    let port = relay.address().port();
+    let listen = Listen {
+        address: None,
+        relay: Some(format!("127.0.0.1:{port}")),
+    };
+    let mut host = Peer::new(&Net::Host(listen), Context::seeded(1), Game::default());
+    let endpoint = Endpoint::Relay(format!("[::1]:{port}"));
+    let mut joiner = Peer::new(&Net::Join(endpoint), Context::seeded(2), Game::default());
+    join(&mut host, &mut joiner);
+    play(&mut host, &mut joiner, 50);
+    let at = sent(&mut host, &mut joiner) + 1;
+    settle(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let [ours, theirs] = host.score();
+    assert!(ours > 0 && theirs > 0, "{ours} {theirs}");
+    let families = [&mut host, &mut joiner].map(|peer| {
+        let link = peer.net().link.as_ref().expect("a link");
+        link.relayed.expect("relayed").relay.is_ipv6()
+    });
+    assert_eq!(families, [false, true]);
+    assert!(relay.forwarded() > 0);
+    relay.stop();
 }
 
 /// A session whose relay is replaced at its address goes on through the new relay.

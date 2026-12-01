@@ -419,6 +419,8 @@ pub struct Context {
     ///
     /// Together they tell whether the next frame is cut to.
     seer: Option<(Seer, bool)>,
+    /// See [`cut_camera`](Self::cut_camera). Taken by the next frame handed off.
+    camera_cut: bool,
     /// The tie among the world's cameras last warned of, while they've tied since.
     tie: Option<Tie>,
     /// The view's projection in the last frame of its source whose projection could project.

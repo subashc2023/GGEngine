@@ -3,6 +3,7 @@
 //! Through the link, another layer picks and edits like the panels do.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::fields::AXES;
@@ -61,6 +62,9 @@ pub(super) struct Linked {
     /// Why the Inspector shows no game as it leaves one, if the caller said
     /// ([`InspectorLink::unreachable`]).
     pub(super) why: Option<String>,
+    /// The assets' paths by ID given since a remote Inspector's last pass
+    /// ([`InspectorLink::name_assets`]).
+    pub(super) assets: Option<HashMap<String, String>>,
     /// The entity the panels asked to frame since a layer last took it.
     pub(super) frame: Option<EntityId>,
     /// Whether a layer has taken the panels' frames. If so, the panels offer to frame.
@@ -219,6 +223,17 @@ impl InspectorLink {
     pub fn unreachable(&self, why: &str) {
         let mut linked = self.0.borrow_mut();
         (linked.reach, linked.why) = (Some(None), Some(why.to_owned()));
+    }
+
+    /// Has a remote Inspector show assets by their paths, which `paths` gives by ID, from its next
+    /// pass.
+    ///
+    /// An ID and a path are as the tool API's `assets` lists them. The panels show an asset that a
+    /// value holds by ID as its path, and any other as the value holds it. The paths replace those
+    /// given before, until the Inspector reaches another game. Another Inspector ignores this call,
+    /// because it names assets by its own world.
+    pub fn name_assets(&self, paths: HashMap<String, String>) {
+        self.0.borrow_mut().assets = Some(paths);
     }
 
     /// Ends the link's gesture, like the end of a drag. The next set begins another edit.

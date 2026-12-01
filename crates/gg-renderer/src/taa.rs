@@ -247,6 +247,13 @@ impl TaaPass {
         }
     }
 
+    /// Forgets the frame before, so the next resolving frame shows only what it draws.
+    ///
+    /// A cut calls it, because the history holds what the view saw before it.
+    pub(crate) fn forget(&mut self) {
+        self.last = None;
+    }
+
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
         Ok(Self {
             resolve: ComputePipeline::new(device, "taa resolve", SPIRV, c"resolve_main")?,

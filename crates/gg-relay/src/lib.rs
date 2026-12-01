@@ -43,7 +43,7 @@ mod relay;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -86,7 +86,9 @@ const IDLE: Duration = Duration::from_secs(30);
 const MAX_DATAGRAM: usize = 1500;
 
 /// A relay's defaults: where it listens, and the most connections, in all and from one address.
-const LISTEN: &str = "0.0.0.0:7800";
+///
+/// `[::]` listens on IPv4 too ([`serve`]).
+const LISTEN: &str = "[::]:7800";
 const MOST: usize = 4096;
 const PER_ADDRESS: usize = 16;
 
@@ -260,6 +262,8 @@ fn read_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
 /// A host's or server's hold on its room at a relay.
 pub struct Hosting {
     stream: TcpStream,
+    /// The relay's address that took the connection.
+    relay: SocketAddr,
     /// A line partly read, because a read's timeout may cut a line off.
     partial: Vec<u8>,
     /// When something last came from the relay, and when this end last said `k`.
@@ -270,16 +274,20 @@ pub struct Hosting {
 impl Hosting {
     /// Registers `room` at the relay at `relay`.
     ///
+    /// It connects to `relay`'s first address, IPv4's first, that takes the connection within 5 s.
+    ///
     /// Fails with `ConnectionRefused`, saying why, if the relay refuses, such as for a room that's
-    /// held. Also fails if connecting, writing or reading the answer within 5 s fails.
-    pub fn start(relay: SocketAddr, room: Room) -> io::Result<Self> {
-        let mut stream = open(relay)?;
+    /// held. Also fails if `relay` names no address, if no address takes the connection within 5 s,
+    /// or if writing or reading the answer within 5 s fails.
+    pub fn start(relay: impl ToSocketAddrs, room: Room) -> io::Result<Self> {
+        let (mut stream, relay) = open(relay)?;
         write_line(&mut stream, &format!("{VERSION} host {room}"))?;
         match answer(&mut stream, ANSWER)?.as_str() {
             "hosting" => {
                 let now = Instant::now();
                 Ok(Self {
                     stream,
+                    relay,
                     partial: Vec::new(),
                     heard: now,
                     said: now,
@@ -287,6 +295,11 @@ impl Hosting {
             }
             line => Err(refused(line)),
         }
+    }
+
+    /// The relay's address that took the room, where [`take`] takes its joiners.
+    pub fn relay(&self) -> SocketAddr {
+        self.relay
     }
 
     /// Waits up to a second for the next joiner or client, and returns its ticket for [`take`].
@@ -334,23 +347,25 @@ pub enum Joined {
 pub struct Paired {
     pub stream: TcpStream,
     pub token: Token,
+    /// The relay's address that took the connection, where [`bind`]s go.
+    pub relay: SocketAddr,
 }
 
 /// Comes for `room` at the relay at `relay`, as a joiner or a client.
 ///
-/// It waits the relay's 5 s for the host to take it.
+/// It connects as [`Hosting::start`] does, and waits the relay's 5 s for the host to take it.
 ///
 /// Fails with `ConnectionRefused`, saying why, if the relay refuses, such as when the host doesn't
-/// take it or the relay is full. Also fails if connecting, writing or reading the answer within
-/// 10 s fails.
-pub fn join(relay: SocketAddr, room: Room) -> io::Result<Joined> {
-    let mut stream = open(relay)?;
+/// take it or the relay is full. Also fails if `relay` names no address, if no address takes the
+/// connection within 5 s, or if writing or reading the answer within 10 s fails.
+pub fn join(relay: impl ToSocketAddrs, room: Room) -> io::Result<Joined> {
+    let (mut stream, relay) = open(relay)?;
     write_line(&mut stream, &format!("{VERSION} join {room}"))?;
     let line = answer(&mut stream, TAKE + ANSWER)?;
     if line == "none" {
         return Ok(Joined::Unhosted);
     }
-    paired(stream, &line).map(Joined::Paired)
+    paired(stream, relay, &line).map(Joined::Paired)
 }
 
 /// Takes the joiner or client that `ticket` names, on a new connection to the relay at `relay`.
@@ -360,21 +375,26 @@ pub fn join(relay: SocketAddr, room: Room) -> io::Result<Joined> {
 /// Fails with `ConnectionRefused`, saying why, if the relay refuses, such as once the joiner has
 /// gone. Also fails if connecting, writing or reading the answer within 5 s fails.
 pub fn take(relay: SocketAddr, ticket: &Ticket) -> io::Result<Paired> {
-    let mut stream = open(relay)?;
+    let (mut stream, relay) = open(relay)?;
     write_line(&mut stream, &format!("{VERSION} take {ticket}"))?;
     let line = answer(&mut stream, ANSWER)?;
-    paired(stream, &line)
+    paired(stream, relay, &line)
 }
 
-/// Makes the end of a pair from the answer `line` on `stream`, and clears the stream's timeouts.
-fn paired(stream: TcpStream, line: &str) -> io::Result<Paired> {
+/// Makes the end of a pair at `relay` from the answer `line` on `stream`, and clears the stream's
+/// timeouts.
+fn paired(stream: TcpStream, relay: SocketAddr, line: &str) -> io::Result<Paired> {
     let Some(token) = line.strip_prefix("paired ") else {
         return Err(refused(line));
     };
     let token = Token::parse(token).ok_or_else(|| unknown(line))?;
     stream.set_read_timeout(None)?;
     stream.set_write_timeout(None)?;
-    Ok(Paired { stream, token })
+    Ok(Paired {
+        stream,
+        token,
+        relay,
+    })
 }
 
 /// Writes into `datagram` a bind of its sender to the end of a pair that `token` names.
@@ -398,12 +418,40 @@ pub fn bound(datagram: &[u8]) -> Option<SocketAddr> {
         .ok()
 }
 
-/// Connects to the relay at `relay`, within [`ANSWER`].
-fn open(relay: SocketAddr) -> io::Result<TcpStream> {
-    let stream = TcpStream::connect_timeout(&relay, ANSWER)?;
-    stream.set_nodelay(true)?;
-    stream.set_write_timeout(Some(ANSWER))?;
-    Ok(stream)
+/// Connects to the relay at the first of `relay`'s addresses, in [`preferred`] order, that takes
+/// the connection within [`ANSWER`]. Returns the stream and that address.
+///
+/// Fails if `relay` names no address, or with each address's error if none takes it.
+fn open(relay: impl ToSocketAddrs) -> io::Result<(TcpStream, SocketAddr)> {
+    let addresses = preferred(relay.to_socket_addrs()?.collect());
+    let mut failed: Option<(ErrorKind, String)> = None;
+    for at in addresses {
+        match TcpStream::connect_timeout(&at, ANSWER) {
+            Ok(stream) => {
+                stream.set_nodelay(true)?;
+                stream.set_write_timeout(Some(ANSWER))?;
+                return Ok((stream, at));
+            }
+            Err(error) => {
+                let why = format!("{at}: {error}");
+                failed = Some(match failed {
+                    None => (error.kind(), why),
+                    Some((_, before)) => (error.kind(), format!("{before}; {why}")),
+                });
+            }
+        }
+    }
+    let (kind, why) = failed.unwrap_or((ErrorKind::NotFound, "it names no address".to_owned()));
+    Err(io::Error::new(kind, why))
+}
+
+/// `addresses` with IPv4's first, each family in the resolver's order.
+///
+/// A relay of an older engine listens on IPv4 only. A broken IPv6 route costs [`ANSWER`] a try,
+/// while a network without IPv4 fails IPv4 at once.
+fn preferred(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    addresses.sort_by_key(SocketAddr::is_ipv6);
+    addresses
 }
 
 /// Writes `line` and its line break to `stream`, in one write.
@@ -504,7 +552,8 @@ client that comes for its room, by its code, and copies what each pair sends the
 under keys the relay doesn't hold: over TCP, and over UDP on the same port.
 
 Options:
-  --listen <ADDRESS>   Listen at ADDRESS, TCP and UDP, rather than {LISTEN}
+  --listen <ADDRESS>   Listen at ADDRESS, TCP and UDP, rather than {LISTEN}; at `[::]`, on IPv4
+                       too
   --most <N>           Hold at most N connections at once, rather than {MOST}, refusing those past
                        it: a host holds one, and each joiner or client one, and one more of its
                        host's while it's paired

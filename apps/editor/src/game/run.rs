@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::hub::{self};
 use crate::viewport::Part;
 
-use super::{Action, CLIENT, Closing, Game, Level};
+use super::{Action, CLIENT, Closing, Game, Level, Listing};
 
 /// How long the connection to the game waits to connect.
 ///
@@ -237,6 +237,7 @@ impl Game {
         self.playing = 0;
         self.statusing = false;
         self.polled = None;
+        self.listing = Listing::default();
     }
 
     /// Connects to the game that `gg run`'s event `serving` says serves, replacing the game before.
@@ -315,6 +316,7 @@ impl Game {
                         self.log(Level::Error, message);
                     }
                 },
+                ("assets", Ok(listed)) => self.take_assets(listed),
                 ("images", Ok(listed)) => match serde_json::from_value::<ImageList>(listed) {
                     Ok(listed) => {
                         self.view.toolbar.images = listed.images;
@@ -346,6 +348,9 @@ impl Game {
                     }
                     if method == "viewport" {
                         self.viewport_sync.failed();
+                    }
+                    if method == "assets" {
+                        self.assets_refused();
                     }
                     // An older game doesn't know `images` and refuses it.
                     if method == "images" {
@@ -407,8 +412,8 @@ impl Game {
         if status.stopped && !self.stopped && self.playing == 0 {
             self.drop_unsent();
             let toolbar = &mut self.view.toolbar;
-            if toolbar.world_camera {
-                toolbar.world_camera = false;
+            if toolbar.world_camera() {
+                toolbar.set_world_camera(false);
                 // `changes`, which runs before the answers are taken, doesn't see this turn.
                 self.viewport_sync.change(Part::Viewpoint);
                 self.viewport_sync.follow(Part::Grid);

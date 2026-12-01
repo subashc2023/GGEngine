@@ -334,6 +334,11 @@ impl Renderer {
             self.reflected.moved(moved);
             self.motion_blur.moved(moved);
         }
+        // TAA's history is of the view before the cut. It's forgotten even if this frame doesn't
+        // render, so the next frame doesn't resolve against it either.
+        if data.cut && !data.from_viewport {
+            self.taa.forget();
+        }
         let data = RenderData {
             viewpoint: data.viewpoint.relative_to(data.origin),
             fog: (data.fog).map(|fog| Fog {
@@ -517,6 +522,13 @@ impl Renderer {
         } else {
             // The pool goes undeclared, so the graph lets go of it.
             self.particles.forget();
+        }
+        // The UI's pipelines wait for a UI to draw, because a build without UI is handed none.
+        self.ui.prepare(self.output.format(), ui.primitives)?;
+        for (key, swapchain) in self.window_keys.iter().zip(&self.windows) {
+            if let Some((_, window)) = windows.iter().find(|(drawn, _)| drawn == key) {
+                self.ui.prepare(swapchain.format(), window.primitives)?;
+            }
         }
         // The frame's passes. The view's images are its own, at its size, so it never shows
         // stretched. A resizing drag remakes them every frame. Growing them in steps and rendering

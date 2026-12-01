@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 gg-api.workspace = true
+# Its SHA-256, a crate of its own so that development builds optimize it.
+gg-sha256.workspace = true
 # The peers' session code, from the OS's secure randomness.
 getrandom.workspace = true
 object.workspace = true

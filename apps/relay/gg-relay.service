@@ -22,7 +22,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/gg-relay --listen 0.0.0.0:7800 --logs /var/log/gg-relay
+ExecStart=/usr/local/bin/gg-relay --listen [::]:7800 --logs /var/log/gg-relay
 Restart=always
 RestartSec=2
 

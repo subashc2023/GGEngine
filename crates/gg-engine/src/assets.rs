@@ -828,7 +828,8 @@ pub(crate) fn scan(
 /// The problems:
 ///
 /// - `asset.no_id`: no ID file, where the run writes none.
-/// - `asset.bad_meta`: an ID file that doesn't read. Its asset goes without an ID.
+/// - `asset.bad_meta`: an ID file that doesn't read. Its asset goes without an ID. One that reads
+///   as part written is read again first ([`rewritten`]).
 /// - `asset.meta_case`: a misnamed ID file, left so.
 /// - `asset.duplicate_id`.
 /// - `asset.orphaned`: an ID file without its asset.
@@ -890,7 +891,23 @@ pub(crate) fn scanned<'f>(
         .map(|(&path, &(_, id))| (path, Ok(Meta { id })))
         .chain(respelled)
         .collect();
-    let meta_of = |scanned: &'f Scanned| moved.get(scanned.path.as_str()).or(scanned.meta.as_ref());
+    // Each ID file another run was writing as the scan read it, as read again.
+    let bad = |scanned: &&Scanned| {
+        let failure = scanned.meta.as_ref().and_then(|meta| meta.as_ref().err());
+        failure.is_some_and(|failure| failure.code == "asset.bad_meta")
+    };
+    let reread: HashMap<&str, Result<Meta, Failure>> = (found.assets.iter().filter(bad))
+        .filter_map(|scanned| {
+            let meta = rewritten(&Meta::path(&scanned.file), pause)?;
+            Some((scanned.path.as_str(), meta))
+        })
+        .collect();
+    let meta_of = |scanned: &'f Scanned| {
+        let path = scanned.path.as_str();
+        (moved.get(path))
+            .or(reread.get(path))
+            .or(scanned.meta.as_ref())
+    };
     // Each ID an ID file holds, by the path of the first that holds it.
     let ids = (found.assets.iter()).filter_map(|scanned| match meta_of(scanned) {
         Some(Ok(meta)) => Some((format!("{}.{}", scanned.path, Meta::EXTENSION), meta.id)),
@@ -1034,8 +1051,10 @@ fn identify(
                     );
                     Ok(Meta { id })
                 }
-                // Another run wrote it first.
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Meta::read(&file),
+                // Another run wrote it first, or is writing it.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    rewritten(&file, pause).unwrap_or_else(|| Meta::read(&file))
+                }
                 Err(error) => {
                     let code = "asset.unwritten";
                     let kept = match had {
@@ -1155,6 +1174,64 @@ fn identify(
             }
         }
     }
+}
+
+/// How many times an ID file read as part written is read again, at most.
+///
+/// Where hard links fail, as on FAT and exFAT, another run writes an ID file in place
+/// ([`dirs::create`]). Its text is under 40 bytes, written at once, so it shows whole within
+/// moments. One that stays part written costs a scan `REREADS` × [`PAUSE`], 20 ms.
+#[cfg(feature = "dev")]
+const REREADS: u32 = 5;
+
+/// The wait before each read again.
+#[cfg(feature = "dev")]
+const PAUSE: Duration = Duration::from_millis(4);
+
+#[cfg(feature = "dev")]
+fn pause() {
+    std::thread::sleep(PAUSE);
+}
+
+/// What the ID file at `file` holds once whole, if it may have been read part written.
+///
+/// It reads the file again while its text is part written ([`part_written`]), calling `wait`
+/// before each read again, up to [`REREADS`] times. Returns:
+///
+/// - what the first text not part written holds, or why it doesn't read;
+/// - `None` if the file can't be read as text, or stays part written. The first read's failure
+///   then stands.
+#[cfg(feature = "dev")]
+fn rewritten(file: &Path, mut wait: impl FnMut()) -> Option<Result<Meta, Failure>> {
+    for read in 0..=REREADS {
+        if read > 0 {
+            wait();
+        }
+        let text = fs::read_to_string(file).ok()?;
+        if !part_written(&text) {
+            return Some(Meta::parse(&text));
+        }
+    }
+    None
+}
+
+/// Whether `text` begins an ID file as a run writes one ([`Meta::text`]), and stops short.
+///
+/// An empty file counts, because a run creates the file before writing it.
+#[cfg(feature = "dev")]
+fn part_written(text: &str) -> bool {
+    // Every ID's text has one length and shape. Its digits match any hex digit.
+    const ID: &str = "5f3c9a1e07b2d846";
+    let whole = Meta {
+        id: ID.parse().expect("an ID"),
+    }
+    .text();
+    let digits = whole.find(ID).expect("the text holds its ID");
+    let digits = digits..digits + ID.len();
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    text.len() < whole.len()
+        && (text.bytes().zip(whole.bytes()).enumerate())
+            .all(|(at, (b, w))| if digits.contains(&at) { hex(b) } else { b == w })
 }
 
 /// The assets `found` that take an ID file a rename left behind.

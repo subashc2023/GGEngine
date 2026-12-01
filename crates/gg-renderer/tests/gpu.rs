@@ -180,6 +180,7 @@ fn main() -> ExitCode {
         antialiasing_leaves_no_trail,
         antialiasing_steadies_what_is_thinner_than_a_pixel,
         antialiasing_settles_without_a_jump_once_the_view_stops,
+        antialiasing_forgets_its_history_at_a_cut,
         antialiasing_keeps_still_dark_colors_as_drawn,
         antialiasing_leaves_no_trail_behind_dark_specks,
         antialiasing_steadies_what_is_thinner_than_a_pixel_as_the_view_moves,
@@ -529,12 +530,17 @@ fn model_square(meshes: &mut Meshes) -> Mesh<PackedVertex> {
 }
 
 /// A window of egui widgets against its reference.
+///
+/// The UI's pipeline is made by the first frame with a UI, so frames without one make none.
 fn ui_matches_its_reference() {
     const WIDTH: u32 = 320;
     const HEIGHT: u32 = 200;
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
     let draws = Draws::default();
+    let data = stores.data(filling([WIDTH, HEIGHT]), Viewpoint::default(), &draws);
+    render_without_ui(&mut renderer, data);
+    assert_eq!(renderer.ui_pipelines(), 0, "a frame without UI made one");
 
     let egui = egui::Context::default();
     // No animation, so the first frames show the window as it stays.
@@ -571,6 +577,7 @@ fn ui_matches_its_reference() {
             "an offscreen image can always be rendered into"
         );
     }
+    assert_eq!(renderer.ui_pipelines(), 1, "the UI's frames made one");
     check(renderer, "ui", WIDTH, HEIGHT);
 }
 
@@ -14461,6 +14468,85 @@ fn antialiasing_steadies_what_is_thinner_than_a_pixel() {
         worst <= 2,
         "a pixel at {at:?} moves {worst} levels over {FRAMES} still frames, and {moving} channels \
          more than 2"
+    );
+}
+
+/// A cut's first frame under TAA resolves without the history of the view before it.
+///
+/// Eight frames see a sphere and a turned square from the left, then one from the right. Cut to,
+/// the last frame matches one after a frame that didn't resolve, which takes no history, at the
+/// same offset. Not cut to, it blends in the view from the left. Seen from a tool's viewport,
+/// which cuts with every move, it keeps the history.
+fn antialiasing_forgets_its_history_at_a_cut() {
+    const SIZE: u32 = 64;
+    const BEFORE: usize = 8;
+    let (left, right) = (Vec3::new(-1.5, 0.3, 0.0), Vec3::new(1.5, -0.3, 0.0));
+    // The last frame, cut to or not, after a frame without antialiasing or not, from the viewport
+    // or not.
+    let seen = |cut: bool, skipped: bool, from_viewport: bool| {
+        let mut renderer = renderer(SIZE, SIZE);
+        let mut stores = Stores::default();
+        let flat = (stores.shaders)
+            .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
+            .expect("a shader");
+        let square = square(&mut stores.meshes);
+        let sphere = sphere(&mut stores.meshes, 0.6, 24, 48);
+        let material = stores.materials.add(&Material {
+            base_color: Vec4::new(0.9, 0.45, 0.2, 1.0),
+            workflow: metallic(0.0, 0.5),
+            ..Material::default()
+        });
+        let ball =
+            MeshDraw::with_material(sphere, material, &stores.materials, &mut stores.shaders);
+        let mut draws = Draws::default();
+        let turned = Mat4::from_scale_rotation_translation(
+            Vec3::splat(1.3),
+            Quat::from_rotation_z(0.35),
+            Vec3::new(-0.5, 0.35, 0.0),
+        );
+        draws.push(square, flat, turned, Vec4::new(0.85, 0.85, 0.95, 1.0));
+        draws.push_draw(Mat4::from_translation(Vec3::new(0.45, -0.3, 0.6)), &ball, 0);
+        stores.lights = vec![front_light()];
+        let viewport = filling([SIZE, SIZE]);
+        settle(
+            &mut renderer,
+            &mut stores,
+            viewport,
+            seeing_from(left),
+            &draws,
+        );
+        let mut frame = |renderer: &mut Renderer, from, antialiasing, cut| {
+            let data = RenderData {
+                antialiasing,
+                cut,
+                from_viewport,
+                ..stores.data(viewport, seeing_from(from), &draws)
+            };
+            render_without_ui(renderer, data);
+        };
+        for _ in 0..BEFORE {
+            frame(&mut renderer, left, Antialiasing::Taa, false);
+        }
+        if skipped {
+            frame(&mut renderer, left, Antialiasing::None, false);
+        }
+        frame(&mut renderer, right, Antialiasing::Taa, cut);
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        pixels
+    };
+    let without_history = seen(false, true, false);
+    assert!(
+        seen(true, false, false) == without_history,
+        "the cut's frame resolves against a history"
+    );
+    assert!(
+        seen(false, false, false) != without_history,
+        "the frame without a cut takes no history, so the test tests nothing"
+    );
+    assert!(
+        seen(true, false, true) == seen(false, false, true),
+        "the viewport's cut forgets the history"
     );
 }
 

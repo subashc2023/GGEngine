@@ -143,7 +143,7 @@ impl<T, F> ViewTools<T, F> {
         let handled = self.camera.event(event, reading.screen, self.toolbar.tool);
         // What the editor's camera takes moves it from where it was, so the view goes back to it.
         if handled.is_break() {
-            self.toolbar.world_camera = false;
+            self.toolbar.set_world_camera(false);
         }
         handled
     }
@@ -166,7 +166,7 @@ impl<T, F> ViewTools<T, F> {
         else {
             return;
         };
-        let busy = self.toolbar.world_camera || self.camera.flies() || self.handles.dragging();
+        let busy = self.toolbar.world_camera() || self.camera.flies() || self.handles.dragging();
         if command || busy {
             return;
         }
@@ -211,7 +211,7 @@ impl<T, F> ViewTools<T, F> {
             Some((center, _)) => self.camera.frame(center),
             None => self.camera.frame(origin),
         }
-        self.toolbar.world_camera = false;
+        self.toolbar.set_world_camera(false);
     }
 
     /// Ends a drag of the handles and seals its edit.
@@ -220,7 +220,7 @@ impl<T, F> ViewTools<T, F> {
     /// redoes, or the view goes to the game's camera.
     pub fn hold(&mut self, picked: Option<&Picked>) {
         let ended = self.handles.hold(picked);
-        let left = self.toolbar.world_camera && self.handles.end();
+        let left = self.toolbar.world_camera() && self.handles.end();
         if ended || left {
             self.link.seal();
         }
@@ -274,7 +274,7 @@ impl<T, F> ViewTools<T, F> {
         ui.over_view("toolbar", Align2::LEFT_TOP, offset, |ui| {
             toolbar.show(ui, camera);
         });
-        if !toolbar.world_camera {
+        if !toolbar.world_camera() {
             let seen = camera.viewpoint();
             let square = view.is_some_and(|view| grid::square(&seen, view));
             let aligned = square
@@ -606,10 +606,10 @@ mod tests {
         let mut dragging = dragging();
         let _ = dragging.take(&f(false), &reading(ON_X), Some(placed), &[]);
         assert!(!dragging.camera.eases(), "dragging");
-        tools.toolbar.world_camera = true;
+        tools.toolbar.set_world_camera(true);
         let handled = tools.take(&f(false), &reading([0.0, 0.0]), Some(placed), &[]);
         assert_eq!(handled, ControlFlow::Break(()));
-        assert!(!tools.toolbar.world_camera, "the editor's camera");
+        assert!(!tools.toolbar.world_camera(), "the editor's camera");
         tools.camera.update(Duration::from_secs(1));
         let framed = tools.camera.viewpoint();
         assert_eq!(framed.rotation, seen.rotation);
@@ -679,9 +679,9 @@ mod tests {
         let placed = at_the_origin().expect("picked");
         let center = DVec3::new(7.0, 8.0, 9.0);
         let mut tools = fresh();
-        tools.toolbar.world_camera = true;
+        tools.toolbar.set_world_camera(true);
         tools.frame_bounds(&placed, Some((center, 2.0)));
-        assert!(!tools.toolbar.world_camera, "the editor's camera");
+        assert!(!tools.toolbar.world_camera(), "the editor's camera");
         tools.camera.update(Duration::from_secs(1));
         let framed = tools.camera.viewpoint();
         let ahead = (framed.rotation * Vec3::NEG_Z).as_dvec3();
@@ -723,14 +723,14 @@ mod tests {
         tools.choose_tool(&key(Key::KeyW, true), false);
         tools.choose_tool(&key(Key::KeyW, false), true);
         assert_eq!(tools.toolbar.tool, Tool::Select, "repeating, or with Ctrl");
-        tools.toolbar.world_camera = true;
+        tools.toolbar.set_world_camera(true);
         tools.choose_tool(&key(Key::KeyW, false), false);
         assert_eq!(
             tools.toolbar.tool,
             Tool::Select,
             "through the game's camera"
         );
-        tools.toolbar.world_camera = false;
+        tools.toolbar.set_world_camera(false);
         let right = |pressed| Event::MouseButton {
             button: MouseButton::Right,
             pressed,
@@ -766,14 +766,14 @@ mod tests {
         assert_eq!(tools.toolbar.space, Space::World, "repeating, or with Ctrl");
         tools.choose_tool(&key(false), false);
         assert_eq!(tools.toolbar.space, Space::Local, "and back");
-        tools.toolbar.world_camera = true;
+        tools.toolbar.set_world_camera(true);
         tools.choose_tool(&key(false), false);
         assert_eq!(
             tools.toolbar.space,
             Space::Local,
             "through the game's camera"
         );
-        tools.toolbar.world_camera = false;
+        tools.toolbar.set_world_camera(false);
         let right = |pressed| Event::MouseButton {
             button: MouseButton::Right,
             pressed,
@@ -853,11 +853,11 @@ mod tests {
             assert_eq!(tools.picking, Some((off, false)), "{tool:?}");
         }
         let mut tools = fresh();
-        tools.toolbar.world_camera = true;
+        tools.toolbar.set_world_camera(true);
         let pressed = press_at(&mut tools, at_the_origin(), ON_X, MouseButton::Left, true);
         assert_eq!(pressed, ControlFlow::Continue(()));
         assert_eq!(tools.picking, Some((ON_X, false)));
-        assert!(tools.toolbar.world_camera);
+        assert!(tools.toolbar.world_camera());
         for tool in [Tool::Pan, Tool::Orbit] {
             let mut tools = fresh();
             tools.toolbar.tool = tool;

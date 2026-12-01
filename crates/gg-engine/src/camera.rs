@@ -31,6 +31,9 @@ use crate::{
 /// sees from where the entity draws, between ticks too. Ancestors carry and turn it; their scales
 /// don't count. Only drawing uses that position: no hash, scene or recording holds it, only the
 /// component.
+///
+/// A camera teleported is drawn as a fast move, so TAA blurs the old view into the first frames.
+/// Call [`Context::cut_camera`] with the teleport to show the new view sharp at once.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Camera {
     /// How it projects what's in front of it onto the view, fitted to the view's aspect ratio.

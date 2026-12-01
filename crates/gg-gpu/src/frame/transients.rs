@@ -218,8 +218,8 @@ impl Transients {
         // Sizes are checked before anything retires, so a refused graph leaves the images made
         // before.
         for decl in &graph.images {
-            if let &ImageDecl::Transient { name, size, .. } = decl {
-                check_size(&self.device, size, name)?;
+            if let &ImageDecl::Transient { name, kind, size } = decl {
+                check_size(&self.device, size, kind.usage(), name)?;
             }
         }
         self.retire();

@@ -431,11 +431,12 @@ fn a_game_ui_takes_the_mouse_over_what_it_draws_from_the_layers_below() {
 
 /// The view is cut to its viewpoint when the viewpoint comes from elsewhere than the last frame's.
 ///
-/// Motion blur treats a cut as standing still. The view cuts:
+/// Motion blur treats a cut as standing still, and TAA forgets its history. The view cuts:
 ///
 /// - on the first frame;
 /// - on a primary camera switch or projection kind change, not a move;
-/// - when a layer starts or stops a viewpoint, not when it moves one.
+/// - when a layer starts or stops a viewpoint, not when it moves one;
+/// - in the frame after the game cuts its camera, and only that frame.
 #[test]
 fn the_view_cuts_as_its_viewpoint_comes_from_elsewhere() {
     let mut cx = Context::seeded(1);
@@ -484,14 +485,17 @@ fn the_view_cuts_as_its_viewpoint_comes_from_elsewhere() {
         cut(&mut cx),
         "the layer leaving it to the camera doesn't cut"
     );
+    cx.cut_camera();
+    assert!(cut(&mut cx), "the game cutting its camera doesn't cut");
+    assert!(!cut(&mut cx), "the frame after the game's cut cuts");
 }
 
 /// The view is cut to the tool API's viewport when the viewport is set, its viewpoints change, or
 /// it's cleared.
 ///
 /// The view also cuts to and from a bare frame among the viewport's. A bare frame sees through the
-/// game's camera, like a viewport without a viewpoint. Each frame says whether the viewport shows,
-/// for the exposure.
+/// game's camera, like a viewport without a viewpoint. The game cutting its camera doesn't cut the
+/// viewport. Each frame says whether the viewport shows, for the exposure.
 #[cfg(feature = "dev")]
 #[test]
 fn the_view_cuts_to_and_from_the_tools_viewport() {
@@ -516,6 +520,12 @@ fn the_view_cuts_to_and_from_the_tools_viewport() {
     cx.dev.viewport.viewpoint = Some(set);
     assert_eq!(seen(&mut cx), (true, true), "the viewport set");
     assert_eq!(seen(&mut cx), (false, true), "the viewport held");
+    cx.cut_camera();
+    assert_eq!(
+        seen(&mut cx),
+        (false, true),
+        "the game's camera cut under the viewport"
+    );
     cx.dev.viewport.viewpoint = Some(Viewpoint {
         position: DVec3::ZERO,
         ..set

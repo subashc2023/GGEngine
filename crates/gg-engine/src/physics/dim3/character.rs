@@ -775,6 +775,46 @@ pub(super) mod tests {
         assert_eq!(touching(flier), []);
     }
 
+    /// `touching` right after a teleport shows what a body or a character touches where it is
+    /// now, before the next step. What they touched before reads them no longer.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn touching_follows_teleports_before_the_next_step() {
+        let mut world = World::default();
+        let ground = floor(&mut world);
+        let ledge = wall(
+            &mut world,
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(4.0, 1.0, 4.0),
+            Quat::IDENTITY,
+        );
+        let stander = character(&mut world, Vec3::new(0.0, ON_FLOOR, 0.0));
+        let dropped = crate_at(&mut world, Vec3::new(3.0, 1.0, 0.0), Quat::IDENTITY);
+        step(&mut world, 30);
+        let touching = |world: &World, entity| crate::physics::touching(world, entity);
+        assert_eq!(touching(&world, stander), [(ground, false)]);
+        assert_eq!(touching(&world, dropped), [(ground, false)]);
+        let teleport = |world: &mut World, entity, at: Vec3| {
+            let to = &mut world
+                .get_mut::<Transform>(entity)
+                .expect("alive")
+                .translation;
+            *to = at.as_dvec3();
+        };
+        teleport(&mut world, stander, Vec3::new(9.0, ON_FLOOR, -1.0));
+        teleport(&mut world, dropped, Vec3::new(11.0, 1.0, 1.0));
+        assert_eq!(touching(&world, stander), [(ledge, false)]);
+        assert_eq!(touching(&world, dropped), [(ledge, false)]);
+        assert_eq!(
+            touching(&world, ledge),
+            [(stander, false), (dropped, false)]
+        );
+        assert_eq!(touching(&world, ground), []);
+        step(&mut world, 1);
+        assert_eq!(touching(&world, stander), [(ledge, false)]);
+        assert_eq!(touching(&world, dropped), [(ledge, false)]);
+    }
+
     /// A character walking into a wall at a slant slides along it by the part of its velocity
     /// along the wall, and no farther into it than its capsule allows.
     #[test]

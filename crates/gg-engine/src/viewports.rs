@@ -10,17 +10,18 @@ use std::sync::Arc;
 
 use egui::epaint::ClippedShape;
 use egui::{
-    ClippedPrimitive, ImmediateViewport, OrderedViewportIdMap, Pos2, RawInput, Rect,
+    ClippedPrimitive, ImmediateViewport, OrderedViewportIdMap, Pos2, RawInput, Rect, Vec2,
     ViewportBuilder, ViewportClass, ViewportCommand, ViewportEvent, ViewportId, ViewportIdMap,
-    ViewportIdPair, ViewportIdSet, ViewportInfo, ViewportOutput, pos2,
+    ViewportIdPair, ViewportIdSet, ViewportInfo, ViewportOutput, pos2, vec2,
 };
 use egui_winit::EventResponse;
 use gg_core::{Error, Result};
 use gg_renderer::Renderer;
 use tracing::{debug, warn};
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
+use winit::monitor::MonitorHandle;
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Window, WindowAttributes, WindowId};
 
@@ -340,6 +341,8 @@ fn run(shared: &RefCell<Shared>, egui: &egui::Context, viewport: ImmediateViewpo
 }
 
 impl Child {
+    /// Opens a window as `builder` asks, moved onto a monitor if it would show on none
+    /// ([`onto_monitor`]).
     fn open(
         egui: &egui::Context,
         event_loop: &ActiveEventLoop,
@@ -348,7 +351,19 @@ impl Child {
         ids: ViewportIdPair,
         builder: &ViewportBuilder,
     ) -> Result<Self> {
-        let attributes = egui_winit::create_winit_window_attributes(egui, builder.clone());
+        let mut opening = builder.clone();
+        let moved = moved_onto_monitor(egui, event_loop, main, builder);
+        if let Some(min) = moved {
+            let ppp = egui_winit::pixels_per_point(egui, main);
+            opening.position = Some(min / ppp);
+            debug!(
+                title = title(builder),
+                x = min.x,
+                y = min.y,
+                "Panel window moved onto a monitor, because it would show on none"
+            );
+        }
+        let attributes = egui_winit::create_winit_window_attributes(egui, opening.clone());
         let window = event_loop
             .create_window(owned_by(attributes, main))
             .map_err(|error| {
@@ -362,7 +377,11 @@ impl Child {
                 .with_source(error)
             })?;
         // What egui sets once the window is on a monitor, at its scale.
-        egui_winit::apply_viewport_builder_to_window(egui, &window, builder);
+        egui_winit::apply_viewport_builder_to_window(egui, &window, &opening);
+        // In pixels, because egui places it at its own monitor's scale.
+        if let Some(min) = moved {
+            window.set_outer_position(PhysicalPosition::new(min.x, min.y));
+        }
         os_frame(chrome, &window)?;
         let mut info = ViewportInfo {
             parent: Some(ids.parent),
@@ -381,11 +400,66 @@ impl Child {
             input: WindowInput::new(egui, ids.this, &window),
             window: Arc::new(window),
             info,
+            // egui's ask, not where the window moved. A diff against the ask would move it back.
             builder: builder.clone(),
             presented: false,
             resized: None,
         })
     }
+}
+
+/// How much of a window shows on a monitor for it to count as on one, in physical pixels each way.
+///
+/// That is enough of its bar to drag it by.
+const SHOWN: f32 = 48.0;
+
+/// Where on the desktop the window `builder` asks for opens instead, in physical pixels, if it
+/// would show on no monitor. `None` if it opens where asked.
+fn moved_onto_monitor(
+    egui: &egui::Context,
+    event_loop: &ActiveEventLoop,
+    main: &Window,
+    builder: &ViewportBuilder,
+) -> Option<Pos2> {
+    // The dock places a new window in the main window's points.
+    let ppp = egui_winit::pixels_per_point(egui, main);
+    let size = builder.inner_size.unwrap_or(Vec2::ZERO);
+    let window = Rect::from_min_size(builder.position? * ppp, size * ppp);
+    let on_desktop = |monitor: MonitorHandle| {
+        let (min, size) = (monitor.position(), monitor.size());
+        let min = pos2(min.x as f32, min.y as f32);
+        Rect::from_min_size(min, vec2(size.width as f32, size.height as f32))
+    };
+    let monitors: Vec<Rect> = event_loop.available_monitors().map(on_desktop).collect();
+    let min = onto_monitor(window, &monitors, main.current_monitor().map(on_desktop));
+    (min != window.min).then_some(min)
+}
+
+/// Where window `window` opens: its outer rectangle's top left on the desktop.
+///
+/// All is in physical pixels.
+///
+/// - It stays where it is if [`SHOWN`] of it each way shows on one of `monitors`, or all of it if
+///   smaller. It also stays with no monitors known.
+/// - Otherwise it moves onto `main`, the main window's monitor, else the nearest of `monitors`. It
+///   moves as little as that monitor fits it, else to the monitor's top left.
+fn onto_monitor(window: Rect, monitors: &[Rect], main: Option<Rect>) -> Pos2 {
+    let shows = |monitor: &Rect| {
+        // Negative where they don't meet.
+        let shown = window.intersect(*monitor).size();
+        shown.x >= SHOWN.min(window.width()) && shown.y >= SHOWN.min(window.height())
+    };
+    if monitors.is_empty() || monitors.iter().any(shows) {
+        return window.min;
+    }
+    let center = window.center();
+    let nearest = (monitors.iter().copied())
+        .min_by(|a, b| (a.distance_sq_to_pos(center)).total_cmp(&b.distance_sq_to_pos(center)));
+    let Some(monitor) = main.or(nearest) else {
+        return window.min;
+    };
+    let max = (monitor.max - window.size()).max(monitor.min);
+    window.min.clamp(monitor.min, max)
 }
 
 /// Applies egui's changes to `window`.
@@ -545,5 +619,66 @@ fn pointer_button(button: MouseButton) -> Option<egui::PointerButton> {
         MouseButton::Back => Some(egui::PointerButton::Extra1),
         MouseButton::Forward => Some(egui::PointerButton::Extra2),
         MouseButton::Other(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect::from_min_size(pos2(x, y), vec2(width, height))
+    }
+
+    /// Two monitors side by side, the left one the main window's.
+    const LEFT: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1080.0));
+    const RIGHT: Rect = Rect::from_min_max(pos2(1920.0, 0.0), pos2(4480.0, 1440.0));
+
+    #[test]
+    fn a_window_showing_on_a_monitor_opens_where_it_was_saved() {
+        let monitors = [LEFT, RIGHT];
+        for window in [
+            rect(100.0, 100.0, 400.0, 300.0),
+            // Across both.
+            rect(1800.0, 500.0, 400.0, 300.0),
+            // Mostly off the right one, its corner on it.
+            rect(4480.0 - SHOWN, 1440.0 - SHOWN, 400.0, 300.0),
+            // Partly off the left one, above the desktop.
+            rect(-300.0, -200.0, 400.0, 300.0),
+        ] {
+            assert_eq!(
+                onto_monitor(window, &monitors, Some(LEFT)),
+                window.min,
+                "{window:?}"
+            );
+        }
+        // Monitors unknown.
+        let off = rect(-5000.0, 0.0, 400.0, 300.0);
+        assert_eq!(onto_monitor(off, &[], None), off.min);
+    }
+
+    #[test]
+    fn a_window_off_every_monitor_moves_onto_the_main_windows_else_the_nearest() {
+        let monitors = [LEFT, RIGHT];
+        // Where a monitor right of the right one was: onto the main window's, at its edge.
+        let gone = rect(5000.0, 200.0, 400.0, 300.0);
+        assert_eq!(
+            onto_monitor(gone, &monitors, Some(LEFT)),
+            pos2(1520.0, 200.0)
+        );
+        // Without the main window's monitor known: onto the nearest, at its edge.
+        assert_eq!(onto_monitor(gone, &monitors, None), pos2(4080.0, 200.0));
+        // Too little of it shows: a sliver over the left one's left edge.
+        let sliver = rect(-400.0 + SHOWN - 1.0, 100.0, 400.0, 300.0);
+        assert_eq!(onto_monitor(sliver, &monitors, None), pos2(0.0, 100.0));
+        // Larger than the monitor: at its top left.
+        let large = rect(-3000.0, -2000.0, 2500.0, 1500.0);
+        assert_eq!(onto_monitor(large, &monitors, Some(LEFT)), LEFT.min);
+        // A small window counts as showing only once all of it shows.
+        let small = rect(1920.0 - 10.0, 1080.0 + 5.0, 20.0, 20.0);
+        assert_eq!(
+            onto_monitor(small, &monitors, Some(LEFT)),
+            pos2(1900.0, 1060.0)
+        );
     }
 }

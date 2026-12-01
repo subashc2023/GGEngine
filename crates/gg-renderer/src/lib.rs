@@ -78,7 +78,7 @@ use std::time::Duration;
 use gg_core::math::DVec3;
 use gg_core::{Error, Result};
 use gg_gpu::{
-    ColorImage, Device, Frames, Graph, Instance, InstanceDesc, PassId, Surface, Swapchain,
+    ColorImage, Device, Format, Frames, Graph, Instance, InstanceDesc, PassId, Surface, Swapchain,
     Texture as GpuTexture,
 };
 use tracing::info;
@@ -268,6 +268,16 @@ enum Output {
     Offscreen(ColorImage, [u32; 2]),
 }
 
+impl Output {
+    /// The format frames render into it in.
+    fn format(&self) -> Format {
+        match self {
+            Self::Window(swapchain) => swapchain.format(),
+            Self::Offscreen(..) => ColorImage::FORMAT,
+        }
+    }
+}
+
 // The renderer and its uploads move to the engine's render thread.
 const _: () = {
     const fn send<T: Send>() {}
@@ -363,10 +373,7 @@ impl Renderer {
         if let Some(data) = settings.pipeline_cache {
             device.load_pipeline_cache(data, settings.pipeline_cache_file)?;
         }
-        let format = match &output {
-            Output::Window(swapchain) => swapchain.format(),
-            Output::Offscreen(..) => ColorImage::FORMAT,
-        };
+        let format = output.format();
         let upload_budget = settings.upload_budget;
         // Each pass makes its pipelines on a thread of its own, because drivers compile shaders as
         // pipelines are made. On macOS, that's seconds of a first start.
@@ -378,7 +385,6 @@ impl Renderer {
             let outline = parallel::make(scope, || OutlinePass::new(device));
             let fog = parallel::make(scope, || FogPass::new(device));
             let taa = parallel::make(scope, || TaaPass::new(device));
-            let ui = parallel::make(scope, || UiPass::new(device, format));
             let lighting = parallel::make(scope, || Lighting::new(device));
             let skinning = parallel::make(scope, || Skinning::new(device));
             let particles = parallel::make(scope, || ParticlePass::new(device));
@@ -420,7 +426,7 @@ impl Renderer {
                 pixels: None,
                 view_read: 0,
                 picks: Picks::default(),
-                ui: ui.made()?,
+                ui: UiPass::new(device),
                 instance: instance.clone(),
                 device: device.clone(),
                 vsync: settings.vsync,
@@ -485,7 +491,6 @@ impl Renderer {
         );
         let surface = Surface::new(&self.instance, window, title)?;
         let swapchain = Swapchain::new(&self.device, surface, width, height, self.vsync)?;
-        self.ui.add_format(swapchain.format())?;
         self.window_keys.push(key);
         self.windows.push(swapchain);
         Ok(())
@@ -680,6 +685,13 @@ impl Renderer {
     /// paths read changes, as `ViewMode::PathTraced` says.
     pub fn path_traced(&self) -> Option<u32> {
         self.traced
+    }
+
+    /// How many pipelines the UI's pass has made: one per format of target a UI has drawn into.
+    /// For the GPU tests.
+    #[doc(hidden)]
+    pub fn ui_pipelines(&self) -> usize {
+        self.ui.pipelines()
     }
 
     /// The GPU's name, such as `NVIDIA GeForce RTX 4090`.

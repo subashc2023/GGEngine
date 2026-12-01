@@ -326,7 +326,9 @@ end
 ```
 
 A collider's `sensor`, `membership` and `filter` are fields of its component:
-`entity[gg.component("BoxCollider2D").sensor] = true`.
+`entity[gg.component("BoxCollider2D").sensor] = true`. A body's `velocity` is a field of its
+`RigidBody2D` or `RigidBody3D`. Each step slows it to the world's speed cap, 400 units a second
+unless the game sets `max_speed` on `Physics2D` or `Physics3D`.
 
 ## Navigation
 

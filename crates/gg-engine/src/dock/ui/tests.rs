@@ -1611,6 +1611,34 @@ fn a_layout_saved_without_a_panel_docks_it_as_the_app_says() {
     assert!(run.docked("Entities").max.x < run.docked(VIEW).min.x);
 }
 
+/// A group saved floating by the dock's right and bottom edges opens there, and is saved there.
+///
+/// egui's first pass of a new `Area` sizes it 600 by 400 points, unless given its size. Clamped
+/// inside the dock at that size, it would move up and left.
+#[test]
+fn a_group_saved_floating_by_the_right_and_bottom_edges_opens_and_stays_there() {
+    let dir = Scratch::new("dock-edges");
+    let file = dir.0.join("layout.ron");
+    let size = vec2(200.0, 150.0);
+    let place = Place::Main {
+        min: (SCREEN - size - Vec2::splat(4.0)).to_pos2().into(),
+        size: size.into(),
+    };
+    let mut saved = Layout::new(None);
+    saved.add("A".to_owned(), place, &[]);
+    file::save(&file, &saved).expect("the layout is saved");
+    let dock = Dock::new(Some(file.clone()), Chrome::Os, None, false, &[]);
+    let mut run = Run::showing(dock, &["A"]);
+    assert_eq!(run.floating("A"), place);
+    run.frames(4);
+    assert_eq!(run.floating("A"), place);
+    assert!(floating_rect(&run, "A").contains_rect(run.texts("In A")[0]));
+    run.dock.save();
+    let reread = file::load(&file, None).expect("the layout reads");
+    let id = reread.find("A").expect("A is saved");
+    assert_eq!(reread.floating(id).expect("A floats").place, place);
+}
+
 fn ids(layout: &Layout) -> Vec<NodeId> {
     fn walk(node: &Node, ids: &mut Vec<NodeId>) {
         match node {

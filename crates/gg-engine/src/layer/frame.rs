@@ -113,6 +113,20 @@ impl Context {
         self.viewpoint = Some(viewpoint);
     }
 
+    /// Marks the next frame's view as a cut: the camera jumped there, rather than moved.
+    ///
+    /// Call it as a game teleports its camera or the [`set_viewpoint`](Self::set_viewpoint) it
+    /// sets. The frame then keeps nothing of the view before it, as
+    /// [`RenderData::cut`](gg_renderer::RenderData::cut) says, so TAA shows no blur of the old
+    /// view. Without it, a jump is drawn as a fast move.
+    ///
+    /// The engine cuts on its own as the primary [`Camera`] changes, a layer starts or stops
+    /// setting a viewpoint, or the projection changes kind. A tool's viewport ignores it, because
+    /// that view didn't jump.
+    pub fn cut_camera(&mut self) {
+        self.camera_cut = true;
+    }
+
     /// What every matrix and position a frame draws is relative to, in `f32`.
     ///
     /// See [`RenderData::origin`](gg_renderer::RenderData::origin). The world and the layers'
@@ -830,7 +844,10 @@ impl Context {
         frame.origin = self.origin;
         self.origin = followed(self.origin, viewpoint.position);
         let perspective = matches!(viewpoint.projection, crate::Projection::Perspective { .. });
-        frame.cut = self.seer != Some((seer, perspective));
+        // The game's camera cutting doesn't cut a tool's viewport, which saw no jump.
+        let camera_cut = mem::take(&mut self.camera_cut)
+            && matches!(seer, Seer::Layer | Seer::Camera(_) | Seer::Default);
+        frame.cut = camera_cut || self.seer != Some((seer, perspective));
         self.seer = Some((seer, perspective));
         (self.audio).hear_from(&frame.viewpoint, viewport.size, &self.world);
         frame.outline = outline.map(|(roots, color, width)| {

@@ -227,9 +227,9 @@ fn register(
     let room = code.room();
     let mut warned = false;
     while kept.strong_count() > 0 {
-        let registered = resolve(relay).and_then(|at| Ok((at, Hosting::start(at, room)?)));
-        let lost = match registered {
-            Ok((at, mut hosting)) => {
+        let lost = match Hosting::start(relay, room) {
+            Ok(mut hosting) => {
+                let at = hosting.relay();
                 info!(relay, "Registered the session at its relay, for {what}");
                 heard.set(Answer::Hosted);
                 warned = false;
@@ -319,27 +319,6 @@ pub(crate) enum Answer {
 pub(crate) struct Looking {
     session: Arc<()>,
     pub(super) heard: Heard,
-}
-
-/// The address `address` names, as [`preferred`] picks it.
-///
-/// Fails if it names none.
-pub(super) fn resolve(address: &str) -> io::Result<SocketAddr> {
-    let addresses: Vec<SocketAddr> = address.to_socket_addrs()?.collect();
-    preferred(&addresses).ok_or_else(|| {
-        let why = format!("{address} names no address");
-        io::Error::new(ErrorKind::NotFound, why)
-    })
-}
-
-/// The first IPv4 address of `addresses`, else the first.
-///
-/// A relay listens on IPv4 by default, and a link's socket follows its connection's family. A host
-/// name may have an IPv6 address too, and a resolver may list it first. Without this, such a name
-/// would reach no relay.
-pub(super) fn preferred(addresses: &[SocketAddr]) -> Option<SocketAddr> {
-    let v4 = addresses.iter().find(|address| address.is_ipv4());
-    v4.or(addresses.first()).copied()
 }
 
 pub(super) type Handshaken = io::Result<Shaken>;
@@ -444,18 +423,16 @@ pub(super) fn connect(
                         (shaken, RETRY)
                     }
                     Endpoint::Relay(relay) => {
-                        let joined = resolve(relay)
-                            .and_then(|at| Ok((at, gg_relay::join(at, code.room())?)));
-                        let shaken = match joined {
-                            Ok((at, Joined::Paired(paired))) => {
+                        let shaken = match gg_relay::join(relay.as_str(), code.room()) {
+                            Ok(Joined::Paired(paired)) => {
                                 heard.set(Answer::Hosted);
                                 let relayed = Relayed {
-                                    relay: at,
+                                    relay: paired.relay,
                                     token: paired.token,
                                 };
                                 Some(shake(paired.stream, &code, false, Some(relayed)))
                             }
-                            Ok((_, Joined::Unhosted)) => {
+                            Ok(Joined::Unhosted) => {
                                 heard.set(Answer::Unhosted);
                                 if !mem::replace(&mut warned, true) {
                                     info!(relay = %relay, "Waiting for {what} at the relay");

@@ -203,6 +203,76 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     assert_eq!(held.len(), files, "no two ID files hold one ID");
 }
 
+/// An ID file read part written is read again until whole, as when another run writes it in place
+/// on FAT or exFAT.
+///
+/// One that stays part written warns `asset.bad_meta` and is left as it is, like any ID file that
+/// doesn't read.
+#[cfg(feature = "dev")]
+#[test]
+fn an_id_file_read_part_written_is_read_again_before_it_warns() {
+    let logged = crate::testing::logged();
+    let scratch = Scratch::new("part-written");
+    let root = scratch.0.as_path();
+    fs::create_dir_all(root).expect("a directory");
+    let id: AssetId = "0a1b2c3d4e5f6071".parse().expect("an ID");
+    let whole = Meta { id }.text();
+    let part = &whole[..14];
+    let file = root.join("a.png.meta");
+    let write = |text: &str| fs::write(&file, text).expect("written");
+
+    // Each start of an ID file a run writes is part written, whatever its ID's digits.
+    for end in 0..whole.len() {
+        assert!(part_written(&whole[..end]), "{:?}", &whole[..end]);
+    }
+    let not = [
+        &*whole,
+        "(id: \"0a1b",
+        "(\n    id: \"0a1B",
+        "(\n    ID",
+        "x",
+    ];
+    for text in not {
+        assert!(!part_written(text), "{text:?}");
+    }
+
+    // Finished between reads.
+    write(part);
+    let mut waits = 0;
+    let read = rewritten(&file, || {
+        waits += 1;
+        write(&whole);
+    });
+    assert_eq!((read, waits), (Some(Ok(Meta { id })), 1));
+    // Never finished: the reads stop.
+    write(part);
+    let mut waits = 0;
+    assert_eq!(rewritten(&file, || waits += 1), None);
+    assert_eq!(waits, REREADS);
+    // Not part written: read once.
+    write("(id: \"0a1b");
+    let read = rewritten(&file, || panic!("no read again"));
+    assert!(matches!(read, Some(Err(failure)) if failure.code == "asset.bad_meta"));
+
+    // A scan warns of one that stays part written, then takes its ID once whole.
+    fs::write(root.join("a.png"), "").expect("written");
+    write(part);
+    let state = |catalog: &Catalog| {
+        let (_, cataloged) = catalog.listed().next().expect("a.png listed");
+        let problem = cataloged.problem.as_ref().map(|problem| problem.code);
+        (cataloged.id, problem)
+    };
+    let catalog = Catalog::default();
+    let catalog = scan(&catalog, root, &mut Prints::default(), true).expect("a change");
+    assert_eq!(state(&catalog), (None, Some("asset.bad_meta")));
+    assert_eq!(fs::read_to_string(&file).expect("an ID file"), part);
+    write(&whole);
+    let catalog = scan(&catalog, root, &mut Prints::default(), true).expect("a change");
+    assert_eq!(state(&catalog), (Some(id), None));
+    let codes: Vec<_> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["asset.bad_meta"]);
+}
+
 /// An asset renamed without its ID file, its file as it was, keeps its ID where the run writes ID
 /// files.
 ///

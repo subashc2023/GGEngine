@@ -22,7 +22,8 @@ use tracing::warn;
 
 use super::contacts::{Contacts, SavedContacts};
 use super::{
-    BodyType, Contact, ContactEvent, Finite, Link, Links, Outline, kept, kept_collider, unfinite,
+    BodyType, Contact, ContactEvent, Finite, Link, Links, MAX_SPEED, Outline, kept, kept_collider,
+    max_speed, normalized_speed, unfinite,
 };
 use crate::draw::DrawnTransforms;
 use crate::ecs::Saved;
@@ -66,6 +67,8 @@ pub struct RigidBody3D {
     /// bodies except others with the flag, like rapier's bullets, at some cost.
     pub continuous_collision: bool,
     /// Speed, in units per second.
+    ///
+    /// A step slows it to [`Physics3D::max_speed`], 400 by default.
     pub velocity: Vec3,
     /// Turn rate about the axis it points along, in radians per second, counterclockwise seen
     /// from the axis's tip.
@@ -463,6 +466,14 @@ pub struct Physics3D {
     /// The default is down along -Y at 9.81, Earth's if a unit is a meter. Each character falls as
     /// much as its [`CharacterController3D::gravity`] says.
     pub gravity: Vec3,
+    /// The fastest a body moves, in units per second. Each step slows a faster body to it,
+    /// kinematic bodies and set velocities included.
+    ///
+    /// - The default is 400, rapier's.
+    /// - `f32::INFINITY` caps nothing. Below 0 reads as 0.
+    /// - A body this fast moves far in a tick. It passes through thin colliders unless swept
+    ///   ([`RigidBody3D::continuous_collision`]).
+    pub max_speed: f32,
     rapier: Rapier,
     /// rapier's workspace. A copy makes it anew, because no step carries over anything in it.
     pipeline: PhysicsPipeline,
@@ -531,6 +542,7 @@ impl Default for Physics3D {
     fn default() -> Self {
         Self {
             gravity: Vec3::new(0.0, -9.81, 0.0),
+            max_speed: MAX_SPEED,
             rapier: Rapier {
                 bodies: RigidBodySet::new(),
                 colliders: ColliderSet::new(),
@@ -563,6 +575,7 @@ impl Clone for Physics3D {
     fn clone(&self) -> Self {
         Self {
             gravity: self.gravity,
+            max_speed: self.max_speed,
             rapier: self.rapier.clone(),
             pipeline: PhysicsPipeline::new(),
             links: self.links.clone(),
@@ -584,6 +597,7 @@ impl Clone for Physics3D {
     /// pipeline reallocates in the next step.
     fn clone_from(&mut self, source: &Self) {
         self.gravity = source.gravity;
+        self.max_speed = source.max_speed;
         self.rapier.clone_from(&source.rapier);
         self.pipeline = PhysicsPipeline::new();
         self.links.clone_from(&source.links);
@@ -602,10 +616,13 @@ impl Clone for Physics3D {
 /// - IDs of entities warned of as children, or as controllers that aren't characters.
 /// - Contacts and events.
 ///
-/// Missing joints or contacts read as none, so a world saved without them loads.
+/// Missing joints or contacts read as none, and a missing speed cap as 400. So a world saved
+/// without them loads.
 #[derive(Serialize, Deserialize)]
 struct SavedPhysics<R> {
     gravity: [f32; 3],
+    #[serde(default = "max_speed")]
+    max_speed: f32,
     rapier: R,
     linked: Vec<SavedLinked>,
     children: Vec<Option<u64>>,
@@ -699,6 +716,7 @@ impl Saved for Physics3D {
         let ids = |entities: &[Entity]| entities.iter().map(|&entity| id(entity)).collect();
         let saved = SavedPhysics {
             gravity: self.gravity.to_array(),
+            max_speed: self.max_speed,
             rapier: &self.rapier,
             linked: linked.collect(),
             children: ids(&self.links.children),
@@ -861,6 +879,7 @@ impl Saved for Physics3D {
         let joints = joints.map_err(|twice| refused_joint(twice, "is its second"))?;
         Ok(Self {
             gravity: Vec3::from_array(saved.gravity),
+            max_speed: saved.max_speed,
             rapier: saved.rapier,
             pipeline: PhysicsPipeline::new(),
             links,
@@ -935,6 +954,8 @@ impl Physics3D {
             ccd,
             parameters,
         } = &mut self.rapier;
+        parameters.normalized_max_linear_velocity =
+            normalized_speed(self.max_speed, parameters.length_unit);
         self.pipeline.step(
             vector(self.gravity),
             parameters,
@@ -1017,7 +1038,7 @@ impl Physics3D {
 
     /// Each character and what it hit as it moved in the last step, one pair per hit.
     #[cfg(feature = "dev")]
-    pub(crate) fn character_hits(&self) -> impl Iterator<Item = (Entity, Entity)> + '_ {
+    fn character_hits(&self) -> impl Iterator<Item = (Entity, Entity)> + '_ {
         (self.touched.iter()).filter_map(|&(character, hit, ..)| Some((character, hit?)))
     }
 
@@ -1060,6 +1081,131 @@ fn body_entity(rapier: &Rapier, collider: ColliderHandle) -> Option<Entity> {
         .bodies
         .get(rapier.colliders.get(collider)?.parent()?)?;
     Entity::from_bits(u64::try_from(body.user_data).ok()?)
+}
+
+/// Adds what `entity` touches by 3D physics to `out`, each with whether it's a sensor's touch.
+/// See [`touching`](super::touching).
+///
+/// The last step's contacts and characters' hits hold between bodies that haven't moved since. A
+/// body or character whose transform was set since is tested where it is now against every other
+/// collider.
+#[cfg(feature = "dev")]
+pub(super) fn touching_now(world: &World, entity: Entity, out: &mut Vec<(Entity, bool)>) {
+    let Some(physics) = world.resource::<Physics3D>() else {
+        return;
+    };
+    let rapier = &physics.rapier;
+    let bodies = (physics.links.linked.iter()).map(|it| (it.entity, it.body, it.transform));
+    let characters =
+        (physics.characters.linked.iter()).map(|it| (it.entity, it.body, it.transform));
+    let moved: Vec<_> = (bodies.chain(characters))
+        .filter_map(|(entity, body, was)| {
+            Some((
+                entity,
+                body,
+                moved_to(rapier, body, was, world.get(entity)?)?,
+            ))
+        })
+        .collect();
+    let has_moved = |entity: Entity| moved.iter().any(|&(it, ..)| it == entity);
+    let held =
+        (physics.contacts()).filter_map(|contact| Some((contact.other(entity)?, contact.sensor)));
+    let hits = (physics.character_hits()).filter_map(|(character, hit)| match entity {
+        _ if character == entity => Some((hit, false)),
+        _ if hit == entity => Some((character, false)),
+        _ => None,
+    });
+    let held = held.chain(hits);
+    out.extend(held.filter(|&(other, _)| !has_moved(entity) && !has_moved(other)));
+    let Some(own) = physics.body_of(entity).filter(|_| !moved.is_empty()) else {
+        return;
+    };
+    let place = |collider: &Collider| {
+        let body = moved
+            .iter()
+            .find(|&&(_, body, _)| collider.parent() == Some(body));
+        let on_body = collider.position_wrt_parent().copied();
+        body.map_or(*collider.position(), |&(.., at)| {
+            at * on_body.unwrap_or_default()
+        })
+    };
+    for &handle in rapier.bodies[own].colliders() {
+        let collider = &rapier.colliders[handle];
+        let at = place(collider);
+        for (other_handle, other) in rapier.colliders.iter() {
+            let Some(other_entity) = body_entity(rapier, other_handle) else {
+                continue;
+            };
+            // The held contacts cover a pair where neither moved.
+            let tested = has_moved(entity) || has_moved(other_entity);
+            if !tested || other.parent() == Some(own) {
+                continue;
+            }
+            if let Some(sensor) = touches(rapier, collider, &at, other, &place(other)) {
+                out.push((other_entity, sensor));
+            }
+        }
+    }
+}
+
+/// Where `transform` puts `body`, if it was set since the last step left it `was`.
+#[cfg(feature = "dev")]
+fn moved_to(
+    rapier: &Rapier,
+    body: RigidBodyHandle,
+    was: Transform,
+    transform: &Transform,
+) -> Option<Pose> {
+    let transform = kept(*transform, was);
+    let turned = transform.rotation != was.rotation;
+    if transform.translation == was.translation && !turned {
+        return None;
+    }
+    let body = rapier.bodies.get(body)?;
+    let turn = if turned {
+        rotation(transform.rotation)
+    } else {
+        *body.rotation()
+    };
+    Some(Pose::from_parts(at(transform.translation), turn))
+}
+
+/// Whether `a` at `at_a` and `b` at `at_b` touch as a step would find them, and if so whether
+/// either is a sensor.
+///
+/// - It filters pairs as rapier's narrow phase does: by body types, groups and joints.
+/// - A sensor's pair overlaps. Another pair touches within rapier's prediction distance.
+/// - A character's controller meets what its body type doesn't, such as floors. It also keeps a
+///   gap, a hundredth of its height, so a character's pair touches within that gap too.
+#[cfg(feature = "dev")]
+fn touches(rapier: &Rapier, a: &Collider, at_a: &Pose, b: &Collider, at_b: &Pose) -> Option<bool> {
+    let (body_a, body_b) = (a.parent()?, b.parent()?);
+    let types = [body_a, body_b].map(|body| rapier.bodies[body].body_type());
+    let sensor = a.is_sensor() || b.is_sensor();
+    // Only characters are kinematic bodies moved by position.
+    let character = [(a, types[0]), (b, types[1])]
+        .into_iter()
+        .find(|&(_, kind)| kind == RigidBodyType::KinematicPositionBased && !sensor);
+    let active = |collider: &Collider| collider.active_collision_types().test(types[0], types[1]);
+    let met = character.is_some() || active(a) || active(b);
+    let mut joints = rapier.impulse_joints.joints_between(body_a, body_b);
+    let apart = joints.any(|(_, joint)| !joint.data.contacts_enabled);
+    if apart || !met || !a.collision_groups().test(b.collision_groups()) {
+        return None;
+    }
+    let dispatcher = rapier.narrow_phase.query_dispatcher();
+    let between = at_a.inv_mul(at_b);
+    let touch = if sensor {
+        let test = dispatcher.intersection_test(&between, a.shape(), b.shape());
+        test.ok()?.intersecting
+    } else {
+        let gap = character.map_or(0.0, |(it, _)| {
+            0.01 * it.shape().compute_local_aabb().extents().y
+        });
+        let distance = dispatcher.distance(&between, a.shape(), b.shape());
+        distance.ok()?.distance < rapier.parameters.prediction_distance() + gap
+    };
+    touch.then_some(sensor)
 }
 
 /// Gives `each` the contacts of the last step. See [`contact_points`](super::contact_points).
@@ -2000,6 +2146,37 @@ mod tests {
         step(&mut world, 240);
         let on_box = transform(&world, body).translation.y;
         assert!((on_box - 1.0).abs() < 0.02, "on its box: {on_box}");
+    }
+
+    /// A body set faster than [`Physics3D::max_speed`] moves at the cap, and its velocity reads
+    /// it. The default cap is 400 units a second. A cap of 2,000 lets 1,000 through. Kinematic
+    /// bodies are capped alike.
+    #[test]
+    fn bodies_move_no_faster_than_the_speed_cap() {
+        let dt = Tick::DT.as_secs_f64();
+        for body_type in [BodyType::Dynamic, BodyType::Kinematic] {
+            for (max_speed, speed) in [(None, 400.0), (Some(2000.0), 1000.0)] {
+                let mut world = World::default();
+                let mut physics = Physics3D {
+                    gravity: Vec3::ZERO,
+                    ..Physics3D::default()
+                };
+                physics.max_speed = max_speed.unwrap_or(physics.max_speed);
+                world.insert_resource(physics);
+                let rigid_body = RigidBody3D {
+                    body_type,
+                    velocity: Vec3::new(1000.0, 0.0, 0.0),
+                    ..RigidBody3D::default()
+                };
+                let body = world.spawn((Transform::IDENTITY, rigid_body, BoxCollider3D::default()));
+                step(&mut world, 1);
+                let went = world.get::<RigidBody3D>(body).expect("alive").velocity;
+                let at = transform(&world, body).translation;
+                let why = format!("{body_type:?} under a cap of {max_speed:?}");
+                assert!((f64::from(went.x) - speed).abs() < 1e-3, "{why}: {went}");
+                assert!((at.x - speed * dt).abs() < 1e-3, "{why}: at {at}");
+            }
+        }
     }
 
     /// A kinematic body moves only by its velocity, pushing a dynamic box in its way, and turns

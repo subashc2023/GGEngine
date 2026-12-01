@@ -137,6 +137,9 @@ mod imp {
         redo: Option<String>,
         /// How many times it has been reached, to a game or none ([`Placed::generation`]).
         generation: u64,
+        /// The assets' paths by ID, as the link last named them
+        /// ([`InspectorLink::name_assets`](super::super::InspectorLink::name_assets)).
+        paths: HashMap<String, String>,
     }
 
     /// The connection to the game: the requests going to its thread, and what the thread hears.
@@ -320,6 +323,7 @@ mod imp {
                 undo: None,
                 redo: None,
                 generation: 0,
+                paths: HashMap::new(),
             }
         }
 
@@ -354,6 +358,10 @@ mod imp {
                 if let Some(why) = inspector.link.borrow_mut().why.take() {
                     self.state = Some(why);
                 }
+            }
+            // After a reach, so the paths are of the game reached.
+            if let Some(paths) = inspector.link.borrow_mut().assets.take() {
+                self.paths = paths;
             }
             if inspector.picked != self.wanted {
                 self.picked = None;
@@ -1350,8 +1358,9 @@ mod imp {
 
         fn asset_label(&self, value: &Value) -> String {
             match value {
-                // Its name, ID or path, as the game's values give it.
-                Value::String(name) => name.clone(),
+                // Its path for an ID the link named, or else its name, ID or path, as the game's
+                // values give it.
+                Value::String(name) => self.paths.get(name).unwrap_or(name).clone(),
                 _ => "none".to_owned(),
             }
         }
@@ -1509,6 +1518,30 @@ mod imp {
             inspector.link().reach(None);
             remote.update(&mut inspector);
             assert_eq!(remote.waiting(), Some(NOT_SERVING));
+        }
+
+        /// An asset a value holds by ID shows as the path the link named for that ID.
+        ///
+        /// An ID the link didn't name, and a path, show as the value holds them. Another game
+        /// reached forgets the paths.
+        #[test]
+        fn an_asset_shows_by_the_path_the_link_named_for_its_id() {
+            let mut inspector = Inspector::remote("test");
+            let mut remote = inspector.remote.take().expect("remote");
+            let link = inspector.link();
+            let id = "55bcfa88ac30e5a5";
+            let label =
+                |remote: &Remote, name: &str| remote.asset_label(&Value::String(name.into()));
+            assert_eq!(label(&remote, id), id, "not named yet");
+            let paths = HashMap::from([(id.to_owned(), "textures/rock.png".to_owned())]);
+            link.name_assets(paths);
+            remote.update(&mut inspector);
+            assert_eq!(label(&remote, id), "textures/rock.png");
+            assert_eq!(label(&remote, "6f3c9a1e07b2d846"), "6f3c9a1e07b2d846");
+            assert_eq!(label(&remote, "textures/moss.png"), "textures/moss.png");
+            link.reach(None);
+            remote.update(&mut inspector);
+            assert_eq!(label(&remote, id), id, "of the game before");
         }
 
         /// A list read in pages is whole once it has the page's count.

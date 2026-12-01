@@ -17,6 +17,7 @@ gg-engine = { path = "crates/gg-engine" }
 gg-macros = { path = "crates/gg-macros" }
 gg-relay = { path = "crates/gg-relay" }
 cook = { path = "tools/cook" }
+gg-sha256 = { path = "tools/gg/sha256" }
 
 ash = "0.38.0"
 ash-window = "0.13.0"

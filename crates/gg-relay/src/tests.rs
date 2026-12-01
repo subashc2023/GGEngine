@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Shutdown, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, UdpSocket};
 use std::thread;
 
 use super::relay::{HOST_LINES, REFUSAL_LOGS, Refusals, key, serve_within};
@@ -503,6 +503,78 @@ fn a_relay_holds_an_end_s_stream_to_its_rate() {
     .err()
     .expect("refused");
     assert_eq!(error.kind(), ErrorKind::InvalidInput, "{error}");
+}
+
+/// A relay at `[::]` pairs an end on IPv4 with one on IPv6.
+///
+/// Each bind's answer gives its socket's address in its own family, never IPv4-mapped. Datagrams
+/// cross between the families both ways. Skipped where the loopback has no IPv6.
+#[test]
+fn a_relay_at_both_families_pairs_an_ipv4_end_with_an_ipv6_end() {
+    let Ok(theirs) = UdpSocket::bind("[::1]:0") else {
+        return;
+    };
+    theirs
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .expect("timed");
+    let relay = serve("[::]:0", most(16)).expect("a relay");
+    assert_eq!(relay.address().ip(), IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+    let port = relay.address().port();
+    let (v4, v6) = (
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+    );
+    let mut hosting = Hosting::start(v4, ROOM).expect("hosting on IPv4");
+    assert_eq!(hosting.relay(), v4);
+    let joining = thread::spawn(move || join(v6, ROOM));
+    let ticket = loop {
+        if let Some(ticket) = hosting.joiner().expect("the relay there") {
+            break ticket;
+        }
+    };
+    let host = take(hosting.relay(), &ticket).expect("taken");
+    let Ok(Joined::Paired(joiner)) = joining.join().expect("joined") else {
+        panic!("not paired");
+    };
+    assert_eq!((host.relay, joiner.relay), (v4, v6));
+
+    let ours = socket();
+    bind_at(&ours, v4, &host.token);
+    bind_at(&theirs, v6, &joiner.token);
+    let mut buffer = [0; 64];
+    ours.send_to(b"\x80 to IPv6", v4).expect("sent");
+    let (size, from) = theirs.recv_from(&mut buffer).expect("came");
+    assert_eq!((&buffer[..size], from), (&b"\x80 to IPv6"[..], v6));
+    theirs.send_to(b"\x81 to IPv4", v6).expect("sent");
+    let (size, from) = ours.recv_from(&mut buffer).expect("came");
+    assert_eq!((&buffer[..size], from), (&b"\x81 to IPv4"[..], v4));
+    assert_eq!(relay.forwarded(), 2);
+    relay.stop();
+}
+
+/// An end tries a relay's IPv4 addresses first, and goes on to the next address when one fails.
+/// When all fail, the error names each.
+#[test]
+fn an_end_tries_each_of_a_relay_s_addresses_ipv4_first() {
+    let at = |text: &str| text.parse::<SocketAddr>().expect("an address");
+    let (v6, v4) = (at("[2001:db8::7]:7800"), at("203.0.113.7:7800"));
+    let other = at("198.51.100.1:7800");
+    assert_eq!(preferred(vec![v6, v4, other]), [v4, other, v6]);
+
+    let relay = relay(most(16));
+    // Nothing listens at port 1.
+    let gone = at("127.0.0.1:1");
+    let hosting = Hosting::start(&[gone, relay.address()][..], ROOM).expect("hosting");
+    assert_eq!(hosting.relay(), relay.address());
+    let error = join(&[gone, gone][..], ROOM).err().expect("unreachable");
+    assert_eq!(
+        error.to_string().matches("127.0.0.1:1: ").count(),
+        2,
+        "{error}"
+    );
+    let error = join(&[][..], ROOM).err().expect("no address");
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+    relay.stop();
 }
 
 /// Another relay can then take the port.

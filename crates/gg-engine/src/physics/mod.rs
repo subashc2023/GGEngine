@@ -68,6 +68,20 @@ pub fn step_physics(world: &mut World) {
     dim3::step(world);
 }
 
+/// rapier's speed cap, in units per second: [`Physics2D::max_speed`]'s and
+/// [`Physics3D::max_speed`]'s default.
+const MAX_SPEED: f32 = 400.0;
+
+/// The speed cap of a snapshot file saved without one.
+fn max_speed() -> f32 {
+    MAX_SPEED
+}
+
+/// `max_speed` as rapier takes it, in its length units a second. Below 0 and NaN read as 0.
+fn normalized_speed(max_speed: f32, length_unit: f64) -> f64 {
+    f64::from(max_speed.max(0.0)) / length_unit
+}
+
 /// No link, in [`Links::by_slot`].
 const NONE: u32 = u32::MAX;
 
@@ -478,26 +492,19 @@ pub(crate) fn draw_colliders(
     dim3::joint_lines(world, drawn_transforms, &mut joined);
 }
 
-/// The entities `entity` touched at the last step of physics, alive and each once by ID.
+/// The entities `entity` touches, alive and each once by ID. The tool API's `entity` answers them.
 ///
-/// Each comes with whether the touch was a sensor's. They are its [contacts](World::contacts),
-/// then what a character hit as it moved, or what hit it. rapier's contacts leave those hits out.
-/// The tool API's `entity` answers them.
+/// - Each comes with whether the touch is a sensor's.
+/// - They are its [contacts](World::contacts), then what a character hit as it moved, or what hit
+///   it. rapier's contacts leave those hits out.
+/// - They are as the last step of physics left them, except for bodies whose transforms were set
+///   since, as by a teleport. Those are tested where they are now, with their colliders as the
+///   last step shaped them.
 #[cfg(feature = "dev")]
 pub(crate) fn touching(world: &World, entity: Entity) -> Vec<(Entity, bool)> {
-    let contacts = world.contacts();
-    let mut touching: Vec<_> =
-        (contacts.filter_map(|c| Some((c.other(entity)?, c.sensor)))).collect();
-    if let Some(physics) = world.resource::<Physics3D>() {
-        let hits = physics
-            .character_hits()
-            .filter_map(|(character, hit)| match entity {
-                _ if character == entity => Some((hit, false)),
-                _ if hit == entity => Some((character, false)),
-                _ => None,
-            });
-        touching.extend(hits);
-    }
+    let mut touching = Vec::new();
+    dim2::touching_now(world, entity, &mut touching);
+    dim3::touching_now(world, entity, &mut touching);
     touching.retain(|&(other, _)| world.contains(other));
     touching.sort_by_key(|&(other, sensor)| (world.id(other), sensor));
     touching.dedup();

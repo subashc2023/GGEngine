@@ -1,12 +1,13 @@
 //! The Assets panel: the project's asset root, one folder at a time, like a content browser.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use gg_api::ListedAsset;
 use gg_api::asset::{AssetKind, Meta};
 use gg_engine::egui::{
     self, Atom, Button, Color32, Id, Painter, Rect, ScrollArea, Sense, Shape, Stroke, TextStyle,
@@ -43,13 +44,19 @@ pub struct Dragged {
 /// - A double click on a folder shows it. Back shows the folder above, up to the root.
 /// - A texture, model, font or prefab drags as a [`Dragged`], and egui draws its cell under the
 ///   cursor. Other files show dimmed, because nothing opens or drags them yet.
-/// - An asset's ID file, `<file>.meta` beside it, doesn't show.
+/// - An asset's ID file, `<file>.meta` beside it, doesn't show, unless the game lists a problem
+///   with it, such as `asset.bad_meta` or `asset.duplicate_id`. That ID file shows in the warning
+///   color, with the problem under the pointer.
 pub struct Assets {
     root: PathBuf,
     /// The root or a folder under it.
     folder: PathBuf,
     /// `None` until listed. Listed again after [`RELIST`] or once another folder shows.
     listed: Option<Listed>,
+    /// The ID files of the assets the game last listed with a problem, each with the problem.
+    ///
+    /// They're kept while no game serves, because `gg run` restarts the game.
+    problems: HashMap<PathBuf, String>,
 }
 
 struct Listed {
@@ -63,6 +70,8 @@ struct Entry {
     /// The name as shown, with its non-Unicode parts replaced.
     name: String,
     kind: Kind,
+    /// What the game says is wrong with this ID file.
+    problem: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +91,31 @@ impl Assets {
             folder: root.clone(),
             root,
             listed: None,
+            problems: HashMap::new(),
         }
+    }
+
+    /// Takes the game's listing of its assets, `listed`, for the problems with their ID files.
+    ///
+    /// The folder is listed again at once if the problems changed.
+    pub fn take_listed(&mut self, listed: &[ListedAsset]) {
+        let problems: HashMap<PathBuf, String> = (listed.iter())
+            .filter_map(|asset| {
+                let problem = asset.problem.as_ref()?;
+                let file = id_file(&self.root, &asset.path);
+                Some((file, format!("[{}] {}", problem.code, problem.message)))
+            })
+            .collect();
+        if problems != self.problems {
+            self.problems = problems;
+            self.listed = None;
+        }
+    }
+
+    /// The ID files with problems, by path, each with its problem.
+    #[cfg(test)]
+    pub(crate) fn problems(&self) -> &HashMap<PathBuf, String> {
+        &self.problems
     }
 
     /// Draws the panel.
@@ -144,7 +177,7 @@ impl Assets {
     /// reason.
     fn list(&mut self, now: Instant) {
         let folder = &self.folder;
-        let listed = entries(folder);
+        let listed = entries(folder, &self.problems);
         let entries = listed.map_err(|error| format!("Can't list {}: {error}", folder.display()));
         if let Err(why) = &entries {
             let before = (self.listed.as_ref()).and_then(|listed| listed.entries.as_ref().err());
@@ -156,7 +189,7 @@ impl Assets {
     }
 }
 
-/// Lists `folder`'s entries, except assets' ID files beside them.
+/// Lists `folder`'s entries, except assets' ID files beside them that have no `problems`.
 ///
 /// Folders come first, then files. Each sorts by name regardless of case, then as spelled. A link
 /// counts as what it leads to, and as a file if it leads nowhere. A link to an asset is a file too,
@@ -164,7 +197,7 @@ impl Assets {
 ///
 /// The listing runs on the main thread. A folder of many thousands of files would hold up the main
 /// thread some milliseconds each second it shows. A watching thread wouldn't.
-fn entries(folder: &Path) -> io::Result<Vec<Entry>> {
+fn entries(folder: &Path, problems: &HashMap<PathBuf, String>) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     // The regular files, with links not followed, like the game's scan of its assets.
     let mut files = HashSet::new();
@@ -189,24 +222,41 @@ fn entries(folder: &Path) -> io::Result<Vec<Entry>> {
             _ => Kind::File,
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        entries.push(Entry { path, name, kind });
+        let problem = problems.get(&path).cloned();
+        entries.push(Entry {
+            path,
+            name,
+            kind,
+            problem,
+        });
     }
-    // An ID file beside its asset is dropped, because it would only double the asset. Other ID
-    // files show, and the game warns of each: one without its asset, one named for its asset except
-    // for case, and one beside a link. Names match exactly, like in the game's scan, whatever the
-    // file system ignores.
+    // An ID file beside its asset is dropped, because it would only double the asset, unless the
+    // game lists a problem with it. Other ID files show, and the game warns of each: one without
+    // its asset, one named for its asset except for case, and one beside a link. Names match
+    // exactly, like in the game's scan, whatever the file system ignores.
     entries.retain(|entry| {
         let asset = entry.path.with_extension("");
         let id_file = entry.kind != Kind::Folder
             && entry.path.extension() == Some(OsStr::new(Meta::EXTENSION))
             && AssetKind::of(&asset).is_some();
-        !(id_file && files.contains(&asset))
+        !(id_file && files.contains(&asset)) || entry.problem.is_some()
     });
     entries.sort_by_cached_key(|entry| {
         let file = entry.kind != Kind::Folder;
         (file, entry.name.to_lowercase(), entry.name.clone())
     });
     Ok(entries)
+}
+
+/// The ID file of the asset at `path`, as the game lists it, under asset root `root`.
+///
+/// The game's paths go from the root, their parts split by `/` on every OS.
+fn id_file(root: &Path, path: &str) -> PathBuf {
+    let mut file = root.to_path_buf();
+    file.extend(path.split('/'));
+    file.as_mut_os_string()
+        .push(format!(".{}", Meta::EXTENSION));
+    file
 }
 
 /// Draws `folder`'s `entries` in rows of as many as fit across, scrolling down.
@@ -238,7 +288,8 @@ fn cells(ui: &mut egui::Ui, folder: &Path, entries: &[Entry]) -> Option<PathBuf>
 
 /// Draws `entry`'s cell, and returns its folder if double-clicked.
 ///
-/// An asset's cell is a drag source. A name cut short shows whole as the tooltip.
+/// An asset's cell is a drag source. A name cut short shows whole as the tooltip, and a problem
+/// shows below it.
 fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<PathBuf> {
     // The ID comes from the path, so no two cells share one, however alike they look.
     let id = Id::unique(("gg editor asset", &entry.path));
@@ -253,10 +304,14 @@ fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<PathBuf> {
             (ui.interact(rect, id, Sense::CLICK), cut)
         }
     };
-    let response = if cut {
-        response.on_hover_text(entry.name.as_str())
-    } else {
-        response
+    let name = cut.then_some(entry.name.as_str());
+    let tip = match (name, &entry.problem) {
+        (Some(name), Some(problem)) => Some(format!("{name}\n{problem}")),
+        (name, problem) => name.or(problem.as_deref()).map(str::to_owned),
+    };
+    let response = match tip {
+        Some(tip) => response.on_hover_text(tip),
+        None => response,
     };
     (entry.kind == Kind::Folder && response.double_clicked()).then(|| entry.path.clone())
 }
@@ -284,6 +339,7 @@ fn draw(ui: &mut egui::Ui, entry: &Entry) -> (Rect, bool) {
             painter.rect_filled(rect, lit.corner_radius, lit.weak_bg_fill);
         }
         let color = match entry.kind {
+            _ if entry.problem.is_some() => visuals.warn_fg_color,
             Kind::Folder | Kind::Asset(_) => visuals.text_color(),
             Kind::File => visuals.weak_text_color(),
         };
@@ -439,7 +495,7 @@ pub(crate) mod tests {
         ] {
             fs::write(scratch.0.join(file), "").expect("written");
         }
-        let listed = entries(&scratch.0).expect("listed");
+        let listed = entries(&scratch.0, &HashMap::new()).expect("listed");
         let listed: Vec<(&str, Kind)> = (listed.iter())
             .map(|entry| (entry.name.as_str(), entry.kind))
             .collect();
@@ -474,7 +530,7 @@ pub(crate) mod tests {
             let link = scratch.0.join("linked.png");
             std::os::unix::fs::symlink(scratch.0.join("c.png"), link).expect("linked");
             fs::write(scratch.0.join("linked.png.meta"), "").expect("written");
-            let listed = entries(&scratch.0).expect("listed");
+            let listed = entries(&scratch.0, &HashMap::new()).expect("listed");
             let kinds: Vec<(&str, Kind)> = (listed.iter())
                 .map(|entry| (entry.name.as_str(), entry.kind))
                 .collect();
@@ -541,6 +597,55 @@ pub(crate) mod tests {
             assert_eq!(assets.folder, scratch.0);
         }
         find(&frame(&ctx, &mut assets, Vec::new()), "scenes");
+    }
+
+    /// An asset as the game lists it, at `path` from the asset root, with a problem of `code`.
+    fn listed(path: &str, code: Option<&str>) -> ListedAsset {
+        ListedAsset {
+            id: code.is_none().then(|| "55bcfa88ac30e5a5".to_owned()),
+            path: path.to_owned(),
+            kind: AssetKind::Texture,
+            loaded: false,
+            problem: code.map(|code| gg_api::Failure::new(code, "its ID file is wrong")),
+        }
+    }
+
+    /// An ID file shows once the game lists a problem with it, in a folder or at the root, and
+    /// hides once the game lists none.
+    ///
+    /// An ID file of an asset listed without a problem stays hidden.
+    #[test]
+    fn an_id_file_with_a_problem_shows() {
+        let scratch = Scratch::new("assets-problems");
+        let textures = scratch.0.join("textures");
+        fs::create_dir(&textures).expect("made");
+        for file in ["rock.png", "rock.png.meta", "moss.png", "moss.png.meta"] {
+            fs::write(textures.join(file), "").expect("written");
+        }
+        for file in ["sky.png", "sky.png.meta"] {
+            fs::write(scratch.0.join(file), "").expect("written");
+        }
+        let names = |assets: &Assets| -> Vec<String> {
+            let entries = entries(&assets.folder, &assets.problems).expect("listed");
+            entries.into_iter().map(|entry| entry.name).collect()
+        };
+        let mut assets = Assets::new(scratch.0.clone());
+        assert_eq!(names(&assets), ["textures", "sky.png"]);
+        let problems = [
+            listed("sky.png", Some("asset.duplicate_id")),
+            listed("textures/rock.png", Some("asset.bad_meta")),
+            listed("textures/moss.png", None),
+        ];
+        assets.take_listed(&problems);
+        assert_eq!(names(&assets), ["textures", "sky.png", "sky.png.meta"]);
+        let ctx = egui::Context::default();
+        let shown = frame(&ctx, &mut assets, Vec::new());
+        find(&shown, "sky.png.meta");
+        assets.folder = textures;
+        assert_eq!(names(&assets), ["moss.png", "rock.png", "rock.png.meta"]);
+        assets.take_listed(&[listed("textures/rock.png", None)]);
+        assert!(assets.listed.is_none(), "listed again at once");
+        assert_eq!(names(&assets), ["moss.png", "rock.png"]);
     }
 
     /// Ages `assets`' listing a second.

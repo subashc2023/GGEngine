@@ -18,7 +18,7 @@ impl Game {
     pub(super) fn mode(&self) -> Mode {
         if self.stopped || self.stopping {
             Mode::Edit
-        } else if self.view.toolbar.world_camera {
+        } else if self.view.toolbar.world_camera() {
             Mode::Play
         } else {
             Mode::Simulate
@@ -92,8 +92,7 @@ impl Game {
     fn play(&mut self, to: Mode) {
         self.ask("play");
         self.playing += 1;
-        self.view.toolbar.world_camera = to == Mode::Play;
-        self.adopting = false;
+        self.view.toolbar.set_world_camera(to == Mode::Play);
     }
 
     /// Asks the game for a step, a tick. The step pauses the game.
@@ -106,7 +105,7 @@ impl Game {
         }
         if self.mode() == Mode::Edit {
             self.ask("pause");
-            let world_camera = self.view.toolbar.world_camera;
+            let world_camera = self.view.toolbar.world_camera();
             self.play(if world_camera {
                 Mode::Play
             } else {

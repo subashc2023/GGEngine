@@ -268,9 +268,8 @@ impl Game {
     pub(super) fn scene_done(&mut self, scene: &Scene) {
         if scene.action != SceneAction::Save {
             let toolbar = &mut self.view.toolbar;
-            if !toolbar.world_camera && self.playing == 0 {
-                toolbar.world_camera = true;
-                self.adopting = true;
+            if !toolbar.world_camera() && self.playing == 0 {
+                toolbar.adopt_world_camera();
                 // `changes`, which runs before the answers are taken, doesn't see this turn.
                 self.viewport_sync.change(Part::Viewpoint);
                 self.viewport_sync.follow(Part::Grid);

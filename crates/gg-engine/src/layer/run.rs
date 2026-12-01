@@ -264,6 +264,7 @@ impl Context {
             origin: DVec3::ZERO,
             seen: None,
             seer: None,
+            camera_cut: false,
             tie: None,
             projection: camera::Projected::default(),
             fog_warned: false,

@@ -16,11 +16,12 @@
 //! # Panels and the title bar
 //!
 //! - Entities and Inspector show and edit the game's world through the API, as a remote
-//!   [`Inspector`].
+//!   [`Inspector`]. The Inspector shows an asset by the path the API's `assets` lists for its ID,
+//!   listed every second ([`listing`]).
 //! - Logs shows `gg run`'s events, build errors among them; the game's events, as the API's `logs`
 //!   follows them; and what the game and the build print.
-//! - Assets shows the asset root's files. [Scenes](crate::scenes). [Debugger](crate::debugger)
-//!   shows the scripts.
+//! - Assets shows the asset root's files, and the ID files that `assets` lists with a problem.
+//!   [Scenes](crate::scenes). [Debugger](crate::debugger) shows the scripts.
 //! - The title bar shows how the run goes. While a game serves, it also shows whether the game is
 //!   stopped, playing or simulating, and paused. It learns that from the game's answers and from a
 //!   `status` every quarter second. The `status` catches other clients' changes and a wait at a
@@ -134,6 +135,7 @@
 mod controls;
 mod frames;
 mod input;
+mod listing;
 mod logs;
 mod picks;
 mod project;
@@ -173,6 +175,7 @@ use crate::view::{self, ViewTools};
 use crate::viewport::{Part, ViewportSync};
 use frames::{Measures, Wants, wants};
 use input::in_view;
+use listing::Listing;
 use logs::{Level, Logged, show_logs};
 use picks::{Dropping, Found, PixelReading, along, picked};
 use project::{Folders, folders};
@@ -266,13 +269,6 @@ struct Game {
     /// if that projects.
     size: Option<[u32; 2]>,
     seen: Option<Viewpoint>,
-    /// Whether the view sees through the game's camera only for the editor's camera to adopt its
-    /// viewpoint.
-    ///
-    /// This happens at start and after a New or an Open, so the view frames the game's scene. In
-    /// Edit, the first frame drawn through the game's camera turns the view to the editor's camera.
-    /// Any other turn of the view, or a Play or Simulate, ends it.
-    adopting: bool,
     /// The memory the game's view is shared through. Also, memory a `view` asked the game to share
     /// the view through instead, until the game answers.
     reader: Option<Reader>,
@@ -309,6 +305,8 @@ struct Game {
     logs: VecDeque<Logged>,
     /// None outside a project.
     assets: Option<Assets>,
+    /// The game's assets, for the Inspector's names and the Assets panel's problems.
+    listing: Listing,
     scenes: Option<Scenes>,
     folders: Option<Folders>,
     debugger: Debugger,
@@ -372,10 +370,8 @@ impl Game {
     /// The tools pick and edit through `inspector`.
     fn new(dir: Option<PathBuf>, inspector: InspectorLink) -> Self {
         let (send, lines) = mpsc::channel();
-        let toolbar = Toolbar {
-            world_camera: true,
-            ..Toolbar::default()
-        };
+        let mut toolbar = Toolbar::default();
+        toolbar.adopt_world_camera();
         let view = ViewTools::new(inspector, toolbar);
         let wants = wants(&view);
         let folders = dir.as_deref().map(folders);
@@ -409,7 +405,6 @@ impl Game {
             told: false,
             size: None,
             seen: None,
-            adopting: true,
             reader: None,
             asked: None,
             refused: false,
@@ -425,6 +420,7 @@ impl Game {
             polled: None,
             logs: VecDeque::new(),
             assets,
+            listing: Listing::default(),
             scenes,
             folders,
             debugger,
@@ -542,7 +538,7 @@ impl Layer for Game {
         // after the take, a steadily moving camera showed the previous frame's viewpoint in a third
         // of the game's frames, and twice the step in the next.
         self.take_frame(cx);
-        let driving = !self.view.toolbar.world_camera;
+        let driving = !self.view.toolbar.world_camera();
         self.view.shown = self.seen.filter(|_| driving);
         // The File menu's request and a close's status wait for the game to answer the Inspector's
         // edits, so the game has the edits first. The edits go on a connection of their own.
@@ -574,6 +570,7 @@ impl Layer for Game {
                 self.closing = Closing::Checking(true);
             }
         }
+        self.ask_assets();
     }
 
     /// Routes events as [`route`](Game::route) says.

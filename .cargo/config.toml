@@ -111,6 +111,12 @@ opt-level = 3
 [profile.dev.package.simd-adler32]
 opt-level = 3
 
+# `gg fetch` and `gg setup` hash what they download and keep with gg's own SHA-256 (gg-sha256), on
+# an M3 Pro some 15 MB a second unoptimized: a first fetch of the showcase's 2.1 GB took 98 s.
+# Optimized, it hashes some 350 MB a second, those 2.1 GB in about 6 s.
+[profile.dev.package.gg-sha256]
+opt-level = 3
+
 # Debug builds' windowed frames allocate nothing on macOS without objc2's checks: each message's
 # signature, parsed into vectors and checked against its class's. winit's objc2, 0.5, has no
 # feature to turn them off.

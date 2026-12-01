@@ -47,7 +47,8 @@ pub(crate) fn draws_view(primitives: &[ClippedPrimitive]) -> bool {
 /// Draws egui's meshes and keeps the textures they sample, shared by every window's UI.
 pub(crate) struct UiPass {
     device: Arc<Device>,
-    /// One per target format.
+    /// One per format of target a UI has drawn into, made before the first frame that draws one
+    /// there. So a build without UI, such as one without gg-engine's `dev`, makes none.
     pipelines: Vec<(Format, Pipeline)>,
     textures: HashMap<TextureId, (Texture, Sampler)>,
     /// Texture changes not yet applied, in order. egui sends each change once.
@@ -57,23 +58,33 @@ pub(crate) struct UiPass {
 }
 
 impl UiPass {
-    pub(crate) fn new(device: &Arc<Device>, format: Format) -> Result<Self> {
-        let mut pass = Self {
+    pub(crate) fn new(device: &Arc<Device>) -> Self {
+        Self {
             device: device.clone(),
             pipelines: Vec::new(),
             textures: HashMap::new(),
             to_set: Vec::new(),
             to_free: Vec::new(),
-        };
-        pass.add_format(format)?;
-        Ok(pass)
+        }
     }
 
-    pub(crate) fn add_format(&mut self, format: Format) -> Result<()> {
-        if self
-            .pipelines
-            .iter()
-            .all(|&(made_for, _)| made_for != format)
+    /// How many pipelines it has made: one per format of target a UI was drawn into.
+    pub(crate) fn pipelines(&self) -> usize {
+        self.pipelines.len()
+    }
+
+    /// Makes the pipeline that draws `primitives` into a target of `format`, if they draw anything
+    /// and it isn't made yet. Must precede the frame that draws them.
+    pub(crate) fn prepare(
+        &mut self,
+        format: Format,
+        primitives: &[ClippedPrimitive],
+    ) -> Result<()> {
+        if !primitives.is_empty()
+            && self
+                .pipelines
+                .iter()
+                .all(|&(made_for, _)| made_for != format)
         {
             let pipeline = Pipeline::graphics(
                 &self.device,
@@ -164,7 +175,8 @@ impl UiPass {
     ///
     /// # Panics
     ///
-    /// - The pass's target has a format the pass wasn't given.
+    /// - If `primitives` draw anything, and [`prepare`](Self::prepare) wasn't given them and the
+    ///   pass's target's format.
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,
@@ -173,6 +185,9 @@ impl UiPass {
         view: Option<View<'_>>,
     ) -> Result<()> {
         let _zone = gg_core::zone!();
+        if primitives.is_empty() {
+            return Ok(());
+        }
         let [width, height] = pass.size();
         let screen = [width as f32 / ppp, height as f32 / ppp];
         let (_, pipeline) = self

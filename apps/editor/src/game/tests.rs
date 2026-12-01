@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::time::SystemTime;
 
@@ -141,8 +142,10 @@ fn save(path: Option<PathBuf>) -> Scene {
     }
 }
 
+/// The methods asked since the last call, except `assets`, which goes every second.
 fn methods(ends: &Ends) -> Vec<String> {
-    ends.asked.try_iter().map(|(method, _)| method).collect()
+    let asked = ends.asked.try_iter().map(|(method, _)| method);
+    asked.filter(|method| method != "assets").collect()
 }
 
 fn viewports(ends: &Ends) -> Vec<ViewportSettings> {
@@ -224,7 +227,7 @@ fn in_play_the_game_gets_all_the_views_input() {
         game.view.toolbar.tool = tool;
         let routed = game.route(&event, &read, Some(VIEW));
         assert_eq!(routed, ControlFlow::Continue(()), "{event:?} with {tool:?}");
-        assert!(game.view.toolbar.world_camera, "{event:?} with {tool:?}");
+        assert!(game.view.toolbar.world_camera(), "{event:?} with {tool:?}");
         let sent = forwarded(&event, VIEW.origin).expect("the game gets it");
         assert_eq!(game.input, [sent], "{event:?}");
         assert_eq!(ends.picks.try_iter().count(), 0, "{event:?} with {tool:?}");
@@ -240,14 +243,14 @@ fn in_play_the_game_gets_all_the_views_input() {
         ends.picks.try_iter().collect::<Vec<_>>(),
         [(0, in_game, None)]
     );
-    assert!(game.view.toolbar.world_camera);
+    assert!(game.view.toolbar.world_camera());
     let routed = game.route(&wheel, &reading(at), Some(VIEW));
     assert_eq!(routed, ControlFlow::Break(()));
-    assert!(!game.view.toolbar.world_camera, "the editor's camera");
+    assert!(!game.view.toolbar.world_camera(), "the editor's camera");
     assert_eq!(game.input, []);
     // In Simulate, through the editor's camera.
     let (mut game, ends) = serving();
-    game.view.toolbar.world_camera = false;
+    game.view.toolbar.set_world_camera(false);
     game.tell(Some(at), Some(VIEW));
     assert_eq!(game.input, [InputEvent::Focused(false)], "the game lets go");
     game.input.clear();
@@ -266,10 +269,10 @@ fn in_play_the_game_gets_all_the_views_input() {
         (at, vec![InputEvent::Cursor(in_game)]),
         ([20.0, 20.0], vec![]),
     ] {
-        game.view.toolbar.world_camera = false;
+        game.view.toolbar.set_world_camera(false);
         game.tell(Some(cursor), Some(VIEW));
         game.input.clear();
-        game.view.toolbar.world_camera = true;
+        game.view.toolbar.set_world_camera(true);
         game.tell(Some(cursor), Some(VIEW));
         assert_eq!(game.input, told, "at {cursor:?}");
     }
@@ -299,7 +302,7 @@ fn play_and_simulate_ask_the_game_to_play_and_stop_to_stop() {
     ] {
         game.run(to);
         assert_eq!(methods(&ends), ["play"], "{to:?}");
-        assert_eq!(game.view.toolbar.world_camera, through, "{to:?}");
+        assert_eq!(game.view.toolbar.world_camera(), through, "{to:?}");
         assert_eq!(game.mode(), to);
         let played = ("play".to_owned(), status(false, false));
         ends.answer.send(played).expect("sent");
@@ -330,7 +333,7 @@ fn play_and_simulate_ask_the_game_to_play_and_stop_to_stop() {
     game.take_answers();
     assert!(!game.stopping);
     assert_eq!(game.mode(), Mode::Edit, "stopped");
-    assert!(!game.view.toolbar.world_camera, "the editor's camera");
+    assert!(!game.view.toolbar.world_camera(), "the editor's camera");
     // Stop, then Play before Stop's answer. Stop's answer belongs to the earlier request, so it
     // leaves the view where Play turned it, and the play's answer finds it there.
     game.run(Mode::Play);
@@ -345,7 +348,7 @@ fn play_and_simulate_ask_the_game_to_play_and_stop_to_stop() {
     }
     game.take_answers();
     assert_eq!(game.mode(), Mode::Play, "the last click's");
-    assert!(game.view.toolbar.world_camera, "the game's camera");
+    assert!(game.view.toolbar.world_camera(), "the game's camera");
 }
 
 /// The run controls ask for what they show.
@@ -370,11 +373,12 @@ fn the_controls_pause_resume_and_step_the_game() {
     }
     for world_camera in [true, false] {
         (game.stopped, game.paused) = (true, false);
-        game.view.toolbar.world_camera = world_camera;
+        game.view.toolbar.set_world_camera(world_camera);
         game.click(overlay::Clicked::Step);
         assert_eq!(methods(&ends), ["pause", "play", "step"]);
         assert_eq!(
-            game.view.toolbar.world_camera, world_camera,
+            game.view.toolbar.world_camera(),
+            world_camera,
             "the view's camera"
         );
     }
@@ -414,16 +418,16 @@ fn another_clients_play_and_stop_reach_the_view() {
         .expect("sent");
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(game.label(), "Stopped");
-    assert!(game.view.toolbar.world_camera, "as it starts");
+    assert!(game.view.toolbar.world_camera(), "as it starts");
     ends.answer
         .send(("status".to_owned(), status(false, true)))
         .expect("sent");
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(game.mode(), Mode::Play);
     assert_eq!(game.label(), "Playing, paused");
-    game.view.toolbar.world_camera = false;
+    game.view.toolbar.set_world_camera(false);
     assert_eq!(game.label(), "Simulating, paused", "by the switch");
-    game.view.toolbar.world_camera = true;
+    game.view.toolbar.set_world_camera(true);
     let w = Event::Key {
         key: Key::KeyW,
         pressed: true,
@@ -441,7 +445,7 @@ fn another_clients_play_and_stop_reach_the_view() {
         .expect("sent");
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(game.mode(), Mode::Edit);
-    assert!(!game.view.toolbar.world_camera, "the editor's camera");
+    assert!(!game.view.toolbar.world_camera(), "the editor's camera");
     let sent: Vec<_> = ends.asked.try_iter().collect();
     let asked = |method: &str| {
         let request = sent.iter().find(|(asked, _)| asked == method);
@@ -483,7 +487,7 @@ fn a_stop_drops_the_input_not_sent_but_the_letting_go() {
     // In Play, W, and the camera switch's turn to Simulate, before either is sent.
     let (mut game, ends) = serving();
     let _ = game.route(&w, &reading(at), Some(VIEW));
-    game.view.toolbar.world_camera = false;
+    game.view.toolbar.set_world_camera(false);
     game.tell(Some(at), Some(VIEW));
     assert_eq!(game.input, [w_down.clone(), InputEvent::Focused(false)]);
     ends.answer
@@ -498,7 +502,7 @@ fn a_stop_drops_the_input_not_sent_but_the_letting_go() {
     // In Simulate: Play, then W, before the answer to a status asked before the play. The
     // answer says another client stopped the game.
     let (mut game, ends) = serving();
-    game.view.toolbar.world_camera = false;
+    game.view.toolbar.set_world_camera(false);
     game.tell(Some(at), Some(VIEW));
     game.input.clear();
     game.run(Mode::Play);
@@ -513,7 +517,7 @@ fn a_stop_drops_the_input_not_sent_but_the_letting_go() {
         "for the copy: {:?}",
         game.input
     );
-    assert!(game.view.toolbar.world_camera, "the game's camera");
+    assert!(game.view.toolbar.world_camera(), "the game's camera");
 }
 
 /// The editor asks the game's `status` as a game serves and every quarter second after, one at a
@@ -544,6 +548,63 @@ fn the_game_is_asked_how_it_runs_a_status_at_a_time() {
     assert_eq!(asks(&mut game), 0, "until a quarter second on");
     ago(&mut game);
     assert_eq!(asks(&mut game), 1);
+}
+
+/// The editor lists the game's assets a page at a time, every second, one page waiting at a time.
+///
+/// Once the listing is whole, the Assets panel takes the ID files with problems. A refusal ends the
+/// listings until another game serves.
+#[test]
+fn the_games_assets_are_listed_a_page_at_a_time_every_second() {
+    let (mut game, ends) = serving();
+    game.assets = Some(Assets::new(PathBuf::from("root")));
+    let mut cx = Context::seeded(1);
+    let mut asked = |game: &mut Game| -> Vec<Value> {
+        game.update(&mut cx, Duration::ZERO);
+        let asked = ends.asked.try_iter();
+        let asked = asked.filter(|(method, _)| method == "assets");
+        asked.map(|(_, params)| params).collect()
+    };
+    let asset = |path: &str, id: &str, problem: Option<&str>| gg_api::ListedAsset {
+        id: problem.is_none().then(|| id.to_owned()),
+        path: path.to_owned(),
+        kind: AssetKind::Texture,
+        loaded: false,
+        problem: problem.map(|code| Failure::new(code, "its ID file is wrong")),
+    };
+    let page = |assets| {
+        let list = gg_api::AssetList {
+            total: 2,
+            assets,
+            orphans: Vec::new(),
+        };
+        ("assets".to_owned(), Ok(json!(list)))
+    };
+    assert_eq!(asked(&mut game), [json!({"skip": 0, "take": 10_000})]);
+    assert!(asked(&mut game).is_empty(), "until answered");
+    let rock = asset("rock.png", "55bcfa88ac30e5a5", None);
+    ends.answer.send(page(vec![rock])).expect("sent");
+    assert_eq!(asked(&mut game), [json!({"skip": 1, "take": 10_000})]);
+    let moss = asset("textures/moss.png", "", Some("asset.bad_meta"));
+    ends.answer.send(page(vec![moss])).expect("sent");
+    assert!(asked(&mut game).is_empty(), "until a second on");
+    let problems = game.assets.as_ref().expect("a panel").problems();
+    let file = ["root", "textures", "moss.png.meta"]
+        .iter()
+        .collect::<PathBuf>();
+    let problem = "[asset.bad_meta] its ID file is wrong".to_owned();
+    assert_eq!(problems, &HashMap::from([(file, problem)]));
+    let at = &mut game.listing.at;
+    *at = at.and_then(|at| at.checked_sub(listing::ASSETS_EVERY));
+    assert_eq!(asked(&mut game).len(), 1, "a second on");
+    let refused = Err(Failure::new("api.unknown_method", "no `assets`"));
+    ends.answer
+        .send(("assets".to_owned(), refused))
+        .expect("sent");
+    assert!(asked(&mut game).is_empty(), "the refusal taken");
+    let at = &mut game.listing.at;
+    *at = at.and_then(|at| at.checked_sub(listing::ASSETS_EVERY));
+    assert!(asked(&mut game).is_empty(), "refused");
 }
 
 /// An Open goes at once while the last status said no unsaved edits.
@@ -955,11 +1016,11 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
     ends.answer.send(emptied).expect("sent");
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(game.mode(), Mode::Edit);
-    assert!(game.view.toolbar.world_camera, "the game's camera");
+    assert!(game.view.toolbar.world_camera(), "the game's camera");
     assert_eq!(game.scene_label().as_deref(), Some("Untitled"));
     // Through the editor's camera, whose switch the test sets. The game's viewport holds the
     // editor's viewpoint and the grid.
-    game.view.toolbar.world_camera = false;
+    game.view.toolbar.set_world_camera(false);
     game.update(&mut cx, Duration::ZERO);
     let sent = viewports(&ends);
     let [sent] = &sent[..] else {
@@ -1007,14 +1068,14 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
         .expect("sent");
     game.update(&mut cx, Duration::ZERO);
     assert!(game.message.take().is_some(), "refused");
-    assert!(!game.view.toolbar.world_camera, "refused");
+    assert!(!game.view.toolbar.world_camera(), "refused");
     // A Simulate clicked after the Open was asked. The Open's answer comes before the Simulate's.
     game.open(level.clone());
     game.update(&mut cx, Duration::ZERO);
     game.run(Mode::Simulate);
     ends.answer.send(opened()).expect("sent");
     game.update(&mut cx, Duration::ZERO);
-    assert!(!game.view.toolbar.world_camera, "as Simulate turned it");
+    assert!(!game.view.toolbar.world_camera(), "as Simulate turned it");
     ends.answer
         .send(("play".to_owned(), status(false, false)))
         .expect("sent");
@@ -1030,7 +1091,7 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
     game.update(&mut cx, Duration::ZERO);
     ends.answer.send(opened()).expect("sent");
     game.update(&mut cx, Duration::ZERO);
-    assert!(game.view.toolbar.world_camera, "the game's camera");
+    assert!(game.view.toolbar.world_camera(), "the game's camera");
     let back = ViewportSettings {
         viewpoint: Some(None),
         grid: Some(None),
@@ -1095,10 +1156,10 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
     };
     let mut cx = Context::seeded(1);
     let mut update = |game: &mut Game| game.update(&mut cx, Duration::ZERO);
-    assert!(game.view.toolbar.world_camera, "as it starts");
+    assert!(game.view.toolbar.world_camera(), "as it starts");
     frame(orthographic([1.0, 2.0, 5.0]), 0);
     update(&mut game);
-    assert!(!game.view.toolbar.world_camera, "the editor's camera");
+    assert!(!game.view.toolbar.world_camera(), "the editor's camera");
     let seen = game.view.camera.viewpoint();
     assert_eq!(seen.position.truncate(), DVec2::new(1.0, 2.0), "as it saw");
     update(&mut game);
@@ -1125,14 +1186,14 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
     frame(mine.viewpoint.expect("a viewpoint"), 1);
     update(&mut game);
     assert!(
-        game.view.toolbar.world_camera,
+        game.view.toolbar.world_camera(),
         "until the game gives it back"
     );
     let _ = viewports(&ends);
     answer(Parts::default(), 2);
     frame(orthographic([-3.0, 1.0, 4.0]), 2);
     update(&mut game);
-    assert!(!game.view.toolbar.world_camera, "the editor's camera");
+    assert!(!game.view.toolbar.world_camera(), "the editor's camera");
     let seen = game.view.camera.viewpoint();
     assert_eq!(seen.position.truncate(), DVec2::new(-3.0, 1.0), "as it saw");
     update(&mut game);
@@ -1140,14 +1201,58 @@ fn the_first_frame_through_the_games_camera_turns_the_view_to_the_editors() {
     answer(mine, 3);
     update(&mut game);
     // The toolbar's switch, for which a test sets the field.
-    game.view.toolbar.world_camera = true;
+    game.view.toolbar.set_world_camera(true);
     update(&mut game);
     answer(Parts::default(), 4);
     frame(orthographic([0.0, 0.0, 4.0]), 4);
     for _ in 0..2 {
         update(&mut game);
     }
-    assert!(game.view.toolbar.world_camera, "the user's turn");
+    assert!(game.view.toolbar.world_camera(), "the user's turn");
+}
+
+/// A turn away from the game's camera and back within one frame ends the adoption.
+///
+/// Stopped, as at start, the editor's camera takes a wheel. Then the toolbar's switch, or another
+/// client's `null` viewpoint, turns the view back before the next frame. The frame drawn through
+/// the game's camera then leaves the view there.
+#[test]
+fn a_turn_away_and_back_within_a_frame_keeps_the_games_camera() {
+    let wheel = Event::Scroll(Scroll::Lines { x: 0.0, y: 1.0 });
+    let back: [fn(&mut Game); 2] = [
+        |game| game.view.toolbar.set_world_camera(true),
+        |game| {
+            game.take_viewport(ViewportSettings {
+                viewpoint: Some(None),
+                ..ViewportSettings::default()
+            });
+        },
+    ];
+    for (turn, back) in back.into_iter().enumerate() {
+        let (mut game, _ends) = serving();
+        (game.stopped, game.told) = (true, false);
+        let reader = Reader::create(4, 4).expect("memory");
+        let mut writer = Writer::open(reader.name()).expect("opened");
+        game.reader = Some(reader);
+        assert!(game.view.toolbar.adopting(), "as it starts");
+        let _ = game.route(&wheel, &reading([300.0, 200.0]), Some(VIEW));
+        assert!(!game.view.toolbar.world_camera(), "the editor's camera");
+        back(&mut game);
+        assert!(game.view.toolbar.world_camera(), "back, by turn {turn}");
+        let viewpoint = gg_api::Viewpoint {
+            position: [1.0, 2.0, 5.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            projection: gg_api::Projection::Orthographic {
+                height: 4.0,
+                near: -40.0,
+                far: 40.0,
+            },
+        };
+        let published = writer.publish([4, 4], 0, SystemTime::now(), viewpoint, 0, |_| {});
+        published.expect("published");
+        game.update(&mut Context::seeded(1), Duration::ZERO);
+        assert!(game.view.toolbar.world_camera(), "kept, by turn {turn}");
+    }
 }
 
 /// In Play, the editor's shortcut keys go neither to the game nor to the view's tools.
@@ -1286,7 +1391,8 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
     // Stopped, so that the wheel is the editor's camera's. The view is through the game's camera
     // by the toolbar's switch, not as at start, because the first frame at start would turn the
     // view.
-    (game.stopped, game.told, game.adopting) = (true, false, false);
+    (game.stopped, game.told) = (true, false);
+    game.view.toolbar.set_world_camera(true);
     let reader = Reader::create(4, 4).expect("memory");
     let mut writer = Writer::open(reader.name()).expect("opened");
     game.reader = Some(reader);
@@ -1391,7 +1497,7 @@ fn the_look_goes_to_the_game_as_the_user_changes_it() {
     assert_eq!(seen.position.truncate(), DVec2::new(-3.0, 1.0), "taken");
     assert_eq!(viewports(&ends), [], "taken, and settled");
     // Back to the game's camera with the toolbar's switch, whose field the test sets.
-    game.view.toolbar.world_camera = true;
+    game.view.toolbar.set_world_camera(true);
     update(&mut game);
     let back = ViewportSettings {
         viewpoint: Some(None),
@@ -1466,7 +1572,7 @@ fn the_switch_to_the_editors_camera_sends_its_viewpoint() {
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(viewports(&ends), [], "the frame's viewpoint");
     // The switch, whose field the test sets because it can't run `ui`.
-    game.view.toolbar.world_camera = false;
+    game.view.toolbar.set_world_camera(false);
     game.update(&mut cx, Duration::ZERO);
     let seen = game.view.camera.viewpoint();
     assert_eq!(
@@ -1757,7 +1863,7 @@ fn a_reading_is_asked_and_its_numbers_shown_until_escape_or_another_tool() {
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
     // Through the editor's camera, as in Simulate, the tools take the view's input.
-    game.view.toolbar.world_camera = false;
+    game.view.toolbar.set_world_camera(false);
     game.view.toolbar.tool = Tool::Pixel;
     // [`VIEW`]'s top left is at (100, 50).
     let (at, in_game) = ([300.0, 200.0], [200.0, 150.0]);
@@ -1911,7 +2017,7 @@ fn a_games_grab_holds_the_editors_cursor_in_play_through_escape() {
         repeat: false,
     };
     assert_eq!(game.input, [InputEvent::Motion([1.5, 4.0]), escaped]);
-    game.view.toolbar.world_camera = false;
+    game.view.toolbar.set_world_camera(false);
     game.update(&mut cx, Duration::ZERO);
     assert!(!cx.cursor_grabbed(), "Simulate lets go");
 }
@@ -2013,7 +2119,7 @@ fn play_gives_the_view_the_keys_and_grabs_only_for_a_game_that_asks() {
 fn the_editors_camera_grabs_the_cursor_while_it_looks_about() {
     let (mut game, _ends) = serving();
     // Simulate, whose view's input is the editor's camera's.
-    game.view.toolbar.world_camera = false;
+    game.view.toolbar.set_world_camera(false);
     game.view.camera.perspective = true;
     let mut cx = Context::seeded(1);
     let at = reading([300.0, 200.0]);

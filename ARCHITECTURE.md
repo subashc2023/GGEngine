@@ -109,6 +109,8 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   - In the engine's workspace, it is `cargo gg`, through its alias.
   - In a game's own workspace, it is an installed `gg`.
   - It isn't installed as `cargo-gg`, because the alias would shadow that name.
+  - Its SHA-256 is a crate of its own (`tools/gg/sha256`), so development builds can optimize the
+    hash without optimizing all of gg.
 - **`tools/cook`:** `gg-cook`, the offline cooker of a game's [package](#project-state). It reuses
   `gg-engine`'s code to make each asset, so a package holds what a run would make.
 
@@ -1086,7 +1088,10 @@ Physics is rapier's, in gg-engine's `physics` module.
   - Rapier's kinematic character controller moves it at the `velocity` its game sets.
   - Its state is its components' and the world's. So replays, snapshots and peers move it alike.
 - **Contacts and casts read rapier's state as the last step left it.** They are ordered by
-  entities' IDs, so every platform, peer and replay has them alike.
+  entities' IDs, so every platform, peer and replay has them alike. The tool API's `touching` is
+  the exception: it tests a body whose transform was set since where it is now. It only reads.
+- **Speed is capped**, at `max_speed` on `Physics2D` and `Physics3D`: 400 units a second, rapier's
+  default. The cap is part of the simulation, so snapshots hold it.
 - **Determinism.**
   - Joints, motors and swept bullets (`continuous_collision`) are rapier's arithmetic. Reference
     hashes of each kind of joint and of a bullet, 2D and 3D, check them on every platform.
@@ -1484,6 +1489,11 @@ lockstep peers and replays agree no matter what each draws or chooses.
   - Headless frames, a tick each, draw each tick as it ends.
 - **Viewpoints.** The viewpoint moves every frame, while the world changes only at ticks.
   - The viewpoint is the primary camera between ticks, or a layer's `Context::set_viewpoint`.
+  - A frame cuts when the viewpoint's source or projection kind changes, or a game calls
+    `Context::cut_camera`. A cut frame keeps nothing of the view before: TAA, ambient occlusion
+    and motion blur start over.
+  - A tool's viewport cuts with every move of its viewpoint, so TAA keeps its history there. TAA's
+    reprojection follows a move.
 - **Particles.** The world holds emitters, which its hash reads. Particles belong to the frames.
   - Each particle is a birth record. Its age gives its motion and look in closed form.
   - Its randomness is a hash of its emitter's ID and its number.

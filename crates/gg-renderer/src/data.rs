@@ -280,9 +280,14 @@ pub struct RenderData<'a> {
     pub origin: DVec3,
     /// Whether the view cut to `viewpoint` since the frame before, rather than moved there.
     ///
-    /// A viewpoint set through the tool API's viewport, or a camera switch, cuts. Motion blur then
-    /// treats the camera as still. A game's camera teleported isn't a cut, because nothing tells
-    /// the engine it jumped.
+    /// A viewpoint set through the tool API's viewport, a camera switch, or a game's
+    /// `Context::cut_camera` cuts. A cut frame keeps nothing of the view before it:
+    ///
+    /// - TAA resolves without its history, so the frame shows only what it draws. A frame
+    ///   [`from_viewport`](Self::from_viewport) keeps the history, because a tool's look cuts with
+    ///   every move, and TAA follows a move.
+    /// - Ambient occlusion doesn't average with the frame before's.
+    /// - Motion blur treats the camera as still.
     pub cut: bool,
     /// The meshes, shaders and textures added, replaced or removed since a frame last took them.
     /// The frame takes them first.

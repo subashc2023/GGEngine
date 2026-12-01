@@ -223,8 +223,9 @@
 //!   - `box`: a [`Box3`], `{"min":[x,y,z],"max":[x,y,z]}`, the box along the world's axes around
 //!     the same things. It's closer than `bounds` around a long wall or a scaled sprite;
 //!   - `touching` ([`Touching`]): the entities its colliders touched at the last step of physics,
-//!     like the game's `World::contacts` has them. It also lists those a character hit as it
-//!     moved. A character standing still hits nothing, not even its floor;
+//!     like the game's `World::contacts` has them. A body whose transform was set since is tested
+//!     where it is now. It also lists those a character hit as it moved, and a character's
+//!     ground while it stands still;
 //!   - `instance` ([`Instanced`]), for an instance's entity: what differs from its prefab, as a
 //!     scene saves it. Reading it parses the prefab's text and changes nothing.
 //! - `types`: lists the component types and the descriptions of the types they hold. Values are
@@ -3021,6 +3022,11 @@ impl Client {
     /// Like [`connect`](Self::connect), kept to the capabilities `grant` names ([`Hello::grant`]),
     /// or every one for `None`.
     ///
+    /// A game that refuses the `hello` with `api.unauthorized` gets one more, on a new connection,
+    /// without the name. A game built before `hello` named clients refuses any `hello` with a name
+    /// that way. Its connection's edits are then the unnamed client's. If the second `hello` fails
+    /// too, the first refusal is the error.
+    ///
     /// Fails as `connect` does, and with `grant.unknown` for an unknown capability.
     pub fn connect_granted(
         session: &Session,
@@ -3028,6 +3034,21 @@ impl Client {
         grant: Option<Vec<String>>,
         timeout: Duration,
     ) -> Result<Self, Failure> {
+        let hello = |client| Hello {
+            token: session.token.clone(),
+            client,
+            grant: grant.clone(),
+        };
+        match Self::open(session, hello(Some(name.to_owned())), timeout) {
+            Err(refused) if refused.code == "api.unauthorized" => {
+                Self::open(session, hello(None), timeout).map_err(|_| refused)
+            }
+            opened => opened,
+        }
+    }
+
+    /// Connects to the game `session` names and says `hello`, as [`connect`](Self::connect) does.
+    fn open(session: &Session, hello: Hello, timeout: Duration) -> Result<Self, Failure> {
         let stream = TcpStream::connect_timeout(&session.address, timeout).map_err(|error| {
             let message = format!(
                 "can't connect to {} (process {}) at {}: {error}; it has ended, unless it's still \
@@ -3052,11 +3073,6 @@ impl Client {
                 keys: false,
             },
             broken: false,
-        };
-        let hello = Hello {
-            token: session.token.clone(),
-            client: Some(name.to_owned()),
-            grant,
         };
         client.welcome = client.call_as("hello", hello)?;
         Ok(client)
@@ -3246,7 +3262,10 @@ pub fn while_paused<T>(
 mod tests {
     use std::io::Cursor;
     use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
     use std::thread;
+
+    use serde_json::json;
 
     use super::*;
 
@@ -4038,20 +4057,24 @@ mod tests {
         assert_eq!(line.map(|line| line.len()), Some(MAX_LINE));
     }
 
-    /// Serves one connection as a game would, answering requests with `answer`, until the client
-    /// goes or `answer` gives `None`, which closes it.
+    /// Serves connections one at a time as a game would, answering requests with `answer`, each
+    /// until the client goes or `answer` gives `None`, which closes it.
     fn serve(answer: impl Fn(Request) -> Option<String> + Send + 'static) -> Session {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut writer = stream.try_clone().unwrap();
-            let mut reader = BufReader::new(stream);
-            while let Ok(Some(line)) = read_line(&mut reader) {
-                let Some(answer) = answer(serde_json::from_str(&line).unwrap()) else {
-                    return;
-                };
-                writer.write_all(answer.as_bytes()).unwrap();
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = BufReader::new(stream);
+                while let Ok(Some(line)) = read_line(&mut reader) {
+                    let Some(answer) = answer(serde_json::from_str(&line).unwrap()) else {
+                        break;
+                    };
+                    if writer.write_all(answer.as_bytes()).is_err() {
+                        break;
+                    }
+                }
             }
         });
         Session {
@@ -4104,6 +4127,49 @@ mod tests {
         assert_eq!(closed.code, "api.closed");
         let after = client.call("status", Value::Null).unwrap_err();
         assert_eq!(after.code, "api.closed");
+    }
+
+    /// A game built before `hello` named clients refuses a named `hello`, as it refuses any field
+    /// it doesn't know. The client says `hello` once more, without the name, and is let in. With
+    /// another token, the second `hello` is refused too, and the first refusal is the error.
+    #[test]
+    fn a_client_says_hello_again_without_its_name_to_a_game_that_names_none() {
+        let hellos = Arc::new(Mutex::new(Vec::new()));
+        let old = |hellos: Arc<Mutex<Vec<Value>>>| {
+            move |request: Request| {
+                hellos.lock().unwrap().push(request.params.clone());
+                let known = (request.params.as_object())
+                    .is_some_and(|params| params.keys().all(|key| key == "token"));
+                let refused = Failure::new("api.unauthorized", "not the token");
+                let answer = if known && request.params["token"] == "secret" {
+                    Ok(r#"{"app":"Old","pid":1,"engine":"0.1.0 debug","log":null}"#)
+                } else {
+                    Err(&refused)
+                };
+                Some(answer_line(request.id, answer))
+            }
+        };
+        let session = serve(old(Arc::clone(&hellos)));
+        let client = Client::connect(&session, "test", Duration::from_secs(10)).unwrap();
+        assert_eq!(client.welcome().app, "Old");
+        let said = std::mem::take(&mut *hellos.lock().unwrap());
+        assert_eq!(
+            said,
+            [
+                json!({"token": "secret", "client": "test"}),
+                json!({"token": "secret"})
+            ]
+        );
+        drop(client);
+
+        let mut wrong = serve(old(Arc::clone(&hellos)));
+        wrong.token = "guess".to_owned();
+        let error = Client::connect(&wrong, "test", Duration::from_secs(10)).err();
+        assert_eq!(
+            error,
+            Some(Failure::new("api.unauthorized", "not the token"))
+        );
+        assert_eq!(hellos.lock().unwrap().len(), 2);
     }
 
     #[test]

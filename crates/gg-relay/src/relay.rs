@@ -65,15 +65,57 @@ pub(crate) const REFUSAL_LOGS: Rate = Rate {
     burst: 10,
 };
 
+/// How long [`takes_ipv4`] waits for its own connection.
+const PROBE: Duration = Duration::from_secs(1);
+
 /// A relay [`serve`] started.
 ///
 /// It runs until [`stop`](Self::stop), not until dropped, because std's blocking accept can't be
 /// interrupted otherwise.
 pub struct Relay {
-    address: SocketAddr,
+    /// Each listener's address: one, or IPv6's then IPv4's ([`listen`]).
+    addresses: Vec<SocketAddr>,
     shared: Arc<Shared>,
-    accepting: JoinHandle<()>,
-    forwarding: JoinHandle<()>,
+    /// A thread for each listener, and one for each UDP socket.
+    accepting: Vec<JoinHandle<()>>,
+    forwarding: Vec<JoinHandle<()>>,
+}
+
+/// The relay's UDP sockets: one for each family it listens on.
+///
+/// An IPv6 socket that takes IPv4 too stands for both, with no IPv4 socket.
+#[derive(Default)]
+struct Datagrams {
+    v4: Option<UdpSocket>,
+    v6: Option<UdpSocket>,
+}
+
+impl Datagrams {
+    /// Sends `datagram` to `to`, an address as [`canonical`] gives it, from the socket of its family.
+    ///
+    /// Without an IPv4 socket, the IPv6 socket sends to an IPv4 address by its mapped form.
+    fn send_to(&self, datagram: &[u8], to: SocketAddr) -> io::Result<usize> {
+        match (to.ip(), &self.v4, &self.v6) {
+            (IpAddr::V4(_), Some(v4), _) => v4.send_to(datagram, to),
+            (IpAddr::V4(ip), None, Some(v6)) => v6.send_to(
+                datagram,
+                SocketAddr::new(ip.to_ipv6_mapped().into(), to.port()),
+            ),
+            (IpAddr::V6(_), _, Some(v6)) => v6.send_to(datagram, to),
+            _ => Err(io::Error::new(
+                ErrorKind::Unsupported,
+                format!("the relay has no socket for {to}'s family"),
+            )),
+        }
+    }
+}
+
+/// `address`, with an IPv4-mapped IPv6 address as the IPv4 address it maps.
+///
+/// An IPv6 socket that takes IPv4 too gives IPv4 peers mapped addresses. A run reads a bind's
+/// answer as its own family, and the relay keys a pair's ends by address, so each is kept unmapped.
+fn canonical(address: SocketAddr) -> SocketAddr {
+    SocketAddr::new(address.ip().to_canonical(), address.port())
 }
 
 struct Shared {
@@ -304,6 +346,9 @@ impl Shared {
 ///
 /// The relay takes TCP and UDP on one port. For port 0, that's any port free for both.
 ///
+/// At `[::]`, it listens on IPv6 and IPv4 both. Where IPv6 can't be bound, it listens on IPv4 only,
+/// and warns (`relay.ipv6`).
+///
 /// Fails with `InvalidInput` if a rate of `limits` is 0 a second. Also fails if it can't bind both,
 /// at `address` or at any port it tries for port 0, or can't start its threads.
 pub fn serve(address: &str, limits: Limits) -> io::Result<Relay> {
@@ -322,9 +367,19 @@ pub(crate) fn serve_within(
         let why = format!("a rate of 0 a second, in {limits:?}");
         return Err(io::Error::new(ErrorKind::InvalidInput, why));
     }
-    let (listener, udp) = listen(address)?;
-    let address = listener.local_addr()?;
-    udp.set_read_timeout(Some(WAKE))?;
+    let bound = listen(address)?;
+    let mut addresses = Vec::new();
+    let mut datagrams = Datagrams::default();
+    for (listener, udp) in &bound {
+        addresses.push(listener.local_addr()?);
+        udp.set_read_timeout(Some(WAKE))?;
+        let sending = Some(udp.try_clone()?);
+        match udp.local_addr()? {
+            SocketAddr::V4(_) => datagrams.v4 = sending,
+            SocketAddr::V6(_) => datagrams.v6 = sending,
+        }
+    }
+    let datagrams = Arc::new(datagrams);
     let shared = Arc::new(Shared {
         state: Mutex::new(State::default()),
         limits,
@@ -338,18 +393,26 @@ pub(crate) fn serve_within(
     thread::Builder::new()
         .name("gg-relay-close".to_owned())
         .spawn(move || close_all(closing))?;
-    let accepting = {
-        let shared = Arc::clone(&shared);
-        thread::Builder::new()
-            .name("gg-relay-accept".to_owned())
-            .spawn(move || accept(listener, &shared, &close))?
-    };
-    let forwarding = {
-        let shared = Arc::clone(&shared);
-        thread::Builder::new()
-            .name("gg-relay-datagrams".to_owned())
-            .spawn(move || forward(&udp, &shared))?
-    };
+    let (mut accepting, mut forwarding) = (Vec::new(), Vec::new());
+    for (listener, udp) in bound {
+        let (accepts, close) = (Arc::clone(&shared), close.clone());
+        accepting.push(
+            thread::Builder::new()
+                .name("gg-relay-accept".to_owned())
+                .spawn(move || accept(listener, &accepts, &close))?,
+        );
+        let (forwards, datagrams) = (Arc::clone(&shared), Arc::clone(&datagrams));
+        forwarding.push(
+            thread::Builder::new()
+                .name("gg-relay-datagrams".to_owned())
+                .spawn(move || forward(&udp, &datagrams, &forwards))?,
+        );
+    }
+    drop(close);
+    let at = (addresses.iter())
+        .map(SocketAddr::to_string)
+        .collect::<Vec<_>>()
+        .join(" and ");
     let Limits {
         most,
         per_address,
@@ -359,7 +422,7 @@ pub(crate) fn serve_within(
     } = limits;
     info!(
         code = "relay.start",
-        address = %address,
+        address = %at,
         most,
         per_address,
         stream = stream.per_second,
@@ -368,10 +431,10 @@ pub(crate) fn serve_within(
         datagrams_burst = datagrams.burst,
         datagram_bytes = datagram_bytes.per_second,
         datagram_bytes_burst = datagram_bytes.burst,
-        "Relaying at {address}"
+        "Relaying at {at}"
     );
     Ok(Relay {
-        address,
+        addresses,
         shared,
         accepting,
         forwarding,
@@ -379,9 +442,9 @@ pub(crate) fn serve_within(
 }
 
 impl Relay {
-    /// Where it listens, as the OS has it.
+    /// Where it listens, as the OS has it: its first listener's address, IPv6's where it has two.
     pub fn address(&self) -> SocketAddr {
-        self.address
+        self.addresses[0]
     }
 
     pub fn forwarded(&self) -> u64 {
@@ -406,20 +469,23 @@ impl Relay {
     /// Waits until [`stop`](Self::stop) stops the relay. It's for the `gg-relay` executable, which
     /// relays until the process ends.
     pub fn wait(self) {
-        let _ = self.accepting.join();
-        let _ = self.forwarding.join();
+        for thread in self.accepting.into_iter().chain(self.forwarding) {
+            let _ = thread.join();
+        }
     }
 
     /// Shuts every connection, ends every thread, and closes the relay's port.
     pub fn stop(self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
-        // Wakes the thread that accepts, which then ends.
-        let ip = match self.address.ip() {
-            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-            ip => ip,
-        };
-        let _ = TcpStream::connect_timeout(&SocketAddr::new(ip, self.address.port()), ANSWER);
+        // Wakes each thread that accepts, which then ends.
+        for address in &self.addresses {
+            let ip = match address.ip() {
+                IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+                ip => ip,
+            };
+            let _ = TcpStream::connect_timeout(&SocketAddr::new(ip, address.port()), ANSWER);
+        }
         for stream in self.shared.lock().open.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -427,16 +493,18 @@ impl Relay {
     }
 }
 
-/// Binds TCP's listener and UDP's socket at `address`, on one port.
+/// Binds TCP's listener and UDP's socket at `address`, on one port, for each family it listens on.
+///
+/// At IPv6's unspecified address, `[::]`, it listens on IPv4 too ([`families`]).
 ///
 /// Port 0 can't be left to the OS. Windows picks each protocol's port by a count of its own. TCP's
 /// port can be excluded for UDP, in stretches of hundreds, and that fails every relay until the
 /// count passes. So this picks at random among the dynamic ports until one is free for both,
 /// [`PICKS`] times at most, like `portpicker` does.
-fn listen(address: &str) -> io::Result<(TcpListener, UdpSocket)> {
+fn listen(address: &str) -> io::Result<Vec<(TcpListener, UdpSocket)>> {
     let mut at: Vec<SocketAddr> = address.to_socket_addrs()?.collect();
     if at.first().is_none_or(|at| at.port() != 0) {
-        return both(&at);
+        return families(&at);
     }
     let mut picks = 1;
     loop {
@@ -448,11 +516,76 @@ fn listen(address: &str) -> io::Result<(TcpListener, UdpSocket)> {
         for at in &mut at {
             at.set_port(port);
         }
-        match both(&at) {
+        match families(&at) {
             Err(_) if picks < PICKS => picks += 1,
             done => return done,
         }
     }
+}
+
+/// Binds [`both`] at `at`, and, at IPv6's unspecified address, at IPv4's too.
+///
+/// - Where an IPv6 socket takes IPv4 too, as by default on Linux and macOS, it's the one socket of
+///   each protocol. IPv4's bind then fails as taken, and [`takes_ipv4`] checks that the relay's
+///   own socket took it.
+/// - Where it doesn't, as on Windows, IPv4 gets sockets of its own.
+/// - Where IPv6 fails to bind other than as taken, as on a host without IPv6, the relay listens on
+///   IPv4 only, and warns (`relay.ipv6`).
+fn families(at: &[SocketAddr]) -> io::Result<Vec<(TcpListener, UdpSocket)>> {
+    let any = (at.first()).filter(|at| at.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+    let Some(&any) = any else {
+        return both(at).map(|bound| vec![bound]);
+    };
+    let v4 = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), any.port());
+    let (listener, udp) = match both(&[any]) {
+        Ok(bound) => bound,
+        Err(error) if error.kind() == ErrorKind::AddrInUse => return Err(error),
+        Err(error) => {
+            warn!(
+                code = "relay.ipv6",
+                "Listening on IPv4 only, because IPv6 can't be bound: {error}"
+            );
+            return both(&[v4]).map(|bound| vec![bound]);
+        }
+    };
+    match both(&[v4]) {
+        Ok(bound) => Ok(vec![(listener, udp), bound]),
+        Err(error) if error.kind() == ErrorKind::AddrInUse && takes_ipv4(&listener)? => {
+            Ok(vec![(listener, udp)])
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `listener`, at IPv6's unspecified address, takes IPv4 connections too.
+///
+/// std can neither read nor set `IPV6_V6ONLY`. So this connects to the listener's port on IPv4's
+/// loopback, and looks whether `listener` takes the connection within [`PROBE`]. It drops any other
+/// connection taken meanwhile, because the relay hasn't started.
+fn takes_ipv4(listener: &TcpListener) -> io::Result<bool> {
+    let port = listener.local_addr()?.port();
+    let at = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
+    let Ok(probe) = TcpStream::connect_timeout(&at, PROBE) else {
+        return Ok(false);
+    };
+    let ours = probe.local_addr()?;
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + PROBE;
+    let took = loop {
+        match listener.accept() {
+            Ok((_, from)) if canonical(from) == ours => break Ok(true),
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    break Ok(false);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => break Err(error),
+        }
+    };
+    listener.set_nonblocking(false)?;
+    took
 }
 
 /// TCP's listener at the first of `at` it can bind, and UDP's socket at the same address.
@@ -965,11 +1098,13 @@ fn end(shared: &Shared, number: u64, side: usize, bytes: u64, held: Duration) {
 ///
 /// A bind binds its sender to its token's end, and the answer holds the sender's address. Any other
 /// datagram from a bound socket goes to the other end's socket, within the sending end's rates.
-fn forward(udp: &UdpSocket, shared: &Shared) {
+///
+/// It reads `udp`. It sends from the socket of `datagrams` that has the receiver's family.
+fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
     let mut buffer = [0; MAX_DATAGRAM + 1];
     while !shared.stopping.load(Ordering::SeqCst) {
         let (size, from) = match udp.recv_from(&mut buffer) {
-            Ok(came) => came,
+            Ok((size, from)) => (size, canonical(from)),
             Err(error)
                 if matches!(
                     error.kind(),
@@ -997,7 +1132,7 @@ fn forward(udp: &UdpSocket, shared: &Shared) {
             if let Some(token) = token
                 && bind(shared, &token, from)
             {
-                let _ = udp.send_to(format!("gg-relay bound {from}").as_bytes(), from);
+                let _ = datagrams.send_to(format!("gg-relay bound {from}").as_bytes(), from);
             }
             continue;
         }
@@ -1032,7 +1167,7 @@ fn forward(udp: &UdpSocket, shared: &Shared) {
             );
         }
         if let Some(to) = to
-            && udp.send_to(datagram, to).is_ok()
+            && datagrams.send_to(datagram, to).is_ok()
         {
             shared.forwarded.fetch_add(1, Ordering::Relaxed);
         }
