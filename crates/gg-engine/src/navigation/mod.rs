@@ -461,7 +461,7 @@ fn bake_from(world: &World, volume: Entity) -> Option<NavMesh> {
         cell_height: shape.cell_height,
         radius: shape.agent_radius,
         height: shape.agent_height,
-        climb: shape.agent_step_height,
+        step_height: shape.agent_step_height,
         max_slope: shape.max_slope,
     };
     let mut statics: Vec<(EntityId, Entity)> = world

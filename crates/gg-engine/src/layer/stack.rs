@@ -19,10 +19,10 @@ use crate::edits::Edit;
 use crate::edits::{Authors, Done};
 #[cfg(doc)]
 use crate::game_ui::GameUi;
-use crate::heard::HEARD;
 #[cfg(feature = "dev")]
 use crate::net::Ticket;
 use crate::net::{Outside, Session, SessionStatus, Turn};
+use crate::player_input::PLAYER_INPUT;
 use crate::recording::Recorder;
 use crate::reflect::Value;
 use crate::scene_files;
@@ -958,7 +958,7 @@ impl Stack {
         self.requeue_all(&edited.queued);
         // What players did to the copy was for the copy. Actions the world as edited holds
         // aren't held now.
-        cx.heard.clear();
+        cx.player_input.clear();
         cx.let_go_of_actions();
         for layer in &mut self.layers {
             layer.restored(cx);
@@ -1006,7 +1006,7 @@ impl Stack {
                 queue.clear();
             }
         }
-        cx.heard.clear();
+        cx.player_input.clear();
         cx.let_go_of_actions();
         for layer in &mut self.layers {
             layer.restored(cx);
@@ -1172,12 +1172,12 @@ impl Stack {
                 *due_restart = Some(due);
                 return false;
             }
-            let mut heard = mem::take(&mut cx.heard);
-            let heard_queue: (usize, &mut dyn Commands) = (layers.len(), &mut heard);
+            let mut player_input = mem::take(&mut cx.player_input);
+            let input_queue: (usize, &mut dyn Commands) = (layers.len(), &mut player_input);
             let queues = layers.iter_mut().enumerate();
             let queues = queues.filter_map(|(index, layer)| Some((index, layer.commands()?)));
-            net.start_tick(tick.number, queues.chain([heard_queue]), &cx.world);
-            cx.heard = heard;
+            net.start_tick(tick.number, queues.chain([input_queue]), &cx.world);
+            cx.player_input = player_input;
         }
         Self::run(layers, names, recorder, net.as_mut(), sync_test, cx, tick);
         true
@@ -1187,7 +1187,7 @@ impl Stack {
     ///
     /// In order:
     ///
-    /// 1. What players did since the last tick goes in the world ([`World::hear`]).
+    /// 1. What players did since the last tick goes in the world ([`World::take_player_input`]).
     /// 2. Each layer's tick, from the bottom up. After each, the world shares the context's assets
     ///    again ([`Context::share_assets`]).
     /// 3. What players did leaves the world, except actions' values. The world's cells come in and
@@ -1301,20 +1301,20 @@ impl Stack {
                 recorder.cell_came(cell, digest);
             }
         }
-        // What players did goes in the world first, so every layer's tick hears it.
-        let mut heard = mem::take(&mut cx.heard);
+        // What players did goes in the world first, so every layer's tick reads it.
+        let mut player_input = mem::take(&mut cx.player_input);
         let at = layers.len();
         if let Some(merged) = &merged {
-            merged.fill(at, HEARD, &mut heard, cx);
+            merged.fill(at, PLAYER_INPUT, &mut player_input, cx);
         }
         if let Some(recorder) = recorder.as_mut() {
-            recorder.queued(at, HEARD, &heard, &cx.world);
+            recorder.queued(at, PLAYER_INPUT, &player_input, &cx.world);
         }
         if let Some(sync_test) = sync_test.as_mut() {
-            sync_test.queued(at, HEARD, &heard, &cx.world);
+            sync_test.queued(at, PLAYER_INPUT, &player_input, &cx.world);
         }
-        cx.world.hear(&mut heard);
-        cx.heard = heard;
+        cx.world.take_player_input(&mut player_input);
+        cx.player_input = player_input;
         for (index, layer) in layers.iter_mut().enumerate() {
             if let Some(merged) = &merged
                 && let Some(queue) = layer.commands()
@@ -1335,7 +1335,7 @@ impl Stack {
             cx.change_asked_scene();
             cx.share_assets();
         }
-        cx.world.forget_heard();
+        cx.world.clear_player_input();
         cx.stream_cells();
         match net.as_deref_mut().and_then(|net| net.played(tick.number)) {
             Some(played) => cx.play_queued_again(played),
@@ -1392,7 +1392,7 @@ impl Stack {
                 Some((index, (0..queue.len()).map(|i| queue.value(i)).collect()))
             })
             .collect();
-        let heard = mem::take(&mut cx.heard);
+        let player_input = mem::take(&mut cx.player_input);
         for number in from..next {
             if number + 1 == next {
                 cx.capture();
@@ -1416,7 +1416,7 @@ impl Stack {
                 pushed.expect("a queue queues again what it held");
             }
         }
-        cx.heard = heard;
+        cx.player_input = player_input;
         net.rolled_back(from, next);
     }
 
@@ -1449,15 +1449,15 @@ impl Stack {
             sync_test.take(&cx.world);
         }
         cx.enter_coming();
-        let mut heard = mem::take(&mut cx.heard);
-        let filled = fill(layers.len(), Some(&mut heard), &cx.world);
+        let mut player_input = mem::take(&mut cx.player_input);
+        let filled = fill(layers.len(), Some(&mut player_input), &cx.world);
         if filled.is_ok() {
             if let Some(sync_test) = sync_test.as_mut() {
-                sync_test.queued(layers.len(), HEARD, &heard, &cx.world);
+                sync_test.queued(layers.len(), PLAYER_INPUT, &player_input, &cx.world);
             }
-            cx.world.hear(&mut heard);
+            cx.world.take_player_input(&mut player_input);
         }
-        cx.heard = heard;
+        cx.player_input = player_input;
         filled?;
         for (index, layer) in layers.iter_mut().enumerate() {
             fill(index, layer.commands(), &cx.world)?;
@@ -1470,7 +1470,7 @@ impl Stack {
             cx.change_asked_scene();
             cx.share_assets();
         }
-        cx.world.forget_heard();
+        cx.world.clear_player_input();
         cx.stream_cells();
         cx.play_queued();
         if let Some(again) = sync_test.as_mut()
@@ -1505,10 +1505,10 @@ impl Stack {
         }
         cx.enter_coming();
         // The tick's input goes in the copy again, ahead of the layers' ticks.
-        let mut heard = mem::take(&mut cx.heard);
-        sync_test.give_back(layers.len(), &mut heard);
-        cx.world.hear(&mut heard);
-        cx.heard = heard;
+        let mut player_input = mem::take(&mut cx.player_input);
+        sync_test.give_back(layers.len(), &mut player_input);
+        cx.world.take_player_input(&mut player_input);
+        cx.player_input = player_input;
         for (index, layer) in layers.iter_mut().enumerate() {
             if let Some(queue) = layer.commands() {
                 sync_test.give_back(index, queue);
@@ -1517,7 +1517,7 @@ impl Stack {
             cx.change_asked_scene();
             cx.share_assets();
         }
-        cx.world.forget_heard();
+        cx.world.clear_player_input();
         cx.stream_cells();
         mem::swap(&mut cx.world, sync_test.world_mut());
         for layer in layers.iter_mut() {

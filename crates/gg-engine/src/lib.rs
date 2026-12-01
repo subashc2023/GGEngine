@@ -146,11 +146,11 @@ mod game_ui;
 mod gltf;
 pub mod grant;
 pub mod grid;
-mod heard;
 #[cfg(feature = "dev")]
 mod hot_reload;
 mod image;
 mod input;
+mod player_input;
 // Installing the OS's Ctrl+C handler needs unsafe code, allowed only in this module.
 #[allow(unsafe_code)]
 mod interrupt;

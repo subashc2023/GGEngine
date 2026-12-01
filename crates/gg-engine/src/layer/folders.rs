@@ -119,7 +119,7 @@ impl Context {
     ///
     /// A UI file is a file whose extension is `ui`, in any case. Each is named by its path within
     /// `folder`, without the extension, `/` between parts: `ui/hud.ui` is `hud`, and
-    /// `ui/menus/pause.ui` is `menus/pause`. Scripts set and hear them by those names
+    /// `ui/menus/pause.ui` is `menus/pause`. Scripts set and read them by those names
     /// (docs/LUAU.md's A game's UI). Each is added like [`add_ui`](Self::add_ui) adds it. A folder
     /// not there holds none, and a development build adds the files saved to it later
     /// ([`UiFolder`]).

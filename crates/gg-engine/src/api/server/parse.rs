@@ -124,7 +124,7 @@ pub(super) enum Call {
     /// cast skips.
     Cast(Option<[f64; 2]>, Option<Subject>),
     /// An entity, or a finite world point, to find in the view.
-    WorldToScreen(Projecting),
+    WorldToScreen(WorldToScreenTarget),
     Images,
     Entities {
         with: Option<String>,
@@ -177,7 +177,7 @@ pub(super) enum Call {
 
 /// What `world_to_screen` finds in the view.
 #[derive(Debug, PartialEq)]
-pub(super) enum Projecting {
+pub(super) enum WorldToScreenTarget {
     Entity(Subject),
     Point([f64; 3]),
 }
@@ -562,12 +562,12 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             gg_api::WorldToScreen {
                 entity: Some(entity),
                 point: None,
-            } => Call::WorldToScreen(Projecting::Entity(Subject::of(&entity))),
+            } => Call::WorldToScreen(WorldToScreenTarget::Entity(Subject::of(&entity))),
             gg_api::WorldToScreen {
                 entity: None,
                 point: Some(point),
             } if point.iter().all(|x| x.is_finite()) => {
-                Call::WorldToScreen(Projecting::Point(point))
+                Call::WorldToScreen(WorldToScreenTarget::Point(point))
             }
             _ => {
                 let what = "takes an `entity`, or a finite `point`, `[x, y, z]`, one of them";

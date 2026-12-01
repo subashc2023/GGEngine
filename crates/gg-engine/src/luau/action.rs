@@ -2,7 +2,7 @@
 //! writes for them.
 //!
 //! - A layer shares its actions' changes through [`Actions::event_shared`]. They're the tick's
-//!   input (the crate's `heard` module), which every run of the tick hears alike.
+//!   input (the crate's `player_input` module), which every run of the tick reads alike.
 //! - Values last from change to change. Presses and releases are the tick's.
 //! - A mod reads no action, because no grant reaches its game's input.
 
@@ -131,7 +131,7 @@ mod tests {
     use super::*;
     use crate::World;
     use crate::grant::Grant;
-    use crate::heard::Heard;
+    use crate::player_input::PlayerInput;
 
     /// Runs `text` in `host`'s VM with `world` lent, as a tick does.
     fn call<R: FromLuaMulti>(host: &mut Host, world: &mut World, text: &str) -> mlua::Result<R> {
@@ -147,8 +147,8 @@ mod tests {
         error.downcast_ref::<Error>().map(Error::code)
     }
 
-    fn act(player: u8, action: &str, value: Vec2) -> Heard {
-        Heard::Action {
+    fn act(player: u8, action: &str, value: Vec2) -> PlayerInput {
+        PlayerInput::Action {
             player,
             action: action.to_owned(),
             value,
@@ -162,7 +162,7 @@ mod tests {
         let mut host = Host::new(None).expect("Luau starts");
         let mut world = World::default();
         let steer = Vec2::new(0.6, -0.8);
-        world.hear(&mut vec![
+        world.take_player_input(&mut vec![
             act(0, "Jump", Vec2::X),
             act(1, "Steer", steer),
             act(0, "Walk", Vec2::new(-0.5, 0.0)),
@@ -178,8 +178,8 @@ mod tests {
             read,
             (true, false, -0.5, 0.6, -0.8, 0.6, Some(0), None, false)
         );
-        world.forget_heard();
-        world.hear(&mut vec![act(0, "Jump", Vec2::ZERO)]);
+        world.clear_player_input();
+        world.take_player_input(&mut vec![act(0, "Jump", Vec2::ZERO)]);
         let read = "return gg.action.held(\"Jump\"), gg.action.pressed(\"Jump\"),\n\
                     gg.action.released(\"Jump\"), gg.action.axis(\"Walk\")";
         let read: (bool, Option<u8>, Option<u8>, f32) =

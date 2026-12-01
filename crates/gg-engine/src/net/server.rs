@@ -919,7 +919,7 @@ mod tests {
         };
         let connect = |seed| {
             Node::new(
-                &Net::Connect(crate::args::Toward::Address(address.clone())),
+                &Net::Connect(crate::args::Endpoint::Address(address.clone())),
                 Context::seeded(seed),
             )
         };
@@ -1041,7 +1041,7 @@ mod tests {
             Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
             _ => panic!("a server"),
         };
-        let connect = Net::Connect(crate::args::Toward::Address(address));
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
         let mut clients = [Node::new(&connect, Context::seeded(2))];
         // 150 ms each way, so some 20 ticks there and back.
         let link = Conditions {
@@ -1107,8 +1107,8 @@ mod tests {
         };
         let mut server = Node::new(&Net::Serve(listen), Context::seeded(1));
         let connect = |seed| {
-            let toward = crate::args::Toward::Relay(at.clone());
-            Node::new(&Net::Connect(toward), Context::seeded(seed))
+            let endpoint = crate::args::Endpoint::Relay(at.clone());
+            Node::new(&Net::Connect(endpoint), Context::seeded(seed))
         };
         let mut clients: Vec<Node> = (2..4).map(connect).collect();
         until(&mut server, &mut clients, |_, clients| {
@@ -1166,7 +1166,7 @@ mod tests {
         };
         let connect = |seed| {
             Node::new(
-                &Net::Connect(crate::args::Toward::Address(address.clone())),
+                &Net::Connect(crate::args::Endpoint::Address(address.clone())),
                 Context::seeded(seed),
             )
         };
@@ -1220,8 +1220,8 @@ mod tests {
         // The server's app and layers, so only the code differs.
         let (other, layers) = ("0000-0000-0000-0000".parse(), server.stack.names().to_vec());
         let other = other.expect("a code");
-        let toward = crate::args::Toward::Address(address.clone());
-        let mut stranger = Client::start(&toward, other, "Tested", BUILD, &layers);
+        let endpoint = crate::args::Endpoint::Address(address.clone());
+        let mut stranger = Client::start(&endpoint, other, "Tested", BUILD, &layers);
         let start = Instant::now();
         let mut refused = 0;
         while start.elapsed() < Duration::from_millis(600) {
@@ -1234,7 +1234,7 @@ mod tests {
         // One refusal from each side.
         assert_eq!(refused, 2);
         let mut clients = [Node::new(
-            &Net::Connect(crate::args::Toward::Address(address)),
+            &Net::Connect(crate::args::Endpoint::Address(address)),
             Context::seeded(2),
         )];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
@@ -1317,7 +1317,7 @@ mod tests {
             Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
             _ => panic!("a server"),
         };
-        let connect = Net::Connect(crate::args::Toward::Address(address));
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
         let node = |seed| {
             Node::of(
                 &connect,
@@ -1480,7 +1480,7 @@ mod tests {
             Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
             _ => panic!("a server"),
         };
-        let connect = Net::Connect(crate::args::Toward::Address(address));
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
         let mut clients = [Node::of(
             &connect,
             Context::seeded(2),
@@ -1824,7 +1824,7 @@ mod tests {
             Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
             _ => panic!("a server"),
         };
-        let connect = Net::Connect(crate::args::Toward::Address(address));
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
         let mut clients = [node(&connect, 2), node(&connect, 3)];
         until(&mut server, &mut clients, |_, clients| {
             clients.iter().all(Node::joined)

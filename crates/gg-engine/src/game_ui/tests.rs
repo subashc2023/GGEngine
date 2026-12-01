@@ -1275,7 +1275,7 @@ fn a_ui_s_copies_go_to_the_context() {
 /// A move of the focus and Back aren't.
 #[test]
 fn a_uis_presses_and_changes_are_queued_for_the_next_tick() {
-    let scratch = crate::dirs::tests::Scratch::new("ui-heard");
+    let scratch = crate::dirs::tests::Scratch::new("ui-input");
     std::fs::create_dir_all(&scratch.0).expect("a directory");
     let path = scratch.0.join("widgets.ui");
     std::fs::write(&path, WIDGETS).expect("a UI");
@@ -1293,19 +1293,19 @@ fn a_uis_presses_and_changes_are_queued_for_the_next_tick() {
     let named = || ("options".to_owned(), "player".to_owned());
     let ((ui, node), (pressed_ui, pressed_node)) = (named(), named());
     let expected = [
-        Heard::Text {
+        PlayerInput::Text {
             player: 0,
             ui,
             node,
             value: "code".to_owned(),
         },
-        Heard::Pressed {
+        PlayerInput::Pressed {
             player: 0,
             ui: pressed_ui,
             node: pressed_node,
         },
     ];
-    assert_eq!(*cx.heard(), expected);
+    assert_eq!(*cx.player_input(), expected);
 }
 
 /// A list's children lie down from its top, clipped to it.

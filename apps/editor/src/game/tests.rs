@@ -769,7 +769,7 @@ fn a_worlds_cells_are_asked_with_each_status() {
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(methods(&ends), ["status", "cells"]);
     let cells = json!({"world": {"entity": "00000000000000a0", "folder": "scenes/cells",
-        "size": 64, "viewers": [], "cells": []}});
+        "size": 64, "sources": [], "cells": []}});
     ends.answer
         .send(("cells".to_owned(), Ok(cells)))
         .expect("sent");
@@ -789,7 +789,7 @@ fn a_worlds_cells_are_asked_with_each_status() {
         .send(("status".to_owned(), Ok(world)))
         .expect("sent");
     let cells = json!({"world": {"entity": "00000000000000a0", "folder": "scenes/cells",
-        "size": 64, "viewers": [], "cells": []}});
+        "size": 64, "sources": [], "cells": []}});
     ends.answer
         .send(("cells".to_owned(), Ok(cells)))
         .expect("sent");

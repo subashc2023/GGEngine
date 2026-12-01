@@ -326,8 +326,8 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
                             Playback::from_value(&named("Playback")?).map_err(refused)?;
                     }
                     "delay" => match value {
-                        Lua_::Number(x) => tween.time = -(x as f32),
-                        Lua_::Integer(n) => tween.time = -(n as f32),
+                        Lua_::Number(x) => tween.delay = x as f32,
+                        Lua_::Integer(n) => tween.delay = n as f32,
                         ref other => {
                             return Err(mlua::Error::runtime(format!(
                                 "a tween's `delay` is a number of seconds, not a {}",

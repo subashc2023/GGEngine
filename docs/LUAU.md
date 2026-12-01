@@ -370,7 +370,7 @@ What plays never feeds the world, so a tick runs alike with or without sound, he
 
 ## A game's UI
 
-A script sets what a game's UIs show, and hears what players press and change in them. It names
+A script sets what a game's UIs show, and reads what players press and change in them. It names
 the UIs a layer added (Rust's `Context::add_ui`) by the name each was added as, and their nodes by
 name. `Context::add_uis` adds a folder's UIs, naming `ui/hud.ui` as `hud`, and a development
 build adds one saved to the folder later. [game_ui's root](../crates/gg-engine/src/game_ui/mod.rs) says what a UI file holds.
@@ -411,12 +411,12 @@ return Hud
 
 Presses and changes are input, like a layer's commands.
 
-- Each reaches the tick after it, and only that tick. Every script and layer of the tick hears it.
-- A recording keeps it, a replay gives it back, and both lockstep peers hear both players'.
+- Each reaches the tick after it, and only that tick. Every script and layer of the tick reads it.
+- A recording keeps it, a replay gives it back, and both lockstep peers get both players'.
 - A player is 0 outside a session, else `Context::player`'s number.
 - The layer that drives the UI still gets each press from `GameUi::event`. A game may act on it in
   Rust, in a script, or both.
-- Back (Escape, a pad's East) and focus moves aren't input a tick hears.
+- Back (Escape, a pad's East) and focus moves aren't input a tick reads.
 - A name is never checked, so a misspelled UI or node gives nil and no warning. So does `pressed`
   on a widget, or `changed` on a button. The calls read the tick's input, not the UIs, because a
   headless run or replay has no UIs.
@@ -463,7 +463,7 @@ the `actions.ron` of a game `gg new` made, and names each action by the file's s
 
 - `player` is 0 if left out. A player is 0 outside a session, else `Context::player`'s number.
 - An action's changes are input, like UI presses.
-  - Each reaches the tick after it. A recording keeps it, and both lockstep peers hear both
+  - Each reaches the tick after it. A recording keeps it, and both lockstep peers get both
     players'.
   - The value holds from change to change, so a tick reads it every time. The world keeps it, so a
     snapshot, a rollback and a lockstep joiner have it.
@@ -631,7 +631,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.unknown` | a save of a script at a path no layer loaded, nor a folder holding it |
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
-| `script.loading` | in a chunk, a call that changes the world (field writes included), plays a sound, sets or hears a UI, reads an action or draws a random number |
+| `script.loading` | in a chunk, a call that changes the world (field writes included), plays a sound, sets or reads a UI, reads an action or draws a random number |
 | `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.play_sound`, `gg.ui`'s or `gg.action`'s calls; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn` |
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |

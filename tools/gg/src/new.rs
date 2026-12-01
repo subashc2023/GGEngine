@@ -220,7 +220,7 @@ impl Layer for Game {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // The top UI first. The engine queues what a UI does as input, which scripts hear
+        // The top UI first. The engine queues what a UI does as input, which scripts read
         // (`gg.ui.pressed`, `gg.ui.changed`).
         self.uis.event(cx, event);
         // Queued now, so the next tick applies them. Shared, so scripts read them too
@@ -383,7 +383,7 @@ game's doesn't yet.
 - A script's component can ride on a Rust one (`gg.declare`'s `on`).
 - A new action, key or button is an edit to `actions.ron`, which binds again as it's saved.
   Scripts read actions by name (`gg.action`). Rust acts only on `Steer`, by its name.
-- A script hears a UI's presses and changes itself (`gg.ui.pressed`, `gg.ui.changed`).
+- A script reads a UI's presses and changes itself (`gg.ui.pressed`, `gg.ui.changed`).
 - An editor with luau-lsp types the scripts by `gg.d.luau`, which `gg run` writes as the game
   starts. `.luaurc` makes them strict, so a misspelt field is an error, and
   `.vscode/settings.json` sets VS Code up. `docs/LUAU.md`'s Editors says more.

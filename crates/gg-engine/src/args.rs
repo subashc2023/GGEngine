@@ -75,9 +75,9 @@ pub(crate) struct Args {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Net {
     Host(Listen),
-    Join(Toward),
+    Join(Endpoint),
     Serve(Listen),
-    Connect(Toward),
+    Connect(Endpoint),
 }
 
 /// Where a host or server takes joiners or clients from: its listen address, the relay where it
@@ -102,7 +102,7 @@ impl Listen {
 /// Where a joiner or client finds its host or server: its address, or the session's room (from
 /// its code) at a relay.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Toward {
+pub(crate) enum Endpoint {
     Address(String),
     Relay(String),
 }
@@ -420,10 +420,10 @@ fn parse_with(
             }
             (End::Host, address, relay) => Net::Host(Listen { address, relay }),
             (End::Serve, address, relay) => Net::Serve(Listen { address, relay }),
-            (End::Join, Some(address), None) => Net::Join(Toward::Address(address)),
-            (End::Join, None, Some(relay)) => Net::Join(Toward::Relay(relay)),
-            (End::Connect, Some(address), None) => Net::Connect(Toward::Address(address)),
-            (End::Connect, None, Some(relay)) => Net::Connect(Toward::Relay(relay)),
+            (End::Join, Some(address), None) => Net::Join(Endpoint::Address(address)),
+            (End::Join, None, Some(relay)) => Net::Join(Endpoint::Relay(relay)),
+            (End::Connect, Some(address), None) => Net::Connect(Endpoint::Address(address)),
+            (End::Connect, None, Some(relay)) => Net::Connect(Endpoint::Relay(relay)),
         }),
     };
     // The code isn't echoed in its error either. Only a networked run reads it: a single player's
@@ -948,8 +948,8 @@ mod tests {
             let join = parse_strs(&[&join[..], &[given]].concat())
                 .unwrap()
                 .unwrap();
-            let toward = Toward::Address("127.0.0.1:7700".to_owned());
-            assert_eq!(join.net, Some(Net::Join(toward)));
+            let endpoint = Endpoint::Address("127.0.0.1:7700".to_owned());
+            assert_eq!(join.net, Some(Net::Join(endpoint)));
             assert_eq!(join.code, Some(code));
         }
         let host = parse_strs(&["--host", "0.0.0.0:7700", "--code=7KQ2-9XMB-4TZD-P0WH"]);
@@ -1009,8 +1009,8 @@ mod tests {
             "--link=100,20,5",
         ]);
         let connect = connect.unwrap().unwrap();
-        let toward = Toward::Address("127.0.0.1:7700".to_owned());
-        assert_eq!(connect.net, Some(Net::Connect(toward)));
+        let endpoint = Endpoint::Address("127.0.0.1:7700".to_owned());
+        assert_eq!(connect.net, Some(Net::Connect(endpoint)));
         assert!(connect.headless && connect.link.is_some());
         assert!(!parse_strs(&[]).unwrap().unwrap().sync_test);
         for args in [
@@ -1082,7 +1082,7 @@ mod tests {
             ),
             (
                 &["--join", "--relay", "relay.example.com:7800", "--rollback"],
-                Net::Join(Toward::Relay("relay.example.com:7800".to_owned())),
+                Net::Join(Endpoint::Relay("relay.example.com:7800".to_owned())),
             ),
             (
                 &[
@@ -1091,7 +1091,7 @@ mod tests {
                     "relay.example.com:7800",
                     "--headless",
                 ],
-                Net::Connect(Toward::Relay("relay.example.com:7800".to_owned())),
+                Net::Connect(Endpoint::Relay("relay.example.com:7800".to_owned())),
             ),
         ] {
             let parsed = parse_strs(&[args, &code[..]].concat()).unwrap().unwrap();

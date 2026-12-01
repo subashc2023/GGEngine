@@ -1583,7 +1583,7 @@ return Life
 /// Begins a tick, as the layer stack does, then runs `between`, as a layer's code would, then
 /// `host`'s scripts.
 fn tick_with(cx: &mut Context, host: &mut Scripts, between: impl FnOnce(&mut World)) {
-    cx.world_mut().hear(&mut Vec::new());
+    cx.world_mut().take_player_input(&mut Vec::new());
     between(cx.world_mut());
     host.run(cx.world_mut());
 }
@@ -1895,7 +1895,7 @@ fn events_waiting_to_be_received_are_kept_by_copies_and_saves() {
         .load_whole(text.lines().enumerate(), true)
         .expect("loads");
     for world in [cx.world_mut(), &mut copy, &mut loaded] {
-        world.hear(&mut Vec::new());
+        world.take_player_input(&mut Vec::new());
         host.run(world);
         assert_eq!(tallied(world), [1.0, 1.0, 7.0], "received once");
     }

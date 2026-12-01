@@ -17,7 +17,7 @@ use tracing::warn;
 use super::actions;
 use super::connection::Reply;
 use super::files::{Png, Writing};
-use super::parse::{Projecting, bad_params};
+use super::parse::{WorldToScreenTarget, bad_params};
 use super::world::Subject;
 use super::{Api, failure};
 use crate::api::ViewMode;
@@ -622,7 +622,7 @@ pub(super) fn cast(
     Ok(hit)
 }
 
-/// Where the view shows what `projecting` names, as `world_to_screen` answers it.
+/// Where the view shows what `target` names, as `world_to_screen` answers it.
 ///
 /// For an entity, that is the middle of its bounds, else its origin.
 ///
@@ -630,12 +630,12 @@ pub(super) fn cast(
 /// the entity fails, or with `ecs.no_entity` for an ID no living entity has.
 pub(super) fn world_to_screen(
     cx: &Context,
-    projecting: Projecting,
+    target: WorldToScreenTarget,
 ) -> Result<ScreenPoint, Failure> {
     let world = cx.world();
-    let point = match projecting {
-        Projecting::Point(point) => DVec3::from_array(point),
-        Projecting::Entity(subject) => {
+    let point = match target {
+        WorldToScreenTarget::Point(point) => DVec3::from_array(point),
+        WorldToScreenTarget::Entity(subject) => {
             let id = subject.resolve(world).map_err(|error| failure(&error))?;
             let entity = world.entity(id).ok_or_else(|| {
                 Failure::new("ecs.no_entity", format!("no living entity has ID {id}"))

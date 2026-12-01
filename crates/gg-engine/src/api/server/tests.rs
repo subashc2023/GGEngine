@@ -2142,12 +2142,12 @@ fn a_client_reads_the_worlds_cells() {
         (near.entity.as_str(), near.folder.as_str(), near.size),
         (ids[0].as_str(), "cells", 10.0)
     );
-    let viewer = gg_api::ViewerAt {
+    let source = gg_api::StreamingSourceAt {
         entity: Some(ids[1].clone()),
         position: [5.0, 0.0, 0.0],
         radius: 10.0,
     };
-    assert_eq!(near.viewers, std::slice::from_ref(&viewer));
+    assert_eq!(near.sources, std::slice::from_ref(&source));
     let cell = |x: i32, is_in: bool| gg_api::CellAt {
         cell: [x, 0, 0],
         file: true,
@@ -2162,12 +2162,12 @@ fn a_client_reads_the_worlds_cells() {
     let expected = [cell(0, true), cell(1, true), cell(2, false), cell(3, false)];
     assert_eq!(near.cells, expected);
     let all = all.world.expect("a world of cells");
-    let viewport = gg_api::ViewerAt {
+    let viewport = gg_api::StreamingSourceAt {
         entity: None,
         position: [35.0, 0.0, 0.0],
         radius: 512.0,
     };
-    assert_eq!(all.viewers, [viewer, viewport]);
+    assert_eq!(all.sources, [source, viewport]);
 }
 
 /// `scene` is refused where it can't work.
@@ -2199,7 +2199,7 @@ fn scenes_are_refused_where_the_run_cant_have_them() {
     let code = crate::net::TESTED;
     peer.lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("hosting"));
     let mut joiner = Stack::default();
-    let net = Net::Join(crate::args::Toward::Address("127.0.0.1:9".to_owned()));
+    let net = Net::Join(crate::args::Endpoint::Address("127.0.0.1:9".to_owned()));
     joiner
         .lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("joining"));
     let no_scene = Some("api.no_scene".to_owned());
@@ -4492,7 +4492,7 @@ fn a_cast_hits_the_collider_through_a_pixel_and_a_projection_finds_a_point() {
         .map(|_| ())
         .unwrap_err();
     assert_eq!(failed.code, "api.no_view");
-    let point = super::parse::Projecting::Point([0.0; 3]);
+    let point = super::parse::WorldToScreenTarget::Point([0.0; 3]);
     let failed = view::world_to_screen(&undrawn, point)
         .map(|_| ())
         .unwrap_err();
@@ -4938,14 +4938,14 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         parse(&request("cast", cast)),
         Ok(Call::Cast(Some([3.0, 4.5]), hero))
     );
-    let projecting = |given| match parse(&request("world_to_screen", given)) {
-        Ok(Call::WorldToScreen(projecting)) => Some(projecting),
+    let target = |given| match parse(&request("world_to_screen", given)) {
+        Ok(Call::WorldToScreen(target)) => Some(target),
         _ => None,
     };
-    let entity = super::parse::Projecting::Entity(Subject::Name("Hero".to_owned()));
-    assert_eq!(projecting(json!({"entity": "Hero"})), Some(entity));
-    let point = super::parse::Projecting::Point([1.0, 2.0, 3.0]);
-    assert_eq!(projecting(json!({"point": [1, 2, 3]})), Some(point));
+    let entity = super::parse::WorldToScreenTarget::Entity(Subject::Name("Hero".to_owned()));
+    assert_eq!(target(json!({"entity": "Hero"})), Some(entity));
+    let point = super::parse::WorldToScreenTarget::Point([1.0, 2.0, 3.0]);
+    assert_eq!(target(json!({"point": [1, 2, 3]})), Some(point));
     let within = json!({"at": [3, 4.5], "within": "00000000000000ff"});
     let id = Subject::Id("00000000000000ff".parse().expect("an ID"));
     assert_eq!(

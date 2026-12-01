@@ -58,8 +58,8 @@
 //! file is read again as it changes. Each node keeps, by name, what code and input set of it,
 //! offsets included.
 //!
-//! What players press and change is input, though: the next tick hears it, and recordings and
-//! peers carry it (the crate's `heard` module).
+//! What players press and change is input, though: the next tick reads it, and recordings and
+//! peers carry it (the crate's `player_input` module).
 
 mod draw;
 mod file;
@@ -81,7 +81,7 @@ use gg_renderer::{Shaders, Texture, Viewport};
 
 use crate::canvas::{self, CANVAS_HEIGHT, Canvas};
 use crate::font::Fonts;
-use crate::heard::Heard;
+use crate::player_input::PlayerInput;
 use crate::{Align, Context, Event, Font, Input, TextStyle};
 
 use draw::over;
@@ -749,14 +749,14 @@ impl GameUi {
         let takes = state.takes(event, cursor, frames);
         let done = state.event(event, cursor, input, fonts);
         let copied = state.copied.take();
-        let input = (done.as_ref()).and_then(|done| heard(&state.name, player, done));
+        let input = (done.as_ref()).and_then(|done| as_player_input(&state.name, player, done));
         uis.consumed |= takes;
         #[cfg(feature = "dev")]
         if let (Some(heard), Some(done)) = (&mut uis.heard, &done) {
             heard.push((self, done.clone()));
         }
         if let Some(input) = input {
-            cx.hear(input);
+            cx.queue_input(input);
         }
         if let Some(copied) = copied {
             cx.copy(&copied);
@@ -1061,8 +1061,8 @@ impl GameUi {
 /// What `event`, which UI `ui` gave its layer, did for player `player` as input for the next
 /// tick, if it pressed or changed a node.
 ///
-/// A move of the focus and Back aren't input a tick hears.
-fn heard(ui: &str, player: u8, event: &UiEvent) -> Option<Heard> {
+/// A move of the focus and Back aren't input a tick reads.
+fn as_player_input(ui: &str, player: u8, event: &UiEvent) -> Option<PlayerInput> {
     let (node, value) = match event {
         UiEvent::Pressed(node) => (node, None),
         UiEvent::Changed(node, value) => (node, Some(value)),
@@ -1070,26 +1070,26 @@ fn heard(ui: &str, player: u8, event: &UiEvent) -> Option<Heard> {
     };
     let (ui, node) = (ui.to_owned(), node.to_string());
     Some(match value {
-        None => Heard::Pressed { player, ui, node },
-        Some(&UiValue::Number(value)) => Heard::Number {
+        None => PlayerInput::Pressed { player, ui, node },
+        Some(&UiValue::Number(value)) => PlayerInput::Number {
             player,
             ui,
             node,
             value,
         },
-        Some(&UiValue::On(value)) => Heard::On {
+        Some(&UiValue::On(value)) => PlayerInput::On {
             player,
             ui,
             node,
             value,
         },
-        Some(&UiValue::Choice(value)) => Heard::Choice {
+        Some(&UiValue::Choice(value)) => PlayerInput::Choice {
             player,
             ui,
             node,
             value: u32::try_from(value).expect("fewer than 2³² options"),
         },
-        Some(UiValue::Text(value)) => Heard::Text {
+        Some(UiValue::Text(value)) => PlayerInput::Text {
             player,
             ui,
             node,

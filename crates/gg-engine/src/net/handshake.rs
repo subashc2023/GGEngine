@@ -17,7 +17,7 @@ use super::HELLO;
 #[cfg(doc)]
 use super::SessionPhase;
 use super::secure::{self, Code, Keys};
-use crate::args::{Listen, Toward};
+use crate::args::{Endpoint, Listen};
 use crate::package::Files;
 
 /// How long a joiner waits between tries at connecting to its host.
@@ -403,7 +403,7 @@ fn shake(
     }
 }
 
-/// Connects to `what` where `toward` says, on its own thread, after `after`.
+/// Connects to `what` where `endpoint` says, on its own thread, after `after`.
 ///
 /// - To its address: retries every [`RETRY`].
 /// - Through its relay: comes for the room `code` gives, and retries every [`UNHOSTED`] until its
@@ -413,7 +413,7 @@ fn shake(
 /// time reads from the log. Then runs the handshake ([`shake`]). Returns where the connection
 /// comes, with its keys, or why the handshake failed. The thread ends once `looking` is gone.
 pub(super) fn connect(
-    toward: Toward,
+    endpoint: Endpoint,
     what: &'static str,
     after: Duration,
     code: Code,
@@ -427,13 +427,13 @@ pub(super) fn connect(
             if !sleep_while_kept(after, &kept) {
                 return;
             }
-            if let Toward::Relay(relay) = &toward {
+            if let Endpoint::Relay(relay) = &endpoint {
                 info!(relay = %relay, "Looking for {what} through its relay");
             }
             let mut warned = false;
             loop {
-                let (shaken, wait) = match &toward {
-                    Toward::Address(address) => {
+                let (shaken, wait) = match &endpoint {
+                    Endpoint::Address(address) => {
                         let stream = address.to_socket_addrs().ok().and_then(|mut addresses| {
                             addresses.find_map(|at| TcpStream::connect(at).ok())
                         });
@@ -443,7 +443,7 @@ pub(super) fn connect(
                         }
                         (shaken, RETRY)
                     }
-                    Toward::Relay(relay) => {
+                    Endpoint::Relay(relay) => {
                         let joined = resolve(relay)
                             .and_then(|at| Ok((at, gg_relay::join(at, code.room())?)));
                         let shaken = match joined {

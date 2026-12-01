@@ -27,7 +27,7 @@
 //! - The world's hash at attach: content, then layout.
 //! - Per tick, commands as `>`, the applying layer's index and the value as `text` writes it;
 //!   then the tick's number and the world's hash after it. The index past the layers is what
-//!   players did to the game's UIs and actions (the crate's `heard` module).
+//!   players did to the game's UIs and actions (the crate's `player_input` module).
 //! - `end`, once the run ended.
 //!
 //! A `patch` line names the library of a patch to the run's code, applied between ticks through
@@ -60,9 +60,9 @@ use crate::assets::Counts;
 use crate::cells::Cell;
 use crate::ecs::{MAX_DEPTH, WorldHash};
 use crate::edits::Edit;
-use crate::heard::HEARD;
 use crate::layer::Commands;
 use crate::luau::ModText;
+use crate::player_input::PLAYER_INPUT;
 use crate::{App, BUILD, Context, Tick, World, perf};
 use text::Text;
 
@@ -728,7 +728,7 @@ impl Replay {
             .stack
             .replay_tick(&mut self.cx, tick, |layer, commands, world| {
                 let mut recorded = ticked.commands.iter().filter(|c| c.layer == layer);
-                let name = names.get(layer).map_or(HEARD, String::as_str);
+                let name = names.get(layer).map_or(PLAYER_INPUT, String::as_str);
                 let Some(commands) = commands else {
                     return match recorded.next() {
                         Some(command) => Err(Error::new(
@@ -1307,7 +1307,7 @@ mod tests {
         assert_eq!((replayed, stood_in()), ((2, ended), 2));
     }
 
-    /// What [`Listener`] heard: the ticks the menu's `play` was pressed at, the last presser, and
+    /// What [`Listener`] read: the ticks the menu's `play` was pressed at, the last presser, and
     /// the volume as last changed.
     #[derive(Clone, Copy, Component)]
     struct Listened {
@@ -1316,7 +1316,7 @@ mod tests {
         volume: f32,
     }
 
-    /// Keeps in its entity what each tick heard of the menu's UI.
+    /// Keeps in its entity what each tick read of the menu's UI.
     struct Listener;
 
     impl Layer for Listener {
@@ -1331,7 +1331,7 @@ mod tests {
         fn tick(&mut self, world: &mut World, _: Tick) {
             let pressed = world.pressed("menu", "play");
             let volume = match world.changed("menu", "volume") {
-                Some((crate::heard::Change::Number(volume), _)) => Some(volume),
+                Some((crate::player_input::Change::Number(volume), _)) => Some(volume),
                 _ => None,
             };
             let mut listened = world.query_mut::<&mut Listened>();
@@ -1350,16 +1350,16 @@ mod tests {
     /// run's hashes. A replay without it goes another way at its tick.
     #[test]
     fn ui_input_is_recorded_and_replays() {
-        use crate::heard::Heard;
+        use crate::player_input::PlayerInput;
 
         let menu = |node: &str| ("menu".to_owned(), node.to_owned());
-        let app = || App::new("Heard").layer(Listener);
+        let app = || App::new("PlayerInput").layer(Listener);
         let (text, ticks, ended) = recorded_with(app(), &[Tick::DT; 6], |_, cx, ticks| {
-            let inputs = cx.heard();
+            let inputs = cx.player_input();
             match ticks {
                 1 => {
                     let (ui, node) = menu("play");
-                    inputs.push(Heard::Pressed {
+                    inputs.push(PlayerInput::Pressed {
                         player: 0,
                         ui,
                         node,
@@ -1367,14 +1367,14 @@ mod tests {
                 }
                 3 => {
                     let (ui, node) = menu("volume");
-                    inputs.push(Heard::Number {
+                    inputs.push(PlayerInput::Number {
                         player: 0,
                         ui,
                         node,
                         value: 0.25,
                     });
                     let (ui, node) = menu("play");
-                    inputs.push(Heard::Pressed {
+                    inputs.push(PlayerInput::Pressed {
                         player: 0,
                         ui,
                         node,
@@ -1387,15 +1387,15 @@ mod tests {
         assert_eq!((listened.presses, listened.volume), (2, 0.25));
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], FORMAT);
-        let heard: Vec<usize> = (lines.iter().enumerate())
+        let input_lines: Vec<usize> = (lines.iter().enumerate())
             .filter(|(_, line)| line.starts_with("> 1 "))
             .map(|(at, _)| at)
             .collect();
-        assert_eq!(heard.len(), 3, "{text}");
-        assert!(lines[heard[0]].contains("Pressed"), "{text}");
+        assert_eq!(input_lines.len(), 3, "{text}");
+        assert!(lines[input_lines[0]].contains("Pressed"), "{text}");
         assert_eq!(replay_all(app(), &text).ok(), Some((ticks, ended.hash())));
         let without: String = (lines.iter().enumerate())
-            .filter(|(at, _)| *at != heard[0])
+            .filter(|(at, _)| *at != input_lines[0])
             .map(|(_, line)| format!("{line}\n"))
             .collect();
         let (ran, error) = replay_all(app(), &without).expect_err("another way");
@@ -1435,17 +1435,17 @@ mod tests {
     /// another way at its tick.
     #[test]
     fn action_input_is_recorded_and_replays() {
-        use crate::heard::Heard;
+        use crate::player_input::PlayerInput;
         use gg_core::math::Vec2;
 
         let app = || App::new("Acting").layer(Walker);
-        let act = |action: &str, x| Heard::Action {
+        let act = |action: &str, x| PlayerInput::Action {
             player: 0,
             action: action.to_owned(),
             value: Vec2::new(x, 0.0),
         };
         let (text, ticks, ended) = recorded_with(app(), &[Tick::DT; 8], |_, cx, ticks| {
-            let inputs = cx.heard();
+            let inputs = cx.player_input();
             match ticks {
                 1 => inputs.extend([act("Walk", 1.0), act("Jump", 1.0), act("Jump", 0.0)]),
                 5 => inputs.push(act("Walk", 0.0)),
@@ -1460,14 +1460,14 @@ mod tests {
         );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], FORMAT);
-        let heard: Vec<usize> = (lines.iter().enumerate())
+        let input_lines: Vec<usize> = (lines.iter().enumerate())
             .filter(|(_, line)| line.starts_with("> 1 ") && line.contains("\"Action\""))
             .map(|(at, _)| at)
             .collect();
-        assert_eq!(heard.len(), 4, "{text}");
+        assert_eq!(input_lines.len(), 4, "{text}");
         assert_eq!(replay_all(app(), &text).ok(), Some((ticks, ended.hash())));
         let without: String = (lines.iter().enumerate())
-            .filter(|(at, _)| *at != heard[3])
+            .filter(|(at, _)| *at != input_lines[3])
             .map(|(_, line)| format!("{line}\n"))
             .collect();
         let (ran, error) = replay_all(app(), &without).expect_err("another way");

@@ -142,7 +142,7 @@ impl ActionFile {
     /// Binds the file's actions again if it was saved since the last look.
     ///
     /// It looks at most every 200 ms. First what was held lets go, like losing focus: `changed`
-    /// gets each action's return to rest, which scripts hear too ([`Actions::event_shared`]). A
+    /// gets each action's return to rest, which scripts read too ([`Actions::event_shared`]). A
     /// file that doesn't read as actions warns `engine.bad_actions`, and the actions stay as they
     /// were. A file deleted binds none.
     ///
@@ -589,16 +589,16 @@ mod tests {
         );
         std::fs::write(&path, &arrows).expect("written");
         changes.clear();
-        cx.heard.clear();
+        cx.player_input.clear();
         actions.watch.as_mut().expect("watched").looked = None;
         actions.look(&mut cx, |change| changes.push(change));
         assert_eq!(changes, [Change::Axis2(steer, Vec2::ZERO)], "let go");
-        let let_go = crate::heard::Heard::Action {
+        let let_go = crate::player_input::PlayerInput::Action {
             player: 0,
             action: "Steer".to_owned(),
             value: Vec2::ZERO,
         };
-        assert_eq!(cx.heard, [let_go], "scripts hear it");
+        assert_eq!(cx.player_input, [let_go], "scripts read it");
         assert_eq!(actions.controls().bindings[4].1, Binding::ARROWS);
         assert_eq!(
             actions.controls().others.len(),

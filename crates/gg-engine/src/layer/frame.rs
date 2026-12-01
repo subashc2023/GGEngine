@@ -379,8 +379,8 @@ impl Context {
 
     /// What players did since the last tick, for the next. For tests.
     #[cfg(test)]
-    pub(crate) fn heard(&mut self) -> &mut Vec<crate::heard::Heard> {
-        &mut self.heard
+    pub(crate) fn player_input(&mut self) -> &mut Vec<crate::player_input::PlayerInput> {
+        &mut self.player_input
     }
 
     /// The UI sets that the world's ticks queued ([`World::set_ui`](crate::World::set_ui)).

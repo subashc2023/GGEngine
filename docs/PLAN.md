@@ -54,7 +54,7 @@ Each phase's milestones, and what each deferred, are in git history.
   desync; peers restart in place together, keeping their session, in 1.6 to 1.9 s (2026-11-28)
 - **A game grown through scripts and UI files**: a tower defense grown by five requests, script and
   UI saves reloading in under 0.3 s; scripts find entities, play sounds, set UIs (2026-11-29)
-- **Scripts hear a game's UIs**: presses and changes are the engine's own input, recorded and sent
+- **Scripts read a game's UIs**: presses and changes are the engine's own input, recorded and sent
   like commands; `gg.ui.pressed` and `gg.ui.changed` (2026-11-30)
 - **Scripts added without Rust**: games load a folder of scripts, and a script added there loads as
   it's saved, through the edit a reload takes (2026-11-30)
@@ -253,7 +253,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Scripts: reading strings, a machine's state; a mod's grant to set or hear its game's UIs, or read its actions | A script needs it |
+| Scripts: reading strings, a machine's state; a mod's grant to set or read its game's UIs, or read its actions | A script needs it |
 | Rust hearing the events scripts send; calls into a script that return an answer | A game's Rust code needs what a script decided |
 | A tick's budget for all of a game's script calls, or one by time in development builds | A runaway script's crawl gets in the way |
 | Debugging over DAP (`gg dap`) | Someone debugs scripts in a code editor |

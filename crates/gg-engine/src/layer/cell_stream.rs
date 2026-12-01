@@ -316,7 +316,7 @@ impl Context {
                 .expect("alive")
                 .matrix
                 .translation;
-            streaming_sources.push(gg_api::ViewerAt {
+            streaming_sources.push(gg_api::StreamingSourceAt {
                 entity: self.world.id(entity).map(|id| id.to_string()),
                 position: at.to_array(),
                 radius: streaming_source.radius,
@@ -326,7 +326,7 @@ impl Context {
             && !self.client
             && let Some(seen) = self.dev.viewport.viewpoint
         {
-            streaming_sources.push(gg_api::ViewerAt {
+            streaming_sources.push(gg_api::StreamingSourceAt {
                 entity: None,
                 position: seen.position.to_array(),
                 radius,
@@ -371,7 +371,7 @@ impl Context {
             entity,
             folder,
             size,
-            viewers: streaming_sources,
+            sources: streaming_sources,
             cells: cells.collect(),
         };
         gg_api::CellList { world: Some(world) }

@@ -1541,8 +1541,9 @@ pub(crate) mod tests {
             stack.push_layer(Looks(meta.clone(), Rc::clone(&found)));
             if joins {
                 // It connects at its first turn, which this run never takes.
-                let join =
-                    crate::args::Net::Join(crate::args::Toward::Address("127.0.0.1:9".to_owned()));
+                let join = crate::args::Net::Join(crate::args::Endpoint::Address(
+                    "127.0.0.1:9".to_owned(),
+                ));
                 let code = crate::net::TESTED;
                 let net =
                     crate::net::Lockstep::start(&join, code, "Tested", crate::net::BUILD, &[])

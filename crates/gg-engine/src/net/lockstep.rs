@@ -30,7 +30,7 @@ use super::{
 };
 #[cfg(doc)]
 use super::{Build, SessionStatus};
-use crate::args::{Conditions, Net, Toward};
+use crate::args::{Conditions, Endpoint, Net};
 use crate::assets::Counts;
 use crate::ecs::WorldHash;
 use crate::edits::{Done, Edit};
@@ -62,7 +62,7 @@ pub(super) struct Predicted {
 pub(super) enum Find {
     Host(Accepted),
     Join {
-        toward: Toward,
+        endpoint: Endpoint,
         code: Code,
         connecting: Option<Receiver<Handshaken>>,
         looking: Looking,
@@ -72,14 +72,14 @@ pub(super) enum Find {
 impl Find {
     pub(super) fn again(&mut self) {
         if let Self::Join {
-            toward,
+            endpoint,
             code,
             connecting,
             looking,
         } = self
         {
             let host = "the lockstep host";
-            *connecting = Some(connect(toward.clone(), host, REFUSED, *code, looking));
+            *connecting = Some(connect(endpoint.clone(), host, REFUSED, *code, looking));
         }
     }
 
@@ -285,8 +285,8 @@ impl Lockstep {
                 }
                 Find::Host(find)
             }
-            Net::Join(toward) => Find::Join {
-                toward: toward.clone(),
+            Net::Join(endpoint) => Find::Join {
+                endpoint: endpoint.clone(),
                 code,
                 connecting: None,
                 looking: Looking::default(),
@@ -535,21 +535,21 @@ impl Lockstep {
             }
             Find::Join { .. } if self.link.is_some() => return,
             Find::Join {
-                toward,
+                endpoint,
                 code,
                 connecting,
                 looking,
             } => {
                 let made = connecting.get_or_insert_with(|| {
                     let host = "the lockstep host";
-                    connect(toward.clone(), host, Duration::ZERO, *code, looking)
+                    connect(endpoint.clone(), host, Duration::ZERO, *code, looking)
                 });
                 let Ok(handshaken) = made.try_recv() else {
                     return;
                 };
                 *connecting = None;
                 match handshaken {
-                    Ok(shaken) => (shaken, toward.clone()),
+                    Ok(shaken) => (shaken, endpoint.clone()),
                     Err(why) => {
                         error!(
                             code = "net.refused",
@@ -564,7 +564,7 @@ impl Lockstep {
                 }
             }
         };
-        let (shaken, toward) = made;
+        let (shaken, endpoint) = made;
         let protocol = self.protocol();
         let hello = |link: &Link| hello(protocol, self.app, &self.build, &self.layers, link.port());
         let link = Link::new(
@@ -577,11 +577,11 @@ impl Lockstep {
         .and_then(|mut link| link.send(hello(&link)).map(|()| link));
         match link {
             Ok(link) => {
-                match toward {
-                    Toward::Address(address) => {
+                match endpoint {
+                    Endpoint::Address(address) => {
                         info!(address = %address, "Connected to the lockstep host");
                     }
-                    Toward::Relay(relay) => {
+                    Endpoint::Relay(relay) => {
                         info!(relay = %relay, "Connected to the lockstep host through its relay");
                     }
                 }

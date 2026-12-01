@@ -453,10 +453,10 @@ pub struct Context {
     /// What the layers drew on the canvas this frame, over everything.
     canvas: canvas::Drawn,
     uis: game_ui::Uis,
-    /// What players did since the last tick, for the next (the crate's `heard` module).
+    /// What players did since the last tick, for the next (the crate's `player_input` module).
     ///
     /// The layer stack carries it like a layer's queue.
-    pub(crate) heard: Vec<crate::heard::Heard>,
+    pub(crate) player_input: Vec<crate::player_input::PlayerInput>,
     /// Whether the world's colliders' outlines draw, over the rest.
     colliders: bool,
     /// Whether the world's navmesh and its agents' paths draw, over the rest.

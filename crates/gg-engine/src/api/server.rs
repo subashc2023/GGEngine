@@ -68,7 +68,7 @@ use crate::{Context, patch};
 use connection::{Reply, accept};
 use edits::{Offer, answer_done, assets_named, operations, save_prefab, words};
 use files::{Taken, Writing, write_pngs, write_snapshots};
-use parse::{Call, Hold, Projecting, bad_params};
+use parse::{Call, Hold, WorldToScreenTarget, bad_params};
 use view::{Capturing, Filming, Picking, input_event};
 use world::{Listing, Subject, assets, entity, field, list};
 
@@ -126,11 +126,14 @@ fn hand(
         let made;
         let given = match given {
             InputEvent::Aim(aimed) => {
-                let (projecting, what) = match aimed {
-                    Aimed::Entity(name) => (Projecting::Entity(Subject::of(name)), name.as_str()),
-                    Aimed::Point(point) => (Projecting::Point(*point), "the point"),
+                let (target, what) = match aimed {
+                    Aimed::Entity(name) => (
+                        WorldToScreenTarget::Entity(Subject::of(name)),
+                        name.as_str(),
+                    ),
+                    Aimed::Point(point) => (WorldToScreenTarget::Point(*point), "the point"),
                 };
-                let projected = view::world_to_screen(cx, projecting)?;
+                let projected = view::world_to_screen(cx, target)?;
                 let at = projected.at.ok_or_else(|| {
                     let message = format!(
                         "the view doesn't show {what} at {:?}: it's outside the view or behind \
@@ -1007,7 +1010,7 @@ impl Api {
                 Ok(hit) => reply.result(&hit),
                 Err(error) => reply.send(Err(error)),
             },
-            Call::WorldToScreen(projecting) => match view::world_to_screen(cx, projecting) {
+            Call::WorldToScreen(target) => match view::world_to_screen(cx, target) {
                 Ok(projected) => reply.result(&projected),
                 Err(error) => reply.send(Err(error)),
             },

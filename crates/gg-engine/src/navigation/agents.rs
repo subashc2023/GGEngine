@@ -348,7 +348,7 @@ fn walk(mesh: Option<&NavMesh>, at: Vec3, step: Vec2) -> Vec3 {
     }
     let wanted = Vec3::new(there.x, floor, there.z);
     match mesh.nearest(wanted, step.length()) {
-        Some((_, onto)) if (onto.y - floor).abs() <= mesh.climb => {
+        Some((_, onto)) if (onto.y - floor).abs() <= mesh.step_height => {
             Vec3::new(onto.x, at.y + (onto.y - floor), onto.z)
         }
         _ => at,

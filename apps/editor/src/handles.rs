@@ -880,12 +880,12 @@ pub struct Sight {
     aspect: f32,
 }
 
-/// A ray from the camera through a pixel: its start and unit direction. In perspective it goes only
-/// forward.
+/// A ray from the camera through a pixel: its origin and unit direction. In perspective it goes
+/// only forward.
 #[derive(Clone, Copy, Debug)]
 struct Ray {
-    from: Vec3,
-    toward: Vec3,
+    origin: Vec3,
+    direction: Vec3,
     perspective: bool,
 }
 
@@ -895,11 +895,11 @@ impl Ray {
     /// `None` where the ray runs along the plane. In perspective, also `None` behind the camera,
     /// which sees only in front of it.
     fn meet(&self, point: Vec3, normal: Vec3) -> Option<Vec3> {
-        let across = self.toward.dot(normal);
-        let along = (point - self.from).dot(normal) / across;
+        let across = self.direction.dot(normal);
+        let along = (point - self.origin).dot(normal) / across;
         // A NaN meets nothing, because it fails both tests.
         let meets = across.abs() > GRAZE && (along > 0.0 || !self.perspective);
-        let met = self.from + self.toward * along;
+        let met = self.origin + self.direction * along;
         (meets && met.is_finite()).then_some(met)
     }
 }
@@ -985,13 +985,13 @@ impl Sight {
     /// meets it behind the camera.
     pub fn on_plane(&self, at: Vec2, normal: Vec3) -> Option<DVec3> {
         let ray = self.ray(at);
-        let (from, toward) = (self.eye + ray.from.as_dvec3(), ray.toward.as_dvec3());
+        let (origin, direction) = (self.eye + ray.origin.as_dvec3(), ray.direction.as_dvec3());
         let normal = normal.as_dvec3();
-        let across = toward.dot(normal);
-        let along = -from.dot(normal) / across;
+        let across = direction.dot(normal);
+        let along = -origin.dot(normal) / across;
         // A NaN meets nothing, because it fails both tests.
         let meets = across.abs() > f64::from(GRAZE) && (along > 0.0 || !ray.perspective);
-        let met = from + toward * along;
+        let met = origin + direction * along;
         (meets && met.is_finite()).then_some(met)
     }
 
@@ -1006,10 +1006,10 @@ impl Sight {
         match self.viewpoint.projection {
             Projection::Perspective { fov, .. } => {
                 let tan = libm::tanf(fov / 2.0);
-                let toward = Vec3::new(x * tan * self.aspect, -y * tan, -1.0);
+                let direction = Vec3::new(x * tan * self.aspect, -y * tan, -1.0);
                 Ray {
-                    from: position.as_vec3(),
-                    toward: (rotation * toward).normalize(),
+                    origin: position.as_vec3(),
+                    direction: (rotation * direction).normalize(),
                     perspective: true,
                 }
             }
@@ -1017,8 +1017,8 @@ impl Sight {
                 let half = height / 2.0;
                 let across = Vec3::new(x * half * self.aspect, -y * half, 0.0);
                 Ray {
-                    from: position.as_vec3() + rotation * across,
-                    toward: rotation * Vec3::NEG_Z,
+                    origin: position.as_vec3() + rotation * across,
+                    direction: rotation * Vec3::NEG_Z,
                     perspective: false,
                 }
             }
@@ -1627,17 +1627,17 @@ mod tests {
                 let pixel = sight.project(point).expect("in front of it");
                 assert!(pixel.abs_diff_eq(expected, 1e-3), "{pixel}, not {expected}");
                 let ray = sight.ray(pixel);
-                let along = (point - ray.from).dot(ray.toward);
-                let off = ray.from + ray.toward * along - point;
+                let along = (point - ray.origin).dot(ray.direction);
+                let off = ray.origin + ray.direction * along - point;
                 assert!(
                     off.length() < 1e-4,
                     "{perspective}: {point} is {off} off the ray"
                 );
                 let back = -sight.toward(point);
                 assert!(
-                    ray.toward.abs_diff_eq(back, 1e-4),
+                    ray.direction.abs_diff_eq(back, 1e-4),
                     "{}, not {back}",
-                    ray.toward
+                    ray.direction
                 );
             }
         }

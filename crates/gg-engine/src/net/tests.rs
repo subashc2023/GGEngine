@@ -23,7 +23,7 @@ use super::lockstep::LOCKSTEP;
 use super::lockstep::UNSENT;
 use super::secure::{Opened, Sealer};
 use super::*;
-use crate::args::{Listen, Toward};
+use crate::args::{Endpoint, Listen};
 use crate::ecs::Operation;
 use crate::layer::Stack;
 use crate::package::Files;
@@ -185,7 +185,7 @@ impl Peer {
             ..Game::default()
         };
         let joiner = Self::new(
-            &Net::Join(crate::args::Toward::Address(address)),
+            &Net::Join(crate::args::Endpoint::Address(address)),
             Context::seeded(2),
             game,
         );
@@ -839,13 +839,13 @@ fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
     );
 }
 
-/// Rollback peers over a slow link hear each of a joiner's UI presses once, at one tick.
+/// Rollback peers over a slow link take each of a joiner's UI presses once, at one tick.
 ///
 /// The host runs ahead on the joiner's inputs predicted empty, then rolls back to the tick that
-/// heard the press.
+/// took the press.
 #[test]
-fn rollback_peers_hear_each_ui_press_once() {
-    use crate::heard::Heard;
+fn rollback_peers_take_each_ui_press_once() {
+    use crate::player_input::PlayerInput;
 
     let _real_time = crate::testing::real_time();
     let (codes, logged) = mpsc::channel();
@@ -860,14 +860,14 @@ fn rollback_peers_hear_each_ui_press_once() {
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
     for _ in 0..5 {
-        joiner.cx.heard().push(Heard::Pressed {
+        joiner.cx.player_input().push(PlayerInput::Pressed {
             player: 1,
             ui: "menu".to_owned(),
             node: "play".to_owned(),
         });
         // Each press goes out with a tick's inputs of its own.
         until(&mut host, &mut joiner, |_, joiner| {
-            joiner.cx.heard().is_empty()
+            joiner.cx.player_input().is_empty()
         });
     }
     let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
@@ -889,7 +889,7 @@ fn rollback_peers_hear_each_ui_press_once() {
 /// tick it let go, after rolling back to each.
 #[test]
 fn rollback_peers_hold_a_joiner_s_action_alike() {
-    use crate::heard::Heard;
+    use crate::player_input::PlayerInput;
     use gg_core::math::Vec2;
 
     let _real_time = crate::testing::real_time();
@@ -903,13 +903,13 @@ fn rollback_peers_hold_a_joiner_s_action_alike() {
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
     for x in [1.0, 0.0] {
-        joiner.cx.heard().push(Heard::Action {
+        joiner.cx.player_input().push(PlayerInput::Action {
             player: 1,
             action: "Walk".to_owned(),
             value: Vec2::new(x, 0.0),
         });
         until(&mut host, &mut joiner, |_, joiner| {
-            joiner.cx.heard().is_empty()
+            joiner.cx.player_input().is_empty()
         });
         let at = joiner.next + 6;
         meet(&mut host, &mut joiner, at);
@@ -1008,7 +1008,7 @@ fn rollback_peers_apply_each_edit_once() {
     host.turn();
     let address = host.net().listening.expect("listening").to_string();
     let (mut joiner, by_joiner) = peer(
-        &Net::Join(crate::args::Toward::Address(address)),
+        &Net::Join(crate::args::Endpoint::Address(address)),
         Context::seeded(2),
     );
     join(&mut host, &mut joiner);
@@ -1112,7 +1112,7 @@ fn peers_change_scenes_in_step(rollback: bool) {
     let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
     host.turn();
     let address = host.net().listening.expect("listening").to_string();
-    let mut joiner = peer(&Net::Join(crate::args::Toward::Address(address)), 2);
+    let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
     join(&mut host, &mut joiner);
     let stage = |peer: &mut Peer, scene: &str| {
         let queue = peer
@@ -1263,7 +1263,7 @@ fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
     let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
     host.turn();
     let address = host.net().listening.expect("listening").to_string();
-    let mut joiner = peer(&Net::Join(crate::args::Toward::Address(address)), 2);
+    let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
     join(&mut host, &mut joiner);
     let at = host.next.max(joiner.next) + 1;
     meet(&mut host, &mut joiner, at);
@@ -1363,7 +1363,7 @@ fn peers_stream_cells_in_step(rollback: bool) {
     host.turn();
     let address = host.net().listening.expect("listening").to_string();
     let mut joiner = walker(
-        &Net::Join(crate::args::Toward::Address(address)),
+        &Net::Join(crate::args::Endpoint::Address(address)),
         &root,
         2,
         rollback,
@@ -1448,7 +1448,7 @@ fn a_joiner_whose_cell_file_differs_names_it_and_leaves() {
     host.turn();
     let address = host.net().listening.expect("listening").to_string();
     let mut joiner = walker(
-        &Net::Join(crate::args::Toward::Address(address)),
+        &Net::Join(crate::args::Endpoint::Address(address)),
         &joiner_root,
         2,
         false,
@@ -1505,7 +1505,7 @@ fn a_joiner_takes_what_its_host_s_cells_keep() {
     assert_eq!((held.cells_in.len(), held.kept.len()), (0, 1));
     let address = host.net().listening.expect("listening").to_string();
     let mut joiner = walker(
-        &Net::Join(crate::args::Toward::Address(address)),
+        &Net::Join(crate::args::Endpoint::Address(address)),
         &root,
         2,
         false,
@@ -1708,7 +1708,7 @@ fn peers_are_networked_as_their_layers_attach_and_pick_up() {
     let game = Game::default();
     let joiner_saw = seen(&game);
     let mut joiner = Peer::new(
-        &Net::Join(crate::args::Toward::Address(address)),
+        &Net::Join(crate::args::Endpoint::Address(address)),
         Context::seeded(2),
         game,
     );
@@ -1756,7 +1756,7 @@ fn a_refused_joiner_waits_before_trying_again() {
     let _logging = tracing::subscriber::set_default(subscriber);
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let address = host.net().listening.expect("listening").to_string();
-    let join = Net::Join(crate::args::Toward::Address(address));
+    let join = Net::Join(crate::args::Endpoint::Address(address));
     let mut other = Lockstep::start(&join, TESTED, "Other", BUILD, &["Game"]).expect("started");
     let mut refused = 0;
     until_refused_and_after(|| {
@@ -1786,7 +1786,7 @@ fn a_joiner_given_another_code_is_refused() {
     let layers = host.net().layers.clone();
     let layers: Vec<&str> = layers.split(' ').collect();
     let code = "0000-0000-0000-0000".parse().expect("a code");
-    let net = Net::Join(crate::args::Toward::Address(address));
+    let net = Net::Join(crate::args::Endpoint::Address(address));
     let mut other = Lockstep::start(&net, code, "Tested", BUILD, &layers).expect("started");
     let mut refused = 0;
     until_refused_and_after(|| {
@@ -1856,8 +1856,8 @@ fn relayed(at: &str, game: impl Fn() -> Game) -> (Peer, Peer) {
     };
     let mut host = Peer::new(&Net::Host(listen), Context::seeded(1), game());
     assert_eq!(host.net().listening, None);
-    let toward = Toward::Relay(at.to_owned());
-    let joiner = Peer::new(&Net::Join(toward), Context::seeded(2), game());
+    let endpoint = Endpoint::Relay(at.to_owned());
+    let joiner = Peer::new(&Net::Join(endpoint), Context::seeded(2), game());
     (host, joiner)
 }
 
@@ -2098,7 +2098,7 @@ fn a_thread_that_connects_ends_with_its_session() {
     let (relay, at) = relay();
     let looking = Looking::default();
     let host = "the lockstep host";
-    let connecting = connect(Toward::Relay(at), host, Duration::ZERO, TESTED, &looking);
+    let connecting = connect(Endpoint::Relay(at), host, Duration::ZERO, TESTED, &looking);
     let start = Instant::now();
     while !matches!(looking.heard.get(), Answer::Unhosted) {
         assert!(start.elapsed() < Duration::from_secs(10), "never unhosted");
@@ -2489,7 +2489,7 @@ fn a_joiner_of_another_build_is_refused() {
     let address = host.net().listening.expect("listening").to_string();
     let layers = host.net().layers.clone();
     let layers: Vec<&str> = layers.split(' ').collect();
-    let join = Net::Join(crate::args::Toward::Address(address));
+    let join = Net::Join(crate::args::Endpoint::Address(address));
     let mut other = Lockstep::start(&join, TESTED, "Tested", BUILD, &layers).expect("started");
     // Of the same source as `BUILD`, and another package.
     other.build = "0123456789abcdef-0000000000000000".to_owned();
@@ -2587,23 +2587,23 @@ fn a_peer_s_command_for_the_other_s_player_is_refused_by_both() {
     assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
 }
 
-/// A joiner's UI press is heard by both peers' ticks as player 1's. Its press naming the host's
+/// A joiner's UI press is read by both peers' ticks as player 1's. Its press naming the host's
 /// player is refused by both.
 #[test]
-fn a_joiner_s_ui_press_is_heard_by_both_peers_as_its_player_s() {
-    use crate::heard::Heard;
+fn a_joiner_s_ui_press_is_read_by_both_peers_as_its_player_s() {
+    use crate::player_input::PlayerInput;
 
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
-    let press = |player| Heard::Pressed {
+    let press = |player| PlayerInput::Pressed {
         player,
         ui: "menu".to_owned(),
         node: "play".to_owned(),
     };
-    joiner.cx.heard().extend([press(0), press(1)]);
+    joiner.cx.player_input().extend([press(0), press(1)]);
     // A command of the game's own, so `sent` waits for the inputs to go out.
     joiner.stack_commands(Command::Add {
         player: 1,
@@ -2625,18 +2625,18 @@ fn a_joiner_s_ui_press_is_heard_by_both_peers_as_its_player_s() {
 /// holds as player 1's until it lets go. Its action naming the host's player is refused by both.
 #[test]
 fn actions_hold_on_both_peers_as_their_player_s() {
-    use crate::heard::Heard;
+    use crate::player_input::PlayerInput;
     use gg_core::math::Vec2;
 
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
-    let walk = |player, x| Heard::Action {
+    let walk = |player, x| PlayerInput::Action {
         player,
         action: "Walk".to_owned(),
         value: Vec2::new(x, 0.0),
     };
     let mut host = Peer::host(Context::seeded(1), Game::default(), 0);
-    host.cx.heard().push(walk(0, 1.0));
+    host.cx.player_input().push(walk(0, 1.0));
     // The action applies at the tick the input delay puts it at.
     while host.score()[0] < 2 {
         assert!(host.next < 100, "the host never walked");
@@ -2644,14 +2644,17 @@ fn actions_hold_on_both_peers_as_their_player_s() {
     }
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
-    joiner.cx.heard().extend([walk(0, 0.0), walk(1, 1.0)]);
+    joiner
+        .cx
+        .player_input()
+        .extend([walk(0, 0.0), walk(1, 1.0)]);
     joiner.stack_commands(Command::Add {
         player: 1,
         points: 0,
     });
     let at = sent(&mut host, &mut joiner) + 4;
     meet(&mut host, &mut joiner, at);
-    joiner.cx.heard().push(walk(1, 0.0));
+    joiner.cx.player_input().push(walk(1, 0.0));
     joiner.stack_commands(Command::Add {
         player: 1,
         points: 0,
@@ -2785,7 +2788,7 @@ fn a_joiner_runs_its_host_s_scripts_which_reload_on_both_peers_as_they_re_saved(
     let address = host.net().listening.expect("listening").to_string();
     let cx = Context::seeded(2).root(&joiner_dir.0);
     let mut joiner = Peer::new(
-        &Net::Join(crate::args::Toward::Address(address)),
+        &Net::Join(crate::args::Endpoint::Address(address)),
         cx,
         theirs,
     );
@@ -2853,7 +2856,7 @@ fn a_script_added_to_the_host_s_folder_loads_on_both_peers() {
     let address = host.net().listening.expect("listening").to_string();
     let cx = Context::seeded(2).root(&joiner_dir.0);
     let mut joiner = Peer::new(
-        &Net::Join(crate::args::Toward::Address(address)),
+        &Net::Join(crate::args::Endpoint::Address(address)),
         cx,
         theirs,
     );
@@ -2922,7 +2925,11 @@ fn a_joiner_without_its_host_s_mod_runs_the_host_s() {
     let mut host = Peer::host(cx, game, 10);
     let address = host.net().listening.expect("listening").to_string();
     let (cx, game) = modded(&none, 2);
-    let mut joiner = Peer::new(&Net::Join(crate::args::Toward::Address(address)), cx, game);
+    let mut joiner = Peer::new(
+        &Net::Join(crate::args::Endpoint::Address(address)),
+        cx,
+        game,
+    );
     assert!(joiner.cx.mods.applied().is_empty());
     join(&mut host, &mut joiner);
     assert_eq!(joiner.cx.mods.applied(), host.cx.mods.applied());
@@ -3365,7 +3372,7 @@ fn a_joiner_names_textures_as_its_host_does() {
     // Like a joiner's run starts: its textures are named by path until its host's world comes.
     let mut cx = Context::seeded(2).root(&theirs);
     cx.name_as([]);
-    let mut joiner = peer(&Net::Join(crate::args::Toward::Address(address)), cx);
+    let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), cx);
     join(&mut host, &mut joiner);
     let textured = |peer: &Peer, path: &str| {
         let assets = peer.cx.world().assets();
@@ -3481,7 +3488,7 @@ fn a_joiner_loads_the_textures_its_hosts_scene_saves_name() {
     let mut cx = Context::seeded(2).root(&theirs);
     cx.name_as([]);
     let mut joiner = Peer::new(
-        &Net::Join(crate::args::Toward::Address(address)),
+        &Net::Join(crate::args::Endpoint::Address(address)),
         cx,
         Game::default(),
     );
@@ -3549,7 +3556,7 @@ fn a_joiner_loads_the_textures_its_hosts_scene_saves_name() {
 #[test]
 fn a_peer_keeps_the_other_s_inputs_to_a_second() {
     let _real_time = crate::testing::real_time();
-    let net = Net::Join(crate::args::Toward::Address("127.0.0.1:1".to_owned()));
+    let net = Net::Join(crate::args::Endpoint::Address("127.0.0.1:1".to_owned()));
     let mut peer = Lockstep::start(&net, TESTED, "Tested", BUILD, &[]).expect("started");
     let now = Instant::now();
     assert!(

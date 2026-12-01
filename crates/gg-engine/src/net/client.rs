@@ -33,7 +33,7 @@ use super::{
     Clock, Code, Handshaken, Inputs, Link, Looking, MAX_PACKET_TEXT, MAX_WORLD, MOST_PACE, Merged,
     PACE, Queued, REFUSED, Stalls, Turn, connect, hello, tick_of, write_inputs,
 };
-use crate::args::{Conditions, Toward};
+use crate::args::{Conditions, Endpoint};
 use crate::ecs::WorldHash;
 use crate::layer::Commands;
 use crate::recording::text;
@@ -76,7 +76,7 @@ const GATHERED: usize = 4;
 pub(crate) struct Client {
     /// Where the server is, and the session's code. The client connects by them again each time
     /// the link is lost.
-    toward: Toward,
+    endpoint: Endpoint,
     code: Code,
     connecting: Option<Receiver<Handshaken>>,
     looking: Looking,
@@ -177,19 +177,19 @@ struct Sample {
 }
 
 impl Client {
-    /// A client of the server `toward` finds.
+    /// A client of the server `endpoint` finds.
     ///
     /// It is for app `app`, [build](super::Build::name) `build` and `layers` (bottom up). It tries
     /// to connect in the background until it does.
     pub(crate) fn start(
-        toward: &Toward,
+        endpoint: &Endpoint,
         code: Code,
         app: &'static str,
         build: &str,
         layers: &[&str],
     ) -> Self {
         Self {
-            toward: toward.clone(),
+            endpoint: endpoint.clone(),
             code,
             connecting: None,
             looking: Looking::default(),
@@ -309,9 +309,15 @@ impl Client {
         if self.link.is_some() {
             return;
         }
-        let (toward, code, looking) = (&self.toward, self.code, &self.looking);
+        let (endpoint, code, looking) = (&self.endpoint, self.code, &self.looking);
         let made = (self.connecting).get_or_insert_with(|| {
-            connect(toward.clone(), "the server", Duration::ZERO, code, looking)
+            connect(
+                endpoint.clone(),
+                "the server",
+                Duration::ZERO,
+                code,
+                looking,
+            )
         });
         let Ok(handshaken) = made.try_recv() else {
             return;
@@ -326,8 +332,8 @@ impl Client {
                     "The server refused this client in the handshake: {why}; it tries again in \
                      {again} s"
                 );
-                let toward = self.toward.clone();
-                let connecting = connect(toward, "the server", REFUSED, self.code, &self.looking);
+                let endpoint = self.endpoint.clone();
+                let connecting = connect(endpoint, "the server", REFUSED, self.code, &self.looking);
                 self.connecting = Some(connecting);
                 return;
             }
@@ -342,11 +348,11 @@ impl Client {
         );
         match link.and_then(|mut link| link.send(hello(&link)).map(|()| link)) {
             Ok(link) => {
-                match &self.toward {
-                    Toward::Address(address) => {
+                match &self.endpoint {
+                    Endpoint::Address(address) => {
                         info!(address = %address, "Connected to the server")
                     }
-                    Toward::Relay(relay) => {
+                    Endpoint::Relay(relay) => {
                         info!(relay = %relay, "Connected to the server through its relay");
                     }
                 }
@@ -387,8 +393,8 @@ impl Client {
                     REFUSED.as_secs()
                 );
                 self.lose("the server refused it");
-                let toward = self.toward.clone();
-                let connecting = connect(toward, "the server", REFUSED, self.code, &self.looking);
+                let endpoint = self.endpoint.clone();
+                let connecting = connect(endpoint, "the server", REFUSED, self.code, &self.looking);
                 self.connecting = Some(connecting);
             }
             "world" => {
@@ -985,7 +991,7 @@ mod tests {
     #[test]
     fn a_state_the_server_cant_have_run_yet_is_dropped() {
         let mut client = Client::start(
-            &Toward::Address("127.0.0.1:1".to_owned()),
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
             TESTED,
             "Tested",
             BUILD,
@@ -1016,7 +1022,7 @@ mod tests {
     #[test]
     fn a_forged_state_s_line_holds_no_memory_but_what_came() {
         let mut client = Client::start(
-            &Toward::Address("127.0.0.1:1".to_owned()),
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
             TESTED,
             "Tested",
             BUILD,
@@ -1054,7 +1060,7 @@ mod tests {
     fn a_state_rebuilds_against_its_base_or_is_bad() {
         let logged = crate::testing::logged();
         let mut client = Client::start(
-            &Toward::Address("127.0.0.1:1".to_owned()),
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
             TESTED,
             "Tested",
             BUILD,
@@ -1110,7 +1116,7 @@ mod tests {
         // The latest came `ago` before now.
         let client = |ago: Duration| {
             let mut client = Client::start(
-                &Toward::Address("127.0.0.1:1".to_owned()),
+                &Endpoint::Address("127.0.0.1:1".to_owned()),
                 TESTED,
                 "Tested",
                 BUILD,
@@ -1176,7 +1182,7 @@ mod tests {
         ours.load_whole((1..).zip(text.lines()), true)
             .expect("loaded");
         let mut client = Client::start(
-            &Toward::Address("127.0.0.1:1".to_owned()),
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
             TESTED,
             "Tested",
             BUILD,

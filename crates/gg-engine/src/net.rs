@@ -677,8 +677,8 @@ impl Session {
                 Self::Peer(Box::new(Lockstep::start(net, code, app, &build, layers)?))
             }
             Net::Serve(at) => Self::Server(Box::new(Server::start(at, code, app, &build, layers)?)),
-            Net::Connect(toward) => {
-                Self::Client(Box::new(Client::start(toward, code, app, &build, layers)))
+            Net::Connect(endpoint) => {
+                Self::Client(Box::new(Client::start(endpoint, code, app, &build, layers)))
             }
         })
     }

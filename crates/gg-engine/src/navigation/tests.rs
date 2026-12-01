@@ -117,10 +117,10 @@ fn no_path_joins_the_sides_of_a_wall() {
     assert_eq!(across_left.map(|corners| corners.len()), Some(1));
 }
 
-/// A step within the agent's climb joins its floor. A higher step doesn't, though its top is
+/// A step within the agent's step height joins its floor. A higher step doesn't, though its top is
 /// walkable.
 #[test]
-fn steps_join_their_floor_up_to_the_climb() {
+fn steps_join_their_floor_up_to_the_step_height() {
     for (height, joined) in [(0.2, true), (0.6, false)] {
         let mut world = World::default();
         floor(&mut world, 10.0);
@@ -829,7 +829,7 @@ fn volumes_too_large_are_refused_without_overflowing() {
         cell_height: 1.0,
         radius: 0.0,
         height: 2.0,
-        climb: 0.3,
+        step_height: 0.3,
         max_slope: FRAC_PI_4,
     };
     let code = |settings: bake::Settings, shapes: &[bake::Shape]| {

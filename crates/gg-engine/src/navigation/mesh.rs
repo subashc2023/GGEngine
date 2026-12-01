@@ -24,10 +24,10 @@ pub(super) struct NavMesh {
     /// Columns along X and along Z.
     pub(super) width: u32,
     pub(super) depth: u32,
-    /// The agent's headroom and climb. A point within them stands on a floor
+    /// The agent's headroom and step height. A point within them stands on a floor
     /// ([`nearest`](Self::nearest)).
     pub(super) height: f32,
-    pub(super) climb: f32,
+    pub(super) step_height: f32,
     pub(super) polygons: Vec<Polygon>,
     /// Each polygon's portals, in the polygon's range of them.
     pub(super) portals: Vec<Portal>,
@@ -216,7 +216,8 @@ impl NavMesh {
                     .column(x, z)
                     .iter()
                     .map(|cell| self.height_of(cell.floor));
-                let standing = floors.filter(|&floor| self.off_floor(point, floor) <= self.climb);
+                let standing =
+                    floors.filter(|&floor| self.off_floor(point, floor) <= self.step_height);
                 standing.reduce(|a, b| {
                     if self.off_floor(point, b) < self.off_floor(point, a) {
                         b
@@ -235,7 +236,7 @@ impl NavMesh {
             .find_map(|[x, z]| self.step_onto(x, z, from))
     }
 
-    /// The nearest floor of column (`x`, `z`) within the agent's climb of height `from`.
+    /// The nearest floor of column (`x`, `z`) within the agent's step height of height `from`.
     ///
     /// Gives none outside the heightfield.
     fn step_onto(&self, x: u32, z: u32, from: f32) -> Option<f32> {
@@ -247,7 +248,7 @@ impl NavMesh {
             .iter()
             .map(|cell| self.height_of(cell.floor));
         floors
-            .filter(|floor| (floor - from).abs() <= self.climb)
+            .filter(|floor| (floor - from).abs() <= self.step_height)
             .reduce(|a, b| {
                 if (b - from).abs() < (a - from).abs() {
                     b
@@ -259,10 +260,10 @@ impl NavMesh {
 
     /// Whether `point` stands on a floor at height `floor`.
     ///
-    /// Standing is [`nearest`](Self::nearest)'s sense of it, within the agent's climb. An agent
-    /// stands on its corner's floor, not on another floor over or under it.
+    /// Standing is [`nearest`](Self::nearest)'s sense of it, within the agent's step height. An
+    /// agent stands on its corner's floor, not on another floor over or under it.
     pub(super) fn stands(&self, point: Vec3, floor: f32) -> bool {
-        self.off_floor(point, floor) <= self.climb
+        self.off_floor(point, floor) <= self.step_height
     }
 
     /// Whether the straight way across from `from` to `to` stays on the mesh and comes to `to`'s
@@ -270,12 +271,12 @@ impl NavMesh {
     ///
     /// - The way starts standing on the floor at height `floor`.
     /// - Each column it crosses, in Amanatides and Woo's grid traversal order ("A Fast Voxel
-    ///   Traversal Algorithm for Ray Tracing", 1987), must hold a floor within the agent's climb of
-    ///   the last.
+    ///   Traversal Algorithm for Ray Tracing", 1987), must hold a floor within the agent's step
+    ///   height of the last.
     /// - Both columns beside a corner it passes through count, so it cuts no corner of what isn't
     ///   walkable.
-    /// - It must end on a floor within the climb of `to`'s height, so a corner on a floor over or
-    ///   under isn't in sight.
+    /// - It must end on a floor within the step height of `to`'s height, so a corner on a floor
+    ///   over or under isn't in sight.
     /// - It stops a thousandth short of `to`, so a path's corner on a cell's edge counts as in the
     ///   cell the way comes from.
     ///
@@ -310,7 +311,7 @@ impl NavMesh {
         let steps = i64::from(end[0].abs_diff(x)) + i64::from(end[1].abs_diff(z));
         for _ in 0..=steps * 2 {
             if [x, z] == end {
-                return (floor - goal).abs() <= self.climb;
+                return (floor - goal).abs() <= self.step_height;
             }
             if next_x == next_z {
                 // Through a corner: check the columns on both sides of it, then go to the one

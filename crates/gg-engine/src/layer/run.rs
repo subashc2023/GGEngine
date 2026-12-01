@@ -14,7 +14,7 @@ use super::Layer;
 use super::{Asked, Context, Dev, OwnSessions, Window};
 #[cfg(any(test, doc))]
 use crate::Event;
-use crate::args::{Listen, Net, Toward};
+use crate::args::{Endpoint, Listen, Net};
 #[cfg(feature = "dev")]
 use crate::assets;
 use crate::assets::{Assets, Loaded};
@@ -238,7 +238,7 @@ impl Context {
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;
             world.register_saved::<crate::luau::Random>()?;
-            world.register_saved::<crate::heard::Acting>()?;
+            world.register_saved::<crate::player_input::Acting>()?;
             world.register_saved::<crate::ecs::Gone>()?;
             world.register_saved::<crate::ecs::Started>()?;
             world.register_saved::<crate::ecs::Events>()?;
@@ -284,7 +284,7 @@ impl Context {
             over: Draws::default(),
             canvas: canvas::Drawn::default(),
             uis: game_ui::Uis::default(),
-            heard: Vec::new(),
+            player_input: Vec::new(),
             colliders: false,
             navmesh: false,
             outline: None,
@@ -434,7 +434,7 @@ impl Context {
         let code: Code = code.parse().map_err(|why: String| {
             Error::new("net.code", format!("that isn't a session's code: {why}"))
         })?;
-        self.start_session(&Net::Join(Toward::Relay(relay)), code)
+        self.start_session(&Net::Join(Endpoint::Relay(relay)), code)
     }
 
     /// The relay for [`host`](Self::host) and [`join`](Self::join), if the run can start a session.

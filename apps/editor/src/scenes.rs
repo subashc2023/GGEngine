@@ -555,7 +555,7 @@ mod tests {
             entity: "00000000000000a0".to_owned(),
             folder: "scenes/cells".to_owned(),
             size: 10.0,
-            viewers: Vec::new(),
+            sources: Vec::new(),
             cells: vec![cell(0, true), cell(1, false)],
         };
         let ctx = egui::Context::default();

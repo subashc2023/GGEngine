@@ -244,7 +244,7 @@ mod tests {
         assert!(codes.contains(&"sync_test.matched".to_owned()), "{codes:?}");
     }
 
-    /// Spawns an entity at each tick that hears the menu's `play` pressed.
+    /// Spawns an entity at each tick that reads the menu's `play` pressed.
     struct Listener;
 
     impl Layer for Listener {
@@ -255,17 +255,17 @@ mod tests {
         }
     }
 
-    /// A tick's rerun hears what players did to UIs, like its first run, and only that tick does.
+    /// A tick's rerun reads what players did to UIs, like its first run, and only that tick does.
     #[test]
-    fn a_rerun_hears_the_ticks_ui_input_again() {
-        use crate::heard::Heard;
+    fn a_rerun_reads_the_ticks_ui_input_again() {
+        use crate::player_input::PlayerInput;
 
         let mut cx = Context::seeded(0);
         let mut stack = Stack::default();
         stack.push_layer(Listener);
         stack.sync_test();
         stack.attach(&mut cx).expect("loaded");
-        cx.heard().push(Heard::Pressed {
+        cx.player_input().push(PlayerInput::Pressed {
             player: 0,
             ui: "menu".to_owned(),
             node: "play".to_owned(),
@@ -274,7 +274,7 @@ mod tests {
             assert!(stack.tick(&mut cx, Tick { number }));
             assert!(!cx.exiting(), "tick {number}");
         }
-        assert_eq!(cx.world().query::<&Transform>().count(), 1, "heard once");
+        assert_eq!(cx.world().query::<&Transform>().count(), 1, "spawned once");
         assert_eq!(stack.sync_test_mut().map(|sync| sync.matched()), Some(2));
     }
 

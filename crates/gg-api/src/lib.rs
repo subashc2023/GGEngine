@@ -864,7 +864,7 @@ pub struct CellList {
 /// - `entity`: the entity whose `Cells` the world streams by.
 /// - `folder`: from the asset root.
 /// - `size`: a cell's side.
-/// - `viewers`: each entity's with a `StreamingSource` and, while the game is stopped, the
+/// - `sources`: each entity's with a `StreamingSource` and, while the game is stopped, the
 ///   viewport's viewpoint.
 /// - `cells`: each cell in, coming in, keeping what it held, refused, holding a streamed root or
 ///   filed in the folder. They're ordered by x, then y, then z.
@@ -873,7 +873,7 @@ pub struct WorldCells {
     pub entity: String,
     pub folder: String,
     pub size: f32,
-    pub viewers: Vec<ViewerAt>,
+    pub sources: Vec<StreamingSourceAt>,
     pub cells: Vec<CellAt>,
 }
 
@@ -881,7 +881,7 @@ pub struct WorldCells {
 ///
 /// The ID is `None` for the viewport's viewpoint. Where it is, is as the last tick left it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ViewerAt {
+pub struct StreamingSourceAt {
     pub entity: Option<String>,
     pub position: [f64; 3],
     pub radius: f32,
@@ -3935,7 +3935,7 @@ mod tests {
     #[test]
     fn cell_lists_read_as_their_docs_say() {
         let json = r#"{"world": {"entity": "00000000000000a0", "folder": "scenes/cells",
-            "size": 64, "viewers": [{"entity": null, "position": [0, 10, 0], "radius": 512}],
+            "size": 64, "sources": [{"entity": null, "position": [0, 10, 0], "radius": 512}],
             "cells": [{"cell": [3, 0, -2], "file": true, "made": false, "in": true, "coming": false,
             "refused": false, "kept": 0, "roots": 2, "unsaved": true}]}}"#;
         let list: CellList = serde_json::from_str(json).unwrap();
@@ -3953,7 +3953,7 @@ mod tests {
         };
         assert_eq!(world.cells, [cell]);
         assert_eq!(
-            (world.viewers[0].entity.as_deref(), world.size),
+            (world.sources[0].entity.as_deref(), world.size),
             (None, 64.0)
         );
         let written = serde_json::to_value(&list).unwrap();

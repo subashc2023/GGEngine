@@ -5,12 +5,12 @@
 //!   [`Actions::event_shared`] queues each change of an action there too.
 //! - The layer stack carries that queue like a layer's commands, after the layers' queues. So
 //!   recordings, peers, rollback and SyncTest carry it too.
-//! - As a tick starts, its inputs go in the world ([`World::hear`]). They leave as it ends
-//!   ([`World::forget_heard`]), so no snapshot holds them.
+//! - As a tick starts, its input goes in the world ([`World::take_player_input`]). It leaves as
+//!   the tick ends ([`World::clear_player_input`]), so no snapshot holds it.
 //! - Actions' values outlast the tick: the world keeps each player's ([`Acting`]). It's a saved
 //!   resource, so rollback, snapshots and lockstep joiners have it. The hash reads no resource.
 //!
-//! The input names the player whose run heard it. So each lockstep peer's scripts hear both
+//! The input names the player whose run took it. So each lockstep peer's scripts read both
 //! players' input, and know whose each is. A peer refuses input that names another player
 //! (`net.bad_command`), like any command.
 
@@ -24,15 +24,15 @@ use crate::reflect::Reflect;
 use crate::{Actions, GameUi};
 use crate::{Context, World};
 
-/// What the layer stack names the queue of [`Heard`] input in diagnostics, in a layer's place.
-pub(crate) const HEARD: &str = "the engine's input";
+/// What the layer stack names the queue of [`PlayerInput`] in diagnostics, in a layer's place.
+pub(crate) const PLAYER_INPUT: &str = "the engine's input";
 
 /// What a player did: to node `node` of a UI a layer added as `ui`, or to an action.
 ///
 /// It's a command, so its fields are its wire format and a recording's text. `player` is 0
 /// outside a session.
 #[derive(Clone, Debug, PartialEq, Reflect)]
-pub(crate) enum Heard {
+pub(crate) enum PlayerInput {
     /// Pressed a button, or a text field by Enter.
     Pressed {
         player: u8,
@@ -85,7 +85,7 @@ pub(crate) enum Change<'a> {
     Text(&'a str),
 }
 
-impl Heard {
+impl PlayerInput {
     /// The player, UI and node it names, unless it moved an action.
     fn names(&self) -> Option<(u8, &str, &str)> {
         match self {
@@ -118,11 +118,11 @@ impl Heard {
     }
 }
 
-/// The [`Heard`] input of the tick running, in the order its inputs hold it. Empty between ticks.
+/// The [`PlayerInput`] of the tick running, in the order its inputs hold it. Empty between ticks.
 #[derive(Clone, Default)]
-pub(crate) struct Hearing(Vec<Heard>);
+pub(crate) struct TickInput(Vec<PlayerInput>);
 
-/// Each player's actions, as the input heard so far left them.
+/// Each player's actions, as the input so far left them.
 ///
 /// An action is here from its first change. `pressed` and `released` say what this tick's input
 /// did to it, and are false between ticks.
@@ -163,9 +163,9 @@ impl Saved for Acting {
 }
 
 impl Context {
-    /// Queues `heard` for the next tick.
-    pub(crate) fn hear(&mut self, heard: Heard) {
-        self.heard.push(heard);
+    /// Queues `input` for the next tick.
+    pub(crate) fn queue_input(&mut self, input: PlayerInput) {
+        self.player_input.push(input);
     }
 
     /// Lets go of every action the run's player holds in the world, by input for the next tick.
@@ -179,13 +179,13 @@ impl Context {
         };
         let held = acting.acted.iter();
         let held = held.filter(|acted| acted.player == player && acted.value != Vec2::ZERO);
-        let let_go = held.map(|acted| Heard::Action {
+        let let_go = held.map(|acted| PlayerInput::Action {
             player,
             action: acted.action.clone(),
             value: Vec2::ZERO,
         });
-        let let_go: Vec<Heard> = let_go.collect();
-        self.heard.extend(let_go);
+        let let_go: Vec<PlayerInput> = let_go.collect();
+        self.player_input.extend(let_go);
     }
 }
 
@@ -197,13 +197,13 @@ impl World {
     ///
     /// Each action's change applies to [`Acting`] as it comes. Once the world has held as many
     /// inputs and actions, it allocates nothing.
-    pub(crate) fn hear(&mut self, inputs: &mut Vec<Heard>) {
+    pub(crate) fn take_player_input(&mut self, inputs: &mut Vec<PlayerInput>) {
         self.turn_events();
         if inputs.is_empty() {
             return;
         }
         let actions = inputs.iter().filter_map(|input| match input {
-            Heard::Action {
+            PlayerInput::Action {
                 player,
                 action,
                 value,
@@ -220,17 +220,17 @@ impl World {
                 acting.act(player, action, value);
             }
         }
-        if self.resource::<Hearing>().is_none() {
-            self.insert_resource(Hearing::default());
+        if self.resource::<TickInput>().is_none() {
+            self.insert_resource(TickInput::default());
         }
-        let hearing = self.resource_mut::<Hearing>().expect("inserted");
-        hearing.0.append(inputs);
+        let tick_input = self.resource_mut::<TickInput>().expect("inserted");
+        tick_input.0.append(inputs);
     }
 
     /// Drops the tick's input, as the tick ends. Actions keep their values.
-    pub(crate) fn forget_heard(&mut self) {
-        if let Some(hearing) = self.resource_mut::<Hearing>() {
-            hearing.0.clear();
+    pub(crate) fn clear_player_input(&mut self) {
+        if let Some(tick_input) = self.resource_mut::<TickInput>() {
+            tick_input.0.clear();
         }
         if let Some(acting) = self.resource_mut::<Acting>() {
             for acted in &mut acting.acted {
@@ -243,10 +243,10 @@ impl World {
     /// The player who pressed node `node` of a UI added as `ui` this tick: the first, if several
     /// did.
     pub(crate) fn pressed(&self, ui: &str, node: &str) -> Option<u8> {
-        let hearing = self.resource::<Hearing>()?;
-        hearing.0.iter().find_map(|input| {
+        let tick_input = self.resource::<TickInput>()?;
+        tick_input.0.iter().find_map(|input| {
             let (player, of, named) = input.names()?;
-            let pressed = matches!(input, Heard::Pressed { .. }) && of == ui && named == node;
+            let pressed = matches!(input, PlayerInput::Pressed { .. }) && of == ui && named == node;
             pressed.then_some(player)
         })
     }
@@ -254,8 +254,8 @@ impl World {
     /// What node `node` of a UI added as `ui` holds after this tick's changes, and the player who
     /// made the last.
     pub(crate) fn changed(&self, ui: &str, node: &str) -> Option<(Change<'_>, u8)> {
-        let hearing = self.resource::<Hearing>()?;
-        hearing.0.iter().rev().find_map(|input| {
+        let tick_input = self.resource::<TickInput>()?;
+        tick_input.0.iter().rev().find_map(|input| {
             let (player, of, named) = input.names()?;
             let change = input.change().filter(|_| of == ui && named == node)?;
             Some((change, player))
@@ -322,16 +322,16 @@ impl Acting {
 mod tests {
     use super::*;
 
-    fn pressed(player: u8, node: &str) -> Heard {
-        Heard::Pressed {
+    fn pressed(player: u8, node: &str) -> PlayerInput {
+        PlayerInput::Pressed {
             player,
             ui: "menu".to_owned(),
             node: node.to_owned(),
         }
     }
 
-    fn number(player: u8, value: f32) -> Heard {
-        Heard::Number {
+    fn number(player: u8, value: f32) -> PlayerInput {
+        PlayerInput::Number {
             player,
             ui: "menu".to_owned(),
             node: "volume".to_owned(),
@@ -339,26 +339,26 @@ mod tests {
         }
     }
 
-    fn action(player: u8, action: &str, x: f32) -> Heard {
-        Heard::Action {
+    fn action(player: u8, action: &str, x: f32) -> PlayerInput {
+        PlayerInput::Action {
             player,
             action: action.to_owned(),
             value: Vec2::new(x, 0.0),
         }
     }
 
-    /// A tick hears the first player's press and the last change, by UI and node, until it ends.
+    /// A tick reads the first player's press and the last change, by UI and node, until it ends.
     #[test]
-    fn a_tick_hears_the_first_press_and_the_last_change_until_it_ends() {
+    fn a_tick_reads_the_first_press_and_the_last_change_until_it_ends() {
         let mut world = World::default();
-        assert_eq!(world.pressed("menu", "play"), None, "nothing heard yet");
+        assert_eq!(world.pressed("menu", "play"), None, "no input yet");
         let mut inputs = vec![
             pressed(1, "play"),
             number(0, 0.25),
             pressed(0, "play"),
             number(1, 0.5),
         ];
-        world.hear(&mut inputs);
+        world.take_player_input(&mut inputs);
         assert!(inputs.is_empty(), "taken");
         assert_eq!(world.pressed("menu", "play"), Some(1));
         assert_eq!(world.pressed("menu", "quit"), None);
@@ -373,7 +373,7 @@ mod tests {
             Some((Change::Number(0.5), 1))
         );
         assert_eq!(world.changed("menu", "play"), None, "pressed, not changed");
-        world.forget_heard();
+        world.clear_player_input();
         assert_eq!(world.pressed("menu", "play"), None);
         assert_eq!(world.changed("menu", "volume"), None);
     }
@@ -381,16 +381,16 @@ mod tests {
     /// An action keeps each player's value past its tick. Its press and release are the tick's:
     /// a tap within one tick gives both, and leaves it at rest.
     #[test]
-    fn actions_keep_their_values_and_a_tick_hears_their_presses_and_releases() {
+    fn actions_keep_their_values_and_a_tick_reads_their_presses_and_releases() {
         let mut world = World::default();
         assert_eq!(world.action(0, "Jump"), Vec2::ZERO, "never moved");
-        world.hear(&mut vec![action(1, "Jump", 1.0), action(0, "Walk", -0.5)]);
+        world.take_player_input(&mut vec![action(1, "Jump", 1.0), action(0, "Walk", -0.5)]);
         assert_eq!(world.action(1, "Jump"), Vec2::X);
         assert_eq!(world.action(0, "Jump"), Vec2::ZERO, "another player's");
         assert_eq!(world.action(0, "Walk"), Vec2::new(-0.5, 0.0));
         assert_eq!(world.action_pressed("Jump"), Some(1));
         assert_eq!(world.action_released("Jump"), None);
-        world.forget_heard();
+        world.clear_player_input();
         assert_eq!(world.action(1, "Jump"), Vec2::X, "still held");
         assert_eq!(world.action_pressed("Jump"), None, "pressed last tick");
         // Player 0 taps it, and player 1 lets go.
@@ -399,7 +399,7 @@ mod tests {
             action(0, "Jump", 0.0),
             action(1, "Jump", 0.0),
         ];
-        world.hear(&mut inputs);
+        world.take_player_input(&mut inputs);
         assert_eq!(world.action_pressed("Jump"), Some(0));
         assert_eq!(world.action_released("Jump"), Some(0), "the lowest player");
         assert_eq!(
@@ -407,8 +407,8 @@ mod tests {
             (Vec2::ZERO, Vec2::ZERO)
         );
         // An axis moving on, away from rest, is neither.
-        world.forget_heard();
-        world.hear(&mut vec![action(0, "Walk", 1.0)]);
+        world.clear_player_input();
+        world.take_player_input(&mut vec![action(0, "Walk", 1.0)]);
         assert_eq!(
             (world.action_pressed("Walk"), world.action_released("Walk")),
             (None, None)
@@ -421,29 +421,29 @@ mod tests {
     fn letting_go_queues_the_run_s_player_s_held_actions_at_rest() {
         let mut cx = Context::seeded(0);
         cx.let_go_of_actions();
-        assert!(cx.heard().is_empty(), "no actions yet");
-        cx.world_mut().hear(&mut vec![
+        assert!(cx.player_input().is_empty(), "no actions yet");
+        cx.world_mut().take_player_input(&mut vec![
             action(0, "Jump", 1.0),
             action(1, "Jump", 1.0),
             action(0, "Walk", 0.0),
             action(0, "Fire", 1.0),
         ]);
-        cx.world_mut().forget_heard();
+        cx.world_mut().clear_player_input();
         cx.let_go_of_actions();
         let at_rest = |name: &str| action(0, name, 0.0);
-        assert_eq!(*cx.heard(), [at_rest("Jump"), at_rest("Fire")]);
+        assert_eq!(*cx.player_input(), [at_rest("Jump"), at_rest("Fire")]);
     }
 
     /// The players' actions save and load through one line, with no tick's presses.
     #[test]
     fn actions_save_and_load_through_a_line() {
         let mut world = World::default();
-        world.hear(&mut vec![
+        world.take_player_input(&mut vec![
             action(0, "Jump", 1.0),
             action(1, "Fire(Slot { n: 2 })", 1.0),
         ]);
-        world.forget_heard();
-        let acting = world.resource::<Acting>().expect("heard").clone();
+        world.clear_player_input();
+        let acting = world.resource::<Acting>().expect("acted").clone();
         let line = acting.save(&world).expect("saved");
         assert!(!line.contains('\n'), "{line}");
         assert_eq!(Acting::load(&line, &world).expect("loaded"), acting);
@@ -453,26 +453,26 @@ mod tests {
 
     /// Each kind of input goes through its value and back, as recordings and peers carry it.
     #[test]
-    fn heard_input_is_a_command() {
-        let text = Heard::Text {
+    fn player_input_is_a_command() {
+        let text = PlayerInput::Text {
             player: 1,
             ui: "join".to_owned(),
             node: "code".to_owned(),
             value: "ABCD".to_owned(),
         };
-        let choice = Heard::Choice {
+        let choice = PlayerInput::Choice {
             player: 0,
             ui: "options".to_owned(),
             node: "quality".to_owned(),
             value: 2,
         };
-        let steer = Heard::Action {
+        let steer = PlayerInput::Action {
             player: 1,
             action: "Steer".to_owned(),
             value: Vec2::new(0.6, -0.8),
         };
         for input in [pressed(0, "play"), number(1, 0.75), text, choice, steer] {
-            let back = Heard::from_value(&input.to_value()).expect("a command");
+            let back = PlayerInput::from_value(&input.to_value()).expect("a command");
             assert_eq!(back, input);
         }
     }

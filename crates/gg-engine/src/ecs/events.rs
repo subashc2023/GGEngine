@@ -13,8 +13,9 @@ use crate::reflect::{Ident, Reflect, Value};
 
 /// The events sent this tick, and those sent the tick before, which scripts receive in this one.
 ///
-/// A tick's start ([`World::hear`]) turns this tick's into the tick before's, so each is received
-/// in one tick: the one after its send. Events sent between ticks are received in the next tick.
+/// A tick's start ([`World::take_player_input`]) turns this tick's into the tick before's, so each
+/// is received in one tick: the one after its send. Events sent between ticks are received in the
+/// next tick.
 #[derive(Clone, Default)]
 pub(crate) struct Events {
     sending: Vec<Sent>,

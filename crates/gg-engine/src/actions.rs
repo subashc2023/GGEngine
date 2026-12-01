@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 
-use crate::heard::Heard;
+use crate::player_input::PlayerInput;
 use crate::{Context, Event, Key, MouseButton, Pad, PadButton, Stick, Trigger};
 
 mod file;
@@ -386,7 +386,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
                 Change::Axis2(action, value) => (action, value),
             };
             let action = format!("{action:?}");
-            cx.hear(Heard::Action {
+            cx.queue_input(PlayerInput::Action {
                 player,
                 action,
                 value,
@@ -763,20 +763,20 @@ mod tests {
             Change::Released(Act::Jump),
         ];
         assert_eq!(changes, given);
-        let heard = |action: &str, value| Heard::Action {
+        let input = |action: &str, value| PlayerInput::Action {
             player: 0,
             action: action.to_owned(),
             value,
         };
         let queued = [
-            heard("Jump", Vec2::X),
-            heard("Move", Vec2::X),
-            heard("Jump", Vec2::ZERO),
+            input("Jump", Vec2::X),
+            input("Move", Vec2::X),
+            input("Jump", Vec2::ZERO),
         ];
-        assert_eq!(*cx.heard(), queued);
+        assert_eq!(*cx.player_input(), queued);
         // A plain event shares nothing.
         actions.event(&key(Key::KeyD, false), |_| {});
-        assert_eq!(cx.heard().len(), 3);
+        assert_eq!(cx.player_input().len(), 3);
     }
 
     fn stick(pad: usize, value: Vec2) -> Event<'static> {

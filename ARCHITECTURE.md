@@ -991,7 +991,7 @@ A game's own UI is separate from egui. It draws on the view's canvas (`Context::
   - `GameUi::event` queues each press and change, naming the UI, the node and the run's player.
   - The queue travels like a layer's, at the index past the layers. Recordings, peers, rollback
     and SyncTest carry it.
-  - The next tick hears it, and only that tick: scripts through `gg.ui.pressed` and
+  - The next tick reads it, and only that tick: scripts through `gg.ui.pressed` and
     `gg.ui.changed` ([docs/LUAU.md](docs/LUAU.md#a-games-ui)).
   - The layer still gets each press, for Rust to act on.
 

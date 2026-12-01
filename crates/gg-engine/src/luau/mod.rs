@@ -157,7 +157,7 @@ const BUDGET: u32 = 1_000_000;
 /// queue what they set of the UIs a layer added, by name. They apply once the tick has run.
 /// `gg.ui.pressed` and `gg.ui.changed` read what players did to those UIs since the last tick,
 /// which is the tick's input. `gg.action`'s calls read the actions a layer shares
-/// ([`Actions::event_shared`](crate::Actions::event_shared)). A mod neither sets nor hears a UI,
+/// ([`Actions::event_shared`](crate::Actions::event_shared)). A mod neither sets nor reads a UI,
 /// and reads no action. A call that takes a name allocates nothing once its VM has been given that
 /// name, if the name is among the first 64 names the VM is given. `gg.ui.changed` of a text field
 /// makes its string.

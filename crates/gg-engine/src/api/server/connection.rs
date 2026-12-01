@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tracing::{Level, debug, info, warn};
 
-use super::parse::{Call, Projecting, bad_params, parse, take};
+use super::parse::{Call, WorldToScreenTarget, bad_params, parse, take};
 use super::{Incoming, Shared, failure};
 use crate::api::Waiting;
 use crate::grant::{Capability, Grant};
@@ -437,8 +437,8 @@ pub(super) fn needs(call: &Call) -> Vec<Capability> {
         | Call::Pick(..)
         | Call::Cast(..)
         | Call::Images => vec![View],
-        Call::WorldToScreen(Projecting::Point(_)) => vec![View],
-        Call::WorldToScreen(Projecting::Entity(_)) => vec![View, Read(None)],
+        Call::WorldToScreen(WorldToScreenTarget::Point(_)) => vec![View],
+        Call::WorldToScreen(WorldToScreenTarget::Entity(_)) => vec![View, Read(None)],
         // An aim reads where its entity is, like `world_to_screen` does.
         Call::Input(events, hold) => {
             let runs = (hold.iter()).flat_map(|hold| hold.runs.iter().flat_map(|(_, run)| run));

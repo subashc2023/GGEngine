@@ -60,7 +60,7 @@ pub(super) struct Settings {
     pub(super) cell_height: f32,
     pub(super) radius: f32,
     pub(super) height: f32,
-    pub(super) climb: f32,
+    pub(super) step_height: f32,
     pub(super) max_slope: f32,
 }
 
@@ -106,18 +106,28 @@ impl Grid {
             cell_height,
             radius,
             height,
-            climb,
+            step_height,
             max_slope,
         } = *settings;
-        let finite = [cell_size, cell_height, radius, height, climb, max_slope];
+        let finite = [
+            cell_size,
+            cell_height,
+            radius,
+            height,
+            step_height,
+            max_slope,
+        ];
         let sized = (max - min).cmpgt(Vec3::ZERO).all() && cell_size > 0.0 && cell_height > 0.0;
-        let positive = [radius, height, climb, max_slope].iter().all(|&x| x >= 0.0);
+        let positive = [radius, height, step_height, max_slope]
+            .iter()
+            .all(|&x| x >= 0.0);
         if !(min.is_finite() && max.is_finite() && finite.iter().all(|x| x.is_finite())) || !sized {
             let message = "its box and cells need sizes, and its agent's sizes numbers";
             return Err(Error::new("navigation.bad_volume", message));
         }
         if !positive {
-            let message = "its agent's radius, height, climb and slope are none of them negative";
+            let message =
+                "its agent's radius, height, step height and slope are none of them negative";
             return Err(Error::new("navigation.bad_volume", message));
         }
         // Saturating, like a cast past the integer's range. The product saturates too.
@@ -216,9 +226,16 @@ impl Heightfield {
     /// Adds a span from `min` to `max` to column `column`, merged with each span it overlaps or
     /// touches.
     ///
-    /// Its top is walkable if the higher top is. If the tops are within `climb`, it's walkable if
-    /// either is.
-    fn add(&mut self, column: usize, mut min: u16, mut max: u16, mut walkable: bool, climb: u16) {
+    /// Its top is walkable if the higher top is. If the tops are within `step_height`, it's
+    /// walkable if either is.
+    fn add(
+        &mut self,
+        column: usize,
+        mut min: u16,
+        mut max: u16,
+        mut walkable: bool,
+        step_height: u16,
+    ) {
         let mut before = NONE;
         let mut at = self.heads[column];
         while at != NONE {
@@ -231,7 +248,7 @@ impl Heightfield {
                 at = span.next;
                 continue;
             }
-            walkable = if span.max.abs_diff(max) <= climb {
+            walkable = if span.max.abs_diff(max) <= step_height {
                 walkable || span.walkable
             } else if span.max > max {
                 span.walkable
@@ -465,14 +482,14 @@ impl Extent {
 /// Voxelizes `shape` into `field` on `grid`.
 ///
 /// A solid is one span a column, from its lowest point there to its highest, cut to the grid's
-/// height. The span's top is walkable if a walkable surface of the solid reaches within `climb` of
-/// it inside the grid. A surface is a span per triangle per column, like Recast's.
+/// height. The span's top is walkable if a walkable surface of the solid reaches within
+/// `step_height` of it inside the grid. A surface is a span per triangle per column, like Recast's.
 fn voxelize(
     grid: &Grid,
     field: &mut Heightfield,
     shape: &Shape,
     slope: f32,
-    climb: u16,
+    step_height: u16,
     extents: &mut Vec<Extent>,
 ) {
     let width = grid.width as usize;
@@ -486,7 +503,7 @@ fn voxelize(
             rasterize(grid, triangle, &mut |x, z, low, high, _| {
                 if let Some((min, max)) = grid.levels_of(low, high) {
                     let column = z as usize * width + x as usize;
-                    field.add(column, min, max, walks, climb);
+                    field.add(column, min, max, walks, step_height);
                 }
             });
         }
@@ -534,9 +551,9 @@ fn voxelize(
         let walked = grid.level_of(extent.walked);
         let walks = extent.walked > f32::NEG_INFINITY
             && extent.high <= grid.top
-            && i32::from(max) - walked <= i32::from(climb);
+            && i32::from(max) - walked <= i32::from(step_height);
         let (x, z) = (x0 as usize + i % across, z0 as usize + i / across);
-        field.add(z * width + x, min, max, walks, climb);
+        field.add(z * width + x, min, max, walks, step_height);
     }
 }
 
@@ -575,9 +592,9 @@ impl Compact {
 
 /// The open spans over `field`'s walkable tops.
 ///
-/// Each is joined, on each way, to the span an agent of `height` levels steps onto within `climb`
-/// levels, with its headroom between them.
-fn compact(grid: &Grid, field: &Heightfield, height: u16, climb: u16) -> Compact {
+/// Each is joined, on each way, to the span an agent of `height` levels steps onto within
+/// `step_height` levels, with its headroom between them.
+fn compact(grid: &Grid, field: &Heightfield, height: u16, step_height: u16) -> Compact {
     let (width, depth) = (grid.width, grid.depth);
     let mut starts = Vec::with_capacity((width * depth) as usize + 1);
     let mut opens = Vec::new();
@@ -620,7 +637,7 @@ fn compact(grid: &Grid, field: &Heightfield, height: u16, climb: u16) -> Compact
                         let bottom = u32::from(here.floor.max(there.floor));
                         let top = here.ceiling.min(there.ceiling);
                         let room = top.saturating_sub(bottom) >= u32::from(height);
-                        room && here.floor.abs_diff(there.floor) <= climb
+                        room && here.floor.abs_diff(there.floor) <= step_height
                     });
                     if let Some(other) = joined {
                         compact.opens[open as usize].links[way] = other;
@@ -710,7 +727,7 @@ pub(super) fn bake(settings: &Settings, shapes: &[Shape]) -> Result<NavMesh> {
             u16::MAX
         }
     };
-    let climb = levels(settings.climb, f32::floor);
+    let step_height = levels(settings.step_height, f32::floor);
     let height = levels(settings.height, f32::ceil);
     let radius = libm::ceilf(settings.radius * grid.inverse);
     let radius = if radius < f32::from(u16::MAX) {
@@ -728,19 +745,20 @@ pub(super) fn bake(settings: &Settings, shapes: &[Shape]) -> Result<NavMesh> {
     let mut field = Heightfield::new(&grid);
     let mut extents = Vec::new();
     for shape in shapes {
-        voxelize(&grid, &mut field, shape, slope, climb, &mut extents);
+        voxelize(&grid, &mut field, shape, slope, step_height, &mut extents);
     }
-    filter(&mut field, climb, height);
-    let mut compact = compact(&grid, &field, height, climb);
+    filter(&mut field, step_height, height);
+    let mut compact = compact(&grid, &field, height, step_height);
     erode(&mut compact, radius);
     Ok(partition(&grid, &compact, settings))
 }
 
 /// Recast's `rcFilterLowHangingWalkableObstacles` and `rcFilterWalkableLowHeightSpans`.
 ///
-/// A span that isn't walkable, with its top within `climb` of a walkable top just below, becomes
-/// walkable (a curb). A walkable span with less than `height` of room above stops being walkable.
-fn filter(field: &mut Heightfield, climb: u16, height: u16) {
+/// A span that isn't walkable, with its top within `step_height` of a walkable top just below,
+/// becomes walkable (a curb). A walkable span with less than `height` of room above stops being
+/// walkable.
+fn filter(field: &mut Heightfield, step_height: u16, height: u16) {
     for column in 0..field.heads.len() {
         let mut below: Option<(bool, u16)> = None;
         let mut at = field.heads[column];
@@ -749,7 +767,7 @@ fn filter(field: &mut Heightfield, climb: u16, height: u16) {
             let was = span.walkable;
             if let Some((true, top)) = below
                 && !span.walkable
-                && span.max.saturating_sub(top) <= climb
+                && span.max.saturating_sub(top) <= step_height
             {
                 span.walkable = true;
             }
@@ -929,7 +947,7 @@ fn partition(grid: &Grid, compact: &Compact, settings: &Settings) -> NavMesh {
         width: grid.width,
         depth: grid.depth,
         height: settings.height,
-        climb: settings.climb,
+        step_height: settings.step_height,
         polygons,
         portals,
         columns,

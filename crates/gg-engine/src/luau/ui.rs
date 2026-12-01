@@ -3,9 +3,9 @@
 //!
 //! - A set is queued in the world and applies once the tick has run (`World::set_ui`). What a UI
 //!   shows is the run's, never the world's, so a script sets it and never reads it.
-//! - What players pressed and changed is the tick's input (the crate's `heard` module), which every
-//!   run of the tick hears alike.
-//! - A mod neither sets nor hears a UI, because no grant reaches its game's UIs.
+//! - What players pressed and changed is the tick's input (the crate's `player_input` module),
+//!   which every run of the tick reads alike.
+//! - A mod neither sets nor reads a UI, because no grant reaches its game's UIs.
 
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use super::api::text_of;
 use super::entities::{self, argument};
 use super::{Shared, shared};
 use crate::game_ui::UiSet;
-use crate::heard::Change;
+use crate::player_input::Change;
 
 /// Adds `gg.ui` and its functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -96,15 +96,15 @@ fn set_value(_: &Lua, (ui, node, value): Args) -> mlua::Result<()> {
 /// For [`names`]: the call sets a UI.
 const SETS: bool = false;
 
-/// For [`names`]: the call hears a UI's presses or changes.
-const HEARS: bool = true;
+/// For [`names`]: the call reads a UI's presses or changes.
+const READS: bool = true;
 
 /// `gg.ui.pressed(ui, node)`: the player who pressed the button this tick, or nil.
 ///
 /// If several did, it's the first in the tick's inputs: the host's before the joiner's.
 fn pressed(_: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<Option<u8>> {
     shared(|shared| {
-        let (ui, node) = names(shared, "pressed", HEARS, &ui, &node)?;
+        let (ui, node) = names(shared, "pressed", READS, &ui, &node)?;
         Ok(shared.world.borrow().pressed(&ui, &node))
     })
 }
@@ -116,7 +116,7 @@ fn pressed(_: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<Option<u8>> {
 /// field's string, as `gg.ui.set_value` takes them.
 fn changed(lua: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<(Lua_, Option<u8>)> {
     shared(|shared| {
-        let (ui, node) = names(shared, "changed", HEARS, &ui, &node)?;
+        let (ui, node) = names(shared, "changed", READS, &ui, &node)?;
         let world = shared.world.borrow();
         let Some((change, player)) = world.changed(&ui, &node) else {
             return Ok((Lua_::Nil, None));
@@ -133,7 +133,7 @@ fn changed(lua: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<(Lua_, Option<u8
 
 /// The UI's and node's names, `ui` and `node`, that `gg.ui.<call>` names, once it may.
 ///
-/// `hears` says whether the call hears the UI rather than setting it, for the refusals.
+/// `reads` says whether the call reads the UI rather than setting it, for the refusals.
 ///
 /// Fails with:
 ///
@@ -146,19 +146,19 @@ fn changed(lua: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<(Lua_, Option<u8
 fn names(
     shared: &Shared,
     call: &str,
-    hears: bool,
+    reads: bool,
     ui: &Lua_,
     node: &Lua_,
 ) -> mlua::Result<(Arc<str>, Arc<str>)> {
-    let (does, doing) = if hears {
-        ("hears a UI", "heard a UI")
+    let (does, doing) = if reads {
+        ("reads a UI", "read a UI")
     } else {
         ("sets a UI", "set a UI")
     };
     entities::ticking(shared, does)?;
     if let Some(held) = &shared.held {
         let message = format!(
-            "mod `{}` {doing} by `gg.ui.{call}`: a mod neither sets nor hears one, as no grant \
+            "mod `{}` {doing} by `gg.ui.{call}`: a mod neither sets nor reads one, as no grant \
              reaches its game's UIs",
             held.name
         );
@@ -275,78 +275,78 @@ mod tests {
         assert_eq!(kept, [&["hud"][..], &nodes].concat());
     }
 
-    /// A script hears the tick's presses and changes by UI and node, with the player of each.
+    /// A script reads the tick's presses and changes by UI and node, with the player of each.
     #[test]
-    fn a_script_hears_what_players_pressed_and_changed() {
-        use crate::heard::Heard;
+    fn a_script_reads_what_players_pressed_and_changed() {
+        use crate::player_input::PlayerInput;
 
         let mut host = Host::new(None).expect("Luau starts");
         let mut world = World::default();
         let named = |node: &str| ("menu".to_owned(), node.to_owned());
         let (ui, node) = named("play");
-        let pressed = Heard::Pressed {
+        let pressed = PlayerInput::Pressed {
             player: 1,
             ui,
             node,
         };
         let (ui, node) = named("volume");
-        let number = Heard::Number {
+        let number = PlayerInput::Number {
             player: 0,
             ui,
             node,
             value: 0.5,
         };
         let (ui, node) = named("sound");
-        let on = Heard::On {
+        let on = PlayerInput::On {
             player: 1,
             ui,
             node,
             value: false,
         };
         let (ui, node) = named("quality");
-        let choice = Heard::Choice {
+        let choice = PlayerInput::Choice {
             player: 0,
             ui,
             node,
             value: 2,
         };
         let (ui, node) = named("name");
-        let text = Heard::Text {
+        let text = PlayerInput::Text {
             player: 0,
             ui,
             node,
             value: "ADA".to_owned(),
         };
-        world.hear(&mut vec![pressed, number, on, choice, text]);
-        let heard = "local function both(a, b) return {a, b} end\n\
+        world.take_player_input(&mut vec![pressed, number, on, choice, text]);
+        let script = "local function both(a, b) return {a, b} end\n\
                      return gg.ui.pressed(\"menu\", \"play\"), gg.ui.pressed(\"menu\", \"quit\"),\n\
                      both(gg.ui.changed(\"menu\", \"volume\")), both(gg.ui.changed(\"menu\", \"sound\")),\n\
                      both(gg.ui.changed(\"menu\", \"quality\")), both(gg.ui.changed(\"menu\", \"name\")),\n\
                      gg.ui.changed(\"menu\", \"play\")";
         type Got = (Option<u8>, Option<u8>, Table, Table, Table, Table, Lua_);
-        let heard: Got = call(&mut host, &mut world, heard).expect("heard");
-        assert_eq!((heard.0, heard.1), (Some(1), None));
+        let got: Got = call(&mut host, &mut world, script).expect("an answer");
+        assert_eq!((got.0, got.1), (Some(1), None));
         let pair = |table: &Table| {
             let value: Lua_ = table.raw_get(1).expect("a value");
             let player: u8 = table.raw_get(2).expect("a player");
             (value, player)
         };
-        assert_eq!(pair(&heard.2), (Lua_::Number(0.5), 0));
-        assert_eq!(pair(&heard.3), (Lua_::Boolean(false), 1));
-        assert_eq!(pair(&heard.4), (Lua_::Number(2.0), 0));
-        let (name, player) = pair(&heard.5);
+        assert_eq!(pair(&got.2), (Lua_::Number(0.5), 0));
+        assert_eq!(pair(&got.3), (Lua_::Boolean(false), 1));
+        assert_eq!(pair(&got.4), (Lua_::Number(2.0), 0));
+        let (name, player) = pair(&got.5);
         assert_eq!(
             (name.to_string().expect("a string"), player),
             ("ADA".to_owned(), 0)
         );
-        assert!(heard.6.is_nil(), "pressed, not changed");
-        world.forget_heard();
+        assert!(got.6.is_nil(), "pressed, not changed");
+        world.clear_player_input();
         let after: Option<u8> = call(
             &mut host,
             &mut world,
             "return gg.ui.pressed(\"menu\", \"play\")",
         )
-        .expect("heard");
+        .expect("an answer");
         assert_eq!(after, None, "the tick is over");
     }
 
