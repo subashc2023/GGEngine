@@ -28,6 +28,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Box 3"),
             RigidBody2D: (
@@ -83,6 +84,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Link"),
             RigidBody2D: (
@@ -117,6 +119,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Box 1"),
             RigidBody2D: (
@@ -151,6 +154,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Box 5"),
             RigidBody2D: (
@@ -215,6 +219,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Link"),
             RigidBody2D: (
@@ -249,6 +254,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Left wall"),
             RigidBody2D: (
@@ -342,6 +348,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Box 6"),
             RigidBody2D: (
@@ -397,6 +404,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Falling box"),
             RigidBody2D: (
@@ -461,6 +469,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Ledge"),
             RigidBody2D: (
@@ -495,6 +504,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Link"),
             RigidBody2D: (
@@ -550,6 +560,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Right wall"),
             RigidBody2D: (
@@ -584,6 +595,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Falling box"),
             RigidBody2D: (
@@ -648,6 +660,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Paddle"),
             RigidBody2D: (
@@ -682,6 +695,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Ramp"),
             RigidBody2D: (
@@ -716,6 +730,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Falling box"),
             RigidBody2D: (
@@ -771,6 +786,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Box 4"),
             RigidBody2D: (
@@ -805,6 +821,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Link"),
             RigidBody2D: (
@@ -869,6 +886,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Link"),
             RigidBody2D: (
@@ -903,6 +921,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Box 2"),
             RigidBody2D: (
@@ -974,6 +993,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Ground"),
             RigidBody2D: (

@@ -116,9 +116,9 @@ grows gets a showcase scene, to try in the editor as it lands.
 - 2D paths round walls: done (2026-12-02), `paths.ron`.
 - Dialogue: done (2026-12-02), `talk.ron`. UI text wraps and types out, scripts focus a choice,
   and conversations are Luau data.
-- Next: slopes, one-way and moving platforms.
-- Then: dialogue a language model writes, for townsfolk who answer what players type. Its replies
-  enter as input, so recordings and lockstep peers keep them.
+- Slopes, one-way and moving platforms: done (2026-12-02), `platforms.ron`. One-way boxes stop
+  only what lands on their top, characters and dynamic bodies alike, and characters drop through.
+- Next: thousands of short-lived bullets, for shooters.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
@@ -268,6 +268,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Text: glyphs past Windows-1252, ligatures, right to left, fallback, outlines, variable and color fonts; wrapping the world's `Text` and buttons | A game's language or look needs it |
 | A UI text wrapped to the width its parent gives it, not a width its file fixes | A box of text changes width with the view |
 | Conversations as files the editor edits, with their conditions and effects; a text that types itself out without a script | A game's writers want them |
+| Dialogue a language model writes, its replies entered as input so recordings and peers keep them | Townsfolk must answer what players type |
 | Text facing the camera; multiline Inspector text; fonts' fields kept between dev runs (50 ms or more each) | A 3D game labels, or starts slow |
 | UI text fields: words, selection, several lines, input methods; a key a field took kept from the game's own layer and `Input` | A game takes chat |
 | UI layout: scrolling drop-downs and lists, non-rectangular clips, other canvas scalings, stretched layer draws, circles and meshes | A UI needs it |

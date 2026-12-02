@@ -886,3 +886,196 @@ fn a_joint_holds_a_character_to_a_body() {
         "pulled along: {pulled}, {walked}"
     );
 }
+
+/// A one-way box of `size` around `at`, its top facing up, of `body_type`.
+fn ledge(world: &mut World, at: Vec2, size: Vec2, body_type: BodyType) -> Entity {
+    let at = Transform {
+        translation: at.extend(0.0).as_dvec3(),
+        ..Transform::IDENTITY
+    };
+    let body = RigidBody2D {
+        body_type,
+        ..RigidBody2D::default()
+    };
+    let boxed = BoxCollider2D {
+        size,
+        one_way: true,
+        ..BoxCollider2D::default()
+    };
+    world.spawn((at, body, boxed))
+}
+
+/// A character jumps up through a one-way ledge, isn't grounded while inside it, and lands on its
+/// top.
+#[test]
+fn a_character_jumps_up_through_a_one_way_ledge_and_lands_on_it() {
+    let mut world = World::default();
+    floor(&mut world);
+    // Its top at y 2.75.
+    ledge(
+        &mut world,
+        Vec2::new(0.0, 2.5),
+        Vec2::new(4.0, 0.5),
+        BodyType::Static,
+    );
+    let jumper = character(&mut world, Vec2::new(0.0, ON_FLOOR));
+    step(&mut world, 4);
+    set_velocity(&mut world, jumper, Vec2::new(0.0, 8.0));
+    let mut grounded_in_air = 0;
+    for _ in 0..120 {
+        step(&mut world, 1);
+        let y = at(&world, jumper).y;
+        let controller = controller(&world, jumper);
+        grounded_in_air += u32::from(controller.grounded && y > 1.5 && y < 3.7);
+    }
+    assert_eq!(grounded_in_air, 0, "grounded inside the ledge");
+    let landed = controller(&world, jumper);
+    assert!(
+        landed.grounded && landed.velocity == Vec2::ZERO,
+        "{landed:?}"
+    );
+    let y = at(&world, jumper).y;
+    assert!((y - f64::from(ON_FLOOR + 2.75)).abs() < 0.03, "{y}");
+}
+
+/// A character walks through a one-way box from either side, grounded on the floor all the way.
+#[test]
+fn a_character_walks_through_a_one_way_box_from_either_side() {
+    for side in SIDES {
+        let mut world = World::default();
+        floor(&mut world);
+        ledge(
+            &mut world,
+            Vec2::new(0.0, 0.5),
+            Vec2::new(1.0, 1.0),
+            BodyType::Static,
+        );
+        let walker = character(&mut world, Vec2::new(-2.0 * side, ON_FLOOR));
+        step(&mut world, 4);
+        set_velocity(&mut world, walker, Vec2::new(2.0 * side, 0.0));
+        let mut left = 0;
+        // Two seconds.
+        for _ in 0..128 {
+            step(&mut world, 1);
+            left += u32::from(!controller(&world, walker).grounded);
+        }
+        assert_eq!(left, 0, "side {side}");
+        let went = at(&world, walker);
+        assert!(
+            (went.x - 2.0 * f64::from(side)).abs() < 0.02,
+            "side {side}: {went}"
+        );
+        assert!(
+            (went.y - f64::from(ON_FLOOR)).abs() < 0.005,
+            "side {side}: {went}"
+        );
+    }
+}
+
+/// A character dropping through stands still no longer: it falls through the one-way ledge to the
+/// floor, and physics clears `drop_through` once it's clear. Set on solid ground, it's cleared at
+/// the next step, and the character stays.
+#[test]
+fn a_character_drops_through_a_one_way_ledge() {
+    let mut world = World::default();
+    floor(&mut world);
+    ledge(
+        &mut world,
+        Vec2::new(0.0, 2.5),
+        Vec2::new(4.0, 0.5),
+        BodyType::Static,
+    );
+    let dropper = character(&mut world, Vec2::new(0.0, ON_FLOOR + 2.75));
+    step(&mut world, 8);
+    assert!(controller(&world, dropper).grounded);
+    world
+        .get_mut::<CharacterController2D>(dropper)
+        .expect("alive")
+        .drop_through = true;
+    step(&mut world, 4);
+    assert!(
+        controller(&world, dropper).drop_through,
+        "still near the ledge"
+    );
+    step(&mut world, 60);
+    let landed = controller(&world, dropper);
+    assert!(landed.grounded && !landed.drop_through, "{landed:?}");
+    let stood = at(&world, dropper);
+    assert!((stood.y - f64::from(ON_FLOOR)).abs() < 0.03, "{stood}");
+    world
+        .get_mut::<CharacterController2D>(dropper)
+        .expect("alive")
+        .drop_through = true;
+    step(&mut world, 1);
+    assert!(!controller(&world, dropper).drop_through);
+    step(&mut world, 8);
+    assert!((at(&world, dropper).y - stood.y).abs() < 0.005);
+}
+
+/// A kinematic one-way platform pushes a character only by its top: across it passes through, and
+/// up it lifts the character standing in its way.
+#[test]
+fn a_one_way_platform_pushes_only_by_its_top() {
+    let mut world = World::default();
+    floor(&mut world);
+    let walker = character(&mut world, Vec2::new(0.0, ON_FLOOR));
+    // At the character's waist, coming from the left.
+    let across = ledge(
+        &mut world,
+        Vec2::new(-3.0, 1.0),
+        Vec2::new(1.0, 0.25),
+        BodyType::Kinematic,
+    );
+    set_platform_velocity(&mut world, across, Vec2::new(3.0, 0.0));
+    step(&mut world, 120);
+    assert!(at(&world, across).x > 2.0);
+    assert!(at(&world, walker).x.abs() < 1e-6, "{}", at(&world, walker));
+    // Its top just under the floor's, rising under the character.
+    let lift = ledge(
+        &mut world,
+        Vec2::new(0.0, -0.2),
+        Vec2::new(2.0, 0.25),
+        BodyType::Kinematic,
+    );
+    set_platform_velocity(&mut world, lift, Vec2::new(0.0, 1.0));
+    step(&mut world, 120);
+    let lifted = at(&world, walker).y - at(&world, lift).y;
+    assert!(
+        (lifted - f64::from(ON_FLOOR + 0.125)).abs() < 0.03,
+        "{lifted}"
+    );
+    assert!(controller(&world, walker).grounded);
+}
+
+/// A crate dropped onto a one-way ledge rests on it, and one thrown up from below passes through
+/// and lands on its top. A snapshot taken while one is inside steps as its world did.
+#[test]
+fn dynamic_bodies_pass_up_through_a_one_way_ledge_and_rest_on_it() {
+    let mut world = World::seeded(3);
+    floor(&mut world);
+    ledge(
+        &mut world,
+        Vec2::new(0.0, 2.5),
+        Vec2::new(6.0, 0.5),
+        BodyType::Static,
+    );
+    let dropped = crate_at(&mut world, -2.0, 5.0, 0.0);
+    let thrown = crate_at(&mut world, 2.0, 0.5, 0.0);
+    world
+        .get_mut::<RigidBody2D>(thrown)
+        .expect("alive")
+        .velocity = Vec2::new(0.0, 9.0);
+    // Inside the ledge.
+    step(&mut world, 16);
+    let inside = at(&world, thrown).y;
+    assert!(inside > 2.0 && inside < 3.5, "{inside}");
+    let snapshot = world.clone();
+    step(&mut world, 180);
+    for (crate_, name) in [(dropped, "dropped"), (thrown, "thrown")] {
+        let rested = at(&world, crate_).y;
+        assert!((rested - 3.25).abs() < 0.05, "{name}: {rested}");
+    }
+    let mut copy = snapshot;
+    step(&mut copy, 180);
+    assert_eq!(copy.hash(), world.hash());
+}

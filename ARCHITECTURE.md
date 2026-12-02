@@ -1167,6 +1167,9 @@ Physics is rapier's, in gg-engine's `physics` module.
     and in the plane one of the engine's that works as rapier's does. rapier2d's measures slopes'
     angles signed, so it would climb any slope facing +X.
   - Kinematic bodies carry, push and crush characters alike in both dimensions.
+  - A one-way 2D box stops only what meets its top. Characters test it as they cast. Dynamic
+    bodies go through rapier's hook for it, which keeps each pair's state in its contacts, so
+    snapshots hold it. Its flag is the collider's hook, so rapier's state alone says which are.
   - Its state is its components' and the world's. So replays, snapshots and peers move it alike.
 - **A kinematic body goes where its game sets it** by a velocity for that step, unless the speed
   cap or rapier's turn limit couldn't take it there. So a tween or script moving a lift carries what

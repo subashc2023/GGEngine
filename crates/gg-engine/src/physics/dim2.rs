@@ -13,9 +13,10 @@ use gg_core::math::DVec3;
 use gg_core::math::{DVec2, Mat4, Quat, Vec2, Vec3, libm};
 use rapier2d::control::CharacterCollision;
 use rapier2d::dynamics::{RigidBody, RigidBodyPosition};
+use rapier2d::pipeline::{ContactModificationContext, PhysicsHooks};
 use rapier2d::prelude::{
-    ActiveCollisionTypes, BroadPhaseBvh, CCDSolver, Collider, ColliderBuilder, ColliderHandle,
-    ColliderSet, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
+    ActiveCollisionTypes, ActiveHooks, BroadPhaseBvh, CCDSolver, Collider, ColliderBuilder,
+    ColliderHandle, ColliderSet, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
     InteractionTestMode, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline, Pose,
     QueryFilter, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation,
     SharedShape, SoftBodySet, Vector,
@@ -106,6 +107,14 @@ pub struct BoxCollider2D {
     /// overlap only where each is in a group the other's filter has.
     #[reflect(default = u32::MAX, hashed_when_set)]
     pub filter: u32,
+    /// Whether it stops only what comes down onto its top, like a ledge to jump up through.
+    ///
+    /// Its top faces its entity's +Y, turned as the entity is. It stops what meets that face
+    /// within 45 degrees of it, and lets through what meets another face or is already inside it.
+    /// It works for characters and dynamic bodies alike. A character drops through it by
+    /// [`CharacterController2D::drop_through`]. A sensor's doesn't matter.
+    #[reflect(default = false, hashed_when_set)]
+    pub one_way: bool,
 }
 
 impl Default for BoxCollider2D {
@@ -119,6 +128,7 @@ impl Default for BoxCollider2D {
             sensor: false,
             membership: u32::MAX,
             filter: u32::MAX,
+            one_way: false,
         }
     }
 }
@@ -133,6 +143,11 @@ impl BoxCollider2D {
             .density(self.density.into())
             .friction(self.friction.into())
             .restitution(self.restitution.into());
+        let shape = if self.one_way && !self.sensor {
+            shape.active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS)
+        } else {
+            shape
+        };
         met(shape, self.sensor, self.membership, self.filter).build()
     }
 }
@@ -211,6 +226,40 @@ fn met(shape: ColliderBuilder, sensor: bool, membership: u32, filter: u32) -> Co
         shape.active_collision_types(types)
     } else {
         shape
+    }
+}
+
+/// The angle from a one-way collider's top within which what meets it is stopped.
+const ONE_WAY_ANGLE: f64 = FRAC_PI_4;
+
+/// Which way a one-way collider's top faces, in the world's space, if `collider` is one.
+///
+/// One-way colliders are those whose solver contacts its hooks modify ([`OneWay`]), so rapier's
+/// state alone says which they are.
+fn one_way_up(collider: &Collider) -> Option<Vector> {
+    let hooks = collider.active_hooks();
+    (hooks.contains(ActiveHooks::MODIFY_SOLVER_CONTACTS)).then(|| collider.rotation() * Vector::Y)
+}
+
+/// rapier's hooks: dynamic bodies' contacts with one-way colliders
+/// ([`BoxCollider2D::one_way`]).
+///
+/// rapier's helper keeps each pair's state in its manifold's user data, which snapshots hold. So
+/// a body that met a one-way collider from below passes until it's out, as it would without the
+/// snapshot.
+struct OneWay;
+
+impl PhysicsHooks for OneWay {
+    fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
+        let first = &context.colliders[context.collider1];
+        let second = &context.colliders[context.collider2];
+        // `update_as_oneway_platform` takes the normal out of the first collider, in its space.
+        let allowed = match (one_way_up(first), one_way_up(second)) {
+            (Some(_), None) => Vector::Y,
+            (None, Some(up)) => first.rotation().inverse() * -up,
+            _ => return,
+        };
+        context.update_as_oneway_platform(allowed, ONE_WAY_ANGLE);
     }
 }
 
@@ -738,7 +787,7 @@ impl Physics2D {
             multibody_joints,
             soft_bodies,
             ccd,
-            &(),
+            &OneWay,
             &(),
         );
     }

@@ -9,6 +9,7 @@
                 snap: 0.2,
                 grounded: false,
                 crushed: false,
+                drop_through: false,
             ),
             Chase: (
                 slack: 0.5,
@@ -70,6 +71,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             CharacterController2D: (
                 velocity: (0.0, 0.0),
@@ -79,6 +81,7 @@
                 snap: 0.2,
                 grounded: false,
                 crushed: false,
+                drop_through: false,
             ),
             Name: ("Hero"),
             Roam: (
@@ -162,6 +165,7 @@
                 snap: 0.2,
                 grounded: false,
                 crushed: false,
+                drop_through: false,
             ),
             Chase: (
                 slack: 0.5,
@@ -227,6 +231,7 @@
                 snap: 0.2,
                 grounded: false,
                 crushed: false,
+                drop_through: false,
             ),
             Chase: (
                 slack: 0.5,
@@ -321,6 +326,7 @@
                 snap: 0.2,
                 grounded: false,
                 crushed: false,
+                drop_through: false,
             ),
             Chase: (
                 slack: 0.5,
@@ -384,6 +390,7 @@
                 snap: 0.2,
                 grounded: false,
                 crushed: false,
+                drop_through: false,
             ),
             Chase: (
                 slack: 0.5,

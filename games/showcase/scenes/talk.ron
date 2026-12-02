@@ -10,6 +10,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Pip"),
             RigidBody2D: (
@@ -45,6 +46,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Mira"),
             RigidBody2D: (
@@ -114,6 +116,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             CharacterController2D: (
                 velocity: (0.0, 0.0),
@@ -123,6 +126,7 @@
                 snap: 0.2,
                 grounded: false,
                 crushed: false,
+                drop_through: false,
             ),
             Name: ("Hero"),
             Sprite: (
@@ -388,6 +392,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Oak"),
             RigidBody2D: (

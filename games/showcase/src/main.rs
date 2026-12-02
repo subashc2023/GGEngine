@@ -85,6 +85,10 @@
 //! - `talk.ron`: a town square whose folk talk in `ui/dialogue.ui`: wrapped lines typed out, choices,
 //!   and Mira's shop spending the hero's gold (`scripts/talker.luau`, `scripts/conversations.luau`).
 //!   `Walk` walks, and `Talk` or `Jump` talks and goes on.
+//! - `platforms.ron`: a run past slopes, one too steep to climb, one-way ledges to jump up through
+//!   and drop through, crates resting on them, a lift, a platform sweeping over a pit and a turning
+//!   bar (`scripts/hop.luau`, `scripts/shuttle.luau`). `Walk` runs, `Jump` jumps, and down with
+//!   `Jump` drops.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character.
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
@@ -430,8 +434,9 @@ impl Showcase {
                     [x, y], right and up. Up walks forward along where it faces at `Walk.speed` \
                     units a second; right turns it right at `Walk.turn_speed` radians a second";
         actions.describe(Act::Walk, walk);
-        let jump = "Jumps every `Walk` entity that stands, leaving the ground at `Walk.jump_speed` \
-                    units a second; a press in the air does nothing";
+        let jump = "Jumps every `Walk` and `Hop` entity that stands, leaving the ground at its \
+                    `jump_speed` in units a second; a press in the air does nothing. In \
+                    `platforms.ron`, with `Walk` held down, drops through a one-way ledge";
         actions.describe(Act::Jump, jump);
         let talk = "In `talk.ron`, talks to the townsfolk within reach, and shows a line whole or \
                     goes on to the next. `Jump` does the same there";

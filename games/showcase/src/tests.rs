@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 46, "{scenes:?}");
+    assert_eq!(scenes.len(), 47, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1243,4 +1243,121 @@ fn the_navigation_scenes_agents_walk_their_tours() {
     // Each agent set off for its first stop, then reached at least two more in thirty seconds.
     assert!(stops.iter().all(|&set| set >= 3), "{stops:?}");
     assert!(highest > 1.9, "up on the platform: {highest}");
+}
+
+/// The platforms scene's hero runs by keys up a slope, over the hilltop and down, and stops at a
+/// slope too steep to climb. It jumps up through a one-way ledge and lands on it, and drops back
+/// through it with down and jump. The crates rest on the ledges they fell onto.
+#[test]
+fn the_platforms_scenes_hero_climbs_slopes_and_jumps_through_ledges() {
+    use gg_engine::{CharacterController2D, Name};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("platforms.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let hero = named(cx.world(), "Hero");
+    let frame = Duration::from_millis(16);
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+        let mut highest = f64::MIN;
+        for tick in ticks.by_ref().take(count) {
+            cx.tick_layer(showcase, tick);
+            showcase.update(cx, frame);
+            let at = cx
+                .world()
+                .get::<Transform>(hero)
+                .expect("placed")
+                .translation;
+            highest = highest.max(at.y);
+        }
+        highest
+    };
+    let key = |showcase: &mut Showcase, cx: &mut Context, key: Key, pressed: bool| {
+        let event = Event::Key {
+            key,
+            pressed,
+            repeat: false,
+        };
+        let _ = showcase.event(cx, &event);
+    };
+    let at = |cx: &Context| {
+        cx.world()
+            .get::<Transform>(hero)
+            .expect("placed")
+            .translation
+    };
+    let grounded = |cx: &Context| {
+        let controller = cx.world().get::<CharacterController2D>(hero);
+        controller.expect("a character").grounded
+    };
+    // Its middle stands 0.6 above what it's on, and a hundredth of its height more.
+    let stands = 0.612;
+
+    run(&mut showcase, &mut cx, 16);
+    assert!(
+        grounded(&cx) && (at(&cx).y - stands).abs() < 0.01,
+        "{}",
+        at(&cx)
+    );
+    key(&mut showcase, &mut cx, Key::ArrowRight, true);
+    let highest = run(&mut showcase, &mut cx, 320);
+    key(&mut showcase, &mut cx, Key::ArrowRight, false);
+    run(&mut showcase, &mut cx, 4);
+    // A little above where it stands at the crest, where its corner leaves the slope.
+    assert!(
+        (highest - (2.0 + stands)).abs() < 0.03,
+        "over the hilltop: {highest}"
+    );
+    let stopped = at(&cx);
+    assert!(
+        stopped.x > 6.0 && stopped.x < 7.6,
+        "at the steep slope: {stopped}"
+    );
+    assert!(grounded(&cx) && stopped.y < 1.0, "{stopped}");
+
+    let under = &mut cx
+        .world_mut()
+        .get_mut::<Transform>(hero)
+        .expect("placed")
+        .translation;
+    // Under the ledge, clear of its crates.
+    *under = DVec3::new(16.0, stands, 0.2);
+    run(&mut showcase, &mut cx, 4);
+    key(&mut showcase, &mut cx, Key::Space, true);
+    run(&mut showcase, &mut cx, 96);
+    key(&mut showcase, &mut cx, Key::Space, false);
+    run(&mut showcase, &mut cx, 4);
+    let on_ledge = at(&cx);
+    assert!(
+        grounded(&cx) && (on_ledge.y - (2.2 + stands)).abs() < 0.02,
+        "{on_ledge}"
+    );
+
+    key(&mut showcase, &mut cx, Key::ArrowDown, true);
+    key(&mut showcase, &mut cx, Key::Space, true);
+    run(&mut showcase, &mut cx, 2);
+    key(&mut showcase, &mut cx, Key::Space, false);
+    key(&mut showcase, &mut cx, Key::ArrowDown, false);
+    run(&mut showcase, &mut cx, 64);
+    let dropped = at(&cx);
+    assert!(
+        grounded(&cx) && (dropped.y - stands).abs() < 0.02,
+        "{dropped}"
+    );
+
+    // A crate 0.8 across rests with its middle 0.4 above the ledge's top.
+    for (name, top) in [("Crate 1", 2.2), ("Crate 2", 2.2), ("Crate 3", 4.4)] {
+        let crate_ = named(cx.world(), name);
+        let y = cx
+            .world()
+            .get::<Transform>(crate_)
+            .expect("placed")
+            .translation
+            .y;
+        assert!((y - (top + 0.4)).abs() < 0.05, "{name}: {y}");
+    }
 }

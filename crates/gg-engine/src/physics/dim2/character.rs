@@ -23,7 +23,7 @@ use rapier2d::prelude::{
 use tracing::warn;
 
 use super::{
-    BoxCollider2D, CircleCollider2D, Physics2D, Rapier, RigidBody2D, angle, at, groups,
+    BoxCollider2D, CircleCollider2D, Physics2D, Rapier, RigidBody2D, angle, at, groups, one_way_up,
     remove_body, replace, user_data,
 };
 use crate::physics::{Link, kept, kept_collider, unfinite};
@@ -86,6 +86,15 @@ pub struct CharacterController2D {
     /// to stop the lift or hurt the character.
     #[reflect(default = false, hashed_when_set)]
     pub crushed: bool,
+    /// Whether it falls through the one-way colliders it stands on
+    /// ([`BoxCollider2D::one_way`](super::BoxCollider2D::one_way)), such as to drop off a ledge.
+    ///
+    /// A game sets it, such as when down and jump are pressed together. While it's set, the
+    /// character passes through every one-way collider. Physics clears it once no one-way
+    /// collider is within the character's reach for the ground. So set away from them, it's
+    /// cleared at the next step.
+    #[reflect(default = false, hashed_when_set)]
+    pub drop_through: bool,
 }
 
 impl Default for CharacterController2D {
@@ -98,6 +107,7 @@ impl Default for CharacterController2D {
             snap: 0.2,
             grounded: false,
             crushed: false,
+            drop_through: false,
         }
     }
 }
@@ -135,6 +145,8 @@ struct Mover {
     step: Option<f64>,
     /// How far down it keeps to the ground, if it does.
     snap: Option<f64>,
+    /// Whether it passes through every one-way collider.
+    drop: bool,
 }
 
 /// What a move did: how far it went, and whether it ended on the ground.
@@ -156,6 +168,7 @@ impl Mover {
             climbs: libm::cos(slope.into()),
             step: (controller.step_height > 0.0).then_some(controller.step_height.into()),
             snap: (controller.snap > 0.0).then_some(controller.snap.into()),
+            drop: controller.drop_through,
         }
     }
 
@@ -191,7 +204,9 @@ impl Mover {
             // Nothing moves it, so no cast stops what was pushed into it from passing through.
             translation = depenetrate(queries, shape, at, gap, height);
         }
-        let started_grounded = grounded(queries, shape, &place(translation), gap);
+        let started_grounded = grounded(queries, shape, &place(translation), gap, self.drop);
+        // The one-way colliders it met other than from above, which it passes through this move.
+        let mut passing = Passing::new(self.drop);
         let mut remaining = way;
         for _ in 0..20 {
             let Some((toward, length)) = direction(remaining) else {
@@ -199,7 +214,7 @@ impl Mover {
             };
             let options = cast(gap, length);
             let Some((handle, hit)) =
-                queries.cast_shape(&place(translation), toward, shape, options)
+                passing.cast(queries, &place(translation), toward, shape, options)
             else {
                 translation += remaining;
                 break;
@@ -217,19 +232,22 @@ impl Mover {
             let wall = self.wall(hit.normal1);
             let at = place(translation);
             let stepped = wall
-                .then(|| self.step_up(queries, shape, &at, gap, handle, &mut remaining))
+                .then(|| {
+                    let passing = &mut passing;
+                    self.step_up(queries, passing, shape, &at, gap, handle, &mut remaining)
+                })
                 .flatten();
             match stepped {
                 Some(up) => translation += up,
                 None => remaining = self.slide(hit.normal1, wall, way, remaining),
             }
         }
-        let mut grounded = grounded(queries, shape, &place(translation), gap);
+        let mut grounded = grounded(queries, shape, &place(translation), gap, self.drop);
         if started_grounded
             && let Some(snap) = self.snap
             && translation.dot(UP) <= 0.0
             && let Some((_, hit)) =
-                queries.cast_shape(&place(translation), -UP, shape, cast(gap, snap))
+                passing.cast(queries, &place(translation), -UP, shape, cast(gap, snap))
         {
             translation -= UP * hit.time_of_impact;
             grounded = true;
@@ -269,10 +287,12 @@ impl Mover {
     ///
     /// It can if the step is no higher than `step`, it isn't dynamic, there's room above and
     /// beyond, and what it lands on isn't too steep to climb. Gives how far it went, and takes
-    /// that from `remaining`.
+    /// that from `remaining`. It passes through one-way colliders as its move does.
+    #[expect(clippy::too_many_arguments, reason = "the move's state, passed down")]
     fn step_up(
         self,
         queries: &QueryPipeline<'_>,
+        passing: &mut Passing,
         shape: &dyn Shape,
         at: &Pose,
         gap: f64,
@@ -290,15 +310,18 @@ impl Mover {
         queries.filter.flags |= QueryFilterFlags::EXCLUDE_DYNAMIC;
         let (high, room) = (step + gap, STEP_ROOM + gap);
         let (across, _) = direction(*remaining - UP * remaining.dot(UP))?;
-        if queries.cast_shape(at, UP, shape, cast(gap, high)).is_some() {
+        if passing
+            .cast(&queries, at, UP, shape, cast(gap, high))
+            .is_some()
+        {
             return None;
         }
         let raised = Pose::from_parts(at.translation + UP * high, at.rotation);
-        if (queries.cast_shape(&raised, across, shape, cast(gap, room))).is_some() {
+        if (passing.cast(&queries, &raised, across, shape, cast(gap, room))).is_some() {
             return None;
         }
         let beyond = Pose::from_parts(raised.translation + across * room, raised.rotation);
-        let landing = queries.cast_shape(&beyond, -UP, shape, cast(gap, high));
+        let landing = passing.cast(&queries, &beyond, -UP, shape, cast(gap, high));
         if let Some((_, hit)) = landing {
             let up = UP * remaining.dot(UP);
             let along = subtract_hit(up, &hit) + subtract_hit(*remaining - up, &hit);
@@ -344,11 +367,24 @@ fn subtract_hit(way: Vector, hit: &ShapeCastHit) -> Vector {
 
 /// Whether `shape` at `at` stands on something: touching, within `gap` and the ground reach, what
 /// faces up at all.
-fn grounded(queries: &QueryPipeline<'_>, shape: &dyn Shape, at: &Pose, gap: f64) -> bool {
+///
+/// A one-way collider counts only on its top, and only when `shape` isn't inside it and isn't
+/// dropping through, `drop`.
+fn grounded(
+    queries: &QueryPipeline<'_>,
+    shape: &dyn Shape,
+    at: &Pose,
+    gap: f64,
+    drop: bool,
+) -> bool {
     let reach = gap + GROUND_REACH;
     let around = shape.compute_aabb(at).loosened(reach);
     let mut manifolds: Vec<ContactManifold> = Vec::new();
     for (_, collider) in queries.intersect_aabb_conservative(around) {
+        let top = one_way_up(collider);
+        if top.is_some() && (drop || inside(queries, shape, at, collider)) {
+            continue;
+        }
         manifolds.clear();
         let between = at.inv_mul(collider.position());
         let found = DefaultQueryDispatcher.contact_manifolds(
@@ -364,8 +400,11 @@ fn grounded(queries: &QueryPipeline<'_>, shape: &dyn Shape, at: &Pose, gap: f64)
         }
         let stands = manifolds.iter().any(|manifold| {
             let normal = -(at.rotation * manifold.local_n1);
+            let on_top = top.is_none_or(|top| normal.dot(top) >= ONE_WAY_COS);
             // Up at all: within 89.94 degrees of up, like rapier's.
-            normal.dot(UP) >= 1.0e-3 && manifold.points.iter().any(|point| point.dist <= reach)
+            on_top
+                && normal.dot(UP) >= 1.0e-3
+                && manifold.points.iter().any(|point| point.dist <= reach)
         });
         if stands {
             return true;
@@ -392,7 +431,8 @@ fn depenetrate(
         let around = shape.compute_aabb(&now).loosened(gap);
         let mut corrected = false;
         for (_, collider) in queries.intersect_aabb_conservative(around) {
-            if collider.is_sensor() {
+            // A one-way collider lets out what's inside it whichever way it goes.
+            if collider.is_sensor() || one_way_up(collider).is_some() {
                 continue;
             }
             let now = Pose::from_translation(moved) * *at;
@@ -416,6 +456,88 @@ fn depenetrate(
         }
     }
     moved
+}
+
+/// The cosine of [`ONE_WAY_ANGLE`](super::ONE_WAY_ANGLE). A hit whose normal's part along a
+/// one-way collider's top is less than this passes through.
+const ONE_WAY_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+/// The one-way colliders a move passes through: those it met other than on top, or from inside.
+///
+/// It starts empty for each move. It allocates only once a move meets one of them.
+struct Passing {
+    /// Whether it passes through every one-way collider, dropping through them.
+    drop: bool,
+    through: Vec<ColliderHandle>,
+}
+
+impl Passing {
+    fn new(drop: bool) -> Self {
+        Self {
+            drop,
+            through: Vec::new(),
+        }
+    }
+
+    /// `queries`' first hit of `shape` cast from `at` toward `toward`, passing through one-way
+    /// colliders except on top.
+    ///
+    /// A one-way collider it meets other than on top, or from inside, joins those it passes
+    /// through, and the cast goes on past it.
+    fn cast(
+        &mut self,
+        queries: &QueryPipeline<'_>,
+        at: &Pose,
+        toward: Vector,
+        shape: &dyn Shape,
+        options: ShapeCastOptions,
+    ) -> Option<(ColliderHandle, ShapeCastHit)> {
+        loop {
+            let (handle, hit) = {
+                let before = queries.filter.predicate;
+                let (drop, through) = (self.drop, &self.through);
+                let past = |handle: ColliderHandle, collider: &Collider| {
+                    let blocks =
+                        one_way_up(collider).is_none() || !(drop || through.contains(&handle));
+                    blocks && before.is_none_or(|before| before(handle, collider))
+                };
+                let mut queries = *queries;
+                queries.filter.predicate = Some(&past);
+                queries.cast_shape(at, toward, shape, options)?
+            };
+            let collider = &queries.colliders[handle];
+            let Some(top) = one_way_up(collider) else {
+                return Some((handle, hit));
+            };
+            if hit.normal1.dot(top) >= ONE_WAY_COS && !inside(queries, shape, at, collider) {
+                return Some((handle, hit));
+            }
+            self.through.push(handle);
+        }
+    }
+}
+
+/// Whether `shape` at `at` overlaps `collider`, past rounding.
+fn inside(queries: &QueryPipeline<'_>, shape: &dyn Shape, at: &Pose, collider: &Collider) -> bool {
+    let between = at.inv_mul(collider.position());
+    let contact = (queries.dispatcher).contact(&between, shape, collider.shape(), 0.0);
+    matches!(contact, Ok(Some(contact)) if contact.dist < -1.0e-5)
+}
+
+/// Whether a one-way collider is within `shape`'s reach for the ground at `at`, or overlaps it.
+fn near_one_way(queries: &QueryPipeline<'_>, shape: &dyn Shape, at: &Pose, gap: f64) -> bool {
+    let reach = gap + GROUND_REACH;
+    let around = shape.compute_aabb(at).loosened(reach);
+    queries
+        .intersect_aabb_conservative(around)
+        .any(|(_, collider)| {
+            if one_way_up(collider).is_none() {
+                return false;
+            }
+            let between = at.inv_mul(collider.position());
+            let contact = (queries.dispatcher).contact(&between, shape, collider.shape(), reach);
+            matches!(contact, Ok(Some(_)))
+        })
 }
 
 /// A character with its entity's components as the last step left or took them.
@@ -652,7 +774,8 @@ fn move_character(
     let mut controller = character.controller;
     // Gravity pulls it while walking too, like 3D's. Standing still, it moves by nothing, and its
     // place stays exactly as it was.
-    let still = controller.velocity == Vec2::ZERO;
+    // Dropping through, it falls from standing still too.
+    let still = controller.velocity == Vec2::ZERO && !controller.drop_through;
     let mut velocity = controller.velocity;
     if !(still && controller.grounded) {
         velocity += gravity * controller.gravity * dt;
@@ -695,7 +818,7 @@ fn move_character(
     let queries = broad_phase.as_query_pipeline(dispatcher, bodies, colliders, alone);
     let gap = gap(&*shape);
     let ground = if controller.grounded {
-        let under = platform(&queries, &*shape, &at, gap);
+        let under = platform(&queries, &*shape, &at, gap, mover.drop);
         under.and_then(|under| moving.iter().find(|(by, ..)| *by == under))
     } else {
         None
@@ -771,7 +894,9 @@ fn move_character(
             stop_at_penetration: false,
             compute_impact_geometry_on_penetration: true,
         };
-        let Some((_, hit)) = queries.cast_shape(&from, -speed, &*shape, toward) else {
+        // A one-way body pushes it only by its top.
+        let Some((_, hit)) = Passing::new(false).cast(&queries, &from, -speed, &*shape, toward)
+        else {
             continue;
         };
         let beside = |handle: ColliderHandle, other: &Collider| {
@@ -796,6 +921,12 @@ fn move_character(
         let hits = &*hits;
         pushes.solve_character_collision_impulses(step, &mut pushing, &*shape, mass, hits);
     }
+    if controller.drop_through {
+        // It drops until it's clear of every one-way collider.
+        let queries = broad_phase.as_query_pipeline(dispatcher, bodies, colliders, alone);
+        let end = Pose::from_translation(total) * at;
+        controller.drop_through = near_one_way(&queries, &*shape, &end, gap);
+    }
     let body = &mut bodies[character.body];
     body.set_next_kinematic_translation(body.translation() + total);
     let went = Vec2::new(moved.translation.x as f32, moved.translation.y as f32);
@@ -815,6 +946,7 @@ fn move_character(
         kept.velocity = controller.velocity;
         kept.grounded = controller.grounded;
         kept.crushed = controller.crushed;
+        kept.drop_through = controller.drop_through;
         character.controller = *kept;
     }
 }
@@ -870,7 +1002,8 @@ fn ground(rapier: &Rapier, character: &Character) -> Option<(Option<Entity>, Vec
         stop_at_penetration: false,
         compute_impact_geometry_on_penetration: true,
     };
-    let (under, hit) = queries.cast_shape(&at, -UP, &**shape, down)?;
+    let drop = character.controller.drop_through;
+    let (under, hit) = Passing::new(drop).cast(&queries, &at, -UP, &**shape, down)?;
     Some((super::body_entity(rapier, under), hit.witness1, hit.normal1))
 }
 
@@ -883,6 +1016,7 @@ fn platform(
     shape: &dyn Shape,
     at: &Pose,
     gap: f64,
+    drop: bool,
 ) -> Option<RigidBodyHandle> {
     let down = ShapeCastOptions {
         max_time_of_impact: gap + GROUND_REACH,
@@ -890,7 +1024,7 @@ fn platform(
         stop_at_penetration: false,
         compute_impact_geometry_on_penetration: false,
     };
-    let (hit, _) = queries.cast_shape(at, -UP, shape, down)?;
+    let (hit, _) = Passing::new(drop).cast(queries, at, -UP, shape, down)?;
     let under = queries.colliders.get(hit)?.parent()?;
     let body = queries.bodies.get(under)?;
     (body.body_type() == RigidBodyType::KinematicVelocityBased).then_some(under)

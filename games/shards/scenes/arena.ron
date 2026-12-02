@@ -19,6 +19,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Left wall"),
             RigidBody2D: (
@@ -71,6 +72,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Bottom wall"),
             RigidBody2D: (
@@ -105,6 +107,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Pillar"),
             RigidBody2D: (
@@ -139,6 +142,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Right wall"),
             RigidBody2D: (
@@ -173,6 +177,7 @@
                 sensor: false,
                 membership: 4294967295,
                 filter: 4294967295,
+                one_way: false,
             ),
             Name: ("Top wall"),
             RigidBody2D: (
