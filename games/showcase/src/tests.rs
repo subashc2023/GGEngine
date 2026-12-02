@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 49, "{scenes:?}");
+    assert_eq!(scenes.len(), 50, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1104,6 +1104,69 @@ fn the_paths_scenes_slimes_reach_the_hero_round_the_walls() {
             "{at} by {hero_at}"
         );
     }
+}
+
+/// The swarm scene's rally spawns 400 flowing agents, and they follow one flow field round the
+/// walls to the flag, never inside a wall, and settle round it. Sent on by the flag moving, they
+/// follow a new one.
+#[test]
+fn the_swarm_scenes_units_follow_one_field_to_the_flag() {
+    use gg_engine::math::Vec2;
+    use gg_engine::{Name, NavAgent, Navigation, TileMap};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("swarm.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let world = cx.world_mut();
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let flag = named(world, "Flag");
+    let walls = named(world, "Walls");
+    let map = world.get::<TileMap>(walls).expect("a map").clone();
+    // Strictly inside: a wall's corner is on the navmesh where its cells meet only diagonally.
+    let in_wall = |at: DVec3| {
+        let nudges = [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)];
+        nudges.iter().all(|&(x, y)| {
+            let at = at.as_vec3().truncate() + Vec2::new(x, y) * 1e-4;
+            let tile = TileMap::tile_at(at).expect("on the map");
+            map.is_solid(tile.x, tile.y)
+        })
+    };
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |world: &mut World, count: usize| {
+        for tick in ticks.by_ref().take(count) {
+            showcase.tick(world, tick);
+            let mut agents = world.query::<(&Transform, &NavAgent)>();
+            let inside = agents.find(|(placed, _)| in_wall(placed.translation));
+            assert!(inside.is_none(), "{tick:?}: {inside:?}");
+        }
+    };
+    // Those arrived within `within` of `to`, across.
+    let settled = |world: &World, to: DVec3, within: f64| {
+        let agents = world.query::<(&Transform, &NavAgent)>();
+        let near = agents.filter(|(placed, agent)| {
+            agent.arrived && placed.translation.truncate().distance(to.truncate()) < within
+        });
+        near.count()
+    };
+
+    // From the hall at the left, through two doors to the room at the bottom right.
+    run(world, 2400);
+    assert_eq!(world.query::<&NavAgent>().count(), 400);
+    let navigation = world.resource::<Navigation>().expect("baked");
+    assert_eq!(navigation.flow_fields(), 1, "one field for all");
+    let at = world.get::<Transform>(flag).expect("placed").translation;
+    assert_eq!(settled(world, at, 14.0), 400);
+
+    let to = DVec3::new(27.5, -16.5, 0.2);
+    world
+        .get_mut::<Transform>(flag)
+        .expect("placed")
+        .translation = to;
+    run(world, 2400);
+    assert_eq!(settled(world, to, 14.0), 400);
 }
 
 /// The talk scene's hero talks to Mira by keys: the line types out, a press shows it whole, the

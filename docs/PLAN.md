@@ -123,6 +123,8 @@ grows gets a showcase scene, to try in the editor as it lands.
   aimed fans.
 - Parallax: done (2026-12-02), `parallax.ron`. `Parallax` layers draw shifted by a share of the
   game's view and wrap endlessly; only drawing moves them.
+- Flow fields for many units: done (2026-12-02), `swarm.ron`. Agents heading for one destination
+  share a field marched over the navmesh, settle round it in a heap, and find neighbors by a grid.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 

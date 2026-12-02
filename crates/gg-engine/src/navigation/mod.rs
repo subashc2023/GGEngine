@@ -3,7 +3,8 @@
 //! - A navmesh is baked from the world's static 3D colliders ([`NavMeshVolume`]), or from a 2D
 //!   world's static 2D colliders and tile maps, in the XY plane ([`NavMeshVolume2D`]).
 //! - Paths are found over it ([`World::find_path`]).
-//! - Agents walk the paths, steering round each other ([`NavAgent`]).
+//! - Agents walk the paths, steering round each other ([`NavAgent`]). Agents heading for the
+//!   same destination can share one flow field instead ([`NavAgent::flow`]).
 //!
 //! [`step_navigation`] steps navigation. Its state is the agents' components and the world's
 //! [`Navigation`]. Snapshots copy that state, and a run restored from a snapshot file bakes again.
@@ -18,7 +19,11 @@ mod avoid;
 mod bake;
 #[cfg(test)]
 mod flat_tests;
+mod flow;
+#[cfg(test)]
+mod flow_tests;
 mod mesh;
+mod near;
 mod path;
 #[cfg(test)]
 mod tests;
@@ -42,6 +47,7 @@ use crate::{
 };
 use agents::Crowd;
 use bake::{Footprint, Settings, Shape, bounds};
+use flow::Fields;
 use mesh::NavMesh;
 use path::Search;
 
@@ -167,11 +173,29 @@ impl Default for NavMeshVolume2D {
 /// [`CharacterController2D`](crate::CharacterController2D), else its [`RigidBody2D`], else its
 /// transform, keeping its z. Its destination, corners and velocity are in the XY plane, z 0.
 ///
+/// With `flow` set, it follows a flow field toward its destination instead of a path of its own.
+///
+/// - Every flowing agent with the same destination, bit for bit, follows the same field. So a
+///   crowd sent to one point costs one field, not a search each. A field is made when an agent
+///   first heads for a destination, and let go once none does.
+/// - A field is each navmesh cell's distance to the destination along the navmesh, found by fast
+///   marching. The agent heads down it, straight across open floor and round walls, then straight
+///   for the destination within two cells of it.
+/// - It keeps no corners. Off the navmesh, it heads back to the nearest point within its height.
+///   Where no way reaches the destination, it stands.
+/// - It arrives within `stopping_distance` of the destination, or on touching an agent that
+///   arrived at the last step, flowing to the same destination. So a crowd settles round its
+///   destination in a heap, each stopping as it reaches those stopped. It settles so within the
+///   heap a crowd of the field's size makes: 2.5 radii times the square root of its followers,
+///   along the field. Farther back, as queued in a gap, it settles only once blocked: at the last
+///   step it went down the field at under a tenth of its speed.
+///
 /// An agent under a parent isn't moved (`navigation.child_agent`). Without a [`NavMeshVolume`] or
 /// [`NavMeshVolume2D`] it stands (`navigation.no_volume`). Its rotation is the game's to set, such as from `velocity`.
 ///
-/// Its path is simulation state, so snapshots, replays and peers go alike. The steps write
-/// `corners`, `corner`, `planned`, `arrived` and `velocity`. Code, scripts and tools read them, and
+/// Its path is simulation state, so snapshots, replays and peers go alike. Flow fields aren't:
+/// they follow from the navmesh and destinations alone. The steps write `corners`, `corner`,
+/// `planned`, `arrived` and `velocity`. Code, scripts and tools read them, and
 /// steer the agent by setting its destination, speed and the rest.
 #[derive(Debug, PartialEq, Component)]
 pub struct NavAgent {
@@ -187,7 +211,11 @@ pub struct NavAgent {
     /// How near its destination, across, counts as there.
     #[reflect(min = 0.0, default = 0.1)]
     pub stopping_distance: f32,
-    /// Whether it was within its stopping distance of its destination at the last step.
+    /// Whether it follows the flow field shared by agents heading for its destination, instead of
+    /// a path of its own.
+    pub flow: bool,
+    /// Whether it was within its stopping distance of its destination at the last step, or, with
+    /// `flow`, touched an agent so arrived.
     pub arrived: bool,
     /// The velocity it chose at the last step, across, in units a second.
     pub velocity: Vec3,
@@ -209,6 +237,7 @@ impl Default for NavAgent {
             speed: 3.5,
             radius: 0.5,
             stopping_distance: 0.1,
+            flow: false,
             arrived: false,
             velocity: Vec3::ZERO,
             corners: Vec::new(),
@@ -242,7 +271,8 @@ impl Clone for NavAgent {
 /// The world's navigation, a [`Resource`](crate::Resource) [`step_navigation`] adds at a first
 /// step.
 ///
-/// A world with a [`NavMeshVolume`], a [`NavMeshVolume2D`] or a [`NavAgent`] gets it. It holds the navmesh and a
+/// A world with a [`NavMeshVolume`], a [`NavMeshVolume2D`] or a [`NavAgent`] gets it. It holds the
+/// flow fields agents follow ([`NavAgent::flow`]), the navmesh and a
 /// fingerprint of what the navmesh was baked from: the volume and each static body's transform and
 /// colliders, by entity ID. A changed fingerprint bakes again. Agents' paths are planned on the
 /// fingerprint. The static bodies' part is kept while no static body changed.
@@ -272,6 +302,10 @@ pub struct Navigation {
     /// anew.
     search: Search,
     crowd: Crowd,
+    /// The flow fields agents followed at the last step. A field follows from the navmesh and its
+    /// destination alone, so a copy makes them anew, and a rewind keeps its own: their keys hold
+    /// the navmesh's fingerprint.
+    fields: Fields,
 }
 
 impl Clone for Navigation {
@@ -288,6 +322,7 @@ impl Clone for Navigation {
             volumes: self.volumes,
             search: Search::default(),
             crowd: Crowd::default(),
+            fields: Fields::default(),
         }
     }
 
@@ -512,6 +547,12 @@ impl Statics {
 }
 
 impl Navigation {
+    /// How many flow fields it keeps: one for each destination flowing agents headed for at the
+    /// last step.
+    pub fn flow_fields(&self) -> usize {
+        self.fields.fields.len()
+    }
+
     /// Bakes again where what the navmesh is baked from changed.
     ///
     /// Returns whether it took the static bodies' hashes again.
@@ -1056,10 +1097,18 @@ const LIFT: Vec3 = Vec3::new(0.0, 0.04, 0.0);
 /// How far each way of a destination its mark reaches, in units.
 const MARK: f32 = 0.2;
 
+/// Flow fields' linear color: mint, apart from paths' amber.
+const FIELDS: Vec4 = Vec4::new(0.2, 1.0, 0.6, 1.0);
+
+/// At most about how many arrows a flow field draws: it draws every few cells past it.
+const ARROWS: u32 = 2500;
+
 /// Draws the navmesh and each agent's path.
 ///
 /// - The navmesh is each polygon's outline along its cells' floors, picked as the volume's entity.
 ///   A 2D navmesh's lie in the XY plane, a little toward the camera.
+/// - Each flow field agents followed at the last step is arrows down it, every few cells, also
+///   picked as the volume's entity.
 /// - An agent's path runs from where `drawn_transforms` has the agent through the corners it has
 ///   left. Its destination is marked by a diamond. The path is picked as the agent.
 ///
@@ -1109,6 +1158,16 @@ pub(crate) fn draw_navigation(
             line(from, to, POLYGONS, volume);
         });
     }
+    for field in &navigation.fields.fields {
+        arrows(mesh, field, |from, to| {
+            let (from, to) = if flat {
+                (to_world(from), to_world(to))
+            } else {
+                (from, to)
+            };
+            line(from, to, FIELDS, volume);
+        });
+    }
     let (Some(transform), Some(agents)) = (
         world.component::<Transform>(),
         world.component::<NavAgent>(),
@@ -1150,6 +1209,43 @@ pub(crate) fn draw_navigation(
             let ways = ways.map(|way| last + way * MARK);
             for (i, &point) in ways.iter().enumerate() {
                 line(point, ways[(i + 1) % ways.len()], PATHS, id);
+            }
+        }
+    }
+}
+
+/// Gives `each` the lines of `field`'s arrows: one every few cells, down the field, on each floor
+/// the field reaches there.
+///
+/// Cells are taken so there are at most about [`ARROWS`] places. Each arrow is centered on its
+/// cell and reaches most of the way to the next place.
+fn arrows(mesh: &NavMesh, field: &flow::Field, mut each: impl FnMut(Vec3, Vec3)) {
+    if field.goal.is_none() {
+        return;
+    }
+    let places = u64::from(mesh.width) * u64::from(mesh.depth);
+    let mut stride = 1;
+    while places / u64::from(stride * stride) > u64::from(ARROWS) {
+        stride += 1;
+    }
+    let length = stride as f32 * mesh.cell_size * 0.7;
+    for z in (stride / 2..mesh.depth).step_by(stride as usize) {
+        for x in (stride / 2..mesh.width).step_by(stride as usize) {
+            for cell in mesh.column(x, z) {
+                let middle = Vec3::new(
+                    mesh.min.x + (x as f32 + 0.5) * mesh.cell_size,
+                    mesh.height_of(cell.floor),
+                    mesh.min.z + (z as f32 + 0.5) * mesh.cell_size,
+                );
+                let flow::Way::Down(way) = field.way(mesh, middle) else {
+                    continue;
+                };
+                let way = Vec3::new(way.x, 0.0, way.y) * length;
+                let (tail, head) = (middle - way * 0.5, middle + way * 0.5);
+                each(tail, head);
+                let side = Vec3::new(-way.z, 0.0, way.x) * 0.25;
+                each(head, head - way * 0.35 + side);
+                each(head, head - way * 0.35 - side);
             }
         }
     }

@@ -189,8 +189,9 @@ impl NavMesh {
     /// The columns `across` counts as over, in turn.
     ///
     /// They are its own column, then each column whose edge it's within a thousandth of a cell
-    /// of. A path along the navmesh's edge runs along an edge between cells, and an agent walking
-    /// it strays over by rounding.
+    /// of, then each whose corner it is. A path along the navmesh's edge runs along an edge
+    /// between cells, and an agent walking it strays over by rounding. Cells can meet only at a
+    /// corner, as beside a wall's corner, and an agent pushed into it stands there.
     fn columns_near(&self, across: Vec2) -> impl Iterator<Item = [u32; 2]> + '_ {
         let slack = self.cell_size * 1e-3;
         let nudges = [
@@ -199,6 +200,10 @@ impl NavMesh {
             Vec2::new(-slack, 0.0),
             Vec2::new(0.0, slack),
             Vec2::new(0.0, -slack),
+            Vec2::new(slack, slack),
+            Vec2::new(-slack, slack),
+            Vec2::new(slack, -slack),
+            Vec2::new(-slack, -slack),
         ];
         nudges
             .into_iter()
@@ -255,6 +260,47 @@ impl NavMesh {
                 } else {
                     a
                 }
+            })
+    }
+
+    /// The cell of column (`x`, `z`) that an agent on floor `floor` steps onto, by its index in
+    /// `cells`: the nearest within the agent's step height.
+    ///
+    /// Gives none outside the heightfield.
+    pub(super) fn cell_onto(&self, x: u32, z: u32, floor: u16) -> Option<u32> {
+        if x >= self.width || z >= self.depth {
+            return None;
+        }
+        let first = self.columns[(z * self.width + x) as usize];
+        let from = self.height_of(floor);
+        let mut best: Option<(f32, u32)> = None;
+        for (at, cell) in self.column(x, z).iter().enumerate() {
+            let apart = (self.height_of(cell.floor) - from).abs();
+            if apart <= self.step_height && best.is_none_or(|(least, _)| apart < least) {
+                best = Some((apart, first + at as u32));
+            }
+        }
+        best.map(|(_, cell)| cell)
+    }
+
+    /// The cell `point` stands on, by its index in `cells`, and its column.
+    ///
+    /// Standing is [`nearest`](Self::nearest)'s sense of it, within the step height. Of several
+    /// floors, it's the nearest. The cell is in the first of the point's
+    /// [`columns_near`](Self::columns_near) that holds one, so a point on a cell's edge, as
+    /// [`nearest`](Self::nearest) snaps to, finds that cell.
+    pub(super) fn cell_at(&self, point: Vec3) -> Option<(u32, [u32; 2])> {
+        self.columns_near(Vec2::new(point.x, point.z))
+            .find_map(|[x, z]| {
+                let first = self.columns[(z * self.width + x) as usize];
+                let mut best: Option<(f32, u32)> = None;
+                for (at, cell) in self.column(x, z).iter().enumerate() {
+                    let off = self.off_floor(point, self.height_of(cell.floor));
+                    if off <= self.step_height && best.is_none_or(|(least, _)| off < least) {
+                        best = Some((off, first + at as u32));
+                    }
+                }
+                best.map(|(_, cell)| (cell, [x, z]))
             })
     }
 

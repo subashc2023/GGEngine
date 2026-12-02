@@ -96,6 +96,9 @@
 //! - `parallax.ron`: a run past sky, mountains, clouds, hills, trees and a foreground, each a
 //!   `Parallax` layer scrolling by its own share of the camera's movement, the far ones wrapping
 //!   endlessly (`scripts/hop.luau`). `Walk` runs and `Jump` jumps.
+//! - `swarm.ron`: 400 units spawned in a hall, following one flow field through doors and round
+//!   pillars to a flag, and settling round it (`scripts/rally.luau`). `Walk` moves the flag, and
+//!   the Navigation overlay shows the field's arrows.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character.
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000

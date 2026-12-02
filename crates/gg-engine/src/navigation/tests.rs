@@ -778,7 +778,7 @@ fn navigation_hashes_as_its_reference_says() {
         .filter(|&&agent| world.get::<NavAgent>(agent).expect("an agent").arrived);
     assert_eq!(arrived.count(), agents.len(), "each where it was going");
     let content = world.hash().content;
-    assert_eq!(content, 0x7ffa_24ca_9031_2387, "{content:#018x}");
+    assert_eq!(content, 0xd9fb_2074_d498_9b34, "{content:#018x}");
 }
 
 /// A platform 3 high over walkable ground, and a ramp up to it from its far side, along +X.

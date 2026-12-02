@@ -2,14 +2,18 @@
 //!
 //! Each agent plans its path when its destination or the navmesh changes, heads for the next
 //! corner, and steers round neighbors. Its velocity goes to what moves it. An agent no path reaches
-//! searches again only once it stands on another polygon.
+//! searches again only once it stands on another polygon. A flowing agent heads down its
+//! destination's flow field instead.
 
 use gg_core::math::{Vec2, Vec3};
+use std::cmp::Ordering;
 use tracing::{debug, warn};
 
 use super::avoid::{Disc, Lines, MAX_NEIGHBORS, TIME_HORIZON};
 use super::bake::across;
+use super::flow::{Fields, Way};
 use super::mesh::NavMesh;
+use super::near::Grid;
 use super::path::Search;
 use super::{NavAgent, Navigation, to_nav, to_world};
 use crate::ecs::mix64;
@@ -23,6 +27,24 @@ use crate::{
 ///
 /// Agents avoid each other only on the same floor.
 const FLOOR_APART: f32 = 2.0;
+
+/// How far along its field from the destination a flowing agent settles on touching a settled one,
+/// in its radius times the square root of the field's followers.
+///
+/// A crowd of `n` packs round its destination within some 1.1 radii times √n. The rest is room for
+/// walls. Past it, an agent queued behind settled ones, as in a gap, keeps on while the queue moves.
+const HEAP: f32 = 2.5;
+
+/// How slow, as a share of its speed, a flowing agent past [`HEAP`] went down its field at the last
+/// tick to settle on touching a settled one: blocked, as behind a crowd filling a gap. Jostled in a
+/// crowd, it goes as fast but no way in particular.
+const BLOCKED: f32 = 0.1;
+
+/// How near two flowing agents count as touching, as a share of their radii's sum.
+///
+/// Avoidance keeps agents a little apart, so touching takes some slack. A quarter settles a crowd
+/// of 36 in some 2.5 s, a tenth in some 7 s.
+const TOUCH: f32 = 1.25;
 
 /// An agent as a tick finds it.
 ///
@@ -38,6 +60,16 @@ struct Mover {
     speed: f32,
     preferred: Vec2,
     chosen: Vec2,
+    /// The key of the flow field it follows, or 0 for none.
+    flow: u64,
+    /// Whether it arrived at the last tick, following the same field.
+    settled: bool,
+    /// Whether it arrives this tick on touching a settled agent following the same field.
+    stops: bool,
+    /// Its distance along its field to the destination, then whether that's within the heap its
+    /// field's crowd makes ([`HEAP`]).
+    along: f32,
+    heaped: bool,
 }
 
 /// What agents' steps work in.
@@ -45,12 +77,14 @@ struct Mover {
 /// It's kept between ticks, so the steps allocate nothing once they have room. It holds:
 ///
 /// - the agents by ID;
-/// - an agent's neighbors as (distance squared, ID, place among the agents);
+/// - a grid of the agents' places, and an agent's neighbors as (distance squared, ID, place among
+///   the agents);
 /// - avoidance's lines;
 /// - the agents no path reached at the last tick, by ID, and those this tick, by ID.
 #[derive(Default)]
 pub(super) struct Crowd {
     movers: Vec<Mover>,
+    grid: Grid,
     near: Vec<(f32, EntityId, u32)>,
     lines: Lines,
     unreached: Vec<Unreached>,
@@ -102,6 +136,7 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         fingerprint,
         search,
         crowd,
+        fields,
         children,
         alone,
         ..
@@ -110,6 +145,7 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
     let flat = *flat;
     let Crowd {
         movers,
+        grid,
         near,
         lines,
         unreached,
@@ -138,6 +174,10 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         if agent.destination.is_some() {
             waiting = Some(id);
         }
+        let flow = match (agent.flow, agent.destination) {
+            (true, Some(to)) => plan_key(*fingerprint, if flat { to_nav(to) } else { to }),
+            _ => 0,
+        };
         movers.push(Mover {
             entity,
             id,
@@ -156,6 +196,11 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
             speed: size_of(agent.speed),
             preferred: Vec2::ZERO,
             chosen: Vec2::ZERO,
+            flow,
+            settled: flow != 0 && agent.arrived && agent.planned == flow,
+            stops: false,
+            along: f32::INFINITY,
+            heaped: false,
         });
     }
     if *fingerprint != 0 {
@@ -171,11 +216,19 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
     }
     movers.sort_unstable_by_key(|mover| mover.id);
 
+    fields.begin();
     for mover in movers.iter_mut() {
         let agent = world.get_mut::<NavAgent>(mover.entity);
         let agent = agent.expect("found with one this tick");
         let unreached = (unreached.as_slice(), &mut *still_unreached);
-        if flat {
+        if agent.flow {
+            let destination = agent.destination;
+            if flat {
+                agent.destination = destination.map(to_nav);
+            }
+            (mover.preferred, mover.along) = follow(agent, mover, mesh, fields);
+            agent.destination = destination;
+        } else if flat {
             let destination = agent.destination;
             agent.destination = destination.map(to_nav);
             agent.corners.iter_mut().for_each(|at| *at = to_nav(*at));
@@ -187,31 +240,92 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         }
     }
     std::mem::swap(unreached, still_unreached);
+    for mover in movers.iter_mut().filter(|mover| mover.flow != 0) {
+        let crowd = fields.followers(mover.flow) as f32;
+        mover.heaped = mover.along <= HEAP * mover.radius * crowd.sqrt();
+    }
+    fields.end();
 
     let apart = mesh.map_or(FLOOR_APART, |mesh| mesh.height);
+    // The farthest any agent reaches for neighbors, and how wide the grid's cells are: a few
+    // agents across, so a packed crowd's nearest are in the cells next to an agent's.
+    let (mut fastest, mut widest) = (0.0, 0.0);
+    for mover in movers.iter() {
+        fastest = if mover.speed > fastest {
+            mover.speed
+        } else {
+            fastest
+        };
+        widest = if mover.radius > widest {
+            mover.radius
+        } else {
+            widest
+        };
+    }
+    let farthest = 2.0 * (fastest * TIME_HORIZON + widest);
+    let size = if widest * 4.0 > farthest / 8.0 {
+        widest * 4.0
+    } else {
+        farthest / 8.0
+    };
+    grid.fill(movers.len(), |i| across(movers[i].position), size);
     // Room for every agent, so it grows only as agents come.
     near.clear();
     near.reserve(movers.len());
-    // Every pair is compared, O(n²): some 0.2 ms a tick for 100 agents in a release build. The
-    // ceiling is some hundreds of agents. Past it, a grid of cells as wide as the neighbors'
-    // range, filled each tick, would find neighbors in linear time.
+    let by_distance = |a: &(f32, EntityId, u32), b: &(f32, EntityId, u32)| {
+        a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
+    };
     for i in 0..movers.len() {
         let me = movers[i];
         near.clear();
-        for (j, other) in movers.iter().enumerate() {
-            // Compared this way, a height that isn't a number is on no floor.
-            let same_floor = (other.position.y - me.position.y).abs() < apart;
-            if j == i || !same_floor {
-                continue;
+        let reach = (me.speed + fastest) * TIME_HORIZON + me.radius + widest;
+        let mut ring = 0;
+        loop {
+            let any = grid.ring(i, ring, |j| {
+                let other = &movers[j];
+                // Compared this way, a height that isn't a number is on no floor.
+                let same_floor = (other.position.y - me.position.y).abs() < apart;
+                if j == i || !same_floor {
+                    return;
+                }
+                let distance = across(other.position).distance_squared(across(me.position));
+                let range = (me.speed + other.speed) * TIME_HORIZON + me.radius + other.radius;
+                if distance < range * range {
+                    near.push((distance, other.id, j as u32));
+                }
+            });
+            // Every agent past this ring is at least this far, so out of reach, or farther than
+            // the nearest found.
+            let past = ring as f32 * grid.size;
+            if !any || past.partial_cmp(&reach) != Some(Ordering::Less) {
+                break;
             }
-            let distance = across(other.position).distance_squared(across(me.position));
-            let range = (me.speed + other.speed) * TIME_HORIZON + me.radius + other.radius;
-            if distance < range * range {
-                near.push((distance, other.id, j as u32));
+            if near.len() >= MAX_NEIGHBORS {
+                near.sort_unstable_by(by_distance);
+                if near[MAX_NEIGHBORS - 1].0 < past * past {
+                    break;
+                }
+            }
+            ring += 1;
+        }
+        near.sort_unstable_by(by_distance);
+        near.truncate(MAX_NEIGHBORS);
+        // A flowing agent touching a settled one following its field settles too, near the
+        // destination or blocked.
+        let ahead = me.velocity.dot(me.preferred.normalize_or_zero());
+        let blocked = ahead <= BLOCKED * me.speed;
+        if (me.heaped || blocked) && me.preferred != Vec2::ZERO {
+            let touches = near.iter().any(|&(distance, _, j)| {
+                let other = &movers[j as usize];
+                let touch = (me.radius + other.radius) * TOUCH;
+                other.flow == me.flow && other.settled && distance <= touch * touch
+            });
+            if touches {
+                movers[i].preferred = Vec2::ZERO;
+                movers[i].stops = true;
             }
         }
-        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        near.truncate(MAX_NEIGHBORS);
+        let me = movers[i];
         let disc = |mover: &Mover, side: f32| Disc {
             position: across(mover.position),
             velocity: mover.velocity,
@@ -363,6 +477,66 @@ fn plan(
     Some(mesh.find_path(search, (from, to), &mut agent.corners, CORNERS))
 }
 
+/// Heads flowing `agent` down its destination's flow field from where `mover` is, and gives its
+/// preferred velocity, across, and its distance along the field to the destination.
+///
+/// It finds the field in `fields`, or makes it. The agent keeps no corners, and its plan is the
+/// field's key. Its preferred velocity is:
+///
+/// - none without a destination, a mesh or a way to the destination;
+/// - none within its stopping distance of the destination, on its floor: it has arrived;
+/// - straight for the destination near it, slowing to reach it within a tick;
+/// - down the field at its speed, or back to the navmesh off it.
+///
+/// On a 2D navmesh, the agent's destination is in the navmesh's space here.
+fn follow(
+    agent: &mut NavAgent,
+    mover: &Mover,
+    mesh: Option<&NavMesh>,
+    fields: &mut Fields,
+) -> (Vec2, f32) {
+    agent.corner = 0;
+    agent.corners.clear();
+    agent.arrived = false;
+    agent.planned = mover.flow;
+    let (Some(destination), Some(mesh)) = (agent.destination, mesh) else {
+        return (Vec2::ZERO, f32::INFINITY);
+    };
+    let field = fields.follow(mesh, mover.flow, destination);
+    let along = field.along(mesh, mover.position);
+    let Some(goal) = field.goal else {
+        return (Vec2::ZERO, along);
+    };
+    let here = across(mover.position);
+    let toward = |at: Vec2, slow: bool| {
+        let way = at - here;
+        let distance = way.length();
+        // Compared this way, a way that isn't a number goes nowhere.
+        if distance.partial_cmp(&0.0) != Some(Ordering::Greater) {
+            return Vec2::ZERO;
+        }
+        let dt = Tick::DT.as_secs_f32();
+        let speed = if slow && distance / dt < mover.speed {
+            distance / dt
+        } else {
+            mover.speed
+        };
+        way * (speed / distance)
+    };
+    let distance = here.distance(across(goal));
+    if distance <= agent.stopping_distance && mesh.stands(mover.position, goal.y) {
+        agent.arrived = true;
+        return (Vec2::ZERO, along);
+    }
+    let preferred = match field.way(mesh, mover.position) {
+        Way::Straight => toward(across(goal), true),
+        Way::Down(way) => way * mover.speed,
+        Way::Onto(point) => toward(across(point), false),
+        Way::None => Vec2::ZERO,
+    };
+    (preferred, along)
+}
+
 /// Moves `agent` past the corners it needs no more, as [`head`] says, and gives the one it heads
 /// for. That's 0 without corners.
 ///
@@ -403,6 +577,7 @@ fn cut_short(agent: &NavAgent, mesh: Option<&NavMesh>) -> bool {
 }
 
 /// Gives the velocity `mover` chose, across, to its [`NavAgent::velocity`] and to what moves it.
+/// An agent that stopped on touching a settled one has arrived.
 ///
 /// What moves it is its [`CharacterController3D`]'s velocity, else its [`RigidBody3D`]'s (the rest
 /// is physics'), else its [`Transform`], moved along the navmesh by [`walk`]. Each is written only
@@ -414,9 +589,10 @@ fn apply(world: &mut World, mesh: Option<&NavMesh>, mover: &Mover) {
     let agent = world
         .get::<NavAgent>(entity)
         .expect("found with one this tick");
-    if agent.velocity != velocity {
+    if agent.velocity != velocity || mover.stops {
         let agent = world.get_mut::<NavAgent>(entity).expect("found with one");
         agent.velocity = velocity;
+        agent.arrived |= mover.stops;
     }
     let changes = |velocity: Vec3| (velocity.x, velocity.z) != (chosen.x, chosen.y);
     if let Some(controller) = world.get::<CharacterController3D>(entity) {
@@ -450,7 +626,7 @@ fn apply(world: &mut World, mesh: Option<&NavMesh>, mover: &Mover) {
 }
 
 /// Gives the velocity `mover` chose to its [`NavAgent::velocity`] and to what moves it, on a 2D
-/// navmesh.
+/// navmesh. An agent that stopped on touching a settled one has arrived.
 ///
 /// What moves it is its [`CharacterController2D`]'s velocity, else its [`RigidBody2D`]'s, else
 /// its [`Transform`], moved along the navmesh by [`walk`] and keeping its z. Each is written only if
@@ -462,9 +638,10 @@ fn apply_flat(world: &mut World, mesh: Option<&NavMesh>, mover: &Mover) {
     let agent = world
         .get::<NavAgent>(entity)
         .expect("found with one this tick");
-    if agent.velocity != chosen.extend(0.0) {
+    if agent.velocity != chosen.extend(0.0) || mover.stops {
         let agent = world.get_mut::<NavAgent>(entity).expect("found with one");
         agent.velocity = chosen.extend(0.0);
+        agent.arrived |= mover.stops;
     }
     if let Some(controller) = world.get::<CharacterController2D>(entity) {
         if controller.velocity != chosen {

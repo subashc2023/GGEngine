@@ -1232,7 +1232,8 @@ promises the same bits on every platform.
     paths, agents and their steering are the 3D ones', and only the bake and the edges where
     positions come in and go out differ.
 - It finds paths over the navmesh (`World::find_path`).
-- It walks `NavAgent`s along the paths, round each other.
+- It walks `NavAgent`s along the paths, round each other. Agents heading for one destination can
+  share a flow field instead (`NavAgent::flow`).
 - `step_navigation` steps it. `step_navigation` is a system that a layer's tick runs. A world
   holding agents that no layer steps warns `navigation.unstepped`, once.
   - It runs after what sets the agents' destinations, such as scripts.
@@ -1253,7 +1254,16 @@ promises the same bits on every platform.
     same one, and its agents' paths hold.
 - **Agents steer round each other by ORCA**, like RVO2 does.
   - Each agent steers among its ten nearest within reach on the same floor.
-  - Every pair is compared, which bounds a crowd at some hundreds.
+  - A grid of the agents' places finds each one's nearest, so a step costs each agent its
+    neighborhood, not the crowd.
+- **Flow fields are for crowds.** A field is each navmesh cell's distance to one destination,
+  found by fast marching, and every agent flowing there heads down it.
+  - One field serves any number of agents. It's made when an agent first heads there, and let go
+    after a step none does.
+  - Fields aren't state: they follow from the navmesh and the destinations, so copies and
+    snapshots make them anew.
+  - A flowing crowd settles in a heap round its destination, each agent stopping on touching one
+    stopped, as [`NavAgent::flow`](crates/gg-engine/src/navigation/mod.rs) says.
 - **Determinism.**
   - Navigation uses plain `f32` arithmetic, libm's trigonometry and order by entities' IDs, as
     [navigation's root](crates/gg-engine/src/navigation/mod.rs) says.

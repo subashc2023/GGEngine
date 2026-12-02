@@ -9,7 +9,8 @@
 //! They also run scripts that respawn their entities, a Luau script, flipbooks and tweens, skinned
 //! foxes' state machines (blending, with clips crossing weight 0, cutting, and fading through three
 //! states at once), and agents planning
-//! and steering paths round a wall's ends over a navmesh.
+//! and steering paths round a wall's ends over a navmesh. A quarter of the agents follow flow fields
+//! instead, shared, made again as they turn back, and settling in heaps.
 //!
 //! This holds before the job system's threads start, like in a run on one thread. It holds after
 //! too, once each thread has waited for jobs and slept (it allocates the first time).
@@ -429,10 +430,13 @@ impl Layer for Movers {
                 translation: DVec3::new(from, 0.0, f64::from(z)),
                 ..Transform::default()
             };
+            // Every fourth flows, to one end's middle, sharing its field.
+            let flow = i % 4 >= 2;
             let agent = NavAgent {
-                destination: Some(Vec3::new(to, 0.0, z)),
+                destination: Some(Vec3::new(to, 0.0, if flow { 0.0 } else { z })),
                 speed: 4.0,
                 radius: 0.3,
+                flow,
                 ..NavAgent::default()
             };
             world.spawn((placed, agent));

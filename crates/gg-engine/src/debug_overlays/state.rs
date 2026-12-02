@@ -138,7 +138,7 @@ impl Overlay {
             Self::Colliders => "Colliders' outlines and joints",
             Self::Contacts => "Where colliders and characters touch, and which way they push",
             Self::Velocities => "How far bodies and characters go in a quarter second",
-            Self::Navigation => "The navmesh and agents' paths",
+            Self::Navigation => "The navmesh, agents' paths and flow fields",
             Self::Cells => "The world's cells, those in and those refused",
             Self::Bounds => "The box round what each root entity draws",
             Self::Axes => "Each entity's X (red), Y (green) and Z (blue)",
