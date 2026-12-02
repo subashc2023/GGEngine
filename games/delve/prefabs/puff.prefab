@@ -1,0 +1,31 @@
+(
+    entities: {
+        "10c804834529dad1": (
+            Fade: (
+                life: 0.4,
+            ),
+            Flipbook: (
+                columns: 4,
+                rows: 6,
+                first: 20,
+                frames: 4,
+                rate: 10.0,
+                playback: Once,
+            ),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("textures/enemies.png"),
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: NearestClamp,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

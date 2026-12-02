@@ -1,0 +1,418 @@
+//! Tile maps: grids of a sheet's cells, written as text, whose solid tiles collide in 2D physics.
+
+use gg_core::math::{Mat4, UVec2, Vec2, Vec3, Vec4};
+use gg_renderer::{Sampler, Sprite, Texture};
+
+use crate::{Component, Reflect};
+
+/// A grid of tiles, each a cell of a sheet, drawn as sprites a unit square each.
+///
+/// The map is text: `tiles` holds a string per row, top row first, and a character per tile. The
+/// `legend` says what each character draws and whether it's solid. A space, and a character the
+/// legend lacks, is no tile. So an agent or a person edits a room by editing its rows.
+///
+/// - **Placement.** Column `c` of row `r` covers x from `c` to `c + 1` and y from `-r - 1` to
+///   `-r`, in the entity's space. So the map's top left is at its entity's origin, and rows go
+///   down. [`TileMap::tile_at`] and [`TileMap::middle`] convert.
+/// - **Drawing.** Tiles draw before the entity's z's sprites, in row order, then column order. The
+///   entity's [`Tint`](crate::Tint) and `color` multiply each tile's sheet colors.
+/// - **Collision.** On an entity with a [`RigidBody2D`](crate::RigidBody2D), the solid tiles
+///   collide as one collider of boxes, each a run of solid tiles merged into a rectangle. It's in
+///   the groups `membership` says and meets those `filter` says, like a
+///   [`BoxCollider2D`](crate::BoxCollider2D). A map changed while the game runs is taken in at
+///   the next step.
+/// - **Variants and frames.** A [`Tile`] of several `variants` picks one by its column and row, so
+///   a floor looks worn without a character per look. One of several `frames` plays them at
+///   `rate` a second, as drawn, like a torch's flame. Neither reaches the world or its hash.
+#[derive(Clone, Debug, PartialEq, Component)]
+pub struct TileMap {
+    /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a
+    /// square of its tint.
+    pub sheet: Option<Texture>,
+    /// Cells across the sheet, edge to edge, like a [`Flipbook`](crate::Flipbook)'s.
+    #[reflect(min = 1, default = 1)]
+    pub columns: u32,
+    /// Cells down the sheet.
+    #[reflect(min = 1, default = 1)]
+    pub rows: u32,
+    /// The map: a string per row, top row first, a character per tile.
+    pub tiles: Vec<String>,
+    /// What each character draws. Of two entries for one character, the first counts.
+    pub legend: Vec<Tile>,
+    /// Linear RGBA multiplying every tile's colors. White by default.
+    #[reflect(color, default = Vec4::ONE)]
+    pub color: Vec4,
+    /// How the sheet is sampled: [`Sampler::NearestClamp`] by default, for pixel art.
+    #[reflect(default = Sampler::NearestClamp)]
+    pub sampler: Sampler,
+    /// The groups its solid tiles are in, a bit for each of 32: all by default.
+    #[reflect(default = u32::MAX, hashed_when_set)]
+    pub membership: u32,
+    /// The groups whose colliders its solid tiles meet, a bit for each: all by default.
+    #[reflect(default = u32::MAX, hashed_when_set)]
+    pub filter: u32,
+}
+
+impl Default for TileMap {
+    fn default() -> Self {
+        Self {
+            sheet: None,
+            columns: 1,
+            rows: 1,
+            tiles: Vec::new(),
+            legend: Vec::new(),
+            color: Vec4::ONE,
+            sampler: Sampler::NearestClamp,
+            membership: u32::MAX,
+            filter: u32::MAX,
+        }
+    }
+}
+
+/// What a [`TileMap`]'s character draws, and whether it collides.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct Tile {
+    /// The character, one of the map's. A string of another length matches no tile.
+    pub symbol: String,
+    /// The sheet's cell it draws, counted row by row from the top left. Past the sheet's last
+    /// cell, it draws the last.
+    pub cell: u32,
+    /// Looks to pick from: `cell` and the cells after it. Each tile's column and row pick one, the
+    /// same each frame.
+    #[reflect(min = 1, default = 1)]
+    pub variants: u32,
+    /// Frames to play, each `variants` cells after the last.
+    #[reflect(min = 1, default = 1)]
+    pub frames: u32,
+    /// Frames a second. At 0 it shows its first frame.
+    #[reflect(min = 0.0, default = 4.0)]
+    pub rate: f32,
+    /// Whether it collides, as a wall does.
+    pub solid: bool,
+}
+
+impl Default for Tile {
+    fn default() -> Self {
+        Self {
+            symbol: String::new(),
+            cell: 0,
+            variants: 1,
+            frames: 1,
+            rate: 4.0,
+            solid: false,
+        }
+    }
+}
+
+impl Tile {
+    /// A tile of `symbol` drawing `cell`, neither solid nor varied.
+    pub fn new(symbol: char, cell: u32) -> Self {
+        Self {
+            symbol: symbol.into(),
+            cell,
+            ..Self::default()
+        }
+    }
+
+    /// This tile, solid.
+    #[must_use]
+    pub fn solid(self) -> Self {
+        Self {
+            solid: true,
+            ..self
+        }
+    }
+
+    /// Whether it's the tile of `symbol`.
+    fn is(&self, symbol: char) -> bool {
+        let mut chars = self.symbol.chars();
+        chars.next() == Some(symbol) && chars.next().is_none()
+    }
+
+    /// The cell it shows at column `column` of row `row`, `seconds` into the run.
+    fn cell_at(&self, column: u32, row: u32, seconds: f64) -> u32 {
+        let variants = self.variants.max(1);
+        let variant = match variants {
+            1 => 0,
+            _ => (spread(column, row) % u64::from(variants)) as u32,
+        };
+        let frames = self.frames.max(1);
+        let frame = if frames > 1 && self.rate > 0.0 && self.rate.is_finite() {
+            // A saturating cast: a run long enough to overflow shows a frame still.
+            ((seconds * f64::from(self.rate)) as u64 % u64::from(frames)) as u32
+        } else {
+            0
+        };
+        (self.cell)
+            .saturating_add(variant)
+            .saturating_add(frame.saturating_mul(variants))
+    }
+}
+
+/// Mixes a column and row into bits that look random, so neighbours pick unrelated variants.
+fn spread(column: u32, row: u32) -> u64 {
+    // splitmix64's finalizer.
+    let mut x = (u64::from(column) << 32 | u64::from(row)).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+impl TileMap {
+    /// The tile of `symbol`, the legend's first for it.
+    pub fn tile(&self, symbol: char) -> Option<&Tile> {
+        self.legend.iter().find(|tile| tile.is(symbol))
+    }
+
+    /// The character at `column` of `row`, if the map has one there.
+    pub fn symbol(&self, column: u32, row: u32) -> Option<char> {
+        let row = self.tiles.get(row as usize)?;
+        row.chars().nth(column as usize)
+    }
+
+    /// The column and row of the tile holding `point`, in the entity's space, if it's on the map's
+    /// grid: right of its left edge and below its top. A point on an edge between tiles is in the
+    /// tile right of it or below it.
+    pub fn tile_at(point: Vec2) -> Option<UVec2> {
+        let (column, row) = (point.x.floor(), (-point.y).floor());
+        let fits = |x: f32| (0.0..=u32::MAX as f32).contains(&x);
+        (fits(column) && fits(row)).then(|| UVec2::new(column as u32, row as u32))
+    }
+
+    /// The middle of the tile at `column` of `row`, in the entity's space.
+    pub fn middle(column: u32, row: u32) -> Vec2 {
+        Vec2::new(column as f32 + 0.5, -(row as f32) - 0.5)
+    }
+
+    /// Whether the tile at `column` of `row` is solid. A place without a tile isn't.
+    pub fn is_solid(&self, column: u32, row: u32) -> bool {
+        let symbol = self.symbol(column, row);
+        symbol
+            .and_then(|symbol| self.tile(symbol))
+            .is_some_and(|tile| tile.solid)
+    }
+
+    /// Each tile drawn by an entity at `matrix`, `seconds` into the run, tinted by `tint`, with
+    /// where it draws: row by row from the top, each row left to right.
+    ///
+    /// It allocates nothing. It looks each tile up twice: once to count them, because the renderer
+    /// makes room for them all at once.
+    pub(crate) fn sprites(
+        &self,
+        matrix: Mat4,
+        tint: Vec4,
+        seconds: f64,
+    ) -> impl ExactSizeIterator<Item = (Mat4, Sprite)> + '_ {
+        let (columns, rows) = (self.columns.max(1), self.rows.max(1));
+        let last = columns.saturating_mul(rows) - 1;
+        let size = Vec2::new(columns as f32, rows as f32);
+        let color = self.color * tint;
+        let symbols = self.tiles.iter().flat_map(|text| text.chars());
+        let left = symbols
+            .filter(|&symbol| self.tile(symbol).is_some())
+            .count();
+        let tiles = (0..).zip(&self.tiles).flat_map(move |(row, text)| {
+            (0..).zip(text.chars()).filter_map(move |(column, symbol)| {
+                let tile = self.tile(symbol)?;
+                let cell = tile.cell_at(column, row, seconds).min(last);
+                let at = Vec2::new((cell % columns) as f32, (cell / columns) as f32);
+                let sprite = Sprite {
+                    color,
+                    texture: self.sheet,
+                    rect: [at / size, (at + Vec2::ONE) / size],
+                    sampler: self.sampler,
+                };
+                let middle = Self::middle(column, row).extend(0.0);
+                Some((matrix * Mat4::from_translation(middle), sprite))
+            })
+        });
+        Counted { tiles, left }
+    }
+
+    /// The solid tiles as rectangles, each its top left tile's column and row, then its columns
+    /// and rows. They cover every solid tile once.
+    ///
+    /// Each row's runs of solid tiles merge with the runs of the same columns in the rows below.
+    pub fn solid_rects(&self) -> Vec<[UVec2; 2]> {
+        // Runs of the row above still open: start column, end column, top row.
+        let mut open: Vec<(u32, u32, u32)> = Vec::new();
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        let mut done = Vec::new();
+        let rows = u32::try_from(self.tiles.len()).unwrap_or(u32::MAX);
+        for row in 0..=rows {
+            runs.clear();
+            if let Some(text) = self.tiles.get(row as usize) {
+                let mut start = None;
+                let mut column = 0;
+                for symbol in text.chars() {
+                    let solid = self.tile(symbol).is_some_and(|tile| tile.solid);
+                    match (solid, start) {
+                        (true, None) => start = Some(column),
+                        (false, Some(from)) => {
+                            runs.push((from, column));
+                            start = None;
+                        }
+                        _ => {}
+                    }
+                    column += 1;
+                }
+                runs.extend(start.map(|from| (from, column)));
+            }
+            // A run open above that this row continues stays open. The rest close.
+            open.retain(|&(from, to, top)| {
+                let continued = runs.contains(&(from, to));
+                if !continued {
+                    done.push([UVec2::new(from, top), UVec2::new(to - from, row - top)]);
+                }
+                continued
+            });
+            for &(from, to) in &runs {
+                if !open.iter().any(|&(f, t, _)| (f, t) == (from, to)) {
+                    open.push((from, to, row));
+                }
+            }
+        }
+        done.sort_unstable_by_key(|[at, _]| (at.y, at.x));
+        done
+    }
+
+    /// The middle and size of each of [`solid_rects`](Self::solid_rects), in the entity's space,
+    /// scaled across and up by `scale`.
+    pub(crate) fn solid_boxes(&self, scale: Vec3) -> impl Iterator<Item = (Vec2, Vec2)> {
+        let scale = scale.truncate();
+        self.solid_rects().into_iter().map(move |[at, size]| {
+            let size = size.as_vec2();
+            let middle = Vec2::new(at.x as f32 + size.x / 2.0, -(at.y as f32) - size.y / 2.0);
+            (middle * scale, size * scale)
+        })
+    }
+}
+
+/// An iterator that knows how many items it has left.
+struct Counted<I> {
+    tiles: I,
+    left: usize,
+}
+
+impl<I: Iterator> Iterator for Counted<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<I::Item> {
+        let next = self.tiles.next();
+        self.left = self.left.saturating_sub(usize::from(next.is_some()));
+        next
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl<I: Iterator> ExactSizeIterator for Counted<I> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn walled() -> TileMap {
+        TileMap {
+            columns: 4,
+            rows: 2,
+            tiles: vec![
+                "#####".into(),
+                "#..##".into(),
+                "#...#".into(),
+                "#####".into(),
+            ],
+            legend: vec![Tile::new('#', 4).solid(), Tile::new('.', 0)],
+            ..TileMap::default()
+        }
+    }
+
+    /// Solid runs merge down while the rows below repeat them, and every solid tile is in one
+    /// rectangle.
+    #[test]
+    fn solid_tiles_merge_into_rectangles() {
+        let map = walled();
+        let rects = map.solid_rects();
+        let rect = |x, y, w, h| [UVec2::new(x, y), UVec2::new(w, h)];
+        assert_eq!(
+            rects,
+            vec![
+                rect(0, 0, 5, 1),
+                rect(0, 1, 1, 2),
+                rect(3, 1, 2, 1),
+                rect(4, 2, 1, 1),
+                rect(0, 3, 5, 1),
+            ]
+        );
+        let mut covered = [[false; 5]; 4];
+        for [at, size] in rects {
+            for row in at.y..at.y + size.y {
+                for column in at.x..at.x + size.x {
+                    let tile = &mut covered[row as usize][column as usize];
+                    assert!(!*tile, "{column}, {row} is covered once");
+                    *tile = true;
+                }
+            }
+        }
+        for (row, tiles) in (0..).zip(covered) {
+            for (column, tile) in (0..).zip(tiles) {
+                assert_eq!(tile, map.is_solid(column, row), "{column}, {row}");
+            }
+        }
+    }
+
+    /// Each tile draws its cell at its place, and a space or unknown character draws nothing.
+    #[test]
+    fn tiles_draw_their_cells_where_they_are() {
+        let mut map = walled();
+        map.tiles = vec!["#.".into(), " ?".into()];
+        let drawn: Vec<_> = map.sprites(Mat4::IDENTITY, Vec4::ONE, 0.0).collect();
+        assert_eq!(drawn.len(), 2);
+        let (at, wall) = drawn[0];
+        assert_eq!(at.w_axis.truncate(), Vec3::new(0.5, -0.5, 0.0));
+        assert_eq!(wall.rect, [Vec2::new(0.0, 0.5), Vec2::new(0.25, 1.0)]);
+        let (at, floor) = drawn[1];
+        assert_eq!(at.w_axis.truncate(), Vec3::new(1.5, -0.5, 0.0));
+        assert_eq!(floor.rect, [Vec2::ZERO, Vec2::new(0.25, 0.5)]);
+    }
+
+    /// Variants stay put across frames, and frames step at the rate.
+    #[test]
+    fn variants_hold_and_frames_play() {
+        let tile = Tile {
+            variants: 4,
+            frames: 2,
+            rate: 2.0,
+            ..Tile::new('.', 8)
+        };
+        let shown = tile.cell_at(3, 5, 0.0);
+        assert!((8..12).contains(&shown));
+        assert_eq!(tile.cell_at(3, 5, 0.4), shown);
+        assert_eq!(tile.cell_at(3, 5, 0.6), shown + 4);
+        assert_eq!(tile.cell_at(3, 5, 1.1), shown);
+        let picked: Vec<_> = (0..16).map(|column| tile.cell_at(column, 0, 0.0)).collect();
+        assert!((8..12).all(|cell| picked.contains(&cell)), "{picked:?}");
+    }
+
+    /// Points map to the tiles holding them, and back to those tiles' middles.
+    #[test]
+    fn points_find_their_tiles() {
+        assert_eq!(
+            TileMap::tile_at(Vec2::new(2.5, -0.25)),
+            Some(UVec2::new(2, 0))
+        );
+        assert_eq!(
+            TileMap::tile_at(Vec2::new(2.0, -1.0)),
+            Some(UVec2::new(2, 1))
+        );
+        assert_eq!(TileMap::tile_at(Vec2::new(-0.1, -1.0)), None);
+        assert_eq!(TileMap::tile_at(Vec2::new(0.5, 0.1)), None);
+        assert_eq!(TileMap::middle(2, 1), Vec2::new(2.5, -1.5));
+        assert_eq!(
+            TileMap::tile_at(TileMap::middle(7, 3)),
+            Some(UVec2::new(7, 3))
+        );
+    }
+}

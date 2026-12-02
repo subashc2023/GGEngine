@@ -18,7 +18,7 @@ use rapier2d::prelude::{
     ColliderSet, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
     InteractionTestMode, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline, Pose,
     QueryFilter, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation,
-    SoftBodySet, Vector,
+    SharedShape, SoftBodySet, Vector,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +30,7 @@ use super::{
 use crate::draw::DrawnTransforms;
 use crate::ecs::Saved;
 use crate::recording::text;
-use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, Transform, World};
+use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, TileMap, Transform, World};
 
 mod character;
 mod joint;
@@ -295,6 +295,9 @@ struct Linked {
     transform: Transform,
     box_collider: Option<BoxCollider2D>,
     circle_collider: Option<CircleCollider2D>,
+    /// The collider of its `TileMap`'s solid tiles, if it has one with any.
+    tiles: Option<ColliderHandle>,
+    tile_map: Option<TileMap>,
     /// The body's turn as rapier gave it. The next step writes the change into the transform.
     angle: f64,
 }
@@ -438,6 +441,12 @@ struct SavedLinked {
     box_collider: Option<String>,
     circle_collider: Option<String>,
     angle: f64,
+    /// Its tile map's collider and the map. A body without a map saves neither, so it saves as it
+    /// did before tile maps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tiles: Option<ColliderHandle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tile_map: Option<String>,
 }
 
 /// Saved through rapier's own serialization as RON, so a world restored in another process steps
@@ -466,6 +475,8 @@ impl Saved for Physics2D {
             box_collider: linked.box_collider.as_ref().map(|it| value(it)),
             circle_collider: linked.circle_collider.as_ref().map(|it| value(it)),
             angle: linked.angle,
+            tiles: linked.tiles,
+            tile_map: linked.tile_map.as_ref().map(|it| value(it)),
         });
         let characters = (self.characters.linked.iter()).map(|character| SavedCharacter {
             entity: id(character.entity),
@@ -547,6 +558,10 @@ impl Saved for Physics2D {
                 circle_collider: circled
                     .map(|text| world.component_from_text(text))
                     .transpose()?,
+                tiles: body.tiles,
+                tile_map: (body.tile_map.as_ref())
+                    .map(|text| world.component_from_text(text))
+                    .transpose()?,
                 angle: body.angle,
             });
         }
@@ -577,8 +592,12 @@ impl Saved for Physics2D {
             Error::new("physics.load", format!("{who}'s body {what}"))
         };
         let rapier = &mut saved.rapier;
-        let bodies_of = (linked.iter().map(|it| (it.entity, it.body, it.colliders)))
-            .chain((characters.iter()).map(|it| (it.entity, it.body, [Some(it.collider), None])));
+        let body_of = |it: &Linked| {
+            let [boxed, round] = it.colliders;
+            (it.entity, it.body, [boxed, round, it.tiles])
+        };
+        let character_of = |it: &Character| (it.entity, it.body, [Some(it.collider), None, None]);
+        let bodies_of = (linked.iter().map(body_of)).chain(characters.iter().map(character_of));
         let mut bodies = HashSet::with_capacity(linked.len() + characters.len());
         let mut entities = HashSet::with_capacity(linked.len() + characters.len());
         for (entity, handle, colliders) in bodies_of {
@@ -1020,6 +1039,9 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
     let circle_collider = kept_collider(circle_collider, linked.circle_collider);
     let scale = transform.scale;
     let [boxed, round] = linked.colliders;
+    let tile_map = world.get::<TileMap>(entity);
+    let same_tiles = tile_map == linked.tile_map.as_ref();
+    let rescaled = scale.truncate() != was.scale.truncate();
     let slots = [
         (
             boxed,
@@ -1030,6 +1052,14 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
             round,
             circle_collider == linked.circle_collider,
             circle_collider.map(|it| it.collider(scale)),
+        ),
+        (
+            linked.tiles,
+            same_tiles,
+            // Made only where it's needed, because merging a map's rows costs more than a box.
+            (!same_tiles || rescaled)
+                .then(|| tile_map.and_then(|map| tiles_collider(map, scale)))
+                .flatten(),
         ),
     ];
     Changed::of(rapier, (entity, linked.body), (transform, was), slots)
@@ -1149,6 +1179,7 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
     let transform = *world.get::<Transform>(entity).expect("found with one");
     let box_collider = world.get::<BoxCollider2D>(entity).copied();
     let circle_collider = world.get::<CircleCollider2D>(entity).copied();
+    let tile_map = world.get::<TileMap>(entity).cloned();
     let mut built = RigidBodyBuilder::new(body_type(rigid_body.body_type))
         .translation(at(transform.translation.truncate()))
         .rotation(angle(transform.rotation))
@@ -1170,6 +1201,11 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
     for (handle, made) in colliders.iter_mut().zip(made) {
         replace(rapier, handle, made, body);
     }
+    let mut tiles = None;
+    let made = tile_map
+        .as_ref()
+        .and_then(|map| tiles_collider(map, transform.scale));
+    replace(rapier, &mut tiles, made, body);
     Linked {
         entity,
         body,
@@ -1178,6 +1214,8 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
         transform,
         box_collider,
         circle_collider,
+        tiles,
+        tile_map,
         angle,
     }
 }
@@ -1204,6 +1242,7 @@ fn take_changes(
     let box_collider = kept_collider(box_collider, linked.box_collider);
     let circle_collider = world.get::<CircleCollider2D>(entity).copied();
     let circle_collider = kept_collider(circle_collider, linked.circle_collider);
+    let tile_map = world.get::<TileMap>(entity);
     let body = &mut rapier.bodies[linked.body];
     let was = linked.rigid_body;
     if rigid_body.body_type != was.body_type {
@@ -1266,6 +1305,11 @@ fn take_changes(
         let made = circle_collider.map(|made| made.collider(transform.scale));
         replace(rapier, round, made, linked.body);
     }
+    if tile_map != linked.tile_map.as_ref() || rescaled {
+        let made = tile_map.and_then(|map| tiles_collider(map, transform.scale));
+        replace(rapier, &mut linked.tiles, made, linked.body);
+        linked.tile_map = tile_map.cloned();
+    }
     linked.rigid_body = rigid_body;
     linked.transform = transform;
     linked.box_collider = box_collider;
@@ -1323,6 +1367,26 @@ fn body_type(body_type: BodyType) -> RigidBodyType {
     }
 }
 
+/// The collider of `map`'s solid tiles, scaled across and up by `scale`: a box for each of its
+/// rectangles. `None` for a map without solid tiles.
+///
+/// Its tiles don't slide on each other's edges, because the boxes are as few as the rows let them
+/// be, and as wide. It has no density, like a static body's, and no friction, like a wall's.
+fn tiles_collider(map: &TileMap, scale: Vec3) -> Option<Collider> {
+    let boxes: Vec<_> = (map.solid_boxes(scale))
+        .map(|(middle, size)| {
+            let half = size.abs() * 0.5;
+            let shape = SharedShape::cuboid(half.x.into(), half.y.into());
+            (Pose::from_translation(vector(middle)), shape)
+        })
+        .collect();
+    if boxes.is_empty() {
+        return None;
+    }
+    let shape = ColliderBuilder::compound(boxes).density(0.0).friction(0.0);
+    Some(met(shape, false, map.membership, map.filter).build())
+}
+
 fn replace(
     rapier: &mut Rapier,
     handle: &mut Option<ColliderHandle>,
@@ -1345,8 +1409,8 @@ fn replace(
     });
 }
 
-/// Gives `each` the outline and entity ID of each [`BoxCollider2D`] and [`CircleCollider2D`] on an
-/// entity with a [`Transform`], by table, then row.
+/// Gives `each` the outline and entity ID of each [`BoxCollider2D`], [`CircleCollider2D`] and
+/// [`TileMap`]'s solid rectangle on an entity with a [`Transform`], by table, then row.
 ///
 /// An outline sits where the entity draws this frame per `drawn_transforms`: between ticks, carried
 /// by ancestors. It is shaped like physics shapes the collider. A collider is outlined whether or
@@ -1357,17 +1421,19 @@ pub(super) fn outlines(
     drawn_transforms: &DrawnTransforms<'_>,
     each: &mut impl FnMut(Outline, u64),
 ) {
-    let (Some(transform), boxed, round) = (
+    let (Some(transform), boxed, round, tiled) = (
         world.component::<Transform>(),
         world.component::<BoxCollider2D>(),
         world.component::<CircleCollider2D>(),
+        world.component::<TileMap>(),
     ) else {
         return;
     };
     for (index, table) in world.tables().iter().enumerate() {
         let boxes = boxed.and_then(|id| table.column::<BoxCollider2D>(id));
         let circles = round.and_then(|id| table.column::<CircleCollider2D>(id));
-        if boxes.is_none() && circles.is_none() || !table.has(transform) {
+        let maps = tiled.and_then(|id| table.column::<TileMap>(id));
+        if boxes.is_none() && circles.is_none() && maps.is_none() || !table.has(transform) {
             continue;
         }
         for (row, &entity) in table.entities().iter().enumerate() {
@@ -1391,6 +1457,14 @@ pub(super) fn outlines(
                     middle,
                 );
                 each(Outline::Circle(placed), id);
+            }
+            if let Some(maps) = maps {
+                for (middle, size) in maps[row].solid_boxes(Vec3::ONE) {
+                    let placed = matrix
+                        * Mat4::from_translation(middle.extend(0.0))
+                        * Mat4::from_scale(size.extend(1.0));
+                    each(Outline::Rect(placed), id);
+                }
             }
         }
     }
@@ -2489,5 +2563,86 @@ mod tests {
         world.clone_from(&snapshot);
         assert!(world.contact_events().eq(snapshot.contact_events()));
         assert_eq!(events(&mut world, 90), went, "restored");
+    }
+
+    /// A walled room of tiles at the origin, static: its floor's top at y -3, its inside from x 1
+    /// to 4.
+    fn room(world: &mut World) -> Entity {
+        let map = TileMap {
+            tiles: vec![
+                "#####".into(),
+                "#...#".into(),
+                "#...#".into(),
+                "#####".into(),
+            ],
+            legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)],
+            ..TileMap::default()
+        };
+        let body = RigidBody2D {
+            body_type: BodyType::Static,
+            ..RigidBody2D::default()
+        };
+        world.spawn((Transform::IDENTITY, body, map))
+    }
+
+    /// A box falls onto a tile map's solid tiles and rests there. With the tile under it taken out
+    /// of the map between steps, it falls through.
+    #[test]
+    fn a_box_rests_on_solid_tiles_until_they_go() {
+        let mut world = World::seeded(5);
+        let room = room(&mut world);
+        let at = Transform {
+            translation: DVec3::new(2.5, -1.5, 0.0),
+            scale: Vec3::new(0.5, 0.5, 1.0),
+            ..Transform::IDENTITY
+        };
+        let dropped = world.spawn((at, RigidBody2D::default(), BoxCollider2D::default()));
+        step(&mut world, 120);
+        let y = transform(&world, dropped).translation.y;
+        assert!((y - -2.75).abs() < 0.02, "rests on the floor's top: {y}");
+        let map = world.get_mut::<TileMap>(room).expect("a map");
+        map.tiles[3] = "##.##".into();
+        step(&mut world, 120);
+        let y = transform(&world, dropped).translation.y;
+        assert!(y < -5.0, "falls through the gap: {y}");
+    }
+
+    /// A world with a tile map's body, saved whole and loaded, steps as it did. A map without
+    /// solid tiles makes no collider.
+    #[test]
+    #[cfg(feature = "dev")]
+    fn a_tile_map_saved_whole_steps_as_it_did() {
+        let mut world = World::seeded(9);
+        world.register_saved::<Physics2D>().expect("saved");
+        room(&mut world);
+        let mut empty = TileMap::default();
+        empty.tiles.push("...".into());
+        let body = RigidBody2D {
+            body_type: BodyType::Static,
+            ..RigidBody2D::default()
+        };
+        let open = world.spawn((Transform::IDENTITY, body, empty));
+        crate_at(&mut world, 2.5, -1.5, 0.3);
+        step(&mut world, 30);
+        let physics = world.resource::<Physics2D>().expect("stepped");
+        assert_eq!(physics.links.get(open).expect("linked").tiles, None);
+        let mut text = String::new();
+        world.save_whole(&mut text).expect("saved");
+        let mut loaded = World::seeded(1);
+        for registered in [
+            loaded.register::<Transform>(),
+            loaded.register::<RigidBody2D>(),
+            loaded.register::<BoxCollider2D>(),
+            loaded.register::<TileMap>(),
+            loaded.register_saved::<Physics2D>(),
+        ] {
+            registered.expect("registered");
+        }
+        let lines = (1..).zip(text.lines());
+        let changes = loaded.load_whole(lines, true).expect("loaded");
+        assert!(changes.is_empty(), "{changes:?}");
+        step(&mut world, 60);
+        step(&mut loaded, 60);
+        assert_eq!(loaded.hash(), world.hash(), "stepped on");
     }
 }

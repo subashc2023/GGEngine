@@ -1,0 +1,31 @@
+(
+    entities: {
+        "6679541413279e04": (
+            Pickup: (
+                kind: "heart",
+            ),
+            Flipbook: (
+                columns: 8,
+                rows: 2,
+                first: 0,
+                frames: 1,
+                rate: 0.0,
+                playback: Loop,
+            ),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("textures/items.png"),
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: NearestClamp,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

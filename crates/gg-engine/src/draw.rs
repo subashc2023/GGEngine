@@ -13,7 +13,7 @@ use crate::particles::{Clock, Emitters, ParticleEmitter};
 use crate::placed::Placed;
 use crate::tint::Shade;
 use crate::transform::from_origin;
-use crate::{Emissive, Entity, EntityId, Parent, Text, Tint, Transform, World};
+use crate::{Emissive, Entity, EntityId, Parent, Text, Tick, TileMap, Tint, Transform, World};
 
 /// What drawing sorts and computes, kept between frames.
 ///
@@ -74,6 +74,7 @@ impl PartialEq for Segment {
 /// What a row draws. The variants are in draw order at one z.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
+    Tiles,
     Sprite,
     Circle,
     Text,
@@ -97,12 +98,12 @@ struct Group {
 
 /// Draws into `draws` every entity of `world` that has a [`Transform`] and something to draw.
 ///
-/// Something to draw is a [`Sprite`], [`Circle`], [`Text`], [`MeshDraw`] whose shader blends, or
-/// [`ParticleEmitter`]. These draw after the renderer's scene draw. The scene draw holds the
+/// Something to draw is a [`TileMap`], [`Sprite`], [`Circle`], [`Text`], [`MeshDraw`] whose shader
+/// blends, or [`ParticleEmitter`]. These draw after the renderer's scene draw. The scene draw holds the
 /// depth-writing meshes, as [`OpaqueMeshes`] has them.
 ///
-/// - Order: back to front by z as the latest tick left it. -0.0 and 0.0 are one z. At one z:
-///   sprites, circles, text, meshes, then particles. Each z goes in entity ID order, so
+/// - Order: back to front by z as the latest tick left it. -0.0 and 0.0 are one z. At one z: tile
+///   maps, sprites, circles, text, meshes, then particles. Each z goes in entity ID order, so
 ///   overlapping entities keep their stacking as others come and go.
 /// - Particles come from `scratch`'s emitters, `alpha` of the way through the latest of `ticks`
 ///   ticks. See [`Emitters::emit`]. Emitters gone since an earlier frame draw their particles
@@ -176,6 +177,7 @@ impl Scratch {
         );
         let transform = drawn_transforms.transform;
         let Columns {
+            tile_map,
             sprite,
             circle,
             text,
@@ -223,6 +225,7 @@ impl Scratch {
             }
             let blending_rows = &*blending_rows;
             let drawn = [
+                (Kind::Tiles, tile_map.is_some_and(|id| rows.has(id))),
                 (Kind::Sprite, sprite.is_some_and(|id| rows.has(id))),
                 (Kind::Circle, circle.is_some_and(|id| rows.has(id))),
                 (Kind::Text, text.is_some_and(|id| rows.has(id))),
@@ -324,6 +327,7 @@ impl Scratch {
         );
         let transform = drawn_transforms.transform;
         let Columns {
+            tile_map,
             sprite,
             circle,
             text,
@@ -373,12 +377,32 @@ impl Scratch {
             Drawn::Transforms | Drawn::Blended(_) => tints.map_or(Vec4::ONE, |tints| tints[row].0),
         };
         // Kept across groups. Each group's segments have different indices.
-        let mut sprites_at = [None; AT_HAND];
+        let (mut tiles_at, mut sprites_at) = ([None; AT_HAND], [None; AT_HAND]);
+        // Seconds into the run as drawn, which plays tiles' frames.
+        let seconds = clock.drawn * f64::from(Tick::SECONDS);
         let (mut circles_at, mut meshes_at) = ([None; AT_HAND], [None; AT_HAND]);
         let (mut texts_at, mut emitters_at) = ([None; AT_HAND], [None; AT_HAND]);
         for group in groups.iter() {
             let items = &items[group.items.start as usize..group.items.end as usize];
             match group.kind {
+                Kind::Tiles => {
+                    let tile_map = tile_map.expect("a table has tile maps");
+                    let columns = |index: u32| {
+                        let (table, transforms, drawn, tints) = placing(index);
+                        let maps = table.column::<TileMap>(tile_map).expect("it has tile maps");
+                        (transforms, maps, drawn, tints)
+                    };
+                    for item in items {
+                        let found = found(&mut tiles_at, item.segment, columns);
+                        let (transforms, maps, drawn, tints) = found;
+                        let row = item.row as usize;
+                        let at = matrix(transforms, drawn, row);
+                        let tint = tinted(tints, drawn, row);
+                        let tiles = maps[row].sprites(at, tint, seconds);
+                        let id = item.id.get();
+                        draws.extend_sprites(tiles.map(|(at, sprite)| (at, sprite, id)));
+                    }
+                }
                 Kind::Sprite => {
                     let sprite = sprite.expect("a table has sprites");
                     let columns = |index: u32| {
@@ -494,6 +518,7 @@ impl Scratch {
 /// The components drawing reads, where the world has them.
 #[derive(Clone, Copy)]
 struct Columns {
+    tile_map: Option<ComponentId>,
     sprite: Option<ComponentId>,
     circle: Option<ComponentId>,
     text: Option<ComponentId>,
@@ -507,6 +532,7 @@ struct Columns {
 impl Columns {
     fn of(world: &World) -> Self {
         Self {
+            tile_map: world.component::<TileMap>(),
             sprite: world.component::<Sprite>(),
             circle: world.component::<Circle>(),
             text: world.component::<Text>(),

@@ -762,6 +762,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "delve"
+version = "0.1.0"
+dependencies = [
+ "gg-api",
+ "gg-engine",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

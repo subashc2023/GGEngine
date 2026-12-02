@@ -1138,6 +1138,12 @@ Physics is rapier's, in gg-engine's `physics` module.
   - A joint's frames, limits and motor are its fields. So the component alone says where the joint
     holds.
   - Scenes save the component. The Inspector, the tool API and scripts edit it. The hash reads it.
+- **A tile map's solid tiles are one collider** of the `RigidBody2D` on its entity, beside any box
+  or circle.
+  - Each row's runs of solid tiles merge down while the rows below repeat them, into a compound of
+    boxes. So a room's walls are tens of boxes, not a box a tile, and nothing catches on the seams.
+  - The map is text in its component, so a scene diff shows a room's edit, and a step takes in a
+    changed map as it takes in a changed box.
 - **A character** is a `CharacterController3D` beside a `CapsuleCollider3D`, or a
   `CharacterController2D` beside a `BoxCollider2D` or `CircleCollider2D`.
   - A kinematic character controller moves it at the `velocity` its game sets: rapier's in space,

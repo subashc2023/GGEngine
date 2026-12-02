@@ -22,8 +22,9 @@ crates/
   gg-relay/       the relay that sessions behind routers meet through
 apps/             sandbox (up to 100,000 sprites), editor, player (a package's scenes and scripts,
                   no game code), relay (the relay's executable)
-games/            shards (2D, networked), showcase (a scene per feature), and six one-file genre
-                  demos: cards, fps, platformer, rts, topdown, tps
+games/            shards (2D, networked), showcase (a scene per feature), delve (a dungeon crawler
+                  in Luau), and six one-file genre demos: cards, fps, platformer, rts, topdown,
+                  tps
 tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages)
 docs/             PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the Luau API)
 ```

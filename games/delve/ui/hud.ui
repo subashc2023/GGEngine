@@ -1,0 +1,77 @@
+(
+    nodes: [
+        Panel(
+            name: "status",
+            anchor: (Start, Start),
+            margin: (24.0, 24.0),
+            color: "#0b0a12c0",
+            radius: 10.0,
+            padding: (16.0, 12.0),
+            children: [
+                Row(
+                    gap: 6.0,
+                    align: (Start, Center),
+                    children: [
+                        Image(name: "heart1", texture: "textures/hud/heart_full.png", width: Fixed(40.0), height: Fixed(40.0)),
+                        Image(name: "heart2", texture: "textures/hud/heart_full.png", width: Fixed(40.0), height: Fixed(40.0)),
+                        Image(name: "heart3", texture: "textures/hud/heart_full.png", width: Fixed(40.0), height: Fixed(40.0)),
+                        Image(name: "heart4", texture: "textures/hud/heart_empty.png", width: Fixed(40.0), height: Fixed(40.0), visible: false),
+                        Image(name: "heart5", texture: "textures/hud/heart_empty.png", width: Fixed(40.0), height: Fixed(40.0), visible: false),
+                        Panel(width: Fixed(18.0), height: Fixed(4.0), color: "#00000000"),
+                        Image(texture: "textures/hud/key.png", width: Fixed(40.0), height: Fixed(40.0)),
+                        Text(name: "keys", text: "0", size: 30.0),
+                        Panel(width: Fixed(12.0), height: Fixed(4.0), color: "#00000000"),
+                        Image(texture: "textures/hud/coin.png", width: Fixed(40.0), height: Fixed(40.0)),
+                        Text(name: "coins", text: "0", size: 30.0, color: "#ffd75e"),
+                    ],
+                ),
+            ],
+        ),
+        Panel(
+            anchor: (End, Start),
+            margin: (24.0, 24.0),
+            color: "#0b0a12c0",
+            radius: 10.0,
+            padding: (16.0, 12.0),
+            children: [
+                Text(name: "floor", text: "FLOOR 1", size: 30.0, color: "#c9c3e6"),
+            ],
+        ),
+        Panel(
+            name: "over",
+            visible: false,
+            anchor: (Center, Center),
+            color: "#0b0a12e0",
+            radius: 14.0,
+            padding: (48.0, 32.0),
+            children: [
+                Column(
+                    gap: 10.0,
+                    align: (Center, Center),
+                    children: [
+                        Text(text: "YOU FELL", size: 64.0, color: "#ff5a5a"),
+                        Text(text: "Back to the first floor...", size: 28.0, color: "#c9c3e6"),
+                    ],
+                ),
+            ],
+        ),
+        Panel(
+            name: "won",
+            visible: false,
+            anchor: (Center, Center),
+            color: "#0b0a12e0",
+            radius: 14.0,
+            padding: (48.0, 32.0),
+            children: [
+                Column(
+                    gap: 10.0,
+                    align: (Center, Center),
+                    children: [
+                        Text(text: "THE DEPTHS ARE YOURS", size: 56.0, color: "#ffd75e"),
+                        Text(text: "You reached the bottom of the dungeon.", size: 28.0, color: "#c9c3e6"),
+                    ],
+                ),
+            ],
+        ),
+    ],
+)

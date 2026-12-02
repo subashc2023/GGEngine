@@ -222,6 +222,7 @@ mod snapshot;
 mod sync_test;
 #[cfg(test)]
 mod testing;
+mod tile_map;
 mod time_scale;
 mod tint;
 mod transform;
@@ -350,6 +351,7 @@ pub use script::{Script, run_scripts};
 pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};
 use snapshot::Snapshot;
+pub use tile_map::{Tile, TileMap};
 pub use time_scale::{MAX_TIME_SCALE, MIN_TIME_SCALE};
 pub use tint::{Emissive, Tint};
 /// Logging, the way the engine logs: to the run's JSON log, which `gg logs` reads, and to its
