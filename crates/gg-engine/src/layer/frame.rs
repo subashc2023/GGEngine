@@ -439,7 +439,7 @@ impl Context {
         &mut self.player_input
     }
 
-    /// The UI sets that the world's ticks queued ([`World::set_ui`](crate::World::set_ui)).
+    /// The UI sets that the world's ticks queued ([`World::set_ui_for`](crate::World::set_ui_for)).
     ///
     /// [`set_queued_ui`](Self::set_queued_ui) applies them.
     pub(crate) fn ui_sets(&mut self) -> Option<&mut game_ui::Sets> {
@@ -619,7 +619,7 @@ impl Context {
             origin,
         );
         let (world, past, placed) = (&self.world, &self.past, &self.placed);
-        self.seen = camera::seen(world, past, placed, alpha, &mut self.tie);
+        self.seen = camera::seen(world, past, placed, alpha, self.player, &mut self.tie);
         let shaken = |(id, seen)| (id, crate::camera_rig::shaken(world, id, seen, time));
         self.seen = self.seen.map(shaken);
         self.environment = environment::seen(world, &mut self.environment_tie);

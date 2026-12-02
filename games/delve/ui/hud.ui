@@ -38,6 +38,37 @@
             ],
         ),
         Panel(
+            name: "join",
+            visible: false,
+            anchor: (Center, End),
+            margin: (24.0, 48.0),
+            color: "#0b0a12c0",
+            radius: 10.0,
+            padding: (24.0, 14.0),
+            children: [
+                Text(text: "PRESS ATTACK TO JOIN", size: 34.0, color: "#ffd75e"),
+            ],
+        ),
+        Panel(
+            name: "down",
+            visible: false,
+            anchor: (Center, End),
+            margin: (24.0, 48.0),
+            color: "#0b0a12e0",
+            radius: 10.0,
+            padding: (24.0, 14.0),
+            children: [
+                Column(
+                    gap: 6.0,
+                    align: (Center, Center),
+                    children: [
+                        Text(text: "YOU'RE DOWN", size: 40.0, color: "#ff5a5a"),
+                        Text(text: "Your partner gets you up by standing beside you.", size: 24.0, color: "#c9c3e6"),
+                    ],
+                ),
+            ],
+        ),
+        Panel(
             name: "over",
             visible: false,
             anchor: (Center, Center),

@@ -1,0 +1,39 @@
+(
+    entities: {
+        "748dfa1bf6fb4803": (
+            Camera: (
+                projection: Orthographic(
+                    height: 11.0,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                primary: false,
+            ),
+            CameraFollow: (
+                target: None,
+                offset: (0.0, 0.0, 10.0),
+                turn_with_target: false,
+                aim: (0.0, 1.0, 0.0),
+                look_at: false,
+                lag: 0.08,
+                pull_in: 0.0,
+            ),
+            CameraShake: (
+                trauma: 0.0,
+                decay: 1.0,
+                amplitude: 0.3,
+                roll: 0.05,
+                frequency: 15.0,
+            ),
+            Name: ("Camera"),
+            PixelArt: (
+                texels_per_unit: 16.0,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 10.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

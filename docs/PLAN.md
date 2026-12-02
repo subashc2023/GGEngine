@@ -89,6 +89,9 @@ Each phase's milestones, and what each deferred, are in git history.
   one edit a stroke, from a palette of its sheet's cells; the game's walls follow (2026-12-02)
 - **Sounds seen**: `gg spectrogram` and its MCP tool draw a sound's file and measure it, and the
   editor's Assets panel shows a sound's spectrogram (2026-12-02)
+- **Delve together**: two players online from its menu, each with a hero, a camera and a HUD of its
+  own, a partner reviving the downed; the engine gained cameras owned by a player, `gg.ui.of` and
+  presses by player (2026-12-02)
 
 ## Open
 
@@ -331,7 +334,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Drops onto surfaces: picks read back depth and answer the world point; models and prefabs land there; End drops the picked onto the surface below | Someone places on tables and ledges by eye |
 | Assets: texture thumbnails, loaded on a thread and kept by path and mtime; New Folder, Rename, and New Script and Scene | A project has many textures, or someone files assets from the editor |
 | Paint: rectangles and stamps, a new map from the editor, painting through the game's camera, the legend edited from the palette, sheets decoded off the main thread | Someone builds levels in the editor |
-| Delve: the golem boss, the wisp's and spider's brains (art drawn), doors a cleared room opens, paths round walls (2D navigation), a title and pause menu | Delve grows |
+| Delve: the golem boss, the wisp's and spider's brains (art drawn), doors a cleared room opens, paths round walls (2D navigation), a title screen and a pause when alone | Delve grows |
+| Delve together: the rented relay in its manifest, two on one machine (pads apart, split screen), a joiner's own hero from its menu without Attack, foes scaled to the players, a hit-stop only for the hit hero's player | A match through the relay, or players ask |
 | The demos' optional feel: topdown on 2D character controllers, camera shake in rts and fps, an fps hit-stop | A demo's feel is tuned |
 
 ## Open questions
@@ -350,8 +354,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
   - Decide before mods that spawn ship.
 - **Which game Phase 21's match is played on.** The 3D demo, whose menu hosted and joined, is
   deleted.
-  - The choices: Shards by its flags (`--relay`, the host printing its code), or Shards given a
+  - The choices: Shards by its flags (`--relay`, the host printing its code), or Delve through its
     Host and Join menu.
-  - Recommendation: Shards by flags. The match measures the network, which a menu doesn't change,
-    and `Context::host` and `join` have tests of their own.
+  - Recommendation: Delve. Players start a session from its menu as a shipped game's would, and its
+    rollback reruns Luau scripts, which Shards' doesn't. It needs the relay's address in its
+    manifest first.
   - Decide before the match.

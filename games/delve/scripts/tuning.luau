@@ -23,6 +23,10 @@ return {
         radius = 0.3,
     },
 
+    -- How a downed hero gets back up: its partner stands within `near` for `time` seconds, and it
+    -- comes back with `health`.
+    revive = { near = 1.0, time = 2.0, health = 4 },
+
     -- What each kind of foe is: health in hits, `speed`, `radius` of its body, the half hearts a
     -- touch costs, and the chance it leaves a pickup.
     foes = {

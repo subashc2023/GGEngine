@@ -108,7 +108,6 @@
             Hero: (
                 coins: 0.0,
                 cooldown: 0.0,
-                dead: false,
                 facing: "down",
                 floor: 1.0,
                 health: 6.0,

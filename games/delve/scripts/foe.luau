@@ -1,15 +1,15 @@
 -- Foe: a monster of `kind`, one of `tuning.luau`'s foes. Each kind walks by its own brain below,
--- hurts the hero by touch, and takes a hit from the hero's sword (`Hit`), flashing and knocked
--- back. At no health it dies in a puff of smoke and may leave a heart or a coin.
+-- after the nearest hero that's up, hurts each hero it touches, and takes a hit from a hero's sword
+-- (`Hit`), flashing and knocked back. At no health it dies in a puff of smoke and may leave a heart or a coin.
 --
 -- A new kind is a row in `tuning.luau`'s foes, a brain here, and a prefab like `prefabs/slime.prefab`.
+local Things = require("./things")
 local Tuning = require("./tuning")
 
 local Transform = gg.component("Transform")
 local Mover = gg.component("CharacterController2D")
 local Flip = gg.component("Flipbook")
 local Sprite = gg.component("Sprite")
-local Shake = gg.component("CameraShake")
 
 local Foe = gg.declare("Foe", {
     kind = "slime",
@@ -117,7 +117,7 @@ function Foe.tick(entity, dt)
         return
     end
     local at = entity[Transform.translation]
-    local hero = gg.find("Hero")
+    local hero = Things.hero_near(entity)
     local hero_at = if hero then hero[Transform.translation] else nil
 
     entity[Foe.timer] = math.max(entity[Foe.timer] - dt, 0)
@@ -133,10 +133,10 @@ function Foe.tick(entity, dt)
     local speed = if hurt > 0 then 0 else kind.speed
     entity[Mover.velocity] = entity[Foe.heading] * speed + knock
 
-    if hero_at then
-        local _, distance = toward(at, hero_at)
+    for _, touched in gg.each("Hero") do
+        local _, distance = toward(at, touched[Transform.translation])
         if distance < kind.radius + HERO_RADIUS + 0.08 then
-            gg.send(hero, "Hurt", { from = at, damage = kind.damage })
+            gg.send(touched, "Hurt", { from = at, damage = kind.damage })
         end
     end
 end
@@ -151,9 +151,8 @@ function Foe.received(entity, name, event)
     entity[Foe.hurt] = Tuning.hit.hurt
     entity[Foe.health] -= event.damage
     gg.play_sound("hit", at)
-    local camera = gg.find("Camera")
-    if camera then
-        camera[Shake.trauma] = math.max(camera[Shake.trauma], 0.25)
+    if event.by and gg.alive(event.by) then
+        Things.shake(event.by, 0.25)
     end
     if entity[Foe.health] <= 0 then
         die(entity, at)

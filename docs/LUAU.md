@@ -440,6 +440,10 @@ A camera follows and shakes through its components, at ticks where a layer runs 
 after physics. `CameraFollow` moves its entity after `target`, by `offset`, `lag` and `pull_in`.
 `CameraShake` shakes the drawn view: `entity[CameraShake.trauma] = 1` as a hit lands, and it decays.
 
+The view sees through the primary `Camera`. A run in a session sees through the camera its player
+owns instead, the one whose `Owner.player` is its player, if it owns one. So each player's camera
+can follow that player's own character, while every run simulates every camera alike.
+
 ## Animation
 
 Tweens, clips and state machines move only at ticks where a layer runs `step_animation`, after the
@@ -550,6 +554,7 @@ build adds one saved to the folder later. [game_ui's root](../crates/gg-engine/s
 | `gg.ui.set_image(ui, node, texture)` | | Has a panel or image show the texture named by asset ID or path from the asset root. It loads the first time it's named. |
 | `gg.ui.pressed(ui, node)` | number or nil | The player who pressed the button since the last tick, or nil. If several did, the host's. Enter on a text field presses it. |
 | `gg.ui.changed(ui, node)` | value, number; or nil | What a widget holds after the players' changes since the last tick, and the player who made the last. The value is as `set_value` takes it. nil if none changed it. |
+| `gg.ui.of(player)` | table | The setters above, as `set_text` to `set_image`, whose sets only `player`'s run applies. A run outside a session is player 0's. |
 
 - A set applies once the tick has run, to every UI added under the name, like Rust's `GameUi`
   setters.
@@ -558,6 +563,8 @@ build adds one saved to the folder later. [game_ui's root](../crates/gg-engine/s
 - What a UI shows belongs to the run, never the world.
   - Each lockstep peer shows what its own ticks set.
   - A script can't read it, so a tick runs alike with or without a UI, headless included.
+- `gg.ui.of(player)` shows each player its own state, such as a HUD of its own hero's health.
+  Every run's ticks set every player's, and each run applies only its own player's.
 - A set that can't apply sets nothing, and warns once:
   - a name no UI has (`ui.no_ui`), once per name;
   - a node that refuses the set (`ui.no_node`, `ui.wrong_kind`, `ui.bad_value`,
@@ -628,8 +635,8 @@ the `actions.ron` of a game `gg new` made, and names each action by the file's s
 | `gg.action.held(action, player?)` | boolean | Whether the player's action is away from rest: a button held, an axis not 0. |
 | `gg.action.axis(action, player?)` | number | An axis's value from -1 to 1, a button's 1 or 0, or a pair of axes' across. |
 | `gg.action.axis2(action, player?)` | vector | A pair of axes' value, of length at most 1: across in `x`, up in `y`. |
-| `gg.action.pressed(action)` | number or nil | The player who moved the action from rest since the last tick, or nil. If several did, the lowest. |
-| `gg.action.released(action)` | number or nil | The player who brought the action back to rest since the last tick, or nil. If several did, the lowest. |
+| `gg.action.pressed(action, player?)` | number or nil | The player who moved the action from rest since the last tick, or nil. If several did, the lowest. Given `player`, that player if it did. |
+| `gg.action.released(action, player?)` | number or nil | The player who brought the action back to rest since the last tick, or nil. If several did, the lowest. Given `player`, that player if it did. |
 
 - `player` is 0 if left out. A player is 0 outside a session, else `Context::player`'s number.
 - An action's changes are input, like UI presses.
@@ -760,7 +767,7 @@ What a mod's scripts need:
 | `gg.play_sound`, `gg.play_music`, `gg.set_volume` | nothing: what plays never feeds the world |
 | `gg.save`, `gg.quit` | `write` of the whole world, because the game's scripts load the saves, and the run ends for every script |
 | `gg.load` | `read` of the whole world, because the game's scripts save |
-| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value`, `gg.ui.set_offset`, `gg.ui.set_fill`, `gg.ui.set_color`, `gg.ui.set_image`, `gg.ui.pressed`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
+| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value`, `gg.ui.set_offset`, `gg.ui.set_fill`, `gg.ui.set_color`, `gg.ui.set_image`, `gg.ui.of`'s setters, `gg.ui.pressed`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
 | `gg.action.held`, `gg.action.axis`, `gg.action.axis2`, `gg.action.pressed`, `gg.action.released` | refused: no grant reaches the game's input |
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |

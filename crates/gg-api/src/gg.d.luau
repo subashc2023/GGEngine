@@ -63,6 +63,18 @@ type TweenOptions = {
     delay: number?,
 }
 
+--- `gg.ui`'s setters for one player's run (`gg.ui.of`).
+type UiSetters = {
+    set_text: (ui: string, node: string, text: string) -> (),
+    set_visible: (ui: string, node: string, visible: boolean) -> (),
+    set_disabled: (ui: string, node: string, disabled: boolean) -> (),
+    set_value: (ui: string, node: string, value: number | boolean | string) -> (),
+    set_offset: (ui: string, node: string, offset: vector) -> (),
+    set_fill: (ui: string, node: string, across: number, down: number?) -> (),
+    set_color: (ui: string, node: string, color: vector) -> (),
+    set_image: (ui: string, node: string, texture: string) -> (),
+}
+
 --- The engine's calls.
 declare gg: {
     --- A read-only table of component type `name`'s field handles.
@@ -170,6 +182,8 @@ declare gg: {
         pressed: (ui: string, node: string) -> number?,
         --- What a widget holds after changes since the last tick, and who made the last; or nil.
         changed: (ui: string, node: string) -> (number | boolean | string | nil, number?),
+        --- The setters, whose sets only this player's run applies.
+        of: (player: number) -> UiSetters,
     },
     --- What players do with the game's actions.
     action: {
@@ -179,10 +193,12 @@ declare gg: {
         axis: (action: string, player: number?) -> number,
         --- A pair of axes' value: across in `x`, up in `y`.
         axis2: (action: string, player: number?) -> vector,
-        --- The player who moved the action from rest since the last tick, or nil.
-        pressed: (action: string) -> number?,
-        --- The player who brought the action back to rest since the last tick, or nil.
-        released: (action: string) -> number?,
+        --- The player who moved the action from rest since the last tick, or nil; given one, that
+        --- player if it did.
+        pressed: (action: string, player: number?) -> number?,
+        --- The player who brought the action back to rest since the last tick, or nil; given one,
+        --- that player if it did.
+        released: (action: string, player: number?) -> number?,
     },
 }
 

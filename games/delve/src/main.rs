@@ -5,6 +5,9 @@
 //!
 //! - WASD, the arrows or a pad's left stick move the hero; Space, J or a pad's south button swing
 //!   the sword, as `actions.ron` binds them.
+//! - Two play together online: the menu ([`menu`], Escape) hosts a session and shows its code, and
+//!   joins one by its code. The joiner presses Attack, and a second hero comes in with a camera of
+//!   its own. The sessions predict each other's input and roll back (`App::rollback`).
 //! - The gameplay is Luau, in `scripts/`. This crate only loads the game's files and steps the
 //!   world, so a new enemy or item needs no Rust.
 //! - Each floor is a scene in `scenes/`. Its rooms are a `TileMap`'s rows of text, which an agent
@@ -21,8 +24,11 @@ use std::time::Duration;
 
 use gg_engine::prelude::*;
 
+mod menu;
 #[cfg(test)]
 mod tests;
+
+use menu::Menu;
 
 fn main() -> ExitCode {
     gg_engine::run(app())
@@ -35,7 +41,8 @@ fn app() -> App {
         .identifier("com.ggengine.delve")
         .project(env!("CARGO_MANIFEST_DIR"))
         .source(env!("GG_SOURCE"))
-        .hot(app);
+        .hot(app)
+        .rollback();
     app.layer(Game::new()).debug_overlays()
 }
 
@@ -46,6 +53,7 @@ struct Game {
     scripts: Scripts,
     /// The UIs of `ui/`, drawn in the order of their names, so the last is on top.
     uis: UiFolder,
+    menu: Menu,
 }
 
 impl Game {
@@ -54,6 +62,7 @@ impl Game {
             actions: ActionFile::default(),
             scripts: Scripts::new().expect("Luau starts"),
             uis: UiFolder::default(),
+            menu: Menu::new(),
         }
     }
 }
@@ -65,6 +74,7 @@ impl Layer for Game {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         self.actions = cx.load_actions("actions.ron")?;
         self.uis = cx.add_uis("ui")?;
+        self.menu.load(cx)?;
         cx.add_sounds("sounds")?;
         cx.add_music_folder("music")?;
         self.scripts.load_folder(cx, "scripts")?;
@@ -93,6 +103,7 @@ impl Layer for Game {
         self.actions.look(cx, |_| {});
         // Adds the UI files saved to `ui/` since, in a development build.
         self.uis.draw(cx);
+        self.menu.draw(cx);
     }
 
     /// What `gg actions` lists, and `gg input` presses by name.
@@ -101,10 +112,26 @@ impl Layer for Game {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        // While the menu's open, the hero takes only what lets go, so nothing held stays held.
+        if (self.menu.event(cx, event) || self.menu.open()) && !lets_go(event) {
+            return ControlFlow::Continue(());
+        }
         // The top UI first. The engine queues what a UI does as input, which scripts read.
         self.uis.event(cx, event);
         // Queued as input for the next tick, which scripts read (`gg.action`). Recordings carry it.
         self.actions.event_shared(cx, event, |_| {});
         ControlFlow::Continue(())
+    }
+}
+
+/// Whether `event` lets go of a key, button, stick or trigger.
+fn lets_go(event: &Event<'_>) -> bool {
+    match *event {
+        Event::Key { pressed, .. }
+        | Event::MouseButton { pressed, .. }
+        | Event::PadButton { pressed, .. } => !pressed,
+        Event::PadStick { value, .. } => value == Vec2::ZERO,
+        Event::PadTrigger { value, .. } => value == 0.0,
+        _ => false,
     }
 }

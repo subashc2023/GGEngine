@@ -1,4 +1,4 @@
--- Door: a locked door, which a key opens as the hero walks into it. Open, it draws as a doorway and
+-- Door: a locked door, which a key opens as a hero holding one walks into it. Open, it draws as a doorway and
 -- lets anything through: it loses its `RigidBody2D`, whose box collider held the way shut.
 local Things = require("./things")
 

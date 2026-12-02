@@ -1,4 +1,4 @@
--- Pickup: something the hero takes by walking over it, of `kind`: "heart" (a heart back), "coin",
+-- Pickup: something the nearest hero that's up takes by walking over it, of `kind`: "heart" (a heart back), "coin",
 -- "key" (opens a locked door) or "container" (a heart more). It bobs as it lies there.
 local Things = require("./things")
 local Tuning = require("./tuning")

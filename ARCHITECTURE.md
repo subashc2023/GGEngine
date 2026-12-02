@@ -796,6 +796,11 @@ player's world.
   naming the player in them.
 - `Context::networked` says whether the run is in a session at all. A game uses it to leave out of
   a session what only a run outside one has, such as a bot playing the other player.
+- Each run shows its own player's part of the one world.
+  - The view sees through the camera the run's player owns (`Owner`), else the primary camera.
+  - Scripts set a UI for one player's run alone (`gg.ui.of`), such as a HUD of that player's hero.
+  - Every run simulates every player's camera and queues every player's UI sets, so the world
+    stays alike on each. Only what a run draws differs.
 - [net.rs](crates/gg-engine/src/net.rs) and its modules, and [gg-relay's
   root](crates/gg-relay/src/lib.rs), have the wire formats, the limits and the rest.
 

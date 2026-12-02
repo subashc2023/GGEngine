@@ -10,8 +10,9 @@
 use std::sync::Arc;
 
 use gg_core::math::{Vec2, Vec4};
-use mlua::{Lua, LuaString, Table, Value as Lua_};
+use mlua::{FromLuaMulti, Function, Lua, LuaString, Table, Value as Lua_};
 
+use super::action::player_of;
 use super::api::text_of;
 use super::entities::{self, argument};
 use super::{Shared, shared};
@@ -72,8 +73,63 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     ui.raw_set("set_image", lua.create_function(set_image)?)?;
     ui.raw_set("pressed", lua.create_function(pressed)?)?;
     ui.raw_set("changed", lua.create_function(changed)?)?;
+    ui.raw_set("of", lua.create_function(of)?)?;
     ui.set_readonly(true);
     gg.raw_set("ui", ui)
+}
+
+/// The registry's table of `gg.ui.of`'s tables, by player.
+const OF: &str = "gg.ui.of";
+
+/// `gg.ui.of(player)`: `gg.ui`'s setters, whose sets only `player`'s run applies.
+///
+/// A VM makes each player's table once and keeps it, so a call after the first allocates nothing.
+/// Fails with `script.bad_argument` for a player that isn't a whole number from 0 to 255.
+fn of(lua: &Lua, player: Lua_) -> mlua::Result<Table> {
+    let player = player_of(&player, "`gg.ui.of`'s player")?;
+    let kept = match lua.named_registry_value::<Option<Table>>(OF)? {
+        Some(kept) => kept,
+        None => {
+            let kept = lua.create_table()?;
+            lua.set_named_registry_value(OF, &kept)?;
+            kept
+        }
+    };
+    if let Some(table) = kept.raw_get::<Option<Table>>(player)? {
+        return Ok(table);
+    }
+    let table = lua.create_table()?;
+    table.raw_set("set_text", bound(lua, player, set_text)?)?;
+    table.raw_set("set_visible", bound(lua, player, set_visible)?)?;
+    table.raw_set("set_disabled", bound(lua, player, set_disabled)?)?;
+    table.raw_set("set_value", bound(lua, player, set_value)?)?;
+    table.raw_set("set_offset", bound(lua, player, set_offset)?)?;
+    table.raw_set("set_fill", bound(lua, player, set_fill)?)?;
+    table.raw_set("set_color", bound(lua, player, set_color)?)?;
+    table.raw_set("set_image", bound(lua, player, set_image)?)?;
+    table.set_readonly(true);
+    kept.raw_set(player, &table)?;
+    Ok(table)
+}
+
+/// Setter `set`, whose sets only `player`'s run applies.
+fn bound<A: FromLuaMulti + 'static>(
+    lua: &Lua,
+    player: u8,
+    set: fn(&Lua, A) -> mlua::Result<()>,
+) -> mlua::Result<Function> {
+    lua.create_function(move |lua, args: A| {
+        shared(|shared| {
+            shared.ui_player.set(Some(player));
+            Ok(())
+        })?;
+        let done = set(lua, args);
+        shared(|shared| {
+            shared.ui_player.set(None);
+            Ok(())
+        })?;
+        done
+    })
 }
 
 /// A call's three arguments: the UI's name, the node's name, and what it sets.
@@ -95,10 +151,12 @@ fn set_visible(_: &Lua, (ui, node, visible): Args) -> mlua::Result<()> {
     shared(|shared| {
         let (ui, node) = names(shared, "set_visible", SETS, &ui, &node)?;
         let visible = boolean("`gg.ui.set_visible`'s visibility", &visible)?;
-        shared
-            .world
-            .borrow_mut()
-            .set_ui(ui, node, UiSet::Visible(visible));
+        shared.world.borrow_mut().set_ui_for(
+            shared.ui_player.get(),
+            ui,
+            node,
+            UiSet::Visible(visible),
+        );
         Ok(())
     })
 }
@@ -108,10 +166,12 @@ fn set_disabled(_: &Lua, (ui, node, disabled): Args) -> mlua::Result<()> {
     shared(|shared| {
         let (ui, node) = names(shared, "set_disabled", SETS, &ui, &node)?;
         let disabled = boolean("`gg.ui.set_disabled`'s disabling", &disabled)?;
-        shared
-            .world
-            .borrow_mut()
-            .set_ui(ui, node, UiSet::Disabled(disabled));
+        shared.world.borrow_mut().set_ui_for(
+            shared.ui_player.get(),
+            ui,
+            node,
+            UiSet::Disabled(disabled),
+        );
         Ok(())
     })
 }
@@ -134,7 +194,8 @@ fn set_value(_: &Lua, (ui, node, value): Args) -> mlua::Result<()> {
                 return Err(argument("`gg.ui.set_value`'s value", expected, &other));
             }
         };
-        shared.world.borrow_mut().set_ui(ui, node, set);
+        let player = shared.ui_player.get();
+        shared.world.borrow_mut().set_ui_for(player, ui, node, set);
         Ok(())
     })
 }
@@ -148,10 +209,12 @@ fn set_offset(_: &Lua, (ui, node, offset): Args) -> mlua::Result<()> {
             return Err(argument("`gg.ui.set_offset`'s offset", "a vector", &offset));
         };
         let offset = Vec2::new(offset.x(), offset.y());
-        shared
-            .world
-            .borrow_mut()
-            .set_ui(ui, node, UiSet::Offset(offset));
+        shared.world.borrow_mut().set_ui_for(
+            shared.ui_player.get(),
+            ui,
+            node,
+            UiSet::Offset(offset),
+        );
         Ok(())
     })
 }
@@ -170,7 +233,7 @@ fn set_fill(_: &Lua, (ui, node, across, down): (Lua_, Lua_, Lua_, Lua_)) -> mlua
         shared
             .world
             .borrow_mut()
-            .set_ui(ui, node, UiSet::Fill(fill));
+            .set_ui_for(shared.ui_player.get(), ui, node, UiSet::Fill(fill));
         Ok(())
     })
 }
@@ -187,7 +250,7 @@ fn set_color(_: &Lua, (ui, node, color): Args) -> mlua::Result<()> {
         shared
             .world
             .borrow_mut()
-            .set_ui(ui, node, UiSet::Color(color));
+            .set_ui_for(shared.ui_player.get(), ui, node, UiSet::Color(color));
         Ok(())
     })
 }
@@ -205,10 +268,12 @@ fn set_image(_: &Lua, (ui, node, texture): Args) -> mlua::Result<()> {
             ));
         };
         let texture = texture.to_str()?;
-        shared
-            .world
-            .borrow_mut()
-            .set_ui(ui, node, UiSet::Image(&texture));
+        shared.world.borrow_mut().set_ui_for(
+            shared.ui_player.get(),
+            ui,
+            node,
+            UiSet::Image(&texture),
+        );
         Ok(())
     })
 }
@@ -322,7 +387,8 @@ fn set(
     } else {
         UiSet::Text(&text)
     };
-    shared.world.borrow_mut().set_ui(ui, node, set);
+    let player = shared.ui_player.get();
+    shared.world.borrow_mut().set_ui_for(player, ui, node, set);
     Ok(())
 }
 
@@ -424,6 +490,31 @@ mod tests {
             "volume",
         ];
         assert_eq!(host.shared.kept(), kept);
+    }
+
+    /// `gg.ui.of(player)`'s setters queue sets for that player's run alone. Each player's table
+    /// is made once.
+    #[test]
+    fn a_script_sets_a_ui_for_one_players_run() {
+        let mut host = Host::new(None).expect("Luau starts");
+        let mut world = World::default();
+        let text = "local mine = gg.ui.of(1)\n\
+                    mine.set_text(\"hud\", \"gold\", \"GOLD 9\")\n\
+                    mine.set_fill(\"hud\", \"health\", 0.5)\n\
+                    gg.ui.set_visible(\"hud\", \"over\", false)\n\
+                    gg.ui.of(0).set_image(\"hud\", \"icon\", \"icons/heart.png\")\n\
+                    return rawequal(mine, gg.ui.of(1)), rawequal(mine, gg.ui.of(0))";
+        let same: (bool, bool) = call(&mut host, &mut world, text).expect("set");
+        assert_eq!(same, (true, false));
+        let nodes: Vec<_> = world
+            .ui_sets()
+            .into_iter()
+            .map(|(_, node, _)| node)
+            .collect();
+        assert_eq!(nodes, ["gold", "health", "over", "icon"]);
+        assert_eq!(world.ui_sets_players(), [Some(1), Some(1), None, Some(0)]);
+        let bad = call::<()>(&mut host, &mut world, "gg.ui.of(-1)");
+        assert_eq!(code(bad), Some("script.bad_argument"));
     }
 
     /// A script reads the tick's presses and changes by UI and node, with the player of each.

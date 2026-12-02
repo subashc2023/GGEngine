@@ -1,0 +1,49 @@
+(
+    entities: {
+        "7c3d4ff54e95e8ef": (
+            CharacterController2D: (
+                velocity: (0.0, 0.0),
+                gravity: 0.0,
+                max_slope: 0.7853982,
+                step_height: 0.0,
+                snap: 0.0,
+                grounded: false,
+                crushed: false,
+            ),
+            CircleCollider2D: (
+                offset: (0.0, -0.15),
+                radius: 0.3,
+                density: 1.0,
+                friction: 0.0,
+                restitution: 0.0,
+                sensor: false,
+                membership: 2,
+                filter: 13,
+            ),
+            Flipbook: (
+                columns: 6,
+                rows: 4,
+                first: 0,
+                frames: 4,
+                rate: 0.0,
+                playback: Loop,
+            ),
+            Hero: (),
+            Name: ("Hero"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("textures/hero.png"),
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: NearestClamp,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.3),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

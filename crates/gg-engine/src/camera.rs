@@ -21,11 +21,15 @@ use crate::interpolation::Past;
 use crate::placed::Placed;
 use crate::reflect::{self, Digest, Field, Meta, Reflect, Result, Shape, Show, Type, Types, Value};
 use crate::{
-    Actions, Binding, Component, Context, Entity, EntityId, Event, Key, MouseButton, Source, Stick,
-    Transform, Trigger, World,
+    Actions, Binding, Component, Context, Entity, EntityId, Event, Key, MouseButton, Owner, Source,
+    Stick, Transform, Trigger, World,
 };
 
 /// The game's view, while [`primary`](Self::primary) and no layer sets a viewpoint.
+///
+/// A run in a session sees through the camera its player owns ([`Owner`]) instead, if it owns one.
+/// So each player's view follows that player's own camera, which every peer simulates alike. Of
+/// several owned, it sees through the lowest ID. A run outside a session sees only the primary one.
 ///
 /// A layer sets one with [`Context::set_viewpoint`]. The entity needs a [`Transform`]. The camera
 /// sees from where the entity draws, between ticks too. Ancestors carry and turn it; their scales
@@ -58,7 +62,7 @@ impl Component for Camera {
 
 impl Writable for Camera {}
 
-/// Shows a primary orthographic [`Camera`]'s pixel art crisp: each texel a whole number of the
+/// Shows an orthographic [`Camera`]'s pixel art crisp, while the view sees through it: each texel a whole number of the
 /// view's pixels, the camera on the view's pixel grid, and no antialiasing.
 ///
 /// The view's height in the world is the least that holds the camera's `height` at a whole number
@@ -75,7 +79,7 @@ impl Writable for Camera {}
 /// - An [`Environment`](crate::Environment)'s bloom softens every pixel: set it to 0.
 /// - A render scale below 1 renders fewer pixels than the view shows, so texels blur.
 ///
-/// It changes nothing for a perspective camera, a camera that isn't primary, or
+/// It changes nothing for a perspective camera, a camera the view doesn't see through, or
 /// `texels_per_unit` of 0 or less.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct PixelArt {
@@ -391,24 +395,36 @@ pub(crate) fn checked<S: Display + PartialEq + Copy>(
     }
 }
 
-/// Returns the primary camera's ID and viewpoint, for when no layer sets one.
+/// Returns the ID and viewpoint of the camera the view sees through, for when no layer sets one.
 ///
-/// The viewpoint is as `world` draws `alpha` on from `past` with `placed`. Of several primary
-/// cameras, it returns the lowest ID; without one, `None`. Ties warn (`engine.camera_tie`) when
-/// they arise or change, not every frame. `warned` tracks the tie.
+/// That's the camera `player` owns ([`Owner`]), the run's own player in a session. Without one,
+/// it's the primary camera. Of several, it returns the lowest ID; without any, `None`. Ties of
+/// primary cameras warn (`engine.camera_tie`) when they arise or change, not every frame. `warned`
+/// tracks the tie. The viewpoint is as `world` draws `alpha` on from `past` with `placed`.
 pub(crate) fn seen(
     world: &World,
     past: &Past,
     placed: &Placed,
     alpha: f32,
+    player: Option<u8>,
     warned: &mut Option<Tie>,
 ) -> Option<(EntityId, Viewpoint)> {
+    let owner = |id: EntityId| {
+        let entity = world.entity(id)?;
+        world.get::<Owner>(entity).map(|owner| owner.player)
+    };
+    let owned = player.and_then(|player| {
+        let owned = cameras(world).filter(|&(_, _, id, _)| owner(id) == Some(player));
+        owned.min_by_key(|&(_, _, id, _)| id)
+    });
     let primary = || cameras(world).filter(|(.., camera)| camera.primary);
     let best = primary().min_by_key(|&(_, _, id, _)| id);
-    let tie = best.and_then(|(_, _, seen, _)| {
-        let tied = primary().count();
-        (tied > 1).then_some(Tie { seen, tied })
-    });
+    let tie = best
+        .filter(|_| owned.is_none())
+        .and_then(|(_, _, seen, _)| {
+            let tied = primary().count();
+            (tied > 1).then_some(Tie { seen, tied })
+        });
     if Tie::news(tie, warned)
         && let Some(Tie { seen, tied }) = tie
     {
@@ -422,7 +438,7 @@ pub(crate) fn seen(
              {seen}"
         );
     }
-    let (table, row, id, camera) = best?;
+    let (table, row, id, camera) = owned.or(best)?;
     // Only where it is, unchanged by any origin.
     let drawn_transforms = DrawnTransforms::new(world, past, placed, alpha, DVec3::ZERO)?;
     let (position, rotation) = drawn_transforms.position_rotation(table, row);
@@ -772,14 +788,47 @@ mod tests {
 
     /// What the view sees through in a frame of `world` as it is.
     fn seen_now(world: &World) -> Option<Viewpoint> {
+        seen_by(world, None)
+    }
+
+    /// What `player`'s view sees through in a frame of `world` as it is.
+    fn seen_by(world: &World, player: Option<u8>) -> Option<Viewpoint> {
         seen(
             world,
             &Past::default(),
             &Placed::of(world, &Past::default(), 1.0),
             1.0,
+            player,
             &mut None,
         )
         .map(|(_, viewpoint)| viewpoint)
+    }
+
+    /// A run in a session sees through the camera its player owns, else the primary one.
+    #[test]
+    fn a_players_view_sees_through_the_camera_it_owns() {
+        let mut world = World::seeded(1);
+        let primary = camera_at(&mut world, 1.0, true);
+        let theirs = camera_at(&mut world, 2.0, false);
+        let later = camera_at(&mut world, 3.0, false);
+        for camera in [theirs, later] {
+            world.insert(camera, Owner { player: 1 }).expect("alive");
+        }
+        let x = |world: &World, player| seen_by(world, player).map(|seen| seen.position.x);
+        assert_eq!(
+            x(&world, None),
+            Some(1.0),
+            "outside a session, the primary camera"
+        );
+        assert_eq!(
+            x(&world, Some(0)),
+            Some(1.0),
+            "owning none, the primary camera"
+        );
+        assert_eq!(x(&world, Some(1)), Some(2.0), "of its own, the lowest ID");
+        world.despawn(primary).expect("alive");
+        assert_eq!(x(&world, Some(0)), None);
+        assert_eq!(x(&world, Some(1)), Some(2.0));
     }
 
     /// The view sees through the primary camera; without one, through none.
@@ -815,6 +864,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             1.0,
+            None,
             &mut warned,
         )
         .expect("a camera")
@@ -833,6 +883,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             1.0,
+            None,
             &mut warned,
         )
         .expect("a camera")
@@ -958,6 +1009,7 @@ mod tests {
             &past,
             &Placed::of(&world, &past, 0.5),
             0.5,
+            None,
             &mut None,
         )
         .expect("a camera")
@@ -971,6 +1023,7 @@ mod tests {
             &past,
             &Placed::of(&world, &past, 1.0),
             1.0,
+            None,
             &mut None,
         )
         .expect("a camera")
@@ -991,9 +1044,16 @@ mod tests {
                 world.reset_interpolation(camera).expect("alive");
             }
             past.resolve(world);
-            let halfway = seen(world, &past, &Placed::of(world, &past, 0.5), 0.5, &mut None)
-                .expect("a camera")
-                .1;
+            let halfway = seen(
+                world,
+                &past,
+                &Placed::of(world, &past, 0.5),
+                0.5,
+                None,
+                &mut None,
+            )
+            .expect("a camera")
+            .1;
             halfway.position.x
         };
         assert_eq!(tick(&mut world, 4.0, false), 2.0);

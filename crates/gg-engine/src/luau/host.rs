@@ -79,6 +79,7 @@ impl Host {
                 read: RefCell::default(),
                 animating: Cell::new(None),
                 unanimated_warned: Cell::new(false),
+                ui_player: Cell::new(None),
                 fresh: RefCell::new(HashSet::new()),
                 store: RefCell::default(),
                 modules: RefCell::new(Vec::new()),

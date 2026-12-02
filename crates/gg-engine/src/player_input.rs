@@ -357,6 +357,18 @@ impl World {
         acted.map(|acted| acted.player)
     }
 
+    /// Whether player `player` moved action `action` from rest this tick.
+    pub(crate) fn action_pressed_by(&self, action: &str, player: u8) -> bool {
+        let by = |acted: &Acted| acted.pressed && acted.player == player && acted.action == action;
+        self.acted(by).is_some()
+    }
+
+    /// Whether player `player` brought action `action` back to rest this tick.
+    pub(crate) fn action_released_by(&self, action: &str, player: u8) -> bool {
+        let by = |acted: &Acted| acted.released && acted.player == player && acted.action == action;
+        self.acted(by).is_some()
+    }
+
     /// The action `which` picks, of the lowest player if several.
     fn acted(&self, which: impl Fn(&Acted) -> bool) -> Option<&Acted> {
         let acting = self.resource::<Acting>()?;

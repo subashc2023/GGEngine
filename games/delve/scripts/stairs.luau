@@ -1,5 +1,6 @@
--- Stairs: take the hero down to the floor `to` names, a scene, carrying its health, coins and keys.
--- With no `to`, they're the dungeon's last, and the hero has won.
+-- Stairs: take every hero down to the floor `to` names, a scene, carrying their health, coins and
+-- keys, once one that's up steps on them. With no `to`, they're the dungeon's last, and the heroes
+-- have won.
 local Things = require("./things")
 
 local Stairs = gg.declare("Stairs", {

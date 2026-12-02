@@ -43,7 +43,7 @@ pub(crate) enum UiSet<'a> {
     Image(&'a str),
 }
 
-/// What a world's ticks set of UIs ([`World::set_ui`]), in order, and the names scripts read
+/// What a world's ticks set of UIs ([`World::set_ui_for`]), in order, and the names scripts read
 /// for the run to check ([`World::read_ui`], [`World::read_action`]).
 ///
 /// It is a resource, empty between ticks, so no snapshot holds one. No hash, recording or scene
@@ -74,6 +74,8 @@ struct Queued {
     ui: Arc<str>,
     node: Arc<str>,
     to: To,
+    /// The only player whose run applies it, if any ([`World::set_ui_for`]).
+    player: Option<u8>,
 }
 
 /// A [`UiSet`] whose text is a span of [`Sets::texts`].
@@ -92,6 +94,12 @@ enum To {
 }
 
 impl World {
+    /// Queues `set` like [`set_ui_for`](Self::set_ui_for), for every run. For tests.
+    #[cfg(test)]
+    pub(crate) fn set_ui(&mut self, ui: Arc<str>, node: Arc<str>, set: UiSet<'_>) {
+        self.set_ui_for(None, ui, node, set);
+    }
+
     /// Queues `set` of node `node` of every UI a layer added as `ui` ([`Context::add_ui`]).
     ///
     /// The set applies once the tick has run, like scripts' sets do. What a UI shows never feeds
@@ -99,7 +107,17 @@ impl World {
     /// nothing. It warns once as the set applies: per UI name for `ui.no_ui`, and per node and
     /// code for [`GameUi`]'s refusals. Once the queue has held as many sets and as much text, it
     /// allocates nothing.
-    pub(crate) fn set_ui(&mut self, ui: Arc<str>, node: Arc<str>, set: UiSet<'_>) {
+    ///
+    /// Given `player`, only that player's run applies it, a run outside a session being player
+    /// 0's. So each player's run can show its own player's state, such as a HUD of that player's
+    /// health, while every run ticks alike.
+    pub(crate) fn set_ui_for(
+        &mut self,
+        player: Option<u8>,
+        ui: Arc<str>,
+        node: Arc<str>,
+        set: UiSet<'_>,
+    ) {
         let sets = self.sets();
         let mut keep = |text: &str| {
             let from = sets.texts.len();
@@ -118,7 +136,12 @@ impl World {
             UiSet::Color(color) => To::Color(color),
             UiSet::Image(texture) => To::Image(keep(texture)),
         };
-        sets.sets.push(Queued { ui, node, to });
+        sets.sets.push(Queued {
+            ui,
+            node,
+            to,
+            player,
+        });
     }
 
     /// The queue of sets and names read, made if the world has none.
@@ -142,6 +165,13 @@ impl World {
     /// once the tick has run, like `luau::Known` says.
     pub(crate) fn read_action(&mut self, action: Arc<str>) {
         self.sets().actions_read.push(action);
+    }
+
+    /// The player whose run alone applies each UI set queued, if any. For tests.
+    #[cfg(test)]
+    pub(crate) fn ui_sets_players(&self) -> Vec<Option<u8>> {
+        let sets = self.resource::<Sets>().map_or(&[][..], |sets| &sets.sets);
+        sets.iter().map(|queued| queued.player).collect()
     }
 
     /// The UI sets queued and not yet applied, with their texts. For tests.
@@ -170,7 +200,7 @@ impl World {
 }
 
 impl Context {
-    /// Applies what the world's ticks set of UIs ([`World::set_ui`]), in order, and empties the
+    /// Applies what the world's ticks set of UIs ([`World::set_ui_for`]), in order, and empties the
     /// queue.
     ///
     /// Allocates nothing that setting the same through [`GameUi`] wouldn't.
@@ -184,8 +214,11 @@ impl Context {
             return;
         }
         let mut taken = mem::take(sets);
+        let run = self.player().unwrap_or(0);
         for queued in &taken.sets {
-            self.set_queued(&taken.texts, queued);
+            if queued.player.is_none_or(|player| player == run) {
+                self.set_queued(&taken.texts, queued);
+            }
         }
         for (ui, node) in &taken.nodes_read {
             self.check_read(ui, node);
@@ -392,6 +425,20 @@ mod tests {
 
     fn arc(text: &str) -> Arc<str> {
         Arc::from(text)
+    }
+
+    /// A set for one player applies only on that player's run; a run outside a session is
+    /// player 0's.
+    #[test]
+    fn a_set_for_a_player_applies_on_that_players_run() {
+        let (mut cx, uis, _scratch) = hud("ui-sets-player");
+        let world = cx.world_mut();
+        world.set_ui_for(Some(0), arc("hud"), arc("gold"), UiSet::Text("GOLD 3"));
+        world.set_ui_for(Some(1), arc("hud"), arc("gold"), UiSet::Text("GOLD 9"));
+        cx.set_queued_ui();
+        for ui in uis {
+            assert_eq!(says(&mut cx, ui, "gold"), "GOLD 3");
+        }
     }
 
     /// Sets queued in the world apply in order, once, to every UI added under the name, leaving

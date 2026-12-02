@@ -344,6 +344,9 @@ struct Shared {
     /// never stepped.
     animating: Cell<Option<&'static str>>,
     unanimated_warned: Cell<bool>,
+    /// The player whose run alone applies the UI sets of the running call, while a table of
+    /// `gg.ui.of(player)` makes it.
+    ui_player: Cell<Option<u8>>,
     /// What the scripts gave entities this run ([`entities`]).
     ///
     /// No tick runs for these until the scripts run again. It holds each spawned entity with

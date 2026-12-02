@@ -84,8 +84,8 @@ impl CameraFollow {
 /// smooth noise of the world's time, seeded by the entity's ID. Only drawing moves: no hash, scene
 /// or recording holds the offset, only the component. A paused world's view holds still.
 ///
-/// It shakes the view while the entity is the primary [`Camera`](crate::Camera). A layer that
-/// sets its own viewpoint shakes it with [`shake`](Self::shake).
+/// It shakes the view while the view sees through the entity's [`Camera`](crate::Camera). A layer
+/// that sets its own viewpoint shakes it with [`shake`](Self::shake).
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct CameraShake {
     /// How shaken it is, from 0 to 1. The shake goes as its square, so small hits shake little.

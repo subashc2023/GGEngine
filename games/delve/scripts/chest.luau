@@ -1,4 +1,4 @@
--- Chest: opened by a swing beside it, it gives what `gives` names: a pickup's kind ("key", "heart",
+-- Chest: opened by a hero's swing beside it, it gives what `gives` names: a pickup's kind ("key", "heart",
 -- "coin" or "container"), dropped just below it.
 local Things = require("./things")
 local Tuning = require("./tuning")
@@ -20,12 +20,21 @@ local PREFABS = {
     container = "prefabs/container.prefab",
 }
 
-function Chest.tick(entity)
-    if entity[Chest.opened] or not gg.action.pressed("Attack") then
-        return
+-- Whether a hero that's up swung beside `entity` this tick.
+local function swung_beside(entity)
+    local at = entity[Transform.translation]
+    for _, hero in gg.each("Hero") do
+        local d = hero[Transform.translation] - at
+        local near = vector.magnitude(vector.create(d.x, d.y, 0)) <= Tuning.hero.near + 0.6
+        if near and Things.up(hero) and gg.action.pressed("Attack", Things.player_of(hero)) then
+            return true
+        end
     end
-    local hero, distance = Things.hero_near(entity)
-    if not hero or distance > Tuning.hero.near + 0.6 then
+    return false
+end
+
+function Chest.tick(entity)
+    if entity[Chest.opened] or not gg.action.pressed("Attack") or not swung_beside(entity) then
         return
     end
     entity[Chest.opened] = true

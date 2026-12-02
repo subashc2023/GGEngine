@@ -49,25 +49,54 @@ fn axis2(_: &Lua, (action, player): (Lua_, Lua_)) -> mlua::Result<Vector> {
     Ok(Vector::new(value.x, value.y, 0.0, 0.0))
 }
 
-/// `gg.action.pressed(action)`: the player who moved the action from rest this tick, or nil.
+/// `gg.action.pressed(action, player?)`: the player who moved the action from rest this tick, or
+/// nil.
 ///
-/// If several did, it's the lowest.
-fn pressed(_: &Lua, action: Lua_) -> mlua::Result<Option<u8>> {
+/// If several did, it's the lowest. Given `player`, it's that player if that player did.
+fn pressed(_: &Lua, (action, player): (Lua_, Lua_)) -> mlua::Result<Option<u8>> {
     shared(|shared| {
         let action = name(shared, "pressed", &action)?;
-        Ok(shared.world.borrow().action_pressed(&action))
+        let world = shared.world.borrow();
+        match player {
+            Lua_::Nil => Ok(world.action_pressed(&action)),
+            player => {
+                let player = player_of(&player, "`gg.action.pressed`'s player")?;
+                Ok(world.action_pressed_by(&action, player).then_some(player))
+            }
+        }
     })
 }
 
-/// `gg.action.released(action)`: the player who brought the action back to rest this tick, or
-/// nil.
+/// `gg.action.released(action, player?)`: the player who brought the action back to rest this
+/// tick, or nil.
 ///
-/// If several did, it's the lowest.
-fn released(_: &Lua, action: Lua_) -> mlua::Result<Option<u8>> {
+/// If several did, it's the lowest. Given `player`, it's that player if that player did.
+fn released(_: &Lua, (action, player): (Lua_, Lua_)) -> mlua::Result<Option<u8>> {
     shared(|shared| {
         let action = name(shared, "released", &action)?;
-        Ok(shared.world.borrow().action_released(&action))
+        let world = shared.world.borrow();
+        match player {
+            Lua_::Nil => Ok(world.action_released(&action)),
+            player => {
+                let player = player_of(&player, "`gg.action.released`'s player")?;
+                Ok(world.action_released_by(&action, player).then_some(player))
+            }
+        }
     })
+}
+
+/// `player` as a player's number, for argument `what`.
+///
+/// Fails with `script.bad_argument` for a value that isn't a whole number from 0 to 255.
+pub(super) fn player_of(player: &Lua_, what: &str) -> mlua::Result<u8> {
+    let read = match *player {
+        Lua_::Integer(player) => u8::try_from(player).ok(),
+        Lua_::Number(player) if player.fract() == 0.0 && (0.0..256.0).contains(&player) => {
+            Some(player as u8)
+        }
+        _ => None,
+    };
+    read.ok_or_else(|| argument(what, "a whole number from 0 to 255", player))
 }
 
 /// Player `player`'s action `action`, for `gg.action.<call>`.
@@ -77,17 +106,10 @@ fn released(_: &Lua, action: Lua_) -> mlua::Result<Option<u8>> {
 fn value(action: Lua_, player: Lua_, call: &str) -> mlua::Result<Vec2> {
     shared(|shared| {
         let action = name(shared, call, &action)?;
-        let read = match player {
-            Lua_::Nil => Some(0),
-            Lua_::Integer(player) => u8::try_from(player).ok(),
-            Lua_::Number(player) if player.fract() == 0.0 && (0.0..256.0).contains(&player) => {
-                Some(player as u8)
-            }
-            _ => None,
+        let player = match player {
+            Lua_::Nil => 0,
+            player => player_of(&player, &format!("`gg.action.{call}`'s player"))?,
         };
-        let what = format!("`gg.action.{call}`'s player");
-        let player =
-            read.ok_or_else(|| argument(&what, "a whole number from 0 to 255", &player))?;
         Ok(shared.world.borrow().action(player, &action))
     })
 }
@@ -247,6 +269,30 @@ mod tests {
         let read: (bool, Option<u8>, Option<u8>, f32) =
             call(&mut host, &mut world, read).expect("read");
         assert_eq!(read, (false, None, Some(0), -0.5), "Walk is still held");
+    }
+
+    /// Given a player, `pressed` and `released` say whether that player did, so a press of a
+    /// higher player in the same tick isn't hidden by a lower one's.
+    #[test]
+    fn a_script_reads_each_players_presses() {
+        let mut host = Host::new(None).expect("Luau starts");
+        let mut world = World::default();
+        world.take_player_input(&mut vec![
+            act(0, "Swing", Vec2::X),
+            act(1, "Swing", Vec2::X),
+        ]);
+        let read = "return gg.action.pressed(\"Swing\"), gg.action.pressed(\"Swing\", 1),\n\
+                    gg.action.pressed(\"Swing\", 2), gg.action.released(\"Swing\", 1)";
+        type Read = (Option<u8>, Option<u8>, Option<u8>, Option<u8>);
+        let read: Read = call(&mut host, &mut world, read).expect("read");
+        assert_eq!(read, (Some(0), Some(1), None, None));
+        world.clear_player_input();
+        world.take_player_input(&mut vec![act(1, "Swing", Vec2::ZERO)]);
+        let read = "return gg.action.released(\"Swing\", 0), gg.action.released(\"Swing\", 1)";
+        let read: (Option<u8>, Option<u8>) = call(&mut host, &mut world, read).expect("read");
+        assert_eq!(read, (None, Some(1)));
+        let bad = call::<()>(&mut host, &mut world, "gg.action.pressed(\"Swing\", 256)");
+        assert_eq!(code(bad), Some("script.bad_argument"));
     }
 
     /// Each action a VM reads is queued once for the run to check. The run warns once of a name no

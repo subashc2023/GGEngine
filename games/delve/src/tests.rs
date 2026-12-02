@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gg_engine::reflect::Value;
+use gg_engine::{Owner, SessionPhase, SessionStatus};
 
 use super::*;
 
@@ -97,6 +98,49 @@ impl Play {
         let at = world.get_mut::<Transform>(entity).expect("placed");
         at.translation.x = x;
         at.translation.y = y;
+    }
+
+    /// Has the keys pressed next be player `player`'s, as that player's run would feed them.
+    fn as_player(&mut self, player: u8) {
+        let status = SessionStatus::new("TEST", player, SessionPhase::Playing);
+        self.cx.set_session(Some(status));
+    }
+
+    /// Player `player`'s hero, if it has one.
+    fn hero_of(&self, player: u8) -> Option<Entity> {
+        let world = self.world();
+        let mut heroes = world.query::<(Entity, &Name)>();
+        let owner = |hero: Entity| world.get::<Owner>(hero).map_or(0, |owner| owner.player);
+        let found = heroes.find(|&(hero, name)| name.0 == "Hero" && owner(hero) == player);
+        found.map(|(hero, _)| hero)
+    }
+
+    /// Hero `hero`'s `field`.
+    fn field(&self, hero: Entity, field: &str) -> Value {
+        self.world()
+            .get_field(hero, "Hero", field)
+            .expect("a field")
+    }
+
+    /// Whether `hero` is downed.
+    fn downed(&self, hero: Entity) -> bool {
+        self.world().get_field(hero, "Downed", "revive").is_ok()
+    }
+
+    /// Player 1 joins by pressing Attack, and the keys go back to player 0.
+    fn join(&mut self) -> Entity {
+        self.as_player(1);
+        self.tap(Key::Space);
+        self.run(0.1);
+        self.as_player(0);
+        self.hero_of(1).expect("player 1's hero")
+    }
+
+    /// Spawns a slime at `x`, `y`.
+    fn slime(&mut self, x: f64, y: f64) -> Entity {
+        let prefab = (self.cx.add_prefab("slime", "prefabs/slime.prefab")).expect("the prefab");
+        let at = Transform::from_xyz(x, y, 0.2);
+        prefab.spawn(self.cx.world_mut(), at).expect("a slime")
     }
 
     /// Takes every foe out, so a test meets only those it puts back.
@@ -211,4 +255,155 @@ fn a_key_opens_the_door_and_the_stairs_go_down() {
     play.run(0.1);
     assert_eq!(play.hero("floor"), Value::F64(2.0));
     assert_eq!(play.hero("coins"), Value::F64(3.0));
+}
+
+/// In a session, player 1 joins by pressing Attack: its hero comes in beside player 0's, with a
+/// camera player 1 owns that follows it, and walks by player 1's keys alone.
+#[test]
+fn a_second_player_joins_and_walks_its_own_hero() {
+    let mut play = Play::floor(1);
+    play.without_foes();
+    assert_eq!(play.hero_of(1), None, "no one has joined");
+    let first = play.hero_of(0).expect("player 0's hero");
+    let second = play.join();
+    let world = play.world();
+    let mut cameras = world.query::<(Entity, &CameraFollow, &Camera)>();
+    let theirs = cameras.find(|(_, follow, _)| follow.target == Some(second));
+    let (camera, _, seen) = theirs.expect("a camera follows player 1's hero");
+    assert_eq!(
+        world.get::<Owner>(camera).map(|owner| owner.player),
+        Some(1)
+    );
+    assert!(!seen.primary, "player 0's camera stays the primary one");
+    // Player 1 walks right; player 0's hero stays.
+    let (was_first, was_second) = (play.at(first), play.at(second));
+    play.as_player(1);
+    play.key(Key::KeyD, true);
+    play.as_player(0);
+    play.run(0.25);
+    assert!(
+        play.at(second).x > was_second.x + 0.5,
+        "player 1's hero walked"
+    );
+    assert_eq!(play.at(first), was_first, "player 0's hero stayed");
+}
+
+/// A hero at no health is downed while its partner is up. Its partner standing beside it gets it
+/// back up with two hearts.
+#[test]
+fn a_partner_gets_a_downed_hero_up() {
+    let mut play = Play::floor(1);
+    play.without_foes();
+    let first = play.hero_of(0).expect("player 0's hero");
+    let second = play.join();
+    play.put(first, 5.5, -8.5);
+    play.put(second, 9.5, -3.5);
+    let world = play.cx.world_mut();
+    world
+        .set_field(second, "Hero", "health", &Value::F64(1.0))
+        .expect("set");
+    let slime = play.slime(9.9, -3.5);
+    play.run(0.3);
+    assert!(play.downed(second), "player 1's hero is down");
+    assert!(!play.downed(first));
+    assert_eq!(play.world().scene_asked(), None, "player 0's hero is up");
+    play.cx.world_mut().despawn(slime).expect("alive");
+    play.put(first, 9.0, -3.5);
+    play.run(1.0);
+    assert!(play.downed(second), "not yet");
+    play.run(1.2);
+    assert!(!play.downed(second), "back up");
+    assert_eq!(play.field(second, "health"), Value::F64(4.0));
+}
+
+/// Once both heroes are down, the run starts over at floor 1.
+#[test]
+fn both_heroes_down_start_over() {
+    let mut play = Play::floor(1);
+    play.without_foes();
+    let first = play.hero_of(0).expect("player 0's hero");
+    let second = play.join();
+    for hero in [first, second] {
+        play.put(hero, 9.5, -3.5);
+        let world = play.cx.world_mut();
+        world
+            .set_field(hero, "Hero", "health", &Value::F64(1.0))
+            .expect("set");
+    }
+    play.slime(9.9, -3.5);
+    play.run(0.5);
+    assert!(play.downed(first) && play.downed(second));
+    play.run(2.6);
+    assert_eq!(play.world().scene_asked(), Some("scenes/floor1.ron"));
+}
+
+/// The stairs take both heroes down, each with its own coins, and player 1's comes in again on
+/// the next floor.
+#[test]
+fn the_stairs_take_both_heroes_down() {
+    let mut play = Play::floor(1);
+    play.without_foes();
+    let first = play.hero_of(0).expect("player 0's hero");
+    let second = play.join();
+    for (hero, coins) in [(first, 2.0), (second, 5.0)] {
+        let world = play.cx.world_mut();
+        world
+            .set_field(hero, "Hero", "coins", &Value::F64(coins))
+            .expect("set");
+    }
+    let stairs = play.named("Stairs");
+    let at = play.at(stairs);
+    play.put(second, at.x.into(), at.y.into());
+    play.run(0.1);
+    assert_eq!(play.world().scene_asked(), Some("scenes/floor2.ron"));
+    let world = play.cx.world_mut();
+    world.clear();
+    play.cx
+        .load_scene_file(dir().join("scenes/floor2.ron"))
+        .expect("floor 2 loads");
+    play.run(0.1);
+    let first = play.hero_of(0).expect("player 0's hero");
+    let second = play.hero_of(1).expect("player 1's hero, come in again");
+    assert_eq!(play.field(first, "coins"), Value::F64(2.0));
+    assert_eq!(play.field(second, "coins"), Value::F64(5.0));
+    assert_eq!(play.field(second, "floor"), Value::F64(2.0));
+}
+
+/// Escape opens the menu, which takes the keys while the hero stands. Join's page takes a code,
+/// and one that isn't a code starts no session. Escape goes back, then closes the menu.
+#[test]
+fn the_menu_joins_by_a_code_and_takes_the_keys_while_open() {
+    let mut play = Play::floor(1);
+    play.without_foes();
+    let hero = play.named("Hero");
+    let was = play.at(hero);
+    play.tap(Key::Escape);
+    assert!(play.game.menu.open());
+    let ui = play.game.menu.ui();
+    let focused = |play: &mut Play| ui.focused(&mut play.cx).as_deref().map(str::to_owned);
+    assert_eq!(focused(&mut play).as_deref(), Some("resume"));
+    // Down moves the focus, not the hero.
+    play.tap(Key::ArrowDown);
+    play.tap(Key::ArrowDown);
+    play.run(0.25);
+    assert_eq!(play.at(hero), was, "the hero stood");
+    assert_eq!(focused(&mut play).as_deref(), Some("join"));
+    play.tap(Key::Enter);
+    assert_eq!(focused(&mut play).as_deref(), Some("code"));
+    let _ = play.game.event(&mut play.cx, &Event::Paste("not a code"));
+    play.tap(Key::Enter);
+    assert!(play.cx.session().is_none(), "no session for a bad code");
+    assert_eq!(
+        focused(&mut play).as_deref(),
+        Some("code"),
+        "still on Join's page"
+    );
+    play.tap(Key::Escape);
+    assert_eq!(focused(&mut play).as_deref(), Some("resume"));
+    play.tap(Key::Escape);
+    assert!(!play.game.menu.open());
+    // The hero walks again.
+    play.key(Key::KeyD, true);
+    play.run(0.25);
+    assert!(play.at(hero).x > was.x, "the hero walked");
 }
