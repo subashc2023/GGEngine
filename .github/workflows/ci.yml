@@ -382,10 +382,13 @@ jobs:
           done
           grep -q '"event":"serving"' "$log"
           "$gg" set Player Player.speed 7
-          perl -pi -e 's/let dt = Tick::DT\.as_secs_f32\(\);/let dt = Tick::DT.as_secs_f32() * 1.5;/' "$main"
+          perl -pi -e 's/player\.speed \* Tick::SECONDS;/player.speed * Tick::SECONDS * 1.5;/' "$main"
+          # A substitution that no longer matches the template edits nothing: fail here, not at the wait.
+          grep -q 'Tick::SECONDS \* 1.5' "$main"
           "$gg" wait | tee "$RUNNER_TEMP/patched.json"
           grep -q '"event":"patched"' "$RUNNER_TEMP/patched.json"
           perl -0pi -e 's/struct Game \{/struct Game {\n    _probe: u32,/; s/(uis: UiFolder::default\(\),)/$1\n            _probe: 0,/' "$main"
+          grep -q '_probe: 0,' "$main"
           "$gg" wait | tee "$RUNNER_TEMP/restarted.json"
           grep -q '"event":"restarted"' "$RUNNER_TEMP/restarted.json"
           test "$("$gg" get Player Player.speed)" = 7.0

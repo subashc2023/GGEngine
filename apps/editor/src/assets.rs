@@ -905,14 +905,14 @@ pub(crate) mod tests {
             .map(|entry| (entry.found.as_deref().expect("a path"), entry.kind))
             .collect();
         let texture = Kind::Asset(AssetKind::Texture);
-        let mut expected = vec![
+        let expected = vec![
             ("textures/stones", Kind::Folder),
             ("Stone.png", texture),
             ("textures/stone.png", texture),
             ("scripts/stone_wall.luau", Kind::File),
         ];
         #[cfg(unix)]
-        expected.insert(0, ("textures/stone_link", Kind::Folder));
+        let expected = [vec![("textures/stone_link", Kind::Folder)], expected].concat();
         assert_eq!(found, expected);
         let missing = scratch.0.join("missing");
         assert!(super::found(&missing, "stone", &HashMap::new()).is_err());
