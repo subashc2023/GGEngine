@@ -431,6 +431,10 @@ pub(super) fn needs(call: &Call) -> Vec<Capability> {
             .flatten()
             .collect(),
         Call::Frames { .. } => vec![View, Files],
+        Call::Spectrogram { path, .. } => [Some(Read(None)), path.as_ref().map(|_| Files)]
+            .into_iter()
+            .flatten()
+            .collect(),
         Call::View(_)
         | Call::Viewport(_)
         | Call::Overlays(_)

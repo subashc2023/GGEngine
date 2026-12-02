@@ -145,9 +145,10 @@ that start things: `run`, `check`, `ship`, `new` and `fetch` need a shell. The r
 - **How a frame is made.** `gg capture --view-mode` and `gg pixel`. Tracy and RenderDoc:
   [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
 - **The simulation.** `--record`, `--replay`, `--dump` and `--sync-test`. For a slow link, `--link`.
-- **Sound.** An agent can't hear it. Each sound or music started logs `Sound started` or
-  `Music started` at the debug level, with `silent` in a headless run. None starts while paused,
-  as in the ticks `gg step` runs.
+- **Sound.** An agent can't hear it. `gg spectrogram <SOUND>` shows a sound's file as a PNG and
+  prints its levels, clipping, silences and spectrum. Each sound or music started logs
+  `Sound started` or `Music started` at the debug level, with `silent` in a headless run. None
+  starts while paused, as in the ticks `gg step` runs.
 
 ## Gates
 

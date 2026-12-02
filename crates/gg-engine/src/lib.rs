@@ -270,6 +270,8 @@ pub use animation::{
     Tween, TweenValue, Tweens, step_animation,
 };
 pub use audio::{Bus, Music, Place, Sound, SoundOptions};
+#[cfg(feature = "dev")]
+pub use audio::{SoundImage, spectrogram};
 pub use camera::{
     Camera, CameraAction, FlyAction, FlyCameraController, OrthographicCameraController, PixelArt,
 };

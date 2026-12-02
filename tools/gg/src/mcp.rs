@@ -1009,6 +1009,34 @@ const TOOLS: &[Tool] = &[
         required: &[],
     },
     Tool {
+        name: "spectrogram",
+        description: "Decodes a sound's file whole and writes its spectrogram as a PNG, which \
+                      shows it to an agent that can't hear: time left to right over the whole \
+                      sound; frequency up, evenly in octaves from `low_hz` to `high_hz`; black at \
+                      -80 dBFS or quieter, through purple and orange to pale yellow at 0 dBFS. \
+                      Dashed gray lines mark 100 Hz, 1 kHz and 10 kHz, and a red strip along the \
+                      top marks columns with a clipped sample. Answers the PNG's `path` and what \
+                      the sound measures: `seconds`, `rate`, `peak_db` and `rms_db` (dBFS, -120 \
+                      for silence), `clipped` (samples at full scale: more than a few is \
+                      clipping), `silent` (seconds before and after the sound), `loudest_hz`, \
+                      `centroid_hz` (higher is brighter) and `bands` (shares of energy below \
+                      250 Hz, to 4 kHz, and above).",
+        properties: || {
+            json!({
+                "sound": {"type": "string",
+                          "description": "The file, from the asset root as `sounds/hit.wav`, or \
+                                          absolute: WAV, Ogg Vorbis, FLAC or MP3"},
+                "width": {"type": "integer", "minimum": 1, "maximum": gg_api::MOST_SPECTROGRAM[0],
+                          "default": 512, "description": "Columns: time"},
+                "height": {"type": "integer", "minimum": 1, "maximum": gg_api::MOST_SPECTROGRAM[1],
+                           "default": 256, "description": "Rows: frequency"},
+                "inline": {"type": "boolean", "default": true,
+                           "description": "Whether the answer holds the PNG too"},
+            })
+        },
+        required: &["sound"],
+    },
+    Tool {
         name: "assets",
         description: "A page of the game's assets by path from its asset root, as `scene` names \
                       files: each one's ID (16 hex digits, null while it has none), kind, whether \
@@ -1628,15 +1656,13 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             }
             call("apply", params)
         }
+        "spectrogram" => {
+            let inline = inline_of(&mut arguments, true)?;
+            let taken = game::call(pick, name, Value::Object(arguments))?;
+            captured_as(&[taken], false, inline)
+        }
         "capture" => {
-            let inline = match arguments.remove("inline") {
-                None | Some(Value::Null) => false,
-                Some(Value::Bool(inline)) => inline,
-                Some(given) => {
-                    let message = format!("`inline` is true or false, not {given}");
-                    return Err(Failure::new("gg.args", message));
-                }
-            };
+            let inline = inline_of(&mut arguments, false)?;
             let params = capture_params(&mut arguments, inline);
             // An array of view modes answers an array, even of one.
             let (view_modes, listed) = match arguments.remove("view_mode") {
@@ -1767,6 +1793,20 @@ fn capture_params(arguments: &mut Map<String, Value>, inline: bool) -> Value {
         params["most_side"] = json!(INLINED_SIDE);
     }
     params
+}
+
+/// Takes `inline` from `arguments`: `default` if not given.
+///
+/// Fails with `gg.args` for a value that isn't true or false.
+fn inline_of(arguments: &mut Map<String, Value>, default: bool) -> Result<bool, Failure> {
+    match arguments.remove("inline") {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(inline)) => Ok(inline),
+        Some(given) => {
+            let message = format!("`inline` is true or false, not {given}");
+            Err(Failure::new("gg.args", message))
+        }
+    }
 }
 
 /// Fails with `gg.args` for a view mode that isn't a name or an image's.
@@ -2016,6 +2056,14 @@ mod tests {
                 &["inline"],
             ),
             ("frames", "frames", fields!(gg_api::Frames), &[], &[]),
+            // The game names the PNG's path. gg reads the PNG to inline it.
+            (
+                "spectrogram",
+                "spectrogram",
+                fields!(gg_api::Spectrogram),
+                &["path"],
+                &["inline"],
+            ),
             (
                 "viewport",
                 "viewport",

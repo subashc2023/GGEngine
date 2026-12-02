@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
-use gg_api::{Captured, Failure, FrameShot, Framed, Snapshotted};
+use gg_api::{Captured, Failure, FrameShot, Framed, Heard, Snapshotted};
 use gg_core::{Error, Result};
 
 use super::connection::Reply;
 use super::failure;
 use super::view::{FilmShot, api_viewpoint, crop, scaled};
 use crate::World;
+use crate::package::Files;
 use crate::render_thread::Shot;
 use crate::scene_files::{Open, SceneFile};
 use crate::snapshot::{self, Run};
@@ -75,11 +76,24 @@ pub(super) struct Png {
     pub(super) reply: Reply,
 }
 
-/// A capture, or a `frames`' frames into its directory.
+/// A `spectrogram` for the PNG thread, which reads and decodes the sound's file too.
+pub(super) struct Hearing {
+    /// The sound's file, resolved from the asset root.
+    pub(super) sound: PathBuf,
+    pub(super) files: Files,
+    pub(super) path: PathBuf,
+    pub(super) size: [u32; 2],
+    /// Whether the engine named the path (none given). If so, the directory is pruned.
+    pub(super) named: bool,
+    pub(super) reply: Reply,
+}
+
+/// A capture, a `frames`' frames into its directory, or a sound's spectrogram.
 ///
 /// The frames are numbered from 1 and answered once all are written.
 pub(super) enum Writing {
     Capture(Png),
+    Spectrogram(Hearing),
     Frames {
         dir: PathBuf,
         shots: Vec<FilmShot>,
@@ -93,6 +107,13 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
     for writing in pngs {
         let png = match writing {
             Writing::Capture(png) => png,
+            Writing::Spectrogram(hearing) => {
+                match heard(&hearing) {
+                    Ok(heard) => hearing.reply.result(&heard),
+                    Err(error) => hearing.reply.send(Err(failure(&error))),
+                }
+                continue;
+            }
             Writing::Frames { dir, shots, reply } => {
                 let framed = (shots.into_iter().enumerate())
                     .map(|(at, back)| {
@@ -147,6 +168,41 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
             Err(error) => png.reply.send(Err(failure(&error))),
         }
     }
+}
+
+/// Reads, decodes and draws `hearing`'s sound, and writes its PNG.
+///
+/// Fails with `engine.bad_sound` for a file that can't be read or decoded, and `api.capture_file`
+/// for a PNG that can't be written.
+fn heard(hearing: &Hearing) -> Result<Heard> {
+    let sound = &hearing.sound;
+    let most = crate::audio::MAX_MUSIC;
+    // One byte past the most, so a longer file is refused.
+    let bytes = hearing.files.read(sound, most + 1).map_err(|error| {
+        let message = format!("the sound {} can't be read", sound.display());
+        Error::new("engine.bad_sound", message).with_source(error)
+    })?;
+    if bytes.len() as u64 > most {
+        let message = format!(
+            "the sound {} is more than {} MiB",
+            sound.display(),
+            most >> 20
+        );
+        return Err(Error::new("engine.bad_sound", message));
+    }
+    let image = crate::spectrogram(sound, bytes, hearing.size)?;
+    let shot = Shot {
+        size: image.size,
+        pixels: image.pixels,
+    };
+    write_png(&hearing.path, &shot, hearing.named)?;
+    let [width, height] = image.size;
+    Ok(Heard {
+        path: hearing.path.clone(),
+        width,
+        height,
+        facts: image.facts,
+    })
 }
 
 /// The PNG's RGBA bytes of the pixel `at` falls in (`[x, y]` from the view's top left). `None`

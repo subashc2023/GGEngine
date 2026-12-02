@@ -1638,6 +1638,12 @@ thread: what plays follows from the world, and never feeds it.
   - From a camera with perspective, by the sound's direction and distance.
   - The engine does this for each play itself, as [audio.rs](crates/gg-engine/src/audio.rs) says,
     rather than through kira's spatial tracks.
+- **Sounds are seen as spectrograms** in development builds, because agents can't hear.
+  - The tool API's `spectrogram` decodes a file as a sound loads and draws it on the PNG thread, so
+    frames go on. The editor's Assets panel draws one on a thread of its own.
+  - Frequencies are spaced in octaves, as ears hear them, with levels from -80 dBFS as Audacity
+    shows them. The answer's numbers say what the image can't: peak, RMS, clipping, silences and
+    the spectrum's centroid and bands.
 - **Windowed and embedded runs play sound**, the editor's game among them.
   - They open the system's default output when their first sound or music loads.
   - Headless runs, replays and tests play none.

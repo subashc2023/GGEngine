@@ -25,8 +25,8 @@
 //!   listed again as the game's asset database changes ([`listing`]).
 //! - Logs shows `gg run`'s events, build errors among them; the game's events, as the API's `logs`
 //!   follows them; and what the game and the build print.
-//! - Assets shows the asset root's files, and the ID files that `assets` lists with a problem.
-//!   [Scenes](crate::scenes). [Debugger](crate::debugger) shows the scripts.
+//! - Assets shows the asset root's files, and the ID files that `assets` lists with a problem. A
+//!   sound's file shows its spectrogram ([`sound`](crate::sound)). [Scenes](crate::scenes). [Debugger](crate::debugger) shows the scripts.
 //! - The view's Paint tool draws the picked tile map's tiles through the Inspector's link, from a
 //!   palette of its sheet's cells over the view ([`paint`](crate::paint)).
 //! - The title bar shows how the run goes. While a game serves, it also shows whether the game is

@@ -7,8 +7,8 @@ use std::time::{Instant, SystemTime};
 
 use gg_api::asset::AssetKind;
 use gg_api::{
-    Applied, AssetList, Captured, Client, EntityList, Framed, ListedOrphan, LogEvents, Picked,
-    Pulse, Request, SavedPrefab, Session, Side, Snapshotted,
+    Applied, AssetList, Captured, Client, EntityList, Framed, Heard, ListedOrphan, LogEvents,
+    Picked, Pulse, Request, SavedPrefab, Session, Side, Snapshotted,
 };
 use gg_core::math::{DVec3, Mat4, Vec3, Vec4};
 use gg_renderer::{Streaming, Viewpoint};
@@ -973,6 +973,7 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
         ("entities", Value::Null, Some("read")),
         ("capture", Value::Null, None),
         ("capture", json!({ "path": path }), Some("files")),
+        ("spectrogram", json!({"sound": "a.wav"}), Some("read")),
         ("viewport", Value::Null, None),
         ("apply", set("Sprite"), None),
         ("apply", set("Transform"), Some("write:Transform")),
@@ -2788,6 +2789,57 @@ fn a_client_lists_the_assets_under_the_root_with_their_ids() {
         );
         assert_eq!(refused.code, code, "{}", refused.message);
     }
+}
+
+/// A spectrogram of a sound under the root is written where asked and measures the sound. One of
+/// a file that isn't there fails as a sound would.
+#[test]
+fn a_client_sees_a_sounds_spectrogram() {
+    let (mut api, session) = started("Api Spectrogram");
+    let dir = Scratch::new("api-spectrogram");
+    fs::create_dir_all(dir.0.join("sounds")).expect("a directory");
+    // A 1 kHz square wave, a tenth of a second at 48 kHz.
+    let samples: Vec<i16> = (0..4_800)
+        .map(|at| if at % 48 < 24 { 8_000 } else { -8_000 })
+        .collect();
+    fs::write(
+        dir.0.join("sounds/buzz.wav"),
+        crate::audio::tests::wav(&samples),
+    )
+    .expect("written");
+    let mut cx = Context::seeded(2).root(dir.0.clone());
+    let png = dir.0.join("buzz.png");
+    let asked = json!({"sound": "sounds/buzz.wav", "path": png, "width": 40, "height": 30});
+    let ask = |mut client: Client| {
+        let heard = client.call_as::<Heard>("spectrogram", asked);
+        let missing = client.call_as::<Heard>("spectrogram", json!({"sound": "sounds/gone.wav"}));
+        (
+            heard.expect("a spectrogram"),
+            missing.expect_err("no sound"),
+        )
+    };
+    let (heard, missing) = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut Stepper::default(),
+        session,
+        ask,
+        |_, _, _| {},
+    );
+    assert_eq!(
+        (heard.path, heard.width, heard.height),
+        (png.clone(), 40, 30)
+    );
+    assert_eq!((heard.facts.seconds, heard.facts.rate), (0.1, 48_000));
+    assert!(
+        (heard.facts.loudest_hz - 1_000.0).abs() < 25.0,
+        "{:?}",
+        heard.facts
+    );
+    let decoded = crate::decode_rgba8(fs::read(&png).expect("the PNG")).expect("a PNG");
+    assert_eq!(decoded.0, [40, 30]);
+    assert_eq!(missing.code, "engine.bad_sound", "{missing:?}");
 }
 
 /// An `assets` waiting for a look at the root is answered as frames pause, from the database as is.
@@ -5435,6 +5487,22 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         ("step", json!({"ticks": 10_001}), "api.bad_params"),
         ("step", json!({"tick": 2}), "api.bad_params"),
         ("capture", json!({"path": "relative.png"}), "api.bad_params"),
+        ("spectrogram", json!({}), "api.bad_params"),
+        (
+            "spectrogram",
+            json!({"sound": "a.wav", "path": "relative.png"}),
+            "api.bad_params",
+        ),
+        (
+            "spectrogram",
+            json!({"sound": "a.wav", "width": 0}),
+            "api.bad_params",
+        ),
+        (
+            "spectrogram",
+            json!({"sound": "a.wav", "height": 2049}),
+            "api.bad_params",
+        ),
         ("capture", json!({"bare": true}), "api.bad_params"),
         ("capture", json!({"at": [-1, 0]}), "api.bad_params"),
         ("capture", json!({"at": [0, -0.5]}), "api.bad_params"),

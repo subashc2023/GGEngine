@@ -403,6 +403,8 @@ it's saved:
   world as edited. `gg scene save` writes the world as edited, not what play did.
 - `--play` on `gg set` or `gg apply` changes only the copy, for a test's setup, such as a health of
   0 to see an end screen.
+- An agent can't hear: `gg spectrogram sounds/<FILE>` shows a sound as a PNG and prints its
+  levels, clipping, silences and spectrum.
 - While the game runs, call `gg`, not `cargo`: cargo would wait on the build's lock while `gg run`
   rebuilds the game.
 - `gg mcp` serves the tool API over MCP. `.mcp.json` registers it with agents that read that file,

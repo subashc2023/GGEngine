@@ -14,8 +14,14 @@
 //! hit-stop would drag.
 
 mod decode;
+#[cfg(feature = "dev")]
+mod spectrogram;
 
+#[cfg(feature = "dev")]
+pub(crate) use decode::MAX_MUSIC;
 pub(crate) use decode::{Encoded, decode, read_music};
+#[cfg(feature = "dev")]
+pub use spectrogram::{SoundImage, spectrogram};
 
 use std::mem;
 use std::sync::Arc;

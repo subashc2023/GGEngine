@@ -88,6 +88,12 @@ pub(super) enum Call {
     /// An entity, or a finite world point, to find in the view.
     WorldToScreen(WorldToScreenTarget),
     Images,
+    /// A sound's file to draw the spectrogram of, as given, and where its PNG goes, how large.
+    Spectrogram {
+        sound: PathBuf,
+        path: Option<PathBuf>,
+        size: [u32; 2],
+    },
     Entities {
         with: Option<String>,
         skip: usize,
@@ -485,6 +491,29 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 rect,
                 most_side,
             }
+        }
+        "spectrogram" => {
+            let gg_api::Spectrogram {
+                sound,
+                path,
+                width,
+                height,
+            } = take(method, params)?;
+            if path.as_deref().is_some_and(|path| !path.is_absolute()) {
+                let what = "takes an absolute path, since the game's working directory may not be \
+                            the tool's";
+                return Err(bad_params(method, what));
+            }
+            let size = [width.unwrap_or(512), height.unwrap_or(256)];
+            let most = gg_api::MOST_SPECTROGRAM;
+            if (size.iter().zip(most)).any(|(&side, most)| !(1..=most).contains(&side)) {
+                let what = format!(
+                    "takes a width from 1 to {} and a height from 1 to {}, not {}x{}",
+                    most[0], most[1], size[0], size[1]
+                );
+                return Err(bad_params(method, what));
+            }
+            Call::Spectrogram { sound, path, size }
         }
         "frames" => {
             let gg_api::Frames {

@@ -89,6 +89,7 @@
 //! | `cast` | [`Cast`] | [`Hit`] | `view` |
 //! | `world_to_screen` | [`WorldToScreen`] | [`ScreenPoint`] | `view` |
 //! | `images` | - | [`ImageList`] | `view` |
+//! | `spectrogram` | [`Spectrogram`] | [`Heard`] | `read` |
 //! | `entities` | [`Entities`] | [`EntityList`] | `read` |
 //! | `entity` | [`Entity`] | see notes | `read` |
 //! | `get` | [`Field`] | a value | `read` |
@@ -171,6 +172,12 @@
 //! - `capture`: writes the view as a PNG once a frame renders it, or its `rect`, scaled down to
 //!   `most_side`. Fails with `api.bad_params` for an image name that `viewport` refuses, a `rect`
 //!   of no area or a `most_side` of 0. Fails with `api.no_view` for a `rect` with none of the view.
+//! - `spectrogram`: decodes a sound's file whole and writes its spectrogram as a PNG, off the main
+//!   thread, and answers what it measured ([`SoundFacts`]). Fails with:
+//!   - `api.bad_params`: a `path` that isn't absolute, or a size outside [`MOST_SPECTROGRAM`];
+//!   - `engine.bad_sound`: a file that can't be read, is past 64 MiB, or doesn't decode as WAV,
+//!     Ogg Vorbis, FLAC or MP3 of at most some 6 minutes at 48 kHz;
+//!   - `api.capture_file`: a PNG it can't write.
 //! - `frames`: captures frames of the view in a row, none skipped. A `frames` asked while another
 //!   captures waits. So does a `capture` that shows otherwise. Fails with:
 //!   - `api.bad_params`: what `capture` and `viewport` would refuse for its `view_mode` and
@@ -500,7 +507,7 @@ pub const MAX_HELLO: usize = 4 << 10;
 /// The methods a game serves, as the [table](crate#methods) lists them.
 ///
 /// `api.unknown_method` lists them. gg's commands and MCP tools check theirs against it.
-pub const METHODS: [&str; 41] = [
+pub const METHODS: [&str; 42] = [
     "hello",
     "prove",
     "ping",
@@ -523,6 +530,7 @@ pub const METHODS: [&str; 41] = [
     "cast",
     "world_to_screen",
     "images",
+    "spectrogram",
     "entities",
     "entity",
     "get",
@@ -1199,6 +1207,81 @@ pub struct Captured {
     /// That frame shows a stand-in for a texture, or nothing for a mesh.
     #[serde(default)]
     pub streaming: bool,
+}
+
+/// The most pixels across and down a `spectrogram`'s PNG has.
+pub const MOST_SPECTROGRAM: [u32; 2] = [4096, 2048];
+
+/// What `spectrogram` takes: the sound, and where its PNG goes.
+///
+/// The PNG's columns are time, left to right, over the whole sound. Its rows are frequency, low at
+/// the bottom, spaced evenly in octaves from [`SoundFacts::low_hz`] to [`SoundFacts::high_hz`].
+/// Colors run from black at -80 dBFS or less, through purple and orange, to pale yellow at
+/// 0 dBFS, for the louder channel's mean.
+///
+/// - Dashed gray lines mark 100 Hz, 1 kHz and 10 kHz.
+/// - A red strip along the top marks the columns with a clipped sample.
+///
+/// `path` is an absolute path in a directory that exists. Without it, the PNG goes in `captures`
+/// beside the executable like a capture's, as `sandbox-4242-8.png`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spectrogram {
+    /// The sound's file: a path from the asset root, as `sounds/hit.wav`, or an absolute one.
+    pub sound: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// Columns: 512 unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Rows: 256 unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// What `spectrogram` answers: the PNG's `path` and size, and what it measured of the sound.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Heard {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    #[serde(flatten)]
+    pub facts: SoundFacts,
+}
+
+/// What a sound measures, as a game decodes it: both channels, at the file's rate.
+///
+/// Levels are dBFS: 0 is full scale, and [`SoundFacts::FLOOR_DB`] stands for silence or quieter.
+/// The spectrum's facts come from the frames the spectrogram draws. Those cover the whole sound
+/// up to 4,096 frames a column, some 47 s at 44.1 kHz over 512 columns, and longer ones in parts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoundFacts {
+    pub seconds: f64,
+    /// Frames a second.
+    pub rate: u32,
+    /// The loudest sample's level.
+    pub peak_db: f32,
+    /// The level of the mean of every sample's square.
+    pub rms_db: f32,
+    /// Samples at full scale or past it, each channel's counted: more than a few is clipping.
+    pub clipped: u64,
+    /// Seconds before the first sample and after the last that reach -60 dBFS.
+    pub silent: [f64; 2],
+    /// The frequency with the most energy.
+    pub loudest_hz: f32,
+    /// The spectrum's centroid, the mean frequency by energy: higher sounds brighter.
+    pub centroid_hz: f32,
+    /// The shares of energy below 250 Hz, from 250 Hz to 4 kHz, and above 4 kHz. They sum to 1,
+    /// or are all 0 for silence.
+    pub bands: [f32; 3],
+    /// The spectrogram's lowest and highest frequencies: its bottom and top rows.
+    pub low_hz: f32,
+    pub high_hz: f32,
+}
+
+impl SoundFacts {
+    /// The level that stands for silence, and for anything quieter.
+    pub const FLOOR_DB: f32 = -120.0;
 }
 
 /// The most frames a `frames` captures.

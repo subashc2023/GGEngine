@@ -13,6 +13,7 @@ mod overlay;
 mod paint;
 mod scenes;
 mod shortcuts;
+mod sound;
 mod view;
 mod viewport;
 

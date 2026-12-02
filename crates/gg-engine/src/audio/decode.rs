@@ -38,7 +38,7 @@ pub(super) const MAX_SOUND_FRAMES: usize = MAX_SOUND as usize;
 /// The most bytes a music's file may hold, read whole and kept compressed.
 ///
 /// That's over an hour of Ogg Vorbis at 128 kb/s, or some 12 minutes of CD-quality FLAC.
-const MAX_MUSIC: u64 = 64 << 20;
+pub(crate) const MAX_MUSIC: u64 = 64 << 20;
 
 /// Reads the audio file at `path` from `files` for sound `name`, and decodes it whole
 /// ([`Context::add_sound`]).

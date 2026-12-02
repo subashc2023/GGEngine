@@ -18,6 +18,8 @@ use gg_engine::egui::{
 };
 use tracing::warn;
 
+use crate::sound::{Spectrograms, is_sound};
+
 /// The width of an entry's cell, in points.
 const CELL: f32 = 88.0;
 /// The side of an entry's icon, in points.
@@ -61,9 +63,10 @@ type Run = Box<dyn FnMut(Shell, &Path) + Send>;
 ///   text, in any case. A found entry's path from the root shows under the pointer. A double click
 ///   on a found folder shows it and clears the search.
 /// - A texture, model, font or prefab drags as a [`Dragged`], and egui draws its cell under the
-///   cursor. Other files show dimmed, because nothing in the editor opens or drags them.
+///   cursor. A double click on a sound shows its spectrogram ([`sound`](crate::sound)). Other
+///   files show dimmed, because nothing in the editor opens or drags them.
 /// - A right click opens an entry's menu. Reveal shows the entry in the OS's file manager. Open
-///   opens a file with the OS's app for its kind ([`Shell`]).
+///   opens a file with the OS's app for its kind ([`Shell`]). Spectrogram shows a sound's.
 /// - An asset's ID file, `<file>.meta` beside it, doesn't show, unless the game lists a problem
 ///   with it, such as `asset.bad_meta` or `asset.duplicate_id`. That ID file shows in the warning
 ///   color, with the problem under the pointer.
@@ -81,6 +84,7 @@ pub struct Assets {
     /// They're kept while no game serves, because `gg run` restarts the game.
     problems: HashMap<PathBuf, String>,
     run: Run,
+    spectrograms: Spectrograms,
 }
 
 struct Listed {
@@ -117,6 +121,8 @@ enum Chosen {
     Folder(PathBuf),
     /// What the OS is to do with a file or folder.
     Shell(Shell, PathBuf),
+    /// A sound whose spectrogram to show.
+    Spectrogram(PathBuf),
 }
 
 impl Assets {
@@ -131,6 +137,7 @@ impl Assets {
             listed: None,
             problems: HashMap::new(),
             run: Box::new(|shell, path| shell.run(path)),
+            spectrograms: Spectrograms::default(),
         }
     }
 
@@ -209,8 +216,10 @@ impl Assets {
                 self.listed = None;
             }
             Some(Chosen::Shell(shell, path)) => (self.run)(shell, &path),
+            Some(Chosen::Spectrogram(path)) => self.spectrograms.open(path),
             None => {}
         }
+        self.spectrograms.show(ui.ctx());
     }
 
     /// Says where the folder shown is: the root's name, then the folders down to it, such as
@@ -482,12 +491,13 @@ fn cells(ui: &mut egui::Ui, folder: &Path, searching: bool, entries: &[Entry]) -
     chosen
 }
 
-/// Draws `entry`'s cell. Returns its folder if double-clicked, or what its menu chose.
+/// Draws `entry`'s cell. Returns its folder or sound if double-clicked, or what its menu chose.
 ///
 /// - An asset's cell is a drag source.
 /// - The tooltip is a found entry's path, or else a name cut short, whole. A problem shows below
 ///   it.
-/// - A right click opens the menu: Reveal for any entry, and Open for a file.
+/// - A right click opens the menu: Reveal for any entry, Open for a file, and Spectrogram for a
+///   sound.
 fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<Chosen> {
     // The ID comes from the path, so no two cells share one, however alike they look.
     let id = Id::unique(("gg editor asset", &entry.path));
@@ -531,9 +541,21 @@ fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<Chosen> {
                 chosen = Some(Chosen::Shell(shell, entry.path.clone()));
             }
         }
+        if sound(entry) && ui.button("Spectrogram").clicked() {
+            chosen = Some(Chosen::Spectrogram(entry.path.clone()));
+        }
     });
-    let opened = entry.kind == Kind::Folder && response.double_clicked();
-    chosen.or(opened.then(|| Chosen::Folder(entry.path.clone())))
+    let opened = response.double_clicked().then(|| match entry.kind {
+        Kind::Folder => Some(Chosen::Folder(entry.path.clone())),
+        _ if sound(entry) => Some(Chosen::Spectrogram(entry.path.clone())),
+        _ => None,
+    });
+    chosen.or(opened.flatten())
+}
+
+/// Whether `entry` is a sound's file, which shows a spectrogram.
+fn sound(entry: &Entry) -> bool {
+    entry.kind == Kind::File && is_sound(&entry.path)
 }
 
 /// A cell's height: its icon and a line of text.
@@ -561,6 +583,7 @@ fn draw(ui: &mut egui::Ui, entry: &Entry) -> (Rect, bool) {
         let color = match entry.kind {
             _ if entry.problem.is_some() => visuals.warn_fg_color,
             Kind::Folder | Kind::Asset(_) => visuals.text_color(),
+            Kind::File if sound(entry) => visuals.text_color(),
             Kind::File => visuals.weak_text_color(),
         };
         let icon = Rect::from_min_size(
@@ -1046,6 +1069,34 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(assets.folder, scratch.0, "no menu shows a folder");
+    }
+
+    /// A double click on a sound, or its menu's Spectrogram, shows its spectrogram. Other files'
+    /// menus have no Spectrogram.
+    #[test]
+    fn a_sound_shows_its_spectrogram() {
+        let scratch = Scratch::new("assets-sound");
+        make(&scratch.0, &["hit.wav", "notes.txt"]);
+        let mut assets = Assets::new(scratch.0.clone());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut assets, Vec::new());
+        let shown = frame(&ctx, &mut assets, Vec::new());
+        let hit = scratch.0.join("hit.wav");
+        click(&ctx, &mut assets, find(&shown, "hit.wav").center(), 2);
+        assert_eq!(assets.spectrograms.shown(), Some(hit.as_path()));
+        assets.spectrograms = Spectrograms::default();
+        right_click(&ctx, &mut assets, find(&shown, "notes.txt").center());
+        let menu = (0..10).fold(Vec::new(), |_, _| frame(&ctx, &mut assets, Vec::new()));
+        assert!(
+            !menu.iter().any(|(text, _)| text == "Spectrogram"),
+            "{menu:?}"
+        );
+        // Away from the menu, which closes.
+        click(&ctx, &mut assets, Pos2::new(390.0, 290.0), 1);
+        right_click(&ctx, &mut assets, find(&shown, "hit.wav").center());
+        let menu = (0..10).fold(Vec::new(), |_, _| frame(&ctx, &mut assets, Vec::new()));
+        click(&ctx, &mut assets, find(&menu, "Spectrogram").center(), 1);
+        assert_eq!(assets.spectrograms.shown(), Some(hit.as_path()));
     }
 
     /// Reveal and Open run the OS's own commands on the path.

@@ -67,7 +67,7 @@ use crate::snapshot::Run;
 use crate::{Context, patch};
 use connection::{Reply, accept};
 use edits::{Offer, answer_done, assets_named, operations, save_prefab, words};
-use files::{Taken, Writing, write_pngs, write_snapshots};
+use files::{Hearing, Taken, Writing, write_pngs, write_snapshots};
 use parse::{Call, Hold, WorldToScreenTarget, bad_params};
 use view::{Capturing, Filming, Picking, input_event};
 use world::{Listing, Subject, Which, assets, entity, field, list};
@@ -716,6 +716,7 @@ impl Api {
                 | Call::Hash
                 | Call::Assets { .. }
                 | Call::Ui
+                | Call::Spectrogram { .. }
                 | Call::Cells
                 | Call::Edits(..) => self.answer_read(cx, stack, stepper, call, paused, reply),
                 Call::Snapshot { .. } => {
@@ -1094,6 +1095,24 @@ impl Api {
                 }
             }
             Call::Ui => reply.result(&cx.ui_list()),
+            Call::Spectrogram { sound, path, size } => {
+                let named = path.is_none();
+                let path = path.unwrap_or_else(|| {
+                    self.numbered += 1;
+                    let name = format!("{}-{}.png", self.stem, self.numbered);
+                    self.captures.join(name)
+                });
+                let hearing = Hearing {
+                    sound: cx.resolve_path(sound),
+                    files: cx.files.clone(),
+                    path,
+                    size,
+                    named,
+                    reply,
+                };
+                // The thread runs until the API drops.
+                let _ = self.pngs.send(Writing::Spectrogram(hearing));
+            }
             Call::Cells => reply.result(&cx.cells_read(stepper.stopped(), stepper.ticks)),
             Call::Edits(author, last) => {
                 let logs = cx.authors.logs(world);

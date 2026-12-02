@@ -930,6 +930,24 @@ and the ID files left without their assets.
 ",
             },
             Help {
+                name: "spectrogram",
+                usage: "spectrogram <SOUND> [--width <N>] [--height <N>] [PATH]",
+                summary: "Write a sound's spectrogram as a PNG, and print what the sound measures",
+                details: "\
+To see a sound, which an agent can't hear. SOUND is its file, from the asset root as
+`sounds/hit.wav`, or absolute: WAV, Ogg Vorbis, FLAC or MP3. The game decodes it whole and writes
+the PNG at PATH, or in `captures` beside the game like a capture.
+- The image: time left to right over the whole sound, 512 columns unless `--width`; frequency up,
+  spaced evenly in octaves from `low_hz` to `high_hz`, 256 rows unless `--height`. Black is -80
+  dBFS or quieter, through purple and orange to pale yellow at 0 dBFS. Dashed gray lines mark
+  100 Hz, 1 kHz and 10 kHz, and a red strip along the top marks columns with a clipped sample.
+- What it prints: `seconds`, `rate`, `peak_db` and `rms_db` (dBFS, -120 for silence), `clipped`
+  (samples at full scale: more than a few is clipping), `silent` (seconds before and after the
+  sound), `loudest_hz`, `centroid_hz` (higher is brighter), and `bands` (the shares of energy
+  below 250 Hz, to 4 kHz, and above).
+",
+            },
+            Help {
                 name: "ui",
                 usage: "ui",
                 summary: "Each UI its layers added from a `.ui` file, laid out: nodes' rectangles and state",
@@ -1374,7 +1392,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 34] = [
+const VALUED: [&str; 36] = [
     "--parent",
     "--name",
     "--children",
@@ -1409,6 +1427,8 @@ const VALUED: [&str; 34] = [
     "--ticks",
     "--on",
     "--off",
+    "--width",
+    "--height",
 ];
 
 /// The arguments after a command's name. What follows `--` is for the game.
@@ -1637,7 +1657,7 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         }
         "input" | "press" | "capture" | "frames" | "viewport" | "overlays" | "pick" | "cast"
         | "world-to-screen" | "pixel" => view_args(name, &mut parsed)?,
-        "sessions" | "logs" | "entities" | "assets" | "entity" | "get" => {
+        "sessions" | "logs" | "entities" | "assets" | "entity" | "get" | "spectrogram" => {
             read_args(name, &mut parsed)?
         }
         "apply" | "save-prefab" | "set" | "undo" | "redo" | "edits" => {
@@ -2285,6 +2305,23 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 "assets",
                 json!({"kind": kind, "skip": skip, "take": take}),
             )?
+        }
+        "spectrogram" => {
+            let usage = "spectrogram <SOUND> [--width <N>] [--height <N>] [PATH]";
+            let given = parsed.positional(1, 2, usage)?;
+            let mut params = json!({"sound": given[0]});
+            if let Some(path) = given.get(1) {
+                params["path"] = json!(absolute(path)?);
+            }
+            for side in ["width", "height"] {
+                if let Some(pixels) = parsed.value(&format!("--{side}")) {
+                    let pixels = pixels.parse::<u32>().ok().filter(|&pixels| pixels > 0);
+                    params[side] = json!(pixels.ok_or_else(|| {
+                        bad(format!("`--{side}` takes a whole number of pixels from 1"))
+                    })?);
+                }
+            }
+            call(parsed, "spectrogram", params)?
         }
         "entity" => {
             let id = parsed
@@ -3030,6 +3067,16 @@ mod tests {
             (&["images"], Value::Null),
             (
                 &[
+                    "spectrogram",
+                    "sounds/hit.wav",
+                    "--width",
+                    "64",
+                    "--height=32",
+                ],
+                json!({"sound": "sounds/hit.wav", "width": 64, "height": 32}),
+            ),
+            (
+                &[
                     "input",
                     r#"[{"key":{"key":"KeyW","pressed":true}},"cursor_left"]"#,
                 ],
@@ -3277,6 +3324,10 @@ mod tests {
             &["logs", "--last", "many"],
             &["capture", "--rect", "1,2,3"],
             &["capture", "--most-side", "0"],
+            &["spectrogram"],
+            &["spectrogram", "a.wav", "a.png", "b.png"],
+            &["spectrogram", "a.wav", "--width", "0"],
+            &["spectrogram", "a.wav", "--height", "tall"],
             // JSON with a typo isn't sent as a string.
             &["set", "Player", "Transform", "translation", "[0, 2 0]"],
             &["set", "Player", "Health", "1e"],
