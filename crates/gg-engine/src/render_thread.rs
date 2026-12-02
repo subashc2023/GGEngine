@@ -249,7 +249,8 @@ pub(crate) struct Rendered {
     pub(crate) presented: Result<bool>,
     /// Time taken, waits included.
     pub(crate) render: Duration,
-    /// Its waits ([`Renderer::waited`]) plus the GPU wait for a view read back.
+    /// Its waits ([`Renderer::waited`]) plus, for a view read back, the GPU wait and the wait for
+    /// the client to take the frame published before.
     pub(crate) wait: Duration,
     /// Of the rest of the time, the part spent copying the view into the published client's memory.
     pub(crate) publish: Duration,
@@ -399,7 +400,11 @@ impl Extracted {
     /// memory gets the view with the viewpoint and viewport revision it was drawn with. If the view
     /// can't be published, the reason why is kept.
     ///
-    /// Returns the GPU wait and the copy into the client's memory.
+    /// A published frame first waits, up to [`crate::api::PACED`], for the client to take the one
+    /// published before. So the frame was made while the client held that one, and the client
+    /// skips none.
+    ///
+    /// Returns the waits, for the GPU and the client, and the copy into the client's memory.
     fn take_view(&mut self, renderer: &Renderer) -> (Duration, Duration) {
         let start = Instant::now();
         let read = renderer.view_read();
@@ -434,6 +439,8 @@ impl Extracted {
         let Some(publish) = self.publish.as_mut().filter(|publish| !publish.skip) else {
             return (waited, Duration::ZERO);
         };
+        let pacer = publish.writer.pacer();
+        let waited = waited + pacer.wait_taken(pacer.published(), crate::api::PACED);
         let copying = Instant::now();
         let mut copied = Ok(());
         let (ticks, started) = (publish.ticks, publish.started);

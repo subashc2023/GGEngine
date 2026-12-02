@@ -1,7 +1,8 @@
 //! A game's view as it renders, shared with a client.
 //!
 //! The client makes and names the memory in a `view` request. The game writes each frame into the
-//! memory and the client reads from it, and neither waits for the other.
+//! memory and the client reads from it. Only the game waits: it publishes a frame once the client
+//! has taken the one before ([`Pacer`]), so it renders no frame the client skips.
 //!
 //! The memory holds a triple buffer of pixels: the slot the game writes, the slot the client reads,
 //! and the latest published slot. The game swaps its slot for the latest as it publishes. The
@@ -20,7 +21,7 @@ use std::io;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::{Projection, Viewpoint};
 
@@ -688,14 +689,29 @@ fn spare(header: &Header) -> Option<u64> {
 
 /// What a game reads to pace its frames by when the client takes them.
 ///
-/// The game reads it on a thread other than its [`Writer`]'s. A frame runs once the client has
-/// taken the last one, so the game doesn't render frames the client never takes.
+/// The game runs one frame ahead of the client. It makes a frame while the client holds the one
+/// before, then publishes it once the client has taken that one ([`wait_taken`](Self::wait_taken)).
+/// So a frame's time needn't fit between two of the client's, and the game makes no frame the
+/// client skips.
 #[derive(Clone)]
 pub struct Pacer {
     memory: Arc<Memory>,
 }
 
 impl Pacer {
+    /// Waits at most `timeout` for the client to take frame `number` or a later one. Returns how
+    /// long it waited.
+    ///
+    /// It polls, because the client is another process. A poll every 100 µs costs little next to
+    /// a frame's time and keeps the wait's overshoot well under a 120 Hz display's 8.3 ms.
+    pub fn wait_taken(&self, number: u64, timeout: Duration) -> Duration {
+        let start = Instant::now();
+        while self.taken() < number && start.elapsed() < timeout {
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        start.elapsed()
+    }
+
     /// How many frames the game has published. This is also the last frame's number.
     pub fn published(&self) -> u64 {
         self.memory.header().published.load(Ordering::Acquire)

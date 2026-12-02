@@ -6,7 +6,6 @@ use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use gg_api::{Button, Failure, Hit, ImageList, InputEvent, Picked, ScreenPoint, ViewportState};
@@ -490,17 +489,14 @@ impl Api {
         self.bare || self.view_mode.is_some()
     }
 
-    /// While the view is published, waits at most `timeout` for the client to take frame `handed`
-    /// ([`handing`](Self::handing)). Returns how long it waited.
+    /// While the view is published, waits at most `timeout` for the client to take the frame
+    /// before frame `handed` ([`handing`](Self::handing)), as [`crate::api::pace`] says. Returns
+    /// how long it waited.
     pub(crate) fn pace(&self, handed: u64, timeout: Duration) -> Duration {
         let Some(pacer) = &self.pacer else {
             return Duration::ZERO;
         };
-        let start = Instant::now();
-        while pacer.taken() < handed && start.elapsed() < timeout {
-            thread::sleep(Duration::from_micros(250));
-        }
-        start.elapsed()
+        pacer.wait_taken(handed.saturating_sub(1), timeout)
     }
 }
 

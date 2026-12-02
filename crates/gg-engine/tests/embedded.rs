@@ -132,8 +132,8 @@ fn check(client: &mut Client) {
     let (frame, pixels) = take_until(&mut reader, |_, _| true);
     assert_eq!(frame.size, [64, 32], "the size the client asked for");
     assert!(all(&pixels, [0, 255, 0, 255]), "the view cleared to green");
-    // The run is paced: for a while, it waits for the client to take a frame before rendering
-    // another.
+    // The run is paced: it makes a frame ahead, but publishes it only once the client takes the
+    // one before.
     thread::sleep(Duration::from_millis(50));
     let published = reader.published();
     assert!(published <= frame.number + 1, "{published} published");

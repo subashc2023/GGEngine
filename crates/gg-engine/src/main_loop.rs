@@ -41,8 +41,8 @@ use crate::{App, BUILD};
 /// client (`--connect`) and `--real-time` runs step in real time, frames a tick apart.
 ///
 /// Embedded (`--embedded`), the run also steps in real time, with no UI, playing sound and keeping
-/// the pipeline cache. Its view fills its image at the size its client asks for. Each frame waits
-/// for the client to take it ([`api::pace`]). No frame comes faster than a client's viewport caps
+/// the pipeline cache. Its view fills its image at the size its client asks for. It runs one frame
+/// ahead of the client ([`api::pace`]). No frame comes faster than a client's viewport caps
 /// it ([`api::max_fps`]). Until one has it published, frames come a tick apart or more. A layer's
 /// exit while a copy plays stops the copy ([`api::stop_at_exit`]).
 pub(crate) fn run_headless(

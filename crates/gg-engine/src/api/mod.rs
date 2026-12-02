@@ -363,7 +363,7 @@ pub(crate) fn scale<R: Render>(render: &RenderThread<R>) -> Option<f32> {
 /// How long an embedded run waits for its client to take a frame before running on. Ticks keep
 /// time while the client takes no frame, such as when its window is minimized.
 #[cfg(feature = "dev")]
-const PACED: Duration = Duration::from_millis(100);
+pub(crate) const PACED: Duration = Duration::from_millis(100);
 
 /// The frame's number as the client will take it, before the frame's handed off while the view is
 /// published.
@@ -379,9 +379,12 @@ pub(crate) fn handing(api: &Option<Api>) -> Option<u64> {
     None
 }
 
-/// Once the frame's handed off, waits up to [`PACED`] for the client to take frame `handed`
-/// ([`handing`]), so an embedded run renders no frame its client doesn't take. Returns how long it
-/// waited.
+/// Once frame `handed` ([`handing`]) is handed off, waits up to [`PACED`] for the client to take
+/// the frame before it. Returns how long it waited.
+///
+/// So the game runs one frame ahead of its client ([`gg_api::view::Pacer`]): it makes a frame while
+/// the client holds the one before. The render thread publishes each frame once the client has
+/// taken the one before, so the game renders no frame the client skips.
 pub(crate) fn pace(api: &Option<Api>, handed: u64) -> Duration {
     #[cfg(feature = "dev")]
     if let Some(api) = api {
