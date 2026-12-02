@@ -1,0 +1,194 @@
+//! The flagship's scale probe, for the world: what a world of a colony and factory's size costs.
+//!
+//! Run it in release, where its numbers mean something:
+//!
+//! ```sh
+//! cargo test --release -p gg-engine --lib scale_probe -- --ignored --nocapture
+//! ```
+//!
+//! `GG_SCALE` sets the largest world, 1,000,000 entities by default. A tenth are machines, which
+//! make things at a rate, and the rest items, which move along lanes, as belts' items would if each
+//! were an entity. The probe times, at a tenth, a hundredth and the whole of that size:
+//!
+//! - spawning them;
+//! - a tick on one thread, and on every core;
+//! - a 1% churn: that many despawned and spawned;
+//! - the world's hash, which lockstep peers compare;
+//! - a snapshot (a clone) and one into a kept copy (`clone_from`);
+//! - a snapshot file's world, written (`save_whole`) and read back (`load_whole`), with its size.
+//!
+//! The example `scale` draws such a world.
+
+use std::time::Instant;
+
+use super::*;
+use crate::math::DVec3;
+use crate::{Sprite, Transform, jobs};
+
+/// A machine: it makes one of its product each time its progress reaches 1.
+#[derive(Clone, Copy, crate::Component)]
+struct Machine {
+    progress: f32,
+    /// Progress a second.
+    rate: f32,
+    made: u32,
+}
+
+/// An item moving along a lane, as a belt's item would if it were an entity.
+#[derive(Clone, Copy, crate::Component)]
+struct Item {
+    /// Its lane's row, which is its y.
+    lane: u32,
+    /// How far along its lane, in tiles.
+    along: f32,
+    /// Tiles a second.
+    speed: f32,
+}
+
+/// A lane's length in tiles, after which its items wrap to its start.
+const LANE: f32 = 1_000.0;
+
+/// A number in [0, 1) that `index` and `salt` pick: lowbias32, its top 24 bits as a fraction.
+fn pick(index: u32, salt: u32) -> f32 {
+    let mut x = index ^ salt.wrapping_mul(0x9e37_79b9);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    (x >> 8) as f32 / (1 << 24) as f32
+}
+
+fn registered() -> World {
+    let mut world = World::default();
+    world.register_all::<(Machine, Item)>().expect("registered");
+    world
+}
+
+/// Spawns entity `index`: a machine for each tenth, else an item.
+fn spawn(world: &mut World, index: u32) -> Entity {
+    let sprite = Sprite::default();
+    if index.is_multiple_of(10) {
+        let machine = Machine {
+            progress: pick(index, 1),
+            rate: 0.2 + pick(index, 2),
+            made: 0,
+        };
+        let at = DVec3::new(f64::from(index % 1_000), f64::from(index / 1_000), 0.0);
+        world.spawn((Transform::from_translation(at), sprite, machine))
+    } else {
+        let item = Item {
+            lane: index / 1_000,
+            along: pick(index, 3) * LANE,
+            speed: 1.0 + pick(index, 4) * 2.0,
+        };
+        let at = DVec3::new(f64::from(item.along), f64::from(item.lane), 0.0);
+        world.spawn((Transform::from_translation(at), sprite, item))
+    }
+}
+
+/// One tick: machines make, items move.
+fn tick(world: &mut World, parallel: bool) {
+    const DT: f32 = 1.0 / 64.0;
+    let make = |machine: &mut Machine| {
+        machine.progress += machine.rate * DT;
+        if machine.progress >= 1.0 {
+            machine.progress -= 1.0;
+            machine.made += 1;
+        }
+    };
+    let carry = |(item, at): (&mut Item, &mut Transform)| {
+        item.along = (item.along + item.speed * DT) % LANE;
+        at.translation.x = f64::from(item.along);
+    };
+    if parallel {
+        world.query_mut::<&mut Machine>().par_for_each(make);
+        world
+            .query_mut::<(&mut Item, &mut Transform)>()
+            .par_for_each(carry);
+    } else {
+        world.query_mut::<&mut Machine>().for_each(make);
+        world
+            .query_mut::<(&mut Item, &mut Transform)>()
+            .for_each(carry);
+    }
+}
+
+/// `f`'s time in milliseconds: the least of `runs` runs, so a stray pause doesn't count.
+fn least(runs: u32, mut f: impl FnMut()) -> f64 {
+    (0..runs)
+        .map(|_| {
+            let start = Instant::now();
+            f();
+            start.elapsed().as_secs_f64() * 1_000.0
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+#[ignore = "a measurement, run in release: see the module's docs"]
+fn scale_probe() {
+    let most: u32 = std::env::var("GG_SCALE").map_or(1_000_000, |n| n.parse().expect("a count"));
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    println!("{cores} cores; times in ms, the least of a few runs");
+    println!(
+        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "entities",
+        "spawn",
+        "tick 1",
+        "tick all",
+        "churn 1%",
+        "hash",
+        "clone",
+        "clone in",
+        "save",
+        "MB",
+        "load"
+    );
+    for size in [most / 100, most / 10, most] {
+        let mut world = registered();
+        let start = Instant::now();
+        for index in 0..size {
+            spawn(&mut world, index);
+        }
+        let spawned = start.elapsed().as_secs_f64() * 1_000.0;
+        let one = least(5, || tick(&mut world, false));
+        let all = jobs::on_threads(cores, || least(5, || tick(&mut world, true)));
+        let mut next = size;
+        let churn = least(3, || {
+            let gone: Vec<Entity> = (world.query::<(Entity, &Item)>())
+                .map(|(entity, _)| entity)
+                .take(size as usize / 100)
+                .collect();
+            for entity in gone {
+                world.despawn(entity).expect("alive");
+            }
+            for _ in 0..size / 100 {
+                spawn(&mut world, next);
+                next += 1;
+            }
+        });
+        let hash = least(3, || {
+            std::hint::black_box(world.hash());
+        });
+        let clone = least(3, || drop(std::hint::black_box(world.clone())));
+        let mut kept = world.clone();
+        let clone_in = least(3, || kept.clone_from(&world));
+        let mut text = String::new();
+        let save = least(2, || {
+            text.clear();
+            world.save_whole(&mut text).expect("saved");
+        });
+        let load = least(2, || {
+            let mut loaded = registered();
+            let lines = (1..).zip(text.lines());
+            loaded.load_whole(lines, true).expect("loaded");
+            std::hint::black_box(loaded);
+        });
+        let megabytes = text.len() as f64 / 1e6;
+        println!(
+            "{size:>9} {spawned:>8.1} {one:>8.2} {all:>8.2} {churn:>8.2} {hash:>8.2} {clone:>8.2} \
+             {clone_in:>8.2} {save:>8.1} {megabytes:>8.1} {load:>8.1}"
+        );
+    }
+}

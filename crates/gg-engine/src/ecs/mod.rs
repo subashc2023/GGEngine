@@ -29,6 +29,8 @@ mod ops;
 mod prefab;
 mod query;
 mod resources;
+#[cfg(test)]
+mod scale;
 mod scene;
 mod snapshot;
 mod table;
