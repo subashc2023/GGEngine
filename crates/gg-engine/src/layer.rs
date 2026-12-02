@@ -484,6 +484,8 @@ pub struct Context {
     colliders: bool,
     /// Whether the world's navmesh and its agents' paths draw, over the rest.
     navmesh: bool,
+    /// Whether the world's hitboxes draw, over the rest.
+    hitboxes: bool,
     /// The color and width a layer outlines `outline_root` in this frame.
     outline: Option<(Vec4, f32)>,
     /// The entity a layer outlines: at most one, in a list so frames don't allocate.

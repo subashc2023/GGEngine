@@ -214,6 +214,7 @@ impl Context {
             world.register::<crate::Tint>()?;
             world.register::<crate::Emissive>()?;
             world.register::<crate::Parallax>()?;
+            world.register::<crate::Hitboxes>()?;
             world.register::<crate::CameraFollow>()?;
             world.register::<crate::CameraShake>()?;
             world.register::<crate::DespawnWhenDone>()?;
@@ -275,6 +276,7 @@ impl Context {
             player_input: Vec::new(),
             colliders: false,
             navmesh: false,
+            hitboxes: false,
             outline: None,
             outline_root: Vec::new(),
             outline_walk: Vec::new(),

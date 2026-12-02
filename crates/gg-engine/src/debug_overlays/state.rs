@@ -28,6 +28,7 @@ pub(crate) enum Overlay {
     Colliders,
     Contacts,
     Velocities,
+    Hitboxes,
     Navigation,
     Cells,
     Bounds,
@@ -40,7 +41,7 @@ pub(crate) enum Overlay {
 }
 
 impl Overlay {
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::Fps,
         Self::Frame,
         Self::Memory,
@@ -55,6 +56,7 @@ impl Overlay {
         Self::Colliders,
         Self::Contacts,
         Self::Velocities,
+        Self::Hitboxes,
         Self::Navigation,
         Self::Cells,
         Self::Bounds,
@@ -83,6 +85,7 @@ impl Overlay {
             Self::Colliders => "Colliders",
             Self::Contacts => "Contacts",
             Self::Velocities => "Velocities",
+            Self::Hitboxes => "Hitboxes",
             Self::Navigation => "Navigation",
             Self::Cells => "Cells",
             Self::Bounds => "Bounds",
@@ -109,6 +112,7 @@ impl Overlay {
             Self::Colliders
             | Self::Contacts
             | Self::Velocities
+            | Self::Hitboxes
             | Self::Navigation
             | Self::Cells
             | Self::Bounds
@@ -138,6 +142,7 @@ impl Overlay {
             Self::Colliders => "Colliders' outlines and joints",
             Self::Contacts => "Where colliders and characters touch, and which way they push",
             Self::Velocities => "How far bodies and characters go in a quarter second",
+            Self::Hitboxes => "Hurt boxes (blue) and attack boxes (red) out on each cell",
             Self::Navigation => "The navmesh and agents' paths",
             Self::Cells => "The world's cells, those in and those refused",
             Self::Bounds => "The box round what each root entity draws",

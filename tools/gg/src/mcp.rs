@@ -671,10 +671,10 @@ const TOOLS: &[Tool] = &[
                       frame (0: nothing to show), the names on that no overlay has yet \
                       (`waiting`), the `view_mode`, the \
                       passes left out (`skip`) and whether the `bar` shows. World overlays \
-                      (colliders, contacts, velocities, navigation, cells, bounds, axes, names, \
-                      skeletons, cameras, lights, sounds) draw with the world, so `capture` shows \
-                      them; stats and panels are UI, which it doesn't. Kept for the game's next \
-                      runs. Leave every part out to read them.",
+                      (colliders, contacts, velocities, hitboxes, navigation, cells, bounds, axes, \
+                      names, skeletons, cameras, lights, sounds) draw with the world, so \
+                      `capture` shows them; stats and panels are UI, which it doesn't. Kept for \
+                      the game's next runs. Leave every part out to read them.",
         properties: || {
             json!({
                 "on": {

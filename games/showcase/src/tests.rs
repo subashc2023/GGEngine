@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 49, "{scenes:?}");
+    assert_eq!(scenes.len(), 50, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1478,4 +1478,66 @@ fn the_parallax_scenes_layers_scroll_as_its_legend_says() {
     let ran = x(&cx, hero);
     assert!(ran > 22.5 && ran < 23.5, "at the first step: {ran}");
     assert!((x(&cx, camera) - x(&cx, hero)).abs() < 0.5, "followed");
+}
+
+/// The hitboxes scene's rival walks in and swings. A punch by Space lands once, takes 6 from the
+/// rival's health, and holds both fighters in hit-stop.
+#[test]
+fn the_hitboxes_scenes_fighters_trade_blows() {
+    use gg_engine::{Hitboxes, Name};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("hitboxes.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let (player, rival) = (named(cx.world(), "Player"), named(cx.world(), "Rival"));
+    let frame = Duration::from_millis(16);
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+        for tick in ticks.by_ref().take(count) {
+            cx.tick_layer(showcase, tick);
+            showcase.update(cx, frame);
+        }
+    };
+    let health = |cx: &Context, entity| match cx.world().get_field(entity, "Fighter", "health") {
+        Ok(Value::F64(health)) => health,
+        other => panic!("{other:?}"),
+    };
+    let space = |showcase: &mut Showcase, cx: &mut Context, pressed: bool| {
+        let event = Event::Key {
+            key: Key::Space,
+            pressed,
+            repeat: false,
+        };
+        let _ = showcase.event(cx, &event);
+    };
+
+    run(&mut showcase, &mut cx, 100);
+    let x = |cx: &Context, entity| {
+        let at = cx.world().get::<Transform>(entity).expect("placed");
+        at.translation.x
+    };
+    let apart = x(&cx, rival) - x(&cx, player);
+    assert!(apart < 2.0, "the rival walked in: {apart}");
+    space(&mut showcase, &mut cx, true);
+    run(&mut showcase, &mut cx, 1);
+    space(&mut showcase, &mut cx, false);
+    let mut stopped = false;
+    for _ in 0..30 {
+        run(&mut showcase, &mut cx, 1);
+        let stop = |entity| cx.world().get::<Hitboxes>(entity).expect("a fighter").stop;
+        stopped |= stop(player) > 0 && stop(rival) > 0;
+    }
+    assert!(stopped, "both held in hit-stop");
+    assert_eq!(health(&cx, rival), 94.0, "one hit for one punch");
+    let label = |cx: &Context, text: &str| {
+        let mut texts = cx.world().query::<&gg_engine::Text>();
+        texts.any(|label| label.text == text)
+    };
+    assert!(label(&cx, "CPU  94"));
+    run(&mut showcase, &mut cx, 320);
+    assert!(health(&cx, player) < 100.0, "the rival hits back");
 }

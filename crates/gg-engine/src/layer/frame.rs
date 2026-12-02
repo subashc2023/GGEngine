@@ -580,6 +580,20 @@ impl Context {
         self.navmesh = shown;
     }
 
+    /// Whether the world's hitboxes draw: see [`set_hitboxes_shown`](Self::set_hitboxes_shown).
+    /// False at first.
+    pub fn hitboxes_shown(&self) -> bool {
+        self.hitboxes
+    }
+
+    /// Draws the boxes each [`Hitboxes`](crate::Hitboxes) has out each frame from now on, or not.
+    ///
+    /// Hurt boxes draw in blue and attack boxes in red, 2 points wide, where their entities draw,
+    /// as the step of hits places them. A [pick](Self::pick) of an outline finds its entity.
+    pub fn set_hitboxes_shown(&mut self, shown: bool) {
+        self.hitboxes = shown;
+    }
+
     /// Copies where the world's entities are as a tick starts, for the frames after it to draw
     /// them from, if they draw `between` ticks.
     ///
@@ -651,6 +665,7 @@ impl Context {
             world, past, placed, drawn, view, ticks, draws, shaders, fonts, scratch,
         );
         let (colliders, navmesh) = (self.colliders_drawn(), self.navmesh_drawn());
+        let hitboxes = self.hitboxes_drawn();
         #[cfg(feature = "dev")]
         let overlays = !self.dev.viewport.bare && self.dev.overlays.world();
         #[cfg(not(feature = "dev"))]
@@ -664,7 +679,7 @@ impl Context {
         let viewpoint = set.or(seen.map(|(_, seen)| seen));
         let eye = (viewpoint.filter(|v| matches!(v.projection, Projection::Perspective { .. })))
             .map(|v| (v.position - self.origin).as_vec3());
-        if (colliders || navmesh || overlays)
+        if (colliders || navmesh || hitboxes || overlays)
             && let Some(drawn_transforms) =
                 DrawnTransforms::new(world, past, placed, alpha, self.origin)
         {
@@ -684,6 +699,14 @@ impl Context {
                 #[cfg(feature = "dev")]
                 {
                     drew[Overlay::Navigation as usize] = count(_before, over.len());
+                }
+            }
+            if hitboxes {
+                let _before = over.len();
+                crate::hitboxes::draw(world, &drawn_transforms, scale, over, shaders);
+                #[cfg(feature = "dev")]
+                {
+                    drew[Overlay::Hitboxes as usize] = count(_before, over.len());
                 }
             }
             #[cfg(feature = "dev")]
@@ -786,6 +809,17 @@ impl Context {
             return true;
         }
         self.navmesh
+    }
+
+    /// Whether the frame draws the hitboxes.
+    ///
+    /// The layers' setting turns them on. So does the Hitboxes overlay, except in a bare frame.
+    fn hitboxes_drawn(&self) -> bool {
+        #[cfg(feature = "dev")]
+        if !self.dev.viewport.bare && self.dev.overlays.on(Overlay::Hitboxes) {
+            return true;
+        }
+        self.hitboxes
     }
 
     /// Fills in `frame` with this frame's render data, with the game's view at `viewport`.

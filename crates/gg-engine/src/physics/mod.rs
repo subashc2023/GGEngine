@@ -75,8 +75,11 @@ pub enum BodyType {
 /// whole. A world gets a [`Physics2D`] or [`Physics3D`] the first time it steps with a body of
 /// its kind and has no such resource.
 ///
-/// A world that holds bodies, characters or bullets that no layer steps warns `physics.unstepped`,
-/// once.
+/// Last, it resolves [`Hitboxes`](crate::Hitboxes) into hits, where entities and their flipbooks'
+/// cells are as the tick leaves them.
+///
+/// A world that holds bodies, characters, bullets or hitboxes that no layer steps warns
+/// `physics.unstepped`, once.
 pub fn step_physics(world: &mut World) {
     let _zone = gg_core::zone!();
     if world.resource::<Stepped>().is_none() {
@@ -84,6 +87,7 @@ pub fn step_physics(world: &mut World) {
     }
     dim2::step(world);
     dim3::step(world);
+    crate::hitboxes::step(world);
 }
 
 /// Marks a world whose physics a layer has stepped, so the engine warns of bodies where none does
@@ -111,6 +115,8 @@ pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
         Some("RigidBody3D")
     } else if world.query::<&CharacterController3D>().next().is_some() {
         Some("CharacterController3D")
+    } else if world.query::<&crate::Hitboxes>().next().is_some() {
+        Some("Hitboxes")
     } else {
         None
     }

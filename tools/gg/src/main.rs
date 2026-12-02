@@ -633,6 +633,7 @@ with the world, which `capture` shows; a shape round a first-person view's eye i
   colliders   Outlines and joints, green
   contacts    Where colliders and characters touch: a cross, and an arrow along the push
   velocities  Arrows as far as bodies and characters go in a quarter second, arcs as they turn
+  hitboxes    Hurt boxes blue and attack boxes red, as each flipbook's cell has them
   navigation  The navmesh and agents' paths
   cells       The world's cells: blue in, red refused
   bounds      The box round what each root entity draws, violet
