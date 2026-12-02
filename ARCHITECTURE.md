@@ -24,28 +24,39 @@ A change to the design updates this file in the same commit.
   engine supplies what each multiplayer model needs.
 - **Grown with games.** The engine grows through small demos first, each exercising part of it.
   - The v0.1 loop is tested on the first demo, a simple networked game.
-  - A flagship picked from the demos then sets the engine's priorities.
-  - Shipping the flagship proves the engine.
+  - The flagship, a colony and factory simulation in the line of RimWorld and Factorio, sets the
+    engine's priorities. Shipping it proves the engine.
+  - After it, demos walk through 2D games' history, each era's games asking for what they need
+    ([docs/PLAN.md's Roadmap](docs/PLAN.md#roadmap)).
 - Rendering like current AAA engines: bindless resources, a render graph, GPU-driven rendering.
 - Simulation and rendering pipelined across threads.
 - An offline asset pipeline that cooks content for a shipping player.
 - Windows and Linux on x86-64 and ARM64, and macOS on Apple Silicon.
   - Consoles, mobile and the web wait until the desktop engine is solid.
 
-Until a flagship sets the priorities, the engine grows only what changing a running game by asking
-runs through:
+The engine grows what changing a running game by asking runs through:
 
 - the main loop, the ECS, scenes, snapshots, hot reload, the tool API and `gg`;
 - assets, cooking and the player;
 - scripts, input and the editor's panels;
 - the renderer's speed and correctness.
 
+The flagship adds what a colony and factory at scale needs:
+
+- simulation at scale: millions of items and hundreds of thousands of machines at 60 ticks a
+  second, deterministic across threads, with only busy things ticked;
+- worlds made chunk by chunk as they're explored, billions of tiles across, and their saves,
+  snapshots and lockstep joiners at that size;
+- 2D navigation over such grids, for many walkers at once;
+- 2D rendering at that scale: tiles by chunk, sprites culled on the GPU, a map view zoomed out;
+- mods, which such games live on.
+
 The rest is frozen:
 
-- networking past lockstep, and the relay;
-- world streaming, navigation, skeletal animation and joints;
-- mods and torn-off windows;
-- the renderer's effects, as they are, with no new ones.
+- networking past lockstep, except the relay Phase 21 needs;
+- skeletal animation and joints;
+- torn-off windows;
+- the renderer's 3D effects, as they are, with no new ones.
 
 Frozen code keeps its tests and its showcase scene.
 
@@ -210,9 +221,9 @@ Game code is Rust, as fast and unrestricted as the engine's own. Each game is a 
 player, statically linked and optimized for shipping. Game crates deny `unsafe`, so a bug in game
 code panics instead of corrupting memory. Only the engine's demos and test beds are workspace members in
 `games/`, so one change can span engine and demo. The engine's code and tests depend on none of
-them, and CI's layering check confirms it. Every game made for players, Delve and the flagship
-among them, is a workspace and repository of its own, because its builds, lock, CI and releases
-are its own.
+them, and CI's layering check confirms it. Every game made for players, the flagship among
+them, is a workspace and repository of its own, because its builds, lock, CI and releases are its
+own.
 
 - **A game of its own is a workspace of its own.** `gg new <NAME> --engine <ENGINE>` makes it
   outside the engine's workspace.
