@@ -121,6 +121,8 @@ grows gets a showcase scene, to try in the editor as it lands.
 - Thousands of short-lived bullets: done (2026-12-02), `bullets.ron`. Bullets are entities 2D
   physics flies and sweeps without bodies, hits are events, and emitters fire rings, spirals and
   aimed fans.
+- Parallax: done (2026-12-02), `parallax.ron`. `Parallax` layers draw shifted by a share of the
+  game's view and wrap endlessly; only drawing moves them.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
@@ -234,6 +236,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |
 | Depth modes: draws that ignore it, skyboxes that test it, decals, alpha-cut sprites that write it | Each with its first user |
 | Hiding an entity's draws while it stays: games set a sprite's or circle's alpha to 0 | A game hides a model, or many draws at once |
+| Parallax: shifts scaled by a 2D camera's zoom; overlays and the editor's handles where layers draw; particles in flight following their layer; wrapped layers drawn more than once, in place of copies a scene places | A game zooms its 2D camera, or someone edits layers far from their anchor |
 | Lines with joins, circles by screen size; outlines of hidden parts, of hovers, of several entities, by jump flooding | Each with its first user |
 | Games' shaders: the view's size without parameters, GPU-table parameters past 64 bytes, data textures, wave ops, a fog module | A shader needs one |
 | `MeshDraw`'s mesh and shader by name: saved, hashed, set and restored as `Sprite.texture` is | A game builds its draws from data, or rebuilds that add assets lose draws code made (DEFECTS' Snapshots) |

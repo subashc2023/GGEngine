@@ -26,7 +26,7 @@
 //! - Assets are images as textures, and glTF models, whose nodes spawn as entities. Models have
 //!   metallic-roughness materials the world's lights light. Built-in [`Shape`]s are models without
 //!   a file. A [`Tint`] per entity goes over the colors it draws, and an [`Emissive`] adds to its
-//!   models' emission. Fonts are baked into fields that draw text crisp at any size, shaped and
+//!   models' emission. A [`Parallax`] layer scrolls by a share of the view's movement. Fonts are baked into fields that draw text crisp at any size, shaped and
 //!   laid out.
 //! - Audio runs through kira. Sounds that ticks queue and that layers play are panned and faded
 //!   as the view hears them: a 2D view by where they show, a perspective camera by direction
@@ -192,6 +192,7 @@ mod opaque;
 mod owner;
 mod package;
 mod pads;
+mod parallax;
 mod particles;
 // subsecond patches the game's code only through unsafe code, allowed only in this module.
 #[cfg(feature = "dev")]
@@ -337,6 +338,7 @@ pub use name::Name;
 pub use navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D, Navigation, step_navigation};
 pub use net::{SessionPhase, SessionStatus};
 pub use owner::Owner;
+pub use parallax::Parallax;
 pub use particles::{DespawnWhenDone, EmitterShape, ParticleBlend, ParticleEmitter};
 pub use perf::PerfPanel;
 pub use physics::{

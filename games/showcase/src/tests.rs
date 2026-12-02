@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 48, "{scenes:?}");
+    assert_eq!(scenes.len(), 49, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1414,4 +1414,68 @@ fn the_bullets_scenes_boss_and_ship_trade_hits() {
     };
     assert!(label(&cx, &format!("BOSS HITS  {struck}")));
     assert!(label(&cx, "BULLETS  "));
+}
+
+/// The parallax scene's hero runs right by keys to the first step, its camera following. Its
+/// legend gives each layer's scroll as its `Parallax` has it.
+#[test]
+fn the_parallax_scenes_layers_scroll_as_its_legend_says() {
+    use gg_engine::{Name, Parallax, Text};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("parallax.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let legend: Vec<String> = (cx.world().query::<&Text>())
+        .map(|text| text.text.clone())
+        .collect();
+    for (layer, shown) in [
+        ("Sky", "SKY  0"),
+        ("Mountains", "MOUNTAINS  0.1"),
+        ("Clouds", "CLOUDS  0.25"),
+        ("Hills", "HILLS  0.4"),
+        ("Trees", "TREES  0.7"),
+        ("Foreground", "FOREGROUND  1.4"),
+    ] {
+        let parallax = cx.world().get::<Parallax>(named(cx.world(), layer));
+        let scroll = parallax.expect("a layer").scroll.x;
+        assert_eq!(format!("{}  {scroll}", layer.to_uppercase()), shown);
+        assert!(legend.iter().any(|text| text == shown), "{shown}");
+    }
+    let (hero, camera) = (named(cx.world(), "Hero"), named(cx.world(), "Camera"));
+    let x = |cx: &Context, entity| {
+        cx.world()
+            .get::<Transform>(entity)
+            .expect("placed")
+            .translation
+            .x
+    };
+    let frame = Duration::from_millis(16);
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+        for tick in ticks.by_ref().take(count) {
+            cx.tick_layer(showcase, tick);
+            showcase.update(cx, frame);
+        }
+    };
+    let key = |showcase: &mut Showcase, cx: &mut Context, pressed: bool| {
+        let event = Event::Key {
+            key: Key::ArrowRight,
+            pressed,
+            repeat: false,
+        };
+        let _ = showcase.event(cx, &event);
+    };
+    run(&mut showcase, &mut cx, 16);
+    key(&mut showcase, &mut cx, true);
+    run(&mut showcase, &mut cx, 192);
+    key(&mut showcase, &mut cx, false);
+    run(&mut showcase, &mut cx, 64);
+    // Stopped by the first step, its side at 23.5, which a jump clears.
+    let ran = x(&cx, hero);
+    assert!(ran > 22.5 && ran < 23.5, "at the first step: {ran}");
+    assert!((x(&cx, camera) - x(&cx, hero)).abs() < 0.5, "followed");
 }

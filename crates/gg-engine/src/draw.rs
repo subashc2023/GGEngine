@@ -9,6 +9,7 @@ use crate::ecs::ComponentId;
 use crate::font::Fonts;
 use crate::interpolation::{self, Past};
 use crate::jobs;
+use crate::parallax::Shifts;
 use crate::particles::{Clock, Emitters, ParticleEmitter};
 use crate::placed::Placed;
 use crate::tint::Shade;
@@ -43,6 +44,7 @@ pub(crate) struct Scratch {
     blending: Vec<(usize, Vec<u32>)>,
     meshes_seen: Option<(u64, u64)>,
     emitters: Emitters,
+    shifts: Shifts,
 }
 
 /// A run of one table's rows at one z and kind.
@@ -125,6 +127,8 @@ struct Group {
 ///   Roots drawing between ticks blend first, in table order, in runs of rows the job system's
 ///   threads take.
 /// - Matrices are from `origin`, the frame's origin, in `f32`.
+/// - An entity a [`Parallax`](crate::Parallax) shifts draws shifted as seen from `view`, the
+///   game's viewpoint in the world's space. Without one, nothing shifts.
 ///
 /// Every frame it sorts runs of consecutive rows at one z. So it's quick while a table's rows at
 /// one z stay together. Spawning at mixed z's splits runs. Despawning splits runs too, because it
@@ -146,6 +150,7 @@ pub(crate) fn draw_world(
     past: &Past,
     placed: &Placed,
     (alpha, origin): (f32, DVec3),
+    view: Option<DVec3>,
     ticks: u64,
     draws: &mut Draws,
     shaders: &mut Shaders,
@@ -162,6 +167,7 @@ pub(crate) fn draw_world(
     if let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, origin) {
         let columns = Columns::of(world);
         scratch.find(&drawn_transforms, columns);
+        scratch.shifts.find(&drawn_transforms, view);
         scratch.order(world);
         scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
     }
@@ -347,6 +353,7 @@ impl Scratch {
             items,
             groups,
             emitters,
+            shifts,
             ..
         } = self;
         let tables = world.tables();
@@ -365,13 +372,25 @@ impl Scratch {
             let tints = tint.and_then(|id| table.column::<Tint>(id));
             (table, transforms, drawn, tints)
         };
-        let matrix = |transforms: &[Transform], drawn: Drawn<'_>, row: usize| match drawn {
-            Drawn::Transforms => transforms[row].matrix_from(origin),
-            Drawn::Blended(blended) => blended[row],
-            Drawn::Placed(entities) => {
-                let place = placed.drawn(world, entities[row]);
-                from_origin(place.expect("a drawn entity is placed").matrix, origin)
+        // An item's matrix as the tick or `drawn` has it, shifted by parallax if at all.
+        let shifted = |item: &Item, matrix: Mat4| match shifts.any() {
+            false => matrix,
+            true => {
+                let table = &tables[segments[item.segment as usize].table as usize];
+                shifts.on(table.entities()[item.row as usize], matrix)
             }
+        };
+        let matrix = |transforms: &[Transform], drawn: Drawn<'_>, item: &Item| {
+            let row = item.row as usize;
+            let matrix = match drawn {
+                Drawn::Transforms => transforms[row].matrix_from(origin),
+                Drawn::Blended(blended) => blended[row],
+                Drawn::Placed(entities) => {
+                    let place = placed.drawn(world, entities[row]);
+                    from_origin(place.expect("a drawn entity is placed").matrix, origin)
+                }
+            };
+            shifted(item, matrix)
         };
         // A row's tint. A child's is its own times its ancestors', as placed. A root's is its own,
         // read from the table's column, so a table without tints costs a multiply by white.
@@ -399,7 +418,7 @@ impl Scratch {
                         let found = found(&mut tiles_at, item.segment, columns);
                         let (transforms, maps, drawn, tints) = found;
                         let row = item.row as usize;
-                        let at = matrix(transforms, drawn, row);
+                        let at = matrix(transforms, drawn, item);
                         let tint = tinted(tints, drawn, row);
                         let tiles = maps[row].sprites(at, tint, seconds);
                         let id = item.id.get();
@@ -424,7 +443,7 @@ impl Scratch {
                             sprite.rect = flipbooks[row].shown(sprite.rect);
                         }
                         sprite.color *= tinted(tints, drawn, row);
-                        (matrix(transforms, drawn, row), sprite, item.id.get())
+                        (matrix(transforms, drawn, item), sprite, item.id.get())
                     }));
                 }
                 Kind::Circle => {
@@ -440,7 +459,7 @@ impl Scratch {
                         let row = item.row as usize;
                         let mut circle = circles[row];
                         circle.color *= tinted(tints, drawn, row);
-                        (matrix(transforms, drawn, row), circle, item.id.get())
+                        (matrix(transforms, drawn, item), circle, item.id.get())
                     });
                     draws.extend_circles(shaders, circles);
                 }
@@ -455,7 +474,7 @@ impl Scratch {
                         let found = found(&mut texts_at, item.segment, columns);
                         let (transforms, texts, drawn, tints) = found;
                         let row = item.row as usize;
-                        let at = matrix(transforms, drawn, row);
+                        let at = matrix(transforms, drawn, item);
                         let shown = &texts[row];
                         let mut style = shown.style();
                         style.color *= tinted(tints, drawn, row);
@@ -475,7 +494,7 @@ impl Scratch {
                         let found = found(&mut meshes_at, item.segment, columns);
                         let (transforms, meshes, drawn, (tints, emissives)) = found;
                         let row = item.row as usize;
-                        let at = matrix(transforms, drawn, row);
+                        let at = matrix(transforms, drawn, item);
                         // As `tinted`, with the row's emissive.
                         let shade = match drawn {
                             Drawn::Placed(entities) => placed.shade(world, entities[row]),
@@ -503,17 +522,23 @@ impl Scratch {
                         let found = found(&mut emitters_at, item.segment, columns);
                         let (transforms, emitted, drawn) = found;
                         let row = item.row as usize;
-                        let at = matrix(transforms, drawn, row);
+                        let at = matrix(transforms, drawn, item);
                         // Where the latest tick left the emitter. Its bursts are born there.
-                        let ticked = match drawn {
-                            Drawn::Placed(entities) => {
-                                let place = placed.kept(world, entities[row]);
-                                from_origin(place.expect("a drawn entity is placed").matrix, origin)
-                            }
-                            Drawn::Transforms | Drawn::Blended(_) => {
-                                transforms[row].matrix_from(origin)
-                            }
-                        };
+                        let ticked = shifted(
+                            item,
+                            match drawn {
+                                Drawn::Placed(entities) => {
+                                    let place = placed.kept(world, entities[row]);
+                                    from_origin(
+                                        place.expect("a drawn entity is placed").matrix,
+                                        origin,
+                                    )
+                                }
+                                Drawn::Transforms | Drawn::Blended(_) => {
+                                    transforms[row].matrix_from(origin)
+                                }
+                            },
+                        );
                         let particles = emitters.emit(item.id, &emitted[row], at, ticked, clock);
                         draws.push_particles(particles);
                     }
@@ -659,6 +684,11 @@ impl<'a> DrawnTransforms<'a> {
     /// The origin [`matrix`](Self::matrix) is from.
     pub(crate) fn origin(&self) -> DVec3 {
         self.origin
+    }
+
+    /// The world drawn.
+    pub(crate) fn world(&self) -> &'a World {
+        self.world
     }
 
     /// Where row `row` of `table` draws this frame, for a viewpoint to see from.
@@ -836,6 +866,7 @@ mod tests {
             blending,
             meshes_seen: _,
             emitters: _,
+            shifts: _,
         } = scratch;
         [
             (segments.as_ptr().addr(), segments.capacity()),
@@ -950,6 +981,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -997,6 +1029,7 @@ mod tests {
                 &Past::default(),
                 &Placed::of(world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
+                None,
                 0,
                 &mut draws,
                 shaders,
@@ -1127,6 +1160,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             shaders,
@@ -1141,6 +1175,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
+            None,
             0,
             &mut again,
             shaders,
@@ -1203,6 +1238,7 @@ mod tests {
                 &Past::default(),
                 &Placed::of(world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
+                None,
                 0,
                 &mut draws,
                 shaders,
@@ -1215,6 +1251,7 @@ mod tests {
                 &Past::default(),
                 &Placed::of(world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
+                None,
                 0,
                 &mut fresh,
                 &mut Shaders::default(),
@@ -1365,6 +1402,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1412,6 +1450,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             &mut shaders,
@@ -1488,6 +1527,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1546,6 +1586,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1614,6 +1655,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1684,6 +1726,7 @@ mod tests {
             &Past::default(),
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1708,6 +1751,7 @@ mod tests {
             past,
             &Placed::of(world, past, alpha),
             (alpha, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             &mut Shaders::default(),

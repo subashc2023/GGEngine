@@ -609,6 +609,7 @@ mod tests {
             &past,
             &Placed::of(world, &past, 1.0),
             (1.0, DVec3::ZERO),
+            None,
             ticks,
             &mut draws,
             &mut Shaders::default(),

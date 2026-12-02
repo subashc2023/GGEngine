@@ -213,6 +213,7 @@ impl Context {
             world.register::<crate::Streamed>()?;
             world.register::<crate::Tint>()?;
             world.register::<crate::Emissive>()?;
+            world.register::<crate::Parallax>()?;
             world.register::<crate::CameraFollow>()?;
             world.register::<crate::CameraShake>()?;
             world.register::<crate::DespawnWhenDone>()?;

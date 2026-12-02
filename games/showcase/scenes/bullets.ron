@@ -202,6 +202,7 @@
             ),
         ),
         "87917d9124b05553": (
+            Name: ("Backdrop"),
             Sprite: (
                 color: (0.06, 0.07, 0.1, 1.0),
                 texture: None,
@@ -211,7 +212,6 @@
                 ],
                 sampler: LinearClamp,
             ),
-            Name: ("Backdrop"),
             Transform: (
                 translation: (0.0, 0.0, -1.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),

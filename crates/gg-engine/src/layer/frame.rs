@@ -645,8 +645,10 @@ impl Context {
         let (draws, shaders, fonts) = (&mut self.draws, &mut self.shaders, &mut self.fonts);
         let scratch = &mut self.scratch;
         let drawn = (alpha, self.origin);
+        // Parallax scrolls by the game's own view, not a development viewport's.
+        let view = (self.viewpoint.or(self.seen.map(|(_, seen)| seen))).map(|view| view.position);
         draw::draw_world(
-            world, past, placed, drawn, ticks, draws, shaders, fonts, scratch,
+            world, past, placed, drawn, view, ticks, draws, shaders, fonts, scratch,
         );
         let (colliders, navmesh) = (self.colliders_drawn(), self.navmesh_drawn());
         #[cfg(feature = "dev")]

@@ -1,0 +1,3727 @@
+(
+    entities: {
+        "002ab072ae000854": (
+            Text: (
+                text: "160",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (160.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "006343f68faa9dd1": (
+            Name: ("Post 20"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (20.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "0089feef22286d05": (
+            Name: ("Post 390"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (390.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "024775350adb4fe5": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-3.0, 5.28, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.68, 1.344, 1.0),
+            ),
+        ),
+        "02a8a7100f762661": (
+            Text: (
+                text: "130",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (130.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "036b1e37794e5004": (
+            Text: (
+                text: "20",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (20.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "04c6da498443b4f8": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-50.0, 6.85, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.1, 1.68, 1.0),
+            ),
+        ),
+        "067c7b74f7266fe4": (
+            Text: (
+                text: "290",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (290.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "06c97f139e41c077": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-2.5, 0.7, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 3.4, 1.0),
+            ),
+        ),
+        "06f163a502727321": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.14, 0.12, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-36.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (8.0, 8.0, 1.0),
+            ),
+        ),
+        "0703890bf66e729e": (
+            Text: (
+                text: "10",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (10.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "0783603f637e06fd": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (0.2, -3.4, 0.0),
+                rotation: (0.0, 0.0, 0.1247, 0.9922),
+                scale: (0.16, 2.4, 1.0),
+            ),
+        ),
+        "078e2b3dfa0c7851": (
+            Name: ("Post 300"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (300.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "07dcff00fec99900": (
+            Name: ("Legend panel"),
+            Parent: ("a02d9523b044ba47"),
+            Sprite: (
+                color: (0.0, 0.0, 0.02, 0.55),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (8.35, 6.25, -0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.3, 3.5, 1.0),
+            ),
+        ),
+        "08aad6c101125275": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-28.08, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.92, 1.536, 1.0),
+            ),
+        ),
+        "08eb3e87e105259b": (
+            Text: (
+                text: "240",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (240.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "0917456a7990390b": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-20.5, 0.7, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 3.4, 1.0),
+            ),
+        ),
+        "09509372659b3252": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 105"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (105.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+        "0c2fdcc394793309": (
+            Text: (
+                text: "100",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (100.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "0da7e8aeb9ca6c77": (
+            Text: (
+                text: "30",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (30.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "0ee20bf071d91bbc": (
+            Name: ("Post 40"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (40.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "0fc9a9e1861a549c": (
+            Name: ("Post 130"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (130.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "1240a58d036ff92d": (
+            Name: ("Post 200"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (200.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "130b344dd216cace": (
+            Text: (
+                text: "320",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (320.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "14612df7f75611a5": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.14, 0.12, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (24.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (8.0, 8.0, 1.0),
+            ),
+        ),
+        "1502d324fd36d603": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-25.0, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.6, 1.0),
+            ),
+        ),
+        "157296c59405ddc4": (
+            Text: (
+                text: "120",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (120.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "15db9d49b4c8aee1": (
+            Name: ("Post 330"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (330.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "16746ed6e6ae17e8": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Ground"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.22, 0.17, 0.14, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (193.0, -2.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (414.0, 5.0, 1.0),
+            ),
+        ),
+        "17fb3b07fc6308e1": (
+            Name: ("Post 250"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (250.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "1a2f5be8afe979b7": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (10.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (4.5, 3.375, 1.0),
+            ),
+        ),
+        "1aa248528655eef5": (
+            Text: (
+                text: "220",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (220.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "1afd7c7e3cdc3872": (
+            Name: ("Post 70"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (70.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "1b9115d7450f5c3e": (
+            Text: (
+                text: "360",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (360.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "1c6540306999afe8": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-18.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.0, 5.0, 1.0),
+            ),
+        ),
+        "1dd03b5125ab9609": (
+            Name: ("Post 350"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (350.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "1e8e470a817a6c1d": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (11.0, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.6, 1.0),
+            ),
+        ),
+        "1ea61df7c00ea0a6": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (46.2, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.44, 1.0),
+            ),
+        ),
+        "1f147d1d690f3837": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-2.5, 3.0, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "1fdf1ca22fc9401d": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-14.0, 2.5, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "211f5c1109920074": (
+            Name: ("Post 30"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (30.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "21857506f7069e9a": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (18.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (6.0, 6.0, 1.0),
+            ),
+        ),
+        "227b3d103b58d6bc": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-22.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (4.5, 3.375, 1.0),
+            ),
+        ),
+        "2527c94ef2582186": (
+            Name: ("Clouds"),
+            Parallax: (
+                scroll: (0.25, 0.1),
+                repeat: (36.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -7.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "25f8fab8eff80231": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (9.0, 7.62, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.52, 2.016, 1.0),
+            ),
+        ),
+        "26c380b24bded3fa": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "PARALLAX",
+                font: None,
+                size: 0.6,
+                color: (0.92, 0.94, 1.0, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (-10.0, 7.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "28b9dae0326f57d7": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (33.8, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.2, 0.96, 1.0),
+            ),
+        ),
+        "2e4fe7ef3c009e8d": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-25.0, 2.2, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "322818838430c7d9": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Right wall"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.22, 0.17, 0.14, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (400.5, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 20.0, 1.0),
+            ),
+        ),
+        "32b2dd92fa11fe4d": (
+            Text: (
+                text: "310",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (310.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "3324c66536a6919d": (
+            Name: ("Post 150"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (150.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "3329f9a5940843ce": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-7.0, 2.2, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "33f99bb0d851560b": (
+            Text: (
+                text: "210",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (210.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "356cfeb9dc98a91c": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-14.0, 0.45, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.9, 1.0),
+            ),
+        ),
+        "3bd335d8d0a4bb27": (
+            Name: ("Post 360"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (360.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "3cec962f1e1840aa": (
+            Text: (
+                text: "350",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (350.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "3faad7a88d4f77c4": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (20.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (5.0, 3.75, 1.0),
+            ),
+        ),
+        "433fb9784803d13d": (
+            Name: ("Post 160"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (160.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "43a9a7c8529efc1a": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-6.0, 3.4123, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.76, 1.76, 1.0),
+            ),
+        ),
+        "44ce197aee6a96f6": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (12.0, 1.7577, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.1, 1.1, 1.0),
+            ),
+        ),
+        "460ba7954e1e3c60": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 385"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (385.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+        "473471ff492497a2": (
+            Name: ("Post 10"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (10.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "49711cf2df043300": (
+            Text: (
+                text: "260",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (260.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4a4e457e417d5468": (
+            Name: ("Foreground"),
+            Parallax: (
+                scroll: (1.4, 1.0),
+                repeat: (16.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 4.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4c609d42c5b43f58": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (42.0, 1.7577, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.1, 1.1, 1.0),
+            ),
+        ),
+        "4eb7bb2fd501672d": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (16.6, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.05, 0.9988),
+                scale: (0.16, 3.0, 1.0),
+            ),
+        ),
+        "5043dbd87ceebdec": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-27.0, 7.62, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.52, 2.016, 1.0),
+            ),
+        ),
+        "506feb2042190ece": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "TREES  0.7",
+                font: None,
+                size: 0.26,
+                color: (0.45, 0.85, 0.5, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 5.8, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "507d9709bc0a4728": (
+            Text: (
+                text: "150",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (150.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5275f67a882022b9": (
+            Text: (
+                text: "190",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (190.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5335f831293914da": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-6.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (4.5, 3.375, 1.0),
+            ),
+        ),
+        "535505e78fc38769": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (24.0, 3.4123, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.76, 1.76, 1.0),
+            ),
+        ),
+        "564347cc855db316": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 65"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (65.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+        "577380cd0a965d63": (
+            Text: (
+                text: "280",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (280.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "59a6ade6df693197": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-50.9, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.6, 1.28, 1.0),
+            ),
+        ),
+        "59ec860d330d92a7": (
+            Name: ("Post 370"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (370.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "5a34c6a0603e9385": (
+            Name: ("Post 310"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (310.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "5c433e907f1d0d79": (
+            Text: (
+                text: "170",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (170.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5c7c234d3556ed56": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-49.0, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.5, 1.2, 1.0),
+            ),
+        ),
+        "5cb47cf394f3ed5a": (
+            Name: ("Post 380"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (380.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "5d2addd92da29def": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (12.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.0, 5.0, 1.0),
+            ),
+        ),
+        "5d544c760fc35005": (
+            Name: ("Post 140"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (140.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "5f24d09b57d15de8": (
+            Name: ("Post 340"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (340.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "64ea179851112bf3": (
+            Name: ("Post 320"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (320.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "655ddb28e7505cbf": (
+            Text: (
+                text: "380",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (380.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "65bd85ee291fddd8": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-18.0, 1.7577, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.1, 1.1, 1.0),
+            ),
+        ),
+        "662b9ba3952c1b9b": (
+            Name: ("Post 220"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (220.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "665fc45a58778e52": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "MOUNTAINS  0.1",
+                font: None,
+                size: 0.26,
+                color: (0.75, 0.65, 0.95, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 7.15, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "66dabc7709a9e7fb": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-12.0, 2.3092, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.32, 1.32, 1.0),
+            ),
+        ),
+        "6a6597cd0b1de3b4": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (23.0, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.5, 1.2, 1.0),
+            ),
+        ),
+        "6a6776f6fd66d6a2": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.135, 0.115, 0.275, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-23.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (7.0, 7.0, 1.0),
+            ),
+        ),
+        "6abbbfaab3dab06f": (
+            Circle: (
+                color: (0.11, 0.23, 0.21, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (0.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (10.0, 4.5, 1.0),
+            ),
+        ),
+        "6ae7650cf94f7bb6": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-39.72, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.28, 1.024, 1.0),
+            ),
+        ),
+        "6c792b9d53cdb58f": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (32.28, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.28, 1.024, 1.0),
+            ),
+        ),
+        "6d2ef35c92026256": (
+            Name: ("Sky"),
+            Parallax: (
+                scroll: (0.0, 0.0),
+                repeat: (0.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -9.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "6d64da12f429a1e8": (
+            Name: ("Post 210"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (210.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "6e50476658e19f0a": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-20.5, 3.0, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "6e80baf910347969": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-12.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (5.0, 3.75, 1.0),
+            ),
+        ),
+        "6e83d52c6493ef55": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (37.0, 2.8608, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.54, 1.54, 1.0),
+            ),
+        ),
+        "6e916a5198f28d9e": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.135, 0.115, 0.275, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (7.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (7.0, 7.0, 1.0),
+            ),
+        ),
+        "6f382f893f132e2f": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "WORLD  1",
+                font: None,
+                size: 0.26,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 5.35, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7008c4dad338f387": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "SKY  0",
+                font: None,
+                size: 0.26,
+                color: (0.6, 0.65, 1.0, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 7.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "71f2a8dca31383d7": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-39.0, 5.28, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.68, 1.344, 1.0),
+            ),
+        ),
+        "7244affd572c906c": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 305"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (305.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+        "7317b3fbf554f7a7": (
+            Circle: (
+                color: (0.11, 0.23, 0.21, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (-24.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (10.0, 4.5, 1.0),
+            ),
+        ),
+        "7447606459b0e1a2": (
+            Text: (
+                text: "250",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (250.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "75c940a39943b481": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.14, 0.12, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-6.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (8.0, 8.0, 1.0),
+            ),
+        ),
+        "7722b4ca19d38a2e": (
+            Text: (
+                text: "40",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "77d910d15e84fbc1": (
+            Text: (
+                text: "110",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (110.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7a3b240cf20f65ef": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-13.0, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.5, 1.2, 1.0),
+            ),
+        ),
+        "7a905089c3808bca": (
+            Circle: (
+                color: (0.08, 0.2, 0.18, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (-9.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (14.0, 6.3, 1.0),
+            ),
+        ),
+        "7c568954dadc1d77": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (4.0, 2.5, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "7ca470e6e7fa20a6": (
+            Text: (
+                text: "60",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (60.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7d256f5f60fb8226": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "ARROWS · WASD  RUN     SPACE  JUMP",
+                font: None,
+                size: 0.3,
+                color: (0.92, 0.94, 1.0, 0.8),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (-10.0, 6.95, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7d34386afbcc11a4": (
+            Camera: (
+                projection: Orthographic(
+                    height: 12.0,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                primary: true,
+            ),
+            CameraFollow: (
+                target: Some("d959762851417310"),
+                offset: (0.0, 1.5, 10.0),
+                turn_with_target: false,
+                aim: (0.0, 0.0, 0.0),
+                look_at: false,
+                lag: 0.1,
+                pull_in: 0.0,
+            ),
+            Name: ("Camera"),
+            Transform: (
+                translation: (0.0, 2.1, 10.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7d4406422559b9aa": (
+            Name: ("Post 80"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (80.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "7d482140938dfb80": (
+            Name: ("Trees"),
+            Parallax: (
+                scroll: (0.7, 0.8),
+                repeat: (18.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -5.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7e9926a2a83ff596": (
+            Text: (
+                text: "330",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (330.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7e9e255c5bd381e1": (
+            Name: ("Post 60"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (60.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "7ed47f6db5f194d7": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-42.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (6.0, 6.0, 1.0),
+            ),
+        ),
+        "7fbc8757410e92b5": (
+            Name: ("Post 170"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (170.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "7fff17da949c2af0": (
+            Text: (
+                text: "70",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (70.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "80f5358c305f5098": (
+            Name: ("Mountains"),
+            Parallax: (
+                scroll: (0.1, 0.05),
+                repeat: (30.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -8.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "81dbb02408c245b8": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (1.0, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.1741, 0.9847),
+                scale: (0.16, 2.2, 1.0),
+            ),
+        ),
+        "83a0a09243a8aa59": (
+            Name: ("Post 260"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (260.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "855b19675a85300f": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (17.0, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.1741, 0.9847),
+                scale: (0.16, 2.2, 1.0),
+            ),
+        ),
+        "87f1f2b936e6c226": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (15.5, 0.7, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 3.4, 1.0),
+            ),
+        ),
+        "88820858e6a6e984": (
+            Name: ("Post 280"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (280.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "8a0fb240db2087d5": (
+            Name: ("Turf"),
+            Sprite: (
+                color: (0.2, 0.55, 0.25, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (193.0, -0.12, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (414.0, 0.24, 1.0),
+            ),
+        ),
+        "8be652301695a83a": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 345"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (345.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+        "8c0ebb6e54dce222": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.135, 0.115, 0.275, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (37.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (7.0, 7.0, 1.0),
+            ),
+        ),
+        "8c8602cc9fbca55b": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (21.1, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.6, 1.28, 1.0),
+            ),
+        ),
+        "8e5ab1dc23b21b35": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 265"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (265.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+        "8e5c61edecabfcec": (
+            Circle: (
+                color: (0.08, 0.2, 0.18, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (15.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (14.0, 6.3, 1.0),
+            ),
+        ),
+        "8e5eb1947b7254a9": (
+            Text: (
+                text: "180",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (180.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "91123daa3f9a49e8": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (0.6, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.05, 0.9988),
+                scale: (0.16, 3.0, 1.0),
+            ),
+        ),
+        "92bc4eb50f805c9e": (
+            Circle: (
+                color: (0.08, 0.2, 0.18, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (-33.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (14.0, 6.3, 1.0),
+            ),
+        ),
+        "936a7359fcf873d3": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (1.0, 2.0335, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.21, 1.21, 1.0),
+            ),
+        ),
+        "943669c7dcf16b1f": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (10.2, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.44, 1.0),
+            ),
+        ),
+        "94691d7409518909": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-12.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (6.0, 6.0, 1.0),
+            ),
+        ),
+        "960c4b8b22c28c6d": (
+            Name: ("Post 230"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (230.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "96b036c64116e9cb": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (45.0, 7.62, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.52, 2.016, 1.0),
+            ),
+        ),
+        "9855570e502978b3": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (31.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.5, 5.5, 1.0),
+            ),
+        ),
+        "99e8899c791a1d69": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (33.0, 5.28, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.68, 1.344, 1.0),
+            ),
+        ),
+        "9b685fd5b288e7f3": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (12.6, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 2.25, 1.0),
+            ),
+        ),
+        "9c734809bdcd06e0": (
+            Name: ("Post 110"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (110.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "a02d9523b044ba47": (
+            Name: ("Screen"),
+            Parallax: (
+                scroll: (0.0, 0.0),
+                repeat: (0.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 6.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a1658bf5179a03a1": (
+            Circle: (
+                color: (0.09, 0.21, 0.19, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (-16.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (12.0, 5.4, 1.0),
+            ),
+        ),
+        "a459e97bffce9b69": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-14.0, 6.85, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.1, 1.68, 1.0),
+            ),
+        ),
+        "a68a2f13a6946830": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (4.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (5.0, 3.75, 1.0),
+            ),
+        ),
+        "a87697173410c818": (
+            Name: ("Post 120"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (120.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "a981233bce84c6b2": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-7.0, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.6, 1.0),
+            ),
+        ),
+        "b0a512bfffd1c941": (
+            Circle: (
+                color: (1.0, 0.72, 0.38, 1.0),
+                thickness: 1.0,
+                fade: 0.15,
+            ),
+            Name: ("Sun"),
+            Parent: ("6d2ef35c92026256"),
+            Transform: (
+                translation: (3.5, 4.2, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.4, 2.4, 1.0),
+            ),
+        ),
+        "b33798594f6ff231": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (11.0, 2.2, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "b662acc5a505f929": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-15.0, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.1741, 0.9847),
+                scale: (0.16, 2.2, 1.0),
+            ),
+        ),
+        "b6efc00e0e577785": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "FOREGROUND  1.4",
+                font: None,
+                size: 0.26,
+                color: (0.7, 0.7, 0.7, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 4.9, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b84cd3397c8a3d62": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-36.0, 3.4123, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.76, 1.76, 1.0),
+            ),
+        ),
+        "b9c42fc937c7d684": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (42.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.0, 5.0, 1.0),
+            ),
+        ),
+        "bb7821caeb14b5e9": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-3.72, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.28, 1.024, 1.0),
+            ),
+        ),
+        "bb81b6fb54c920d5": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 145"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (145.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+        "c0258e034864e2a9": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (18.0, 2.3092, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.32, 1.32, 1.0),
+            ),
+        ),
+        "c27a9f7341461aa0": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 25"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (25.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+        "c3434beec14ecb72": (
+            Name: ("Glow"),
+            Parent: ("6d2ef35c92026256"),
+            Sprite: (
+                color: (0.95, 0.5, 0.3, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (0.0, -2.5, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (48.0, 3.0, 1.0),
+            ),
+        ),
+        "c6e026d275bec7d2": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (22.0, 0.45, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.9, 1.0),
+            ),
+        ),
+        "c771954a4f842772": (
+            Circle: (
+                color: (0.09, 0.21, 0.19, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (32.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (12.0, 5.4, 1.0),
+            ),
+        ),
+        "c7d580bc601c151e": (
+            Text: (
+                text: "340",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (340.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "c9676d4b23862f5d": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (7.92, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.92, 1.536, 1.0),
+            ),
+        ),
+        "c9686b0740d09866": (
+            Name: ("Hills"),
+            Parallax: (
+                scroll: (0.4, 0.2),
+                repeat: (24.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -6.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "cb6df16d1e2e1854": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-25.8, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.44, 1.0),
+            ),
+        ),
+        "cc78ff71f0d37509": (
+            Text: (
+                text: "80",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (80.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "ce8075de997c13cc": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 225"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (225.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+        "cf084c5d8321e784": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (7.0, 2.8608, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.54, 1.54, 1.0),
+            ),
+        ),
+        "cf27a91c0e367e6b": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "HILLS  0.4",
+                font: None,
+                size: 0.26,
+                color: (0.4, 0.8, 0.6, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 6.25, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "d04a4384dc2260a1": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Left wall"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.22, 0.17, 0.14, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-14.5, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 20.0, 1.0),
+            ),
+        ),
+        "d3c6f9066d8d275a": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (16.2, -3.4, 0.0),
+                rotation: (0.0, 0.0, 0.1247, 0.9922),
+                scale: (0.16, 2.4, 1.0),
+            ),
+        ),
+        "d5cfe6172f9cd0e7": (
+            Text: (
+                text: "390",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (390.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "d5e7089a67a66dc8": (
+            Name: ("Post 180"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (180.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "d6417711ac27ed8a": (
+            Text: (
+                text: "270",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (270.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "d7c9cc74e566fb8f": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-29.0, 2.0335, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.21, 1.21, 1.0),
+            ),
+        ),
+        "d834d78f9c25c0d7": (
+            Name: ("Post 90"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (90.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "d959762851417310": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            CharacterController2D: (
+                velocity: (0.0, 0.0),
+                gravity: 2.0,
+                max_slope: 0.7853982,
+                step_height: 0.3,
+                snap: 0.2,
+                grounded: false,
+                crushed: false,
+                drop_through: false,
+            ),
+            Hop: (
+                cut: 0.5,
+                jump_speed: 11.0,
+                speed: 12.0,
+            ),
+            Name: ("Hero"),
+            Sprite: (
+                color: (1.0, 0.78, 0.2, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (0.0, 1.0, 0.2),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.8, 1.2, 1.0),
+            ),
+        ),
+        "dad01cf3561a5359": (
+            Text: (
+                text: "230",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (230.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "db820d813b4b591e": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-38.2, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.2, 0.96, 1.0),
+            ),
+        ),
+        "dd0ed9a7c6bd8de5": (
+            Name: ("Post 50"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (50.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "ddaff348e1c91487": (
+            Name: ("Dusk"),
+            Parent: ("6d2ef35c92026256"),
+            Sprite: (
+                color: (0.55, 0.22, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (0.0, -0.5, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (48.0, 6.0, 1.0),
+            ),
+        ),
+        "e028ee70e2e9e884": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-3.4, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 2.25, 1.0),
+            ),
+        ),
+        "e39a0102ea972407": (
+            Text: (
+                text: "300",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (300.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "e40e77fe6e0be080": (
+            Name: ("Post 270"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (270.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "e4c012469583b7ab": (
+            Text: (
+                text: "50",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (50.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "e64d9476e44e9b83": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-2.2, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.2, 0.96, 1.0),
+            ),
+        ),
+        "e6d76c3c218c0cb9": (
+            Text: (
+                text: "370",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (370.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "e81137065cc47c37": (
+            Name: ("Sky color"),
+            Parent: ("6d2ef35c92026256"),
+            Sprite: (
+                color: (0.06, 0.09, 0.32, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (0.0, 4.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (48.0, 16.0, 1.0),
+            ),
+        ),
+        "e85727f82084cd24": (
+            Circle: (
+                color: (0.11, 0.23, 0.21, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (24.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (10.0, 4.5, 1.0),
+            ),
+        ),
+        "e8596d31e9496c75": (
+            Name: ("Post 290"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (290.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "e8ebea4962a42034": (
+            Text: (
+                text: "90",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (90.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "ebd9df00c0b1ce13": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (15.5, 3.0, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "ed8c1309046cb7ea": (
+            Name: ("Post 190"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (190.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "ef5c749f91efc918": (
+            Name: ("Post 100"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (100.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "f0716a4313fd5011": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (31.0, 2.0335, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.21, 1.21, 1.0),
+            ),
+        ),
+        "f2c31feb1f9f4994": (
+            Name: ("Post 240"),
+            Sprite: (
+                color: (0.9, 0.85, 0.7, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (240.0, 0.6, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 1.2, 1.0),
+            ),
+        ),
+        "f34d2289e55b3323": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-15.4, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.05, 0.9988),
+                scale: (0.16, 3.0, 1.0),
+            ),
+        ),
+        "f3b49db04b6a16b9": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (22.0, 2.5, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "f6025c5912b21583": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-19.4, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 2.25, 1.0),
+            ),
+        ),
+        "f7365ea830a9ed2d": (
+            Circle: (
+                color: (0.09, 0.21, 0.19, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (8.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (12.0, 5.4, 1.0),
+            ),
+        ),
+        "f7e509b7c5dfac6e": (
+            Text: (
+                text: "140",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (140.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "f80ccb7b909ea089": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "CLOUDS  0.25",
+                font: None,
+                size: 0.26,
+                color: (1.0, 0.82, 0.8, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 6.7, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "fa23396aa910aa5b": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (43.92, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.92, 1.536, 1.0),
+            ),
+        ),
+        "fa71da49373b8ea1": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (1.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.5, 5.5, 1.0),
+            ),
+        ),
+        "fc10bfa5b182aa51": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (22.0, 6.85, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.1, 1.68, 1.0),
+            ),
+        ),
+        "fc53d383d383c274": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-42.0, 2.3092, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.32, 1.32, 1.0),
+            ),
+        ),
+        "fc6fd9161aa46bf8": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-15.8, -3.4, 0.0),
+                rotation: (0.0, 0.0, 0.1247, 0.9922),
+                scale: (0.16, 2.4, 1.0),
+            ),
+        ),
+        "fcd2a0e7e0af0e25": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-23.0, 2.8608, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.54, 1.54, 1.0),
+            ),
+        ),
+        "fe4683cc7bd8a3bf": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (4.0, 0.45, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.9, 1.0),
+            ),
+        ),
+        "fe75ef0920194ed7": (
+            Text: (
+                text: "200",
+                font: None,
+                size: 0.32,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (200.0, 1.5, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "fe81ec655ba27730": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (-29.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.5, 5.5, 1.0),
+            ),
+        ),
+        "fedb8898be164de9": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-14.9, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.6, 1.28, 1.0),
+            ),
+        ),
+        "fef33fce2bcbdb69": (
+            BoxCollider2D: (
+                offset: (0.0, 0.0),
+                size: (1.0, 1.0),
+                density: 1.0,
+                friction: 0.5,
+                restitution: 0.0,
+                sensor: false,
+                membership: 4294967295,
+                filter: 4294967295,
+                one_way: false,
+            ),
+            Name: ("Step 185"),
+            RigidBody2D: (
+                body_type: Static,
+                fixed_rotation: false,
+                continuous_collision: false,
+                velocity: (0.0, 0.0),
+                angular_velocity: 0.0,
+            ),
+            Sprite: (
+                color: (0.42, 0.34, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+            ),
+            Transform: (
+                translation: (185.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

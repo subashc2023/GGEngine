@@ -3862,3 +3862,47 @@ fn a_failed_try_attach_fails_the_run_and_the_layers_above_still_attach() {
         "{codes:?}"
     );
 }
+
+/// A frame draws a [`Parallax`](crate::Parallax) layer shifted as its camera sees it, or as a
+/// viewpoint a layer sets sees it.
+#[test]
+fn a_frame_scrolls_parallax_layers_by_its_view() {
+    let drawn_at = |frame: &Extracted, id: u64, x: f32, y: f32| {
+        let mut expected = Draws::default();
+        expected.draw_scene();
+        let at = Mat4::from_translation(Vec3::new(x, y, 0.0));
+        expected.extend_sprites(std::iter::once((at, Sprite::default(), id)));
+        frame.draws == expected
+    };
+    let mut cx = Context::seeded(1);
+    let layer = crate::Parallax {
+        anchor: Vec2::new(2.0, 0.0),
+        ..crate::Parallax::default()
+    };
+    let at = Transform::from_translation(DVec3::new(2.0, 0.0, 0.0));
+    let entity = cx.world_mut().spawn((at, Sprite::default(), layer));
+    let id = cx.world().id(entity).expect("alive").get();
+    assert!(drawn_at(&handed_off(&mut cx), id, 2.0, 0.0), "no view");
+    let camera = Camera {
+        projection: Projection::Orthographic {
+            height: 1.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        primary: true,
+    };
+    let seen_from = Transform::from_translation(DVec3::new(10.0, 4.0, 0.0));
+    cx.world_mut().spawn((seen_from, camera));
+    assert!(
+        drawn_at(&handed_off(&mut cx), id, 6.0, 2.0),
+        "half the camera's way"
+    );
+    cx.set_viewpoint(Viewpoint {
+        position: DVec3::new(-6.0, 0.0, 1.0),
+        ..Viewpoint::default()
+    });
+    assert!(
+        drawn_at(&handed_off(&mut cx), id, -2.0, 0.0),
+        "the set viewpoint's"
+    );
+}

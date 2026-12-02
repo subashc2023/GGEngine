@@ -1429,6 +1429,13 @@ nothing.
     in front, as 2D cameras see them. Against opaque draws, the order is always right.
   - Of two opaque draws at one depth, the later goes over. The exception is the frame in which the
     earlier one comes into view, because it then draws in the second pass.
+- **Parallax is drawing's alone.** A `Parallax` entity, and what it carries, draws shifted by the
+  game's view: its camera's, or a viewpoint a layer sets.
+  - Transforms, physics, hashes and snapshots never see the shift, so layers cost the simulation
+    nothing and rollback ignores them.
+  - The editor's own view shifts layers as the game's camera sees them, so placing by eye matches
+    play while that camera stays near the layers' anchor.
+  - Overlays draw where an entity is, not where it's shifted to.
 - **IDs every frame.** The view renders its IDs whether or not anything picks.
   - A pipeline is made for its pass's targets. Leaving the IDs out would take a second pipeline per
     shader, or `VK_EXT_dynamic_rendering_unused_attachments`.

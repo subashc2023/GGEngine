@@ -394,6 +394,7 @@ mod tests {
             past,
             &Placed::of(world, past, 0.5),
             (0.5, DVec3::ZERO),
+            None,
             0,
             &mut draws,
             shaders,
