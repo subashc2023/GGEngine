@@ -317,6 +317,7 @@ pub use gg_renderer::{
 };
 #[doc(inline)]
 pub use grant::Grant;
+pub use image::decode_rgba8;
 pub use input::Input;
 #[doc(inline)]
 pub use inspector::Inspector;

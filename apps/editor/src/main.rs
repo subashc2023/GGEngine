@@ -10,6 +10,7 @@ mod game;
 mod handles;
 mod hub;
 mod overlay;
+mod paint;
 mod scenes;
 mod shortcuts;
 mod view;

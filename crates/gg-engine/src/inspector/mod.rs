@@ -510,6 +510,8 @@ impl Layer for Inspector {
         linked.along = remote
             .as_ref()
             .and_then(|remote| remote.along(&linked.picks));
+        linked.component = (remote.as_ref().zip(linked.wanted.as_deref()))
+            .and_then(|(remote, name)| remote.component(self.picked, name));
         self.remote = remote;
     }
 }

@@ -216,7 +216,7 @@ impl Field {
             Tool::Move => Some(Self::Translation(transform.translation)),
             Tool::Rotate => Some(Self::Rotation(transform.rotation)),
             Tool::Scale => Some(Self::Scale(transform.scale)),
-            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel => None,
+            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel | Tool::Paint => None,
         }
     }
 
@@ -520,7 +520,7 @@ impl Handles {
                 }
                 pen.square(center, CENTER, hue(Handle::Center, PLAIN, 1.0));
             }
-            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel => {}
+            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel | Tool::Paint => {}
         }
     }
 
@@ -572,7 +572,7 @@ impl Handles {
             Tool::Move if carried(&picked.parent).is_none() => None,
             Tool::Move | Tool::Rotate => place(sight, space, &picked.parent, &local),
             Tool::Scale => place(sight, Space::Local, &picked.parent, &local),
-            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel => None,
+            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel | Tool::Paint => None,
         }
     }
 
@@ -1081,17 +1081,30 @@ impl Sight {
         Some((ends, [start, end]))
     }
 
+    /// Where the segment from world point `from` to `to` shows, in pixels: its part past the near
+    /// plane, if any.
+    pub fn shows_segment(&self, from: DVec3, to: DVec3) -> Option<[Vec2; 2]> {
+        let near = |point: DVec3| (point - self.eye).as_vec3();
+        self.segment(near(from), near(to)).map(|(ends, _)| ends)
+    }
+
     /// The point pixel `at` shows on the plane through the world's origin square to `normal`, in
     /// `f64`.
     ///
     /// The plane lies like the grid. `None` where the ray runs along the plane, or in perspective
     /// meets it behind the camera.
     pub fn on_plane(&self, at: Vec2, normal: Vec3) -> Option<DVec3> {
+        self.on_plane_through(at, DVec3::ZERO, normal.as_dvec3())
+    }
+
+    /// The point pixel `at` shows on the plane through `point` square to `normal`, in `f64`.
+    ///
+    /// `None` where the ray runs along the plane, or in perspective meets it behind the camera.
+    pub fn on_plane_through(&self, at: Vec2, point: DVec3, normal: DVec3) -> Option<DVec3> {
         let ray = self.ray(at);
         let (origin, direction) = (self.eye + ray.origin.as_dvec3(), ray.direction.as_dvec3());
-        let normal = normal.as_dvec3();
         let across = direction.dot(normal);
-        let along = -origin.dot(normal) / across;
+        let along = (point - origin).dot(normal) / across;
         // A NaN meets nothing, because it fails both tests.
         let meets = across.abs() > f64::from(GRAZE) && (along > 0.0 || !ray.perspective);
         let met = origin + direction * along;
@@ -1387,7 +1400,7 @@ impl Placed {
                     );
                 }
             }
-            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel => {}
+            Tool::Select | Tool::Pan | Tool::Orbit | Tool::Pixel | Tool::Paint => {}
         }
         best.map(|(_, handle)| handle)
     }

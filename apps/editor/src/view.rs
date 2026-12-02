@@ -15,6 +15,7 @@ use gg_engine::{Context, Event, Input, Key, Ui, Viewpoint, Viewport};
 use crate::camera::{Move, OrbitCamera, Screen, Side, Tool};
 use crate::handles::{Aim, Along, Handles, Picked, Reading, Reply, Sight};
 use crate::overlay::{self, Toolbar};
+use crate::paint::{self, Paint, Painted, Target};
 use crate::shortcuts::{Does, SHORTCUTS, Shortcut};
 
 /// The outline round what's picked, in linear RGBA: orange, like other editors outline a selection.
@@ -31,6 +32,7 @@ pub struct ViewTools<T, F> {
     pub camera: OrbitCamera,
     pub toolbar: Toolbar,
     pub handles: Handles,
+    pub paint: Paint,
     /// Says what's picked, and takes the handles' edits.
     pub link: InspectorLink,
     /// The view's viewpoint while the view is the editor's camera. The handles are hit against it.
@@ -69,6 +71,7 @@ impl<T, F> ViewTools<T, F> {
             camera: OrbitCamera::new(),
             toolbar,
             handles: Handles::default(),
+            paint: Paint::default(),
             link,
             shown: None,
             picking: None,
@@ -89,8 +92,10 @@ impl<T, F> ViewTools<T, F> {
     /// Does what `event` does, with `reading`, trying the takers below in this order.
     ///
     /// `picked` is the active pick, and `along` the other picks a drag moves. Returns `Break` for
-    /// what the handles, F or the camera took.
+    /// what the Paint tool, the handles, F or the camera took.
     ///
+    /// 0. The Paint tool, while it's chosen ([`Paint::event`]). Its sets go through the link, and a
+    ///    stroke's edit seals as the stroke ends. A press off the picked map asks for a pick.
     /// 1. The handles ([`Handles::event`](crate::handles::Handles::event)). Their sets go through
     ///    the link. A drag's edit seals when the drag ends, or when the pick, the world or the
     ///    Inspector's steps change. A press off the handles asks for a pick. Ctrl (Cmd on macOS)
@@ -109,6 +114,33 @@ impl<T, F> ViewTools<T, F> {
     ) -> ControlFlow<()> {
         if self.handles.hold(picked.as_ref()) {
             self.link.seal();
+        }
+        if self.paint.hold(picked.as_ref()) {
+            self.link.seal();
+        }
+        if self.toolbar.tool == Tool::Paint {
+            let target = self.target(picked.as_ref());
+            let sight = (self.shown.zip(reading.screen.view))
+                .and_then(|(seen, view)| Sight::new(seen, view, reading.screen.scale));
+            let camera = self.camera.moving().is_some();
+            match (self.paint).event(event, reading, target.as_ref(), sight.as_ref(), camera) {
+                Painted::Pass => {}
+                Painted::Take => {
+                    self.asked = None;
+                    return ControlFlow::Break(());
+                }
+                // The camera still sees the event, such as the cursor's move.
+                Painted::Set(entity, rows) => {
+                    self.asked = None;
+                    let rows = paint::rows_value(rows);
+                    self.link.set(entity, "TileMap", "tiles", rows);
+                }
+                Painted::Seal => self.link.seal(),
+                Painted::Pick(at) => {
+                    self.picking = Some((at, reading.command || reading.shift));
+                    return ControlFlow::Break(());
+                }
+            }
         }
         let aim = Aim {
             tool: self.toolbar.tool,
@@ -162,7 +194,8 @@ impl<T, F> ViewTools<T, F> {
         handled
     }
 
-    /// Has Q, W, E or R pick Select, Move, Rotate or Scale, and X flip Move's and Rotate's space
+    /// Has Q, W, E, R or B pick Select, Move, Rotate, Scale or Paint, and X flip Move's and Rotate's
+    /// space
     /// ([`SHORTCUTS`]).
     ///
     /// Only a press counts, not a repeat. The keys do nothing:
@@ -170,7 +203,7 @@ impl<T, F> ViewTools<T, F> {
     /// - With `command` held (Ctrl, or Cmd on macOS), because that's a shortcut's.
     /// - Through the game's camera, which shows no handles.
     /// - While the editor's camera flies, because its keys steer it.
-    /// - During a drag of the handles.
+    /// - During a drag of the handles, or a stroke of Paint.
     pub fn choose_tool(&mut self, event: &Event<'_>, command: bool) {
         let Event::Key {
             key,
@@ -180,7 +213,10 @@ impl<T, F> ViewTools<T, F> {
         else {
             return;
         };
-        let busy = self.toolbar.world_camera() || self.camera.flies() || self.handles.dragging();
+        let busy = self.toolbar.world_camera()
+            || self.camera.flies()
+            || self.handles.dragging()
+            || self.paint.painting();
         if command || busy {
             return;
         }
@@ -228,23 +264,37 @@ impl<T, F> ViewTools<T, F> {
         self.toolbar.set_world_camera(false);
     }
 
-    /// Ends a drag of the handles and seals its edit.
+    /// Ends a drag of the handles, or a stroke of Paint, and seals its edit.
     ///
     /// A drag ends when the pick changes or dies, the world is another, the Inspector undoes or
     /// redoes, or the view goes to the game's camera.
     pub fn hold(&mut self, picked: Option<&Picked>) {
-        let ended = self.handles.hold(picked);
-        let left = self.toolbar.world_camera() && self.handles.end();
+        let ended = self.handles.hold(picked) | self.paint.hold(picked);
+        let world = self.toolbar.world_camera();
+        let left = world && (self.handles.end() | self.paint.end());
         if ended || left {
             self.link.seal();
         }
+    }
+
+    /// The tile map `picked` has, as the link last read it, while the Paint tool is chosen.
+    ///
+    /// The link reads the map only while something asks for it, so the Paint tool's first frames
+    /// find none.
+    pub fn target(&self, picked: Option<&Picked>) -> Option<Target> {
+        if self.toolbar.tool != Tool::Paint {
+            return None;
+        }
+        let value = self.link.component("TileMap")?;
+        Target::read(picked?, &value)
     }
 
     /// Paints the handles over `picked` on the view's own layer, as `sight` sees them, while the
     /// view is the editor's camera.
     ///
     /// It lights the handle a press would grab, except while the camera drags or eases, or with
-    /// `alt`, which orbits. Over the handles, at the view's bottom left, it paints `name`, what's
+    /// `alt`, which orbits. With Paint chosen, it paints the picked tile map's grid instead, and
+    /// the tile under the cursor. Over them, at the view's bottom left, it paints `name`, what's
     /// under the cursor, while the cursor is over the view.
     pub fn paint(
         &self,
@@ -266,8 +316,15 @@ impl<T, F> ViewTools<T, F> {
             let hover = hover.filter(|_| camera.moving().is_none() && !camera.eases() && !alt);
             let hover = hover.map(|at| Vec2::new(at.x, at.y) * ppp);
             let shown = (self.toolbar.tool, self.toolbar.space);
-            self.handles
-                .paint(&painter, ppp, &sight, shown, picked, hover);
+            match self.target(picked) {
+                Some(target) => {
+                    let hovered = view.hovered() && camera.moving().is_none();
+                    (self.paint).paint_grid(&painter, ppp, &sight, &target, hovered);
+                }
+                None => self
+                    .handles
+                    .paint(&painter, ppp, &sight, shown, picked, hover),
+            }
         }
         if let Some(name) = name.filter(|_| view.hovered()) {
             overlay::name_hovered(ui.egui(), &view, name);
@@ -276,10 +333,19 @@ impl<T, F> ViewTools<T, F> {
 
     /// Shows the toolbar, and the gizmo while the view is the editor's camera.
     ///
-    /// The gizmo names the side the camera looks squarely from ([`grid::square`]). `view` is the
+    /// The gizmo names the side the camera looks squarely from ([`grid::square`]). With Paint
+    /// chosen, the palette shows at the view's bottom right, for `picked`'s tile map. `view` is the
     /// view's place in the main window. Then the cursor over the view shows what the left button
     /// does. During a drag, the cursor shows what the drag does, wherever the cursor is.
-    pub fn overlay(&mut self, ui: &mut Ui<'_>, view: Option<Viewport>) {
+    pub fn overlay(&mut self, ui: &mut Ui<'_>, view: Option<Viewport>, picked: Option<&Picked>) {
+        if self.toolbar.tool == Tool::Paint && !self.toolbar.world_camera() {
+            let target = self.target(picked);
+            let paint = &mut self.paint;
+            let at = egui::Vec2::new(-8.0, -8.0);
+            ui.over_view("palette", Align2::RIGHT_BOTTOM, at, |ui| {
+                overlay::panel(ui.visuals()).show(ui, |ui| paint.palette(ui, target.as_ref()));
+            });
+        }
         let Self {
             camera, toolbar, ..
         } = self;
@@ -306,7 +372,7 @@ impl<T, F> ViewTools<T, F> {
             Some(Move::Dolly) => Some(CursorIcon::ZoomIn),
             None if hovered => match toolbar.tool {
                 Tool::Select | Tool::Move | Tool::Rotate | Tool::Scale => None,
-                Tool::Pixel => Some(CursorIcon::Crosshair),
+                Tool::Pixel | Tool::Paint => Some(CursorIcon::Crosshair),
                 Tool::Pan => Some(CursorIcon::Move),
                 Tool::Orbit => Some(CursorIcon::Grab),
             },
@@ -733,7 +799,7 @@ mod tests {
     /// They don't when they repeat, with Ctrl held, through the game's camera, while the editor's
     /// camera flies, or during a drag of the handles.
     #[test]
-    fn q_w_e_and_r_pick_the_tools() {
+    fn q_w_e_r_and_b_pick_the_tools() {
         let mut tools = fresh();
         let key = |key, repeat| Event::Key {
             key,
@@ -744,6 +810,7 @@ mod tests {
             (Key::KeyW, Tool::Move),
             (Key::KeyE, Tool::Rotate),
             (Key::KeyR, Tool::Scale),
+            (Key::KeyB, Tool::Paint),
             (Key::KeyQ, Tool::Select),
         ] {
             tools.choose_tool(&key(pressed, false), false);
@@ -973,5 +1040,166 @@ mod tests {
         assert_eq!(hover.under(), None, "asked before it came back over");
         hover.see(true, &[(9, Some(b))]);
         assert_eq!(hover.under(), Some(b));
+    }
+
+    /// A room of three rows at the origin: walls round a floor of three tiles.
+    fn room() -> gg_engine::TileMap {
+        gg_engine::TileMap {
+            tiles: ["#####", "#...#", "#####"].map(str::to_owned).to_vec(),
+            legend: vec![
+                gg_engine::Tile::new('#', 0).solid(),
+                gg_engine::Tile::new('.', 1),
+            ],
+            ..gg_engine::TileMap::default()
+        }
+    }
+
+    /// Tools with Paint chosen, through the editor's camera as it starts, and `room` read as the
+    /// picked entity's map.
+    fn painting() -> Tools {
+        use gg_engine::reflect::Reflect;
+
+        let mut tools = fresh();
+        tools.toolbar.tool = Tool::Paint;
+        tools.shown = Some(tools.camera.viewpoint());
+        let entity = at_the_origin().expect("picked").entity;
+        tools
+            .link
+            .read_component(entity, "TileMap", room().to_value());
+        tools
+    }
+
+    /// The pixel of the middle of tile `column` of `row` of a map at the origin, as the editor's
+    /// camera starts: the origin at (500, 350), 60 pixels a unit.
+    fn tile(column: u32, row: u32) -> [f64; 2] {
+        let middle = gg_engine::TileMap::middle(column, row).as_dvec2();
+        [500.0 + 60.0 * middle.x, 350.0 - 60.0 * middle.y]
+    }
+
+    /// The rows a set of the map's tiles gives.
+    fn rows<'v>(value: &'v Value) -> Vec<&'v str> {
+        let Value::List(rows) = value else {
+            panic!("a list: {value:?}");
+        };
+        let row = |row: &'v Value| match row {
+            Value::String(row) => row.as_str(),
+            other => panic!("a string: {other:?}"),
+        };
+        rows.iter().map(row).collect()
+    }
+
+    /// A stroke draws each tile it crosses, the tiles between quick moves too, as one edit: the
+    /// map's rows as the stroke left them, then a seal. The camera sees the moves.
+    #[test]
+    fn a_stroke_draws_the_tiles_it_crosses_as_one_edit() {
+        let mut tools = painting();
+        let picked = at_the_origin();
+        tools.paint.symbol = Some('#');
+        let pressed = press_at(&mut tools, picked, tile(1, 1), MouseButton::Left, true);
+        assert!(tools.paint.painting());
+        assert_eq!(
+            pressed,
+            ControlFlow::Continue(()),
+            "the camera takes no left press"
+        );
+        let [x, y] = tile(3, 1);
+        let moved = tools.take(&Event::CursorMoved { x, y }, &reading([x, y]), picked, &[]);
+        assert_eq!(moved, ControlFlow::Continue(()));
+        let _ = press_at(&mut tools, picked, tile(3, 1), MouseButton::Left, false);
+        assert!(!tools.paint.painting());
+        let pending = tools.link.pending();
+        let [Some((id, component, path, value)), None] = &pending[..] else {
+            panic!("a set and a seal: {pending:?}");
+        };
+        let entity = picked.expect("picked").entity;
+        assert_eq!(
+            (*id, component.as_str(), path.as_str()),
+            (entity, "TileMap", "tiles")
+        );
+        assert_eq!(rows(value), ["#####", "#####", "#####"]);
+        assert_eq!(tools.picking, None, "it picked nothing");
+    }
+
+    /// Fill takes the floor joined to the tile pressed, Erase clears, and a press with the command
+    /// key takes the tile pressed as the brush's, setting nothing.
+    #[test]
+    fn fill_erase_and_taking_a_tile() {
+        let picked = at_the_origin();
+        let mut tools = painting();
+        tools.paint.brush = paint::Brush::Fill;
+        tools.paint.symbol = Some('#');
+        let _ = press_at(&mut tools, picked, tile(2, 1), MouseButton::Left, true);
+        let _ = press_at(&mut tools, picked, tile(2, 1), MouseButton::Left, false);
+        let pending = tools.link.pending();
+        let [Some((_, _, _, value)), None] = &pending[..] else {
+            panic!("a set and a seal: {pending:?}");
+        };
+        assert_eq!(rows(value), ["#####", "#####", "#####"]);
+        let mut tools = painting();
+        tools.paint.brush = paint::Brush::Erase;
+        let _ = press_at(&mut tools, picked, tile(0, 1), MouseButton::Left, true);
+        let _ = press_at(&mut tools, picked, tile(0, 1), MouseButton::Left, false);
+        let pending = tools.link.pending();
+        let [Some((_, _, _, value)), None] = &pending[..] else {
+            panic!("a set and a seal: {pending:?}");
+        };
+        assert_eq!(rows(value), ["#####", " ...#", "#####"]);
+        let mut tools = painting();
+        let mut held = reading(tile(2, 1));
+        held.command = true;
+        let at = tile(2, 1);
+        let _ = tools.take(
+            &Event::CursorMoved { x: at[0], y: at[1] },
+            &held,
+            picked,
+            &[],
+        );
+        let press = Event::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        };
+        assert_eq!(
+            tools.take(&press, &held, picked, &[]),
+            ControlFlow::Break(())
+        );
+        assert_eq!(tools.paint.symbol, Some('.'));
+        assert!(tools.link.pending().is_empty(), "nothing set");
+    }
+
+    /// A press off the map's grid, above or left of its origin, or with no map read, asks for a
+    /// pick, as Select would.
+    #[test]
+    fn a_press_off_the_map_picks() {
+        let picked = at_the_origin();
+        let mut tools = painting();
+        let off = [440.0, 320.0];
+        let pressed = press_at(&mut tools, picked, off, MouseButton::Left, true);
+        assert_eq!(pressed, ControlFlow::Break(()));
+        assert_eq!(tools.picking, Some((off, false)));
+        let mut tools = fresh();
+        tools.toolbar.tool = Tool::Paint;
+        tools.shown = Some(tools.camera.viewpoint());
+        let _ = press_at(&mut tools, picked, tile(1, 1), MouseButton::Left, true);
+        assert_eq!(tools.picking, Some((tile(1, 1), false)), "no map read");
+        assert!(tools.link.pending().is_empty());
+    }
+
+    /// An undo during a stroke ends it and seals what it set, so the stroke's later moves set
+    /// nothing.
+    #[test]
+    fn an_undo_ends_a_stroke() {
+        let mut tools = painting();
+        let mut picked = at_the_origin();
+        tools.paint.symbol = Some('#');
+        let _ = press_at(&mut tools, picked, tile(1, 1), MouseButton::Left, true);
+        if let Some(picked) = &mut picked {
+            picked.stepped += 1;
+        }
+        tools.hold(picked.as_ref());
+        assert!(!tools.paint.painting());
+        let [x, y] = tile(3, 1);
+        let _ = tools.take(&Event::CursorMoved { x, y }, &reading([x, y]), picked, &[]);
+        let pending = tools.link.pending();
+        assert!(matches!(&pending[..], [Some(_), None]), "{pending:?}");
     }
 }

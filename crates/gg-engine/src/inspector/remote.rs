@@ -777,6 +777,36 @@ mod imp {
             self.place(entity)
         }
 
+        /// `picked`'s component `name`, by the last read of it, with the waiting sets of its own
+        /// fields applied in order ([`InspectorLink::component`]).
+        ///
+        /// [`InspectorLink::component`]: crate::inspector::InspectorLink::component
+        pub(in super::super) fn component(
+            &self,
+            picked: Option<EntityId>,
+            name: &str,
+        ) -> Option<(EntityId, Value)> {
+            let (id, Some(entity)) = self.picked.as_ref()? else {
+                return None;
+            };
+            if picked != Some(*id) {
+                return None;
+            }
+            let at = entity.components.iter().position(|named| named == name)?;
+            let mut value = entity.values.get(at)?.as_ref().ok()?.clone();
+            let sets = self.waiting.iter().map(|set| (set.id, &set.edit));
+            let sets = sets.filter(|(set, edit)| set == id && edit.component == name);
+            for (_, edit) in sets {
+                if let Value::Struct(fields) = &mut value
+                    && let Some((_, field)) =
+                        fields.iter_mut().find(|(field, _)| *field == edit.path)
+                {
+                    *field = edit.value.clone();
+                }
+            }
+            Some((*id, value))
+        }
+
         /// Where `entity` is, by a read of it, if that gave its transform and space.
         fn place(&self, entity: &Known) -> Option<Placed> {
             let at = entity
@@ -1728,6 +1758,62 @@ mod imp {
             remote.update(&mut inspector);
             inspector.follow(&remote);
             assert_eq!(inspector.picked, None, "found gone");
+        }
+
+        /// The link reads the pick's component as the last read gave it, with the waiting sets of
+        /// its own fields, and not those of a part of a field. Another pick reads none.
+        #[test]
+        fn a_picks_component_shows_its_waiting_sets_of_whole_fields() {
+            let mut remote = Remote::new("editor");
+            remote.types = crate::Context::seeded(0).world().types().clone();
+            let (a, b) = (id(1), id(2));
+            let transform = r#"{"translation":[1,2,3],"rotation":[0,0,0,1],"scale":[1,1,1]}"#;
+            let entity = r#""name":null,"parent":null,"children":[]"#;
+            let answer = format!(r#"{{{entity},"components":{{"Transform":{transform}}}}}"#);
+            remote.entity(a, Ok(answer), Some(a));
+            let set = |number, path: &str, value| Waiting {
+                number,
+                id: a,
+                edit: Edit {
+                    component: "Transform".to_owned(),
+                    path: path.to_owned(),
+                    value,
+                },
+                applied: false,
+            };
+            remote
+                .waiting
+                .push(set(1, "translation", Value::DVec3(DVec3::splat(7.0))));
+            remote.waiting.push(set(2, "scale.x", Value::F32(2.0)));
+            let (read, value) = remote.component(Some(a), "Transform").expect("read");
+            assert_eq!(read, a);
+            let transform = Transform::from_value(&value).expect("a transform");
+            assert_eq!(transform.translation, DVec3::splat(7.0), "as it will be");
+            assert_eq!(
+                transform.scale,
+                Vec3::ONE,
+                "a part of a field shows once read"
+            );
+            assert_eq!(
+                remote.component(Some(a), "Name"),
+                None,
+                "a component it lacks"
+            );
+            assert_eq!(remote.component(Some(b), "Transform"), None, "another pick");
+            // A tile map reads back whole, as the editor's Paint tool reads one.
+            let cx = crate::Context::seeded(0);
+            let map = crate::TileMap {
+                tiles: vec!["#.#".to_owned()],
+                legend: vec![crate::Tile::new('#', 3).solid(), crate::Tile::new('.', 1)],
+                columns: 4,
+                ..crate::TileMap::default()
+            };
+            let mut written = String::new();
+            json::write(&mut written, &map.to_value(), cx.world());
+            let answer = format!(r#"{{{entity},"components":{{"TileMap":{written}}}}}"#);
+            remote.entity(a, Ok(answer), Some(a));
+            let (_, value) = remote.component(Some(a), "TileMap").expect("read");
+            assert_eq!(crate::TileMap::from_value(&value).expect("a map"), map);
         }
 
         /// A read places the picked entity by its transform and space (floats read like values).

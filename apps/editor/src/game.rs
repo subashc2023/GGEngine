@@ -27,6 +27,8 @@
 //!   follows them; and what the game and the build print.
 //! - Assets shows the asset root's files, and the ID files that `assets` lists with a problem.
 //!   [Scenes](crate::scenes). [Debugger](crate::debugger) shows the scripts.
+//! - The view's Paint tool draws the picked tile map's tiles through the Inspector's link, from a
+//!   palette of its sheet's cells over the view ([`paint`](crate::paint)).
 //! - The title bar shows how the run goes. While a game serves, it also shows whether the game is
 //!   stopped, playing or simulating, and paused. It learns that from the game's answers and from
 //!   each frame of the view, which catches other clients' changes. A `status` every quarter second
@@ -786,7 +788,10 @@ impl Layer for Game {
                 overlay::outline_view(ui.egui(), &view);
             }
         }
-        self.view.overlay(ui, self.screen(cx.view()));
+        // The palette loads the picked map's sheet from the project's files.
+        self.view.paint.sheets.root.clone_from(&self.dir);
+        self.view
+            .overlay(ui, self.screen(cx.view()), picked.as_ref());
         self.view.toolbar.save(cx);
         // Tell the game how Play, Simulate, Stop and the toolbar's switch went.
         self.tell(cx.input().cursor(), cx.view());

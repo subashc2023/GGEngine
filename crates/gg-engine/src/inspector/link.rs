@@ -80,6 +80,10 @@ pub(super) struct Linked {
     pub(super) create_at: Option<DVec3>,
     /// How edits go while a copy plays, as a layer last said ([`InspectorLink::playing`]).
     pub(super) play: Play,
+    /// The component a layer last asked for ([`InspectorLink::component`]), and the active pick's
+    /// value of it as of a remote Inspector's last pass.
+    pub(super) wanted: Option<String>,
+    pub(super) component: Option<(EntityId, Value)>,
 }
 
 /// How the Inspector's edits go while a copy of the world plays in its place
@@ -365,6 +369,36 @@ impl InspectorLink {
     pub fn along(&self) -> Option<Vec<Placed>> {
         self.placed()?;
         self.0.borrow().along.clone()
+    }
+
+    /// The active pick's component `name`, for a remote Inspector, by the game's last read of it as
+    /// of the last pass.
+    ///
+    /// It shows the sets of the component's own fields that the read doesn't show yet, as made
+    /// through the link or the panels. A set of a part of a field, such as `tiles.3`, shows only
+    /// once a read after it comes.
+    ///
+    /// The call asks the passes to come for `name`. So it gives `None` until the pass after the
+    /// first call for `name`. It gives `None` also while the pick lacks the component, and for the
+    /// local Inspector.
+    pub fn component(&self, name: &str) -> Option<Value> {
+        let linked = &mut *self.0.borrow_mut();
+        if linked.wanted.as_deref() != Some(name) {
+            linked.wanted = Some(name.to_owned());
+            linked.component = None;
+        }
+        let (id, value) = linked.component.as_ref()?;
+        (linked.picked == Some(*id)).then(|| value.clone())
+    }
+
+    /// Has [`component`](Self::component) give `value` while `id` is the active pick, until the
+    /// next pass. For tests.
+    #[doc(hidden)]
+    pub fn read_component(&self, id: EntityId, name: &str, value: Value) {
+        let linked = &mut *self.0.borrow_mut();
+        linked.picked = Some(id);
+        linked.wanted = Some(name.to_owned());
+        linked.component = Some((id, value));
     }
 
     /// Takes the entity the Entities panel asked to frame in the view since the last call.

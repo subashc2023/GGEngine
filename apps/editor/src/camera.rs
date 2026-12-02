@@ -64,7 +64,8 @@ const GRAZING: f32 = 0.002;
 
 /// What the left button does over the view.
 ///
-/// The toolbar picks it. [`SHORTCUTS`](crate::shortcuts::SHORTCUTS) holds keys for the first four.
+/// The toolbar picks it. [`SHORTCUTS`](crate::shortcuts::SHORTCUTS) holds keys for the first four
+/// and Paint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
     /// Picks what's under the cursor.
@@ -84,6 +85,9 @@ pub enum Tool {
     Orbit,
     /// Reads what shading took and made at the pixel pressed, like `gg pixel`.
     Pixel,
+    /// Draws, fills and erases the picked tile map's tiles ([`paint`](crate::paint)). Off the map,
+    /// it picks.
+    Paint,
 }
 
 /// Which axes Move's and Rotate's handles go along.
@@ -472,7 +476,12 @@ impl OrbitCamera {
                     (MouseButton::Right, false) => Move::Pan,
                     (MouseButton::Left, true) => Move::Orbit,
                     (MouseButton::Left, false) => match tool {
-                        Tool::Select | Tool::Move | Tool::Rotate | Tool::Scale | Tool::Pixel => {
+                        Tool::Select
+                        | Tool::Move
+                        | Tool::Rotate
+                        | Tool::Scale
+                        | Tool::Pixel
+                        | Tool::Paint => {
                             return ControlFlow::Continue(());
                         }
                         Tool::Pan => Move::Pan,

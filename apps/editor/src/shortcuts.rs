@@ -41,7 +41,7 @@ pub struct Shortcut {
 /// Save As's shortcut comes before Save's, because a File menu shortcut matches with Shift held
 /// too. The view's shortcuts take no command key, which leaves those keys to the menu. Stop's
 /// Shift+F5 is Unreal's, and few games bind it.
-pub const SHORTCUTS: [Shortcut; 12] = [
+pub const SHORTCUTS: [Shortcut; 13] = [
     file(Key::KeyS, true, Item::SaveAs),
     file(Key::KeyS, false, Item::Save),
     file(Key::KeyN, false, Item::New),
@@ -50,6 +50,7 @@ pub const SHORTCUTS: [Shortcut; 12] = [
     view(Key::KeyW, Does::Tool(Tool::Move)),
     view(Key::KeyE, Does::Tool(Tool::Rotate)),
     view(Key::KeyR, Does::Tool(Tool::Scale)),
+    view(Key::KeyB, Does::Tool(Tool::Paint)),
     view(Key::KeyX, Does::FlipSpace),
     view(Key::KeyF, Does::Frame),
     Shortcut {

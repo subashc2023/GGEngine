@@ -406,6 +406,15 @@ impl Toolbar {
                             .to_owned(),
                     ),
                     (
+                        Tool::Paint,
+                        Icon::Paint,
+                        format!(
+                            "Paint (B): the left button draws, fills or erases the picked tile \
+                             map's tiles, as the palette chooses; {snaps}-click takes the tile \
+                             clicked. Off the map, it picks"
+                        ),
+                    ),
+                    (
                         Tool::Pixel,
                         Icon::Pixel,
                         "Pixel: the left button reads what shading took and made at the pixel \
@@ -755,7 +764,7 @@ pub fn show_run(
 }
 
 /// A frame for what floats over the view, like a window's.
-fn panel(visuals: &Visuals) -> Frame {
+pub fn panel(visuals: &Visuals) -> Frame {
     Frame::NONE
         .fill(visuals.window_fill)
         .stroke(visuals.window_stroke)
@@ -789,6 +798,8 @@ enum Icon {
     Orbit,
     /// A crosshair: a ring with a line in from each side, and a dot at its middle.
     Pixel,
+    /// A brush: its handle at a slant, and its tip.
+    Paint,
     /// Lines across and down.
     Grid,
     /// A film camera: its body, and its lens.
@@ -889,6 +900,17 @@ impl Icon {
                     painter.line_segment([from, to], line);
                 }
                 painter.circle_filled(at(8.0, 8.0), 1.0 * scale, color);
+            }
+            Self::Paint => {
+                painter.line_segment([at(14.5, 1.5), at(7.5, 8.5)], Stroke::new(2.0, color));
+                let tip = [
+                    at(8.5, 9.5),
+                    at(6.5, 7.5),
+                    at(3.0, 10.0),
+                    at(1.5, 14.5),
+                    at(6.0, 13.0),
+                ];
+                painter.add(Shape::convex_polygon(tip.to_vec(), color, Stroke::NONE));
             }
             Self::Grid => {
                 let thin = Stroke::new(1.0, color);

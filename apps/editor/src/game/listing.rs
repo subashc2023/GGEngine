@@ -80,8 +80,8 @@ impl Game {
 
     /// Takes `answer`, the game's answer to an `assets`, a page of the listing.
     ///
-    /// Once the listing has the page's count, the Inspector's link names the listed assets' paths
-    /// by ID, and the Assets panel takes the problems.
+    /// Once the listing has the page's count, the Inspector's link and the Paint tool's palette name
+    /// the listed assets' paths by ID, and the Assets panel takes the problems.
     pub(super) fn take_assets(&mut self, answer: Value) {
         let listing = &mut self.listing;
         listing.asking = false;
@@ -104,6 +104,7 @@ impl Game {
         let paths: HashMap<String, String> = (listed.iter())
             .filter_map(|asset| Some((asset.id.clone()?, asset.path.clone())))
             .collect();
+        self.view.paint.sheets.assets.clone_from(&paths);
         self.view.link.name_assets(paths);
         if let Some(assets) = &mut self.assets {
             assets.take_listed(&listed);

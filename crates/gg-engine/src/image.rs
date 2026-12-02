@@ -310,6 +310,19 @@ pub(crate) fn decode_texture(name: &str, path: &Path, image: Image) -> Result<Im
     })
 }
 
+/// Decodes a PNG's or a JPEG's bytes to RGBA8 as a run decodes a texture's file: its size, and
+/// its rows top first, sRGB-encoded, alpha not multiplied in.
+///
+/// It's for a tool that shows a texture itself, such as the editor's palette of a tile map's
+/// cells. The error says what's wrong with the file.
+pub fn decode_rgba8(bytes: Vec<u8>) -> Result<([u32; 2], Vec<u8>), String> {
+    let image = read(bytes)?.decoded()?;
+    match image.format {
+        Format::Rgba8 => Ok((image.size, image.pixels)),
+        other => Err(format!("it decodes to {other:?}, not RGBA8")),
+    }
+}
+
 /// Reads and decodes a texture as the cooker writes it, into a game's package or a model it cooked.
 ///
 /// The texture is KTX2 of what [`Compressed`] says. It is a 2D image of one level or of the full
@@ -900,6 +913,21 @@ pub(crate) mod tests {
             .iter()
             .for_each(|stored| file.extend_from_slice(stored));
         file
+    }
+
+    /// A tool's decode gives a PNG's RGBA8, its gray made colors, and refuses what isn't an image.
+    #[test]
+    fn a_tools_decode_gives_rgba8() {
+        let gray = png(
+            png::ColorType::Grayscale,
+            png::BitDepth::Eight,
+            2,
+            &[0, 255],
+            None,
+        );
+        let decoded = decode_rgba8(gray).expect("decoded");
+        assert_eq!(decoded, ([2, 1], vec![0, 0, 0, 255, 255, 255, 255, 255]));
+        assert!(decode_rgba8(b"not an image".to_vec()).is_err());
     }
 
     /// A cooked texture reads as its levels' blocks.
