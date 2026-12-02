@@ -13,7 +13,9 @@ use crate::particles::{Clock, Emitters, ParticleEmitter};
 use crate::placed::Placed;
 use crate::tint::Shade;
 use crate::transform::from_origin;
-use crate::{Emissive, Entity, EntityId, Parent, Text, Tick, TileMap, Tint, Transform, World};
+use crate::{
+    Emissive, Entity, EntityId, Flipbook, Parent, Text, Tick, TileMap, Tint, Transform, World,
+};
 
 /// What drawing sorts and computes, kept between frames.
 ///
@@ -329,6 +331,7 @@ impl Scratch {
         let Columns {
             tile_map,
             sprite,
+            flipbook,
             circle,
             text,
             mesh,
@@ -408,13 +411,18 @@ impl Scratch {
                     let columns = |index: u32| {
                         let (table, transforms, drawn, tints) = placing(index);
                         let sprites = table.column::<Sprite>(sprite).expect("it has sprites");
-                        (transforms, sprites, drawn, tints)
+                        let flipbooks = flipbook.and_then(|id| table.column::<Flipbook>(id));
+                        (transforms, (sprites, flipbooks), drawn, tints)
                     };
                     draws.extend_sprites(items.iter().map(|item| {
                         let found = found(&mut sprites_at, item.segment, columns);
-                        let (transforms, sprites, drawn, tints) = found;
+                        let (transforms, (sprites, flipbooks), drawn, tints) = found;
                         let row = item.row as usize;
                         let mut sprite = sprites[row];
+                        // The flipbook's cell, which a tick would set. A stopped game has had none.
+                        if let Some(flipbooks) = flipbooks {
+                            sprite.rect = flipbooks[row].shown(sprite.rect);
+                        }
                         sprite.color *= tinted(tints, drawn, row);
                         (matrix(transforms, drawn, row), sprite, item.id.get())
                     }));
@@ -520,6 +528,7 @@ impl Scratch {
 struct Columns {
     tile_map: Option<ComponentId>,
     sprite: Option<ComponentId>,
+    flipbook: Option<ComponentId>,
     circle: Option<ComponentId>,
     text: Option<ComponentId>,
     mesh: Option<ComponentId>,
@@ -534,6 +543,7 @@ impl Columns {
         Self {
             tile_map: world.component::<TileMap>(),
             sprite: world.component::<Sprite>(),
+            flipbook: world.component::<Flipbook>(),
             circle: world.component::<Circle>(),
             text: world.component::<Text>(),
             mesh: world.component::<MeshDraw>(),
@@ -799,7 +809,7 @@ mod tests {
     use std::iter;
     use std::path::Path;
 
-    use gg_core::math::{Quat, Vec3, Vec4};
+    use gg_core::math::{Quat, Vec2, Vec3, Vec4};
     use gg_renderer::{AlphaMode, Blend, Mesh, Meshes, Shader, Shaders, Textures};
 
     use super::*;
@@ -1485,6 +1495,66 @@ mod tests {
             &mut Scratch::default(),
         );
         assert_eq!(draws, want);
+    }
+
+    /// A sprite with a flipbook draws its cell before any tick has set its `rect`, flipped where its
+    /// `rect` is. The world keeps the `rect` it had.
+    #[test]
+    fn sprites_draw_their_flipbooks_cell_untouched_by_ticks() {
+        let flipbook = Flipbook {
+            columns: 4,
+            rows: 2,
+            first: 5,
+            ..Flipbook::default()
+        };
+        let flipped = Sprite {
+            rect: [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)],
+            ..Sprite::default()
+        };
+        let mut world = World::default();
+        let plain = world.spawn((at_x(1.0, 0.0), Sprite::default()));
+        let played = world.spawn((at_x(2.0, 0.0), Sprite::default(), flipbook));
+        let mirrored = world.spawn((at_x(3.0, 0.0), flipped, flipbook));
+        let id = |entity: Entity| world.id(entity).expect("alive");
+        let mut want = Draws::default();
+        want.draw_scene();
+        // Cell 5 is the second column of the second row.
+        let cell = [Vec2::new(0.25, 0.5), Vec2::new(0.5, 1.0)];
+        let mirror = [Vec2::new(0.5, 0.5), Vec2::new(0.25, 1.0)];
+        let mut drawn = [
+            (plain, 1.0, Sprite::default().rect),
+            (played, 2.0, cell),
+            (mirrored, 3.0, mirror),
+        ];
+        // One z draws in ID order.
+        drawn.sort_by_key(|&(entity, ..)| id(entity));
+        for (entity, x, rect) in drawn {
+            let sprite = Sprite {
+                rect,
+                ..Sprite::default()
+            };
+            sprite_of(
+                &mut want,
+                at_x(x, 0.0).matrix_from(DVec3::ZERO),
+                sprite,
+                id(entity),
+            );
+        }
+        let mut draws = Draws::default();
+        draw_world(
+            &world,
+            &Past::default(),
+            &Placed::of(&world, &Past::default(), 1.0),
+            (1.0, DVec3::ZERO),
+            0,
+            &mut draws,
+            &mut Shaders::default(),
+            &mut Fonts::new(&mut Textures::default()),
+            &mut Scratch::default(),
+        );
+        assert_eq!(draws, want);
+        let kept = world.get::<Sprite>(played).expect("alive").rect;
+        assert_eq!(kept, Sprite::default().rect);
     }
 
     /// Circles draw among the rest back to front by z. At one z they draw over sprites and under

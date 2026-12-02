@@ -101,6 +101,23 @@ impl Flipbook {
         ]
     }
 
+    /// The shown cell's part of the sheet as a sprite whose `rect` is `was` shows it: flipped
+    /// where `was` is flipped.
+    ///
+    /// Drawing uses it too, so a sprite shows its cell before any tick has set its `rect`, as in a
+    /// stopped game.
+    pub(crate) fn shown(&self, was: [Vec2; 2]) -> [Vec2; 2] {
+        let [mut min, mut max] = self.rect();
+        let [was_min, was_max] = was;
+        if was_min.x > was_max.x {
+            (min.x, max.x) = (max.x, min.x);
+        }
+        if was_min.y > was_max.y {
+            (min.y, max.y) = (max.y, min.y);
+        }
+        [min, max]
+    }
+
     /// Takes `dt` seconds from its [`delay`](Self::delay), then advances its
     /// [`time`](Self::time) by the rest.
     fn advance(&mut self, dt: f32) {
@@ -136,15 +153,7 @@ pub(super) fn step(world: &mut World) {
     let dt = Tick::DT.as_secs_f32();
     for (flipbook, sprite) in world.query_mut::<(&mut Flipbook, &mut Sprite)>() {
         flipbook.advance(dt);
-        let [mut min, mut max] = flipbook.rect();
-        let [was_min, was_max] = sprite.rect;
-        if was_min.x > was_max.x {
-            (min.x, max.x) = (max.x, min.x);
-        }
-        if was_min.y > was_max.y {
-            (min.y, max.y) = (max.y, min.y);
-        }
-        sprite.rect = [min, max];
+        sprite.rect = flipbook.shown(sprite.rect);
     }
 }
 
